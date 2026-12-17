@@ -24,7 +24,7 @@ from collections.abc import Coroutine
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import Any, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 from types import SimpleNamespace
 
 import httpx
@@ -49,11 +49,13 @@ from services.capacity_manager import (
     get_capacity_manager,
 )
 from services.dispatch_breaker import DispatchBreaker
-from services.execution_integrity import derive_turn_integrity
+from services.execution_integrity import derive_turn_integrity, with_restricted_turn
+from services import schedule_tier_alerts
 from services import event_dispatch_service
 from services import execution_attribution  # ent#1105
 from services import channel_completion_report
 from services import peer_skill_policy, skill_gate_service
+from services import script_playbook_service  # #1512
 from services.skill_gate_errors import SkillApprovalRequired, SkillGateError
 from services.platform_audit_service import AuditEventType, platform_audit_service
 # #2048: stdlib-only leaf by construction, so this cannot cycle back through the
@@ -243,6 +245,8 @@ from .execution_classification import (  # noqa: F401
     _salvage_attempt_cost,
     classify_switch_failure,
     detect_unresolved_slash_command,
+    is_turn_check_unavailable_response,
+    is_turn_refusal,
 )
 
 
@@ -287,6 +291,10 @@ _AUTO_RETRY_MAX_TIMEOUT_S = 300.0
 # applied identically to the first dispatch and to every retry (#2789) — the
 # retries used to collapse the two onto the same instant.
 _AGENT_HTTP_SLACK_S = 10.0
+
+# #2887: appended to the error of a timeout the BACKEND declared (its HTTP read
+# gave up), so the row can be told from one the agent declared with its own 504.
+BACKEND_TIMEOUT_NOTE = " (the agent had not answered; ended by the platform)"
 
 
 
@@ -346,7 +354,10 @@ _AUTONOMOUS_TRIGGERS = frozenset(
     # reading its reply.
     {"schedule", "webhook", "loop", "event", "fan_out", "agent", "reminder",
      "a2a", "operator_response", "operator_ending", "retry", "self_task",
-     "skill_gate", "caller_wake", "project_steward"}
+     "skill_gate", "caller_wake", "project_steward",
+     # trinity-enterprise#1550: a step of a declared run; the runner reads
+     # its end from the execution row, nobody reads its reply.
+     "run_step"}
 )
 
 
@@ -357,6 +368,16 @@ _AUTONOMOUS_TRIGGERS = frozenset(
 _COMMAND_DISPLAY_MAX = 200
 
 
+
+
+def _restricted_turn_json(eid: Optional[str], record: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The `turn_integrity` value of a write that carries only the #4281
+    restriction record (a non-success terminal). None keeps the column."""
+    try:
+        return with_restricted_turn(None, record)
+    except Exception as e:  # noqa: BLE001 - a record must never fail the terminal write
+        logger.error(f"[TaskExecService] restricted-turn record dropped for {eid}: {e}")
+        return None
 
 
 async def _alert_skill_not_found(
@@ -1154,6 +1175,7 @@ def result_from_execution_row(execution_id: str) -> Optional[TaskExecutionResult
         raw_response=raw_response,
         error=error,
         error_code=error_code,
+        script_run=isinstance(getattr(execution, "script_run", None), str),  # #1512
     )
 
 
@@ -1439,6 +1461,77 @@ def _circuit_breaker_error(transport_open: bool, dispatch_open: bool) -> str:
 # Service
 # ---------------------------------------------------------------------------
 
+
+SHUTDOWN_CANCEL_ERROR = "Execution cancelled (backend shutdown)"
+
+
+async def settle_cancelled_dispatch(
+    execution_id: Optional[str], *, activity_id: Optional[str] = None,
+) -> str:
+    """Decide what a cancelled dispatch writes to its execution row (#4408).
+
+    A dispatch coroutine is cancelled when the backend shuts down (and when a
+    waiting caller goes away). Cancelling it does not stop the agent: the turn
+    keeps running in the agent container and can finish successfully.
+
+    - **The turn was handed to the agent** (`claude_session_id` carries the
+      dispatch marker `mark_execution_dispatched` writes just before the agent
+      call): nothing is written. The row stays `running` and whoever observes
+      the real outcome settles it: the result callback or the lease reaper for
+      an async dispatch, and for a sync one the startup recovery and the
+      watchdog, which ask the agent and claim a terminal it retained (#2944).
+      Each of those closes the dispatch activity when it wins the row (#1804).
+      Writing FAILED here recorded a failure for work that then completed, and
+      a schedule with retries ran the same turn a second time beside it.
+    - **The turn never reached the agent**: FAILED is written now, and the
+      activity closed if the write won, so no sweep closes the row later with a
+      fabricated duration (#767, #1804).
+
+    Returns ``"left_running"``, ``"failed"``, ``"already_terminal"``,
+    ``"not_found"`` or ``"error"``. Never raises: it runs inside a cancellation
+    handler that must go on to re-raise.
+    """
+    if not execution_id:
+        return "not_found"
+    try:
+        existing = db.get_execution(execution_id)
+        if not existing:
+            return "not_found"
+        if existing.status in (
+            TaskExecutionStatus.SUCCESS,
+            TaskExecutionStatus.FAILED,
+            TaskExecutionStatus.CANCELLED,
+        ):
+            return "already_terminal"
+        marker = getattr(existing, "claude_session_id", None)
+        if isinstance(marker, str) and marker:
+            logger.info(
+                "[TaskExecService] Dispatch of %s cancelled after the turn reached "
+                "the agent; leaving the row %s for the result path to settle",
+                execution_id, existing.status,
+            )
+            return "left_running"
+        won = db.update_execution_status(
+            execution_id=execution_id,
+            status=TaskExecutionStatus.FAILED,
+            result=ExecutionResult(error=SHUTDOWN_CANCEL_ERROR),
+        )
+        if won:
+            await activity_service.close_execution_activity(
+                execution_id,
+                TaskExecutionStatus.FAILED,
+                error=SHUTDOWN_CANCEL_ERROR,
+                activity_id=activity_id,
+            )
+        return "failed"
+    except Exception as e:  # noqa: BLE001 — must not mask the cancellation
+        logger.error(
+            "[TaskExecService] Could not settle cancelled dispatch %s: %s",
+            execution_id, e,
+        )
+        return "error"
+
+
 @dataclass
 class _AttemptState:
     """Mutable call-attempt bookkeeping for one execute_task turn (#2314).
@@ -1655,10 +1748,12 @@ def _log_retry_budget(
 
 # trinity-enterprise#751: the attribution a producer may leave off its call but
 # wrote on the row it pre-created. `/api/internal/execute-task` sends neither the
-# schedule id nor the person who pressed Run now — both live on the row.
+# schedule id nor the person who pressed Run now — both live on the row. The
+# account a door matched is read the same way (abilityai/trinity-enterprise#1625),
+# so a request held on a row created in advance replays as that account.
 _ROW_ATTRIBUTION = ("source_user_id", "source_user_email", "source_agent_name",
                     "source_mcp_key_id", "source_mcp_key_name", "schedule_id",
-                    "continues_execution_id")
+                    "continues_execution_id", "source_matched_user_id")
 
 
 def _with_row_attribution(fields: dict, execution_id: Optional[str]) -> dict:
@@ -1758,6 +1853,10 @@ class TaskExecutionService:
         # to the agent, which applies it to `--max-turns`; None ⇒ the agent's
         # own guardrail. Queued for a pull pilot, frozen by the skill gate.
         max_turns: Optional[int] = None,
+        # #1512: the form the caller built `message` for ("script" | "model").
+        # None ⇒ today's behaviour. Given and the other form resolves, the row
+        # ends `script_form_mismatch` before the script or the model turn.
+        expected_form: Optional[str] = None,
         # abilityai/trinity-enterprise#1108: this producer's explicit opt-in to
         # the durable backlog at capacity (`overflow_policy="queue_persistent"`),
         # whether or not the agent is a pull pilot. Off, the #2391 pilot gate
@@ -1768,6 +1867,12 @@ class TaskExecutionService:
         # A continuation trigger is rated as that turn. Ignored when
         # `execution_id` is given (the producer wrote the row).
         continues_execution_id: Optional[str] = None,
+        # abilityai/trinity-enterprise#1625: the account a door (a channel direct
+        # message, a public-link session, a keyless MCP caller) matched its
+        # verified address to, through `turn_tier_service.door_match`. The turn
+        # is rated as that account. Ignored when `execution_id` is given (the
+        # producer wrote the row).
+        source_matched_user_id: Optional[int] = None,
     ) -> TaskExecutionResult:
         """
         Execute a task on an agent container with full lifecycle management.
@@ -1869,6 +1974,7 @@ class TaskExecutionService:
                     source_channel_agent=source_channel_agent,
                     chain_depth=chain_depth,
                     continues_execution_id=continues_execution_id,
+                    source_matched_user_id=source_matched_user_id,
                 ),
             )
             execution_id = execution.id if execution else None
@@ -1952,8 +2058,40 @@ class TaskExecutionService:
                         source_channel_client=source_channel_client,
                         max_turns=max_turns,
                         continues_execution_id=continues_execution_id,
+                        expected_form=expected_form,
+                        source_matched_user_id=source_matched_user_id,
                     ),
                 )
+
+            # ---- 1c. Script playbook (#1512) --------------------------------
+            # After the gate backstop (a gated or ungranted caller never causes
+            # an exec) and before admission: a script call never reaches a model
+            # process, is never queued for a pull worker (the overflow payload
+            # above is discarded) and takes its slot in the runner. None ⇒ not a
+            # script call; this path continues exactly as before.
+            script_result = await script_playbook_service.dispatch(
+                agent_name, message,
+                execution_id=execution_id,
+                start_activity=lambda: start_dispatch_activity(
+                    agent_name=agent_name,
+                    message=message,
+                    execution_id=execution_id,
+                    triggered_by=triggered_by,
+                    source_agent_name=source_agent_name,
+                    source_user_id=source_user_id,
+                    parent_activity_id=parent_activity_id,
+                    extra_activity_details=extra_activity_details,
+                ),
+                timeout_seconds=timeout_seconds,
+                triggered_by=triggered_by,
+                max_parallel=lambda: db.get_max_parallel_tasks(agent_name),  # read only for a script call
+                schedule_env=script_playbook_service.schedule_env_from(schedule_context),
+                message_preview=message[:100] if message else "",
+                slot_held=slot_already_held,
+                expected_form=expected_form,
+            )
+            if script_result is not None:
+                return _with_switch(script_result, state)
 
             # ---- 2. Acquire capacity slot ------------------------------------
             slot_acquired, admission_denied = await self._admission_gate(
@@ -2173,39 +2311,10 @@ class TaskExecutionService:
 
         except asyncio.CancelledError:
             # Python 3.11+: CancelledError is BaseException, bypasses except Exception.
-            # On backend shutdown, background tasks are cancelled; close the record
-            # immediately so cleanup_service doesn't inflate duration (#767).
-            if execution_id:
-                try:
-                    existing = db.get_execution(execution_id)
-                    if existing and existing.status not in (
-                        TaskExecutionStatus.SUCCESS,
-                        TaskExecutionStatus.FAILED,
-                        TaskExecutionStatus.CANCELLED,
-                    ):
-                        won = db.update_execution_status(
-                            execution_id=execution_id,
-                            status=TaskExecutionStatus.FAILED,
-                            result=ExecutionResult(
-                                error="Execution cancelled (backend shutdown)",
-                            ),
-                        )
-                        # #1804: #767 closed the execution record here so the
-                        # cleanup sweep wouldn't inflate ITS duration — but left
-                        # the paired activity open, so the 120-minute activity
-                        # backstop inflated that instead. Worse: the row is now
-                        # `failed`, so startup recovery (which scans `running`)
-                        # skips it forever and the activity orphans permanently.
-                        # This is the issue's own reproduction step.
-                        if won:
-                            await activity_service.close_execution_activity(
-                                execution_id,
-                                TaskExecutionStatus.FAILED,
-                                error="Execution cancelled (backend shutdown)",
-                                activity_id=activity_id,
-                            )
-                except Exception:
-                    pass
+            # On backend shutdown background tasks are cancelled. #4408: a turn
+            # the agent already holds is left for the result path to settle; a
+            # turn that never reached the agent is closed at once (#767, #1804).
+            await settle_cancelled_dispatch(execution_id, activity_id=activity_id)
             raise
 
         finally:
@@ -2250,6 +2359,7 @@ class TaskExecutionService:
                         and approved.get("state") in APPROVED_RUN_STATES):
                     return
             fields = _with_row_attribution(fields, execution_id)
+            schedule_id = (schedule_context or {}).get("schedule_id") or fields.get("schedule_id")
             requester = gate_requester or skill_gate_service.requester_for_dispatch(
                 triggered_by=triggered_by,
                 source_user_email=fields["source_user_email"],
@@ -2257,7 +2367,7 @@ class TaskExecutionService:
                 source_mcp_key_id=fields["source_mcp_key_id"],
                 source_channel=fields["source_channel"],
                 source_channel_chat_id=fields["source_channel_chat_id"],
-                schedule_id=(schedule_context or {}).get("schedule_id") or fields.get("schedule_id"),
+                schedule_id=schedule_id,
                 schedule_name=(schedule_context or {}).get("name"),
                 loop_id=loop_id,
             )
@@ -2279,7 +2389,11 @@ class TaskExecutionService:
                 triggered_by=triggered_by,
                 occurrence_key=execution_id,
                 origin_execution_id=execution_id,
-                dispatch={**frozen, **replay},
+                # trinity-enterprise#1437: and the schedule the request is a run
+                # of, so its replay is rated by the schedule's creator.
+                dispatch={**frozen, **replay,
+                          **({skill_gate_service.FROZEN_SCHEDULE: schedule_id}
+                             if schedule_id and schedule_id != "__manual__" else {})},
                 gates=gates,
                 request_parts=request_parts,
             )
@@ -3187,15 +3301,40 @@ class TaskExecutionService:
         # Claude processes from accumulating. Best-effort — watchdog is safety net.
         await terminate_execution_on_agent(agent_name, execution_id)
 
+        # #2887: this terminal is the BACKEND's — its HTTP read gave up before
+        # the agent answered. Say so on the row: the agent's own 504 carries
+        # the same first sentence, and without the note the two cannot be told
+        # apart afterwards. Appended, so every reader keyed on the sentence
+        # ("Task execution timed out after N seconds") still matches.
+        # `is`, not `==`: the `@dataclass` on this fieldless str-Enum gives every
+        # member an `__eq__` that is True for any two members (`NETWORK ==
+        # TIMEOUT` is True; see the #1085 note in `apply_result`).
+        if error_code is TaskExecutionErrorCode.TIMEOUT:
+            error_msg = f"{error_msg}{BACKEND_TIMEOUT_NOTE}"
+
         # #671/H4: CAS-gate the terminal write (replaces the CANCELLED-only
         # check-then-act guard); complete the activity only if we won.
-        await _write_terminal_and_gate(
+        won = await _write_terminal_and_gate(
             execution_id,
             activity_id,
             status=TaskExecutionStatus.FAILED,
             error=error_msg,
             agent_name=agent_name,  # #1578: emit agent.task.failed on won
         )
+        # #2887: the agent is still tearing the turn down and will retain its
+        # terminal, transcript included (#2944). Read it back in the background
+        # and fill this row's empty columns. Only when this write is the row's
+        # terminal; never on the turn's clock.
+        # `is True`: a stand-in that is merely truthy must not start a read
+        # against an agent.
+        if won is True:
+            from services import timeout_salvage
+            # `state.start_time` is this ATTEMPT's start (reset before a retry):
+            # a record the agent retained before it is an earlier attempt's.
+            timeout_salvage.schedule(
+                agent_name, execution_id,
+                attempt_started_at=getattr(state, "start_time", None),
+            )
         return TaskExecutionResult(
             execution_id=execution_id or "",
             status=TaskExecutionStatus.FAILED,
@@ -3317,10 +3456,20 @@ class TaskExecutionService:
         # rejection answers 503 (zero tokens), so the status test below would
         # otherwise switch on it and code it AUTH for the dispatch breaker.
         credential_independent = is_turn_limit(error_msg) or is_prompt_too_long(error_msg)
+        # trinity-enterprise#1176: a typed turn refusal carries free text (a
+        # schedule's name, a creator's label) that `is_auth_failure` below
+        # would read as an auth word. No credential changes a refusal.
+        turn_refused = is_turn_refusal(getattr(e, "response", None))
+        # trinity-enterprise#978: the agent could not ask the platform whose
+        # turn it is (typed 502, or an older image's 503 that would read as
+        # auth below). No credential changes that either.
+        turn_unchecked = is_turn_check_unavailable_response(getattr(e, "response", None))
         if (
             not state.subscription_switch_attempted
             and not model_rejected
             and not credential_independent
+            and not turn_refused
+            and not turn_unchecked
         ):
             try:
                 from services.subscription_auto_switch import (
@@ -3348,10 +3497,16 @@ class TaskExecutionService:
         if model_rejected:
             logger.warning(f"[TaskExecService] Model rejected on {agent_name}: {error_msg[:200]}")
             error_code = TaskExecutionErrorCode.MODEL_UNSUPPORTED
-        elif agent_status_code == 403:
+        elif turn_refused:
             # ent#926: the agent refused the turn for who it is for (a runtime
             # that cannot scope it). A refusal, not an outage or an auth fault.
+            # Read from the typed body (ent#978 item 3): a bare 403 is not one.
             error_code = TaskExecutionErrorCode.TURN_REFUSED
+        elif turn_unchecked:
+            # ent#978: before the 503 → AUTH branch, which an older image's
+            # answer would otherwise take (and the AUTH breaker count).
+            logger.warning(f"[TaskExecService] Turn check unavailable on {agent_name}: {error_msg[:200]}")
+            error_code = TaskExecutionErrorCode.TURN_CHECK_UNAVAILABLE
         elif agent_status_code == 422 and is_turn_limit(error_msg):
             # #3988: the turn stopped at its cap. Coded so the caller is told to
             # raise the cap or split the task, not that the agent is down. The
@@ -3364,6 +3519,13 @@ class TaskExecutionService:
         elif agent_status_code == 503:
             logger.warning(f"[TaskExecService] Auth failure detected on {agent_name}: {error_msg[:200]}")
             error_code = TaskExecutionErrorCode.AUTH
+            # trinity-enterprise#1408: an agent on no Claude credential at all
+            # is told what to do next, not only "Not logged in". Appended, so
+            # every reader keyed on the agent's own prefix still matches.
+            from services.subscription_service import no_credential_next_step
+            next_step = await asyncio.to_thread(no_credential_next_step, agent_name)
+            if next_step:
+                error_msg = f"{error_msg} {next_step}"
         elif agent_status_code == 429:
             # #2638: a Claude subscription usage limit surfaces from the agent
             # as 429, not 503 — and this branch classified only 503, so the code
@@ -3398,7 +3560,7 @@ class TaskExecutionService:
             execution_id=execution_id,
             status=TaskExecutionStatus.FAILED,
             error=f"{error_msg}{walk_trail}",
-            error_code=error_code,  # MODEL_UNSUPPORTED (#3012) / AUTH (503) / BILLING (429, #2638) / MAX_TURNS (422, #3988) / None
+            error_code=error_code,  # MODEL_UNSUPPORTED (#3012) / TURN_REFUSED / TURN_CHECK_UNAVAILABLE (ent#978) / AUTH (503) / BILLING (429, #2638) / MAX_TURNS (422, #3988) / None
             metadata=partial_metadata,
             # #1853: thread the agent's salvaged transcript + session id onto
             # the FAILED envelope so apply_result persists them (mirrors
@@ -3464,6 +3626,14 @@ class TaskExecutionService:
         # branches reuse it -- apply_result runs exactly one of them.
         _staged = get_staged_values()
 
+        # #4281: a schedule-backed run whose tier is not owner ran without the
+        # shell. Rated once, before either branch: the record rides this
+        # terminal write's `turn_integrity`, and the rating decides the
+        # operator's alert once the write wins. Total: a rating that cannot be
+        # computed gives no record and never changes the outcome.
+        restricted_rating, restricted_turn = schedule_tier_alerts.run_restriction_by_id(
+            db, agent_name, eid)
+
         if envelope.status == TaskExecutionStatus.SUCCESS:
             # ---- Success-style derivation (moved from execute_task step 5/6) ----
             # ent#279: identity-scrub the RAW agent fields BEFORE the sanitize/
@@ -3518,6 +3688,15 @@ class TaskExecutionService:
                 turn_integrity_json, killed_notice = derive_turn_integrity(
                     exec_log, metadata
                 )
+            except Exception as e:  # noqa: BLE001
+                logger.error(
+                    f"[TaskExecService] turn-integrity derivation failed for {eid}: {e}"
+                )
+                turn_integrity_json, killed_notice = None, None
+            try:
+                # #4281: the restriction record sits beside the #2467 keys in
+                # one object, and survives a #2467 derivation that failed.
+                turn_integrity_json = with_restricted_turn(turn_integrity_json, restricted_turn)
                 # Transcript-derived JSON passes the same sanitizer as its
                 # siblings execution_log_json / tool_calls_json above — the
                 # leaf's charset whitelist is the primary control, this is the
@@ -3526,9 +3705,9 @@ class TaskExecutionService:
                     turn_integrity_json = sanitize_execution_log(turn_integrity_json)
             except Exception as e:  # noqa: BLE001
                 logger.error(
-                    f"[TaskExecService] turn-integrity derivation failed for {eid}: {e}"
+                    f"[TaskExecService] turn-integrity serialization failed for {eid}: {e}"
                 )
-                turn_integrity_json, killed_notice = None, None
+                turn_integrity_json = None
             if killed_notice:
                 sanitized_resp = (
                     f"{killed_notice}\n\n{sanitized_resp}"
@@ -3642,6 +3821,9 @@ class TaskExecutionService:
                 status="success",
                 summary_or_error=sanitized_resp,
             )
+            # #4281: decide the creator's alert again, from their LIVE schedules,
+            # so a run that ends after its schedule was disabled files nothing.
+            schedule_tier_alerts.after_run(agent_name, restricted_rating)
 
             return TaskExecutionResult(
                 execution_id=eid or "",
@@ -3733,6 +3915,8 @@ class TaskExecutionService:
                     tool_calls=salvage_tool_calls_json,
                     claude_session_id=salvage_session_id,
                     retry_count=envelope.retry_count or None,
+                    # #4281: None (an owner-tier or non-schedule run) keeps the column.
+                    turn_integrity=_restricted_turn_json(eid, restricted_turn),
                     completed_at=envelope.completed_at,  # #3589
                 ),
             )
@@ -3810,6 +3994,8 @@ class TaskExecutionService:
                 status=str(getattr(envelope.status, "value", envelope.status)),
                 summary_or_error=envelope.error,
             )
+            # #4281: as on the success branch.
+            schedule_tier_alerts.after_run(agent_name, restricted_rating)
 
         return TaskExecutionResult(
             execution_id=eid or "",

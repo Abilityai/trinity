@@ -114,7 +114,7 @@ class SchedulerDatabase:
         else:
             # #4175: mirrors db/engine.py::refuse_sqlite_backend. Connecting would
             # create an empty file that later reads as an existing install.
-            if os.getenv("TRINITY_REQUIRE_POSTGRES") == "1" and os.getenv("TRINITY_ALLOW_SQLITE") != "1":
+            if os.getenv("TRINITY_REQUIRE_POSTGRES") == "1":
                 raise RuntimeError(
                     "Refusing to start: no PostgreSQL DATABASE_URL, and SQLite reached end-of-support "
                     "on 2026-09-01. See docs/migrations/SQLITE_TO_POSTGRES.md."
@@ -253,7 +253,8 @@ class SchedulerDatabase:
             validated_at=parse_scheduler_ts(row["validated_at"])
                 if "validated_at" in row_keys and row["validated_at"] else None,
             validation_execution_id=row["validation_execution_id"] if "validation_execution_id" in row_keys else None,
-            validates_execution_id=row["validates_execution_id"] if "validates_execution_id" in row_keys else None
+            validates_execution_id=row["validates_execution_id"] if "validates_execution_id" in row_keys else None,
+            script_run=row["script_run"] if "script_run" in row_keys else None,
         )
 
     # =========================================================================
@@ -723,6 +724,53 @@ class SchedulerDatabase:
             cursor.execute("SELECT * FROM schedule_executions WHERE id = ?", (execution_id,))
             row = cursor.fetchone()
             return self._row_to_execution(row) if row else None
+
+    def get_inflight_execution_for_schedule(
+        self, schedule_id: str, started_by: Optional[str] = None
+    ) -> Optional[ScheduleExecution]:
+        """The newest run of this schedule that has not reached a terminal
+        (`running` or `queued`), whoever started it, or None (#4892).
+
+        A manual trigger reads it to answer `already_running` with this run's
+        id. The schedule lock alone cannot: it covers only the dispatch, and
+        is released once the backend accepts the run, while the run itself goes
+        on for as long as the agent takes.
+
+        `started_by` narrows it to runs one kind of trigger started: a cron
+        fire asks only for a manual run in flight."""
+        sql = """
+                SELECT * FROM schedule_executions
+                WHERE schedule_id = ?
+                  AND status IN (?, ?)
+        """
+        params = [schedule_id, ExecutionStatus.RUNNING, ExecutionStatus.QUEUED]
+        if started_by is not None:
+            sql += " AND triggered_by = ?"
+            params.append(started_by)
+        sql += " ORDER BY started_at DESC LIMIT 1"
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(sql, tuple(params))
+            row = cursor.fetchone()
+            return self._row_to_execution(row) if row else None
+
+    def get_inflight_scheduled_executions(self) -> List[ScheduleExecution]:
+        """Runs a cron fire or a retry created that have not reached a terminal
+        (#4410). Read at boot so the scheduler can follow them again."""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT * FROM schedule_executions
+                WHERE status IN (?, ?)
+                  AND schedule_id IS NOT NULL
+                  AND triggered_by IN (?, ?)
+            """, (
+                ExecutionStatus.RUNNING,
+                ExecutionStatus.QUEUED,
+                "schedule",
+                "retry",
+            ))
+            return [self._row_to_execution(row) for row in cursor.fetchall()]
 
     # =========================================================================
     # Retry Operations (RETRY-001)

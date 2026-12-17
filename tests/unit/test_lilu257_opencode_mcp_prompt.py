@@ -76,29 +76,29 @@ def test_composed_prompt_is_written_and_listed_first(tmp_path, monkeypatch):
         opencode_runtime._cleanup_turn_dir(turn_dir)
 
 
-def test_template_declared_instructions_survive_alongside(tmp_path, monkeypatch):
-    """Additive, not replacing. A template author's `instructions:` entry is the
-    agent's declared reading list; the runtime switch must not silently drop it."""
+def test_the_shared_config_instructions_are_not_carried(tmp_path, monkeypatch):
+    """trinity-enterprise#1385: the shared config dir is agent-writable, so the
+    turn starts from the baked defaults and carries only Trinity's prompt. A
+    template's own `instructions:` belong in its workspace `opencode.json`,
+    which OpenCode reads itself and concatenates with this list."""
     turn_dir, config = _turn_config(
         tmp_path, monkeypatch,
         shared={"instructions": ["AGENTS.md", "docs/playbook.md"]},
     )
     try:
         entries = config["instructions"]
-        assert entries[0].endswith("trinity-instructions.md"), entries
-        assert entries[1:] == ["AGENTS.md", "docs/playbook.md"]
+        assert len(entries) == 1 and entries[0].endswith("trinity-instructions.md"), entries
     finally:
         opencode_runtime._cleanup_turn_dir(turn_dir)
 
 
-def test_no_system_prompt_leaves_template_instructions_untouched(tmp_path, monkeypatch):
-    """A turn with no platform prompt must not fabricate an empty one — the
-    template's own list is then the whole list."""
+def test_no_system_prompt_fabricates_no_instructions(tmp_path, monkeypatch):
+    """A turn with no platform prompt must not fabricate an empty one."""
     turn_dir, config = _turn_config(
         tmp_path, monkeypatch, shared={"instructions": ["AGENTS.md"]}, prompt=None,
     )
     try:
-        assert config["instructions"] == ["AGENTS.md"]
+        assert "instructions" not in config
     finally:
         opencode_runtime._cleanup_turn_dir(turn_dir)
 

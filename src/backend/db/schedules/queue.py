@@ -823,6 +823,37 @@ class ScheduleQueueMixin:
             )
             return result.rowcount > 0
 
+    def cancel_pending_retry_execution(self, execution_id: str, reason: str = "cancelled") -> bool:
+        """trinity-enterprise#1480: end a scheduled run that waits on its retry.
+
+        CAS on ``pending_retry`` with ``retry_scheduled_at`` still set — the
+        retry has not been taken by the scheduler (which clears the column when
+        its trigger fires). Clearing the column here keeps restart recovery from
+        re-arming it; the scheduler re-reads the status at fire time and runs
+        nothing for a row that is no longer ``pending_retry``.
+
+        Returns True if the row was waiting and is now CANCELLED.
+        """
+        now = utc_now_iso()
+        with get_engine().begin() as conn:
+            result = conn.execute(
+                update(schedule_executions)
+                .where(
+                    and_(
+                        schedule_executions.c.id == execution_id,
+                        schedule_executions.c.status == TaskExecutionStatus.PENDING_RETRY,
+                        schedule_executions.c.retry_scheduled_at.isnot(None),
+                    )
+                )
+                .values(
+                    status=TaskExecutionStatus.CANCELLED,
+                    completed_at=now,
+                    error=reason,
+                    retry_scheduled_at=None,
+                )
+            )
+            return result.rowcount > 0
+
     def cancel_queued_for_agent(self, agent_name: str, reason: str = "agent_deleted") -> int:
         """Bulk-cancel all queued executions for an agent.
 

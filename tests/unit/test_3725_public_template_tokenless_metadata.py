@@ -420,6 +420,8 @@ def chain(monkeypatch):
         return None, None
 
     monkeypatch.setattr(crud, "_validate_github_access", _ok)
+    from unit._offline_network import stub_github_reads
+    stub_github_reads(monkeypatch, crud)
     monkeypatch.setattr(crud, "_reserve_git_instance", _instance)
 
     class Chain:
@@ -449,6 +451,9 @@ def chain(monkeypatch):
             )
             config = types.SimpleNamespace(
                 template="github:" + repo, fork_to_own=None,
+                # What `AgentConfig` always carries; the `github:` branch checks
+                # the runtime before it reserves anything (#4723).
+                runtime="claude-code", runtime_model=None,
                 source_branch=None, source_mode=source_mode, import_intent=None,
                 name="public-tpl", kind=None, ephemeral=None,
                 model_fields_set={"template", "fork_to_own", "source_branch",

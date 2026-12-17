@@ -2,7 +2,7 @@
   <div
     ref="canvasEl"
     class="fleet-canvas"
-    :class="{ panning: isPanning }"
+    :class="{ panning: isPanning, 'gv-phone': phone }"
     :style="canvasStyle"
     @pointerdown="onCanvasPointerDown"
     @pointermove="onCanvasPointerMove"
@@ -226,7 +226,8 @@
       </div>
     </div>
 
-    <!-- Zoom controls (bottom-left, Vue Flow-style) -->
+    <!-- Zoom controls (bottom-left, Vue Flow-style; on a phone top-left, with
+         the readout under them: the app's corner button has the bottom-left) -->
     <div class="gv-zoomctl">
       <button type="button" title="Zoom in" aria-label="Zoom in" @click="zoomStep(1.2)">
         <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"></path></svg>
@@ -315,8 +316,14 @@
       <button type="button" @click="endAssignMode">Done</button>
     </div>
 
-    <!-- Empty state: zones on, none derivable -->
-    <div v-if="showZones && zones.length === 0 && placedAgents.length && !assignMode" class="gv-emptyzones">
+    <!-- The core pair landing on a fresh install (ent#1419): said, not shown half -->
+    <div v-if="pairHeld" class="gv-emptyzones" role="status" data-testid="grid-pair-arriving">
+      <span>Your Chief of Staff and Company Brain are arriving…</span>
+    </div>
+
+    <!-- Empty state: zones on, none derivable. Not on a fresh install that has
+         only what it came with (ent#1419): nothing there carries a department yet. -->
+    <div v-else-if="showZones && zones.length === 0 && placedAgents.length && !assignMode && !onlyWhatCame" class="gv-emptyzones">
       <b>No departments yet.</b>
       <span>Zones appear when agents carry a department.</span>
       <button type="button" @click="openNewDept">New department</button>
@@ -337,7 +344,8 @@
       <button type="button" class="x" aria-label="Dismiss" @click="gridStore.dismissPersistNotice()">✕</button>
     </div>
 
-    <!-- Board-level legend: the activity chart's trigger colors, once -->
+    <!-- Board-level legend: the activity chart's trigger colors, once (on a
+         phone a row of its own above the app's corner button) -->
     <div class="gv-legend" title="Execution trigger types (14-day activity chart)">
       <span><i class="ls"></i>Scheduled</span>
       <span><i class="lm"></i>Manual · MCP</span>
@@ -375,7 +383,9 @@ import {
   widgetById,
   widgetIdFromKey,
 } from '@/utils/gridWidgets'
-import { zoneAt } from '@/utils/gridOrg'
+import { zoneAt, firstLoadLayout, firstLoadView, firstLoadBoard, firstViewObstacles, orgMeta, orgChartBoard, hasOwnDepartment, GRID_PHONE_QUERY, phoneCornerVars } from '@/utils/gridOrg'
+import { useFirstRunStore } from '@/stores/firstRun'
+import { CORE_AGENT_ROLES, coreAgentOrder } from '@/utils/firstSession'
 import { useOrgOverlay } from '@/composables/useOrgOverlay'
 
 /**
@@ -406,6 +416,25 @@ const reducedMotion =
   typeof window !== 'undefined' &&
   window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
+// Below 768 px the bottom-left of the screen belongs to the app's own corner
+// element (the assistant's button, or the getting-started steps), so the zoom
+// controls, the legend and the top banners are arranged around it. One answer
+// decides both what the scoped CSS draws (`gv-phone` and the positions, as
+// variables on the root) and which boxes the first view is fitted clear of
+// (`overlayObstacles`), so the two cannot disagree. Declared up here: setup's
+// own sync reaches `overlayObstacles` on a remount.
+const phoneQuery =
+  typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia(GRID_PHONE_QUERY)
+    : null
+const phone = ref(Boolean(phoneQuery?.matches))
+const PHONE_VARS = phoneCornerVars()
+function onPhoneChange(e) {
+  phone.value = Boolean(e.matches)
+  // The controls have moved: an automatic board is fitted again around them.
+  nextTick(measureCanvas)
+}
+
 // --- view state (world transform) ---
 const canvasEl = ref(null)
 const vz = ref(1)
@@ -423,9 +452,15 @@ const worldStyle = computed(() => ({
 const canvasStyle = computed(() => ({
   backgroundSize: `${DOT_GAP * vz.value}px ${DOT_GAP * vz.value}px`,
   backgroundPosition: `${vtx.value}px ${vty.value}px`,
+  ...(phone.value ? PHONE_VARS : null),
 }))
 
+// trinity-enterprise#1416: the person moved the view themselves (zoom or pan);
+// the automatic board then stops re-fitting under them.
+let viewTouched = false
+
 function zoomAt(px, py, nz) {
+  viewTouched = true
   nz = Math.max(Z_MIN, Math.min(Z_MAX, nz))
   const wx = (px - vtx.value) / vz.value
   const wy = (py - vty.value) / vz.value
@@ -462,8 +497,57 @@ function fitView() {
 // --- layout ---
 const layout = computed(() => gridStore.layout)
 
+// trinity-enterprise#1419: the first seconds of a fresh install. The seed pass
+// creates the core pair one after the other, so for a few seconds one of them
+// stood alone on the Grid. While the board is the untouched first-load
+// arrangement of an install that has only what it came with, the one present
+// is held back (with a note) until the other lands — at most PAIR_WAIT_MS, and
+// at most once per browser: seeing the pair together, or a hold that ran its
+// full PAIR_WAIT_MS, is recorded, so a Chief of Staff deleted later (or a seed
+// that never came) does not hide the Brain on every visit. Declared before `placedAgents`, and
+// reaching the stores directly, so setup's own sync never meets a binding
+// that is not initialised yet.
+const PAIR_WAIT_MS = 30000
+const PAIR_SEEN_KEY = 'trinity-grid-core-pair-seen'
+const CORE_PAIR = Object.keys(CORE_AGENT_ROLES)
+const pairWaitOver = ref(false)
+const pairSeen = ref((() => {
+  try { return Boolean(localStorage.getItem(PAIR_SEEN_KEY)) } catch { return true }
+})())
+function recordPairSeen() {
+  if (pairSeen.value) return
+  pairSeen.value = true
+  try { localStorage.setItem(PAIR_SEEN_KEY, '1') } catch { /* held once more at most, for PAIR_WAIT_MS */ }
+}
+const pairTimer = setTimeout(() => {
+  // A hold that ran out is the one this browser gets; a mount that held nothing keeps it.
+  if (pairHeld.value) recordPairSeen()
+  pairWaitOver.value = true
+}, PAIR_WAIT_MS)
+onBeforeUnmount(() => clearTimeout(pairTimer))
+const rosterNow = () => props.orgAgents || props.agents
+// A fresh install with nothing of the person's own yet: only the agents it came with.
+const onlyWhatCame = computed(() => {
+  const fr = useFirstRunStore()
+  if (!fr.loaded || fr.freshInstall !== true) return false
+  const came = new Set([...(fr.seededAgents || []), ...coreAgentOrder(fr.coreAgents)])
+  return rosterNow().every((a) => a.is_system || came.has(a.name))
+})
+watch(
+  () => CORE_PAIR.every((n) => rosterNow().some((a) => a.name === n)),
+  (both) => {
+    if (both) recordPairSeen()
+  },
+  { immediate: true }
+)
+const pairHeld = computed(() => {
+  if (pairSeen.value || pairWaitOver.value || !onlyWhatCame.value || !useFleetGridStore().layoutIsAuto) return null
+  const here = CORE_PAIR.filter((n) => rosterNow().some((a) => a.name === n))
+  return here.length === 1 ? here[0] : null
+})
+
 const placedAgents = computed(() =>
-  props.agents.filter((a) => layout.value[a.name])
+  props.agents.filter((a) => layout.value[a.name] && a.name !== pairHeld.value)
 )
 
 /**
@@ -507,11 +591,90 @@ function isCellBlocked(c, r) {
   return !!zoneAt(zones.value, x + CELL_W / 2, y + CELL_H / 2)
 }
 
+// trinity-enterprise#1416: the board nobody has arranged yet. Arranged from the
+// roster WITHOUT the type-to-filter (typing must not reshuffle it); the core
+// agents (the Chief of Staff, then the Company Brain below it) lead; their
+// order is `coreAgentOrder`, never only the core agents present at the read.
+// Only an install whose first seed ran under ent#1416 opens on it
+// (`fresh_install` on the first-run read); an existing install with nothing
+// saved (a new teammate, a new browser) keeps the old default placement. Until
+// that read lands nothing is placed or saved, so the old default is never
+// written over a fresh install that has not been told apart yet. When the read
+// fails or answers "not known" (`freshInstall === null`), the old placement is
+// SHOWN but kept automatic — not saved — while the store asks again; it is
+// saved only once the answer is known or the person moves a tile.
+const firstRunStore = useFirstRunStore()
+// The canvas the first-load board is shaped for: the info tiles go two to a
+// row when one row cannot be read on it (the assistant open beside it). Kept
+// from the moment the person moves the view, so their board never reshapes.
+const boardCanvas = { w: 0, h: 0 }
+// Declared here, before anything that reaches it: setup's own sync arranges the
+// first-load board synchronously when the first-run read is already in (a
+// remount after a mode switch), and a `const` further down is not yet
+// initialised then — the ReferenceError aborted setup and the Grid never drew.
+const OVERLAY_SELECTORS = ['.gv-orgctl', '.gv-tilesctl', '.gv-zoomctl', '.gv-zoomlvl', '.gv-legend']
+function arrangeFirstLoad(widgetKeys) {
+  const roster = unfilteredAgents.value
+  const meta = orgMeta(roster)
+  const core = coreAgentOrder(firstRunStore.coreAgents)
+  const obstacles = overlayObstacles(boardCanvas.w, boardCanvas.h)
+  // trinity-enterprise#1453: a built system (a department beside headquarters)
+  // opens as its org chart, read from the reporting lines.
+  if (hasOwnDepartment(roster)) return orgChartBoard(roster, widgetKeys, meta, core, boardCanvas.w, boardCanvas.h, { obstacles })
+  const build = (tileCols) => firstLoadLayout(roster, widgetKeys, meta, core, { tileCols })
+  return firstLoadBoard(build, boardCanvas.w, boardCanvas.h, { obstacles }, roster)
+}
+const waitForInstallKind = () => null
+let heldForInstallKind = false
+
 function syncLayoutFromAgents() {
   const names = props.agents.map((a) => a.name)
   const systemNames = new Set(props.agents.filter((a) => a.is_system).map((a) => a.name))
-  gridStore.syncLayout(names, systemNames, newcomerOriginFor, isCellBlocked)
+  let arrange = null
+  if (!firstRunStore.loaded) arrange = waitForInstallKind
+  else if (firstRunStore.freshInstall === true) arrange = arrangeFirstLoad
+  else if (firstRunStore.freshInstall !== false) {
+    arrange = () => gridStore.defaultArrangement(names, systemNames, newcomerOriginFor, isCellBlocked)
+    firstRunStore.ensureInstallKind()   // not known: shown unsaved, and asked again
+  }
+  gridStore.syncLayout(names, systemNames, newcomerOriginFor, isCellBlocked, arrange)
+  if (arrange === waitForInstallKind && !Object.keys(gridStore.layout).length) heldForInstallKind = true
 }
+
+// The first-run read decides which board an unsaved layout gets; once it
+// lands, place the board and frame it (the mount-time fit saw an empty board).
+watch(
+  () => firstRunStore.loaded,
+  (loaded) => {
+    if (!loaded || !heldForInstallKind) return
+    heldForInstallKind = false
+    syncLayoutFromAgents()
+    nextTick(fitBoard)
+  }
+)
+
+// A retried read that settles the install kind re-arranges a board nobody has
+// arranged yet: fresh → the first-load arrangement; existing → the old
+// placement, now saved.
+watch(
+  () => firstRunStore.freshInstall,
+  () => {
+    if (!gridStore.layoutIsAuto) return
+    syncLayoutFromAgents()
+    nextTick(fitBoard)
+  }
+)
+
+// While the board is automatic, its shape also follows the org tags (a
+// department or line that lands a poll after the agent) and the core-agent
+// list (read after first paint).
+watch(
+  () => gridStore.layoutIsAuto && [
+    unfilteredAgents.value.map((a) => `${a.name}:${(a.tags || []).join(',')}`).join('|'),
+    (firstRunStore.coreAgents || []).join(','),
+  ].join('#'),
+  (key) => { if (key) syncLayoutFromAgents() }
+)
 
 // Toggling a tile on/off re-runs the reconcile so it is seeded (or dropped)
 // immediately rather than on the next roster change.
@@ -749,7 +912,7 @@ function land(names) {
   const fresh = names.filter((n) => !arriving.value[n] && layout.value[n])
   if (!fresh.length) return
   // A landing nobody can see is no landing: bring the whole fleet into view.
-  if (fresh.some((n) => !inView(n))) fitView()
+  if (fresh.some((n) => !inView(n))) fitBoard()
   const next = { ...arriving.value }
   fresh.forEach((name, i) => {
     const delay = reducedMotion ? 0 : i * ARRIVE_STAGGER_MS
@@ -1000,6 +1163,7 @@ function onCanvasDragStart(e) {
 
 function onCanvasPointerMove(e) {
   if (!isPanning.value || e.pointerId !== panPointerId) return
+  viewTouched = true
   vtx.value = panTX + (e.clientX - panSX)
   vty.value = panTY + (e.clientY - panSY)
 }
@@ -1046,7 +1210,25 @@ function refresh() {
   gridStore.forceRefresh([...visibleNames.value])
 }
 
-defineExpose({ tidyUp, resetToDefault, refresh, fitView })
+// trinity-enterprise#1453: "Arrange as org chart" — the org chart for the
+// current agents and this canvas, saved as the person's layout (a gesture,
+// like Tidy up), then framed as on first load.
+function arrangeOrgChart() {
+  const roster = unfilteredAgents.value
+  const w = canvasW.value
+  const h = canvasH.value
+  const obstacles = overlayObstacles(w, h)
+  gridStore.applyLayout(orgChartBoard(roster, gridStore.activeWidgetKeys, orgMeta(roster), coreAgentOrder(firstRunStore.coreAgents), w, h, { obstacles }))
+  nextTick(() => {
+    if (!w || !h) return fitView()
+    const f = firstLoadView(layout.value, roster, w, h, { obstacles })
+    vz.value = f.z
+    vtx.value = f.tx
+    vty.value = f.ty
+  })
+}
+
+defineExpose({ tidyUp, resetToDefault, refresh, fitView, arrangeOrgChart })
 
 // --- lifecycle ---
 let resizeObserver = null
@@ -1055,16 +1237,62 @@ function measureCanvas() {
   if (!canvasEl.value) return
   canvasW.value = canvasEl.value.clientWidth
   canvasH.value = canvasEl.value.clientHeight
+  // ent#1416: an automatic fresh-install board is reshaped for the new canvas
+  // (one row of info tiles, or two to a row) until the person moves the view.
+  const reshape = gridStore.layoutIsAuto && !viewTouched && firstRunStore.freshInstall === true &&
+    (boardCanvas.w !== canvasW.value || boardCanvas.h !== canvasH.value)
+  if (!viewTouched) {
+    boardCanvas.w = canvasW.value
+    boardCanvas.h = canvasH.value
+  }
+  if (reshape) syncLayoutFromAgents()
+  fitIfAutomatic()
+}
+
+// ent#1416: the canvas overlays the first view keeps clear of, measured where
+// they are drawn; their CSS positions where nothing can be measured yet.
+// (`OVERLAY_SELECTORS` is declared above `arrangeFirstLoad`: setup's own sync
+// reaches this on a remount.)
+function overlayObstacles(vw, vh) {
+  const el = canvasEl.value
+  const box = el?.getBoundingClientRect?.()
+  const measured = []
+  for (const q of OVERLAY_SELECTORS) {
+    const r = el?.querySelector(q)?.getBoundingClientRect?.()
+    if (box && r && r.width > 0 && r.height > 0) measured.push({ x: r.left - box.left, y: r.top - box.top, w: r.width, h: r.height })
+  }
+  return measured.length === OVERLAY_SELECTORS.length ? measured : firstViewObstacles(vw, vh, { phone: phone.value })
+}
+
+// trinity-enterprise#1416: an automatic board stays fitted to the window — as
+// agents arrive, and when the assistant panel opens or closes — until the
+// person pans or zooms. A saved layout is never re-fitted here.
+function fitIfAutomatic() {
+  if (!gridStore.layoutIsAuto || viewTouched || !canvasW.value || !canvasH.value) return
+  // The whole board, placed from the top-left, clear of the canvas controls;
+  // on the org chart (ent#1453) the person's agents, the info tiles a scroll below.
+  const f = firstLoadView(layout.value, unfilteredAgents.value, canvasW.value, canvasH.value, { obstacles: overlayObstacles(canvasW.value, canvasH.value) })
+  vz.value = f.z
+  vtx.value = f.tx
+  vty.value = f.ty
+}
+watch(() => gridStore.layout, () => nextTick(fitIfAutomatic))
+// The automatic board's own fit while it applies, otherwise the whole board.
+function fitBoard() {
+  if (gridStore.layoutIsAuto && !viewTouched) fitIfAutomatic()
+  else fitView()
 }
 
 onMounted(() => {
   gridStore.startPolling()
+  firstRunStore.fetchState()   // ent#1416: fresh install or not (no-op once read)
   measureCanvas()
   resizeObserver = new ResizeObserver(() => measureCanvas())
   resizeObserver.observe(canvasEl.value)
   // Wheel needs passive:false to preventDefault page scroll.
   canvasEl.value.addEventListener('wheel', onWheel, { passive: false })
   window.addEventListener('keydown', onOrgKeydown)
+  phoneQuery?.addEventListener?.('change', onPhoneChange)
   // A debounced layout write must survive the tab going away (ent#413). Its
   // own listener, not the store's visibility poll hook, which `stopPolling`
   // tears down.
@@ -1073,7 +1301,7 @@ onMounted(() => {
     if (!document.hidden) now.value = Date.now()
   }, 1000)
   nextTick(() => {
-    fitView()
+    fitBoard()
     land(props.arrivals)
   })
 })
@@ -1094,6 +1322,7 @@ onBeforeUnmount(() => {
   clearTimeout(snapFallbackTimer)
   if (rafId) cancelAnimationFrame(rafId)
   window.removeEventListener('keydown', onOrgKeydown)
+  phoneQuery?.removeEventListener?.('change', onPhoneChange)
   destroyOrg()
 })
 </script>
@@ -1481,6 +1710,36 @@ onBeforeUnmount(() => {
 .gv-legend i.ls { background: var(--gv-bk-sched); }
 .gv-legend i.lm { background: var(--gv-bk-man); }
 .gv-legend i.le { background: var(--gv-bk-ext); }
+
+/* --- the corner on a phone --- */
+/* Below 768 px the bottom-left of the screen holds the app's own corner
+   element (the assistant's button, or the getting-started steps), which lay
+   over "Zoom out" and "Fit view". The zoom controls go top-left with the
+   readout under them, and the legend takes a row of its own above the corner,
+   wrapping where it does not fit (it was cut off at the left edge). From
+   768 px up nothing here applies. The positions (`--phone-*`) are
+   `PHONE_CORNER` in utils/gridOrg.js, set on the root by the component with
+   the class, so the first view is fitted around the same numbers. They are
+   not `--gv-*`: that namespace is the theme cascade, defined in both theme
+   blocks above; these are places, the same in both themes. */
+.fleet-canvas.gv-phone .gv-zoomctl {
+  left: var(--phone-inset);
+  top: var(--phone-zoom-top);
+  bottom: auto;
+}
+.fleet-canvas.gv-phone .gv-zoomlvl {
+  left: var(--phone-inset);
+  top: var(--phone-zoomlvl-top);
+  bottom: auto;
+}
+.fleet-canvas.gv-phone .gv-legend {
+  left: var(--phone-inset);
+  right: auto;
+  bottom: var(--phone-legend-bottom);
+  max-width: calc(100% - 2 * var(--phone-inset));
+  flex-wrap: wrap;
+  row-gap: var(--phone-legend-row-gap);
+}
 
 /* --- org overlay: zones, reporting wires, connect handle (ent#305) --- */
 /* Department palette slots (stable hash → slot, gridOrg.deptSlot). Values are
@@ -1916,6 +2175,19 @@ onBeforeUnmount(() => {
 .gv-assignbanner button:hover,
 .gv-emptyzones button:hover {
   background: var(--gv-btn-bg-hover);
+}
+/* On a phone the banner is wider than the canvas, and centred at the top it
+   would lie over the zoom controls that moved there (and it already lay over
+   the org toolbar). It sits under the zoom column and its readout, and wraps. */
+.fleet-canvas.gv-phone .gv-assignbanner,
+.fleet-canvas.gv-phone .gv-emptyzones {
+  top: var(--phone-banner-top);
+  left: var(--phone-inset);
+  right: auto;
+  transform: none;
+  max-width: calc(100% - 2 * var(--phone-inset));
+  flex-wrap: wrap;
+  white-space: normal;
 }
 
 .gv-orgtoast {

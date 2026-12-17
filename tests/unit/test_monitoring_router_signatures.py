@@ -209,6 +209,7 @@ class TestGetAccessibleAgentsSignature:
             list_all_agents=MagicMock(),
             list_all_agents_fast=MagicMock(),
             get_agent_container=MagicMock(),
+            agent_container_states=MagicMock(),  # added to helpers.py import (trinity-enterprise#1486)
         )
         _settings_stub = types.SimpleNamespace(
             get_anthropic_api_key=lambda: "sk-test",

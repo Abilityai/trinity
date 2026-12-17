@@ -55,7 +55,7 @@ from services.docker_service import get_agent_container
 from services import agent_call_limiter
 from services.agent_call_limiter import BackendAgentCallBudgetExhausted
 from services.model_context import DEFAULT_CONTEXT_WINDOW
-from services.execution_envelope import TaskExecutionErrorCode
+from services.execution_envelope import TaskExecutionErrorCode, failure_words
 from services import wake_policy  # ent#1102: the receipt reports the caller's wake policy
 from services.task_execution_service import (
     _compute_context_used,
@@ -68,6 +68,8 @@ from services.task_execution_service import (
 from services.execution_classification import (
     _extract_agent_error as _extract_switch_error,
     classify_switch_failure,
+    is_turn_check_unavailable_response,
+    is_turn_refusal,
 )
 from services.capacity_manager import (
     CapacityFull,
@@ -93,9 +95,11 @@ from services.event_dispatch_service import (
 )
 from services import idempotency_service
 from services import channel_completion_report
+from services import caller_wake_service  # #4733: a /chat slot release drains a parked wake; #4538: call terms
 from services import dispatch_admission_service
 from services import chat_persistence_service
 from services import skill_gate_service
+from services import script_playbook_service  # #1512
 from services.skill_gate_errors import SkillApprovalRequired
 from services import session_turn_service
 from services.runtime_secret_scrub import get_staged_values, scrub_obj, scrub_text
@@ -166,6 +170,8 @@ async def release_admission(name: str, *, execution_id: str, capacity, idem) -> 
         except Exception:  # noqa: BLE001 — the caller re-raises the real error
             logger.exception("[Chat] releasing the slot of %s after a failed setup raised",
                              execution_id)
+        else:
+            caller_wake_service.drain_after_slot_release(name)   # #4733, as above
     idempotency_service.fail(idem)
 
 
@@ -757,22 +763,39 @@ def _error_code_headers(code, extra: Optional[dict] = None) -> Optional[dict]:
     return headers
 
 
+# ent#978: what a caller is told when the agent could not ask the platform
+# whose turn it was. Fixed words, not the agent's relayed body: a 5xx answers
+# a fixed sentence (#4284). Nothing ran, so retrying is the right move.
+TURN_CHECK_UNAVAILABLE_MESSAGE = (
+    "The agent could not ask Trinity whose turn this is, so the turn did not start. "
+    "Try again in a moment."
+)
+
+
 def _classify_agent_http_failure(
-    agent_status_code, error_msg: str = ""
+    agent_status_code, error_msg: str = "", response=None
 ) -> TaskExecutionErrorCode:
     """The /chat path's twin of task_execution_service's producer-side rule:
     Claude Code refused the model → MODEL_UNSUPPORTED (#3012, any status — an
-    older agent image answers it 503), the agent answered 503 → AUTH,
-    429 → BILLING, never answered → NETWORK, any other agent status →
-    AGENT_ERROR."""
+    older agent image answers it 503), a typed refusal → TURN_REFUSED, the
+    turn check could not ask the platform → TURN_CHECK_UNAVAILABLE (ent#978),
+    the agent answered 503 → AUTH, 429 → BILLING, never answered → NETWORK,
+    any other agent status → AGENT_ERROR.
+
+    ``response`` is the agent's HTTP response, for the typed body: a refusal is
+    read from ``error_code: "turn_refused"`` only (ent#978 item 3), never from
+    the 403 alone."""
     from services.failure_classifier import is_model_rejection, is_prompt_too_long
 
     if agent_status_code is None:
         return TaskExecutionErrorCode.NETWORK
     if is_model_rejection(error_msg):
         return TaskExecutionErrorCode.MODEL_UNSUPPORTED
-    if agent_status_code == 403:
+    if is_turn_refusal(response):
         return TaskExecutionErrorCode.TURN_REFUSED
+    # ent#978: before the 503 → AUTH rule — an older image answers it 503.
+    if is_turn_check_unavailable_response(response):
+        return TaskExecutionErrorCode.TURN_CHECK_UNAVAILABLE
     # #3849: the API refused the prompt's length — a 503 from the agent, but
     # not a credential fault.
     if is_prompt_too_long(error_msg):
@@ -804,6 +827,7 @@ async def _apply_sub003_autoswitch(
     execution_id: Optional[str] = None,
     *,
     walk=None,
+    response=None,
 ):
     """SUB-003 (#441): auto-switch on rate-limit (429) OR auth-class failures.
     ALWAYS raises: ChatDispatchError (switch/plain) OR the HTTPException that
@@ -818,13 +842,17 @@ async def _apply_sub003_autoswitch(
     This then only words the final answer: the pool is exhausted (usage-limit
     copy naming the earliest known reset, the trail attached), or the turn ran
     out of time to re-issue (the last-resort "please retry", AC#5). A caller
-    without a walk gets the pre-#3470 behaviour unchanged."""
+    without a walk gets the pre-#3470 behaviour unchanged.
+
+    ``response`` (ent#978): the agent's HTTP response, so the typed body —
+    not the status alone — says whether the agent refused the turn or could
+    not check it."""
     from services.subscription_auto_switch import (
         handle_subscription_failure,
         is_auth_failure,
     )
 
-    code = _classify_agent_http_failure(agent_status_code, error_msg)
+    code = _classify_agent_http_failure(agent_status_code, error_msg, response)
     code_headers = _error_code_headers(
         code, {EXECUTION_ID_HEADER: execution_id} if execution_id else None
     )
@@ -839,6 +867,12 @@ async def _apply_sub003_autoswitch(
     # as the 403 it is; a 503 would tell every caller to retry a refusal.
     if code.value == TaskExecutionErrorCode.TURN_REFUSED.value:
         raise ChatDispatchError(403, error_msg, headers=code_headers)
+
+    # ent#978: the agent could not ask the platform whose turn this is, so the
+    # turn did not start. A 502 with fixed words — never the subscription walk
+    # below, which a 503 would start.
+    if code.value == TaskExecutionErrorCode.TURN_CHECK_UNAVAILABLE.value:
+        raise ChatDispatchError(502, TURN_CHECK_UNAVAILABLE_MESSAGE, headers=code_headers)
 
     # Only when the WALK ended the turn: a later, unrelated failure (a plain 500
     # after a served switch) keeps the generic wording below, and the walk's
@@ -1026,7 +1060,8 @@ async def _finalize_http_failure(
         )
 
     await _apply_sub003_autoswitch(
-        name, error_msg, agent_status_code, execution_id=task_execution_id, walk=walk
+        name, error_msg, agent_status_code, execution_id=task_execution_id, walk=walk,
+        response=getattr(e, "response", None),
     )
 
 
@@ -1201,7 +1236,25 @@ async def run_chat_turn(
     ``ChatDispatchError`` (mapped to HTTP by the router). The ``finally`` always
     releases the capacity slot and any still-in-flight idempotency claim.
     """
+    # #1512: a script playbook call is run by the backend runner, never sent to
+    # a model — on the push path inside this function's `finally` (the slot
+    # and the idempotency claim stay this seam's), on a pull pilot before
+    # anything is queued for the agent's worker.
+    _script_kwargs = dict(
+        name=name, request=request, current_user=current_user, triggered_by=triggered_by,
+        task_execution_id=task_execution_id, chat_activity_id=chat_activity_id,
+        collaboration_activity_id=collaboration_activity_id, session=session,
+        execution=execution, queue_result=queue_result, is_queued=is_queued,
+        chat_timeout=chat_timeout, idem=idem, capacity=capacity,
+    )
     if capacity is None:
+        try:
+            script_response = await _script_chat_turn(**_script_kwargs)
+        except BaseException:
+            idempotency_service.fail(idem)
+            raise
+        if script_response is not None:
+            return script_response
         return await run_pulled_chat_turn(
             name=name,
             request=request,
@@ -1222,6 +1275,10 @@ async def run_chat_turn(
     idem_done = False
     walk = None
     try:
+        script_response = await _script_chat_turn(**_script_kwargs)
+        if script_response is not None:
+            idem_done = True
+            return script_response
         payload = build_chat_payload(
             name=name,
             request=request,
@@ -1282,11 +1339,85 @@ async def run_chat_turn(
         # CAPACITY-CONSOLIDATE (#428): single release covers both the SlotService
         # counter and the in-memory overflow bookkeeping.
         await capacity.release(name, execution.id)
+        # #4733: this path writes its terminal without the fan-out, so a caller
+        # wake parked for a free slot of this agent is drained where it frees.
+        caller_wake_service.drain_after_slot_release(name)
         # RELIABILITY-006 (#525): on any non-success exit, release the in-flight
         # idempotency claim so the caller can legitimately retry (no-op on the
         # success path, where complete() already finalized it).
         if not idem_done:
             idempotency_service.fail(idem)
+
+
+async def _script_chat_turn(
+    *, name, request, current_user, triggered_by, task_execution_id, chat_activity_id,
+    collaboration_activity_id, session, execution, queue_result, is_queued, chat_timeout,
+    idem, capacity,
+):
+    """#1512 — the `/chat` hand-off for a script playbook call. None when the
+    message is not one (the chat turn continues exactly as before).
+
+    The runner writes the terminal (through `apply_result`, closing the chat
+    activity); this seam stores the exchange in the chat session, closes the
+    collaboration activity, and completes the idempotency claim with a
+    replayable snapshot. A failed or refused run answers through
+    `_map_task_failure`, the `/task` translation (a refusal is 403)."""
+    result = await script_playbook_service.dispatch(
+        name, request.message,
+        execution_id=task_execution_id,
+        current_user=current_user,
+        activity_id=chat_activity_id,
+        timeout_seconds=chat_timeout,
+        triggered_by=triggered_by,
+        max_parallel=lambda: db.get_max_parallel_tasks(name),  # read only for a script call
+        message_preview=(request.message or "")[:100],
+        slot_held=capacity is not None,
+    )
+    if result is None:
+        return None
+    status = getattr(result, "status", None)
+    succeeded = status == TaskExecutionStatus.SUCCESS
+    content = (result.response or "") if succeeded else (result.error or "")
+    # ent#279: scrub at the writer. The runner already scrubbed its output;
+    # this is the seam's own pass over the text it stores, with the staged
+    # values read off the event loop (one Redis read).
+    content = scrub_text(await asyncio.to_thread(get_staged_values), content)
+    try:
+        if session is not None:
+            await asyncio.to_thread(
+                db.add_chat_message,
+                session_id=session.id,
+                agent_name=name,
+                user_id=current_user.id,
+                user_email=current_user.email or current_user.username,
+                role="assistant",
+                content=content,
+                fields=ChatMessageFields(),
+            )
+    except Exception as e:  # noqa: BLE001 — the run's terminal already stands
+        logger.warning(f"[Chat] script reply not stored for {task_execution_id}: {e}")
+    if collaboration_activity_id:
+        await activity_service.complete_activity(
+            activity_id=collaboration_activity_id,
+            status=ActivityState.COMPLETED if succeeded else ActivityState.FAILED,
+            details={"execution_id": task_execution_id, "script_run": True},
+            **({} if succeeded else {"error": (result.error or "")[:200]}),
+        )
+    if not succeeded:
+        _map_task_failure(name, result, idem=idem)
+    response_data = {
+        "response": result.response,
+        "script_run": await asyncio.to_thread(db.get_execution_script_run, task_execution_id),
+        "execution": {
+            "id": getattr(execution, "id", task_execution_id),
+            "task_execution_id": task_execution_id,
+            "queue_status": queue_result,
+            "was_queued": is_queued,
+            "compaction": None,
+        },
+    }
+    idempotency_service.complete(idem, task_execution_id, response_data)
+    return response_data
 
 
 def _spawn_chat_terminal_report(won, name, task_execution_id, status, summary_or_error):
@@ -1490,6 +1621,15 @@ async def run_pulled_chat_turn(
     """
     idem_done = False
     user_email = current_user.email or current_user.username
+    # #4538: a pulled /chat ends through the terminal fan-out, so its caller
+    # can be woken; the call's own word on that is kept for the row. (A push
+    # /chat never wakes and keeps nothing.)
+    # #4818: read once, for both the terms and the receipt below.
+    no_return = await asyncio.to_thread(_no_return_path, current_user, x_source_agent, name)
+    wake_terms = caller_wake_service.call_terms(request, sync=True, no_return_path=no_return)
+    if wake_terms and x_source_agent and x_source_agent != name:
+        await asyncio.to_thread(
+            caller_wake_service.record_call_terms, name, task_execution_id, wake_terms)
     try:
         start_time = datetime.utcnow()
         cached_uuid = None if isolated_session else db.get_chat_session_claude_id(session.id)
@@ -1564,6 +1704,9 @@ async def run_pulled_chat_turn(
             # meanwhile is used; a turn still running gets the /task receipt.
             from services.task_execution_service import result_from_execution_row
 
+            # #4538: the wait is over for the caller; flip before the read.
+            await asyncio.to_thread(
+                caller_wake_service.caller_stopped_waiting, name, execution_id)
             row_result = result_from_execution_row(execution_id)
             if row_result is not None and row_result.status in _SYNC_BACKLOG_TERMINAL:
                 result = row_result
@@ -1582,7 +1725,9 @@ async def run_pulled_chat_turn(
                     "async_mode": True,
                     # ent#1102: the one /chat answer that is a receipt rather
                     # than the reply, so it carries the wake verdict too.
-                    **_wake_on_ending_receipt(x_source_agent, name),
+                    **_wake_on_ending_receipt(
+                        x_source_agent, name, declined=_wake_declined(request),
+                        no_return_path=no_return),
                 }
                 idempotency_service.complete(idem, execution_id, receipt)
                 idem_done = True
@@ -1875,6 +2020,7 @@ async def run_async_task(
     images: Optional[list] = None,
     dispatch_gate_checked: bool = False,
     triggered_by_override: Optional[str] = None,
+    expected_form: Optional[str] = None,
 ):
     """
     Async /task background wrapper (issue #95).
@@ -1934,6 +2080,7 @@ async def run_async_task(
             # and every enqueue into the backlog happens after a gate check.
             gate_checked=True,
             max_turns=request.max_turns,  # #2328: the caller's per-task turn cap
+            expected_form=expected_form,  # #1512: an approved run's frozen form
         )
 
         execution_time_ms = int((datetime.utcnow() - start_time).total_seconds() * 1000)
@@ -2048,7 +2195,7 @@ async def finalize_self_task(
     *,
     is_self_task,
     self_task_activity_id,
-    agent_name,
+    agent_name: str,
     request,
     result,
     execution_id,
@@ -2244,18 +2391,23 @@ async def process_task_file_uploads(*, request, name, container, current_user) -
 async def create_task_execution_and_activities(
     *,
     request,
-    name,
+    name: str,
     current_user,
     x_source_agent,
     triggered_by,
     is_self_task,
     idem,
     chain_depth=None,
+    wake_terms=None,
 ):
     """Create the execution record (#95/#96), attach the idempotency claim, and
     track the collaboration / self-task activity (mirrors the /chat pattern).
     Returns (execution_id, subscription_id, collaboration_activity_id,
-    self_task_activity_id)."""
+    self_task_activity_id).
+
+    ``wake_terms`` (#4538, ``caller_wake_service.call_terms``) is what the call
+    said about its own wake. It is kept for the new row before anything can run
+    it, and only for an agent's call to another agent: nobody else is woken."""
     # SUB-004: subscription snapshot at creation time (best-effort).
     try:
         subscription_id = db.get_agent_subscription_id(name)
@@ -2304,6 +2456,11 @@ async def create_task_execution_and_activities(
         execution, principal=current_user,
         requested_project_id=getattr(request, "project_id", None))
     idempotency_service.attach_execution(idem, execution_id)
+    wake_declined = False
+    if wake_terms and x_source_agent and not is_self_task:
+        await asyncio.to_thread(
+            caller_wake_service.record_call_terms, name, execution_id, wake_terms)
+        wake_declined = wake_terms.get("declined") is True
 
     collaboration_activity_id = None
     self_task_activity_id = None
@@ -2361,6 +2518,8 @@ async def create_task_execution_and_activities(
                     "message_preview": request.message[:100],
                     "execution_id": execution_id,
                     "parallel_mode": True,
+                    # #4538: the caller declined this run's wake.
+                    **({"wake": "declined"} if wake_declined else {}),
                 },
             )
 
@@ -2491,11 +2650,17 @@ async def _acquire_task_capacity(
     subscription_id,
     x_source_agent,
     idem,
+    script_door=False,
 ):
     """Pre-acquire the /task capacity slot (queue_persistent overflow) shared by
     the async and sync branches. On a deny it releases the idempotency claim and
     raises a ChatDispatchError (429 capacity-full / 503 circuit / 410 ephemeral).
-    Returns (cap_result, effective_timeout)."""
+    Returns (cap_result, effective_timeout).
+
+    ``script_door`` (#1512, trinity#5252 review item 3): a pull pilot's script
+    call (`script_playbook_service.pilot_door_form`). It takes a push slot with
+    ``reject`` and no overflow, as the runner itself does — never the worker's
+    queue, which would hand the call to the model."""
     capacity = get_capacity_manager()
     max_parallel_tasks = db.get_max_parallel_tasks(name)
     cb_enabled = dispatch_breaker_active(name)  # #526: combined global + per-agent gate
@@ -2503,6 +2668,12 @@ async def _acquire_task_capacity(
     if effective_timeout is None:
         effective_timeout = db.get_execution_timeout(name)
 
+    # An if/else over two literals, not a ternary, so the producer census in
+    # test_2048_pull_pilot_reach.py still reads this module's policies.
+    if script_door:
+        overflow_policy = "reject"
+    else:
+        overflow_policy = "queue_persistent"
     try:
         cap_result = await capacity.acquire(
             agent_name=name,
@@ -2510,9 +2681,9 @@ async def _acquire_task_capacity(
             max_concurrent=max_parallel_tasks,
             message_preview=request.message[:100] if request.message else "",
             timeout_seconds=effective_timeout,
-            overflow_policy="queue_persistent",
+            overflow_policy=overflow_policy,
             breaker_enabled=cb_enabled,
-            overflow_payload=PersistentTaskPayload(
+            overflow_payload=None if script_door else PersistentTaskPayload(
                 request=request,
                 effective_timeout=effective_timeout,
                 user_id=user_id,
@@ -2533,8 +2704,8 @@ async def _acquire_task_capacity(
                 status=TaskExecutionStatus.FAILED,
                 result=ExecutionResult(
                     error=(
-                        f"Agent at capacity ({max_parallel_tasks}/{max_parallel_tasks} parallel tasks running) "
-                        f"and backlog is full"
+                        f"Agent at capacity ({max_parallel_tasks}/{max_parallel_tasks} parallel tasks running)"
+                        + ("" if script_door else " and backlog is full")
                     ),
                 ),
             )
@@ -2542,8 +2713,9 @@ async def _acquire_task_capacity(
         raise ChatDispatchError(
             429,
             (
-                f"Agent '{name}' is at capacity ({max_parallel_tasks} parallel tasks) "
-                f"and its backlog is full. Try again later."
+                f"Agent '{name}' is at capacity ({max_parallel_tasks} parallel tasks)"
+                + ("" if script_door else " and its backlog is full")
+                + ". Try again later."
             ),
             headers=_error_code_headers(TaskExecutionErrorCode.CAPACITY),  # #2919
         )
@@ -2602,7 +2774,8 @@ def stored_error(snapshot) -> Optional[dict]:
 def _map_task_failure(name, result, *, idem):
     """Shared /task failure translation (#679): a non-success terminal maps to
     422 (turn limit, #3988) / 429 (at-capacity) / 504 (timed out) / 400 (model
-    refused, #3012) / 503. Raises ChatDispatchError.
+    refused, #3012) / 403 (turn refused, ent#926) / 502 (turn check
+    unavailable, ent#978) / 503. Raises ChatDispatchError.
 
     #3988: the turn limit answers 422 — the agent's own status — and always
     carries ``X-Trinity-Error-Code: max_turns``, which is what tells it apart
@@ -2642,7 +2815,8 @@ def _map_task_failure(name, result, *, idem):
             # the MCP client reads as its own wait running out.
             raise ChatDispatchError(422, result.error, headers=code_headers)
         idempotency_service.fail(idem)
-        if "at capacity" in (result.error or "") or getattr(
+        words = failure_words(result)  # #1512: never a script's own output
+        if "at capacity" in words or getattr(
             getattr(result, "error_code", None), "value", None
         ) == TaskExecutionErrorCode.CAPACITY.value:
             # #2919: the capacity rejection carries no code, so `capacity`
@@ -2653,8 +2827,14 @@ def _map_task_failure(name, result, *, idem):
                 429, f"Agent '{name}' is at capacity. Try again later.",
                 headers=code_headers or _error_code_headers(TaskExecutionErrorCode.CAPACITY),
             )
-        elif "timed out" in (result.error or ""):
-            raise ChatDispatchError(504, result.error, headers=code_headers)
+        elif "timed out" in words:
+            # #4891: the run exists (failed, transcript kept), so the answer
+            # names it; without the id the caller had no handle to read it by.
+            # Still a plain string with "timed out" in it, as readers expect.
+            _eid = getattr(result, "execution_id", None)
+            _detail = (f"{result.error} (execution {_eid})"
+                       if isinstance(_eid, str) and _eid else result.error)
+            raise ChatDispatchError(504, _detail, headers=code_headers)
         elif getattr(getattr(result, "error_code", None), "value", None) == (
             TaskExecutionErrorCode.MODEL_UNSUPPORTED.value
         ):
@@ -2666,6 +2846,11 @@ def _map_task_failure(name, result, *, idem):
         ):
             # ent#926: same 403 as the /chat path — a refusal, never retried.
             raise ChatDispatchError(403, result.error, headers=code_headers)
+        elif getattr(getattr(result, "error_code", None), "value", None) == (
+            TaskExecutionErrorCode.TURN_CHECK_UNAVAILABLE.value
+        ):
+            # ent#978: same 502 and words as the /chat path — the turn did not start.
+            raise ChatDispatchError(502, TURN_CHECK_UNAVAILABLE_MESSAGE, headers=code_headers)
         else:
             raise ChatDispatchError(
                 503,
@@ -2674,7 +2859,29 @@ def _map_task_failure(name, result, *, idem):
             )
 
 
-def _wake_on_ending_receipt(x_source_agent, target_name) -> dict:
+def _wake_declined(request) -> bool:
+    """#4538: the call itself declined its wake. Only a real ``False`` does."""
+    return getattr(request, "wake", None) is False
+
+
+def _no_return_path(current_user, x_source_agent, target_name) -> bool:
+    """#4818: whether the turn this call came from has no way to hear of
+    anything after it ends (``caller_wake_service.no_return_path``), read off
+    the same link the callee row records. False with no agent caller or on a
+    self-call, which are woken by nobody anyway. Database reads: call it
+    through a thread, once per dispatch, and hand the one answer to both the
+    call terms and the receipt — two reads could disagree."""
+    if not x_source_agent or x_source_agent == target_name:
+        return False
+    try:
+        link = turn_tier_service.turn_origin_execution_id(db, current_user)
+    except Exception:  # noqa: BLE001 — unknown is the old receipt and wake
+        return False
+    return caller_wake_service.no_return_path(x_source_agent, link)
+
+
+def _wake_on_ending_receipt(x_source_agent, target_name, *, declined=False,
+                            no_return_path=False) -> dict:
     """ent#1102: what a RECEIPT tells the delegating caller about its wake.
 
     A receipt is the one answer that is not the answer, so it is the moment the
@@ -2691,9 +2898,24 @@ def _wake_on_ending_receipt(x_source_agent, target_name) -> dict:
     worse than silence. A policy that cannot be read is also silence rather
     than a promise: ``resolve`` already fails closed, and a receipt that says
     ``on_ending`` and then goes quiet costs exactly what ent#1102 removed.
+
+    ``declined`` (#4538): the call said ``wake: false``. That is its own layer,
+    ``source: "call"``, answered before the policy is read: the receipt
+    confirms the caller's choice whatever the owner's switch says.
+
+    ``no_return_path`` (#4818): the call came from a turn whose caller nothing
+    reaches after the turn (a public-link visitor, a paid or an inbound A2A
+    call), and its wake is not run. Its own layer, ``source: "conversation"``,
+    answered after the caller's own decline and before the policy: with the
+    switch off the agent must still read the result in its turn rather than
+    set a reminder whose turn cannot reach the visitor either.
     """
     if not x_source_agent or x_source_agent == target_name:
         return {}
+    if declined:
+        return {"wake_on_ending": {"effective": False, "source": "call"}}
+    if no_return_path:
+        return {"wake_on_ending": {"effective": False, "source": "conversation"}}
     try:
         verdict = wake_policy.resolve(x_source_agent)
     except Exception:  # noqa: BLE001 — a receipt never fails over its own footnote
@@ -2720,9 +2942,12 @@ async def _dispatch_async(
     image_data,
     idem,
     x_source_agent,
+    no_return_path=False,
 ):
     """Async branch (#95): pre-acquire capacity, then either report queued-202 or
     spawn the background task and report accepted-202."""
+    script_form = await script_playbook_service.pilot_door_form(
+        name, request.message, triggered_by=triggered_by)
     cap_result, _effective_timeout = await _acquire_task_capacity(
         mode_label="Task Async",
         name=name,
@@ -2737,6 +2962,7 @@ async def _dispatch_async(
         subscription_id=subscription_id,
         x_source_agent=x_source_agent,
         idem=idem,
+        script_door=script_form is not None,
     )
 
     if cap_result.state == "queued_persistent":
@@ -2771,7 +2997,8 @@ async def _dispatch_async(
             **_queue_wait_fields(name, execution_id, pull=cap_result.pull),
             # ent#1102: a queued receipt is a receipt — the caller needs the
             # wake verdict here exactly as it does on `accepted`.
-            **_wake_on_ending_receipt(x_source_agent, name),
+            **_wake_on_ending_receipt(x_source_agent, name, declined=_wake_declined(request),
+                                      no_return_path=no_return_path),
         }
         idempotency_service.complete(idem, execution_id, _queued_payload)
         return _queued_payload
@@ -2804,6 +3031,7 @@ async def _dispatch_async(
             triggered_by_override=(
                 RESERVED_EVENT_TRIGGER if reserved_event_dispatch else None
             ),  # #1578 recursion-break
+            expected_form=script_form,  # #1512: a pilot's script call, frozen at its door
         )
     )
     bg_task.add_done_callback(_on_task_done)
@@ -2819,16 +3047,22 @@ async def _dispatch_async(
         "async_mode": True,
         # ent#1102: whether a turn is coming when this run ends, and which
         # layer decided. Absent when there is no caller to wake.
-        **_wake_on_ending_receipt(x_source_agent, name),
+        **_wake_on_ending_receipt(x_source_agent, name, declined=_wake_declined(request),
+                                  no_return_path=no_return_path),
     }
     idempotency_service.complete(idem, execution_id, _accepted_payload)
     return _accepted_payload
 
 
-async def _dispatch_sync_backlog(*, name, execution_id, sync_effective_timeout, idem, pull=False):
+async def _dispatch_sync_backlog(*, name, execution_id, sync_effective_timeout, idem, pull=False,
+                                 x_source_agent=None, declined=False, no_return_path=False):
     """Sync backlog long-poll (#498): wait for the drain terminal, or reconstruct
     a minimal result from the row (non-drain terminal flip), translate failure,
     and build the response. Side effects were handled inside the drain — not repeated.
+
+    ``x_source_agent`` / ``declined`` / ``no_return_path`` are what the
+    ``queued_timeout`` receipt needs for its wake verdict (#4818): that receipt
+    is stored, and a replay answers with it.
     """
     sync_wait_cap = 2 * sync_effective_timeout
     # #3625: a pull pilot always queues; "at capacity" only on a push overflow.
@@ -2848,6 +3082,10 @@ async def _dispatch_sync_backlog(*, name, execution_id, sync_effective_timeout, 
         # exits that left the idempotency claim `in_flight` for its 24h TTL.
         wait_payload = None
         timed_out = True
+        # #4538: this handler stopped holding the call open, so the caller's
+        # wait ends here — before the row is read: a terminal that lands in
+        # between is a wake beside the inline answer, never a lost wake.
+        await asyncio.to_thread(caller_wake_service.caller_stopped_waiting, name, execution_id)
 
     if wait_payload is not None and wait_payload.get("result") is not None:
         result = wait_payload["result"]
@@ -2889,6 +3127,12 @@ async def _dispatch_sync_backlog(*, name, execution_id, sync_effective_timeout, 
                     f"running; poll GET /api/agents/{name}/executions/{execution_id}."
                 ),
                 "async_mode": True,
+                # ent#1102/#4818: a receipt, so it carries the wake verdict as
+                # the async and the pulled /chat receipts do. The wait just
+                # ended (`caller_stopped_waiting`), so the wake now stands
+                # unless declined or there is no return path.
+                **_wake_on_ending_receipt(x_source_agent, name, declined=declined,
+                                          no_return_path=no_return_path),
             }
             idempotency_service.complete(idem, execution_id, receipt)
             raise ChatDispatchError(504, receipt["message"])
@@ -2907,6 +3151,7 @@ async def _dispatch_sync_backlog(*, name, execution_id, sync_effective_timeout, 
             session_id=row.claude_session_id,
             error=error,
             error_code=error_code,
+            script_run=isinstance(getattr(row, "script_run", None), str),  # #1512
             raw_response={
                 "response": row.response or "",
                 "cost": row.cost,
@@ -2940,6 +3185,7 @@ async def _dispatch_sync_immediate(
     image_data,
     idem,
     x_source_agent,
+    expected_form=None,
 ):
     """Sync immediate path (EXEC-024): delegate to the single applier
     (task_execution_service.execute_task), complete the collaboration activity,
@@ -2965,6 +3211,7 @@ async def _dispatch_sync_immediate(
         dispatch_gate_checked=True,  # #526: router already gated at acquire()
         gate_checked=True,  # ent#751: the /task admission seam ran the skill gate
         max_turns=request.max_turns,  # #2328: the caller's per-task turn cap
+        expected_form=expected_form,  # #1512: a pilot's script call, frozen at its door
     )
 
     if collaboration_activity_id:
@@ -2982,6 +3229,17 @@ async def _dispatch_sync_immediate(
     _map_task_failure(name, result, idem=idem)
 
     response_data = result.raw_response
+    if "response" not in (response_data or {}):
+        # #1512 (trinity#5252 review, item 1): a script playbook's terminal has
+        # no agent response body, so answer from the result itself, in the
+        # shape the backlog long-poll reconstructs from the row.
+        response_data = {
+            **(response_data or {}),
+            "response": result.response or "",
+            "cost": result.cost,
+            "execution_id": execution_id,
+            "claude_session_id": result.session_id,
+        }
 
     # Persist to chat session if requested (#1444: guarded on SUCCESS).
     if request.save_to_session:
@@ -3018,9 +3276,12 @@ async def _dispatch_sync(
     image_data,
     idem,
     x_source_agent,
+    no_return_path=False,
 ):
     """Sync branch (#498): pre-acquire; on immediate admit run the single
     applier, else long-poll the backlog drain."""
+    script_form = await script_playbook_service.pilot_door_form(
+        name, request.message, triggered_by=triggered_by)
     cap_result, sync_effective_timeout = await _acquire_task_capacity(
         mode_label="Task Sync",
         name=name,
@@ -3035,6 +3296,7 @@ async def _dispatch_sync(
         subscription_id=subscription_id,
         x_source_agent=x_source_agent,
         idem=idem,
+        script_door=script_form is not None,
     )
 
     if cap_result.state != "admitted":
@@ -3044,6 +3306,9 @@ async def _dispatch_sync(
             sync_effective_timeout=sync_effective_timeout,
             idem=idem,
             pull=cap_result.pull,
+            x_source_agent=x_source_agent,
+            declined=_wake_declined(request),
+            no_return_path=no_return_path,
         )
     return await _dispatch_sync_immediate(
         request=request,
@@ -3056,6 +3321,7 @@ async def _dispatch_sync(
         image_data=image_data,
         idem=idem,
         x_source_agent=x_source_agent,
+        expected_form=script_form,
     )
 
 
@@ -3078,6 +3344,14 @@ async def dispatch_parallel_task(
     to 200/409); raises ChatDispatchError for the HTTP error cases. The router
     keeps the resume-validation + #1068 timeout guards ahead of this call (their
     order + the redis-via-router #1068 helper are boundary concerns — RD10)."""
+    # #4818: whether the turn this call came from can hear of anything after
+    # it ends — read once (a primary-key read), for both the terms and the
+    # receipt.
+    no_return = await asyncio.to_thread(_no_return_path, current_user, x_source_agent, name)
+    # #4538: what the call says about its own wake, stamped before anything
+    # else — the caller's wait runs from its send, not from the row's insert.
+    wake_terms = caller_wake_service.call_terms(
+        request, sync=not request.async_mode, no_return_path=no_return)
     derivation = derive_source_and_trigger(
         name=name,
         x_source_agent=x_source_agent,
@@ -3205,6 +3479,7 @@ async def dispatch_parallel_task(
         is_self_task=derivation.is_self_task,
         idem=idem,
         chain_depth=chain_depth,
+        wake_terms=wake_terms,
     )
     # trinity-enterprise#752: clear the run the agent receives for the skills
     # it was self-approved for (the in-container hook's clearance), + audit.
@@ -3228,6 +3503,7 @@ async def dispatch_parallel_task(
             image_data=image_data,
             idem=idem,
             x_source_agent=x_source_agent,
+            no_return_path=no_return,
         )
     return await _dispatch_sync(
         request=request,
@@ -3242,6 +3518,7 @@ async def dispatch_parallel_task(
         image_data=image_data,
         idem=idem,
         x_source_agent=x_source_agent,
+        no_return_path=no_return,
     )
 
 
@@ -3349,6 +3626,49 @@ async def _cancel_queued_if_queued(
                 await on_ended("cancelled_while_queued")
             return {"status": "cancelled_while_queued", "execution_id": execution_id}
     return None
+
+
+async def _cancel_pending_retry(
+    name, execution_id, task_execution_id, current_user, actor_kind="operator",
+    on_ended=None,
+):
+    """trinity-enterprise#1480: end a scheduled run that waits on its retry
+    (``pending_retry`` with ``retry_scheduled_at`` set). CANCELLED, the retry
+    time cleared; the scheduler runs nothing for the row when its trigger
+    fires. Returns None when the row is not a waiting retry of this agent — a
+    retry the scheduler has already taken is the retry's own row's to end."""
+    eid = task_execution_id or execution_id
+    try:
+        row = await asyncio.to_thread(db.get_execution, eid)
+    except Exception:
+        row = None
+    if (
+        not row
+        or row.status != TaskExecutionStatus.PENDING_RETRY
+        or getattr(row, "agent_name", None) != name
+    ):
+        return None
+    if not await asyncio.to_thread(
+        db.cancel_pending_retry_execution, eid, reason="Cancelled by user while waiting to retry",
+    ):
+        return None
+    await activity_service.close_execution_activity(
+        eid, TaskExecutionStatus.CANCELLED, error="Cancelled by user while waiting to retry",
+    )
+    await _record_cancel_event(
+        name,
+        current_user,
+        eid,
+        details={
+            "execution_id": execution_id,
+            "task_execution_id": task_execution_id,
+            "status": "cancelled_pending_retry",
+            "actor_kind": actor_kind,
+        },
+    )
+    if on_ended is not None:
+        await on_ended("cancelled_pending_retry")
+    return {"status": "cancelled_pending_retry", "execution_id": execution_id}
 
 
 # #4475: one audit row per ended turn. The CANCELLED CAS cannot decide it:
@@ -3660,6 +3980,17 @@ async def terminate_execution(
     if queued is not None:
         return queued
 
+    # ent#1480: a scheduled run waiting on its retry is ended here — the agent
+    # does not know it (it would 404), and the scheduler's trigger would still
+    # run the retry. Before the container gate: a stopped agent's waiting retry
+    # can be ended too.
+    waiting = await _cancel_pending_retry(
+        name, execution_id, task_execution_id, current_user, actor_kind=actor_kind,
+        on_ended=on_ended,
+    )
+    if waiting is not None:
+        return waiting
+
     # #2433: parked in the backend agent-call queue? The agent has never heard
     # of it (it would 404), so cancel it HERE: flag the dispatcher (this worker
     # or, via the cross-worker cancel key, the one that owns it) so the grant
@@ -3672,6 +4003,15 @@ async def terminate_execution(
     if parked is not None:
         return parked
 
+    # #1512: a script playbook run is not in the agent's process registry
+    # (the agent would 404); it is ended through the runner's terminate arm.
+    script = await _terminate_script_run(
+        name, execution_id, task_execution_id, current_user, actor_kind=actor_kind,
+        on_ended=on_ended,
+    )
+    if script is not None:
+        return script
+
     container = get_agent_container(name)
     if not container:
         raise ChatDispatchError(404, "Agent not found")
@@ -3682,6 +4022,47 @@ async def terminate_execution(
         name, execution_id, task_execution_id, current_user, actor_kind=actor_kind,
         on_ended=on_ended,
     )
+
+
+async def _terminate_script_run(
+    name, execution_id, task_execution_id, current_user, actor_kind="operator",
+    on_ended=None,
+):
+    """#1512: end a script playbook run — the row of THIS agent with
+    `script_run` set. Returns None for any other row (the arms below apply).
+    `script_playbook_service.terminate` kills the run's processes and settles
+    CANCELLED through the one-terminal claim and `apply_result`; a run that
+    already ended keeps its terminal (`already_finished`)."""
+    eid = task_execution_id or execution_id
+    if not eid:
+        return None
+    # The script record first: a model row stops here, before any other read,
+    # so its terminate path makes the same reads it made before this arm.
+    try:
+        record = await asyncio.to_thread(db.get_execution_script_run, eid)
+    except Exception:  # noqa: BLE001 — unreadable: the agent arm decides
+        return None
+    # The record is a dict for a script row and None for a model row; anything
+    # else is not proof of a script run.
+    if not isinstance(record, dict):
+        return None
+    try:
+        row = await asyncio.to_thread(db.get_execution, eid)
+    except Exception:  # noqa: BLE001
+        return None
+    if row is None or getattr(row, "agent_name", None) != name:
+        return None
+    won = await script_playbook_service.terminate(name, eid)
+    await _close_dispatch_activity_cancelled(eid, won)
+    if not won:
+        return {"status": "already_finished", "execution_id": execution_id}
+    await _record_cancel_event(
+        name, current_user, eid,
+        details={"execution_id": execution_id, "task_execution_id": task_execution_id,
+                 "status": "terminated", "actor_kind": actor_kind, "script_run": True},
+    )
+    await _audit_terminate_once(name, eid, on_ended, "terminated")
+    return {"status": "terminated", "execution_id": execution_id}
 
 
 async def _cancel_inflight_if_parked(

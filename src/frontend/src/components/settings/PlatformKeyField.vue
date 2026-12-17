@@ -31,6 +31,17 @@
     >
       {{ statusText }}
     </p>
+    <!-- trinity-enterprise#1320: why the mail relay is not sending for this
+         install, in the words of the module that registered it. The page words
+         nothing; with no relay (an open-source build) there is no line. -->
+    <p
+      v-if="relayWithheld"
+      class="text-[12.5px] text-status-warning-700 dark:text-status-warning-300"
+      role="status"
+      data-testid="platform-key-resend-relay-withheld"
+    >
+      {{ relayWithheld }}
+    </p>
 
     <form class="space-y-2" @submit.prevent="checkAndSave">
       <BaseInput
@@ -126,6 +137,10 @@ const LINK_CLASS =
 const store = usePlatformKeysStore()
 const p = computed(() => KEY_PROVIDERS[props.provider])
 const status = computed(() => store.status?.[props.provider])
+const relayWithheld = computed(() => {
+  const reason = props.provider === 'resend' ? status.value?.relay_withheld : null
+  return typeof reason === 'string' && reason.trim() ? reason : ''
+})
 
 const key = ref('')
 const fromAddress = ref('')

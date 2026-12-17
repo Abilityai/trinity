@@ -346,6 +346,8 @@ const ACT_AS =
   "self-acting (resolveActingAgent): an agent or system key acts as itself and an agent_name naming another agent is refused; a user key's agent_name rides X-Trinity-Act-As-Agent, which the backend admits only for an admin's user key and holds to that one agent (dependencies.admit_act_as / get_self_acting_agent / assert_own_agent, trinity-enterprise#1024)";
 const PROJECT_KEY =
   "routed by the key's scope (trinity-enterprise#1322): an agent key acts as itself on /api/enterprise/projects/agent/* and an agent_name naming another agent is refused; a person's user key acts as that person on the Workspace routes, with their Workspace permissions; listed to no other scope (projectToolAccess)";
+const TERMINATE_MANAGE_TIER =
+  "backend fence: chat.py terminate_agent_execution — get_authorized_agent plus agent_may_reach(manage=True): an agent key ends runs on itself or an agent it spawned, never through a permission edge; a shared person only their own turns (ent#875); uniform 404 (trinity-enterprise#1480). An `enforce` row would admit an edge peer the route refuses";
 const LOOP_RESOLVE =
   "resolves the loop's agent (GET /api/loops/{id}) then checkAgentEdge; compound uniform denial (ent#628)";
 
@@ -358,14 +360,24 @@ export const TOOL_ACCESS_POLICY: Readonly<Record<string, ToolAccessPolicy>> = {
   // --- agents.ts ---
   list_agents: { kind: "in-tool", how: AGENTS_INLINE },
   get_agent: { kind: "enforce", param: "name" },
+  // trinity-enterprise#1512: run limits. The read is the GET /guardrails access tier;
+  // the set's route keeps the guardrails gate (a person, or an agent holding
+  // agents.manage on a sibling), and the tool is listed to a person's user key only.
+  get_agent_run_limits: { kind: "enforce", param: "agent_name" },
+  set_agent_run_limits: { kind: "baselined", owner: PERSON_ONLY },
   get_agent_info: { kind: "in-tool", how: AGENTS_INLINE },
   get_agent_compatibility_report: { kind: "in-tool", how: AGENTS_INLINE },
   create_agent: { kind: "none", why: "creates the agent; `name` is the new agent's name, not a target" },
   rename_agent: { kind: "baselined", owner: PERSON_ONLY },
   delete_agent: { kind: "enforce", param: "name" },
+  // trinity-enterprise#1486: a deleted agent is in no one's reach, so the agent check cannot apply; the admin
+  // recovery routes are require_admin, and both tools are hidden from agent sessions (canAccess).
+  list_deleted_agents: { kind: "none", why: "no agent target; " + KEY_ADMIN_ONLY },
+  recover_agent: { kind: "baselined", owner: KEY_ADMIN_ONLY },
   start_agent: { kind: "enforce", param: "name" },
   stop_agent: { kind: "enforce", param: "name" },
   list_templates: { kind: "none", why: "no agent target" },
+  list_runtimes: { kind: "none", why: "no agent target" },
   get_credential_status: { kind: "enforce", param: "name" },
   inject_credentials: { kind: "baselined", owner: PERSON_ONLY },
   export_credentials: { kind: "baselined", owner: PERSON_ONLY },
@@ -433,6 +445,8 @@ export const TOOL_ACCESS_POLICY: Readonly<Record<string, ToolAccessPolicy>> = {
   toggle_agent_schedule: { kind: "in-tool", how: SCHEDULES_GATE },
   trigger_agent_schedule: { kind: "in-tool", how: SCHEDULES_GATE },
   get_schedule_executions: { kind: "in-tool", how: SCHEDULES_GATE },
+  get_agent_autonomy: { kind: "in-tool", how: SCHEDULES_GATE },
+  set_agent_autonomy: { kind: "baselined", owner: PERSON_ONLY },
   // --- tags.ts ---
   list_tags: { kind: "none", why: "no agent target" },
   get_agent_tags: { kind: "enforce", param: "agent_name" },
@@ -490,6 +504,7 @@ export const TOOL_ACCESS_POLICY: Readonly<Record<string, ToolAccessPolicy>> = {
   get_execution_result: { kind: "in-tool", how: EXECUTIONS_GATE },
   get_fan_out_result: { kind: "in-tool", how: EXECUTIONS_GATE },
   get_agent_activity_summary: { kind: "in-tool", how: EXECUTIONS_GATE },
+  cancel_execution: { kind: "baselined", owner: TERMINATE_MANAGE_TIER },
   search_executions: {
     kind: "baselined",
     owner:
@@ -601,6 +616,32 @@ export const TOOL_ACCESS_POLICY: Readonly<Record<string, ToolAccessPolicy>> = {
   decide_project_runs: { kind: "baselined", owner: PERSON_ONLY },
   propose_project_changes: { kind: "baselined", owner: "trinity-enterprise#1089: projects/proposals.py — the agent's primary approves (ent#816 first answer wins) + the agent owner's consent ask" },
   propose_project_plan: { kind: "baselined", owner: "trinity-enterprise#1234: projects/plan.py — the steward only; its primary who may change the project approves once, through the proposals path" },
+  // --- declared_workflows.ts (trinity-enterprise#1550) ---
+  list_declared_workflows: { kind: "in-tool", how: "door by key scope (user or agent, allow-list) — a workflow or run id; the backend answers an agent key only for a workflow it is a station of, one uniform 404 otherwise (trinity-enterprise#1550)" },
+  get_declared_workflow: { kind: "in-tool", how: "door by key scope (user or agent, allow-list) — a workflow or run id; the backend answers an agent key only for a workflow it is a station of, one uniform 404 otherwise (trinity-enterprise#1550)" },
+  list_workflow_runs: { kind: "in-tool", how: "door by key scope (user or agent, allow-list) — a workflow or run id; the backend answers an agent key only for a workflow it is a station of, one uniform 404 otherwise (trinity-enterprise#1550)" },
+  get_workflow_run: { kind: "in-tool", how: "door by key scope (user or agent, allow-list) — a workflow or run id; the backend answers an agent key only for a workflow it is a station of, one uniform 404 otherwise (trinity-enterprise#1550)" },
+  declare_workflow: { kind: "baselined", owner: PERSON_ONLY },
+  save_workflow_version: { kind: "baselined", owner: PERSON_ONLY },
+  approve_workflow_station: { kind: "baselined", owner: PERSON_ONLY },
+  reject_workflow_station: { kind: "baselined", owner: PERSON_ONLY },
+  withdraw_workflow_station: { kind: "baselined", owner: PERSON_ONLY },
+  start_workflow_run: { kind: "in-tool", how: "door by key scope (user or agent, allow-list) — a workflow id; the backend accepts an agent key only for a workflow a person named it a starter of, in the current agreed version, in a turn that is its owner's own and running now; one uniform 403 (`agent_not_a_starter`) for a workflow that does not name it or does not exist (trinity-enterprise#1655)" },
+  pause_workflow: { kind: "baselined", owner: PERSON_ONLY },
+  resume_workflow: { kind: "baselined", owner: PERSON_ONLY },
+  archive_workflow: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1655
+  restore_workflow: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1655
+  cancel_workflow_run: { kind: "baselined", owner: PERSON_ONLY },
+  retry_workflow_step: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1552
+  get_workflow_measures: { kind: "in-tool", how: "door by key scope (user or agent, allow-list) — a workflow slug; the backend answers an agent key only for a workflow it is a station of, one uniform 404 otherwise (trinity-enterprise#1554)" },
+  list_workflow_waiting: { kind: "in-tool", how: "door by key scope (user or agent, allow-list) — a workflow id or none; the backend answers an agent key only for workflows it is a station of with every email null, one uniform 404 otherwise (trinity-enterprise#1553)" },
+  approve_workflow_step: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1553
+  reject_workflow_step: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1553
+  set_workflow_limits: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1553
+  get_workflow_catalog: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1655
+  get_workflow_form: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1655
+  check_workflow: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1655
+  record_workflow_step_output: { kind: "baselined", owner: "trinity-enterprise#1550: assert_own_agent first, then the caller's platform-stamped acting turn must be the step's live execution (turn_not_live)" },
   // --- platform_files.ts ---
   list_platform_files: { kind: "in-tool", how: ACT_AS + " — a space id; the backend resolves the space's access for the calling agent on every call (uniform 404 otherwise) (ent#1237)" },
   read_platform_file: { kind: "in-tool", how: ACT_AS + " — a space id and a file name; the backend resolves the space's and the file's access for the calling agent on every call (ent#1237)" },
@@ -613,10 +654,13 @@ export const TOOL_ACCESS_POLICY: Readonly<Record<string, ToolAccessPolicy>> = {
   get_agent_capability_grants: { kind: "baselined", owner: GRANTS_OWNER_TIER },
   // --- member_progress.ts ---
   set_member_progress: { kind: "enforce", param: "agent_name" },
+  // ent#1424: names no agent; user-scoped keys only, and the backend answers only the owner's own key on a private instance.
+  ask_trinity_assistant: { kind: "none", why: "instance-level assistant turn; no agent target, user scope only (ent#1424)" },
   // --- connector.ts (connector / anonymous tiers) ---
   list_playbooks: { kind: "baselined", owner: CONNECTOR_SCOPE },
   run_playbook: { kind: "baselined", owner: CONNECTOR_SCOPE },
   ask: { kind: "baselined", owner: CONNECTOR_SCOPE },
+  get_result: { kind: "baselined", owner: CONNECTOR_SCOPE },
   // --- auth.ts (#848 inline auth, anonymous tier) ---
   request_login: { kind: "none", why: "no agent target" },
   verify_login: { kind: "none", why: "no agent target" },

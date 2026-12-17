@@ -75,12 +75,12 @@
     <div v-if="executions.length > 0" class="grid grid-cols-4 gap-3">
       <div class="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-3 py-2">
         <p class="text-[10px] text-gray-500 dark:text-gray-400 uppercase tracking-wide">Total</p>
-        <p class="text-base font-semibold text-gray-900 dark:text-white">{{ executions.length }}</p>
+        <p class="text-base font-semibold" :class="PLAIN_VALUE">{{ executions.length }}</p>
       </div>
       <div class="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-3 py-2">
         <p class="text-[10px] text-gray-500 dark:text-gray-400 uppercase tracking-wide">Success Rate</p>
-        <p class="text-base font-semibold" :class="successRate >= 90 ? 'text-status-success-600' : successRate >= 70 ? 'text-status-warning-600' : 'text-status-danger-600'">
-          {{ successRate }}%
+        <p class="text-base font-semibold" :class="successRate === null ? PLAIN_VALUE : successRate >= 90 ? 'text-status-success-600' : successRate >= 70 ? 'text-status-warning-600' : 'text-status-danger-600'">
+          {{ rateLabel(successRate) }}
         </p>
       </div>
       <div class="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-3 py-2">
@@ -98,7 +98,7 @@
       <!-- Model & Timeout Selectors -->
       <div class="flex items-center space-x-3 mb-3">
         <div class="flex-1">
-          <ModelSelector v-model="selectedModel" label="Model" compact />
+          <ModelSelector v-model="selectedModel" label="Model" placeholder="Default model" compact />
         </div>
         <div>
           <label class="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Timeout<span v-if="timeoutCapped" data-testid="task-timeout-cap" :title="`This agent's execution timeout caps every task at ${formatTimeout(agentTimeoutCap)}`"> · agent cap {{ formatTimeout(agentTimeoutCap) }}</span></label>
@@ -251,6 +251,8 @@
                   :self-approved="!!task.gate_self_approved"
                   :by-viewer="!!task.gate_self_approved_by_viewer"
                 />
+                <!-- #4281: a schedule run that did not have owner tier. -->
+                <RestrictedRunMarker :turn-integrity="task.turn_integrity" testid="task-run-restricted" />
                 <!-- Time -->
                 <span class="text-xs text-gray-500 dark:text-gray-400">
                   {{ formatRelativeTime(task.started_at) }}
@@ -571,8 +573,10 @@ import ModelSelector from './ModelSelector.vue'
 import LoadFailed from './LoadFailed.vue'
 import OwnRowsNote from './OwnRowsNote.vue'  // trinity-enterprise#875
 import ExecutionGateMarker from './skills/ExecutionGateMarker.vue'  // trinity-enterprise#754
+import RestrictedRunMarker from './RestrictedRunMarker.vue'  // #4281
 import { apiErrorMessage } from '../utils/apiError'
 import { isGateRefusal, pendingApprovalMessage } from '../utils/skillGate'
+import { finishedSuccessPercent, rateLabel } from '../utils/successRate'
 
 // Template ref for highlighted task element
 const highlightedTaskRef = ref(null)
@@ -626,7 +630,11 @@ const triggerFilter = ref('all') // Filter by triggered_by type (AUDIT-001)
 
 // Model selection (MODEL-001)
 const taskModelKey = computed(() => `trinity-task-model-${props.agentName}`)
-const selectedModel = ref(localStorage.getItem(`trinity-task-model-${props.agentName}`) || 'claude-sonnet-4-6')
+// #4757: empty by default — the task names no model and the backend resolves it
+// (the agent's own default, else the platform default, stepped down for an agent
+// whose Claude Code is too old to run it). A hard-coded id here would be sent
+// as an explicit model and bypass both.
+const selectedModel = ref(localStorage.getItem(`trinity-task-model-${props.agentName}`) || '')
 watch(selectedModel, (val) => {
   localStorage.setItem(taskModelKey.value, val)
 })
@@ -740,11 +748,11 @@ const allTasks = computed(() => {
 })
 
 // Computed stats (from server executions only)
-const successRate = computed(() => {
-  if (executions.value.length === 0) return 0
-  const successful = executions.value.filter(e => e.status === 'success').length
-  return Math.round((successful / executions.value.length) * 100)
-})
+// #5127: over the finished runs in the list (success or failed), null when
+// none has finished. A running or cancelled run is not a failure.
+const successRate = computed(() => finishedSuccessPercent(executions.value))
+// A tile value with no verdict colour: the run count, and a rate that is not there.
+const PLAIN_VALUE = 'text-gray-900 dark:text-white'
 
 const totalCost = computed(() => {
   return executions.value.reduce((sum, e) => sum + (e.cost || 0), 0)

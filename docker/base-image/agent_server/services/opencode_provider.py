@@ -486,9 +486,9 @@ def _unresolvable_base_url_reason(route_path: str) -> str:
         f"OpenCode provider 'ollama' has no base URL: "
         f"{provider_env_name(OLLAMA_PROVIDER_ID, 'BASE_URL')}, {ENV_BASE_URL} "
         f"and {ENV_PLATFORM_BASE_URL} are unset and no default gateway could "
-        f"be read from {route_path}. Set {ENV_BASE_URL} (e.g. "
-        "'http://10.0.0.5:11434') in the agent's "
-        ".env, or declare provider.ollama.options.baseURL in opencode.json."
+        f"be read from {route_path}. Set "
+        f"{provider_env_name(OLLAMA_PROVIDER_ID, 'BASE_URL')} (e.g. "
+        "'http://10.0.0.5:11434') in the agent's .env."
     )
 
 

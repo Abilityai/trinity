@@ -6,9 +6,7 @@
 3 tests/git_sync/test_s5_conflict_classifier.py
 9 tests/git_sync/test_s7_reserve_instance_id.py
 3 tests/test_audit_log_unit.py
-8 tests/test_cb_probe_execution_close.py
 6 tests/test_github_pat_propagation_unit.py
-1 tests/test_ip_rate_limit_fix.py
 2 tests/unit/test_agent_server_auto_sync.py
 1 tests/unit/test_agent_shared_files_migration.py
 2 tests/unit/test_audit_retention_prune.py
@@ -30,7 +28,7 @@
 6 tests/unit/test_inject_assigned_credentials.py
 1 tests/unit/test_jsonl_recovery.py
 1 tests/unit/test_login_rate_limit_split.py
-2 tests/unit/test_monitoring_dormant_skip.py
+1 tests/unit/test_monitoring_dormant_skip.py
 4 tests/unit/test_monitoring_router_signatures.py
 1 tests/unit/test_persistent_state_allowlist.py
 1 tests/unit/test_public_chat_context.py
@@ -49,7 +47,7 @@
 1 tests/unit/test_sync_state_db.py
 4 tests/unit/test_telegram_login_gate.py
 2 tests/unit/test_terminate_async_executor.py
-18 tests/unit/test_voice_tools.py
+12 tests/unit/test_voice_tools.py
 2 tests/unit/test_web_file_upload.py
 2 tests/unit/test_whatsapp_adapter.py
 1 tests/unit/test_ws_ticket_service.py

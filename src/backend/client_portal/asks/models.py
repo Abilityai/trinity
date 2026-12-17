@@ -100,6 +100,13 @@ class WorkspaceAsk(BaseModel):
     # addressee could already see that ask (`service._linked_request_id`).
     replaces: Optional[str] = None
     replaced_by: Optional[str] = None
+    # abilityai/trinity-enterprise#1367: an alert raised again — when the
+    # condition was FIRST raised and how many times (>= 2), the same two facts
+    # an operator reads, whoever the alert now reaches. They name no earlier
+    # ask (`replaces` keeps its own rule); `created_at` stays this copy's own
+    # filing time.
+    first_raised_at: Optional[str] = None
+    raise_count: Optional[int] = None
     # trinity-enterprise#901: which ending the agent authored — `replaced` |
     # `withdrawn` | None — derived once server-side from the raw row
     # (`ask_service.agent_ending_kind`), never inferred from `replaced_by`,
@@ -131,6 +138,12 @@ class WorkspaceAsk(BaseModel):
     # The same field carries `{"kind": "operators", "reason": …}` on a
     # `WorkspaceAskNotice`; ent#1135's room line reads it in this shape.
     destination: Optional[Dict[str, str]] = None
+    # trinity-enterprise#1437: what THIS viewer's answer will do, for the
+    # agent's owner or an admin signed in with their platform account only —
+    # `{"code": "approver", "option", "source", "reply"}` (the option that runs
+    # the proposal with owner-level access), `{"code": "limited", "reason"}` or
+    # `{"code": "no_wake"}`; None for everyone else and every ended ask.
+    approval_run: Optional[Dict[str, Any]] = None
 
 
 class WorkspaceAskNotice(BaseModel):

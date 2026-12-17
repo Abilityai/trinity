@@ -23,7 +23,7 @@ depends_on = None
 
 
 def upgrade() -> None:
-    from db.migrations import run_mcp_external_access_backfill
+    from db.migration_helpers import run_mcp_external_access_backfill
     from utils.helpers import utc_now_iso
 
     bind = op.get_bind()

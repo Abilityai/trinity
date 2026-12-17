@@ -22,6 +22,7 @@ from collections import defaultdict
 from database import db
 from services.docker_service import get_agent_container
 from services import memory_service
+from services import turn_tier_service
 from services.platform_prompt_service import (
     build_public_channel_caller_prompt,
     build_voice_capability_prompt,
@@ -283,6 +284,35 @@ def _assistant_sender_email(
         or message.metadata.get("is_group", False)
     )
     return None if is_shared_thread else verified_email
+
+
+def _matched_account(
+    adapter: ChannelAdapter,
+    message: NormalizedMessage,
+    agent_name: str,
+    is_group: bool,
+    verified_email: Optional[str],
+) -> Optional[int]:
+    """The account this channel turn is rated as, or None (abilityai/trinity-enterprise#1625).
+
+    Only a one-to-one conversation: never a group (``verified_email`` there is
+    the unlocker's) and never a Slack channel thread (``is_dm`` False, the
+    multi-participant shape ``_assistant_sender_email`` also refuses). The
+    adapter must vouch that the address names the sender
+    (``email_identifies_sender``), and the address must match an account with
+    access to the agent (``turn_tier_service.door_match``). Every channel goes
+    through the chat-link age rule: the link's ``verified_at`` the adapter put
+    on the message, and a message without one is never matched. A lookup that
+    fails raises: the caller refuses the turn.
+    """
+    if not verified_email or is_group or message.metadata.get("is_dm") is False:
+        return None
+    if adapter.email_identifies_sender(message, verified_email) is not True:
+        return None
+    return turn_tier_service.door_match(
+        db, agent_name, verified_email,
+        link_verified_at=message.metadata.get(ChannelAdapter.CHAT_LINK_VERIFIED_AT_KEY),
+    )
 
 
 def _agent_avatar_url(agent_name: str) -> Optional[str]:
@@ -860,6 +890,10 @@ class ChannelMessageRouter:
             public_allowed_tools = public_allowed_tools + [_VOICE_REPLY_TOOL]
 
         try:
+            # abilityai/trinity-enterprise#1625: decided here, after the access gate; a
+            # lookup that fails refuses the turn (the failure line below).
+            matched_user_id = _matched_account(adapter, message, agent_name, is_group, verified_email)
+
             # #3114: on a pull pilot the turn is queued under this channel
             # conversation's key and awaited here.
             from services.task_execution_service import dispatch_and_await_terminal
@@ -905,6 +939,10 @@ class ChannelMessageRouter:
                 # nothing else. Inert for completion reports: only the portal leg
                 # compares it (`channel_completion_report`).
                 source_channel_client=verified_email if (verified_email and not is_group) else None,
+                # abilityai/trinity-enterprise#1625: the account the verified sender
+                # matched, in a one-to-one conversation only. The turn is
+                # rated as that account; None stays a visitor.
+                source_matched_user_id=matched_user_id,
             )
 
             if result.status in ("failed", "cancelled"):
@@ -1150,7 +1188,7 @@ class ChannelMessageRouter:
             placeholder = "[User sent a voice message — voice transcription is not yet available]"
             if placeholder in message.text:
                 message = message.model_copy(update={"text": message.text.replace(placeholder, voice_text)})
-                logger.info(f"[ROUTER:{channel}] Voice transcribed: {voice_text[:100]}...")
+                logger.info(f"[ROUTER:{channel}] Voice transcribed ({len(voice_text)} chars)")
         return message
 
     async def _enforce_rate_limits(

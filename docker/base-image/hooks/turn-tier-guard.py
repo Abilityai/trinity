@@ -40,9 +40,27 @@ MCP servers the owner added (`.mcp.json`, plugins) are matched too: a
 filesystem or exec server is the shell by another name, so their tools follow
 the shell's line. The platform's own `trinity` server passes here; the backend
 fences it per route from the turn header the MCP server forwards.
+
+A schedule's runs are rated by its creator, and nobody is chatting in them
+(trinity#4281). For such a run the platform's answer also says why it is not
+the owner's (`cause`, the schedule's name, its creator, a `remedy` code), and
+the refusal says that instead of describing a chat. The text keys on `cause`,
+never on `kind`. An answer with no `cause` (any other turn, or a platform from
+before #4281) gets the text it always got.
+
+The owner may allow named commands for every turn (trinity-enterprise#1637).
+The container holds the list in a root-owned file; the platform's answer names
+the list's revision. In a turn with no shell, a `Bash` call that is exactly one
+allowed command (`command_allow_list.check`) runs, but only while the file's
+revision is the platform's: a copy that is missing, older or unreadable runs
+nothing. A line that tries to be an allowed command and breaks a rule is told
+the fix. While a list exists, the folders it runs from are owner tier for the
+file tools here (the same locks the Files API applies).
 """
 import json
 import os
+import re
+import stat
 import sys
 
 sys.path.insert(0, "/opt/trinity/hooks")
@@ -85,6 +103,21 @@ SHELL_VISITOR_OFF = (
     "This conversation comes from a channel or a public link, and the agent's owner "
     "has turned off running commands for those. Answer without the shell."
 )
+# trinity-enterprise#1318: a person seated on the agent, held back by the
+# owner's switch. The platform says so with `reason` on a share answer; the
+# words name no seat kind, so widening who is seated changes nothing here.
+SEAT_REACH_OFF = "seat_reach_off"
+SHELL_SEAT_REACH_OFF = (
+    "This turn is for a person seated on this agent, and the agent's owner has turned off "
+    "the agent working in full for them here, so running commands is owner-only. Answer "
+    "without the shell; the owner can turn it back on in the agent's Guardrails settings."
+)
+MCP_SEAT_REACH_OFF = (
+    "This turn is for a person seated on this agent, and the agent's owner has turned off "
+    "the agent working in full for them here, which includes the MCP servers the owner "
+    "added. Answer without them; the owner can turn it back on in the agent's Guardrails "
+    "settings."
+)
 MCP_OWNER_ONLY = (
     "This turn is for a person the agent is shared with, and the MCP servers the agent's "
     "owner added are owner-only (they can reach files and commands the agent's own tools "
@@ -99,11 +132,116 @@ OWNER_ONLY = (
     "This turn is for a person the agent is shared with, and that path is owner-only. "
     "Ask the agent's owner to do it."
 )
+# trinity-enterprise#1579: the agent's `scripts` folder, told in its own words.
+RUN_FOLDER = "run_folder"
+RUN_FOLDER_OWNER_ONLY = (
+    "This turn is for a person the agent is shared with, and the agent's scripts folder is "
+    "owner-only: it holds the scripts the agent runs. Ask the agent's owner to change it."
+)
+# trinity-enterprise#1637: commands the owner allows for every turn. Must equal
+# `command_allow_list.LIST_PATH` (unit-tested).
+ALLOW_LIST_PATH = "/opt/trinity/command-allow-list.json"
+REV_SHAPE = re.compile(r"[0-9a-f]{16}")
+LISTED_MAX = 5
+LISTED_ENTRY_MAX = 160
+COMMAND_LOCK = "allowed_command_folder"
+HIDDEN_LOCK = "allowed_command_hidden_path"
+HARD_LINKED = "hard_linked_file"
+COMMAND_FOLDER_OWNER_ONLY = (
+    "A command the owner allows for everyone depends on this, so only the owner changes it. "
+    "Ask the agent's owner."
+)
+HIDDEN_PATH_OWNER_ONLY = (
+    "While the owner allows commands for everyone, only the owner changes hidden files at the top "
+    "of the home. Ask the agent's owner."
+)
+ALLOWED_COMMANDS_FOLLOW = (
+    " The owner allows these commands in every turn: {listed}. Run one of them alone, by its "
+    "path, with plain arguments."
+)
+LIST_OUT_OF_DATE = (
+    "The owner's list of allowed commands is being updated on this agent, so no command can run "
+    "right now. Answer without it, and say the owner may need to restart the agent."
+)
+COMMAND_BACKGROUND = (
+    "An allowed command cannot run in the background in this turn. Run it normally and wait for "
+    "its output."
+)
+COMMAND_TOOL_OPTION = (
+    "This command was sent with an option that is not allowed in this turn (`{char}`). Run it "
+    "without."
+)
+# Why one line is not the allowed command, and the fix (`command_allow_list` codes).
+COMMAND_FIXES = {
+    "chain": ("Only one command can run here, and this line has more than one (`;`, `&&`, `||`, `|` "
+              "or `&`). Run the allowed command alone. Do not `cd` first: call it by its path, `{path}`."),
+    "redirect": ("Redirection (`<`, `>`) is not allowed in this command. Run it without; its output "
+                 "comes back to you."),
+    "dollar": ("A `$` is not allowed in this command. Write the value without `$` (for example "
+               "2,000,000 USD) and run it again."),
+    "backtick": "A backtick is not allowed in this command. Write the text without it and run it again.",
+    "backslash": "A backslash is not allowed in this command. Write the text without it and run it again.",
+    "control": ("Line breaks and tabs are not allowed in this command. Put the text on one line, with "
+                "spaces, and run it again."),
+    "assignment": ("Setting a variable before the command (`NAME=value`) is not allowed. Run the "
+                   "command alone."),
+    "unquoted": ("The character `{char}` must be inside quotes here. Put that argument in double "
+                 "quotes and run it again."),
+    "quote": ("The quotes in this command do not close. Put each argument in double quotes; if the "
+              "text has a double quote, use single quotes."),
+    "too_long": "This command is too long. Shorten the arguments and run it again.",
+    "interpreter_option": ("Nothing may come between `{program}` and `{script}`: no `-c`, `-m` or "
+                           "other option."),
+    "not_the_script": ("Nothing may come between `{program}` and `{script}`: no `-c`, `-m` or "
+                       "other option."),
+    "fixed_options": "This command must start exactly with `{entry}`. Put your arguments after that.",
+    "wrong_path": "Call the allowed command by this path: `{path}`.",
+    "bare_name": "Call the allowed command by this path: `{path}`.",
+    "entry_unusable": ("`{entry}` is on the owner's list but cannot run: {state}. Tell the person that "
+                       "the agent's owner has to fix it in Settings."),
+}
+ENTRY_STATES = {
+    "missing": "its file was not found",
+    "needs_script": "it is a shell or an interpreter with no script",
+    "launcher": "it starts other programs",
+    "config_first": "before its script starts, it reads files from a folder that is not locked",
+    "in_home": "its folder is the agent's whole home",
+    "shared_folder": "its folder can be changed from outside",
+    "temp_folder": "its folder can be changed from outside",
+    "writable_outside_home": "the agent's own user can change it",
+}
+ENTRY_STATE_GENERIC = "it cannot be used as it is"
+
 SEARCH_OWNER_ONLY = (
     "This turn is for a person the agent is shared with, and that search would read "
     "owner-only files (a search with no path runs over the agent's whole home). Search "
     "a narrower folder that holds only ordinary files, or ask the agent's owner."
 )
+
+# A run refused because of its schedule (trinity#4281). The schedule's name and
+# its creator's label are text a share holder chose, so they are bounded here as
+# well as by the platform before the model reads them. The agent server's copy
+# (`agent_server/services/turn_scope.py`) states the same facts; a test pins it.
+SCHEDULE_UNREADABLE = "schedule_unreadable"
+CODE_SCHEDULE_CREATOR = "schedule_creator_tier"
+CODE_SHAPE = re.compile(r"[a-z0-9_]{1,64}")
+SCHEDULE_LABEL_MAX = 80
+CREATOR_LABEL_MAX = 64
+SCHEDULE_REMEDIES = {
+    "take_over": "the agent's owner or an admin to take it over",
+    "recreate": "the agent's owner or an admin to re-create it as their own and disable this one",
+    "repair_agent_owner": "an admin to restore this agent's owner record",
+}
+SCHEDULE_REMEDY_GENERIC = "the agent's owner or an admin to take it over or re-create it as their own"
+# What the run cannot do, and what to do instead, per refusal.
+SCHEDULE_DENIED = {
+    "shell": ("running commands is not available", "Do what you can without the shell"),
+    "mcp": ("the MCP servers the agent's owner added are not available (they can reach files "
+            "and commands the agent's own tools may not)", "Do what you can without them"),
+    "path": ("that path is owner-only", "Do what you can without it"),
+    "search": ("that search would read owner-only files (a search with no path runs over the "
+               "agent's whole home)", "Search a narrower folder that holds only ordinary files"),
+}
 
 
 def read_environ(pid) -> dict:
@@ -128,6 +266,26 @@ def resolve(raw: str) -> str:
     if not os.path.isabs(expanded):
         expanded = os.path.join(HOME, expanded)
     return os.path.realpath(expanded)
+
+
+def spellings(raw: str, cwd=None) -> list:
+    """Every path `raw` may come to mean, resolved.
+
+    The guard reads the tool input; the CLI may trim it and anchors a relative
+    path at the folder the session works in, which is the home unless a tool
+    moved it (`cwd` in the hook input). Each reading is judged, and one refused
+    reading refuses the call, so the guard never depends on which of them the
+    CLI hands a hook."""
+    found = []
+    for form in dict.fromkeys((raw, raw.strip())):
+        if not form:
+            continue
+        readings = [resolve(form)]
+        relative = not (os.path.isabs(form) or form == "~" or form.startswith("~/"))
+        if relative and isinstance(cwd, str) and os.path.isabs(cwd):
+            readings.append(os.path.realpath(os.path.join(cwd, form)))
+        found += [path for path in readings if path not in found]
+    return found
 
 
 def targets(tool: str, tool_input: dict) -> list:
@@ -212,23 +370,102 @@ def search_refusal(policy, tool: str, tool_input: dict):
     return None
 
 
+def hard_linked(path: str) -> bool:
+    """An existing regular file with more than one name."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_nlink > 1
+
+
 def ask_tier(container_env: dict, agent: str, run: str) -> str:
     """The platform's answer for this turn: owner | share | unknown | unreachable."""
     return ask_turn(container_env, agent, run)[0]
 
 
+def bounded_label(value, limit: int):
+    """`value` with control, format and separator characters replaced, whitespace
+    runs folded to one space, cut to `limit` characters; None when nothing is left."""
+    if not isinstance(value, str):
+        return None
+    text = " ".join("".join(ch if ch.isprintable() else " " for ch in value).split())
+    return text[:limit].rstrip() or None
+
+
+def schedule_detail(answer: dict):
+    """Why a schedule-backed shared turn is not the owner's (trinity#4281):
+    `{cause, schedule, creator, remedy}` from the platform's answer, or None when
+    it names no cause. The labels are bounded, and an email loses its domain."""
+    cause = answer.get("cause")
+    if not isinstance(cause, str) or not CODE_SHAPE.fullmatch(cause):
+        return None
+    creator = answer.get("creator")
+    if isinstance(creator, str) and "@" in creator:
+        creator = creator.split("@", 1)[0]
+    remedy = answer.get("remedy")
+    return {"cause": cause,
+            "schedule": bounded_label(answer.get("schedule"), SCHEDULE_LABEL_MAX),
+            "creator": bounded_label(creator, CREATOR_LABEL_MAX),
+            "remedy": remedy if isinstance(remedy, str) and remedy in SCHEDULE_REMEDIES else None}
+
+
+def schedule_runs_as(cause: str, creator) -> str:
+    """Whose access a schedule's runs have, by the answer's cause."""
+    named = f", {creator}" if creator else ""
+    if cause == "creator_not_owner_tier":
+        return f"It runs with the access of the person who created it{named}, who is not this agent's owner or an admin"
+    if cause == "creator_missing":
+        return "It runs with the access of the person who created it, an account that no longer exists"
+    if cause == "agent_has_no_owner":
+        return f"This agent has no owner on record, so it runs with the access of the person who created it{named}"
+    return f"It runs with the access of the person who created it{named}, not with an owner's"
+
+
+def schedule_refusal(surface: str, detail: dict) -> str:
+    """The refusal for a run refused because of its schedule: names the schedule,
+    whose access it has and the remedy; never describes a chat."""
+    denied, instead = SCHEDULE_DENIED[surface]
+    if detail["cause"] == SCHEDULE_UNREADABLE:
+        return (f"This run is a scheduled task whose schedule can no longer be read (it was deleted or "
+                f"changed while the run was in progress), not a chat, so it does not have the agent's "
+                f"owner's access and {denied}. {instead}, and say in your answer that the schedule this "
+                f"run came from could not be read.")
+    name = f"the scheduled task '{detail['schedule']}'" if detail["schedule"] else "a scheduled task"
+    remedy = SCHEDULE_REMEDIES.get(detail["remedy"], SCHEDULE_REMEDY_GENERIC)
+    return (f"This run is {name}, not a chat. {schedule_runs_as(detail['cause'], detail['creator'])}, "
+            f"so {denied}. {instead}, and say in your answer that this schedule needs {remedy}.")
+
+
+def deny_for_schedule(detail: dict, surface: str, tail: str = "", **fields) -> None:
+    """Refuse with the schedule's text and its own code (ent#165 forwards `code`;
+    the turn's kind is `turn_kind`, never `kind`, which ent#165 derives). `tail`
+    follows the text (the commands the owner allows for every turn)."""
+    code = SCHEDULE_UNREADABLE if detail["cause"] == SCHEDULE_UNREADABLE else CODE_SCHEDULE_CREATOR
+    deny(schedule_refusal(surface, detail) + tail, cause=detail["cause"], code=code, **fields)
+
+
+class Turn(tuple):
+    """(tier, shell, kind, schedule), and beside them the revision of the
+    owner's allowed-commands list when the platform's answer names one."""
+    commands_rev = None
+
+
 def ask_turn(container_env: dict, agent: str, run: str):
-    """(tier, shell, kind) for this turn; shell is False unless the platform says
-    True; kind is `person` or `visitor` for a share turn, else None."""
+    """(tier, shell, kind, schedule) for this turn; shell is False unless the
+    platform says True; kind is `person` or `visitor` for a share turn, or
+    `seat_reach_off` for a seated person the owner's switch holds back, else
+    None; schedule is `schedule_detail` for a share turn, else None. A share
+    answer also carries `commands_rev` (trinity-enterprise#1637)."""
     import http.client
     from urllib.parse import quote, urlsplit
 
     key = container_env.get("TRINITY_MCP_API_KEY")
     if not key or not agent:
-        return "unreachable", False, None
+        return "unreachable", False, None, None
     url = urlsplit(container_env.get("TRINITY_BACKEND_URL") or DEFAULT_BACKEND_URL)
     if url.scheme not in ("http", "https") or not url.hostname:
-        return "unreachable", False, None
+        return "unreachable", False, None, None
     port = url.port or (443 if url.scheme == "https" else 80)
     path = url.path.rstrip("/") + TURN_TIER_PATH.format(agent=quote(agent, safe=""), run=quote(run, safe=""))
     connection = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
@@ -239,23 +476,31 @@ def ask_turn(container_env: dict, agent: str, run: str):
             response = conn.getresponse()
             body = response.read(RESPONSE_MAX_BYTES)
             if response.status == 404:
-                return "unknown", False, None
+                return "unknown", False, None, None
             if response.status != 200:
-                return "unreachable", False, None
+                return "unreachable", False, None, None
             answer = json.loads(body.decode("utf-8"))
             tier = answer.get("tier")
             if tier not in ("owner", "share"):
-                return "unreachable", False, None
+                return "unreachable", False, None, None
             kind = answer.get("kind") if answer.get("kind") in ("person", "visitor") else None
-            return tier, answer.get("shell") is True, kind
+            # Only on a share answer: the reason chooses words, it never widens.
+            if tier == "share" and answer.get("reason") == SEAT_REACH_OFF:
+                kind = SEAT_REACH_OFF
+            schedule = schedule_detail(answer) if tier == "share" else None
+            turn = Turn((tier, answer.get("shell") is True, kind, schedule))
+            rev = answer.get("commands_rev")
+            if tier == "share" and isinstance(rev, str) and REV_SHAPE.fullmatch(rev):
+                turn.commands_rev = rev
+            return turn
         except (ConnectionRefusedError, ConnectionResetError, BrokenPipeError):
             if attempt == 2:
-                return "unreachable", False, None
+                return "unreachable", False, None, None
         except Exception:  # noqa: BLE001 - timeout, DNS, malformed body: no answer
-            return "unreachable", False, None
+            return "unreachable", False, None, None
         finally:
             conn.close()
-    return "unreachable", False, None
+    return "unreachable", False, None, None
 
 
 def turn_context():
@@ -270,22 +515,111 @@ def turn_context():
     return agent, run, container
 
 
-def guard_shell(tool: str, *, verb: str = "exec") -> None:
+def held_commands():
+    """(`command_allow_list`, the list this container holds). A file that cannot
+    be read holds nothing, and says so in the log."""
+    import command_allow_list as acl
+    held = acl.load(ALLOW_LIST_PATH, HOME)
+    if held["error"] == "unreadable":
+        log_event("config_load_error", path=ALLOW_LIST_PATH, error="unreadable")
+    return acl, held
+
+
+def entry_line(entry: dict) -> str:
+    """An entry as the agent would type it."""
+    words = [entry.get("program") or "", entry.get("script") or ""] + list(entry.get("options") or [])
+    return " ".join(word for word in words if word)
+
+
+def command_refusal(verdict) -> str:
+    """The fix for a line that is about an allowed command and is not one."""
+    entry = verdict.entry or {}
+    program = entry.get("program") or ""
+    char = verdict.detail if verdict.detail.isprintable() and not verdict.detail.isspace() else "that"
+    path = verdict.detail if verdict.code in ("wrong_path", "bare_name") else (
+        program if program.startswith("/") else f"{HOME}/{program}")
+    return COMMAND_FIXES[verdict.code].format(
+        char=char, path=path, program=program, script=entry.get("script") or "",
+        entry=entry_line(entry), state=ENTRY_STATES.get(verdict.detail, ENTRY_STATE_GENERIC))
+
+
+def allowed_command(tool: str, tool_input: dict, cwd, rev, **fields) -> str:
+    """A `Bash` call in a turn with no shell (trinity-enterprise#1637).
+
+    Allows it when it is exactly one command the owner allows for every turn,
+    a plain call, and this container's list is the platform's (`rev`). Refuses
+    with the fix when the line is about an allowed command and is not one.
+    Otherwise returns the sentence that names the allowed commands (empty with
+    no list), for the caller's own refusal."""
+    acl, held = held_commands()
+    entries = held["entries"]
+    if not entries:
+        return ""
+    command = tool_input.get("command")
+    command = command if isinstance(command, str) else ""
+    verdict = acl.check(command, entries, cwd=cwd, home=HOME)
+    about = verdict.allowed or verdict.entry is not None
+    if not rev:
+        # The platform names no list for this turn (none stored, or the setting
+        # is not offered): what this container still holds runs nothing and is
+        # not mentioned.
+        return ""
+    if held["rev"] != rev:
+        if about:
+            deny(LIST_OUT_OF_DATE, tool=tool, verb="exec", code="allowed_commands_out_of_date", **fields)
+        return ""
+    if verdict.allowed:
+        extra = acl.call_refusal(tool_input)
+        if extra is None:
+            # The entry, never the line: its arguments are a person's question,
+            # and this log is readable in other people's turns.
+            log_event("allowed_command", tool=tool, rule=entry_line(verdict.entry)[:80], **fields)
+            allow()
+        deny(COMMAND_BACKGROUND if extra.code == "background" else COMMAND_TOOL_OPTION.format(char=extra.char),
+             tool=tool, verb="exec", code="allowed_command_" + extra.code,
+             rule=entry_line(verdict.entry)[:80], **fields)
+    if about:
+        deny(command_refusal(verdict), tool=tool, verb="exec", code="allowed_command_" + verdict.code,
+             rule=entry_line(verdict.entry)[:80], **fields)
+    listed = "; ".join(f"`{entry_line(entry)[:LISTED_ENTRY_MAX]}`" for entry in entries[:LISTED_MAX])
+    if len(entries) > LISTED_MAX:
+        listed += f" and {len(entries) - LISTED_MAX} more"
+    return ALLOWED_COMMANDS_FOLLOW.format(listed=listed)
+
+
+def guard_shell(tool: str, tool_input: dict = None, *, cwd=None, verb: str = "exec") -> None:
     """The shell (and anything as strong): allow only a turn the platform says
-    may use it."""
+    may use it, or one command the owner allows for every turn."""
     agent, run, container = turn_context()
     if not run:
         allow()  # no platform turn: a terminal or manual shell
-    tier, shell, kind = ask_turn(container, agent, run)
+    turn = ask_turn(container, agent, run)
+    tier, shell, kind, schedule = turn
     if shell:
         allow()
     if tier == "unreachable":
-        deny(COULD_NOT_CHECK, tool=tool, verb=verb, tier=tier)
+        deny(COULD_NOT_CHECK, tool=tool, verb=verb, tier=tier, code="tier_unreachable")
+    # Only a turn the platform rated: an unknown one runs nothing.
+    listed = ""
+    if verb == "exec" and tier == "share":
+        listed = allowed_command(tool, tool_input or {}, cwd if isinstance(cwd, str) else None,
+                                 getattr(turn, "commands_rev", None), tier=tier, turn_kind=kind)
+    if schedule:
+        deny_for_schedule(schedule, "mcp" if verb == "mcp" else "shell", tail=listed,
+                          tool=tool, verb=verb, tier=tier, turn_kind=kind)
     if verb == "mcp":
-        reason = MCP_VISITOR_OFF if kind == "visitor" else MCP_OWNER_ONLY
+        reason, code = {
+            "visitor": (MCP_VISITOR_OFF, "mcp_visitor_off"),
+            SEAT_REACH_OFF: (MCP_SEAT_REACH_OFF, "mcp_seat_reach_off"),
+        }.get(kind, (MCP_OWNER_ONLY, "mcp_owner_only"))
     else:
-        reason = SHELL_VISITOR_OFF if kind == "visitor" else SHELL_OWNER_ONLY
-    deny(reason, tool=tool, verb=verb, tier=tier, kind=kind)
+        reason, code = {
+            "visitor": (SHELL_VISITOR_OFF, "shell_visitor_off"),
+            SEAT_REACH_OFF: (SHELL_SEAT_REACH_OFF, "shell_seat_reach_off"),
+        }.get(kind, (SHELL_OWNER_ONLY, "shell_owner_only"))
+    # `kind` is the spool record's own field (trinity-enterprise#165): the turn's
+    # kind is `turn_kind`.
+    deny(reason + listed, tool=tool, verb=verb, tier=tier, turn_kind=kind, code=code)
 
 
 def is_platform_mcp_tool(tool: str) -> bool:
@@ -302,7 +636,7 @@ def main() -> None:
     tool = data.get("tool_name", "")
     tool_input = data.get("tool_input") or {}
     if tool in SHELL_TOOLS:
-        guard_shell(tool)
+        guard_shell(tool, tool_input, cwd=data.get("cwd"))
     if tool.startswith(MCP_PREFIX):
         # The platform's server is fenced per route by the backend, which reads
         # this turn from the request header. Any other server is the owner's,
@@ -323,12 +657,40 @@ def main() -> None:
 
     import file_path_policy as policy
 
+    # trinity-enterprise#1637: while the owner allows commands for every turn,
+    # the folders they run from are owner tier to change. Reads are untouched,
+    # so only a write looks the list up.
+    locks, lock_dirs = {}, ()
+    # trinity-enterprise#1579: the agent's `scripts` folder, and the folder a
+    # link of that name leads to; while one exists, a file with a second name
+    # is not written either (the other name may be in it).
+    runs, runs_exist = None, False
+    if tool in WRITE_TOOLS:
+        acl, held = held_commands()
+        if held["entries"]:
+            lock_dirs = acl.lock_dirs(held["entries"], HOME, resolve=True)
+            locks = {"owner_dirs": lock_dirs, "lock_hidden": True}
+        runs = policy.run_folder_targets(HOME, os.path.realpath)
+        runs_exist = any(os.path.lexists(os.path.join(HOME, name)) for name in policy.RUN_FOLDERS)
+
     refused = []
-    for verb, raw in pairs:
-        path = resolve(raw)
-        decision = policy.decide(policy.SHARE, verb, path)
+    for verb, path in [(verb, path) for verb, raw in pairs for path in spellings(raw, data.get("cwd"))]:
+        decision = policy.decide(policy.SHARE, verb, path, HOME, **locks)
+        in_runs = runs is not None and policy.in_run_folder(path, HOME, verb=verb, linked=runs)
         if not decision.allowed:
-            refused.append((verb, path, decision.code))
+            rule = decision.code
+            if locks and policy.decide(policy.SHARE, verb, path, HOME).allowed:
+                # Held by the allowed commands alone: name which of their locks.
+                rule = policy.lock_rule(verb, path, HOME, **locks) or COMMAND_LOCK
+            elif in_runs and rule == policy.OWNER_TIER:
+                rule = RUN_FOLDER
+            refused.append((verb, path, rule))
+        elif in_runs:
+            refused.append((verb, path, RUN_FOLDER))
+        elif (locks or runs_exist) and hard_linked(path):
+            # A second name for a file in a locked folder (package caches link
+            # into environments): writing it here would change it there.
+            refused.append((verb, path, HARD_LINKED))
     if tool in SEARCH_TOOLS and not refused:
         searched = search_refusal(policy, tool, tool_input)
         if searched:
@@ -339,15 +701,29 @@ def main() -> None:
     agent, run, container = turn_context()
     if not run:
         allow()  # no platform turn: a terminal or manual shell
-    tier = ask_tier(container, agent, run)
+    tier, _, kind, schedule = ask_turn(container, agent, run)
     verb, path, code = refused[0]
     if tier == "owner":
         log_event("turn_tier_owner", tool=tool, verb=verb, path=path)
         allow()
     if tier == "unreachable":
-        deny(COULD_NOT_CHECK, tool=tool, verb=verb, path=path, tier=tier)
-    deny(SEARCH_OWNER_ONLY if code == SEARCH_OWNER_TIER else OWNER_ONLY,
-         tool=tool, verb=verb, path=path, tier=tier, rule=code)
+        deny(COULD_NOT_CHECK, tool=tool, verb=verb, path=path, tier=tier, code="tier_unreachable")
+    search = code == SEARCH_OWNER_TIER
+    if schedule:
+        deny_for_schedule(schedule, "search" if search else "path",
+                          tool=tool, verb=verb, path=path, tier=tier, rule=code, turn_kind=kind)
+    if code == RUN_FOLDER:
+        deny(RUN_FOLDER_OWNER_ONLY, tool=tool, verb=verb, path=path, tier=tier, rule=code,
+             code="owner_only_run_folder")
+    if code == COMMAND_LOCK:
+        deny(COMMAND_FOLDER_OWNER_ONLY, tool=tool, verb=verb, path=path, tier=tier, rule=code,
+             code="owner_only_command_folder")
+    if code == HIDDEN_LOCK:
+        deny(HIDDEN_PATH_OWNER_ONLY, tool=tool, verb=verb, path=path, tier=tier, rule=code,
+             code="owner_only_hidden_path")
+    deny(SEARCH_OWNER_ONLY if search else OWNER_ONLY,
+         tool=tool, verb=verb, path=path, tier=tier, rule=code,
+         code="owner_only_search" if search else "owner_only_path")
 
 
 if __name__ == "__main__":

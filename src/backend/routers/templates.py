@@ -2,6 +2,8 @@
 """
 Template routes for the Trinity backend.
 """
+import asyncio
+
 from fastapi import APIRouter, Depends, HTTPException
 
 from models import User
@@ -29,7 +31,11 @@ async def list_templates(current_user: User = Depends(get_current_user)):
     allowlist is set, each entry carries `allowed_for_agents` — whether this
     caller may create an agent from it. Absent otherwise (byte-identical).
     """
-    templates = get_all_templates()
+    # #4671: the catalog read resolves a host name and fetches from the network
+    # when a cache has expired. This handler is a coroutine, so the read runs in
+    # a thread: on the event loop it stopped the worker for as long as the
+    # network took (11 s measured with a slow resolver).
+    templates = await asyncio.to_thread(get_all_templates)
     templates.sort(key=lambda t: (t.get("priority", 100), t.get("display_name", "")))
     return template_source_policy.annotate_templates(current_user, templates)
 
@@ -42,12 +48,12 @@ async def get_template(template_id: str, current_user: User = Depends(get_curren
     `{template_id:path}` to capture slashes in GitHub ids.
     """
     if template_id.startswith("github:"):
-        gh_template = get_github_template(template_id)
+        gh_template = await asyncio.to_thread(get_github_template, template_id)  # #4671
         if gh_template:
             return gh_template
 
     if template_id.startswith("local:"):
-        local = get_local_template(template_id)
+        local = await asyncio.to_thread(get_local_template, template_id)  # #4671
         if local:
             return local
 

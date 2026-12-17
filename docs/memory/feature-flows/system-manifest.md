@@ -233,8 +233,8 @@ own usage docstring says `hasMinRole.value(...)` and is stale.
 
 **Editor**: a plain `<textarea>`. The repo's orphaned monaco-based `components/YamlEditor.vue` (deleted in #2492)
 (zero consumers since the Process Engine was decommissioned) was **not** revived: the
-production CSP is `script-src 'self'` with no `unsafe-eval` and no `worker-src`, while the
-dev CSP *does* allow `unsafe-eval` — so `npm run dev` cannot prove production. Every
+production CSP is `script-src 'self'` with no `unsafe-eval` and no `worker-src`, and the
+dev server sends the same script policy. Every
 acceptance criterion is satisfiable without it. Reviving it (or deleting the unreachable
 `monaco-editor` dependency) is a scoped follow-up gated on proving it against the real
 nginx CSP.
@@ -667,7 +667,9 @@ and schedule key (reconciled / report-only / create-only / inert), pinned by a c
 - *A leftover workspace volume.* For a free, deployable name (Docker readable), the snapshot asks
   `crud.create_volume_refusal(name)`, the one function create's `_guard_leftover_workspace_volume`
   (#1667) raises its 409 from, so a volume refusal added there reaches both. A refusal → the
-  non-retryable blocker `member_<kind>` (today `member_workspace_volume_leftover`), whose detail is
+  non-retryable blocker `member_<kind>` (today `member_workspace_volume_leftover`, and since #4889
+  `member_data_volume_leftover` for a leftover `agent-<name>-public`/`-shared`, which create refuses
+  whatever the adopt flag and fails closed on), whose detail is
   create's 409 text (`crud.leftover_workspace_volume_detail`), so the dry run is `invalid` and the
   real run is `refused` (409) before any write or lock key. A probe error →
   `member_reads_unavailable` (503); create itself still proceeds on a probe error. A taken name, a

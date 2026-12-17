@@ -55,6 +55,9 @@ export interface AgentConfig {
   custom_instructions?: string;
   port?: number;  // SSH port - ui_port removed for security
   template?: string;
+  // trinity-enterprise#1383: omitted = the instance default runtime.
+  runtime?: string;
+  runtime_model?: string;
   source_branch?: string;  // Branch to track (default: main). Can also use github:owner/repo@branch syntax.
   // trinity-enterprise#15: GitHub-repo import intent ("copy" | "clone" | "fork").
   import_intent?: string;
@@ -304,7 +307,30 @@ export interface Schedule {
   // ent#498: deliver this schedule's output into that person's Workspace
   // conversation with the agent. Absent = no delivery.
   deliver_to_workspace_email?: string;
+  // #4281: the tier this schedule's runs get, computed live from its creator.
+  // `shared_person` runs have no shell and no owner-added tools; null means
+  // the backend could not compute it (never a guessed "owner").
+  runs_as?: "owner" | "shared_person" | null;
+  runs_as_reason?: { code: string; message: string } | null;
+  created_by_you?: boolean;
+  // The creator's display name, else username: only for the agent's owner
+  // tier and for an agent key that is not acting for a shared person.
+  created_by?: string | null;
+  // #4902: whether this schedule will fire, and when not, why — never true
+  // for a schedule held by a fixed, readable reason. `next_run_at` is null
+  // whenever `will_fire` is not true. `will_fire` null = not computed.
+  will_fire?: boolean | null;
+  held_by?: ScheduleHeldBy | null;
+  will_fire_reason?: string | null;
 }
+
+/** What holds a schedule, in the order a cron fire meets it (#4902). */
+export type ScheduleHeldBy =
+  | "schedule_disabled"
+  | "autonomy_off"
+  | "sync_frozen"
+  | "workspace_unreachable"
+  | "agent_stopped";
 
 export interface ScheduleCreate {
   name: string;
@@ -375,6 +401,9 @@ export interface ScheduleExecution {
   // #2958: JSON array of auto-compaction events ({trigger, pre_tokens,
   // post_tokens, duration_ms, timestamp}); null when the turn did not compact.
   compact_metadata?: string | null;
+  // #4281: JSON object; `restricted_turn` is set on a run held to a shared
+  // person's access by the schedule that started it.
+  turn_integrity?: string | null;
   source_agent_name?: string;
   source_user_email?: string;
   // AUDIT-001: MCP key origin tracking — used by #914 chat-timeout
@@ -490,7 +519,59 @@ export interface ScheduleToggleResult {
   status: "enabled" | "disabled";
   schedule_id: string;
   schedule_name?: string;
-  next_run_at?: string;
+  next_run_at?: string | null;
+  // #4902: whether this schedule will fire, and when not, why — never true
+  // for a schedule held by a fixed, readable reason. `next_run_at` is null
+  // whenever `will_fire` is not true. `will_fire` null = not computed.
+  will_fire?: boolean | null;
+  held_by?: ScheduleHeldBy | null;
+  will_fire_reason?: string | null;
+}
+
+/** GET/PUT /api/agents/{name}/autonomy (#4902). */
+export interface AgentAutonomyStatus {
+  agent_name: string;
+  autonomy_enabled: boolean;
+  total_schedules: number;
+  enabled_schedules: number;
+  status?: string;
+  message?: string;
+}
+
+/** One run limit: its value and where it came from (trinity-enterprise#1512). */
+export interface RunLimitValue {
+  value: number;
+  /** `default` (unset), `declared` (a template or manifest wrote it) or `set_by_hand`. */
+  source: "default" | "declared" | "set_by_hand";
+}
+
+/** An agent's run limits as GET /guardrails and PUT /run-limits answer them (trinity-enterprise#1512). */
+export interface AgentRunLimits {
+  limits: {
+    max_turns_task: RunLimitValue;
+    max_turns_chat: RunLimitValue;
+    execution_timeout_sec: RunLimitValue;
+  };
+  runtime: string;
+  /** False on Gemini and Codex: turn limits are stored but not enforced; the time limit still is. */
+  turn_limit_enforced: boolean;
+  note: string | null;
+}
+
+/** The limits a set call names; any omitted one is left as it is. */
+export interface AgentRunLimitsUpdate {
+  max_turns_task?: number;
+  max_turns_chat?: number;
+  execution_timeout_sec?: number;
+}
+
+export interface AgentRunLimitsSetResult {
+  agent_name: string;
+  message: string;
+  restart_required: boolean;
+  /** Each turn limit raised to the platform default: the value asked for and the value applied. */
+  raised: Array<{ field: string; declared: number; applied: number }>;
+  run_limits: AgentRunLimits;
 }
 
 export interface ScheduleTriggerResult {

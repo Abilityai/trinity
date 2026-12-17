@@ -148,6 +148,10 @@ class PortalPrincipal(NamedTuple):
     #: user-scoped, system, ops — and so is a portal token. An authorization
     #: input, unlike ``credential``: a company-wide read is offered only here.
     is_interactive: bool = False
+    #: trinity-enterprise#1437 — the platform account's ``users`` id, recorded
+    #: as the answerer of an ask. None for a portal token: its email was proven
+    #: by a code or asserted by a delegate key, never tied to an account here.
+    user_id: int | None = None
 
 
 #: Response header carrying a rotated Workspace session token (ent#375). The
@@ -290,6 +294,7 @@ async def get_portal_principal(
         credential="platform_session" if scope is None else f"mcp_key:{scope}",
         username=user.username,
         is_interactive=is_interactive_principal(user),
+        user_id=getattr(user, "id", None),
     )
 
 

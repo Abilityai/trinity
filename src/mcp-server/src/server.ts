@@ -32,6 +32,7 @@ import { createVoiceReplyTools } from "./tools/voice.js";
 import { createVoipTools } from "./tools/voip.js";
 import { createFileTools } from "./tools/files.js";
 import { createPipelineTools } from "./tools/pipelines.js";
+import { createDeclaredWorkflowTools } from "./tools/declared_workflows.js";
 import { createMemoryTools } from "./tools/memory.js";
 import { createDecisionTools } from "./tools/decisions.js";
 import { createLoopTools } from "./tools/loops.js";
@@ -50,6 +51,7 @@ import { createPlatformFileTools } from "./tools/platform_files.js";
 import { createAssignmentTools } from "./tools/assignments.js";
 import { createPermissionTools } from "./tools/permissions.js";
 import { createMemberProgressTools } from "./tools/member_progress.js"; // ent#1175
+import { createAssistantTools } from "./tools/assistant.js"; // ent#1424
 import { configureAudit, logSessionRevival, withAudit } from "./audit.js";
 import { revivalRequests } from "./session-front.js";
 import { installLogRedaction } from "./log-redaction.js";
@@ -673,6 +675,7 @@ export async function createServer(config: ServerConfig = {}) {
     createCanvasTools(client, requireApiKey),     // Agent canvas (ent#438)
     createFileTools(client, requireApiKey),       // FILES-001 — outbound file sharing
     createPipelineTools(client, requireApiKey),   // #919 — agent-defined pipeline introspection
+    createDeclaredWorkflowTools(client, requireApiKey), // ent#1550 — declared workflows (license-blind proxy; door by key scope)
     createSubscriptionTools(client, requireApiKey),
     createMonitoringTools(client, requireApiKey),
     createNeverminedTools(client, requireApiKey),
@@ -698,6 +701,7 @@ export async function createServer(config: ServerConfig = {}) {
     createAssignmentTools(client, requireApiKey),     // Role assignments — read who an agent serves (license-blind proxy, ent#500)
     createPermissionTools(client, requireApiKey),     // Permission edges + self-change grants, read-only (ent#991)
     createMemberProgressTools(client, requireApiKey), // Member onboarding progress card — the member's assistant agent self-reports (ent#1175)
+    createAssistantTools(client, requireApiKey),      // The built-in assistant, asked by the owner's own key (license-blind proxy, user scope only, ent#1424)
   ];
   // Operator tools: visible ONLY to fully-credentialed operator scopes.
   for (const group of toolGroups) {

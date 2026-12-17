@@ -418,6 +418,11 @@ async def send_session_message(
             on_resume_failure=_on_resume_failure,
             source_user_id=turn_tier_service.turn_origin_user_id(db, current_user),
             source_user_email=turn_tier_service.turn_origin_email(db, current_user, user_email),
+            # #4818: the key the request came through, as `/chat` and `/task`
+            # record it, so a session turn an agent's key started is not read
+            # as the person's own (`turn_tier_service.persons_conversation_turn`).
+            source_mcp_key_id=getattr(current_user, "mcp_key_id", None),
+            source_mcp_key_name=getattr(current_user, "mcp_key_name", None),
             model=body.model,
             timeout_seconds=body.timeout_seconds,
             subscription_id=session.subscription_id,

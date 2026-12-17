@@ -164,7 +164,7 @@ avoid: credentials and JWTs cross the network in the clear.
 A host firewall does not cover ports Docker publishes. Docker inserts its own
 iptables rules ahead of ufw's `INPUT` chain, so `ufw default deny incoming`
 with `22`, `80` and `443` allowed still leaves every published container port
-— the backend's 8000, the MCP server's 8080, Vector's 8686 and each agent's SSH
+— the backend's 8000, the MCP server's 8080 and each agent's SSH
 port in 2222–2262 — answering on the public interface. The hook Docker honours
 is the `DOCKER-USER` chain.
 
@@ -359,10 +359,10 @@ Trinity supports two login methods:
 #### Email Login (Primary)
 Users enter email → receive 6-digit code → login. Configure email provider:
 ```bash
-EMAIL_PROVIDER=console  # console (dev), smtp, sendgrid, resend
+EMAIL_PROVIDER=console  # console (dev: sends nothing, logs recipient and subject only), smtp, sendgrid, resend
 ```
 
-For local development, use `console` - codes are printed to backend logs.
+For local development, use `console`. It sends nothing and logs the recipient and subject only; to read sign-in codes from the backend log, also set `EMAIL_CONSOLE_LOG_BODY=true` in `.env` (it is passed through by `docker-compose.yml` only).
 
 Manage allowed emails in Settings → Email Whitelist.
 
@@ -382,7 +382,7 @@ ADMIN_PASSWORD=your-secure-password
 │      Port 80        │     Port 8000       │    Port 8080    │
 ├─────────────────────────────────────────────────────────────┤
 │  Redis (secrets)    │  PostgreSQL (data)  │  Vector (logs)  │
-│   Internal only     │   /data volume      │    Port 8686    │
+│   Internal only     │   /data volume      │  Internal only  │
 ├─────────────────────────────────────────────────────────────┤
 │                    Agent Containers                          │
 │  ┌─────────┐  ┌─────────┐  ┌─────────┐                     │
@@ -472,6 +472,25 @@ For the explicit upgrade path, `./scripts/deploy/update.sh` wraps preflight +
 backup + checkout + rebuild + restart + published-URL verification, and
 rebuilds whichever platform images the update needs (#3007).
 
+**"400 Request Header Or Cookie Too Large" behind a sign-in proxy**
+
+An authenticating reverse proxy in front of Trinity (oauth2-proxy and similar)
+keeps its session in cookies split into 4 KB chunks and sets a CSRF cookie for
+every sign-in it starts, and other applications on the same parent domain add
+their own cookies. The bundled frontend reads request headers with 4 x 32k
+buffers, four times nginx's default. If the browser still gets this error, raise
+the buffer size for the frontend in `.env` and recreate the frontend container:
+
+```bash
+TRINITY_CLIENT_HEADER_BUFFER_SIZE=64k   # 8k, 16k, 32k (default) or 64k
+docker compose -f docker-compose.hosted.yml up -d frontend
+```
+
+Any other value stops the frontend container at start with a message naming
+the variable. If you previously mounted your own `large_client_header_buffers`
+file into `/etc/nginx/conf.d/`, remove it: the setting above takes precedence
+over it.
+
 **Redis connection errors**
 - Ensure Redis is running: `docker compose ps redis`
 - Check Redis logs: `docker compose logs redis`
@@ -479,7 +498,7 @@ rebuilds whichever platform images the update needs (#3007).
 **Email login not working**
 - Check backend logs: `docker compose logs backend`
 - Verify EMAIL_PROVIDER is set correctly
-- For local dev, use `console` (codes printed to logs)
+- For local dev, use `console`. It sends no mail; the code is in the backend log only with `EMAIL_CONSOLE_LOG_BODY=true` (development compose file)
 
 ## OpenTelemetry Metrics (Optional)
 

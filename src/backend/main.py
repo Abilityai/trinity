@@ -51,6 +51,8 @@ from routers.agent_config import router as agent_config_router
 from routers.agent_data import router as agent_data_router
 from routers.agent_files import router as agent_files_router
 from routers.metric_points import router as metric_points_router
+from routers.guardrail_events import router as guardrail_events_router  # trinity-enterprise#165 GUARD-005
+from routers.guardrail_events import ops_router as guardrail_stats_router  # trinity-enterprise#165 S4 fleet counts
 from routers.agent_brain_orb import router as agent_brain_orb_router  # #58 Brain Orb proxy
 from routers.agent_rename import router as agent_rename_router, set_websocket_manager as set_agent_rename_ws_manager, set_filtered_websocket_manager as set_agent_rename_filtered_ws_manager
 from routers.agent_ssh import router as agent_ssh_router
@@ -671,6 +673,35 @@ async def _start_maintenance_services() -> None:
     except Exception as e:
         logger.error(f"Error registering the rooms ask ending observer: {e}")
 
+    # trinity-enterprise#1363: ONE-SHOT removal of links in the
+    # deployed-templates store that leave their own template directory. A
+    # deploy refuses them now; this covers what was stored before it did.
+    # Idempotent, so every worker may run it; rationale in the service.
+    from services.agent_service import deploy as _deploy_boot
+    _deploy_boot.schedule_store_link_scan()
+
+    # abilityai/trinity-enterprise#1624: one alert per agent that kept
+    # `visitor_shell` on when its default changed, from the record the
+    # migration wrote. Every worker runs it; it files each alert once and
+    # never raises (rationale in the module).
+    from services import visitor_shell_alerts
+    visitor_shell_alerts.file_pending()
+
+
+async def _skills_library_boot_catch_up() -> None:
+    """Bring the skills library to its pin before the auto-sync loop starts.
+
+    ent#529: follow the bundled pin first, so the sync below fetches the new
+    ref. #5017: then sync every source that owes one — that move, a retarget
+    left unsynced, a fresh install's never-cloned seed — even with the
+    scheduled auto-sync off; a failure is retried on its own task. Neither
+    call raises. Called once, from `_schedule_staggered_services`.
+    """
+    from services import skill_service as _skill_service_boot
+    from services.skills_sync_service import skills_sync_service
+    await _skill_service_boot.follow_bundled_pin()
+    await skills_sync_service.sync_sources_behind()
+
 
 async def _schedule_staggered_services() -> None:
     """PERF-269 staggered starts. Each spawns a delayed task; none blocks boot.
@@ -732,10 +763,8 @@ async def _schedule_staggered_services() -> None:
     async def _start_skills_sync_delayed():
         await asyncio.sleep(11)
         try:
-            from services import skill_service as _skill_service_boot
             from services.skills_sync_service import skills_sync_service
-            # ent#529: before the first cycle, so it fetches the new pin. Never raises.
-            await _skill_service_boot.follow_bundled_pin()
+            await _skills_library_boot_catch_up()  # before the first cycle
             skills_sync_service.start()
             logger.info("Skills library sync service started (staggered +11s)")
         except Exception as e:
@@ -1349,6 +1378,12 @@ from error_handlers import inter_agent_depth_exceeded as _inter_agent_depth_exce
 
 app.add_exception_handler(_InterAgentDepthExceeded, _inter_agent_depth_exceeded)
 
+# An agent-to-agent call refused by the run-context admission slot gets the same
+# named 403 shape (the slot is inert unless an edition module registers it).
+from services.chat_signals import DelegationRefused as _DelegationRefused
+
+app.add_exception_handler(_DelegationRefused, _inter_agent_depth_exceeded)
+
 # trinity-enterprise#751: a request naming a gated skill is not dispatched — 202
 # pending_approval, or a named refusal — wherever in the stack the gate fired.
 from services.skill_gate_errors import SkillGateError as _SkillGateError
@@ -1443,6 +1478,13 @@ async def add_security_headers(request: Request, call_next):
     return response
 
 
+# trinity-enterprise#978 — a response computed under a narrowed view of an
+# agent's executions carries `X-Trinity-Read-Narrowed`. Pure ASGI: it installs
+# the per-request holder the auth seam notes into, so it must wrap the routers.
+from utils.read_narrowing import ReadNarrowedMiddleware
+
+app.add_middleware(ReadNarrowedMiddleware)
+
 # trinity-enterprise#873 — one canonical client address per request, before any
 # route, limiter or audit writer reads `request.client`. Registered just before
 # the Host guard so it runs immediately INSIDE it and outside everything else;
@@ -1476,6 +1518,7 @@ app.include_router(agent_files_router)
 # agents router's single-segment `/{name}` routes (Invariant #4) — a static
 # path under /api/agents must be declared before anything that could shadow it.
 app.include_router(metric_points_router)
+app.include_router(guardrail_events_router)  # guardrail events: own-key ingest + owner read (trinity-enterprise#165)
 app.include_router(agent_brain_orb_router)  # #58: Brain Orb read-only data proxy
 app.include_router(agent_rename_router)
 app.include_router(agent_ssh_router)
@@ -1496,6 +1539,7 @@ app.include_router(settings_router)
 app.include_router(systems_router)
 app.include_router(system_agent_router)
 app.include_router(ops_router)
+app.include_router(guardrail_stats_router)  # GET /api/ops/guardrail-stats (trinity-enterprise#165 S4)
 app.include_router(public_links_router)
 app.include_router(public_router)
 app.include_router(files_router)  # FILES-001: /api/files/{id} — token-gated downloads
@@ -1824,8 +1868,8 @@ async def websocket_events_endpoint(
         wscat -c "ws://localhost:8000/ws/events?token=trinity_mcp_xxx"
 
     Events received:
-        - agent_activity (chat_start, schedule_start, tool_call completions)
-        - schedule_execution_completed
+        - agent_activity (a run's chat_start activity, at its start and at
+          its end; a scheduled run's details.triggered_by is "schedule")
         - agent_started / agent_stopped
         - agent_collaboration
 
@@ -1969,11 +2013,30 @@ async def health_check():
     from db.engine import is_sqlite
     from fastapi.responses import JSONResponse
 
-    # PostgreSQL (#300) builds the schema fresh from schema.py at head and does
-    # not run the sqlite-only PRAGMA migrations, so there is no schema_migrations
-    # table to count. The migration-completeness gate is SQLite-only.
+    # PostgreSQL has no schema_migrations table to count; its gate is Alembic
+    # (#4407): unhealthy when the database is not at the head this image ships.
+    # A database that could not be asked is not a failed gate, so a connection
+    # blip leaves liveness healthy and says the schema was not verified.
     if not is_sqlite():
-        return {"status": "healthy", "timestamp": utc_now_iso()}
+        from services import health_service
+
+        schema = await asyncio.to_thread(health_service.postgres_schema_state)
+        if schema["state"] == health_service.BEHIND:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "status": "unhealthy",
+                    "timestamp": utc_now_iso(),
+                    "migrations": {
+                        "current": schema.get("current", []),
+                        "head": schema.get("head", []),
+                    },
+                },
+            )
+        body = {"status": "healthy", "timestamp": utc_now_iso()}
+        if schema["state"] == health_service.UNKNOWN:
+            body["schema"] = "unverified"
+        return body
 
     from db.migrations import migration_health
 
@@ -2004,6 +2067,30 @@ async def health_check():
             },
         )
     return {"status": "healthy", "timestamp": datetime.now()}
+
+
+@app.get("/health/ready")
+async def readiness_check():
+    """Readiness (#4407): can this worker do its work right now?
+
+    Probes the database, Redis and Docker and reports each, with the schema
+    state and when each background loop last completed a cycle. 503 when a
+    dependency is down or the schema is behind. `/health` stays the cheap
+    liveness check and is what the compose healthcheck reads.
+    """
+    from fastapi.responses import JSONResponse
+    from services import health_service
+
+    result = await health_service.readiness()
+    return JSONResponse(
+        status_code=200 if result["ready"] else 503,
+        content={
+            "status": "ready" if result["ready"] else "not_ready",
+            "timestamp": utc_now_iso(),
+            "checks": result["checks"],
+            "loops": result["loops"],
+        },
+    )
 
 
 def _build_version_payload(

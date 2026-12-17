@@ -564,12 +564,12 @@ class TestRoutesAndPins:
         assert first.startswith("# mcp: memory.ts (search_memory)")
 
     def test_dependency_pins_match_image_and_environment(self):
-        """CI-consumed pin: the Dockerfile and requirements-test must name the
-        same exact versions, and they must be what this environment runs."""
-        dockerfile = (REPO / "docker/backend/Dockerfile").read_text()
+        """CI-consumed pin: the image manifest and requirements-test must name
+        the same exact versions, and they must be what this environment runs."""
+        manifest = (REPO / "src/backend/requirements.txt").read_text()
         reqs = (REPO / "tests/requirements-test.txt").read_text()
         for name in ("fastembed", "onnxruntime", "numpy", "tokenizers", "huggingface-hub"):
-            img = re.search(rf"^\s*{re.escape(name)}==([\w.]+)", dockerfile, re.M)
+            img = re.search(rf"^\s*{re.escape(name)}==([\w.]+)", manifest, re.M)
             req = re.search(rf"^{re.escape(name)}==([\w.]+)", reqs, re.M)
             assert img and req, f"{name} must be pinned exactly in both"
             assert img.group(1) == req.group(1), f"{name}: image {img.group(1)} vs test {req.group(1)}"
@@ -578,7 +578,7 @@ class TestRoutesAndPins:
             except md.PackageNotFoundError:
                 # The environment half of the pin needs the package installed —
                 # CI installs tests/requirements-test.txt; a checkout without it
-                # still proves the Dockerfile ↔ requirements half above.
+                # still proves the manifest ↔ requirements half above.
                 pytest.skip(f"{name} is not installed here; the image/test pin parity above still held")
             assert installed == img.group(1), f"{name}: installed {installed} vs pinned {img.group(1)}"
 

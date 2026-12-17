@@ -1006,7 +1006,7 @@ import PortalStarButton from './PortalStarButton.vue'
 import PortalEditableTitle from './PortalEditableTitle.vue'
 import PortalChatTabs from './PortalChatTabs.vue'
 import { newChatHotkeyLabel, MAIN_TAB_LABEL, composerAvailabilityNotice, viewerIsMemberTier, assistantStarting, memberTierRefusal, assistantRow, replyFromHistory, replyBaseline, readReplyBaseline, agentChatTabs, NEW_CHAT_TAB_ID, pairRepliesWithQuestions, turnGateFlags, isNewChatTranscript } from './portalUtils'
-import { tailSignature, tailLimit, adoptLocalIds, freshRows, tailOverflowed, TAIL_LIMIT_CAP } from './portalThreadTail'
+import { tailSignature, tailLimit, adoptLocalIds, freshRows, tailOverflowed, tailHeld, TAIL_LIMIT_CAP } from './portalThreadTail'
 // ent#621: the same wrap the typeahead's roving selection uses — one modulo.
 import { cycleIndex } from './portalKeymap'
 // ent#738: the chip's one-line excerpt — the same one the Inbox's arrow hands over.
@@ -1081,7 +1081,7 @@ import { directEscapeAction, shouldCancelOnEscape, shouldEndCallOnEscape, restor
 // component is the dispatcher over them and the composable.
 import DirectCallStage from './DirectCallStage.vue'
 import { useDirectVoiceSession } from '../../composables/useDirectVoiceSession'
-import { callButtons, cardOutcome, optionForAnswer } from './portalDirectCall'
+import { callButtons, cardOutcome, optionForAnswer, voiceMayAnswer } from './portalDirectCall'
 import VoiceOverlay from '../chat/VoiceOverlay.vue'
 import { useVoiceSession } from '../../composables/useVoiceSession'
 import {
@@ -1972,6 +1972,8 @@ async function reattach(executionId, budgetSeconds, budgetReadAt) {
       messages.value.push({ ...assistantRow({ content: data.response, id: data.id, my_rating: data.myRating,
         ...turnGateFlags(data) }),
       at: data.at || null })
+      settleOwnTail(currentSessionId.value, data.tailRows)
+      store.noteWorkspaceChange?.()
       refreshAsksAfterTurn()
       // A reattached reply is still a reply the user just watched land, so it
       // has to announce itself like `deliver()` does. Without this the thread
@@ -1999,12 +2001,16 @@ watch(() => [props.agent.name, props.sessionId], async ([, sid], [oldName]) => {
   // ent#551: unless the "change" is the call's own new thread being adopted —
   // `startVoiceCall` creates the thread and adopts it BEFORE the call starts,
   // and the shell's route replace lands here a moment later with that same id.
+  // #4456: words parked behind a turn that has not settled were for the agent and
+  // thread being left, and the call need not still be on for them to be waiting.
+  // Dropped before anything is awaited: the turn can settle while the call winds down.
+  if (sid !== currentSessionId.value || props.agent.name !== oldName) dropSpokenQueue()
   if (threadChangeEndsCall({
     callActive: anyCallActive.value,
     agentChanged: props.agent.name !== oldName,
     newSessionId: sid,
     boundSessionId: (directCallActive.value ? direct.portalSessionId.value : voice.portalSessionId.value) || currentSessionId.value,
-  })) await endVoiceCall()
+  })) await endVoiceCall({ flush: false })   // #4456: words still collected were for the thread being left
   currentSessionId.value = sid
   resetTypeahead()
   // #2624: the outgoing thread's element is about to be replaced, so re-arm
@@ -2585,6 +2591,10 @@ async function deliver(text, { replyId = null, attachments = null, tags = null }
       }),
       at: data.at || null,
     })
+    settleOwnTail(data.session_id || currentSessionId.value, data.tailRows)
+    // #4671: the turn ended — every list refresh that follows must describe
+    // the Workspace AFTER it, never join a read that left before the reply.
+    store.noteWorkspaceChange?.()
     refreshAsksAfterTurn()
     terminalOutcome.value = null   // ent#525: the reply IS the outcome
     // ent#534: never narrate over a live voice call — the orb owns playback
@@ -2726,6 +2736,9 @@ async function cancelTurn({ restore = true, fromCall = false } = {}) {
   // the sentences already queued keep playing over a cancelled turn. The call's own stops
   // (`fromCall`) have already silenced it.
   if (directCallActive.value && !fromCall) direct.interrupt({ cancelTurn: false })
+  // #4456: a Stop from the composer takes back words still waiting behind this turn,
+  // after the call has ended too. Sent once it settled, they would start it again.
+  if (!fromCall) dropSpokenQueue()
   if (activeTurnSpoken.value) restore = false
   const executionId = activeExecutionId.value
   if (!executionId || cancelling.value) return
@@ -2876,7 +2889,9 @@ async function awaitPersistedReply(sessionId, baseline, budgetSeconds,
     // #3166: matched on THIS turn's id — another turn on the thread may have
     // written its reply after our baseline was read.
     const reply = replyFromHistory(data.messages, baseline, executionId)
-    if (reply) return { ...reply, session_id: data.sessionId || sessionId }
+    // #4671: the rows the reply was found in ride along — they are a tail read
+    // already paid for (`settleOwnTail`).
+    if (reply) return { ...reply, session_id: data.sessionId || sessionId, tailRows: data.messages }
     // #2320: the server told us how this turn ended. Authoritative regardless
     // of the marker — a verdict naming THIS execution means it is over — and
     // read before the idle timer so a diagnosed failure is reported at once
@@ -3261,7 +3276,8 @@ watch(() => props.agent?.name, () => {
   // ent#534: a call belongs to the agent it was started with — carrying an
   // open microphone across a switch would send the next utterance to someone
   // the user never chose to talk to.
-  if (anyCallActive.value) void endVoiceCall()
+  // #4456: and words still collected are dropped, not sent to the agent switched to.
+  if (anyCallActive.value) void endVoiceCall({ flush: false })
   stopSpeaking(); voiceError.value = ''; voiceMode.value = loadVoiceMode()
 })
 const speaking = ref(false)
@@ -3447,7 +3463,9 @@ function cleanupVoice() {
 // causes no layout jank (unlike a column width) and NO turn can run on the wrong
 // model, because nothing is sent until Send.
 const prefs = useUserPreferencesStore()
-const modelPrefRecord = computed(() => prefs.records[PREF_KEYS.workspaceModel]?.value || {})
+// `latest`, not `records`: the write is debounced, and a send made before the
+// server answers must carry the choice the control shows (#5086).
+const modelPrefRecord = computed(() => prefs.latest(PREF_KEYS.workspaceModel) || {})
 const modelOptions = computed(() => store.modelOptions || [])
 // ent#361: the same rule `send()` applies — while the draft @mentions another
 // agent it is bound for a ROOM, whose composer has no model control.
@@ -3464,7 +3482,7 @@ const modelControl = computed(() => modelControlState({
   roomBound: draftIsRoomBound.value,
 }))
 // `serverGeneration` bumps on load and on a 409 adoption, so the select follows
-// the record the server actually holds rather than a value this tab guessed.
+// the record the server actually holds once no write of this tab's is waiting.
 // Arrow properties, not `get() {}` / `set() {}` shorthand: `portalUndefinedCalls.spec.js`
 // scans this file for `name(` and would read the shorthand method names as
 // calls to undefined functions.
@@ -3511,18 +3529,26 @@ const voiceCallActive = computed(() => voice.isActive.value)
 // the voice model owns the thread. A Direct call leaves the composer live: what it
 // shares with Live is only what `anyCallActive` guards.
 let spokenQueue = ''
+// #4456: the call was ended with words still to send, behind a turn that had not settled.
+// They were said, so they go once it has, call or no call.
+let sendQueueAfterCall = false
+// The queue belongs to the agent and thread it was spoken in. Stop takes it back; so does
+// leaving either, whether or not the call is still on.
+function dropSpokenQueue() { spokenQueue = ''; sendQueueAfterCall = false }
 function sendSpoken(text) {
-  if (sending.value) { spokenQueue = spokenQueue ? `${spokenQueue} ${text}` : text; return }
+  if (sending.value) { spokenQueue = spokenQueue ? `${spokenQueue} ${text}` : text; return 'queued' }
   void submitUserText(text, { spoken: true, tags: [] }).then((res) => {
+    if (res && !res.ok) direct.forgetSent(text)
     if (res && !res.ok && !res.cancelled) direct.notice.value = "That didn't send. It's marked in the chat."
   })
+  return 'sent'
 }
 const direct = useDirectVoiceSession({
   onTranscript: sendSpoken,
   onBargeIn: ({ executionId } = {}) => stopCallTurn(executionId),
   // ent#1087: a Stop is not more words. Whatever was waiting to be sent after the turn
   // stays unsent, or the cancel would land and the queue would start the next turn.
-  onStop: () => { spokenQueue = '' },
+  onStop: dropSpokenQueue,
   // A spoken turn still being dispatched is something to stop, before its id is known.
   isBusy: () => sending.value,
   onAnswer: answerAskByVoice,
@@ -3543,7 +3569,9 @@ watch(sending, (isSending) => {
   if (isSending || !spokenQueue) return
   const text = spokenQueue
   spokenQueue = ''
-  if (directCallActive.value) sendSpoken(text)
+  // Sent now, so on a live call they are the words a continuation carries (#4456).
+  if ((directCallActive.value || sendQueueAfterCall) && sendSpoken(text) === 'sent' && directCallActive.value) direct.noteSent(text)
+  sendQueueAfterCall = false
 })
 // Answered as the person, on the same route their click uses. The socket never decides.
 async function answerAskByVoice(ask, answer) {
@@ -3579,7 +3607,9 @@ watch(
       if (outcome) direct.askAnswered(waiting.id, outcome)
       return
     }
-    const next = chatTurnAskList.value.find((a) => a.status === 'pending' && !pendingAsksPrompted.has(a.id))
+    // trinity-enterprise#1437: an ask whose answer runs with owner-level access stays on its card.
+    const next = chatTurnAskList.value.find((a) => a.status === 'pending' && !pendingAsksPrompted.has(a.id)
+      && voiceMayAnswer(a))
     if (next) { pendingAsksPrompted.add(next.id); direct.promptAsk(next) }
   },
 )
@@ -3602,7 +3632,7 @@ const callUi = computed(() => callButtons({
 }))
 watch(directCallActive, async (on, was) => {
   if (!was || on) return
-  spokenQueue = ''
+  if (!sendQueueAfterCall) spokenQueue = ''
   voiceEndNotice.value = endedNotice({ reason: direct.endReason.value, message: direct.endMessage.value })
   if (direct.error.value && !voiceEndNotice.value) voiceError.value = direct.error.value
   const sid = currentSessionId.value
@@ -3677,8 +3707,10 @@ const rowKey = (item) => (
 // once the id is known.
 // trinity-enterprise#1046: a Direct call counts as on for the shell's leave guard, but
 // names no session id: the canvas column belongs to the Live call's voice model.
-watch([anyCallActive, voiceCallActive, () => voice.voiceSessionId.value], ([on, live, sid]) => {
-  emit('voice-call', { active: on, agentName: props.agent?.name, voiceSessionId: live ? sid : null })
+// #5089: `direct` says which kind of call it is, so the leave dialog can say what
+// leaving does to words not sent yet.
+watch([anyCallActive, voiceCallActive, () => voice.voiceSessionId.value, directCallActive], ([on, live, sid, direct]) => {
+  emit('voice-call', { active: on, agentName: props.agent?.name, voiceSessionId: live ? sid : null, direct })
 })
 watch(() => voice.panelVersion.value, (v) => emit('voice-panel', v))
 // ent#551: the thread is on screen for the whole call, so nothing that lands in
@@ -3741,7 +3773,8 @@ async function startVoiceCall(mode = 'live') {
     }
     if (mode === 'direct') {
       const ok = await direct.startWith(() => store.startWorkspaceVoice(props.agent.name, sid, null, 'direct'))
-      if (!ok) voiceError.value = direct.error.value || VOICE_UNAVAILABLE_FALLBACK
+      // `null`: the person ended the call while it was still connecting. Not a failure.
+      if (ok === false) voiceError.value = direct.error.value || VOICE_UNAVAILABLE_FALLBACK
       return
     }
     const ok = await voice.startWith(
@@ -3756,8 +3789,16 @@ async function startVoiceCall(mode = 'live') {
   }
 }
 
-async function endVoiceCall() {
-  if (directCallActive.value) { await direct.stop(); return }
+async function endVoiceCall({ flush = true } = {}) {
+  if (directCallActive.value) {
+    // #5089: leaving takes back the words parked behind a turn as well. The call
+    // still counts as on until the bridge answers, and the turn can settle first.
+    if (!flush) dropSpokenQueue()
+    sendQueueAfterCall = flush
+    await direct.stop({ flush })
+    if (!spokenQueue) sendQueueAfterCall = false
+    return
+  }
   if (!voiceCallActive.value) return
   await voice.stop()
 }
@@ -3870,6 +3911,32 @@ async function reconcileTail(sid, { limit = REPLY_POLL_ROWS } = {}) {
   return fresh
 }
 
+// #4671: a turn's own path already read the thread's tail — the reply poll
+// found the reply IN the newest rows, and those rows came back with it. Fold
+// them in here, exactly as `reconcileTail` would after a fetch (adopt the id of
+// the person's own question, append anything that arrived on its own while the
+// turn ran), and remember that this thread's tail is settled. The watcher below
+// then finds the row's newest instant already on screen (`tailHeld`) and does
+// not read history again for what it was just handed — the read that made
+// every turn end fetch the same rows twice.
+//
+// Nothing is settled when the rows are missing (the synchronous fallback has
+// none), belong to another thread (a switch mid-turn), or overflow the read
+// (a gap deeper than the poll's window): the watcher fetches as before.
+let settledTailFor = null
+function settleOwnTail(sid, rows) {
+  settledTailFor = null
+  if (!sid || !Array.isArray(rows) || currentSessionId.value !== sid) return
+  if (tailOverflowed(messages.value, rows, REPLY_POLL_ROWS)) return
+  adoptLocalIds(messages.value, rows)
+  const fresh = freshRows(messages.value, rows)
+  if (fresh.length) {
+    messages.value = [...messages.value, ...fresh.map(historyRow)]
+    onMessagesArrived(fresh.length)
+  }
+  settledTailFor = sid
+}
+
 // What the open thread's row last looked like when this component read its
 // tail — compared as a STRING (`tailSignature`), because `decorate()` hands
 // down new objects every tick. Set only when a reconcile actually ran, so a move
@@ -3891,6 +3958,13 @@ watch(
     if (inTurn || inCall || loading) return
     const before = reconciledSignature
     reconciledSignature = sig
+    // #4671: the person's own turn moved the row, and its rows are already
+    // here. The mark stands while the row's newest instant is still one the
+    // transcript holds — a long turn moves the row twice (the question on a
+    // 20 s tick, the reply on the turn-end refresh) — and is dropped the
+    // moment the row is ahead: that move is something else's, and is read.
+    if (settledTailFor === sid && tailHeld(currentThread.value, messages.value)) return
+    settledTailFor = null
     const fresh = await reconcileTail(sid, { limit: tailLimit(currentThread.value?.unread, REPLY_POLL_ROWS, TAIL_LIMIT_CAP) })
     if (currentSessionId.value !== sid) return
     if (fresh.length) {

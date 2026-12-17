@@ -5,10 +5,9 @@
 #   - 80: Trinity frontend (standard HTTP)
 #   - 8080: Trinity MCP server
 #   - 8001: Scheduler service (internal health check)
-#   - 8686: Vector log aggregator
-#   - 4317: OTel Collector gRPC (OTLP)
-#   - 4318: OTel Collector HTTP (OTLP)
-#   - 8889: OTel Prometheus metrics
+#
+# Not published on the host: Vector's API (8686, container loopback only) and
+# the OTel Collector (4317 / 4318 / 8889 / 13133, reached by Docker DNS).
 #
 # THIS IS A COMPLETE, STANDALONE FILE — NOT an overlay on docker-compose.yml (#2528).
 # Run it on its own:
@@ -114,6 +113,8 @@ services:
       - SMTP_PASSWORD=${SMTP_PASSWORD:-}
       # SendGrid transport (EMAIL_PROVIDER=sendgrid) — read by src/backend/config.py (#771)
       - SENDGRID_API_KEY=${SENDGRID_API_KEY:-}
+      # Instance-wide ceiling on sign-in code emails per minute (trinity-enterprise#1265)
+      - VERIFICATION_EMAIL_MAX_PER_MINUTE=${VERIFICATION_EMAIL_MAX_PER_MINUTE:-60}
       - GITHUB_CLIENT_ID=${GITHUB_CLIENT_ID}
       - GITHUB_CLIENT_SECRET=${GITHUB_CLIENT_SECRET}
       - NOTION_CLIENT_ID=${NOTION_CLIENT_ID}
@@ -127,6 +128,7 @@ services:
       # lines the env knobs are inert in prod (#1039 packaging-gap class). Non-empty
       # defaults so an unset var doesn't inject "" (#1076).
       - GEMINI_TEXT_MODEL=${GEMINI_TEXT_MODEL:-gemini-3.5-flash}              # image-gen prompt refinement
+      - GEMINI_IMAGE_MODEL=${GEMINI_IMAGE_MODEL:-gemini-nano-banana-2.1}              # image-gen model
       - GEMINI_TRANSCRIPTION_MODEL=${GEMINI_TRANSCRIPTION_MODEL:-gemini-3.5-flash}  # Telegram voice transcription
       # Voice chat (VOICE-001) — mirrors docker-compose.yml so operators can
       # tune/disable voice in prod (code default is ON; without these lines the
@@ -214,6 +216,11 @@ services:
       # Prod compose launches standalone (no base merge / env_file), so wire it here too.
       - SKILLS_RECONCILE_MAX_REMOVALS=${SKILLS_RECONCILE_MAX_REMOVALS:-10}   # per-agent blast-radius cap
       - SKILLS_FLEET_INJECT_CONCURRENCY=${SKILLS_FLEET_INJECT_CONCURRENCY:-5}  # parallel agents per sweep
+      # Script playbooks (#1512): scripts run at once across the fleet. Resolved
+      # Settings row (script_runner_pool_size) -> this variable -> 8, read when the
+      # runner starts. Empty default like the ent#671 fallbacks: unset reaches the
+      # container unset and the code default answers.
+      - SCRIPT_RUNNER_POOL_SIZE=${SCRIPT_RUNNER_POOL_SIZE:-}  # 1-64; restart to apply
       # Public webhook trigger hardening (#1023, #1424) — 60s windows fixed in code.
       # Prod compose launches standalone (no base merge / env_file), so wire it here too.
       - WEBHOOK_RATE_LIMIT=${WEBHOOK_RATE_LIMIT:-10}             # triggers per token per 60s
@@ -419,12 +426,9 @@ services:
       # Internal API shared secret (C-003) - for scheduler/agent communication
       - INTERNAL_API_SECRET=${INTERNAL_API_SECRET}
       # UNSET resolves to the bundled PostgreSQL. Set-but-EMPTY (`DATABASE_URL=`)
-      # selects SQLite, which the image refuses unless TRINITY_ALLOW_SQLITE=1
-      # (#4175). Any other postgresql:// URL points at an operator-managed server
+      # selects SQLite, which the image refuses (#4175). Any other postgresql:// URL points at an operator-managed server
       # (docs/POSTGRESQL_SETUP.md).
       - DATABASE_URL=${DATABASE_URL-postgresql://trinity:${POSTGRES_PASSWORD}@postgres:5432/trinity}
-      # #4175: time-boxed. With DATABASE_URL= (empty), keeps this release on SQLite.
-      - TRINITY_ALLOW_SQLITE=${TRINITY_ALLOW_SQLITE:-}
       - DB_POOL_SIZE=${DB_POOL_SIZE:-10}
       - DB_MAX_OVERFLOW=${DB_MAX_OVERFLOW:-20}
       # #4671 / #4674: the event-loop probe (services/loop_health.py). A loop
@@ -635,6 +639,9 @@ services:
       - BUG_REPORTING_ENABLED=${BUG_REPORTING_ENABLED:-true}
       - ASK_TRINITY_ENABLED=${ASK_TRINITY_ENABLED:-true}
       - DO_NOT_TRACK=${DO_NOT_TRACK:-0}
+      # Request-header buffer size (render-nginx.sh): 8k, 16k, 32k or 64k. The
+      # default fits the chunked cookies of a sign-in proxy in front of Trinity.
+      - TRINITY_CLIENT_HEADER_BUFFER_SIZE=${TRINITY_CLIENT_HEADER_BUFFER_SIZE:-32k}
     depends_on:
       backend:
         condition: service_healthy
@@ -787,8 +794,6 @@ services:
       # #300/#3159: the same database the backend uses — see the backend's
       # DATABASE_URL comment for why the default uses `-` with no colon.
       - DATABASE_URL=${DATABASE_URL-postgresql://trinity:${POSTGRES_PASSWORD}@postgres:5432/trinity}
-      # #4175: time-boxed. With DATABASE_URL= (empty), keeps this release on SQLite.
-      - TRINITY_ALLOW_SQLITE=${TRINITY_ALLOW_SQLITE:-}
       # Scheduler uses the same `backend` ACL user (identical access patterns).
       - "REDIS_URL=redis://backend:${REDIS_BACKEND_PASSWORD:?REDIS_BACKEND_PASSWORD must be set in .env}@redis:6379"
       - HEALTH_PORT=8001
@@ -800,7 +805,6 @@ services:
       - PRE_CHECK_TIMEOUT=${PRE_CHECK_TIMEOUT:-70}
       - READINESS_CHECK_TIMEOUT=${READINESS_CHECK_TIMEOUT:-5}
       - MISFIRE_GRACE_TIME=3600
-      - PUBLISH_EVENTS=true
       - INTERNAL_API_SECRET=${INTERNAL_API_SECRET}
     volumes:
       - ${TRINITY_DATA_PATH:-./trinity-data}:/data
@@ -850,8 +854,9 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ./config/vector.yaml:/etc/vector/vector.yaml:ro
       - trinity-logs:/data/logs
-    ports:
-      - "8686:8686"  # Vector API (health checks)
+    # No published port. The API (the health endpoint) is for this
+    # container alone: the healthcheck below asks it over the container's own
+    # loopback, and `config/vector.yaml` binds it there. Nothing else needs it.
     networks:
       - trinity-platform   # Vector reads via Docker socket, not network — platform side
     security_opt:
@@ -1014,16 +1019,21 @@ services:
     container_name: trinity-otel-collector
     logging: *default-logging
     restart: unless-stopped
-    ports:
-      - "4317:4317"   # gRPC receiver (OTLP)
-      - "4318:4318"   # HTTP receiver (OTLP)
-      - "8889:8889"   # Prometheus metrics exporter
-      - "13133:13133" # Health check endpoint
+    # No published ports. Agents push OTLP to `trinity-otel-collector:4317`
+    # by Docker DNS on the agent network; nothing goes through the host.
     volumes:
       - ./config/otel-collector.yaml:/etc/otelcol-contrib/config.yaml:ro
     networks:
-      - trinity-platform
-      - trinity-agent      # Agents push metrics directly to the collector
+      # The alias exists on the platform network only, and it is what the
+      # Prometheus exporter listens on (config/otel-collector.yaml). So the
+      # read side, which carries fleet-wide usage data, is on the network
+      # agents are not on, and the backend reads it there as
+      # `trinity-otel-metrics:8889`. The container name resolves on both
+      # networks and must not be used for the read.
+      trinity-platform:
+        aliases:
+          - trinity-otel-metrics
+      trinity-agent: {}    # Agents push metrics directly to the collector
     labels:
       - "trinity.platform=infrastructure"
       - "trinity.service=otel-collector"
@@ -1032,7 +1042,7 @@ services:
     cap_drop:
       - ALL
     # NOTE: No healthcheck - distroless image has no shell/curl
-    # Collector health can be checked externally via :13133 if health_check extension is enabled
+    # Collector health is on :13133 inside the container (the health_check extension); it is not published
 
 volumes:
   agent-configs:

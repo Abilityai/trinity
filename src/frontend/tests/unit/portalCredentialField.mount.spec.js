@@ -113,7 +113,7 @@ describe('PortalAsks renders a credential ask as the secret field', () => {
     const w = mountAsks([credentialAsk({ credential_destination: { agent_name: 'lopez-digest', host: 'member.example.com' } })])
     expect(tid(w, 'portal-ask-destination-c1').text()).toBe('lopez-digest')
     const caption = tid(w, 'portal-credential-caption-c1').text()
-    expect(caption).toContain('Sent to the agent lopez-digest on the Trinity at member.example.com')
+    expect(caption).toContain('Will be sent to the agent lopez-digest on the Trinity at member.example.com')
     expect(caption).toContain('Nothing is kept here after delivery')
     expect(w.text()).not.toContain('MEMBER_KEY')
   })
@@ -131,7 +131,7 @@ describe('PortalAsks renders a credential ask as the secret field', () => {
   it('without a destination the card and the caption read as before', () => {
     const w = mountAsks()
     expect(tid(w, 'portal-ask-destination-c1').exists()).toBe(false)
-    expect(tid(w, 'portal-credential-caption-c1').text()).toContain('Stored on the agent as OP_SERVICE_ACCOUNT_TOKEN')
+    expect(tid(w, 'portal-credential-caption-c1').text()).toContain('Will be stored on the agent as OP_SERVICE_ACCOUNT_TOKEN')
   })
 
   it('names the asking agent and quotes its reason as its own words, wherever the card is drawn', () => {

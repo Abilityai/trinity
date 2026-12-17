@@ -76,9 +76,13 @@ def test_default_is_absent_not_present():
 
 
 @pytest.mark.parametrize("key_available", [True, False])
-def test_card_bit_and_endpoint_gate_are_the_same_condition(key_available):
+def test_card_bit_and_endpoint_gate_are_the_same_condition(key_available, monkeypatch):
     """`stt_available` promises what `/stt` will do. Drift here is exactly the
-    dead-control bug, so it is asserted as one fact, not two."""
+    dead-control bug, so it is asserted as one fact, not two. The provider
+    answers as an unreachable one would (#4971)."""
+    from unit._offline_network import httpx_unreachable
+    asked = httpx_unreachable(monkeypatch)
+
     async def _call():
         return await portal_service.transcribe_portal_audio(
             "acme-bot", "client@example.com", "voice.webm", "audio/webm", b"x" * 4000
@@ -98,9 +102,11 @@ def test_card_bit_and_endpoint_gate_are_the_same_condition(key_available):
             with pytest.raises(ClientPortalError) as exc:
                 asyncio.run(_call())
             assert exc.value.status_code != 404
+            assert asked == [portal_service._STT_URL]   # it reached the provider call
             assert card.stt_available is True
         else:
             with pytest.raises(ClientPortalError) as exc:
                 asyncio.run(_call())
             assert exc.value.status_code == 404
+            assert asked == []
             assert card.stt_available is False

@@ -674,6 +674,13 @@ def nvm_service(effect_service, monkeypatch):
     services_stub.idempotency_service = effect_service
     monkeypatch.setitem(sys.modules, "services", services_stub)
     monkeypatch.setitem(sys.modules, "services.idempotency_service", effect_service)
+    # #1408: the stdlib-only settle-outcome leaf the service imports.
+    so_spec = importlib.util.spec_from_file_location(
+        "services.settle_outcome", os.path.join(_backend_path, "services", "settle_outcome.py"))
+    settle_outcome = importlib.util.module_from_spec(so_spec)
+    so_spec.loader.exec_module(settle_outcome)
+    services_stub.settle_outcome = settle_outcome
+    monkeypatch.setitem(sys.modules, "services.settle_outcome", settle_outcome)
 
     path = os.path.join(_backend_path, "services", "nevermined_payment_service.py")
     spec = importlib.util.spec_from_file_location("_nvm_service_under_test", path)
@@ -936,7 +943,8 @@ class TestVoipCallGuard:
         svc = mod.VoipService()
 
         async def fake_inner(agent_name, dest, binding, initiator_user_id,
-                             initiator_email, public_url, context, process_transcript):
+                             initiator_email, public_url, context, process_transcript,
+                             turn_user_id=None, turn_user_email=None):
             dials.append(dest)
             return {
                 "call_id": f"voip_{len(dials)}",

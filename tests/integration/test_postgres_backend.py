@@ -5,9 +5,9 @@ Exercises the real ``DatabaseManager`` facade — i.e. the converted SQLAlchemy
 Core db/*.py modules — directly against a live PostgreSQL server, proving the
 configurable backend is operational end-to-end (not just on SQLite).
 
-Runs only when a PostgreSQL server is reachable via ``TEST_POSTGRES_URL``
-(default ``postgresql://trinity:trinity@localhost:5432/trinity``); otherwise the
-whole module is skipped, so SQLite-only environments stay green. This is the
+Runs only when ``TEST_POSTGRES_URL`` names a test database (its name must mark
+it for tests, see ``tests/pg_test_target.py``); unset, the whole module is
+skipped, so SQLite-only environments stay green. This is the
 suite the #300 CI dual-backend gate will run against a postgres:16 service.
 
 Isolation: the schema is created once on the public schema; every test starts
@@ -34,25 +34,12 @@ _BACKEND_STR = str(_BACKEND)
 if _BACKEND_STR not in sys.path:
     sys.path.insert(0, _BACKEND_STR)
 
-PG_URL = os.getenv("TEST_POSTGRES_URL", "postgresql://trinity:trinity@localhost:5432/trinity")
+from pg_test_target import require_postgres_test_url  # noqa: E402
 
-
-def _pg_reachable(url: str) -> bool:
-    try:
-        eng = create_engine(url)
-        with eng.connect() as c:
-            c.execute(text("SELECT 1"))
-        eng.dispose()
-        return True
-    except Exception:
-        return False
-
-
-if not _pg_reachable(PG_URL):
-    pytest.skip(
-        f"no PostgreSQL reachable at {PG_URL} (set TEST_POSTGRES_URL to run)",
-        allow_module_level=True,
-    )
+# abilityai/trinity-enterprise#1130: no default URL. Unset, the module skips
+# without connecting; a database whose name is not marked for tests refuses
+# the run; a marked one that cannot be reached fails the module.
+PG_URL = require_postgres_test_url()
 
 
 @pytest.fixture(autouse=True)

@@ -62,12 +62,22 @@ _HOOK_ONLY = {
     # the agent's own read-only marker: the hook stops the agent editing it;
     # the routes refuse it as `.trinity/*` already (pinned below), so no gap
     "/home/developer/.trinity/read-only-config.json": "covered by .trinity/*",
+    # trinity-enterprise#1385: OpenCode's workspace config and state. The rule
+    # is about the agent's own writes; the owner may still place an
+    # OpenCode-native template's files, and the turn check refuses a plugin,
+    # tool or provider there whoever wrote it.
+    "/home/developer/opencode.json": "owner-writable; checked at turn start",
+    "/home/developer/opencode.jsonc": "owner-writable; checked at turn start",
+    "/home/developer/.opencode/*": "owner-writable; checked at turn start",
+    "/home/developer/.tmp/opencode/*": "runtime state; checked at turn start",
 }
 
 
 @pytest.mark.parametrize("entry", _hook_deny())
 def test_every_hook_entry_is_write_denied_by_the_policy(entry):
     """hook -> policy: the routes never write what the agent may not write."""
+    if entry in _HOOK_ONLY and not _HOOK_ONLY[entry].startswith("covered by"):
+        return  # writable through the routes on purpose
     example = entry.replace("*", "x")
     assert policy.write_denied(example), f"{entry} is denied to the agent but writable via the routes"
 

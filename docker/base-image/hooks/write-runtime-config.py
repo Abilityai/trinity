@@ -18,6 +18,9 @@ RUNTIME_PATH = "/opt/trinity/guardrails-runtime.json"
 
 OVERRIDABLE_NUMBERS = {"max_turns_chat", "max_turns_task", "execution_timeout_sec"}
 OVERRIDABLE_STRING_LISTS = {"extra_bash_deny", "extra_path_deny", "disallowed_tools"}
+# trinity-enterprise#1637: must equal `command_allow_list.LIST_PATH` (unit-tested).
+ALLOW_LIST_PATH = "/opt/trinity/command-allow-list.json"
+HOOKS_DIR = "/opt/trinity/hooks"
 MAX_STRING_LEN = 256
 MAX_LIST_LEN = 50
 
@@ -40,7 +43,43 @@ def _sanitise_number(value, minimum: int, maximum: int) -> int:
     return max(minimum, min(maximum, n))
 
 
+def seed_allowed_commands(override) -> None:
+    """Put the owner's allowed commands in place before the agent takes a turn
+    (trinity-enterprise#1637).
+
+    The backend writes the list file into a running container on every save.
+    A new container has none, and until one exists the folders an allowed
+    command runs from are not locked, so the list this container was created
+    with is written here, at boot. Only when the file is absent: a container
+    that kept its file holds what the backend last wrote, which may be newer
+    than this env. The guard runs nothing from a list whose revision is not the
+    platform's, so an old one can only refuse."""
+    if os.path.exists(ALLOW_LIST_PATH):
+        return
+    try:
+        sys.path.insert(0, HOOKS_DIR)
+        import command_allow_list as acl
+        held = override.get(acl.CONFIG_KEY)
+        if isinstance(held, dict):
+            acl.write(held, ALLOW_LIST_PATH)
+    except Exception as e:  # noqa: BLE001 - no file: the guard allows no command
+        print(f"guardrails: allowed commands not written: {e}", file=sys.stderr)
+
+
 def main() -> int:
+    raw = os.environ.get("AGENT_GUARDRAILS", "").strip()
+    override = {}
+    if raw:
+        try:
+            override = json.loads(raw)
+        except json.JSONDecodeError as e:
+            print(f"guardrails: ignoring malformed AGENT_GUARDRAILS: {e}", file=sys.stderr)
+            override = {}
+    # trinity-enterprise#1637: first, and whatever becomes of the baseline
+    # below: without this file the listed folders are not locked in the agent.
+    if isinstance(override, dict):
+        seed_allowed_commands(override)
+
     try:
         with open(BASELINE_PATH) as f:
             config = json.load(f)
@@ -48,14 +87,7 @@ def main() -> int:
         print(f"guardrails: cannot load baseline: {e}", file=sys.stderr)
         return 1
 
-    raw = os.environ.get("AGENT_GUARDRAILS", "").strip()
     if raw:
-        try:
-            override = json.loads(raw)
-        except json.JSONDecodeError as e:
-            print(f"guardrails: ignoring malformed AGENT_GUARDRAILS: {e}", file=sys.stderr)
-            override = {}
-
         if isinstance(override, dict):
             if "max_turns_chat" in override:
                 config["max_turns_chat"] = _sanitise_number(override["max_turns_chat"], 1, 500)

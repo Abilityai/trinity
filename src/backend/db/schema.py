@@ -239,6 +239,13 @@ TABLES = {
             -- on NULL, and an address that can no longer reach the agent is a
             -- refused dispatch rather than a silent drop.
             deliver_to_workspace_email TEXT,
+            -- ent#1391: mail each run's result to the person who turned it on.
+            -- Their id, never an address: the address is read from their account
+            -- at each send. NULL — every existing row — mails nothing. The error
+            -- pair says why the last result mail did not go (NULL after one that did).
+            email_results_user_id INTEGER,
+            email_results_error TEXT,
+            email_results_error_at TEXT,
             deleted_at TEXT,
             FOREIGN KEY (owner_id) REFERENCES users(id)
         )
@@ -317,6 +324,14 @@ TABLES = {
             -- operator_ending, skill_gate) is rated as that turn; a delegated
             -- callee row records the caller's turn. NULL = none.
             continues_execution_id TEXT,
+            -- #1512: the record of a script playbook run (JSON object:
+            -- playbook, script, exit code, commit, ...). NULL = a model run.
+            script_run TEXT,
+            -- abilityai/trinity-enterprise#1625: the account a channel DM, a public-link
+            -- session or a keyless MCP caller verified and matched at
+            -- dispatch, written only by those doors. The row is rated as that
+            -- account; NULL = no match (a visitor, as before).
+            source_matched_user_id INTEGER,
             FOREIGN KEY (schedule_id) REFERENCES agent_schedules(id)
         )
     """,
@@ -1937,6 +1952,10 @@ TABLES = {
             replaced_by TEXT,
             -- abilityai/trinity-enterprise#1108 AC #4: NULL | 'pending' (agent not yet woken) | 'woken'
             wake_state TEXT,
+            -- abilityai/trinity-enterprise#1367: an alert raised again (it replaced the
+            -- agent's own pending alert) carries the first raise's date and a count
+            first_raised_at TEXT,
+            raise_count INTEGER,
             FOREIGN KEY (responded_by_id) REFERENCES users(id)
         )
     """,
@@ -2131,6 +2150,29 @@ TABLES = {
     """,
 
     # -------------------------------------------------------------------------
+    # Guardrail events (trinity-enterprise#165, GUARD-005)
+    # -------------------------------------------------------------------------
+    # One row per event an agent's guardrail hooks reported (a refusal, a
+    # redaction, a hook error). Agent-reported attribution: `execution_id` has
+    # no FK (execution rows have their own retention).
+    "guardrail_events": """
+        CREATE TABLE IF NOT EXISTS guardrail_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            agent_name TEXT NOT NULL,
+            event_id TEXT NOT NULL,
+            occurred_at TEXT NOT NULL,
+            received_at TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            hook TEXT NOT NULL,
+            tool TEXT,
+            code TEXT,
+            execution_id TEXT,
+            details TEXT,
+            UNIQUE(agent_name, event_id)
+        )
+    """,
+
+    # -------------------------------------------------------------------------
     # Platform Audit Log (SEC-001 / Issue #20) — Phase 1
     # -------------------------------------------------------------------------
     # Cross-cutting append-only audit trail for agent lifecycle, auth, MCP,
@@ -2313,6 +2355,11 @@ TABLES = {
 # =============================================================================
 
 INDEXES = [
+    # trinity-enterprise#165 — the per-agent read, the per-execution counts and
+    # the retention sweep (keyed on the server receive time).
+    "CREATE INDEX IF NOT EXISTS idx_guardrail_events_agent_occurred ON guardrail_events(agent_name, occurred_at)",
+    "CREATE INDEX IF NOT EXISTS idx_guardrail_events_execution ON guardrail_events(execution_id)",
+    "CREATE INDEX IF NOT EXISTS idx_guardrail_events_received ON guardrail_events(received_at)",
     "CREATE INDEX IF NOT EXISTS idx_terms_acceptances_email ON terms_acceptances(email)",
     # trinity-enterprise#1107 ruling A(1): a Workspace portal session has no
     # `users` row — its row is keyed by (email, version); UNIQUE(user_id, version)

@@ -120,6 +120,8 @@ def _rotate(monkeypatch, *, remote_updated):
     from services import github_pat_propagation_service as svc
     monkeypatch.setattr(svc, "list_all_agents_fast",
                         lambda: [SimpleNamespace(name=AGENT, status="running")])
+    monkeypatch.setattr(svc, "get_agent_container",
+                        lambda name: SimpleNamespace(attrs={"Config": {"Env": []}}))
     monkeypatch.setattr(svc.db, "has_agent_github_pat", lambda name: False)
 
     async def propagate(name, pat, client):

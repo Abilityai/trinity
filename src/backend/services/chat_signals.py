@@ -177,3 +177,35 @@ class InterAgentDepthExceeded(Exception):
                 "turn with what you have and report back to your caller."
             ),
         }
+
+
+# Run-context admission (an edition slot in dispatch_admission_service): the
+# code a provider fault refuses with. A provider's own refusals carry its codes.
+RUN_CONTEXT_CHECK_FAILED = "run_context_check_failed"
+
+
+class DelegationRefused(Exception):
+    """An agent-to-agent call refused by the run-context admission slot.
+
+    Raised by ``dispatch_admission_service.admit_run_context`` (inside
+    ``enforce_inter_agent_depth``) before any idempotency claim, capacity slot
+    or execution row exists. Mapped to a named 403 by the same handler as
+    ``InterAgentDepthExceeded``: every route that reaches it has already
+    answered its access dependency, so the 403 discloses nothing about whether
+    a target exists (Invariant #8).
+    """
+
+    def __init__(self, caller: Optional[str], target: str, code: str, message: str):
+        super().__init__(f"{code}: {caller} -> {target}")
+        self.caller = caller
+        self.target = target
+        self.code = code
+        self.message = message
+
+    def detail(self) -> dict:
+        return {
+            "error": self.code,
+            "caller": self.caller,
+            "target": self.target,
+            "message": self.message,
+        }

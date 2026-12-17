@@ -64,7 +64,7 @@ no platform-level Twilio account required.
   - `POST /api/agents/{name}/whatsapp/test` — verify credentials / send test
 - **Backend router** (public, HMAC-verified):
   - `POST /api/whatsapp/webhook/{webhook_secret}` — Twilio inbound webhook
-- **Frontend**: Agent Detail → Channels tab → `WhatsAppChannelPanel.vue`
+- **Frontend**: Agent Detail → **Settings › Channels** → `WhatsAppChannelPanel.vue`
 
 ## Components
 
@@ -163,7 +163,11 @@ WhatsApp user sends "/login 123456"
         ▼
 _handle_login_command("/login 123456")
    1. pending_email = _get_pending_login(binding_id, phone)  — Redis GET
-   2. db.verify_login_code(pending_email, "123456")          — crypto gate
+   1b. check_login_rate_limit_account_only(pending_email)    — the address's
+       sign-in budget, shared with the web sign-in (abilityai/trinity-enterprise#1625);
+       spent → "Too many attempts. Try again in a few minutes." even for the right code
+   2. db.verify_login_code(pending_email, "123456")          — crypto gate; a wrong
+       code (or a policy refusal) is charged to the budget, a success clears it
    3. db.set_whatsapp_verified_email(binding_id, phone, email)
    4. _clear_pending_login(binding_id, phone)
    5. RUN ACCESS GATE INLINE:
@@ -452,7 +456,7 @@ CREATE INDEX idx_whatsapp_chat_links_binding ON whatsapp_chat_links(binding_id);
 2. Copy AccountSid + AuthToken
 3. Sandbox sender is `whatsapp:+14155238886` (shared across Twilio users)
 4. Users opt in by sending `join <sandbox-keyword>` from their phone
-5. In Trinity: Agent Detail → Sharing → WhatsApp → paste credentials +
+5. In Trinity: Agent Detail → **Settings › Channels** → WhatsApp → paste credentials +
    `whatsapp:+14155238886` as from-number
 6. Copy the webhook URL from Trinity → paste into Twilio Sandbox → "When a
    message comes in" (HTTP POST)
@@ -469,6 +473,10 @@ CREATE INDEX idx_whatsapp_chat_links_binding ON whatsapp_chat_links(binding_id);
 | 21211 | `To` number is not a valid WhatsApp number | Log, skip |
 | 21408 | Region not enabled for WhatsApp | Log, skip |
 | 63016 | Freeform message outside 24-hour customer-service window | Log — MVP limitation; templates come in Phase 3 |
+
+## Turn Tier of a Verified Sender (abilityai/trinity-enterprise#1625)
+
+A conversation whose chat link holds a `/login`-verified address that matches an account with access to the agent is rated as that account (the owner or an admin `owner`, a shared person `(share, person, uid)`). Only while the link's `verified_at` is strictly under 30 days old (`config.CHAT_LINK_MATCH_MAX_AGE_DAYS`) and not before the account's `created_at`: `resolve_verified_email` reads the address and `verified_at` from one row (`db.get_whatsapp_verified_link`) and puts the time on the message for `door_match`; an older link, a missing or unreadable time, or an account created after the code is a visitor until a fresh `/login <code>` rewrites `verified_at`. Stated limit: an account that existed before the link and later binds its address (an email change with a code, setup binding the admin's address) is bounded only by the 30 days. `/login <code>` is charged to the address's sign-in budget (5 wrong codes in 15 minutes, the web sign-in's bucket, so wrong guesses here also lock that address's web sign-in for the window). See [Unified Channel Access Control](unified-channel-access-control.md#the-turn-is-rated-as-the-matched-account-abilityaitrinity-enterprise1625).
 
 ## Related
 

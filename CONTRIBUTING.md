@@ -189,7 +189,7 @@ Other workflows (backend unit tests, frontend build, image smoke tests) run on P
 ### Prerequisites
 
 - Docker and Docker Compose v2+
-- Node.js 20+ (for frontend development)
+- Node.js 26, the version CI and the frontend image run (for frontend development; the toolchain also supports 22.12+ and 24)
 - Python 3.11+ (for backend development)
 
 ### Local Development

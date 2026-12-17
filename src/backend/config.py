@@ -117,6 +117,14 @@ ACCESS_TOKEN_EXPIRE_MINUTES = 10080  # 7 days (was 30 minutes)
 PORTAL_SESSION_IDLE_DAYS_DEFAULT = 7      # no requests for this long -> sign in again
 PORTAL_SESSION_ABSOLUTE_DAYS_DEFAULT = 30  # hard ceiling from first sign-in
 
+# abilityai/trinity-enterprise#1625: a Telegram or WhatsApp chat link rates a
+# sender as the account its address names only while the link's `/login <code>`
+# is younger than this (strictly). The link itself never expires, so this is
+# the one bound on how long a code redeemed once keeps naming an account; it
+# matches the Workspace session's absolute ceiling above. Not env-configurable,
+# for the same reason.
+CHAT_LINK_MATCH_MAX_AGE_DAYS = 30
+
 # #2157: the `schedule_executions.source_channel` stamp identifying a Workspace
 # turn. `triggered_by="public"` is shared with public links and x402 chat, so it
 # cannot answer "did this turn arrive from the Workspace?" — and that answer
@@ -402,6 +410,8 @@ TTS_MAX_CHARS = int(os.getenv("TTS_MAX_CHARS", "1500"))
 # (Telegram voice messages). Both default to the same model today.
 GEMINI_TEXT_MODEL = os.getenv("GEMINI_TEXT_MODEL") or "gemini-3.5-flash"
 GEMINI_TRANSCRIPTION_MODEL = os.getenv("GEMINI_TRANSCRIPTION_MODEL") or "gemini-3.5-flash"
+# Image generation model (the previous hard-coded gemini-3.1-flash-image-preview was shut down).
+GEMINI_IMAGE_MODEL = os.getenv("GEMINI_IMAGE_MODEL") or "gemini-nano-banana-2.1"
 # Workspace Direct calls (trinity-enterprise#1046). The speech model transcribes only:
 # on a silent clip it returns nothing, where a general model has been seen to invent
 # text. TTS tries the models in order.
@@ -751,6 +761,10 @@ RETENTION_OPS_KEYS = (
     # remembered). Deliberately NOT a community-floor key: the 5-day floor
     # would gut a feature whose whole point is a year of history.
     "metrics_retention_days",
+    # trinity-enterprise#165 (ruling D10): guardrail events. A row sweep with
+    # its own `_guard_allows` site. Not a community-floor key: trinity#4281
+    # joins an event to its execution row, and both default to 90 days.
+    "guardrail_event_retention_days",
 )
 
 # The RETENTION_OPS_KEYS members whose prune is NOT a #1644 row sweep (#2216).
@@ -853,6 +867,12 @@ OPS_SETTINGS_DEFAULTS = {
     # the question a business metric exists to answer. "0" disables the sweep
     # (keep forever), as on every row window above. Wide/safe per #1638.
     "metrics_retention_days": "365",
+    # trinity-enterprise#165 (ruling D10): how long a guardrail event is kept,
+    # counted from when the backend received it. 90 matches agent_reports and
+    # execution_row_retention_days, so trinity#4281's join to the execution row
+    # lasts as long as the event. "0" disables the sweep. Wide/safe per #1638:
+    # never lower it, it is read at prune time for every install with no row.
+    "guardrail_event_retention_days": "90",
     # trinity-enterprise#478: per-agent per-UTC-day WRITE budget for recorded
     # points. "0" is unlimited, following `ops_cost_limit_daily_usd` and the
     # `max_agents_*` convention — an operator must be able to lift a cap
@@ -920,6 +940,7 @@ OPS_SETTINGS_VALIDATION = {
     # trinity-enterprise#478. The window follows the row convention (`0`
     # disables). The cap's `0` means UNLIMITED, so its bounds are its own.
     "metrics_retention_days": ("int", 0, _DAYS_MAX),
+    "guardrail_event_retention_days": ("int", 0, _DAYS_MAX),  # trinity-enterprise#165
     "metrics_daily_point_cap": ("int", 0, 10_000_000),
     # #2806: the floor is 1, not 0 — no value may refuse every agent call.
     "inter_agent_max_chain_depth": ("int", 1, 32),

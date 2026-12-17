@@ -39,7 +39,7 @@ from db_models import (
     FleetHealthStatus,
     MonitoringConfig,
 )
-from utils.helpers import utc_now_iso
+from utils.helpers import parse_iso_timestamp, utc_now, utc_now_iso
 
 # Exception classification tuples are pure constants — no Redis / circular
 # risk — so they're safe at module-top. Only `CircuitState` (which touches
@@ -194,6 +194,7 @@ def check_docker_health(agent_name: str) -> DockerHealthCheck:
         return DockerHealthCheck(
             agent_name=agent_name,
             container_status="not_found",
+            starting=_is_starting(agent_name),  # #4891: the recreate's remove->create gap
             checked_at=now
         )
     except Exception as e:
@@ -202,9 +203,6 @@ def check_docker_health(agent_name: str) -> DockerHealthCheck:
             container_status="error",
             checked_at=now
         )
-
-    # Get container state from attrs
-    state = container.attrs.get("State", {})
 
     # Get resource stats (this can be slow, ~1-2s)
     cpu_percent = None
@@ -231,16 +229,28 @@ def check_docker_health(agent_name: str) -> DockerHealthCheck:
         pass  # Stats unavailable for stopped containers
 
     return DockerHealthCheck(
-        agent_name=agent_name,
-        container_status=container.status,
-        exit_code=state.get("ExitCode"),
-        restart_count=container.attrs.get("RestartCount", 0),
-        oom_killed=state.get("OOMKilled", False),
+        **_container_facts(agent_name, container),
         cpu_percent=round(cpu_percent, 2) if cpu_percent is not None else None,
         memory_percent=round(memory_percent, 2) if memory_percent is not None else None,
         memory_mb=round(memory_mb, 2) if memory_mb is not None else None,
         checked_at=now
     )
+
+
+def _container_facts(agent_name: str, container) -> Dict[str, Any]:
+    """What one inspect says about a container: the `DockerHealthCheck` fields
+    that tell a stop from a crash (`_is_deliberate_stop`)."""
+    state = container.attrs.get("State", {})
+    return {
+        "agent_name": agent_name,
+        "container_status": container.status,
+        "exit_code": state.get("ExitCode"),
+        "restart_count": container.attrs.get("RestartCount", 0),
+        "oom_killed": state.get("OOMKilled", False),
+        "restart_policy": ((container.attrs.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name"),
+        "state_error": state.get("Error") or None,
+        "starting": container.status != "running" and _is_starting(agent_name),
+    }
 
 
 async def _agent_has_active_executions(agent_name: str) -> bool:
@@ -470,7 +480,8 @@ async def check_network_health(
 
 async def check_business_health(
     agent_name: str,
-    timeout: float = 10.0
+    timeout: float = 10.0,
+    stuck_threshold_s: int = 1800
 ) -> BusinessHealthCheck:
     """
     Perform Business logic health check.
@@ -536,7 +547,7 @@ async def check_business_health(
                 active_execution_count = len(executions)
 
                 # Check for stuck executions (running > 30 min)
-                stuck_threshold = datetime.utcnow() - timedelta(minutes=30)
+                stuck_threshold = datetime.utcnow() - timedelta(seconds=stuck_threshold_s)
                 for ex in executions:
                     started_at = ex.get("started_at", "")
                     try:
@@ -582,6 +593,75 @@ async def check_business_health(
     )
 
 
+# #4891: restart policies under which an exited container was stopped on purpose.
+_RESTARTING_POLICIES = frozenset({"unless-stopped", "always"})
+# #4891: exit codes a stop leaves: a clean exit on SIGTERM (0), SIGTERM (143),
+# SIGKILL after the stop timeout (137; an OOM kill is told apart by OOMKilled).
+_STOP_EXIT_CODES = frozenset({0, 137, 143})
+
+
+def _is_starting(agent_name: str) -> bool:
+    """The agent_run_state marker; False (the old reading) on any failure."""
+    try:
+        from services import agent_run_state
+        return agent_run_state.is_starting(agent_name)
+    except Exception:
+        return False
+
+
+def _is_deliberate_stop(docker: DockerHealthCheck) -> bool:
+    """Only an owner's stop reads `stopped`. Docker leaves State.Error set when
+    it could not start the container (its own restart attempt failed, or a
+    `docker run` whose start failed), and a crash leaves a non-stop exit code;
+    both stay critical."""
+    if docker.oom_killed or docker.state_error:
+        return False
+    if docker.container_status == "created":
+        return True  # never started, and no start failed
+    return (
+        docker.container_status == "exited"
+        and docker.restart_policy in _RESTARTING_POLICIES
+        and docker.exit_code in _STOP_EXIT_CODES
+    )
+
+
+# #5111: how long after a clean start an agent may take to send its first beat
+# (the clone, the dependency check and a template's setup.sh run before it).
+# The same bound as the "being started" marker, `STARTING_TTL_SECONDS`.
+_BOOT_GRACE_SECONDS = 300
+
+
+def _is_booting(container) -> bool:
+    """Started on purpose moments ago. Docker's own restarts are a crash loop,
+    which looks freshly started every time, so any of those is not a boot."""
+    if container.status != "running" or container.attrs.get("RestartCount", 0):
+        return False
+    started = parse_iso_timestamp(container.attrs["State"]["StartedAt"])
+    return (utc_now() - started).total_seconds() < _BOOT_GRACE_SECONDS
+
+
+def heartbeat_silence_expected(agent_name: str) -> bool:
+    """#5111: is there a reason other than a fault for this agent to send no
+    heartbeat? Its owner stopped it, it is being recreated, or it is booting.
+    The stop is judged as health judges it, so the page cannot say "stopped"
+    and "lost" of one agent. One inspect, no stats; blocking. Anything that
+    cannot be read is False: an alert too many beats a loss nobody hears of."""
+    try:
+        docker_client = docker_service.get_docker_client()
+        if docker_client is None:
+            return False
+        container = docker_client.containers.get(f"agent-{agent_name}")
+        facts = DockerHealthCheck(**_container_facts(agent_name, container), checked_at=utc_now_iso())
+        if _is_deliberate_stop(facts) or _is_booting(container):
+            return True
+        return facts.starting and not facts.state_error
+    except docker.errors.NotFound:
+        return _is_starting(agent_name)  # a recreate's remove->create gap
+    except Exception as e:  # noqa: BLE001
+        logger.debug("heartbeat silence of %s could not be explained: %s", agent_name, e)
+        return False
+
+
 def aggregate_health(
     docker: DockerHealthCheck,
     network: NetworkHealthCheck,
@@ -598,10 +678,24 @@ def aggregate_health(
     """
     issues = []
 
+    # #4891: mid start/recreate (stop-then-remove, the replacement not yet
+    # started, the gap with no container) the agent is on its way back: not
+    # stopped, not an incident. The marker's TTL bounds how long this holds,
+    # and a start Docker refused (State.Error) is not covered.
+    if (docker.starting and docker.container_status in ("exited", "created", "not_found")
+            and not docker.state_error):
+        issues.append("Agent is being started")
+        return AgentHealthStatus.UNKNOWN, issues
+
     # Critical: Docker layer failures
     if docker.container_status == "not_found":
         issues.append("Container not found")
         return AgentHealthStatus.CRITICAL, issues
+
+    # #4891: a deliberate stop is not an incident (see _is_deliberate_stop).
+    if _is_deliberate_stop(docker):
+        issues.append("Agent is stopped; start it with start_agent")
+        return AgentHealthStatus.STOPPED, issues
 
     if docker.container_status not in ("running", "unknown"):
         issues.append(f"Container status: {docker.container_status}")
@@ -718,7 +812,7 @@ async def perform_health_check(
     # Run network and business checks concurrently
     network_check, business_check = await asyncio.gather(
         check_network_health(agent_name, config.http_timeout),
-        check_business_health(agent_name, config.http_timeout)
+        check_business_health(agent_name, config.http_timeout, stuck_threshold_s=config.stuck_execution_threshold)
     )
 
     # Aggregate results
@@ -818,7 +912,9 @@ async def perform_health_check(
                 await alert_service.alert_container_stopped(
                     agent_name, docker_check.exit_code, oom_killed=True
                 )
-            elif docker_check.container_status not in ("running", "unknown", "not_found"):
+            elif (docker_check.container_status not in ("running", "unknown", "not_found")
+                    # #5111: the owner's stop is not a crash here either.
+                    and not _is_deliberate_stop(docker_check)):
                 await alert_service.alert_container_stopped(
                     agent_name, docker_check.exit_code
                 )
@@ -854,8 +950,8 @@ async def perform_health_check(
         business=business_check,
         issues=issues,
         recent_alerts=[],  # TODO: Fetch from notifications
-        uptime_percent_24h=round(uptime, 2) if uptime else None,
-        avg_latency_24h_ms=round(avg_latency, 2) if avg_latency else None
+        uptime_percent_24h=round(uptime, 2) if uptime is not None else None,
+        avg_latency_24h_ms=round(avg_latency, 2) if avg_latency is not None else None
     )
 
 
@@ -921,6 +1017,8 @@ async def perform_fleet_health_check(
                 summary.unhealthy += 1
             elif status == "critical":
                 summary.critical += 1
+            elif status == "stopped":
+                summary.stopped += 1
             else:
                 summary.unknown += 1
 

@@ -33,6 +33,7 @@ A template can ship the recurring work its agent is designed to do in a `schedul
 1. Open the agent detail page and go to the scheduling section.
 2. Click **Create Schedule**.
 3. Configure: name, cron expression (e.g., `0 9 * * 1-5` for weekdays at 9 AM), message/task, timezone, and description. The presets **Daily 9 AM**, **Weekly Mon**, **Every 6h** and **Every 30m** fill the cron field for the common cadences.
+   A message of the form `/playbook [args]` naming a playbook that declares `script:` runs that script with no model, capped at 120 seconds and never retried — see [Script playbooks](skills-and-playbooks.md#script-playbooks-run-a-script-with-no-model).
 4. Optionally select a model override from the **Model** picker — Claude Opus 5.5, Fable 5.2, Sonnet 5.5, Haiku 5.5 and older models are listed, or type any model id. Left empty, the schedule uses the agent's own model (the one set under **Settings › General › Model**, or declared by its template), else the platform default model (see [Model Selection](../agents/agent-configuration.md#model-selection)). Fable 5.2 is the most capable model, for the longest and hardest tasks; Sonnet 5.5 is fast with a 1M-token context window.
 5. Enable or disable individual schedules with the toggle.
 6. View execution history with status, duration, and cost.
@@ -55,7 +56,7 @@ The server remains the authority: an expression the form accepts but the schedul
 3. Scheduler polls the database every 10 seconds until execution completes.
 4. Execution record is updated with response, cost, and duration.
 
-On an agent piloting pull dispatch, the backend may hand the run to the durable queue instead of running it directly. The scheduler then polls that row to its real outcome, so retries, post-run validation and the completion event still apply to a queued scheduled run.
+On an agent piloting pull dispatch, the backend may hand the run to the durable queue instead of running it directly. The scheduler then polls that row to its real outcome, so retries and post-run validation still apply to a queued scheduled run.
 
 ### Run now and chain depth
 
@@ -75,6 +76,8 @@ On an agent piloting pull dispatch, the backend may hand the run to the durable 
 | `toggle_agent_schedule(name, id)` | Enable or disable |
 | `trigger_agent_schedule(name, id)` | Manual trigger |
 | `get_schedule_executions(name, id)` | Execution history |
+| `get_agent_autonomy(name)` | Whether the agent's autonomy is on (the switch every schedule depends on) |
+| `set_agent_autonomy(name, enabled)` | Switch autonomy on or off — for a person's key only, the agent's owner or an admin |
 
 Beyond the name, cron expression, message, timezone and description, `create_agent_schedule` and `update_agent_schedule` accept the same optional settings as the API: `timeout_seconds`, `allowed_tools`, `model`, `max_retries`, `retry_delay_seconds`, `validation_enabled`, `validation_prompt`, `validation_timeout_seconds` (see [Post-Run Validation](#post-run-validation)), and `deliver_to_workspace_email`. On an update, a setting you leave out keeps its current value.
 
@@ -88,11 +91,69 @@ Beyond the name, cron expression, message, timezone and description, `create_age
 | `/api/agents/{name}/schedules/{id}/enable` | POST | Enable schedule (owner/admin) |
 | `/api/agents/{name}/schedules/{id}/disable` | POST | Disable schedule (owner/admin) |
 | `/api/agents/{name}/schedules/{id}/trigger` | POST | Manual trigger (owner/admin) |
+| `/api/agents/{name}/schedules/{id}/take-over` | POST | Take over someone else's schedule (owner/admin, a person only; see below) |
 | `/api/agents/{name}/schedules/{id}/executions` | GET | Execution history |
 | `/api/agents/{name}/schedules/{id}/analytics` | GET | Per-schedule analytics (see below) |
 | `/api/agents/{name}/schedules/analytics-summary` | GET | Per-schedule performance rollup for the whole agent (`?window=7d\|14d\|30d`) |
 
+### Will this schedule fire?
+
+Every schedule answer, over the API and over MCP, says whether the schedule will fire:
+
+| Field | Meaning |
+|-------|---------|
+| `will_fire` | `true`, `false`, or `null` when it could not be worked out. It is never `true` for a schedule held by one of the reasons below |
+| `held_by` | What holds it, or `null` |
+| `will_fire_reason` | A plain sentence with the next step, when `will_fire` is not `true` |
+| `next_run_at` | `null` whenever `will_fire` is not `true`, so a held schedule never shows a next run it will not make |
+
+`held_by` is one of these, checked in this order:
+
+| `held_by` | What happens at each cron fire |
+|-----------|--------------------------------|
+| `schedule_disabled` | The schedule's own switch is off. Nothing runs |
+| `autonomy_off` | The agent's autonomy is off. Nothing runs and no row is recorded |
+| `sync_frozen` | **Pause schedules while sync is failing** is on and git sync is failing. Each fire is recorded as `skipped` |
+| `workspace_unreachable` | The schedule delivers to a Workspace address that can no longer reach the agent. Each fire is recorded as `failed` |
+| `agent_stopped` | The agent is stopped. Each fire is recorded as `skipped`, with the reason *Agent is not running: '<name>' is stopped; start it with start_agent, then send the work again.* |
+
+What is decided at each fire is not predicted: the agent's own [pre-check](#pre-check-hook), free capacity, the companion hold described below, and whether the run itself fails. A schedule with `will_fire: true` can still record a skipped or failed run.
+
+**A stopped agent does not run its schedules.** A cron fire for a stopped agent is skipped, not failed, and **Run now** (or `trigger_agent_schedule`) answers `503` with the sentence above. Start the agent first. An agent that is in the middle of starting is not held.
+
+**One name per agent.** Creating or renaming a schedule to a name the agent already uses is refused with `409` and the code `schedule_name_taken`. Names are compared without regard to case or surrounding spaces. Schedules that already share a name are left as they are.
+
+**Triggering a schedule that is already running** answers `409` with the running execution's id in the body (`execution_id`) and in the `X-Execution-Id` header; `trigger_agent_schedule` returns `status: "already_running"` with that `execution_id`, so the caller can wait for the run that is in flight.
+
 Enabling, disabling, and manually triggering a schedule are **owner or admin** actions — someone the agent is merely shared with can read its schedules and their history but cannot start or stop them. The same applies to the `toggle_agent_schedule` and `trigger_agent_schedule` MCP tools.
+
+### Taking over a schedule someone else created
+
+A schedule runs with the access of the person who **created** it. When someone the agent is shared with creates a schedule, its runs have their access, not the owner's: no shell commands and no tools the owner added. Each schedule read says so (`runs_as: shared_person`, with the reason in `runs_as_reason`).
+
+To give such a schedule the owner's access, the agent's owner or an admin **takes it over**: they become its creator, and its runs have their access from then on.
+
+- **Review first.** A take-over gives the owner's access to a prompt someone else wrote, so read the whole schedule first: the message, the allowed tools, the model and the validation prompt. The request repeats what you read: `expected_updated_at` (the schedule's `updated_at`) and `reviewed` (`message`, `allowed_tools`, `model`, `validation_enabled`, `validation_prompt`), copied unchanged from the schedule you read. If anything changed since then, the take-over is refused (`409 schedule_changed_since_review`): read it again and retry.
+- **A person only.** An agent key, the system key or a connector key cannot take a schedule over, and there is no MCP tool for it. Your own `user` API key works, like signing in.
+- **Not while it runs.** While a run of the schedule is queued, running or waiting to retry, the take-over is refused (`409 schedule_run_in_progress`).
+- **Only when there is something to take over.** A schedule whose runs already have the owner's access is refused (`409 schedule_not_restricted`). The schedule read's `can_take_over` says whether you may take it over.
+- **The webhook is revoked.** Its URL stops working, so the person who created the schedule cannot use it to start runs with your access. Generate a new one if you need it.
+- **Delivery to another person's Workspace.** If the schedule delivers to someone else's Workspace, you decide: `"delivery": "clear"` stops that delivery, or `"delivery": "keep"` with `"keep_delivery_to"` repeating the address keeps it. Without either, the take-over is refused (`409 schedule_delivers_to_another_person`). After a take-over those runs would have your access, so they are not kept by accident.
+- **What the creator loses.** The person who created it can no longer edit, delete or manage the webhook of the schedule, and no longer sees its runs that have no user in its history. An edit they started just before the take-over does not land after it.
+- **An admin's take-over** lasts while they keep the admin role. If they lose it, the schedule's runs have a shared person's access again.
+
+Example:
+
+```bash
+curl -X POST http://localhost:8000/api/agents/my-agent/schedules/SCHEDULE_ID/take-over \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"expected_updated_at": "2026-11-08T09:00:00.000000Z",
+       "reviewed": {"message": "Summarise my week", "allowed_tools": null, "model": null,
+                    "validation_enabled": false, "validation_prompt": null},
+       "delivery": "clear"}'
+```
+
+**Run now** on such a schedule stays available to the owner and admins, and that one run has your access. An agent key cannot do it: the REST route answers `409 schedule_runs_as_shared_person`, and `trigger_agent_schedule` returns `status: "refused"` with that code and the backend's message. An agent key is refused the same way for a schedule a person seated on the agent created (`409 schedule_runs_as_seated_person`). Only a run already in flight comes back as `status: "already_running"`; a refusal means nothing was started, so there is no run to wait for.
 
 ## Delivering a Run's Output to Someone's Workspace
 
@@ -375,7 +436,7 @@ Raise the agent cap first, then raise the schedule timeout.
 - Pre-check hooks run with the same permissions as the agent's normal tool calls (`developer` user inside the container).
 - A template may declare at most 20 schedules. Beyond that the list is truncated, with the reason reported.
 - A companion's brief stays held until its owner marks it ready. An agent that removes its own role declaration before its owner has marked it takes itself out of the hold.
-- If the agent has **freeze schedules if sync failing** enabled and its git sync has failed three times in a row, the scheduler skips firing until sync recovers.
+- If the agent has **Pause schedules while sync is failing** enabled and its git sync has failed three times in a row, the scheduler skips firing until sync recovers.
 
 ## See Also
 

@@ -164,7 +164,7 @@ class TestPerformHealthCheckDormantSkip:
                 agent_name=name, reachable=True, latency_ms=5.0, checked_at=now_iso
             )
 
-        async def fake_business(name, _timeout):
+        async def fake_business(name, _timeout, stuck_threshold_s=1800):
             return BusinessHealthCheck(
                 agent_name=name, status="healthy", checked_at=now_iso
             )

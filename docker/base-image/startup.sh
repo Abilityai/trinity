@@ -24,6 +24,38 @@ if [ -f /opt/trinity/hooks/write-routing-env.py ]; then
         echo "GUARDRAILS: ERROR — could not pin the routing env to this container's values; Claude Code keeps the image's empty pins (trinity-enterprise#1001)"
 fi
 
+# === PYTHONPATH: no "the folder I was started in" entry (trinity-enterprise#1637) ===
+# An empty entry (a leading, trailing or doubled colon) is the folder a program
+# is started in, ahead of the standard library, and the agent's home is written
+# to in turns that run no commands. The image's own value has none, but a
+# container is not always made from the image's defaults: a recreate builds the
+# new environment from the old container's, which carries the value of the
+# image it was born on. So it is put right here, before anything is started,
+# whatever made the container. After the routing pins above, which take the
+# container's values before anything here is exported; the two scripts before
+# this line do not import from the start folder (one runs under sudo, which
+# drops PYTHONPATH, one isolated). Only empty entries go: a value a template or an
+# owner set on purpose keeps every entry it names, in order.
+# >>> python-path-start-folder >>>
+if [ -n "${PYTHONPATH+set}" ]; then
+    _pp_kept=""
+    _pp_rest="${PYTHONPATH}:"
+    while [ -n "$_pp_rest" ]; do
+        _pp_entry="${_pp_rest%%:*}"
+        _pp_rest="${_pp_rest#*:}"
+        if [ -n "$_pp_entry" ]; then
+            _pp_kept="${_pp_kept:+${_pp_kept}:}${_pp_entry}"
+        fi
+    done
+    if [ -n "$_pp_kept" ]; then
+        export PYTHONPATH="$_pp_kept"
+    else
+        unset PYTHONPATH
+    fi
+    unset _pp_kept _pp_rest _pp_entry
+fi
+# <<< python-path-start-folder <<<
+
 # === Guardrails: assert the registration is where the agent cannot reach (ent#345) ===
 # The hooks are registered in root-owned /etc/claude-code/managed-settings.json,
 # outside the agent's HOME and outside the git-synced tree. This checks the two
@@ -107,7 +139,23 @@ fi
 # recreate. An ops-path raw restart re-runs this script with the tokenless
 # baked env — without this fallback the origin rewrite below would scrub the
 # working credential. Baked env wins when both are set.
-if [ -z "${GITHUB_PAT}" ] && [ -f /home/developer/.env ]; then
+# trinity-enterprise#1278: a broker container holds no PAT by design. A
+# GITHUB_PAT line left in the workspace .env from before the switch is not
+# adopted, or it would come back as GH_TOKEN/GITHUB_TOKEN below.
+if [ "${TRINITY_GIT_TOKEN_BROKER:-}" = "1" ] && [ -f /home/developer/.env ]; then
+    # The platform PAT a rotation wrote here before the switch would otherwise
+    # reach every turn (the agent server re-reads .env per spawn) and the
+    # credential helper's fallback. The file is on the workspace volume, so
+    # no recreate removes it.
+    if grep -q -E '^[[:space:]]*(GITHUB_PAT|GH_TOKEN|GITHUB_TOKEN)=' /home/developer/.env; then
+        _ENV_TMP=$(mktemp /home/developer/.env.XXXXXX) && \
+            { grep -v -E '^[[:space:]]*(GITHUB_PAT|GH_TOKEN|GITHUB_TOKEN)=' /home/developer/.env > "${_ENV_TMP}" || true; } && \
+            chmod 600 "${_ENV_TMP}" && mv "${_ENV_TMP}" /home/developer/.env && \
+            echo "Broker mode: removed stale GitHub token lines from workspace .env"
+        unset _ENV_TMP
+    fi
+fi
+if [ -z "${GITHUB_PAT}" ] && [ "${TRINITY_GIT_TOKEN_BROKER:-}" != "1" ] && [ -f /home/developer/.env ]; then
     _ENV_PAT=$(grep -m1 '^GITHUB_PAT=' /home/developer/.env | cut -d= -f2- | tr -d '"' | tr -d "'" | tr -d '\r')
     if [ -n "${_ENV_PAT}" ]; then
         echo "Using GITHUB_PAT from workspace .env (live-injected, not yet baked)"
@@ -252,6 +300,10 @@ if [ -n "${GITHUB_REPO}" ]; then
     # `git credential fill` PRINTS the credential on stdout, and this script's
     # output is the container log.
     credential_resolves() {
+        # trinity-enterprise#1278: broker mode is credentialed by definition.
+        # Answered without a network call: the backend may not be reachable
+        # yet at boot, and a "no" here blackholes the push remote.
+        [ "${TRINITY_GIT_TOKEN_BROKER:-}" = "1" ] && return 0
         [ -x /usr/local/bin/git-credential-trinity ] || return 1
         printf 'protocol=%s\nhost=%s\n\n' "${GIT_SCHEME}" "${GIT_HOSTPORT}" \
             | git credential fill >/dev/null 2>&1
@@ -754,8 +806,9 @@ if [ "$_agent_runtime_lc" = "opencode" ]; then
     export OPENCODE_DISABLE_LSP_DOWNLOAD=1
     export OPENCODE_DISABLE_DEFAULT_PLUGINS=1
 
-    # Generated, not shipped, and written only if absent so an operator's own
-    # additions survive a restart.
+    # Generated, not shipped, and written only if absent. No turn reads what
+    # is added to it: each turn builds its own config, and names the keys this
+    # file adds in its execution log (trinity-enterprise#1385).
     #
     # The Ollama / OpenAI-compatible provider block is deliberately NOT written
     # here. It is computed per turn by
@@ -764,8 +817,8 @@ if [ "$_agent_runtime_lc" = "opencode" ]; then
     # re-read at every spawn (#1999): a block baked once at boot would be stale
     # from the operator's first change onward, and nothing inside the container
     # should ever need hand-editing to point an agent at a different DGX.
-    # An operator block placed in THIS file is still honoured — the per-turn
-    # merge treats it as authoritative for npm/options.
+    # A provider block placed in THIS file is ignored; providers are declared
+    # through the agent's environment.
     if [ ! -f "${OPENCODE_CONFIG_DIR}/opencode.json" ]; then
         cat > "${OPENCODE_CONFIG_DIR}/opencode.json" <<'OPENCODE_JSON'
 {
@@ -804,7 +857,9 @@ fi
 # 0.142 then stopped every OTEL-enabled agent's server from starting. Installs
 # what is missing or too old; leaves a newer version a template brought alone.
 echo "Verifying agent-server dependencies..."
-python3 -m pip install --user --quiet -r /opt/trinity/agent-server-requirements.txt
+# From /app, as below: `python3 -m` looks in the start folder first, and here that
+# would be the agent's home (trinity-enterprise#1684).
+(cd /app && python3 -m pip install --user --quiet -r /opt/trinity/agent-server-requirements.txt)
 
 # Start SSH if enabled
 if [ "${ENABLE_SSH}" = "true" ]; then
@@ -813,12 +868,6 @@ if [ "${ENABLE_SSH}" = "true" ]; then
     sudo mkdir -p /var/run/sshd
     sudo chmod 0755 /var/run/sshd
     sudo /usr/sbin/sshd -D &
-fi
-
-# Load agent configuration
-if [ -f "/config/agent-config.yaml" ]; then
-    echo "Loading agent configuration..."
-    python3 /app/configure_agent.py
 fi
 
 # Configure MCP servers
@@ -847,9 +896,14 @@ if [ -s /var/lib/trinity/oauth-token ]; then
 fi
 
 # Start Agent Web Server (self-contained UI)
+# #4412: its pid is kept. The last block of this script waits on it, so the
+# container lives exactly as long as the server does. Everything between here
+# and that block still runs while the server is up.
+AGENT_SERVER_PID=""
 if [ "${ENABLE_AGENT_UI}" = "true" ]; then
     echo "Starting Agent Web UI on port ${AGENT_SERVER_PORT:-8000}..."
     python3 /app/agent-server.py &
+    AGENT_SERVER_PID=$!
 fi
 
 # === Persistent Setup Script ===
@@ -960,6 +1014,27 @@ mkdir -p /home/developer/content/{videos,audio,images,exports}
 # shell-level append created `M .gitignore` drift for freshly-deployed
 # agents whose template already shipped the patterns correctly.
 
-echo "Agent ready. Keeping container alive..."
+# === The container lives as long as the agent server (#4412) ===
+# This script is the container's main process. It used to end in
+# `tail -f /dev/null`, so an agent server that exited (or never started, #3106)
+# left a container Docker reported as Up: the restart policy never fired and
+# every dispatch failed until someone restarted the agent by hand.
+#
+# Now it waits on the server. When the server exits, so does this script, with
+# a non-zero code, and the container's `unless-stopped` policy starts it again.
+# `wait` also returns at once for a server that already exited during the steps
+# above. A clean exit is still reported as 1: the server is not meant to stop
+# while the container runs.
+if [ -n "${AGENT_SERVER_PID}" ]; then
+    echo "Agent ready. The container runs for as long as the agent server (pid ${AGENT_SERVER_PID})."
+    wait "${AGENT_SERVER_PID}"
+    _agent_server_rc=$?
+    echo "ERROR: agent server exited (code ${_agent_server_rc}); ending the container so its restart policy applies (#4412)"
+    [ "${_agent_server_rc}" -eq 0 ] && _agent_server_rc=1
+    exit "${_agent_server_rc}"
+fi
+
+# No agent server was started (ENABLE_AGENT_UI is not "true"): nothing to wait on.
+echo "Agent ready (no agent server). Keeping container alive..."
 tail -f /dev/null
 

@@ -24,11 +24,15 @@ pytestmark = pytest.mark.unit
 
 
 def _refusals():
-    from agent_server.services import turn_scope
+    from agent_server.services import managed_hooks, turn_scope
     out = []
-    for runtime in ("Gemini CLI", "Codex"):
+    for runtime in ("Gemini CLI", "Codex", "OpenCode"):
         out.append(turn_scope.REFUSED.format(runtime=runtime))
         out.append(turn_scope.REFUSED_VISITOR.format(runtime=runtime))
+    # trinity-enterprise#1176: a Claude agent whose guardrails are not running.
+    out.append(managed_hooks.REFUSED)
+    out.append(managed_hooks.schedule_refusal({"cause": "creator_not_owner_tier", "schedule": "Daily",
+                                               "creator": "pat", "remedy": None}))
     return out
 
 
@@ -51,10 +55,12 @@ def test_a_typed_code_is_enough_and_other_failures_are_not_refusals():
 
 def _status(monkeypatch, error):
     import routers.public as pub
-    row = SimpleNamespace(id="e1", agent_name="g", status="failed", triggered_by="public", response=None, error=error)
+    row = SimpleNamespace(id="e1", agent_name="g", status="failed", triggered_by="public",
+                          source_channel=None, response=None, error=error)
     monkeypatch.setattr(pub, "_get_client_ip", lambda request: "1.2.3.4")
     monkeypatch.setattr(pub, "check_public_link_rate_limit", lambda ip: None)
     monkeypatch.setattr(pub, "_validate_public_link", lambda token: {"agent_name": "g"})
+    monkeypatch.setattr(pub.public_chat_service, "agent_requires_email", lambda name: False)
     monkeypatch.setattr(pub.db, "get_execution", lambda eid: row)
     monkeypatch.setattr(pub.db, "get_gate_requests_by_origin_executions", lambda ids: {})
     return asyncio.run(pub.public_execution_status("tok", "e1", SimpleNamespace()))

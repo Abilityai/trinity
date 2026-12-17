@@ -22,6 +22,7 @@ from services.docker_service import (
     list_all_agents,
     list_all_agents_fast,
     get_agent_container,
+    agent_container_states,
 )
 from services.docker_utils import volume_get, image_get
 from services.agent_auth import derive_agent_token, merge_auth_headers
@@ -382,6 +383,40 @@ def get_accessible_agents(current_user: User) -> list:
         )
 
         accessible_agents.append(agent_dict)
+
+    # trinity-enterprise#1486: an agent with a live row and no container (just recovered: #834 recovery is
+    # metadata-only, the container comes back at start; or a container pruned, #1747) is listed as stopped
+    # with `needs_start`, the shape `GET /api/agents/{name}` already answers, so it can be seen and started.
+    # Only when Docker answered (#2196): with Docker unreadable nothing is made up.
+    listed = {a.get("name") for a in accessible_agents} | {
+        (a.dict() if hasattr(a, "dict") else dict(a)).get("name") for a in all_agents}
+    missing = [n for n in all_metadata if n not in listed and (reach is None or n in reach)]
+    if missing:
+        states = agent_container_states()
+        for agent_name in (missing if states is not None else []):
+            if agent_name in states:
+                continue
+            metadata = all_metadata[agent_name]
+            owner_username = metadata.get("owner_username")
+            is_owner = owner_username == current_user.username
+            is_shared = bool(metadata.get("is_shared_with_user"))
+            if not (is_admin or is_owner or is_shared):
+                continue
+            accessible_agents.append({
+                "name": agent_name, "status": "stopped", "port": 0, "created": metadata.get("created_at"),
+                "resources": {}, "container_id": None, "template": None, "runtime": "claude-code",
+                "base_image_version": None, "kind": None, "needs_start": True,
+                "owner": owner_username, "is_owner": is_owner,
+                "is_shared": is_shared and not is_owner and not is_admin,
+                "is_system": metadata.get("is_system", False),
+                "autonomy_enabled": metadata.get("autonomy_enabled", False),
+                "read_only_enabled": metadata.get("read_only_enabled", False),
+                "tool_access_profile": tool_access_profiles.resolve(
+                    metadata.get("guardrails_config"), metadata.get("read_only_enabled", False))["profile"],
+                "github_repo": metadata.get("github_repo"), "memory_limit": metadata.get("memory_limit"),
+                "cpu_limit": metadata.get("cpu_limit"), "mcp_exposed": metadata.get("mcp_exposed", False),
+                "a2a_exposed": metadata.get("a2a_exposed", False), "avatar_url": None,
+            })
 
     return accessible_agents
 
@@ -755,15 +790,27 @@ def check_guardrails_env_matches(container, agent_name: str) -> bool:
     # trinity-enterprise#341: `tool_access` records the owner's profile choice;
     # what it enforces is already in `disallowed_tools` and the read-only layer
     # (live), so a change to the record alone must not recreate the container.
-    live = {"visitor_shell", "tool_access"}
-    desired = {k: v for k, v in (db.get_guardrails_config(agent_name) or {}).items() if k not in live}
+    # trinity-enterprise#1512: `run_limits_declared` records what a template or
+    # manifest wrote; the limits themselves are the keys beside it.
+    # trinity-enterprise#1318: `primary_reach` is read live per turn too.
+    live = {"visitor_shell", "tool_access", "run_limits_declared", "primary_reach"}
+    stored_config = db.get_guardrails_config(agent_name) or {}
+    desired = {k: v for k, v in stored_config.items() if k not in live}
 
     if not desired and not current:
         return True
     try:
         running = _json.loads(current or "{}")
+        # trinity-enterprise#1637: the allowed commands are compared on their
+        # own. A save writes them into the running container, so a list the
+        # container was not created with is drift only when that write did not
+        # happen in THIS container (a save while stopped, a write that failed).
+        from services import command_allow_list_service as allow_list
+        if not allow_list.container_holds(stored_config, running, container):
+            return False
+        desired.pop(allow_list.acl.CONFIG_KEY, None)
         if isinstance(running, dict):
-            running = {k: v for k, v in running.items() if k not in live}
+            running = {k: v for k, v in running.items() if k not in live and k != allow_list.acl.CONFIG_KEY}
         return running == desired
     except (_json.JSONDecodeError, ValueError):
         return False
@@ -869,15 +916,16 @@ def check_agent_mcp_key_matches(container, agent_name: str) -> bool:
 
     The env plaintext is hashed and discarded. It is NEVER logged.
 
-    Exemptions, both structural:
-      * ``trinity-system`` — its key is ``scope='system'``, so
-        ``get_agent_mcp_api_key`` (scope='agent' only) can never match it and
-        this would demand a recreate on every single start; worse, the recreate
-        would mint a ``scope='agent'`` replacement, an irreversible privilege
-        downgrade of the platform orchestrator (#1816).
-      * ephemeral ghosts — volume-less by design ("ghosts never recreate"), so a
-        recreate silently destroys the workspace mid-budget, including
-        ``~/.trinity/pending-results/`` (trinity-enterprise#69, #1083).
+    ``trinity-system`` (#4239) is checked against its own ``scope='system'``
+    row bound to its name, never against ``scope='agent'``. Its repair is
+    ``agent_mcp_key_service.rebake_system_agent_key``, which mints a system-
+    scoped key; the generic heal refuses it (an agent-scoped replacement is an
+    irreversible privilege downgrade, #1816). A running system agent is never
+    recreated, so a ``False`` here repairs on its next cold start only.
+
+    Exemption, structural: ephemeral ghosts — volume-less by design ("ghosts
+    never recreate"), so a recreate silently destroys the workspace mid-budget,
+    including ``~/.trinity/pending-results/`` (trinity-enterprise#69, #1083).
 
     Loop safety: a successful mint satisfies this predicate on the next
     evaluation (the recreate bakes the value this function hashes), so it
@@ -890,14 +938,14 @@ def check_agent_mcp_key_matches(container, agent_name: str) -> bool:
     fleet into a container recreate, so an exception reads as "no drift".
     """
     try:
-        if is_system_agent_name(agent_name):
-            return True
-        try:
-            eph = db.get_agent_ephemeral_info(agent_name)
-        except Exception:
-            return True
-        if isinstance(eph, dict) and eph.get("is_ephemeral"):
-            return True
+        system = is_system_agent_name(agent_name)
+        if not system:
+            try:
+                eph = db.get_agent_ephemeral_info(agent_name)
+            except Exception:
+                return True
+            if isinstance(eph, dict) and eph.get("is_ephemeral"):
+                return True
 
         env_list = container.attrs.get("Config", {}).get("Env", [])
         env_dict = {e.split("=", 1)[0]: e.split("=", 1)[1] for e in env_list if "=" in e}
@@ -912,7 +960,7 @@ def check_agent_mcp_key_matches(container, agent_name: str) -> bool:
         return bool(
             row
             and row.get("is_active")
-            and row.get("scope") == "agent"
+            and row.get("scope") == ("system" if system else "agent")
             and row.get("agent_name") == agent_name
         )
     except Exception as e:  # noqa: BLE001 — never churn the fleet on an error
@@ -941,18 +989,38 @@ def needs_per_agent_pat_injection(agent_name: str) -> bool:
     return bool(db.get_agent_github_pat(agent_name)) and bool(db.get_git_config(agent_name))
 
 
-def check_github_pat_env_matches(container, agent_name: str) -> bool:
+def check_github_pat_env_matches(
+    container, agent_name: str, coverage: Optional[bool] = False
+) -> bool:
     """
     Check if container's GITHUB_PAT env var matches the effective PAT for this agent.
     Returns True if env matches (or agent has no PAT), False if recreation needed.
     Checks per-agent PAT first, then falls back to platform PAT.
     """
     from routers.git import get_github_pat_for_agent
+    from services.github_token_provider import BROKER_ENV, wants_broker
 
     env_list = container.attrs.get("Config", {}).get("Env", [])
     env_dict = {e.split("=", 1)[0]: e.split("=", 1)[1] for e in env_list if "=" in e}
 
     container_pat = env_dict.get("GITHUB_PAT")
+    # trinity-enterprise#1278: `coverage` is the repo-token provider's answer
+    # for this agent's repo (True, False, None for unknown). A broker-mode
+    # container holds no PAT, so there is nothing to compare; it needs a
+    # recreate only when the mode itself should change. `wants_broker` is the
+    # same function the recreate env writer uses.
+    carried_flag = env_dict.get(BROKER_ENV) == "1"
+    if carried_flag or coverage:
+        want = wants_broker(
+            coverage=coverage,
+            carried_flag=carried_flag,
+            would_bake_pat=bool(container_pat),
+            has_own_pat=bool(db.get_agent_github_pat(agent_name)),
+        )
+        if want != carried_flag:
+            return False
+        if want:
+            return True
     if not container_pat:
         # #1264: a tokenless container needs a recreate ONLY when a per-agent PAT
         # is configured (so creation/recreate will inject it). A global-only PAT

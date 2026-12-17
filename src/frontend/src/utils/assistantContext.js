@@ -34,11 +34,13 @@ export function buildFleet(agents, autonomyByName, schedules) {
     .filter((a) => a?.name && !a.is_system)
     .map((a) => ({
       name: a.name,
+      // ent#1647: the label the screens show, for the panel's own words; never sent with a message.
+      ...(typeof a.display_label === 'string' && a.display_label.trim() ? { label: a.display_label.trim() } : {}),
       status: a.status || 'unknown',
       autonomy: autonomyByName?.[a.name]?.autonomy_enabled ?? null,
       schedules: (schedules || [])
         .filter((s) => s?.agent_name === a.name)
-        .map((s) => ({ id: s.id, name: s.name, enabled: Boolean(s.enabled), cron: s.cron_expression || '' })),
+        .map((s) => ({ id: s.id, name: s.name, enabled: Boolean(s.enabled), cron: s.cron_expression || '', timezone: s.timezone || null })),
     }))
 }
 

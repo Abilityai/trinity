@@ -415,8 +415,10 @@ def test_backend_embeds_the_httpx_class_name_the_markers_match():
 
 
 def test_backend_not_running_and_breaker_wording_still_match():
-    chat_router = _src("routers/chat.py")
-    assert 'detail="Agent is not running"' in chat_router
+    # #4891: the refusal is one sentence shared by every work-starting path;
+    # it keeps the prefix this marker matches.
+    from services.agent_run_state import not_running_detail
+    assert not_running_detail("a", "exited").lower().startswith("agent is not running")
     assert "agent is not running" in R.TRANSPORT_BODY_MARKERS
 
     tes = _src("services/task_execution_service.py")

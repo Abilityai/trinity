@@ -10,6 +10,9 @@ on:
       # with the agent's readers (vitest twin of test_ent1117_s11_env_escape_table.py).
       - 'tests/fixtures/ent1117-env-escape-cases.json'
       - 'tests/fixtures/ent1117-env-legacy-reads.json'
+      # The link-address rule shared with the agent server's dashboard validator
+      # (vitest twin of test_dashboard_link_widget_address.py).
+      - 'tests/fixtures/link_addresses.json'
       - '.github/workflows/frontend-build.yml'
   push:
     branches: [main, dev]
@@ -21,6 +24,9 @@ on:
       # with the agent's readers (vitest twin of test_ent1117_s11_env_escape_table.py).
       - 'tests/fixtures/ent1117-env-escape-cases.json'
       - 'tests/fixtures/ent1117-env-legacy-reads.json'
+      # The link-address rule shared with the agent server's dashboard validator
+      # (vitest twin of test_dashboard_link_widget_address.py).
+      - 'tests/fixtures/link_addresses.json'
       - '.github/workflows/frontend-build.yml'
 
 # CSO M9: least-privilege token — this workflow only reads the checkout.
@@ -38,7 +44,10 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          # The frontend image's major (docker/frontend/Dockerfile.prod). Bump
+          # both together: tests/unit/test_2363_node_version_parity.py fails on
+          # drift (#3598 — this ran on Node 20 while the image built on 26).
+          node-version: '26'
           cache: 'npm'
           cache-dependency-path: src/frontend/package-lock.json
 

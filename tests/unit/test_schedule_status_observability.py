@@ -58,10 +58,12 @@ RESIDUAL_LOG_MARKER = "residual race condition (#378)"
 
 
 @pytest.fixture
-def tmp_db(db_backend):
+def tmp_db(db_backend, monkeypatch):
     """Active backend with a fresh full schema (db_harness, #300). Pops any
-    sibling-stubbed modules so this file's imports re-resolve fresh. Returns
-    the backend marker (the leading positional arg the helpers accept)."""
+    sibling-stubbed modules so this file's imports re-resolve fresh, and puts
+    the originals back at teardown: a later file that patches a class in
+    `db.schedules._common` must reach the one the live `db` inherits from.
+    Returns the backend marker (the leading positional arg the helpers accept)."""
     # #1481: db.schedules is now a package — evict its children too, else a
     # stale db.schedules.<slice> survives a pop("db.schedules") and shadows the
     # fresh import (prefix match, so a future sub-split needs no further edit).
@@ -69,7 +71,7 @@ def tmp_db(db_backend):
         "db.connection",
         *[m for m in sys.modules if m == "db.schedules" or m.startswith("db.schedules.")],
     ]:
-        sys.modules.pop(mod, None)
+        monkeypatch.delitem(sys.modules, mod, raising=False)
     return db_backend
 
 
@@ -285,6 +287,7 @@ _EXPECTED_UPDATE_SITES = {
     "park_expired_lease",                  # #1081 Phase 3: AND status == RUNNING + lease-past
     "cancel_queued_execution",
     "cancel_queued_for_agent",
+    "cancel_pending_retry_execution",      # trinity-enterprise#1480: AND status == PENDING_RETRY + retry_scheduled_at IS NOT NULL (no-op proof: test_cancel_pending_retry_against_terminal_row_is_noop)
     "fail_queued_for_agent",
     "fail_all_nonterminal_for_agent",      # trinity-enterprise#69: ghost discard; AND status IN (queued, running, pending_retry) — terminal rows untouched (no-op proof: test_69_ephemeral_agents.py::test_fail_all_nonterminal_for_agent)
     "expire_stale_queued",
@@ -298,6 +301,7 @@ _EXPECTED_UPDATE_SITES = {
     "claim_next_queued",
     # --- non-status updates: write other columns, `status` untouched ----------
     "mark_execution_dispatched",           # sets claude_session_id
+    "backfill_failed_execution_evidence",  # #2887: fills NULL evidence columns of a row that is still FAILED; `status` is in the WHERE, never in the SET
     "update_business_status",              # sets business_status
     "prune_execution_logs",                # nulls execution_log AND tool_calls (#1741 — a transcript copy must not outlive the transcript)
     "resummarize_legacy_tool_calls",       # #1741: rewrites tool_calls to the summary shape; `status` untouched (no status in the WHERE either)
@@ -309,6 +313,7 @@ _EXPECTED_UPDATE_SITES = {
     "set_backlog_metadata_for_token",      # #3487: saves a pulled turn's walk state (never the secret) in `backlog_metadata`; gated on the claim token that owns the row; `status` untouched and not read
     "set_execution_chat_session",          # #3380: names the /chat thread a turn answers (`chat_session_id`), written once by prepare_chat_execution; `status` untouched and not read
     "stamp_model_used_if_null",            # ent#1202: records the resolved model on a row the scheduler pre-created; writes `model_used` only, CAS on model_used IS NULL so it fills a blank and never rewrites an explicit pick; `status` untouched and not read
+    "set_execution_script_run",            # #1512: writes the script playbook record (`script_run`) only; `status` is read in the WHERE (claim_terminal / unclaimed_only: row still non-terminal), never in the SET — the run's terminal goes through apply_result's guarded status writer
 }
 
 
@@ -572,6 +577,22 @@ class TestStatusWriteNoOpOnTerminalRow:
         _insert(tmp_db, execution_id="can-term", status="success", error=None)
         assert schedule_ops.cancel_queued_execution("can-term") is False
         assert _get_status(tmp_db, "can-term") == "success"
+
+    @pytest.mark.parametrize("terminal", ["success", "failed", "cancelled", "skipped"])
+    def test_cancel_pending_retry_against_terminal_row_is_noop(
+        self, tmp_db, schedule_ops, terminal
+    ):
+        """trinity-enterprise#1480: cancel_pending_retry_execution only ends a
+        row still waiting on its retry. A terminal row is untouched even with a
+        retry time left on it — the status precondition decides, not the column."""
+        eid = f"cpr-{terminal}"
+        _insert(tmp_db, execution_id=eid, status=terminal, error=None)
+        _hrun(
+            "UPDATE schedule_executions SET retry_scheduled_at = :t WHERE id = :id",
+            t=datetime.now(timezone.utc).isoformat(), id=eid,
+        )
+        assert schedule_ops.cancel_pending_retry_execution(eid) is False
+        assert _get_status(tmp_db, eid) == terminal
 
     def test_watchdog_fail_against_terminal_row_is_noop(self, tmp_db, schedule_ops):
         """mark_execution_failed_by_watchdog only fails a RUNNING row."""

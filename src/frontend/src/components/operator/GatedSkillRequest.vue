@@ -40,10 +40,12 @@
                wrapped segment (a long line, a run of spaces) never starts at the
                left edge, where only a real line start (a sender line) sits.
                4ch: a wrapped segment also sits right of the `  | ` marker
-               that starts a post's further lines. -->
+               that starts a post's further lines.
+               trinity-enterprise#1437: unbounded for a viewer whose Approve runs
+               it with owner-level access — they read all of it before deciding. -->
           <div
-            class="font-mono text-gray-900 dark:text-gray-100 overflow-y-auto"
-            :class="foldable && folded ? 'max-h-24' : 'max-h-80'"
+            class="font-mono text-gray-900 dark:text-gray-100"
+            :class="runsAsApprover ? '' : (foldable && folded ? 'max-h-24 overflow-y-auto' : 'max-h-80 overflow-y-auto')"
             data-testid="gate-card-input"
           ><div
             v-for="(line, i) in inputLines"
@@ -106,7 +108,9 @@
       v-if="deciding"
       class="mt-2 text-[12.5px] text-gray-600 dark:text-gray-300"
       data-testid="gate-card-hint"
-    >Approve runs it once, exactly as written. Reject runs nothing.</p>
+    >{{ runsAsApprover
+      ? `Approve runs it once, exactly as written, with owner-level access, and its reply goes back to ${requester.label || 'whoever asked'}. Reject runs nothing.`
+      : 'Approve runs it once, exactly as written. Reject runs nothing.' }}</p>
     <p
       v-if="outcome"
       class="mt-2 flex flex-wrap items-center gap-2 text-[12.5px] text-gray-600 dark:text-gray-300"
@@ -155,9 +159,12 @@ const input = computed(() => {
 })
 const inputLines = computed(() => input.value.split('\n'))
 const long = computed(() => gateInputLong(input.value))
+// trinity-enterprise#1437: this viewer's Approve runs it with owner-level access.
+const runsAsApprover = computed(() => gate.value.runs_as_approver === true)
 // PR #3648 review: with a Request row shown, the full input — what Approve
-// runs — is never folded away under it, so nothing it carries can hide.
-const foldable = computed(() => long.value && !gate.value.request)
+// runs — is never folded away under it, so nothing it carries can hide. Nor
+// for a viewer whose Approve runs it with owner-level access (#1437).
+const foldable = computed(() => long.value && !gate.value.request && !runsAsApprover.value)
 const folded = ref(true)
 const outcome = computed(() => gateOutcome(props.item))
 // Who it is waiting on, for a viewer who cannot decide it — and only while it waits.

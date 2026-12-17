@@ -125,7 +125,15 @@
       <!-- trinity-enterprise#755: a gated-skill approval has its own card —
            the same one Operations draws (one object, two windows). -->
       <GatedSkillRequest v-if="isGateCard(ask)" :item="ask" class="mt-2" />
-      <QueueProposal v-else-if="ask.proposal" :proposal="ask.proposal" class="mt-2" />
+      <QueueProposal v-else-if="ask.proposal" :proposal="ask.proposal" :uncapped="ask.approval_run?.code === 'approver'" class="mt-2" />
+      <!-- trinity-enterprise#1437: what THIS answer will do — the owner or an
+           admin signed in with their platform account only (the platform sends
+           nothing to anyone else). -->
+      <p
+        v-if="approvalRunNotice(ask)"
+        class="mt-2 rounded-lg bg-status-info-50 dark:bg-status-info-900/20 px-3 py-2 text-sm text-status-info-700 dark:text-status-info-300"
+        :data-testid="`${tid.prefix}-approval-run-${ask.id}`"
+      >{{ approvalRunNotice(ask) }}</p>
       <!-- trinity-enterprise#1234: a steward's kickoff plan is too big for these
            rows; the platform attached its project, where the whole plan is. -->
       <router-link
@@ -183,6 +191,16 @@
         :data-testid="`${tid.prefix}-replaces`"
       >
         {{ workspaceReplacesText(ask) }}
+      </p>
+      <!-- trinity-enterprise#1367: an alert raised again — how often, and how
+           long the condition has stood. -->
+      <p
+        v-if="workspaceRaisedText(ask)"
+        class="mt-1 text-xs tabular-nums"
+        :title="formatLocalDateTime(ask.first_raised_at)"
+        :data-testid="`${tid.prefix}-raised`"
+      >
+        {{ workspaceRaisedText(ask) }}
       </p>
 
       <!-- trinity-enterprise#748: a dismissal is undoable for a few seconds,
@@ -428,7 +446,7 @@ import { queueResponseKind, buildQueueResponse, queueTypeLabel } from '@/utils/o
 // #2915: the same home; a second line so the #2375 import pin above stays byte-exact.
 import { respondRefusedAsDiverged, QUEUE_RESPONSE_DIVERGED } from '@/utils/operatorQueue'
 // trinity-enterprise#611: the one ending rule, a third line for the same reason.
-import { queueEnding, workspaceEndingText, workspaceReplacesText } from '@/utils/operatorQueue'
+import { queueEnding, workspaceEndingText, workspaceRaisedText, workspaceReplacesText } from '@/utils/operatorQueue'
 // trinity#3524: the viewer's own answer on an answered card.
 import { workspaceOwnAnswer } from '@/utils/operatorQueue'
 // trinity-enterprise#610 §3g B3/B5: the Workspace's badge and a question's quick picks.
@@ -439,6 +457,7 @@ import { briefImpactFor } from '@/utils/operatorQueue'
 import { isGateCard, gateRejecting } from '@/utils/skillGateCard'
 // #3242: the reserved off-menu approval answer.
 import { SOMETHING_ELSE, SOMETHING_ELSE_LABEL, offeredChips, decidedByOptions } from '@/utils/operatorQueue'
+import { approvalRunNotice } from '@/utils/operatorQueue'
 import { formatLocalDateTime, formatRelativeTime } from '@/utils/timestamps'
 // trinity-enterprise#610 A2 round 1: the row's urgency rule, for the pane's card header.
 import { priorityBadge, expiresSoonLabel, needsExpiryTick } from './portalAskUrgency'

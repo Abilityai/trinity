@@ -225,6 +225,11 @@ RUN set -eu; \
         ls -l "$CC_DIR/bin/claude.exe"; \
     fi; \
     claude --version
+# #4757: the CLI version as an image label (Docker merges image labels into
+# each container's), so the backend can tell whether an agent's Claude Code can
+# run the platform default before handing it over. An image without this label
+# is treated as too old, and its agents keep a model every CLI accepts.
+LABEL trinity.claude-code-version="${CLAUDE_CODE_VERSION}"
 
 # Install Gemini CLI for multi-runtime support.
 # Pinned (#2971): an unpinned install took 0.60.0, which rejected the flags the
@@ -296,6 +301,12 @@ RUN set -eu; \
            echo "[base-image] The usual cause is npm resolving the musl platform package on glibc and installing no binary at all." >&2; \
            exit 1 ;; \
     esac
+
+# OpenCode's glob and grep tools run ripgrep, which the image ships root-owned
+# on PATH (trinity-enterprise#1385).
+RUN apt-get update && apt-get install -y --no-install-recommends ripgrep \
+    && rm -rf /var/lib/apt/lists/* \
+    && test "$(command -v rg)" = /usr/bin/rg
 
 # Pre-seed OpenCode's provider packages into the image (Abilityai/lilu#257).
 #
@@ -385,6 +396,9 @@ COPY ./hooks/output-scanner.py /opt/trinity/hooks/output-scanner.py
 COPY ./hooks/read-only-guard.py /opt/trinity/hooks/read-only-guard.py
 COPY ./hooks/turn-tier-guard.py /opt/trinity/hooks/turn-tier-guard.py
 COPY ./hooks/file_path_policy.py /opt/trinity/hooks/file_path_policy.py
+# trinity-enterprise#1637: what one allowed command line must look like, and the
+# command the backend runs as root to put the owner's list in place.
+COPY ./hooks/command_allow_list.py /opt/trinity/hooks/command_allow_list.py
 # trinity-enterprise#752: the gated-skill hook (bootstrap + decision).
 COPY ./hooks/skill-gate.py /opt/trinity/hooks/skill-gate.py
 COPY ./hooks/_skill_gate.py /opt/trinity/hooks/_skill_gate.py
@@ -393,8 +407,16 @@ COPY ./hooks/write-runtime-config.py /opt/trinity/hooks/write-runtime-config.py
 COPY ./hooks/write-routing-env.py /opt/trinity/hooks/write-routing-env.py
 # trinity-enterprise#787: build-time smoke for the GUARD-002 registration.
 COPY ./hooks/guard002-smoke.py /opt/trinity/hooks/guard002-smoke.py
+# abilityai/trinity-enterprise#1494: build-time smoke for skill and command shell lines.
+COPY ./hooks/skill-shell-smoke.py /opt/trinity/hooks/skill-shell-smoke.py
 COPY ./hooks/guardrails-baseline.json /opt/trinity/guardrails-baseline.json
-RUN chmod 0555 /opt/trinity/hooks/*.py && \
+# The cgroup orphan sweep runs only where this file exists
+# (agent_server/utils/orphan_sweep.py::is_agent_container), so a test or a
+# copy of the agent server outside this image can never SIGKILL a host's or a
+# CI job container's processes. Root-owned, read-only.
+RUN printf 'Trinity agent container: the orphan sweep runs only where this file exists.\n' > /opt/trinity/agent-container && \
+    chmod 0444 /opt/trinity/agent-container && \
+    chmod 0555 /opt/trinity/hooks/*.py && \
     chmod 0444 /opt/trinity/guardrails-baseline.json && \
     chown -R root:root /opt/trinity
 
@@ -441,13 +463,31 @@ RUN chown -R root:root /etc/claude-code && \
 # everything still in shell form.
 RUN mkdir -p /etc/claude-code/managed-settings.d
 COPY ./hooks/managed-settings.d/50-skill-gate.json /etc/claude-code/managed-settings.d/50-skill-gate.json
+COPY ./hooks/managed-settings.d/55-skill-shell.json /etc/claude-code/managed-settings.d/55-skill-shell.json
 COPY ./hooks/managed-settings.d/60-turn-tier-guard.json /etc/claude-code/managed-settings.d/60-turn-tier-guard.json
 COPY ./hooks/managed-settings.d/70-vendor-telemetry.json /etc/claude-code/managed-settings.d/70-vendor-telemetry.json
 RUN chown -R root:root /etc/claude-code/managed-settings.d && \
     chmod 0755 /etc/claude-code/managed-settings.d && \
     chmod 0444 /etc/claude-code/managed-settings.d/50-skill-gate.json \
+                /etc/claude-code/managed-settings.d/55-skill-shell.json \
                 /etc/claude-code/managed-settings.d/60-turn-tier-guard.json \
                 /etc/claude-code/managed-settings.d/70-vendor-telemetry.json
+
+# trinity-enterprise#1492 — skill and command shell lines are off. Claude Code
+# runs a `!`cmd`` line or a ```! block in a skill or custom command while it
+# loads it, before the model sees the text, and no PreToolUse or PostToolUse
+# hook fires for it: the Bash deny-list, the turn-tier rule and the output
+# scanner never see the command, and the agent can write its own
+# `.claude/skills/`. `disableSkillShellExecution` (Claude Code 2.1.91+) puts
+# `[shell command execution disabled by policy]` in each line's place for user,
+# project, plugin and synced skills and commands. Bundled skills and built-in
+# commands are exempt. Its own drop-in, so a key a later CLI rejects voids only
+# this file and never the hooks. The CLI reads the policy value first and only
+# `true` counts, so `false` in an agent-writable settings file cannot turn it
+# back on (checked on 2.1.322 with no network: tests/unit/test_ent1492_skill_shell_off.py).
+# When Claude Code holds a server-managed settings payload the managed files are
+# skipped (trinity-enterprise#1176), so the agent server also passes the same
+# key with `--settings` on every turn (SKILL_SHELL_OFF_ARGS).
 
 # trinity-enterprise#1093 — Claude Code's usage telemetry (including an event
 # that carries a SHA-256 of each small file the agent reads), error reports and
@@ -550,8 +590,12 @@ RUN python3 /app/agent_server/services/gemini_cli_args.py --smoke
 # that cannot run lets every gated skill through.
 RUN /usr/local/bin/python3 -I -S /opt/trinity/hooks/skill-gate.py --self-test
 
-# Add /app to Python path so agent_server module can be imported
-ENV PYTHONPATH="/app:${PYTHONPATH}"
+# Add /app to Python path so agent_server module can be imported.
+# No trailing separator (trinity-enterprise#1637): an empty entry is the folder
+# a program is started in, ahead of the standard library, and a turn that runs
+# no commands can still write files into the agent's home. guard002-smoke
+# below fails the build if such an entry comes back.
+ENV PYTHONPATH="/app"
 
 EXPOSE 22 8000
 
@@ -561,6 +605,19 @@ USER root
 # as the shipped managed file registers it, denies and allows what it should.
 # Runs before /logs is created for the agent user and removes what it writes.
 RUN /usr/local/bin/python3 -I -S /opt/trinity/hooks/guard002-smoke.py
+
+# abilityai/trinity-enterprise#1494: fail the build unless the pinned CLI puts the
+# policy notice in place of every shell line of a skill and a command, under the
+# drop-in, the runtime's `--settings` argv (SKILL_SHELL_OFF_ARGS) and both, and
+# runs every line in a control with neither (so the check can see a line run).
+# Each CLI run is `developer` with no credential and stops at the login check:
+# no model, no network. The control moves the drop-in aside; the step fails
+# unless it is back as shipped, and the stat below checks it again. The script
+# is removed in the same step: a build check that can move the drop-in has no
+# place in a running agent.
+RUN /usr/local/bin/python3 -I -S /opt/trinity/hooks/skill-shell-smoke.py && \
+    rm -f /opt/trinity/hooks/skill-shell-smoke.py && \
+    test "$(stat -c '%U:%G %a' /etc/claude-code/managed-settings.d/55-skill-shell.json)" = "root:root 444"
 
 RUN mkdir -p /workspace /data /logs && \
     chown -R developer:developer /workspace /data /logs && \
@@ -605,10 +662,21 @@ RUN mkdir -p /var/lib/trinity && \
 # confidentiality either — the agent can still read its own `GITHUB_PAT`. The
 # structural fix is trinity-enterprise#558 (AAuth).
 COPY --chown=root:root ./git-credential-trinity.sh /usr/local/bin/git-credential-trinity
-RUN chmod 0755 /usr/local/bin/git-credential-trinity && \
+# trinity-enterprise#1278: `gh` wrapper, ahead of /usr/bin/gh on PATH.
+COPY --chown=root:root ./gh-trinity.sh /usr/local/bin/gh
+RUN chmod 0755 /usr/local/bin/git-credential-trinity /usr/local/bin/gh && \
     git config --system --replace-all credential.helper trinity
 
 USER developer
+
+# #4412: the container reports whether the agent server answers, not only
+# whether a process exists. Shell form, so the port and the "no server" switch
+# are read from the container's environment at check time. An agent started
+# without the server (ENABLE_AGENT_UI not "true") is healthy by definition.
+# The start period covers startup.sh's work before the server is launched
+# (dependency check, first clone); failures inside it are not counted.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=300s --retries=3 \
+    CMD [ "${ENABLE_AGENT_UI}" != "true" ] || curl -fsS -o /dev/null --max-time 8 "http://127.0.0.1:${AGENT_SERVER_PORT:-8000}/health" || exit 1
 
 CMD ["/app/startup.sh"]
 

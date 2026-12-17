@@ -15,6 +15,7 @@ import { useRoomsStore } from '../stores/rooms'
 import { useSkillsStore } from '../stores/skills'
 import { useClientPortalStore } from '../stores/clientPortal'
 import { usePortalProgressStore } from '../stores/portalProgress'
+import { useWorkflowsStore } from '../stores/workflows'
 import { useAuthStore } from '../stores/auth'
 import { isWorkspaceOnlyRole } from './workspaceOnly'
 import { socketActionFor } from './socketSession'
@@ -80,6 +81,7 @@ export function useWebSocket() {
   const skillsStore = useSkillsStore()
   const clientPortalStore = useClientPortalStore()
   const portalProgressStore = usePortalProgressStore()
+  const workflowsStore = useWorkflowsStore()
   const authStore = useAuthStore()
 
   const connect = async () => {
@@ -234,6 +236,10 @@ export function useWebSocket() {
         if (target) target.display_label = data.data.display_label
         break
       }
+      case 'workflow_changed':
+        // A thin trigger (ids only, #918): the workflow screens re-read through their own route.
+        if (operatorStores) workflowsStore.onWorkflowChanged(data.data)
+        break
       case 'agent_notification':
         if (!operatorStores) break
         // Real-time notification from an agent
@@ -310,6 +316,12 @@ export function useWebSocket() {
         if (data.type === 'agent_skills_changed' && data.agent_name) {
           if (operatorStores) skillsStore.noteSkillsChanged(data.agent_name)
           clientPortalStore.revalidateBriefing(data.agent_name)
+        }
+        // #4537: a reply landed in an agent chat session (thin trigger: ids
+        // only). The open ChatPanel refetches that session over REST; a no-op
+        // when it shows another session or is mid-turn.
+        if (data.type === 'chat_response_ready' && data.agent_name) {
+          agentsStore.noteChatReply(data.agent_name, data.chat_session_id)
         }
         // #918: agent report thin trigger (broadcast fleet-wide, keyed by type).
         // The agent store filters by the agent on screen; the fleet store does a

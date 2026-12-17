@@ -312,6 +312,8 @@ async def inject_skills(
 
 After injecting skill files, updates the agent's `workspace/CLAUDE.md` with a "Platform Skills" section listing the injected skills. This enables the agent to answer questions like "what skills do you have?"
 
+**Compare-and-swap (#4890):** the write carries `if_match` (sha256 of the text it read). On a 412 — another writer changed CLAUDE.md after the read, e.g. the instructions given at creation — it re-reads once and rebuilds the section on the new text; a second 412 is logged and CLAUDE.md is left as it is. The excerpt below predates this and shows the single unconditional write.
+
 ```python
 async def _update_claude_md_skills_section(
     self,

@@ -1,6 +1,6 @@
 # Agent Sharing & Access
 
-Two owner-only surfaces on the Agent Detail page control who can reach an agent: **Settings › People** (the former Access tab) manages the *people the agent is shared with* (they use it in the Workspace), and the **Channels** tab manages *external clients* (outside users reaching the agent through Slack, Telegram, WhatsApp, voice calls, or public links).
+Two owner-only surfaces on the Agent Detail page control who can reach an agent: **Settings › People** (the former Access tab) manages the *people the agent is shared with* (they use it in the Workspace), and the **Settings › Channels** manages *external clients* (outside users reaching the agent through Slack, Telegram, WhatsApp, voice calls, or public links).
 
 ## Concepts
 
@@ -25,7 +25,7 @@ When you add someone with no account, Trinity emails them an invitation that say
 
 The invitation's link is built from `FRONTEND_URL` (in `.env`) only. If `FRONTEND_URL` is empty, the email carries no link and tells the person to use your Trinity sign-in page. The Public URL is never used for invitations, because the public chat address serves chat only and would answer the Workspace with an error. Set `FRONTEND_URL` whenever you set a Public URL.
 
-On instances licensed for it, Settings › People also shows a **People this agent serves** section above this list: the agent's primary person, its other stakeholders, and the seat the agent holds or serves. Assigning someone there also shares the agent with them, because an assignment by itself grants no access; a row for someone the agent is not shared with carries a warning and **Share with them**. Without the entitlement the section is absent, and non-admins see it read-only.
+On instances licensed for it, Settings › People also shows a **People this agent serves** section above this list: the agent's primary person, its other stakeholders, and the seat the agent holds or serves. Assigning someone there also shares the agent with them, because an assignment by itself grants no access; a row for someone the agent is not shared with carries a warning and **Share with them**. Without the entitlement the section is absent. The agent's owner or an admin changes it, signed in to Trinity (a key is refused); anyone else sees it read-only. For an owner who is not an admin, Add shares the agent first and then adds the person, because only a person the agent is shared with can be added. Every **Remove** asks first and says what it does to that person; removing someone does not unshare the agent.
 
 The per-recipient DM toggle above is complemented on the channel side by the per-channel Slack consent — see [Slack Integration](../integrations/slack-integration.md). Platform-wide proactive-messaging rate caps are admin-configurable in **Settings**.
 
@@ -52,8 +52,11 @@ The per-recipient DM toggle above is complemented on the channel side by the per
 An agent acts for whoever is chatting with it, so Trinity holds the agent to that person's limits for the length of their turn. Trinity decides this from the execution record, not from anything the person or the agent says:
 
 - **The owner, an admin, or work the owner set up** (a schedule, reminder, loop, webhook or event subscription the owner created) — the agent can do everything it normally can.
-- **A person the agent is shared with** — the agent's file tools reach only the paths that person could open in the Files tab, so it will not edit its own instructions, skills or startup files for them. It gets **no shell**. It cannot set up standing work for them (schedules, loops, reminders, event subscriptions), create or deploy agents, or read anyone else's executions. On a **Gemini CLI or Codex** agent their message is refused before it runs, with a reason that says the owner can switch the agent to Claude Code; those runtimes cannot limit what a turn does.
-- **A channel or public-link visitor** (Slack, Telegram, WhatsApp, a public link, voice, a paid call) — the file tools reach the share paths. Whether the agent may also use the shell, run on Gemini or Codex, and set up standing work depends on the owner's **Channel and public visitors may run commands** switch under **Settings › Guardrails** (on by default). See [Agent Guardrails](../agents/agent-guardrails.md#visitors-and-the-shell).
+- **A person seated on the agent** (on an instance where people are seated on agents: a person the agent's owner or an admin seated as **primary**, **approver** or **collaborator**, while the agent is also shared with them) — the agent works in full for them: commands, its own playbooks and the tools the owner added, on every runtime, and when another agent calls this one during their turn. Through Trinity it still cannot manage itself for them (settings, credentials, instructions, keys, sharing), cannot set up standing work (schedules, loops, reminders, event subscriptions), and reads only their executions. The owner can turn this off per agent with the **Seated people get the agent in full** switch under **Settings › Guardrails** (on by default); the person is then treated like anyone else the agent is shared with, and the refusal says the owner turned it off. A viewer seat gives no extra reach. See [Agent Guardrails](../agents/agent-guardrails.md#people-seated-on-the-agent), including what on means for the agent's secrets.
+- **A person the agent is shared with** — the agent's file tools reach only the paths that person could open in the Files tab, so it will not edit its own instructions, skills or startup files for them. It gets **no shell**. It cannot set up standing work for them (schedules, loops, reminders, event subscriptions), create or deploy agents, or read anyone else's executions. On a **Gemini CLI, Codex or OpenCode** agent their message is refused before it runs, with a reason that says the owner can switch the agent to Claude Code; those runtimes cannot limit what a turn does.
+- **A channel or public-link visitor** (Slack, Telegram, WhatsApp, a public link, voice, a paid call), unless the sender's verified email matched an account with access to the agent, who is then treated as that account; a Slack sender is always a visitor ([Channels and messaging](../faq/channels-and-messaging.md#does-the-agent-treat-me-as-its-owner-when-i-message-it-from-telegram-whatsapp-or-a-public-link)) — the file tools reach the share paths. Whether the agent may also use the shell and run on Gemini, Codex or OpenCode depends on the owner's **Channel and public visitors may run commands** switch under **Settings › Guardrails** (off for new agents). A visitor's conversation never sets up standing work (schedules, loops, reminders, events, event subscriptions), whatever the switch says; with the switch on, a visitor can still leave work behind that does so after the conversation ends. See [Agent Guardrails](../agents/agent-guardrails.md#visitors-and-the-shell).
+
+Calling another agent never adds reach: the agent that is called rates the same person by their own place on it. Owning an agent with a permission to call this one gives no one more here.
 
 When the agent refuses something for these reasons it says so, so the person can ask the owner. A turn the platform starts to continue earlier work (for example the agent waking up when an ask it raised is answered, or when a delegated run finishes) is held to the same limits as the turn it continues. If the person who answered an ask could not stand as the asking turn (a shared person answering the owner's ask, say), the wake-up is held to a shared person's limits.
 
@@ -63,30 +66,30 @@ Enforcement notes:
 - Shared users see only their own chat messages. Admins see all messages.
 - Deleting an agent cascades to remove all associated sharing records.
 
-## Channels Tab — External Clients
+## **Settings › Channels** — External Clients
 
-The **Channels** tab is organized around "who outside the team can reach this agent, and through what." Sections, top to bottom:
+The **Settings › Channels** pane is organized around "who outside the team can reach this agent, and through what." A summary line at the top reads the current state (for example *Restricted · No one waiting · Reachable on Slack*). Under it are five sections, top to bottom: **Who can chat**, **Messaging**, **Web**, **How it speaks outside**, and **Who has talked to it**. The subsections below describe their rows; they are grouped by topic, not in screen order.
 
-### Who can chat with this agent?
+### Who can chat
 
-A single **Restricted ↔ Open** control:
+The **Access policy** row holds a single **Restricted ↔ Open** control:
 
-- **🔒 Restricted** — only approved people chat. Unknown verified users generate a pending access request you approve or deny right below the switch.
-- **🌐 Open** — anyone with a verified email chats immediately.
+- **Restricted** — only approved people chat. Unknown verified users generate a pending access request. The **Pending requests** row under the switch shows how many are waiting, and **Review** opens the list with **Approve** and **Deny**.
+- **Open** — anyone with a verified email chats immediately.
 
 This is the same cross-channel policy described in [Access Control](access-control.md) — approving a request admits that email on every channel at once.
 
 ### Public chat model
 
-Pick the Claude model used for **public-facing** conversations only — the public link, Slack/Telegram/WhatsApp channels, and paid chat. Your own authenticated chats and scheduled runs are unaffected. The default option ("Use platform default") inherits the platform-wide model; selecting a model overrides it for this agent's public surfaces.
+A row under **How it speaks outside**; **Change** opens it. Pick the Claude model used for **public-facing** conversations only — the public link, Slack/Telegram/WhatsApp channels, and paid chat. Your own authenticated chats and scheduled runs are unaffected. The default option ("Use platform default") inherits the platform-wide model; selecting a model overrides it for this agent's public surfaces.
 
 ### Additional instructions — public & channel chats only
 
-A free-text field (up to 4,000 characters) injected into the agent's system prompt **for outside audiences only**: public links, Slack/Telegram/WhatsApp, and paid chat. It does not affect your own authenticated chats, scheduled runs, loops, or agent-to-agent calls. Use it to set tone, disclosure rules, or scope limits for strangers without touching the agent's core instructions. Leave empty to disable. (Voice/VoIP has its own prompt — see [Voice Chat](../advanced/voice-chat.md).)
+A row under **How it speaks outside**; **Edit** opens it. A free-text field (up to 4,000 characters) injected into the agent's system prompt **for outside audiences only**: public links, Slack/Telegram/WhatsApp, and paid chat. It does not affect your own authenticated chats, scheduled runs, loops, or agent-to-agent calls. Use it to set tone, disclosure rules, or scope limits for strangers without touching the agent's core instructions. Leave empty to disable. (Voice/VoIP has its own prompt — see [Voice Chat](../advanced/voice-chat.md).)
 
 ### Channels
 
-Compact status rows for **Slack**, **Telegram**, **WhatsApp**, and **Voice calls** (when VoIP is enabled platform-wide). Each row shows a connection status dot and a **Configure** (not connected) or **Manage** (connected) button that opens the channel's full configuration in a dialog. Per-channel setup guides:
+In the pane this section is headed **Messaging**. It has compact status rows for **Slack**, **Telegram**, **WhatsApp**, and **Voice calls** (when VoIP is enabled platform-wide). Each row shows a connection status dot and a **Configure** (not connected) or **Manage** (connected) button that opens the channel's full configuration in a dialog. Per-channel setup guides:
 
 - [Slack Integration](../integrations/slack-integration.md)
 - [Telegram Integration](../integrations/telegram-integration.md)
@@ -97,7 +100,7 @@ Each channel dialog also carries that channel's **voice-replies allow flag** —
 
 ### Portal clients
 
-A list of the people you've shared this agent with, as Workspace (client portal) sign-ins: each row shows when they were last seen, whether they are blocked, and when their sessions were last ended. **Refresh** reloads it.
+A row under **Web**; **Manage** opens it. A list of the people you've shared this agent with, as Workspace (client portal) sign-ins: each row shows when they were last seen, whether they are blocked, and when their sessions were last ended. **Refresh** reloads it.
 
 - **Log out** — ends this person's live Workspace sessions everywhere. One sign-in covers every agent shared with them, so there is no per-agent session to end. They can sign straight back in. Any owner of an agent shared with them can do this.
 - **Block** / **Unblock** — admins only. A block keeps the person out of the whole platform until an admin lifts it, and ends their sessions; their chat history and memory are kept. To remove someone from *this agent only*, unshare them instead.
@@ -106,7 +109,7 @@ Both actions are recorded in the audit log, and an agent's own API key cannot pe
 
 ### Client roster — who's reaching this agent
 
-A table of external channel users who have messaged the agent, aggregated across Telegram and WhatsApp (more channels to follow): client name, channel, verified email, message count, last-active time, and access, ordered by most recent. The roster is database-sourced, so it renders even when the agent container is stopped.
+The **Client roster** row under **Who has talked to it**; **Open roster** opens it. A table of external channel users who have messaged the agent, aggregated across Telegram and WhatsApp (more channels to follow): client name, channel, verified email, message count, last-active time, and access, ordered by most recent. The roster is database-sourced, so it renders even when the agent container is stopped.
 
 Each row has its own controls:
 
@@ -116,13 +119,11 @@ Each row has its own controls:
 
 Each action affects this agent only, is available to the agent's owner (and admins), and is recorded in the audit log.
 
-### Distribution
-
-One collapsible panel for distributing the agent's output rather than granting access:
+### Web
 
 - **Public links** — shareable chat URLs; see [Public Links](public-links.md).
 
-**File sharing** — signed download URLs for files the agent publishes — is under **Settings › Storage**, because it governs what leaves the agent's disk; see [Agent Files](../agents/agent-files.md#outbound-file-sharing).
+**Shared files** — signed download URLs for files the agent publishes — has a row here that links to **Settings › Storage**, where it is managed, because it governs what leaves the agent's disk; see [Agent Files](../agents/agent-files.md#outbound-file-sharing).
 
 ## For Agents
 

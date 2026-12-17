@@ -6,15 +6,15 @@ Create and interact with a Trinity agent using the Web UI, API, or MCP tools.
 
 ## Guided Onboarding (First Run)
 
-The fastest path: let Trinity guide you. A fresh install already runs a seeded starter fleet
-(see [First-Time Setup → Your Starter Fleet](setup.md#your-starter-fleet)), and the Dashboard
+The fastest path: let Trinity guide you. A fresh install creates two seeded agents right after setup, the
+Company Brain and a Chief of Staff (see [First-Time Setup → Your Starter Fleet](setup.md#your-starter-fleet)), and the Dashboard
 opens with **first-run setup** — one guided sequence over the Dashboard (the full step list is
 in [First-Time Setup → Your First Dashboard](setup.md#your-first-dashboard)). Its
 **Connect Claude** step is the one you cannot skip: paste a Claude subscription
 token or an Anthropic API key, and Trinity checks it with Anthropic before saving it, so your
 agent can actually think. Then the **Your first agent** step offers two doors:
 
-- **Show me** — **Watch Cornelius work** opens a seeded agent's chat, before you build anything.
+- **Show me** — **Watch cornelius work** opens a seeded agent's chat, before you build anything.
 - **Make me one** — *pick what it should do*, with four purpose cards (**Research a market or
   topic**, **Advise on strategy**, **Write content & reports**, **Start from scratch**). Your pick
   opens the real **Create Agent** form with the matching starter template pre-selected; once the
@@ -27,7 +27,7 @@ Click **Continue**, and **Done** at the end of the sequence opens your new agent
 The agent step is optional: **Skip — later in the dashboard** moves on, and **Finish later**
 closes the whole sequence. Neither nags you again.
 
-On an install with no agents at all (first-run seeding disabled), the Dashboard's empty state
+On an install with no agents at all (for example after deleting the seeded ones), the Dashboard's empty state
 shows a **Get started** button that opens the **Create Agent** form directly.
 
 **Re-run first-run setup any time** (e.g. to spin up another agent, or if you skipped it):
@@ -69,7 +69,7 @@ Details: [Creating Agents](../agents/creating-agents.md).
 
 ### Interacting With Your Agent
 
-The agent detail page has tabs for **Overview**, **Tasks**, **Chat**, **Reports**, **Canvas**, **Schedules**, **Loops**, **Skills**, **Payments** and **Files**. Owners and admins also see **Channels / Permissions** and, pinned at the end of the strip, **Settings** — one home with a rail of panes (**General**, **Credentials**, **Guardrails**, **People**, **Channels**, **Integrations**, **Storage**) for the agent's identity, credentials, limits, people, repository and folders. **Git** appears when the agent has a repository binding, and **Dashboard**, **Brain** and **A2A** when the agent or your install enables them.
+The agent detail page has tabs for **Overview**, **Tasks**, **Chat**, **Reports**, **Canvas**, **Schedules**, **Loops**, **Skills**, **Payments** and **Files**. Owners and admins also see **Permissions** and, pinned at the end of the strip, **Settings** — one home with a rail of panes (**General**, **Credentials**, **Guardrails**, **People**, **Channels**, **Integrations**, **Storage**) for the agent's identity, credentials, limits, people, repository and folders. **Git** appears when the agent has a repository binding, and **Dashboard**, **Brain** and **A2A** when the agent or your install enables them.
 
 - **Chat tab** -- Each message runs as a new agent session; the last 20 messages are included for context. **Continue in Workspace →** (top of the tab) opens the continuous conversation, where memory, tool results and reasoning carry across turns. Opening an agent there starts a new chat — on a desktop, with the cursor already in the message field — or returns you to a chat holding an unsent draft; earlier chats stay in the chat list. The composer's call button starts a voice call there.
 - **Tasks tab** -- Send one-off tasks and view execution history.
@@ -108,5 +108,5 @@ create_agent(name="my-agent", template="github:Org/repo")
 
 ## See Also
 
-- [Setup](setup.md) -- Initial platform installation, first login, the starter fleet.
+- [Setup](setup.md) -- Initial platform installation, first login, the agents a fresh install comes with.
 - [Creating Agents](../agents/creating-agents.md) -- Every template type and what creation does.

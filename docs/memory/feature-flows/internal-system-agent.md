@@ -171,8 +171,13 @@ regular-agent semantics.
   its pull worker, so `pull_mode.apply_pull_mode_env` sets it at create and recreate and removes it on
   de-pilot; its own `scope == "system"` key is accepted by the pull seams and the heartbeat for
   `trinity-system` only (#3814). Boot logs a WARNING while it is piloted and files a
-  `system_agent_pull_drift` alert while the running container has no worker; `/restart` clears it.
-  Test-pinned.
+  `system_agent_pull_drift` alert while the running container has no worker or no usable
+  `TRINITY_MCP_API_KEY`; `/restart` clears it. Test-pinned.
+- **A cold start re-bakes a missing or unrecognised system key (#4239).** `check_agent_mcp_key_matches`
+  checks `trinity-system` against its own active `scope='system'` row; empty counts as missing. On a
+  cold start (`/restart`, boot with the container stopped) `agent_mcp_key_service.rebake_system_agent_key`
+  mints a system-scoped key under the regen lock, recreates with it, and prunes the old system rows only
+  when the winning container carries the new key. Details: [agent-mcp-key.md](agent-mcp-key.md).
 - **The generic recovery rebuild refuses `trinity-system`** (409). `start_agent_internal` falls through to
   `recreate_missing_container` when the container lookup returns `None`, and #1816 newly reaches that
   from the boot path and from `/restart` — `ensure_deployed` runs in **every** uvicorn worker with no

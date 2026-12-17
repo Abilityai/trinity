@@ -38,7 +38,7 @@ from dependencies import (
 from db_models import User
 from services.platform_audit_service import platform_audit_service, AuditEventType
 from services.operator_queue_choices import ReservedAnswerError, ResponseNotOfferedError
-from services import ask_service, operator_queue_service, skill_gate_service
+from services import approver_run_service, ask_service, operator_queue_service, skill_gate_service
 from utils import request_memo
 from services import credential_ask_policy, credential_destination, credential_sink
 
@@ -173,6 +173,8 @@ _MACHINE_ROW_FIELDS = (
     "aging", "aged_since",
     "subject", "last_seen_at",  # #3246: a platform alert's condition key + latest reading
     "wake_state",  # ent#1108 AC #4, ent#1135: pending (not woken) | owed (being delivered) | woken
+    # abilityai/trinity-enterprise#1367: a re-raised alert's first raise and count
+    "first_raised_at", "raise_count",
 )
 
 
@@ -211,7 +213,13 @@ def _person_rows(items: List[Dict[str, Any]], current_user: User) -> List[Dict[s
              # trinity-enterprise#980: a gate approval addressed to someone
              # else reads as theirs, with no controls — not as a refusal.
              "addressed": ask_service.addressed_view(
-                 item, ask_service.Actor(email=current_user.email or "", user=current_user))}
+                 item, ask_service.Actor(email=current_user.email or "", user=current_user)),
+             # trinity-enterprise#1437: what this owner's or admin's answer
+             # will do — run the proposal with owner-level access, or not.
+             # Person rows only: never in `_MACHINE_ROW_FIELDS`.
+             "approval_run": approver_run_service.card_notice(
+                 item, viewer_id=getattr(current_user, "id", None),
+                 viewer_email=getattr(current_user, "email", None))}
             for item in items]
 
 
@@ -231,11 +239,15 @@ _READBACK_FIELDS = (
 
 
 def _actor(current_user: User, request: Request) -> ask_service.Actor:
+    scope = getattr(current_user, "mcp_scope", None)
     return ask_service.Actor(
         email=current_user.email or current_user.username,
         user=current_user,
         ip=request.client.host if request.client else None,
         endpoint=request.scope["path"],
+        # trinity-enterprise#1437: a session or a key — an answer through a key
+        # is given with no card, and the audit row says so.
+        via="platform_session" if scope is None else f"mcp_key:{scope}",
     )
 
 

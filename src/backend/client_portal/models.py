@@ -321,6 +321,11 @@ class PortalRoster(BaseModel):
     # `services.portal_capabilities` (only a module knows); keyed on the
     # caller's address. Defaults False: no provider, a raise, an older backend.
     agent_setup_pending: bool = False
+    # trinity-enterprise#1226 — the viewer's set-up failed and the team has been
+    # told, so the Workspace may say so. Asked through the same seam, and only
+    # while `agent_setup_pending` is True. Defaults False: no provider, a raise,
+    # an older backend; the Workspace then makes no promise.
+    agent_setup_stalled: bool = False
     # ent#403 — the curated model list the composer offers. INSTANCE-level, like
     # the two fields above and for the same reason `realtime_voice` is: the
     # option list is identical for every agent, and putting it on each card would

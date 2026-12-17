@@ -118,6 +118,7 @@ With no loop on the instance, only three paths touch `agent_loops` / `agent_loop
 | Stop requested while iteration in flight | Current iteration completes; loop exits with `stop_reason="user_stopped"` |
 | Wall-clock deadline reached (`max_duration_seconds`) | Detected at an iteration boundary; loop exits `stopped` / `stop_reason="deadline_exceeded"`. An in-flight run is never killed mid-turn (overshoot ≤ one `timeout_per_run`) |
 | `max_duration_seconds` < effective per-run timeout | Rejected at create with **400** (can't fit one run) |
+| Agent's container exists and is not running | Rejected at create with **503** and the shared one-sentence refusal naming `start_agent` (`services/agent_run_state.py`, #4891); no loop row is written. A Docker read that fails is not treated as stopped |
 | Cost budget met/exceeded (`max_cost_usd`) | Detected at the next iteration boundary; loop exits `stopped` / `stop_reason="budget_exhausted"`. The current run always finishes, so one run (incl. the first) can overshoot |
 | Run reports NULL/unknown cost under an active budget | Counts as 0 toward the budget (fail-open); one `logger.warning` per such run so the blind spot is greppable |
 | Run reports NaN/inf cost | Ignored by the finite-positive guard so it can't poison the accumulator (budget still enforced); under an active budget it emits a distinct `logger.warning` (non-finite cost), same blind-spot visibility as the NULL-cost case |

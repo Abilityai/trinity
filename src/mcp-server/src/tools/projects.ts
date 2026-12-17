@@ -27,6 +27,7 @@ import type { McpAuthContext } from "../types.js";
 import { agentKeyToolAccess, HUMAN_ONLY_KEYS_NOT_SHOWN, humanOnlyToolAccess, projectToolAccess, resolveActingAgent } from "../access.js";
 import { deriveMcpIdempotencyKey } from "./chat.js";
 import { PersonProjectClient } from "./projects_person_client.js";
+import { NARROWED_DESCRIPTION, narrowedField } from "../read-narrowing.js";
 
 /**
  * The project tools cannot be driven by an admin's user key acting for an agent
@@ -650,9 +651,14 @@ export function createProjectTools(client: TrinityClient, requireApiKey: boolean
       canAccess: projectToolAccess,
       description:
         "Bring an agent's folder project onto the platform, once (/project-init adopt on Trinity): " +
-        "`project_files/<slug>` or `<canon>/projects/<slug>` with its project.md, task files, log and " +
-        "decisions. Afterwards the platform is its home and nothing syncs back; a second import of the " +
-        "same folder is refused. Needs the project-management permission. An agent's key imports its " +
+        "`project_files/<slug>` or `<canon>/projects/<slug>`. Read: project.md (`# Title` or `name:`; the " +
+        "goal from a `## Goal` section or `goal:` in its front matter; `owner`, `status`); tasks/*.md, one " +
+        "task each (front matter title, status, priority, owner, agent; sections Objective, Definition of " +
+        "Done, Context, Log; T-001.md keeps its id); log.md and decisions.md (an entry per `##` section, or " +
+        "per paragraph). The answer counts what came over in `imported` and lists what did not in `skipped`, " +
+        "each with a reason: tell the person about those. Afterwards the platform is its home and nothing " +
+        "syncs back; a second import of the same folder is refused, unless the first brought no task and no " +
+        "log entry: then fix the folder and import again to fill the same project. Needs the project-management permission. An agent's key imports its " +
         "own folder and its owner becomes the creator; a person's own user key names the agent in " +
         "`agent` and becomes the creator. The steward is the agent its project.md names as `owner` " +
         "when the creator can use it, else the creator.",
@@ -800,7 +806,8 @@ export function createProjectTools(client: TrinityClient, requireApiKey: boolean
         "with get_execution_result. `totals` gives runs, fenced_runs, cost and the median queue age per " +
         "agent; when totals.scope is \"openable\" the cost covers only runs you can open. Filter by " +
         "since/until (ISO; default the last 30 days, at most 180), agent, status, task_id or source " +
-        "(chat, room, task, delegated, explicit, steward). Pass next_cursor back as cursor for the next page.",
+        "(chat, room, task, delegated, explicit, steward). Pass next_cursor back as cursor for the next page. " +
+        NARROWED_DESCRIPTION,
       parameters: z.object({
         agent_name: z.string().optional().describe(PROJECT_AGENT_NAME_DESCRIPTION),
         project_id: projectId,
@@ -822,7 +829,8 @@ export function createProjectTools(client: TrinityClient, requireApiKey: boolean
       ) => {
         try {
           const { project_id, agent_name: _actAs, ...filters } = p;
-          return ok(await readerFor(context, p.agent_name).listProjectExecutions(project_id, filters, turnOf(context)));
+          const page = await readerFor(context, p.agent_name).listProjectExecutions(project_id, filters, turnOf(context));
+          return ok({ ...page, ...narrowedField() });
         } catch (e) {
           return fail(e);
         }

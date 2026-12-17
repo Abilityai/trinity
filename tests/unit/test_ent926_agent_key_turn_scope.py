@@ -203,7 +203,7 @@ OWNER_UNNAMED = [
 @pytest.fixture
 def visitor_shell(monkeypatch):
     setting = {}
-    monkeypatch.setattr(dep.db, "get_guardrails_config", lambda agent: setting)
+    monkeypatch.setattr(dep.db, "get_guardrails_config", lambda agent, strict=False: setting)
     return setting
 
 
@@ -211,7 +211,9 @@ def visitor_shell(monkeypatch):
 def test_a_shared_persons_turn_cannot_set_up_standing_work(method, path, visitor_shell):
     with pytest.raises(dep.HTTPException) as exc:
         dep._enforce_standing_work_fence(_Req(method, path), _key("e-mate"))
-    assert exc.value.status_code == 403 and "owner" in exc.value.detail
+    # abilityai/trinity-enterprise#1624: a standing-work refusal carries a code.
+    assert exc.value.status_code == 403 and exc.value.detail["code"] == "standing_work_refused"
+    assert "owner" in exc.value.detail["message"]
 
 
 @pytest.mark.parametrize("method,path", STANDING)
@@ -237,12 +239,17 @@ def test_reading_the_agent_list_is_not_fenced(visitor_shell):
     dep._enforce_standing_work_fence(_Req("GET", "/api/agents"), _key("e-mate"))
 
 
-def test_a_visitor_may_while_the_owner_allows_it_and_not_after(visitor_shell):
+def test_a_visitor_sets_up_no_standing_work_whatever_the_switch(visitor_shell):
+    """It used to follow `visitor_shell` (allowed while on); since
+    abilityai/trinity-enterprise#1624 a visitor's turn is refused standing work with the
+    switch not set, on, or off."""
     req = _Req("POST", "/api/agents/agent-a/reminders")
-    dep._enforce_standing_work_fence(req, _key("e-visitor"))          # default on
-    visitor_shell["visitor_shell"] = False
-    with pytest.raises(dep.HTTPException):
-        dep._enforce_standing_work_fence(req, _key("e-visitor"))
+    for setting in ({}, {"visitor_shell": True}, {"visitor_shell": False}):
+        visitor_shell.clear()
+        visitor_shell.update(setting)
+        with pytest.raises(dep.HTTPException) as exc:
+            dep._enforce_standing_work_fence(req, _key("e-visitor"))
+        assert exc.value.detail["code"] == "standing_work_refused", setting
 
 
 @pytest.mark.parametrize("method,path", [
@@ -392,6 +399,9 @@ def test_a_route_that_names_no_agent_is_not_the_census_s_question(visitor_shell)
 
 def test_a_visitor_reaches_owner_tier_routes_only_while_the_owner_allows_the_shell(visitor_shell):
     req = _Req("POST", "/api/agents/agent-a/git/sync")
+    with pytest.raises(dep.HTTPException):                            # not set: off (abilityai/trinity-enterprise#1624)
+        dep._enforce_standing_work_fence(req, _key("e-visitor"))
+    visitor_shell["visitor_shell"] = True
     dep._enforce_standing_work_fence(req, _key("e-visitor"))
     visitor_shell["visitor_shell"] = False
     with pytest.raises(dep.HTTPException):
@@ -572,3 +582,27 @@ def test_an_unreadable_ledger_fails_closed(monkeypatch, visitor_shell):
     monkeypatch.setattr(dep.db, "get_running_turn_attribution", boom)
     with pytest.raises(dep.HTTPException):
         _through_auth(monkeypatch, *OWNER_ROUTE)
+
+
+# ---- #4281: a schedule-backed turn whose schedule cannot be read ---------------------
+
+
+@pytest.mark.parametrize("headers", [
+    {"X-Trinity-Execution-Id": "e-gone-cron"},
+    {},                                         # no header: the ledger decides
+])
+def test_a_schedule_backed_turn_whose_schedule_cannot_be_read_is_fenced_through_auth(
+        monkeypatch, visitor_shell, headers):
+    """It has no known creator, so it is fenced like a shared person's turn, with
+    the owner's `visitor_shell` switch ON. The switch reaches this code: a channel
+    turn under the same setting is not fenced."""
+    visitor_shell["visitor_shell"] = True
+    _running("e-visitor")
+    assert _through_auth(monkeypatch, *OWNER_ROUTE).agent_name == AGENT
+    _running("e-gone-cron")
+    with pytest.raises(dep.HTTPException) as exc:
+        _through_auth(monkeypatch, *OWNER_ROUTE, headers=headers)
+    assert exc.value.status_code == 403
+    with pytest.raises(dep.HTTPException) as exc:
+        dep._enforce_standing_work_fence(_Req("POST", "/api/agents/agent-a/reminders"), _key("e-gone-cron"))
+    assert exc.value.status_code == 403

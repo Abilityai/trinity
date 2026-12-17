@@ -48,19 +48,19 @@ The only edit a local install needs is **`ADMIN_PASSWORD`**. Everything else bel
 | Variable | Purpose |
 |---|---|
 | `ANTHROPIC_API_KEY` | Lets agents use Claude. Can be left blank; the setup steps that open the first time you log in ask for it, and agents cannot run until one is set. `start.sh` warns in its summary when no model key (`ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`) is set. |
-| `EMAIL_PROVIDER` | How verification codes are sent. `.env.example` sets `console` (codes print to the backend log); the compose default when the line is absent is `resend`. |
+| `EMAIL_PROVIDER` | How verification codes are sent. `.env.example` sets `console`, which sends nothing and logs each mail's recipient and subject but not its body. To read a code from the backend log on a development machine, also set `EMAIL_CONSOLE_LOG_BODY=true` (passed through by `docker-compose.yml` only); the compose default when the line is absent is `resend`. |
 | `RESEND_API_KEY` | Required if `EMAIL_PROVIDER=resend`. |
 | `GITHUB_PAT` | Forwarded to the backend; needed to clone private template repos. |
 | `GEMINI_API_KEY` | Platform image generation, voice. |
 | `SLACK_SIGNING_SECRET` | Required only if you configure the Slack channel adapter. |
 | `PUBLIC_CHAT_URL` | Public-facing URL for chat links and webhooks. Leave empty for local dev. |
 | `FRONTEND_URL` | Used for OAuth redirect callbacks. Leave empty for local dev. |
-| `TRINITY_DEFAULT_SYSTEM_MANIFEST` | Set to `disabled` to skip the starter fleet a fresh install seeds (see [First-Time Setup](../../getting-started/setup.md#your-starter-fleet)). |
+| `TRINITY_DEFAULT_SYSTEM_MANIFEST` | Empty by default: a fresh install comes with the Company Brain and a Chief of Staff and no example fleet. Set to `bundled` to also deploy the bundled three-agent example fleet, or to a file path to deploy your own manifest (see [First-Time Setup](../../getting-started/setup.md#your-starter-fleet)). |
 | `AAUTH_ENABLED` / `AAUTH_ISSUER` / `AAUTH_PROTOTYPE_ENABLED` / `AAUTH_PERSON_SERVER` / `AAUTH_RESOURCE_ALLOWLIST` | Forwarded by the dev compose, all off or empty by default. Only needed to test signed calls between two Trinity instances (AAuth); the issuer must be a public `https://` host, so a plain `localhost` stack cannot be a peer. An admin can set the same values at runtime in **Settings › Integrations**, and a saved value wins over `.env`. See [A2A Protocol → AAuth](../../integrations/a2a-protocol.md#aauth-agent-identity--trinity-to-trinity-without-a-shared-key). |
 
 ### Keys the dev compose does not forward
 
-Every key in `.env.example` is forwarded by `docker-compose.yml` **except** these, which only the production and hosted compose files read: `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `NOTION_CLIENT_ID`, `NOTION_CLIENT_SECRET`, `TUNNEL_TOKEN`, `TRINITY_DATA_PATH`, `HOST_TEMPLATES_PATH`. `TRINITY_IMAGE_TAG` and `ADMIN_PASSWORD_SOURCE` are read only by the hosted compose, `PRIVATE_NETWORK_CIDRS` only by `start.sh --provision` on a cloud instance, and the `VITE_*` keys are build arguments of the production frontend image (for the dev Vite server, set them in `src/frontend/.env` instead). Setting any of these in a dev `.env` does nothing. The complete key-by-key reference lives in [Single-Server Deployment → `.env` reference](single-server.md#env-reference).
+Every key in `.env.example` is forwarded by `docker-compose.yml` **except** these, which only the production and hosted compose files read: `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `NOTION_CLIENT_ID`, `NOTION_CLIENT_SECRET`, `TUNNEL_TOKEN`, `TRINITY_DATA_PATH`, `HOST_TEMPLATES_PATH`, `TRINITY_CLIENT_HEADER_BUFFER_SIZE`, `BACKEND_WORKERS`. `TRINITY_IMAGE_TAG` and `ADMIN_PASSWORD_SOURCE` are read only by the hosted compose, `PRIVATE_NETWORK_CIDRS` only by `start.sh --provision` on a cloud instance, and the `VITE_*` keys are build arguments of the production frontend image (for the dev Vite server, set them in `src/frontend/.env` instead). Setting any of these in a dev `.env` does nothing. The complete key-by-key reference lives in [Single-Server Deployment → `.env` reference](single-server.md#env-reference).
 
 ### Port conflict
 
@@ -72,7 +72,7 @@ The frontend binds port `80` by default. If another process already holds `:80`,
 ./scripts/deploy/build-base-image.sh
 ```
 
-This builds `trinity-agent-base:latest` — the Docker image every agent container inherits. It includes Python 3.13, Node.js 24, Go 1.23, and the three agent runtimes: Claude Code, Gemini CLI and OpenAI Codex. **The platform can start without this, but you cannot create any agents until the image exists.**
+This builds `trinity-agent-base:latest` — the Docker image every agent container inherits. It includes Python 3.13, Node.js 24, Go 1.23, and the four agent runtimes: Claude Code, Gemini CLI, OpenAI Codex and OpenCode. **The platform can start without this, but you cannot create any agents until the image exists.**
 
 The image is tagged both `trinity-agent-base:latest` and `trinity-agent-base:<VERSION>` (read from the `VERSION` file). First build takes 5–10 minutes.
 
@@ -115,8 +115,8 @@ Once complete, the platform services are running:
 | MCP Server | `trinity-mcp-server` | 8080 |
 | Scheduler | `trinity-scheduler` | 8001 inside the container (health only; not published to the host) |
 | Redis | `trinity-redis` | 127.0.0.1:6379 (loopback only) |
-| Vector (logs) | `trinity-vector` | 8686 |
-| OTel collector | `trinity-otel-collector` | 4317, 4318, 8889, 13133 |
+| Vector (logs) | `trinity-vector` | 8686 inside the container (health only; not published to the host) |
+| OTel collector | `trinity-otel-collector` | 4317, 4318, 13133 inside Docker only (agents reach it by name; not published to the host). 8889 (metrics) answers only on the platform network, as `trinity-otel-metrics` |
 
 Two one-shot containers (`trinity-logs-init`, `trinity-archives-init`) prepare the log directories and exit; they are expected to show as exited.
 
@@ -133,7 +133,7 @@ Log in with username `admin` and the `ADMIN_PASSWORD` from `.env`. There is no s
 | http://localhost | Web UI |
 | http://localhost:8000/docs | Backend API (Swagger) |
 | http://localhost:8080/mcp | MCP Server endpoint (the dev Vite server does not proxy `/mcp`; that route exists on the production nginx only). Claude Code on your machine is refused with `external_mcp_access_off` until you turn on **External MCP access** once under Settings → MCP Keys |
-| http://localhost:8686/health | Vector log aggregator health |
+| `docker exec trinity-vector wget -q -O - http://127.0.0.1:8686/health` | Vector log aggregator health (asked inside its container; the port is not on the host) |
 
 ## Hot Reload
 

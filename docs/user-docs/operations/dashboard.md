@@ -1,6 +1,6 @@
 # Dashboard
 
-The main Dashboard at `/` monitors all agents and their activities in real time. Switch between three view modes with the switcher at the far right of the header — **Timeline**, **Grid**, and **List**. Timeline is the default; your choice persists per browser in `localStorage['trinity-dashboard-view']`. (A previously saved mode that no longer exists — such as the retired `graph` view — falls back to the default.)
+The main Dashboard at `/` monitors all agents and their activities in real time. Switch between three view modes with the switcher at the far right of the header — **Timeline**, **Grid**, and **List**. If you have never picked a view, the Dashboard opens in **Grid**, which shows every agent you have. Once you pick a view, your choice persists per browser in `localStorage['trinity-dashboard-view']` and wins from then on. (A previously saved mode that no longer exists — such as the retired `graph` view — falls back to Timeline.)
 
 The Dashboard is also where you create agents: **Create Agent** sits in the header and is available in every view mode.
 
@@ -25,6 +25,7 @@ Filters live in the Dashboard header and apply to every view mode:
 
 - **Type-to-filter** — Press `/` anywhere on the page (or click the `/` button in the header) and start typing to narrow the fleet by name. Matching is a case-insensitive substring over both the agent slug and its display name. Press `Esc` to clear. This filter is an accelerator, not a saved preference — it is never persisted and clears when you leave the page. It narrows *agents* only: Grid info tiles are fleet-scope readouts and keep reporting on the whole fleet regardless of the query.
 - **View-mode shortcut** — Press `v` to cycle Timeline → Grid → List (the switcher's tooltip reads "Switch view (press v to cycle)"). The choice is saved exactly as if you had clicked the switcher. The switcher is pinned as the last header control, so it stays in the same place in every mode.
+- **Systems** — The dropdown at the left of the toolbar, labelled **All agents** until you pick a view, chooses which agents the Dashboard shows: all of them, or one saved system view. Its panel lists **All agents** and one row per saved view (icon, name, agent count), with **New system view** at the bottom; hover a row for the pencil that opens **Edit System View**. Only a view's owner or an admin can edit or delete it. Your choice is kept per browser. This dropdown replaces the Systems sidebar that used to run down the left edge of the page. See [Tags and Organization](../sharing-and-access/tags-and-organization.md).
 - **Tags** — Narrow to one or more tags.
 - **Owner filter** — Narrow to agents owned by a particular user.
 - **Time range** — 1h, 6h, 24h, 3d, or 7d.
@@ -35,11 +36,11 @@ When a type-to-filter query matches nothing, the Dashboard tells you so explicit
 
 - On first load each pane shows a skeleton in the shape of its content — rows for Timeline and List, tile outlines for Grid — until the fleet arrives. Skeletons are for "no data yet" only; a pane with data never regresses to one.
 - If the fleet can't be read, the pane shows **Couldn't load agents** (or **Couldn't load timeline data**) with a **Retry** button, instead of an empty list that looks like a fleet with no agents.
-- A fleet with no agents shows **No agents yet** and a **Get started** button that opens the Create Agent dialog. First-run setup is a separate overlay that opens over the Dashboard on a fresh install. The **Getting started** checklist, on instances that have it, lives in the left **Systems** sidebar under the view list rather than in the fleet pane, so it never shifts the fleet down. It stays there until its milestones are done, and collapsing the sidebar hides it. Both are described in [Setup](../getting-started/setup.md#your-first-dashboard).
+- A fleet with no agents shows **No agents yet** and a **Get started** button that opens the Create Agent dialog. First-run setup is a separate overlay that opens over the Dashboard on a fresh install. The **Getting started** checklist, on instances that have it, is a small floating card in the Dashboard's bottom-left corner rather than part of the fleet pane, so it never shifts the fleet down. It stays there until its milestones are done or you dismiss it. Both are described in [Setup](../getting-started/setup.md#your-first-dashboard).
 - New agents appear at once. Creating an agent anywhere — the Create Agent dialog, another browser tab, the API, or another agent — pushes a live event, and the Dashboard refetches the fleet list right away instead of waiting for its 30-second poll. A burst of creates (first-run setup seeds several agents) is gathered into one refetch. Closing the first-run setup overlay also refetches, so the agents it seeded are there when it closes. A deleted agent drops out the same way.
 - Background polls swap values in place. A poll that fails after a successful one keeps the numbers on screen and marks them stale rather than blanking them — for example, the Executions tile's stamp becomes `24h · stale`.
 
-### Timeline View (default)
+### Timeline View
 
 ![Trinity Dashboard — Timeline view showing live executions across oracle and market agents](../../screenshots/dashboard-timeline.png)
 
@@ -54,15 +55,16 @@ Agent-to-agent collaboration is surfaced here — via the Agent-Triggered trigge
 
 ### Grid View
 
-![Trinity Dashboard — Grid view showing the fleet as a canvas of agent tiles with activity sparklines, success rates, cost, and inline Run/Auto toggles](../../screenshots/dashboard-grid.png)
+![Trinity Dashboard — Grid view: four fleet info tiles above the agent tiles, a department zone with a reporting line between two agents, and status, activity, success rate, cost and Run/Auto toggles on each agent tile](../../screenshots/dashboard-grid.png)
 
 A magnetic tile canvas. It holds two kinds of occupant on one lattice: **agent tiles** (one per agent) and **info tiles** (fleet-level readouts). Each agent is a five-zone tile showing its avatar, runtime badge, and inline **Running** and **Autonomy** toggles, plus live status chips (git sync health, pending operator-queue items, subscription pressure). The sync chip reads like `↑7 ↓0 · 12 dirty · pushed 3h ago` — commits ahead and behind the agent's branch on GitHub, uncommitted files, and the last successful push — colored by the agent's sync state; hover it for the reason and a recommendation. Agents with no GitHub binding, or no sync reading yet, show no chip. When an agent has a display label, the tile's name line shows the label and the meta line beneath leads with the slug in a click-to-copy code style, so the name that URLs and MCP keys use is always visible.
 
 1. Drag a tile to move it; drop it onto another tile to **swap** positions. The layout snaps to an unbounded lattice.
 2. **Tidy up** re-packs the tiles into a compact arrangement without losing your ordering.
-3. **Reset** restores the default auto-generated layout, then re-seeds your enabled info tiles above the fleet.
-4. Pan by dragging the background; zoom with the scroll wheel or pinch, or use the zoom controls bottom-left (**Zoom in**, **Zoom out**, **Fit view**). Tiles are keyboard-navigable.
-5. Tile metrics hydrate lazily as they scroll into view, so large fleets stay responsive. Each chart zone plays a scanline sweep while its data loads and wipes the chart in once; a background refresh never replays it.
+3. **Arrange as org chart** lays the agents out as a top-down tree read from their reporting lines: each agent stands one row under the one it reports to, siblings stay grouped by department, and agents with no reporting line get a row of their own below the tree. The result is saved as your layout, and you can keep editing it by hand.
+4. **Reset** restores the default auto-generated layout, then re-seeds your enabled info tiles above the fleet.
+5. Pan by dragging the background; zoom with the scroll wheel or pinch, or use the zoom controls bottom-left (**Zoom in**, **Zoom out**, **Fit view**). Tiles are keyboard-navigable.
+6. Tile metrics hydrate lazily as they scroll into view, so large fleets stay responsive. Each chart zone plays a scanline sweep while its data loads and wipes the chart in once; a background refresh never replays it.
 
 Everything in that list applies to info tiles too — they drag, swap, tidy, and take keyboard focus exactly like agent tiles.
 
@@ -104,16 +106,18 @@ The **Recent failures** tile treats "no failures" as a claim that needs evidence
 The Grid can render an organizational layer on top of the same lattice, so a fleet reads like an org chart instead of a flat pile of tiles.
 
 - **Departments** are drawn as labelled zones around their member tiles. Each department gets its own color, and members carry a matching ribbon on their tile.
-- **Reporting lines** are drawn as arrows between tiles. The arrow points from the reporting agent to the one it reports to.
+- **Reporting lines** are drawn as arrows between tiles, from the manager down to the agent that reports to it (the arrowhead is at the report).
 - **Assign by drag** — drop a tile into a zone to move it into that department, or use **New dept** to create one and click agents to assign them.
-- **Draw a line** — drag from a tile's connect port onto another tile to create a reporting line. A live pill previews the relationship before you drop.
+- **Draw a line** — drag from a tile's connect port down onto another tile; the agent you drop on will report to the one you dragged from. A live pill previews the relationship before you drop.
 - **Move a department** — drag its zone header to relocate the whole group.
 - **Group by dept** arranges the fleet into department blocks once; tiles stay fully hand-editable afterwards.
 - Every org change surfaces a canvas toast with **Undo**.
 
-Both are stored as ordinary agent tags — `dept-<name>` for departments, `reports-to-<agent>` on the *reporting* agent for lines — so nothing new is persisted and you can inspect or bulk-edit them from the tag surfaces. Zones are derived from where tiles already sit; they never constrain your layout. If an agent is renamed, its reporting references follow; if it is permanently purged, dangling references are cleaned up.
+Both are stored as ordinary agent tags — `dept-<name>` for departments, `reports-to-<agent>` on the *reporting* agent for lines — so nothing new is persisted. The Dashboard's own tag surfaces (the header **Tags** filter, the List row chips and the system-view tag suggestions) leave these two kinds of tag out, so edit them on the Grid. Zones are derived from where tiles already sit; they never constrain your layout. If an agent is renamed, its reporting references follow; if it is permanently purged, dangling references are cleaned up.
 
 Org tags are **human-only**: agent-scoped API keys cannot add or remove them.
+
+**What a fresh install shows first.** The two agents a fresh install comes with arrive with org tags already set (see [First-Time Setup → Your Starter Fleet](../getting-started/setup.md#your-starter-fleet)), so the first Grid shows the Chief of Staff above the Company Brain in one `headquarters` zone with the reporting line running down, the info tiles in one row directly above them, and the system agent set apart. While one of the two is still being created the Grid says *Your Chief of Staff and Company Brain are arriving…*. Once agents sit in more than one department, a fresh install whose layout nobody has touched opens as the org chart. Nothing is saved until your first drag, **Tidy up** or arrange; from then on your layout wins. An install that was upgraded keeps its existing placement, and **Arrange as org chart** is there when you want the tree.
 
 ### List View
 
@@ -124,7 +128,7 @@ The former standalone Agents page, folded into the Dashboard as a third mode (`/
 3. **Run** and **Autonomy** toggles inline on each row.
 4. Sort by **Newest First**, **Oldest First**, **Name (A-Z)**, **Name (Z-A)**, **Running First**, or **Success Rate**; filter by name (**Search agents...**) and status (**All** / **Running** / **Stopped**). These two filters persist per browser.
 5. Select multiple rows for bulk tag operations.
-6. Three responsive layouts — the row list reflows down to mobile widths. The layout follows the width of the list itself, not just the window, so opening the **Systems** sidebar on a tablet-width window switches the list to the compact row rather than squeezing cells over each other.
+6. Three responsive layouts — the row list reflows down to mobile widths. The layout follows the width of the list itself, not just the window, so a narrow pane switches the list to the compact row rather than squeezing cells over each other.
 7. System agents pin to the top and hide the Run toggle.
 
 Tag and owner filtering use the shared Dashboard header controls; **Clear** (and **Clear all filters** in the no-match state) clears both the row-level and header-level filters at once.
@@ -155,7 +159,7 @@ The header's left side carries live fleet telemetry: `n/total agents`, `N workin
 
 ## Limitations
 
-- The org overlay renders departments as hulls around wherever tiles already sit — it does not auto-arrange your fleet into an org tree (though **Tidy up** groups by department when the overlay is active, and **Group by dept** arranges once on demand).
+- The org overlay renders departments as hulls around wherever tiles already sit. It re-arranges the fleet only when you ask (**Arrange as org chart**, **Group by dept**, or **Tidy up**, which groups by department when the overlay is active); the one automatic arrangement is the first view of a fresh install.
 - Reporting lines to an agent that is not currently placed on the canvas are skipped rather than drawn to an off-screen point.
 - The live agent-to-agent node graph was retired; collaboration is visible through the Timeline instead.
 - Info tiles come from a fixed catalog — there is no affordance for building a custom tile, and every tile occupies exactly one cell.

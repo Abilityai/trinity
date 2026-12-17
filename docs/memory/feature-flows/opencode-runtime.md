@@ -44,6 +44,7 @@ Architecture: [agent-runtime.md](../architecture/agent-runtime.md#agent-runtimes
    - the env-declared provider blocks (`opencode_provider.apply_provider_config`);
    - `.claude/commands/*` and `.claude/skills/*/SKILL.md` as `command.<name>`;
    - the tool policy: guardrail `disallowed_tools` and read-only denies.
+   Before that, `check_sources` may refuse the turn (see **Turn authority** below).
    The child env then gets `OPENCODE_DISABLE_SHARE=1` and, in read-only mode,
    `OPENCODE_PERMISSION` (see **B1** below). The message is written to **stdin**
    and stdin closed (see **B2**). `/name args` runs as `--command name -- args`.
@@ -78,15 +79,67 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 
 - **B1 — workspace config cannot re-enable share or edit/bash.** The per-turn
   global config is OpenCode's **lowest**-precedence layer: a workspace
-  `opencode.json` or `.opencode/opencode.json` merges over it. So two controls are
-  also delivered through env, which OpenCode applies after every file:
-  `OPENCODE_DISABLE_SHARE=1` on every spawn, and in read-only mode
-  `OPENCODE_PERMISSION={"edit":"deny","bash":"deny"}` (popped otherwise).
-  Guardrail `disallowed_tools` are still delivered only in the per-turn config.
+  `opencode.json` or `.opencode/opencode.json` merges over it. So the controls
+  are also delivered through env, which OpenCode applies after every file:
+  `OPENCODE_DISABLE_SHARE=1` on every spawn, in read-only mode
+  `OPENCODE_PERMISSION={"edit":"deny","bash":"deny"}` (popped otherwise), and the
+  top layer below.
+- **Turn authority (trinity-enterprise#1385, `opencode_authority.py`).** Every
+  turn hands OpenCode `OPENCODE_CONFIG_CONTENT`, the layer that merges after
+  every config file: sharing off, the providers the turn may load with their
+  drivers and endpoints, the built-in model catalog
+  (`OPENCODE_MODELS_PATH=/dev/null`, no catalog fetch), the running command's
+  platform template, and a fresh `trinity-<random>` primary agent that carries
+  the turn's denies (guardrail `disallowed_tools` and read-only), so a workspace
+  agent or `permission` block cannot re-open a denied tool. `--agent` names that
+  agent; if OpenCode falls back to another agent, the turn is stopped as soon as
+  OpenCode reports the fallback. Before the spawn, `check_sources` refuses the
+  turn, naming the file and the fix, when an agent-writable source holds what no
+  later layer can take back (a workspace setting outside the kept set, a plugin
+  or custom tool, front matter that is not YAML or JSON, a signed-in account, a
+  resumed session that stores allow rules, a command shell block while the shell
+  is denied, a file or web address read for the turn while reads or fetches are
+  denied). On a turn that denies a tool, OpenCode takes no snapshots and
+  installs no package from git, and while the shell is denied its git calls get
+  no transport; its file search runs the image's `/usr/bin/rg`. The programs
+  OpenCode starts on its own are held only as far as they were checked
+  (`PROGRAM_STARTS`, read by hand from the pinned source and not known to be
+  complete). Refusals and kept settings are listed in
+  `docs/user-docs/agents/agent-runtimes.md`.
 - **B2 — the prompt never travels in argv.** The message is written to stdin and
   stdin closed (the #3838 class on dev); `--` is kept, so a >128 KiB message no
   longer makes `Popen` raise `E2BIG`. A failed handoff (`BrokenPipeError`, child
   died at startup) ends the child and unregisters it.
+
+## Read-only signal and MCP-named denies (trinity-enterprise#1382)
+
+- **Read-only is decided by the root-owned file.** `_is_read_only()` reads
+  `/opt/trinity/read-only-config.json` (root-owned, 0444, written by the backend,
+  trinity-enterprise#787) while it exists, and the agent-owned
+  `~/.trinity/read-only-config.json` only while it is missing: the order
+  `read-only-guard.py` and Codex use. Before, OpenCode read the home copy alone,
+  so the decision rested on a file the agent owns (rewriting it took another
+  route, since read-only already denies `edit`, `write` and `bash`). No file anywhere is a
+  writable agent, silently; a corrupt file fails open and is logged (parity with
+  the hook). The same function feeds the per-turn `permission` denies and
+  `OPENCODE_PERMISSION`.
+- **A denied MCP tool, written the Claude way, is denied here too.**
+  `map_disallowed_to_opencode` (`_runtime_config.py`) turns `mcp__<server>__<tool>`
+  into OpenCode's `<server>_<tool>` and `mcp__<server>` or `mcp__<server>__*`
+  into `<server>_*`, each half with every character outside `[a-zA-Z0-9_-]`
+  turned into `_` (OpenCode's own rule, `packages/opencode/src/mcp/catalog.ts`
+  at v1.18.32). A name with `__` inside the server or tool name is ambiguous, so
+  every split is denied. A name with no OpenCode spelling (an empty half, a `*`
+  inside a name) stays in the logged unmapped list. Measured on 1.18.32 with a
+  stub model and two local MCP servers: the mapped id takes the tool, or every
+  tool of the server, out of the request, and a forced call to it comes back as
+  "unavailable tool". `<server>_*` also matches a server whose own name starts
+  with `<server>_`, which only ever removes more. So the Tool access profiles'
+  Trinity send tools (`trinity_send_message`, …) leave an OpenCode turn's tool
+  list, as they leave Claude's; the backend routes still refuse them on every
+  runtime. Delivery is still the per-turn config only (trinity-enterprise#1385).
+- Tests: `tests/unit/test_ent1382_opencode_read_only_signal.py` (patches both
+  path constants), `tests/unit/test_ent1382_opencode_mcp_denies.py`.
 
 ## Error → HTTP mapping
 
@@ -94,6 +147,8 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 |---|---|
 | CLI missing in the container | 503 |
 | `-m` not `provider/model`, or a provider config / missing key (`OpenCodeProviderConfigError`, `OpenCodeProviderCredentialError`) | 400, named |
+| An agent-writable source the turn cannot keep in check, or a skill too long for the env (`OpenCodeConfigAuthorityError`) | 400, named |
+| OpenCode ran another agent than the turn agent | 500, named |
 | Provider auth failure | 503 |
 | Model refused by the provider | 400 |
 | Rate limit | 429 |
@@ -107,6 +162,7 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 | File | Role |
 |---|---|
 | `docker/base-image/agent_server/services/opencode_runtime.py` | The runtime: per-turn config, spawn, parse, errors |
+| `docker/base-image/agent_server/services/opencode_authority.py` | The top layer (`OPENCODE_CONFIG_CONTENT`), `check_sources`, `PROGRAM_STARTS` |
 | `docker/base-image/agent_server/services/opencode_provider.py` | Env → `provider:` blocks, OpenRouter key check, images |
 | `docker/base-image/agent_server/services/opencode_mcp.py` | `.mcp.json` → `mcp:` translation |
 | `docker/base-image/agent_server/services/_runtime_config.py` | Images defaults, disallowed-tool mapping |
@@ -120,14 +176,30 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 
 - `tests/unit/test_lilu257_opencode_runtime.py` — parse, errors, stdin delivery, env-delivered controls
 - `tests/unit/test_lilu257_opencode_provider.py` — provider grammar, OpenRouter refusal
+- `tests/unit/test_ent1385_opencode_authority.py` — top layer, refusals, deny-turn settings, the program-start inventory
 - `tests/unit/test_lilu257_opencode_mcp_prompt.py` — MCP translation, platform prompt
 - `tests/unit/test_lilu257_opencode_backend_registration.py`, `test_lilu257_runtime_seam_hygiene.py`
 - `tests/unit/test_lilu659_opencode_part_and_images.py` — images capability
 - `tests/unit/test_lilu652_opencode_platform_default.py` — `_default_model_for` and the settings resolution
 - `tests/unit/test_runtime_capabilities_matrix.py`, `test_2796_dispatch_model_validation.py`
 
+## Choosing OpenCode for a new agent (trinity-enterprise#1383)
+
+A template's `runtime:` block is no longer the only way in. `services/runtime_catalog.py` answers, for every create path, which runtime a create gets and whether this instance can run it.
+
+| Step | Where | What happens |
+|------|-------|--------------|
+| Request | `POST /api/agents` (`AgentConfig.runtime`, `runtime_model`), MCP `create_agent`, a system manifest member's `runtime` / `runtime_model` | The field is unset unless the caller chose |
+| Template | `crud._apply_template_runtime` | A declared `runtime.type` overrides the request and marks the config as template-declared |
+| Default | `crud._check_runtime` → `runtime_catalog.get_default_runtime()` | Still unset → the admin's `default_agent_runtime`, else `claude-code` |
+| Readiness | `runtime_catalog.require_ready` | OpenCode not declared by the template, and no platform key for the model's provider → `400 runtime_not_configured`, before anything is reserved |
+
+The catalog is read by `GET /api/agents/runtimes` (MCP `list_runtimes`) and by `GET /api/settings/opencode-provider` (`ready`, `reason`, `fix`, `effective_model`). The admin routes are `PUT /api/settings/agent-defaults/runtime`, `PUT /api/settings/opencode-provider/default-model` and `POST /api/settings/api-keys/openrouter/test`. `OPENCODE_IMAGE_DEFAULT_MODEL` copies the image's `DEFAULT_OPENCODE_MODEL`; a test holds the two equal.
+
+Frontend: `stores/runtimes.js` is the one reader of both routes. `components/settings/OpenCodeProviderPanel.vue` (Settings → Integrations) checks a key before it saves it and never shows a saved key back. `components/settings/DefaultRuntimePanel.vue` (Settings → Agents) sets the instance default. `CreateAgentModal.vue` offers the runtimes, names what the chosen one needs, and sends `runtime` only when the person picked one; the server's `runtime_not_configured` refusal is shown in the dialog.
+
 ## Out of scope / open
 
 - The base image with the pinned binary is not yet built and published; agents need a base-image rebuild + recreate.
-- A UI for the OpenCode settings (they are API-only).
+- A system manifest export does not write a member's `runtime` back out.
 - Output and logs pass the in-container credential sanitizer, but Claude Code's guardrail hooks (Bash deny-list, credential-file protection) do not run on OpenCode.

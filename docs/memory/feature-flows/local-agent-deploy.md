@@ -235,6 +235,26 @@ a compat-gate-unavailable note. The MCP `deploy_local_agent` tool
 `JSON.stringify`s the whole response, so warnings reach `/trinity:onboard`
 automatically.
 
+**Symlink containment (trinity-enterprise#1328).** A link is checked twice. Before
+extraction `_validate_tar_member` reads each link name on its own and refuses an
+absolute or lexically escaping target. After extraction, and again on the deployed
+copy, `_refuse_escaping_symlinks` resolves every link on disk
+(`os.path.realpath`) and refuses any that lands outside its root, existing or
+not: `400 INVALID_ARCHIVE`, naming the member and its target. The second pass is
+what sees links that only escape in combination. In-root links, dangling ones
+included, are kept as before. A `.mcp.json` that is a symlink is refused at
+validation, and `template_service.generate_credential_files` does not read one.
+
+**Templates stored before that check (trinity-enterprise#1363).** The store is
+read long after a deploy, so the same rule is applied to what is already on
+disk. Once per boot, in every worker and off the event loop,
+`remove_escaping_links_from_store` walks `/data/deployed-templates/` and unlinks
+any link whose `realpath` is outside its own `<name>/` directory (a sibling
+template counts as outside), plus any top-level entry that is itself a link.
+Only the link is removed, never its target or the rest of the template, and each
+removal is logged at WARNING with the template, path and target. In-root links
+are untouched. Idempotent and never raises.
+
 ### Deployment Flow (`deploy.py`)
 
 1. **Decode & Validate Archive**
@@ -385,7 +405,7 @@ The extraction uses comprehensive security validation:
 - Rejects device files (chr, blk) and FIFOs
 - Validates symlink targets stay within base_dir (each hop of a chain is
   itself a member and refused individually; refusals name path + target)
-- Validates hardlink targets stay within base_dir
+- Rejects every hard-link member, wherever its link name points (refusals name path + link name)
 
 **Safe Extraction** (`_safe_extract_tar()`):
 - Skips macOS AppleDouble `._*` members (returned count → warning, #2060)
@@ -474,7 +494,8 @@ All cap rejections carry `observed` + `limit` (#2060).
 1. **Path Traversal Prevention**: Archive paths validated via `_validate_tar_member()`:
    - No `..` in paths
    - No absolute paths
-   - Symlinks/hardlinks validated to stay within extraction dir
+   - Symlinks validated to stay within extraction dir
+   - Hard-link members rejected
    - Device files and FIFOs rejected
 
 2. **Temp Cleanup**: Temp directory always cleaned up in finally block (lines 430-436)

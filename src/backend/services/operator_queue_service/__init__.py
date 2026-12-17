@@ -271,6 +271,7 @@ _RESERVED_ID_PREFIXES = (
                          # must not be able to pre-create, and through
                          # create_item's ON CONFLICT silently suppress, the row
                          # that says its own queue is not moving
+    "schedule-restricted-", "visitor-shell-default-",  # schedule_tier_alerts (#4281): the creator's guessable id; visitor_shell_alerts
     "poison-",           # lease_reaper_service poison-park (#1402)
     "cb-dormant-",       # agent_client circuit-breaker-dormant alert
     "sync-failing-",     # sync_health_service
@@ -285,8 +286,8 @@ _RESERVED_ID_PREFIXES = (
     "alert-budget-",     # this service's #1677 budget episode alert (deterministic
                          # bucketed id — reservation is what keeps the DB
                          # on-conflict dedup from being agent-pre-suppressible)
-    "effect-unguarded-", # idempotency_service refused-effect alarm (#2392)
-    "db-backup-",        # db_backup_service failure/staleness alarms (#2216)
+    "effect-unguarded-", "settle-unknown-",  # idempotency_service refused-effect alarm (#2392); nevermined_payment_service unknown-settle alarm (#1408)
+    "db-backup-", "managed-hooks-skipped-",  # db_backup_service failure/staleness alarms (#2216); managed_hooks_check_service fleet alert (trinity-enterprise#1176)
     "log-archive-",      # archive_storage unwritable-directory alarm (#2205)
     "sub-headroom-",     # subscription_headroom_alerts weekly-window alarm (ent#434)
     # skills legacy-adoption refusal (#2744). The family prefix, so it covers
@@ -362,8 +363,7 @@ _LEADER_KEY = "opqueue:leader"
 # notice the person who decided; `gate-` covers `gate-note-`). A subset of
 # `_RESERVED_ID_PREFIXES`, so no agent can mint a row into it.
 _ABOUT_A_PERSON_ID_PREFIXES = ("workspace-problem-", "portal-inbox-collision-", "gate-",
-                               # trinity-enterprise#631: who tagged whom, in what
-                               "mention-")
+                               "mention-", "schedule-restricted-", "visitor-shell-default-")  # ent#631, #4281, the owner's alert
 
 
 # trinity-enterprise#815: the same tuple, public, for the SQL twin of
@@ -378,7 +378,7 @@ ABOUT_A_PERSON_ID_PREFIXES = _ABOUT_A_PERSON_ID_PREFIXES
 # and what they wrote — the facts `evaluations.py` already withholds from a
 # shared non-owner. Deliberately not the whole `_ABOUT_A_PERSON_ID_PREFIXES`:
 # a shared operator must still see and answer a skill gate's approval (`gate-`).
-OWNER_ONLY_ID_PREFIXES = ("workspace-problem-",)
+OWNER_ONLY_ID_PREFIXES = ("workspace-problem-", "schedule-restricted-", "visitor-shell-default-")  # #4281; the owner's setting
 
 # trinity-enterprise#980: the gate asks that are their ADDRESSEE's alone (and
 # admins'). A project steward's proposal names people and tasks of a project
@@ -633,8 +633,8 @@ async def _maybe_emit_alert_budget_episode(
         f"requests."
     )
     try:
-        filling = deps.db.list_operator_queue_items(
-            agent_name=agent_name, status="pending", type=item_type, limit=1000)
+        filling = await deps.off_loop(lambda: deps.db.list_operator_queue_items(
+            agent_name=agent_name, status="pending", type=item_type, limit=1000))
         filled_by = hashlib.sha256(
             "\n".join(sorted(str(r["id"]) for r in filling)).encode("utf-8")
         ).hexdigest()[:16]

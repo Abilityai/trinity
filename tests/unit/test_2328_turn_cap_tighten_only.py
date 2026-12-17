@@ -172,7 +172,9 @@ def _turn_limit_422(ctx, *, reader_may_be_live: bool = False, error_message: str
     with pytest.raises(HTTPException) as exc:
         he._finalize_headless_result(ctx)
     assert exc.value.status_code == 422
-    return exc.value.detail
+    # #2887: the body is structured; the wording these tests read is its message.
+    assert isinstance(exc.value.detail, dict)
+    return exc.value.detail["message"]
 
 
 @pytest.mark.parametrize("reader_may_be_live", [False, True], ids=["clean-drain", "snapshot"])
@@ -183,7 +185,7 @@ def test_a_turn_stopped_by_the_per_task_cap_says_so(monkeypatch, reader_may_be_l
 
     assert "The caller's per-task max_turns" in detail
     # Raising the guardrail is not the remedy when the caller's own cap bound.
-    assert "increasing max_turns_task" not in detail
+    assert "Max turns (task)" not in detail
 
 
 @pytest.mark.parametrize("per_task", [None, 500], ids=["no-per-task", "raise-refused"])
@@ -191,7 +193,8 @@ def test_a_turn_stopped_by_the_guardrail_keeps_the_guardrail_advice(monkeypatch,
     _with_guardrail(monkeypatch, 50)
     detail = _turn_limit_422(_setup(per_task))
 
-    assert "Consider increasing max_turns_task in guardrails" in detail
+    # trinity-enterprise#1512: in plain words, with the one step.
+    assert "raise \"Max turns (task)\" in the agent's Settings › Guardrails" in detail
     assert "per-task" not in detail
 
 

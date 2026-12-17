@@ -215,7 +215,7 @@ def _legacy_collision(db, agent, clock):
 # AC 4 — the registrations
 # ---------------------------------------------------------------------------
 
-def test_the_must_act_kinds_never_expire_and_only_the_collision_ending_is_final(pa):
+def test_the_must_act_kinds_never_expire_and_which_endings_are_final_among_them(pa):
     person = [k for k in pa.KINDS.values() if k.clears == pa.CLEARS_PERSON]
     assert {k.name for k in person} >= {"poison", "portal_inbox_collision"}
     assert all(k.lifetime is None for k in person)
@@ -223,7 +223,17 @@ def test_the_must_act_kinds_never_expire_and_only_the_collision_ending_is_final(
     # refusal here would stop poison leases parking once the type is at its cap.
     assert pa.KINDS["poison"].budgeted_type is None
     assert pa.KINDS["validation_failed"].clears == pa.CLEARS_LIFETIME_ONLY
-    assert [k.name for k in pa.KINDS.values() if k.person_ending_is_final] == ["portal_inbox_collision"]
+    # #4281: `schedule_runs_restricted` is a hook kind whose ending is final (a
+    # person accepted that person's schedules running restricted). So is
+    # `visitor_shell_default_changed` (abilityai/trinity-enterprise#1624): the
+    # owner is told once that the agent kept its setting, and a dismissal stands.
+    assert sorted(k.name for k in pa.KINDS.values() if k.person_ending_is_final) == [
+        "portal_inbox_collision", "schedule_runs_restricted", "visitor_shell_default_changed"]
+    # Among the must-act kinds, the collision's ending is final, and so is the
+    # one-time `visitor_shell_default_changed` notice: nothing else may join
+    # without saying so here.
+    assert sorted(k.name for k in person if k.person_ending_is_final) == [
+        "portal_inbox_collision", "visitor_shell_default_changed"]
     assert pa.KINDS["portal_inbox_collision"].material_keys == ("claimants_digest",)
 
 

@@ -26,6 +26,7 @@ from models import (
     StopLoopResponse,
     User,
 )
+from services import agent_run_state  # #4891
 from services import dispatch_admission_service
 from services.loop_service import get_loop_service
 
@@ -225,6 +226,12 @@ async def start_loop(
         current_user, x_source_agent, endpoint=f"/api/agents/{name}/loops"
     )
     _source_agent = current_user.agent_name or _resolved_source
+
+    # #4891: a stopped agent is refused before any loop row exists; iteration
+    # 1 would otherwise fail with ConnectError.
+    _stopped = agent_run_state.stopped_refusal(name)
+    if _stopped:
+        raise HTTPException(status_code=503, detail=_stopped.detail, headers=_stopped.headers)
 
     # #2973: a loop started by an agent inherits the starter's chain depth
     # (#2806) and is refused past the max. Captured HERE and persisted on the

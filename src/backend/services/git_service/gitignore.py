@@ -89,7 +89,9 @@ _TRINITY_AUTHORED_PATHS: Tuple[str, ...] = (
 # committing a deletion. The marker and the key list are passed as argv so the
 # programs need no string literals: the whole constant is spliced into
 # `bash -c "cd <dir> && <cmd>"` and docker-py `shlex.split`s it, so it must
-# carry no double quotes, `$`, backslash or backtick. `_CREDENTIAL_SETTINGS_KEYS`
+# carry no double quotes, `$`, backslash or backtick. `-I`: both run in the
+# agent's git folder and import nothing from it (trinity-enterprise#1684).
+# `_CREDENTIAL_SETTINGS_KEYS`
 # below must equal the agent server's tuple of the same name (parity-tested in
 # test_ent708_settings_json_guard.py).
 _CREDENTIAL_SETTINGS_KEYS: Tuple[str, ...] = (
@@ -105,12 +107,12 @@ _SETTINGS_PARSE = (
     "h=isinstance(d,dict) and a[1] in json.dumps(d.get(a[2]));"
 )
 _SETTINGS_CHECK = (
-    "python3 -c '" + _SETTINGS_PARSE
+    "python3 -I -c '" + _SETTINGS_PARSE
     + "sys.exit(int(not isinstance(d,dict) or h or any(d.get(k) for k in a[3:])))' "
     "/opt/trinity/ hooks " + " ".join(_CREDENTIAL_SETTINGS_KEYS) + " 2>/dev/null"
 )
 _SETTINGS_HEAL_CHECK = (
-    "python3 -c '" + _SETTINGS_PARSE + "sys.exit(int(not h))' "
+    "python3 -I -c '" + _SETTINGS_PARSE + "sys.exit(int(not h))' "
     "/opt/trinity/ hooks 2>/dev/null"
 )
 CONTAINER_ONLY_SETTINGS_GUARD = (
@@ -120,6 +122,16 @@ CONTAINER_ONLY_SETTINGS_GUARD = (
     "&& ! git show HEAD:.claude/settings.json | " + _SETTINGS_HEAL_CHECK + "; "
     "then git reset -q -- .claude/settings.json; "
     "else git rm -q --cached -- .claude/settings.json; fi; fi"
+)
+
+
+# abilityai/trinity-enterprise#1373: the folders the platform writes uploaded
+# documents into (see the comment where `_GITIGNORE_PATTERNS` takes them). A
+# named constant because the start path untracks exactly these and nothing
+# else (`gitignore_clone._build_untrack_dropped_documents_command`).
+_DROPPED_DOCUMENT_PATTERNS: Tuple[str, ...] = (
+    "/inbox/*/**",
+    "/uploads/*/**",
 )
 
 
@@ -156,6 +168,16 @@ _GITIGNORE_PATTERNS: Tuple[str, ...] = (
     ".trinity-clone-tmp/",  # #1439 transient full-history clone staging dir (removed post-merge; ignored so a crash-orphaned copy — incl. its PAT-bearing .git/config — is never committed)
     # Large generated content
     "content/",
+    # abilityai/trinity-enterprise#1373: documents people hand an agent. The
+    # platform writes them into HOME, which is the repo root: one folder per
+    # person under `inbox/` (Workspace drops) and one per session under
+    # `uploads/` (chat, public link and channel attachments). SUBFOLDERS only —
+    # a file the agent itself writes directly under `inbox/` keeps syncing.
+    # Contents-form (`/*/**`, not `/*/`) so a per-file negation in the agent's
+    # own rules works: `!inbox/<folder>/<file>` (no leading slash). Merged into
+    # existing agents on sync, which also untracks already-committed matches
+    # (history is not rewritten).
+    *_DROPPED_DOCUMENT_PATTERNS,
     # #1596: bulk data / dependency / cache / index dirs that churn on every
     # run and bloat `.git` unboundedly under auto-sync. Git sync is for code +
     # state, not datasets/indexes/deps — those belong in `data_paths` (#1169) or
@@ -617,8 +639,11 @@ def _build_rm_cached_ignored_command(git_dir: str) -> str:
         f"head -n {gitignore_sweep._SWEEP_PROBE_LINE_CAP + 1} | "
         f"sed 's#^#{gitignore_sweep._SWEEP_TAG_AFTER}#'; :; }} && "
         # `^!.` (not `^!`) — a bare `!` line would reach check-ignore as an
-        # empty pathspec and make it fatal.
-        "{ LC_ALL=C grep -a -h '^!.' .gitignore | sed 's/^!//' | "
+        # empty pathspec and make it fatal. The sed strips an anchoring `/`
+        # with the `!` (abilityai/trinity-enterprise#1373): `/inbox/...` is
+        # outside the repository to `check-ignore --stdin`, which aborts and
+        # drops every later `!` line from the report.
+        "{ LC_ALL=C grep -a -h '^!.' .gitignore | sed 's#^!/\\{0,1\\}##' | "
         "git check-ignore -v --no-index --stdin | "
         f"sed 's#^#{gitignore_sweep._SWEEP_TAG_SHADOW}#'; :; }}"
     )

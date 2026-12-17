@@ -1,8 +1,13 @@
 <template>
-  <!-- A first visit: the assistant says hello beside its button, so nobody has to guess what the circle is -->
+  <!-- A first visit: the assistant says hello beside its button, so nobody has to guess what the circle is.
+       On a phone that is just above the button (6rem). A page that keeps a row
+       of its own there (the Grid's legend) says how far up the hello must sit
+       instead (`store.peekLift`, px); one `bottom` utility reads it, so from
+       768 px up `md:bottom-auto` still puts it by the top bar. -->
   <div
-    v-if="store.peek && !isOpen && !firstRun.overlayOpen"
-    class="assistant-peek fixed z-50 bottom-24 left-4 md:bottom-auto md:top-[4.25rem] md:left-2 max-w-[250px] flex items-start gap-1 rounded-2xl rounded-bl-sm md:rounded-bl-2xl md:rounded-tl-sm bg-action-primary-600 text-white shadow-xl shadow-action-primary-600/30"
+    v-if="store.peek && !store.off && !isOpen && !firstRun.overlayOpen"
+    class="assistant-peek fixed z-50 bottom-[var(--peek-bottom,6rem)] left-4 md:bottom-auto md:top-[4.25rem] md:left-2 max-w-[250px] flex items-start gap-1 rounded-2xl rounded-bl-sm md:rounded-bl-2xl md:rounded-tl-sm bg-action-primary-600 text-white shadow-xl shadow-action-primary-600/30"
+    :style="store.peekLift ? { '--peek-bottom': `${store.peekLift}px` } : null"
     data-testid="assistant-peek"
   >
     <button type="button" class="flex-1 text-left text-[13.5px] leading-snug pl-3.5 py-2.5 focus:outline-none focus-visible:underline" data-testid="assistant-peek-open" @click="open()">
@@ -137,15 +142,27 @@
           <span class="md:invisible" data-testid="assistant-title">Trinity</span>
           <span v-if="store.subscribed" class="px-1.5 py-0.5 text-[10px] font-bold leading-none rounded bg-white/20">PRO</span>
         </p>
-        <p class="text-[12.5px] text-white/90 truncate" data-testid="assistant-plan">{{ store.planLine }}</p>
+        <!-- ent#1697: in credits, the line opens into what they were spent on -->
+        <button
+          v-if="store.creditsSpent.length"
+          type="button"
+          class="block max-w-full text-left text-[12.5px] text-white/90 hover:text-white truncate rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
+          :aria-expanded="creditsOpen ? 'true' : 'false'"
+          aria-controls="assistant-credits-spent"
+          title="What the credits were spent on"
+          data-testid="assistant-plan"
+          @click="creditsOpen = !creditsOpen"
+        >{{ store.planLine }}</button>
+        <p v-else class="text-[12.5px] text-white/90 truncate" data-testid="assistant-plan">{{ store.planLine }}</p>
       </div>
       <button
+        v-if="!store.off"
         type="button"
         class="w-9 h-9 rounded-lg text-white/90 hover:text-white hover:bg-white/10 flex items-center justify-center disabled:opacity-45"
         aria-label="New conversation"
         title="New conversation"
         :disabled="store.sending || store.messages.length === 0"
-        @click="store.newConversation()"
+        @click="store.newConversation(route)"
       >
         <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
       </button>
@@ -160,6 +177,19 @@
       </button>
     </header>
 
+    <!-- ent#1697: what the credits were spent on, in the instance's own words; opened from the line above -->
+    <section
+      v-if="creditsOpen && store.creditsSpent.length"
+      id="assistant-credits-spent"
+      class="shrink-0 px-4 py-2 border-b border-gray-200 dark:border-gray-750 bg-gray-100 dark:bg-gray-750 text-[12.5px] text-gray-600 dark:text-gray-300"
+      data-testid="assistant-credits-spent"
+    >
+      <p class="font-semibold text-gray-900 dark:text-gray-100">Spent so far</p>
+      <ul class="mt-1 space-y-0.5 tabular-nums">
+        <li v-for="(line, i) in store.creditsSpent" :key="i">{{ line }}</li>
+      </ul>
+    </section>
+
     <!--
       Getting started: the same server-derived steps the systems rail shows where
       there is no assistant (stores/onboarding.js). One quiet line that says what
@@ -168,7 +198,7 @@
       the person has said not to show it.
     -->
     <section
-      v-if="setup.visible"
+      v-if="setup.visible && !firstSessionOn"
       class="shrink-0 border-b border-action-primary-200 dark:border-action-primary-500/40 bg-action-primary-50 dark:bg-action-primary-500/16 text-action-primary-700 dark:text-action-primary-200"
       data-testid="assistant-setup"
     >
@@ -222,7 +252,7 @@
               <!-- Only the next step explains itself and offers a hand: one thing to do, not a wall of buttons. -->
               <template v-if="nextStep && i.key === nextStep.key">
                 <p v-if="i.description" class="text-[12.5px] opacity-80 mt-0.5">{{ i.description }}</p>
-                <BaseButton size="sm" class="mt-1.5" :disabled="store.sending" data-testid="assistant-setup-help" @click="helpWith(i)">Do this with me</BaseButton>
+                <BaseButton v-if="!store.off" size="sm" class="mt-1.5" :disabled="store.sending" data-testid="assistant-setup-help" @click="helpWith(i)">Do this with me</BaseButton>
               </template>
             </div>
           </li>
@@ -237,6 +267,13 @@
       </div>
     </section>
 
+    <!-- trinity-enterprise#1320: the instance has the assistant off. One line says
+         why, in the instance's words; nothing here sends anything. -->
+    <div v-if="store.off" class="flex-1 min-h-0 p-4 bg-gray-50 dark:bg-gray-900" data-testid="assistant-off">
+      <p class="text-sm text-gray-900 dark:text-gray-100" role="status">{{ store.off.message }}</p>
+    </div>
+
+    <template v-else>
     <!-- Two tabs: the assistant, and the documentation's Ask -->
     <div class="px-4 py-2 border-b border-gray-200 dark:border-gray-700 shrink-0">
       <BaseSegmented v-model="tab" :options="TABS" aria-label="What to talk to" />
@@ -262,7 +299,20 @@
         <!-- Conversation -->
         <!-- On the ground colour, so each reply (a surface) reads as its own box. -->
         <div ref="messagesEl" class="flex-1 min-h-0 overflow-y-auto p-4 space-y-3 text-sm bg-gray-50 dark:bg-gray-900" aria-live="polite">
-          <div v-if="store.messages.length === 0" class="space-y-3" data-testid="assistant-welcome">
+          <!-- The opening is not decided yet (trinity-enterprise#1356): nothing is shown that could be replaced a moment later -->
+          <!-- No statusError guard here: the retry error shows only while there is no status (the branch above), so this
+               placeholder can never pulse under it; a failed re-read with the status on screen keeps it, never a blank panel -->
+          <div
+            v-if="store.messages.length === 0 && !openingDecided"
+            class="space-y-2 animate-pulse motion-reduce:animate-none"
+            aria-busy="true"
+            data-testid="assistant-opening-pending"
+          >
+            <span class="sr-only">Loading the assistant</span>
+            <div class="h-3 w-3/4 rounded bg-gray-100 dark:bg-gray-750" />
+            <div class="h-3 w-1/2 rounded bg-gray-100 dark:bg-gray-750" />
+          </div>
+          <div v-else-if="store.messages.length === 0 && openingDecided" class="space-y-3" data-testid="assistant-welcome">
             <p class="text-gray-900 dark:text-gray-100">
               I help you set Trinity up and get agents working for you: I build them with you, check on them and fix what I can.
             </p>
@@ -282,7 +332,7 @@
               <ChatBubble :role="m.role" :content="m.content" boxed />
             </div>
 
-            <template v-for="c in m.cards || []" :key="c.id">
+            <template v-for="c in shownCards(m)" :key="c.id">
             <!-- A question answered with a click (or by writing instead) -->
             <div v-if="c.card.action === 'choice'" class="space-y-1.5" data-testid="assistant-choice">
               <p class="font-medium text-gray-900 dark:text-gray-100">{{ c.card.question }}</p>
@@ -313,7 +363,8 @@
                 <p v-if="c.card.design.summary" class="text-gray-900 dark:text-gray-100">{{ c.card.design.summary }}</p>
                 <ul class="space-y-2" data-testid="assistant-design">
                   <li v-for="a in c.card.design.agents" :key="a.name" class="rounded-md bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 px-3 py-2">
-                    <p class="font-medium text-gray-900 dark:text-gray-100">{{ a.name }}</p>
+                    <p class="font-medium text-gray-900 dark:text-gray-100" data-testid="assistant-design-agent">{{ a.title || a.name }}</p>
+                    <p v-if="a.title" class="font-mono text-[11px] text-gray-500 dark:text-gray-400" data-testid="assistant-design-slug">{{ a.name }}</p>
                     <p class="text-[12.5px] text-gray-600 dark:text-gray-300">{{ a.job }}</p>
                     <p v-if="a.schedule" class="text-[12.5px] text-gray-600 dark:text-gray-300">Schedule: {{ a.schedule.name }} (added switched off)</p>
                     <p v-if="a.calls.length" class="text-[12.5px] text-gray-600 dark:text-gray-300">Hands work to: {{ a.calls.join(', ') }}</p>
@@ -327,15 +378,32 @@
                 class="text-[12.5px] text-gray-900 dark:text-gray-100 whitespace-pre-wrap break-words max-h-40 overflow-y-auto"
                 data-testid="assistant-feedback"
               >{{ c.card.details }}</p>
-              <!-- A change that cannot be undone: exactly what will run, in the page's own words -->
-              <dl v-if="c.card.action === 'tool'" class="text-[12.5px] text-gray-900 dark:text-gray-100 space-y-0.5" data-testid="assistant-tool">
-                <div v-for="d in toolWords(c.card).details" :key="d.key" class="flex gap-2">
-                  <dt class="text-gray-500 dark:text-gray-400 flex-none">{{ d.key }}</dt>
-                  <dd class="min-w-0 break-words">{{ d.value }}</dd>
-                </div>
-              </dl>
               <p v-if="!(FOLLOWED.includes(c.card.action) && c.state !== 'making')" class="text-[12.5px] text-gray-600 dark:text-gray-300">{{ c.note }}</p>
+              <!-- A tool's parameters: exactly what will run, behind Details, never the body (ent#1390) -->
+              <div v-if="c.card.action === 'tool'" class="space-y-1">
+                <button
+                  type="button"
+                  class="text-[12.5px] font-medium underline text-action-primary-600 dark:text-action-primary-400"
+                  :aria-expanded="detailsOpen[c.id] ? 'true' : 'false'"
+                  data-testid="assistant-tool-details-toggle"
+                  @click="detailsOpen[c.id] = !detailsOpen[c.id]"
+                >Details</button>
+                <dl v-if="detailsOpen[c.id]" class="text-[12.5px] text-gray-900 dark:text-gray-100 space-y-0.5" data-testid="assistant-tool">
+                  <div v-for="d in toolWords(c.card).details" :key="d.key" class="flex gap-2">
+                    <dt class="text-gray-500 dark:text-gray-400 flex-none">{{ d.key }}</dt>
+                    <dd class="min-w-0 break-words">{{ d.value }}</dd>
+                  </div>
+                </dl>
+              </div>
 
+              <!-- A run that ended well: its result, one click away (ent#1355) -->
+              <a
+                v-if="c.result"
+                :href="c.result"
+                class="inline-block text-[12.5px] font-medium underline text-action-primary-600 dark:text-action-primary-400"
+                data-testid="assistant-result"
+                @click.prevent="openResult(c.result)"
+              >Open the result</a>
               <div v-if="c.state === 'making'" class="space-y-1.5" data-testid="assistant-job">
                 <!-- Steps known (a build): how far. Not known (a run): that it is alive. -->
                 <div
@@ -361,7 +429,28 @@
                   <input v-model="c.auto" type="checkbox" class="rounded" data-testid="assistant-auto-create" />
                   Create them here as soon as they're ready
                 </label>
+                <!-- ent#1616: one made earlier can be let go while it is made; the build it holds is freed -->
+                <BaseButton
+                  v-if="c.card.action === 'job' && c.card.job_id"
+                  variant="secondary"
+                  size="sm"
+                  :loading="c.discarding"
+                  loading-label="Discarding…"
+                  data-testid="assistant-discard"
+                  @click="store.discardDesign(m.id, c.id)"
+                >Discard</BaseButton>
               </div>
+              <!-- A credential: a masked field whose value goes to this instance, never to the assistant -->
+              <AssistantCredentialField v-else-if="c.card.action === 'credential'" :message-id="m.id" :entry="c" :route="route" />
+              <!-- Agents run on the person's own machine: the steps, written by the page (ent#1353) -->
+              <AssistantLocalMove v-else-if="c.card.action === 'local-move'" />
+              <!-- Make this instance private: the live steps, read from the gateway's record (ent#1420) -->
+              <PrivateAccessFlow
+                v-else-if="c.card.action === 'private-access' && c.state === 'open'"
+                declinable
+                @declined="store.declinePrivate(m.id, c.id)"
+                @asked="store.askedPrivate(route)"
+              />
               <div v-else-if="c.state === 'open' || c.state === 'running'" class="flex flex-wrap gap-2 pt-1">
                 <BaseButton
                   size="sm"
@@ -369,13 +458,32 @@
                   :loading-label="LOADING[c.card.action] || 'Confirming…'"
                   :disabled="store.sending"
                   @click="answer(m.id, c.id, true)"
-                >{{ CONFIRM[c.card.action] || 'Confirm' }}</BaseButton>
+                >{{ c.button || CONFIRM[c.card.action] || 'Confirm' }}</BaseButton>
                 <BaseButton
                   variant="secondary"
                   size="sm"
                   :disabled="c.state === 'running' || store.sending"
                   @click="answer(m.id, c.id, false)"
                 >Not now</BaseButton>
+                <!-- ent#1616: a design made from nothing can be let go; the build it holds is freed at once -->
+                <BaseButton
+                  v-if="c.card.action === 'build' && c.card.job_id && c.state === 'open'"
+                  variant="secondary"
+                  size="sm"
+                  :loading="c.discarding"
+                  loading-label="Discarding…"
+                  :disabled="store.sending"
+                  data-testid="assistant-discard"
+                  @click="store.discardDesign(m.id, c.id)"
+                >Discard</BaseButton>
+              </div>
+              <!-- A run the instance could not find for a minute: said, with a way to look again (ent#1460) -->
+              <div v-else-if="c.state === 'lost'" class="space-y-1.5" data-testid="assistant-run-lost">
+                <p class="flex items-start gap-1.5 text-[12.5px] font-medium" :class="OUTCOME.lost.tone">
+                  <svg class="w-4 h-4 flex-none mt-px" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path :d="OUTCOME.lost.icon" /></svg>
+                  <span>{{ `${OUTCOME.lost.words} ${c.reason}` }}</span>
+                </p>
+                <BaseButton variant="secondary" size="sm" @click="store.recheckRun(m.id, c.id, route)">Check again</BaseButton>
               </div>
               <p
                 v-else
@@ -389,8 +497,11 @@
             </template>
           </template>
 
+          <!-- What Trinity noticed about this instance; nothing at all unless the instance offers it (trinity-enterprise#1428) -->
+          <AssistantFindings :fleet="store.fleet" />
+
           <!-- What it can do, offered until the person has said something: also under a line it opened with -->
-          <div v-if="fresh && !store.sending" class="space-y-3">
+          <div v-if="fresh && !store.sending && openingDecided" class="space-y-3">
             <div v-for="g in starters" :key="g.heading" class="space-y-1.5" data-testid="assistant-starters">
               <p class="font-mono text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">{{ g.heading }}</p>
               <div class="flex flex-wrap gap-2">
@@ -424,19 +535,23 @@
           class="mx-4 mb-2 rounded-lg border p-3 space-y-2 border-action-primary-200 dark:border-action-primary-500/40 bg-action-primary-50 dark:bg-action-primary-500/16"
           data-testid="assistant-limit"
         >
-          <p class="font-medium text-gray-900 dark:text-gray-100">
-            {{ store.subscribed ? "You've reached this period's allowance." : "You've used the free allowance." }}
-          </p>
+          <p class="font-medium text-gray-900 dark:text-gray-100">{{ limitWords }}</p>
           <p class="text-[12.5px] text-gray-600 dark:text-gray-300">
-            <template v-if="resetWords">It comes back {{ resetWords }}. </template>
-            <template v-if="!store.subscribed">Trinity Pro gives you much more, and bigger teams. Ask stays free either way.</template>
+            <!-- trinity-enterprise#1663: subscribing is offered only when Trinity says so -->
+            <template v-if="trialEnded && store.subscribing">Subscribe to Trinity Pro to keep using the assistant; nothing you built is stopped. Ask stays free either way.</template>
+            <template v-else-if="trialEnded">Nothing you built is stopped. Ask stays free.</template>
+            <template v-else>
+              <template v-if="resetWords">It comes back {{ resetWords }}. </template>
+              <template v-if="!store.subscribed && store.subscribing">Trinity Pro gives you much more, and bigger teams. Ask stays free either way.</template>
+              <template v-else-if="!store.subscribed">Ask stays free.</template>
+            </template>
           </p>
-          <BaseButton v-if="!store.subscribed" size="sm" data-testid="assistant-upgrade" @click="store.openAccount()">Subscribe to Trinity Pro</BaseButton>
+          <BaseButton v-if="!store.subscribed && store.subscribing" size="sm" data-testid="assistant-upgrade" @click="store.openAccount()">Subscribe to Trinity Pro</BaseButton>
         </div>
 
         <!-- Signing in and subscribing -->
         <div
-          v-if="store.account.step"
+          v-if="store.account.step && store.subscribing"
           class="mx-4 mb-2 rounded-lg border border-gray-200 dark:border-gray-700 p-3 space-y-3 text-sm"
           data-testid="assistant-account"
         >
@@ -609,6 +724,18 @@
         </div>
 
         <!-- Composer -->
+        <!-- trinity-enterprise#1463: a message that has not gone yet is on screen while it waits, never only in memory.
+             Before agreeing, the terms box below shows it instead. -->
+        <div
+          v-if="store.waiting && !needsAgreement"
+          class="mx-3 mb-1 mt-3 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 space-y-1.5 shrink-0"
+          aria-live="polite"
+          data-testid="assistant-held"
+        >
+          <p class="text-[12.5px] text-gray-900 dark:text-gray-100 line-clamp-3">You wrote: {{ store.waiting }}</p>
+          <p v-if="!store.sendError" class="text-[12px] text-gray-500 dark:text-gray-400">Waiting for Trinity to finish setting up. It is sent by itself.</p>
+          <BaseButton size="sm" variant="secondary" :disabled="store.sending" data-testid="assistant-held-send" @click="sendHeld">Send now</BaseButton>
+        </div>
         <!-- The status is being read again before the terms are offered (trinity-enterprise#1330) -->
         <p
           v-if="store.settling && !store.agreed"
@@ -685,26 +812,34 @@
         </form>
       </template>
     </template>
+    </template>
   </section>
   </Transition>
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import BaseButton from '../base/BaseButton.vue'
 import BaseInput from '../base/BaseInput.vue'
 import BaseSegmented from '../base/BaseSegmented.vue'
 import BaseTextarea from '../base/BaseTextarea.vue'
 import InlineError from '../InlineError.vue'
 import ChatBubble from '../chat/ChatBubble.vue'
+import AssistantCredentialField from './AssistantCredentialField.vue'
+import AssistantLocalMove from './AssistantLocalMove.vue'
+import AssistantFindings from './AssistantFindings.vue'
+import PrivateAccessFlow from '../privateAccess/PrivateAccessFlow.vue'
 import HelpChatWidget from '../HelpChatWidget.vue'
 import { maskAddress, useAssistantStore } from '../../stores/assistant'
 import { useOnboardingStore } from '../../stores/onboarding'
 import { useFirstRunStore } from '../../stores/firstRun'
+import { useNetworkStore } from '../../stores/network'
+import { useAuthStore } from '../../stores/auth'
 import { irreversibleTool, toolWords, webLink } from '../../utils/assistantCards'
 import { describePage } from '../../utils/assistantContext'
 import { starterGroups } from '../../utils/assistantStarters'
+import { CORE_AGENT_ROLES, coreTeamSentence, inFirstSession, isFirstSession, openingGroup, openingWith } from '../../utils/firstSession'
 import { renderMarkdown } from '../../utils/markdown'
 
 defineProps({
@@ -722,17 +857,22 @@ const OUTCOME = Object.freeze({
   declined: { words: 'Not now.', tone: 'text-gray-600 dark:text-gray-300', icon: 'M6 12h12' },
   refused: { words: "That didn't work.", tone: 'text-status-danger-700 dark:text-status-danger-400', icon: 'M6 18L18 6M6 6l12 12' },
   unsure: { words: 'Not sure it all worked.', tone: 'text-status-warning-700 dark:text-status-warning-400', icon: 'M12 8v5M12 16.5h.01' },
+  discarded: { words: 'Discarded.', tone: 'text-gray-600 dark:text-gray-300', icon: 'M6 12h12' },
+  lost: { words: "Couldn't follow this run.", tone: 'text-status-warning-700 dark:text-status-warning-400', icon: 'M12 8v5M12 16.5h.01' },
 })
-const CONFIRM = Object.freeze({ build: 'Build', upgrade: 'Continue', feedback: 'Send' })
-const LOADING = Object.freeze({ build: 'Building…', feedback: 'Sending…' })
-const HEADING = Object.freeze({ build: 'Ready to build', tool: 'Cannot be undone', job: 'Being made', run: 'Running', feedback: 'For the Trinity team' })
+const CONFIRM = Object.freeze({ build: 'Build', upgrade: 'Continue', feedback: 'Send', 'use-claude': 'Yes, switch them', 'email-results': 'Email it to me', brain: 'Set it up' })
+const LOADING = Object.freeze({ build: 'Building…', feedback: 'Sending…', 'use-claude': 'Switching…', brain: 'Starting…' })
+const HEADING = Object.freeze({ build: 'Ready to build', tool: 'Cannot be undone', job: 'Being made', run: 'Running', feedback: 'For the Trinity team', credential: 'A credential, kept from the assistant', 'local-move': 'On your machine', brain: 'Came with this instance', 'private-access': 'Your own agent' })
 const SHOWN_STEPS = 4
+// ent#1390: which tool cards have their parameters open (closed by default).
+const detailsOpen = reactive({})
 const FOLLOWED = ['job', 'run']
 // A followed card's heading follows what happened to it.
-const ENDED = Object.freeze({ done: 'Finished', refused: "Didn't finish", unsure: 'Still going' })
-const BUILT = Object.freeze({ running: 'Creating', done: 'Created', refused: "Couldn't create", unsure: 'Partly created' })
+const ENDED = Object.freeze({ discarded: 'Discarded', done: 'Finished', refused: "Didn't finish", unsure: 'Still going', lost: "Couldn't follow" })
+const BUILT = Object.freeze({ discarded: 'Discarded', running: 'Creating', making: 'Creating', done: 'Created', refused: "Couldn't create", unsure: 'Partly created' })
 const heading = (c) => (FOLLOWED.includes(c.card.action) && c.state !== 'making' && ENDED[c.state])
   || (c.card.action === 'build' && BUILT[c.state])
+  || (c.card.action === 'use-claude' && c.state === 'making' && 'Switching')
   || (c.card.action === 'tool' && !irreversibleTool(c.card) && 'Needs your OK')
   || HEADING[c.card.action] || 'Needs your OK'
 
@@ -752,6 +892,11 @@ const messagesEl = ref(null)
 
 // What the empty screen offers, for this page and this fleet.
 const starters = computed(() => {
+  // trinity-enterprise#1355: the assistant-led first session asks one question, with two answers.
+  // ent#1353: steps already given, "My agents are here" stays once the moved agents arrive (until the first result is seen).
+  if (firstSession.value || (firstSessionOn.value && store.status?.local_agents === 'offered')) {
+    return [openingGroup(store.status)]
+  }
   const groups = starterGroups(describePage(route), store.fleet, { known: Boolean(store.status?.profile_known) })
   // Under its own hello there is one question to answer, not a menu: the rest comes once they have.
   return store.messages.length === 1 && store.messages[0].local ? groups.slice(0, 1) : groups
@@ -764,20 +909,75 @@ const fresh = computed(() => store.messages.every((m) => m.opener))
 // The agents a new install comes with are examples, not theirs: a new person
 // is taken to an agent of their own.
 function hello() {
-  const examples = firstRun.seededAgents || []
-  const own = store.fleet.filter((a) => !examples.includes(a.name)).length
+  const seeded = firstRun.seededAgents || []
+  // ent#1416: the Company Brain and the Chief of Staff came with the install
+  // but are the person's team, never "examples".
+  const core = firstRun.coreAgents || []
+  const examples = seeded.filter((n) => !core.includes(n))
+  const own = store.fleet.filter((a) => !seeded.includes(a.name)).length
   if (own) {
     return `Hi, I'm Trinity's assistant 👋\n\nYou have ${own} ${own === 1 ? 'agent' : 'agents'} here. I can check how they're doing, fix what's failing, set them to run by themselves, or build the next one with you.\n\nTell me one thing about you first, so what I suggest fits your work.`
   }
-  const shown = examples.length
-    ? `\n\nThe ${examples.length === 1 ? 'agent' : 'agents'} on the dashboard came with Trinity as ${examples.length === 1 ? 'an example' : 'examples'}.`
-    : ''
+  const team = coreTeamSentence(helloTeam())
+  const shown = (team ? `\n\n${team}` : '') + (examples.length
+    ? `\n\nThe ${team ? 'other ' : ''}${examples.length === 1 ? 'agent' : 'agents'} on the dashboard came with Trinity as ${examples.length === 1 ? 'an example' : 'examples'}.`
+    : '')
   return `Hi, I'm Trinity's assistant 👋\n\nLet's get you **an agent of your own** working in a few minutes: tell me a little about your work, I'll suggest one, build it and run it once so you see what it produces.${shown}`
 }
-function startTalking() {
-  if (!isOpen.value || !store.status || store.status.profile_known || store.messages.length) return
-  store.welcome(hello())
+// ent#1416: the core agents the hello names: the ones the first-run read lists that are in the fleet.
+function helloTeam() {
+  const core = firstRun.coreAgents || []
+  return core.filter((n) => store.fleet.some((a) => a.name === n))
 }
+let helloNamed = null   // the team the hello was written with; null = no hello of ours on screen
+// trinity-enterprise#1416: the core agents arrive while the seed pass runs, and
+// the first-run read lists only those present when it was asked. A core agent
+// the page sees (the fleet it read, or the roster the socket keeps current)
+// that the read did not list means the read is stale: read it again, then
+// write the hello again so it names every core agent the instance came with.
+const network = useNetworkStore()
+const coreSeen = computed(() => Object.keys(CORE_AGENT_ROLES).filter((n) =>
+  (network.agents || []).some((a) => a?.name === n) || store.fleet.some((a) => a.name === n)).join(','))
+const coreUnlisted = () => coreSeen.value.split(',').filter(Boolean).some((n) => !(firstRun.coreAgents || []).includes(n))
+watch(coreSeen, async (now) => {
+  if (!now || helloNamed === null) return
+  const seen = now.split(',')
+  if (seen.every((n) => helloNamed.includes(n))) return
+  await Promise.all([
+    coreUnlisted() ? firstRun.fetchState(true) : null,
+    seen.some((n) => !store.fleet.some((a) => a.name === n)) ? store.refreshFleet().catch(() => {}) : null,
+  ])
+  if (helloNamed === null || helloTeam().length <= helloNamed.length) return
+  helloNamed = helloTeam()
+  store.rewelcome(opening())
+})
+// trinity-enterprise#1355: while the first session runs, no settings steps are raised (checkpoint 4).
+const firstSessionOn = computed(() => inFirstSession(store.status, store.fleet, firstRun.seededAgents || []))
+// trinity-enterprise#1355: the instance says the assistant leads, and the person has no agent of their own yet.
+const firstSession = computed(() => isFirstSession(store.status, store.fleet, firstRun.seededAgents || []))
+// trinity-enterprise#1356: the opening is decided once, when there is nothing
+// left to learn that would change it: the reads the hello is written from are
+// in, and the status has settled. Right after setup the first status is read
+// before the instance's account report lands and carries no line from Trinity;
+// a hello written then was replaced by Trinity's own line when the re-read
+// brought it, so the first thing a new person read changed under them.
+// The first-session opening waits on the same gate: decided on an early,
+// incomplete status it could ask the first-session question of the wrong person.
+const prepared = ref(false)      // open() has read the fleet and which agents are examples
+const openingDecided = computed(() => prepared.value && Boolean(store.status) && !store.settling)
+function startTalking() {
+  // ent#1320: an assistant the instance has off says nothing of its own.
+  if (store.off || !isOpen.value || !openingDecided.value || store.messages.length) return
+  if (!firstSession.value && store.status.profile_known) return
+  store.welcome(opening())
+  if (store.messages.length === 1 && store.messages[0].local) helloNamed = helloTeam()
+}
+// ent#1419: the self-serve first session opens with its one question, and one
+// line naming the core agents already on the Grid; anyone else gets the hello.
+function opening() {
+  return firstSession.value ? openingWith(helloTeam()) : hello()
+}
+watch(openingDecided, (now) => { if (now) startTalking() })
 
 // While the setup overlay has the screen the assistant stays out of its way,
 // and takes over when it closes: open beside the page where there is room,
@@ -818,6 +1018,7 @@ function toggleSetup() {
 const nextStep = computed(() => setup.items.find((i) => !i.done) || null)
 // The assistant does the step with them, here, instead of sending them off to a page.
 function helpWith(step) {
+  if (store.off) return      // ent#1320: nothing is sent to an assistant that is off
   setupOpen.value = false
   tab.value = 'trinity'
   send(`Help me with this getting-started step: "${step.title}".`)
@@ -862,9 +1063,31 @@ function elapsed(since) {
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`
 }
 
+// Which limit was reached, in one sentence (Abilityai/trinity-gateway#37): the trial's days
+// end it for good, so nothing "comes back"; messages name their number and period.
+// ent#1697: a trial counted in credits has no reset, so using them ends it the same way.
+const creditsTrialEnded = computed(() => store.limit?.reached === 'credits' && !store.subscribed && store.limit?.credits && store.limit.credits.resets_at == null)
+const trialEnded = computed(() => store.limit?.reached === 'days' || Boolean(creditsTrialEnded.value))
+const creditsOpen = ref(false)
+// trinity-enterprise#1663: an offer to subscribe kept from before is not shown while subscribing is off.
+const shownCards = (m) => (m.cards || []).filter((c) => c.card?.action !== 'upgrade' || store.subscribing)
+const limitWords = computed(() => {
+  const l = store.limit || {}
+  // trinity-enterprise#1645: the instance's own sentence when it sends one; the words below are for an older one.
+  if (typeof l.notice === 'string' && l.notice.trim()) return l.notice.trim()
+  if (creditsTrialEnded.value) return 'Your trial credits are used.'
+  if (l.reached === 'credits') return "You've used this period's credits."
+  if (trialEnded.value) return l.days_limit ? `Your ${l.days_limit}-day free trial has ended.` : 'Your free trial has ended.'
+  if (store.subscribed) return "You've reached this period's allowance."
+  const period = l.period_hours === 24 ? "today's" : l.period_hours === 168 ? "this week's" : 'the'
+  return l.messages_limit ? `You've used ${period} ${l.messages_limit} free messages.` : "You've used the free allowance."
+})
+
 // When the allowance comes back, in the person's own words for time.
 const resetWords = computed(() => {
-  const at = store.limit?.resets_at ? new Date(store.limit.resets_at) : null
+  // ent#1697: in credits, they come back when the credits reset.
+  const resetsAt = store.limit?.credits ? store.limit.credits.resets_at : store.limit?.resets_at
+  const at = resetsAt ? new Date(resetsAt) : null
   if (!at || Number.isNaN(at.getTime())) return ''
   const hours = Math.max(1, Math.round((at.getTime() - Date.now()) / 3600000))
   if (hours <= 1) return 'within the hour'
@@ -900,9 +1123,14 @@ async function open({ quiet = false } = {}) {
   }
   // What the empty screen offers depends on the agents; reading them is local.
   setup.fetchChecklist(true)
-  const fleet = store.messages.length ? null : store.refreshFleet().catch(() => {})
+  const fleet = store.messages.length || store.off ? null : store.refreshFleet().catch(() => {})
   if (!store.status) await store.loadStatus()
+  store.loadOpenDesigns(route)       // ent#1616: a design an earlier conversation left unbuilt is found here again
   await Promise.all([fleet, firstRun.fetchState()])     // which agents are the install's examples: read once, kept
+  // ent#1416: read again when the fleet already holds a core agent that read
+  // did not list (it was asked while the seed pass was still creating them).
+  if (coreUnlisted()) await firstRun.fetchState(true)
+  prepared.value = true
   startTalking()
   if (!quiet) focusInput()
 }
@@ -965,12 +1193,19 @@ const onWindowResize = () => setWidth(width.value)
 
 function send(text) {
   const message = String(text || '').trim()
-  if (!message || store.sending) return
+  if (!message || store.sending || store.off) return      // ent#1320: neither sent nor held while off
   draft.value = ''
   // Kept until they agree; one click sends it. While the status is still being read
   // again (trinity-enterprise#1330) it is held too: nobody has agreed yet.
   if (needsAgreement.value || (store.settling && !store.agreed)) return store.hold(message)
   store.send(message, route)
+}
+
+// trinity-enterprise#1463: the waiting message, sent by the person's own press.
+function sendHeld() {
+  const held = store.waiting
+  store.waiting = ''
+  send(held)
 }
 
 // A starter: sent as it stands, or put in the box for the person to finish.
@@ -979,6 +1214,17 @@ function pick(starter) {
   draft.value = starter.text
   focusInput()
 }
+
+// A result opens beside the panel; the first one in an assistant-led session opens by itself (ent#1355).
+const router = useRouter()
+function openResult(path) {
+  router.push(path).catch?.(() => {})
+}
+watch(() => store.openResult, (path) => {
+  if (!path) return
+  store.openResult = ''
+  openResult(path)
+})
 
 function answer(messageId, cardId, confirm) {
   store.answerCard(messageId, cardId, confirm, route)
@@ -1007,6 +1253,19 @@ onMounted(() => {
   firstRun.fetchState()
   if (wide.value && chosen !== 'false' && !firstRun.overlayOpen) open({ quiet: true })
 })
+
+// trinity-enterprise#1355: where the assistant leads the first session it opens by
+// itself, whatever the width, unless the person closed it before.
+watch(() => store.status?.leads_setup, async (leads) => {
+  if (!leads || isOpen.value) return
+  let chosen = null
+  try {
+    chosen = localStorage.getItem(OPEN_KEY)
+  } catch { /* no choice known */ }
+  if (chosen === 'false' || firstRun.overlayOpen) return
+  await Promise.all([store.refreshFleet().catch(() => {}), firstRun.fetchState()])
+  if (firstSession.value && !isOpen.value) open({ quiet: true })
+}, { immediate: true })
 onBeforeUnmount(() => {
   stopKeeping?.()
   wideQuery?.removeEventListener?.('change', onWide)
@@ -1014,7 +1273,11 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey)
   store.setOpen(false)
   store.stopSettling()
+  store.stopHeld()       // ent#1463: a held message's retry dies with the panel
 })
+
+// ent#1463: signed out, a held message is neither retried nor left for the next session.
+watch(() => useAuthStore().isAuthenticated, (on) => { if (!on) store.stopHeld() })
 
 // The re-read settled and the terms were already accepted: what was held goes now.
 watch(() => store.settling, (on, was) => {
@@ -1032,6 +1295,8 @@ watch(() => store.messages.length, (n) => { if (!n) startTalking() })
 
 // Moving about the app is a chance to hear of a next step, at most every ten minutes.
 watch(() => route.path, () => store.recheck())
+// #4820: back on the dashboard, the company brain may have changed (set up elsewhere): read it again next turn.
+watch(() => route.path, (path, was) => { if (path === '/' && was !== '/') store.forgetBrain() })
 
 watch(() => store.account.step, (step) => {
   code.value = ''

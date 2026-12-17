@@ -10,10 +10,10 @@ Click any agent to open its detail page. The page lands on the **Overview** tab 
 
 | Tab | `?tab=` | Purpose |
 |-----|---------|---------|
-| **Overview** | `overview` | Default landing tab — trends, health, recent activity (see below) |
+| **Overview** | `overview` | Default landing tab — what the agent is doing now, its recent work, activity and health (see below) |
 | **Tasks** | `tasks` | Headless task execution and history |
 | **Chat** | `chat` | Stateless conversation -- see [Agent Chat](agent-chat.md) |
-| **Dashboard** | `dashboard` | The agent's own dashboard — only when it ships a `dashboard.yaml` |
+| **Dashboard** | `dashboard` | The agent's own dashboard. Owners and admins always see it, because metrics are declared there; everyone else sees it only when the agent ships a `dashboard.yaml` or has declared metrics |
 | **Brain** | `brain` | Knowledge-graph page — only for agents that declare the capability |
 | **Reports** | `reports` | Structured results the agent published -- see [Agent Reports](../operations/agent-reports.md) |
 | **Canvas** | `canvas` | The surface the agent keeps current -- see [Agent Canvas](agent-canvas.md) |
@@ -21,14 +21,13 @@ Click any agent to open its detail page. The page lands on the **Overview** tab 
 | **Loops** | `loops` | Sequential bounded task runs -- see [Agent Loops](../automation/agent-loops.md) |
 | **Skills** | `skills` | The agent's own skills and those shared from the library, each with **Run**; owners also set approval and assign skills -- see [Skills](../automation/skills-and-playbooks.md) |
 | **Payments** | `nevermined` | Paid access configuration |
-| **Channels** | `channels` | External clients and channels (owners only) |
 | **Permissions** | `permissions` | Which agents may call this one (owners only) |
 | **A2A** | `a2a` | External-orchestrator interoperability (owners only, where available) |
 | **Git** | `git` | Git status, pending changes, recent commits, **Pull**, **Push** and **Refresh** — only for GitHub-synced agents |
 | **Files** | `files` | Workspace file browser |
 | **Settings** | `settings` | The one configuration home (owners only), pinned last on the strip: a rail of panes — **General**, **Credentials**, **Guardrails**, **People**, **Channels**, **Integrations**, **Storage** — with the pane in `?section=`. See [Agent Configuration](agent-configuration.md#the-settings-home) |
 
-Tabs marked *owners only* are hidden from users an agent is merely shared with. The system agent shows none of them except **Settings**, where it gets the General (read-only), Guardrails and Integrations panes. **Dashboard**, **Brain**, **Git**, and **A2A** appear only when that agent or instance supports them.
+Tabs marked *owners only* are hidden from users an agent is merely shared with. The system agent shows none of them except **Settings**, where it gets the General (read-only), Credentials, Guardrails and Integrations panes. **Dashboard**, **Brain**, **Git**, and **A2A** appear only when that agent or instance supports them.
 
 The Info, Credentials, Access and Folders tabs no longer exist. Template details are under **Settings › General**, credentials under **Settings › Credentials**, shared folders under **Settings › Storage**, and the access roster under **Settings › People**.
 
@@ -40,16 +39,17 @@ When the window is too narrow to fit every tab, the trailing tabs collapse into 
 
 ### Overview Tab
 
-![Agent detail — Overview tab showing the About lead, a needs-attention banner, and activity trend charts (executions by type, success rate, duration)](../../screenshots/agent-overview.png)
+![Agent detail — Overview tab: the agent header, the full tab strip, the Now and Next run line, the Activity chart and the Recent work list](../../screenshots/agent-overview.png)
 
-The Overview tab is a glanceable, database-backed summary. It renders even when the agent is stopped:
+The Overview tab is a page about the agent: what it is doing now, what it has done, how well, what it reports about its own job, and whether it is healthy. It is database-backed and renders even when the agent is stopped. A new agent with nothing to show still gets the whole page, with each section saying what will appear there. Identity, live CPU and memory, cost, git controls and the autonomy toggle stay in the page header, not here.
 
-- **About** -- display name, tagline, and description, with a "New task" shortcut.
-- **Needs attention** -- a combined count of pending notifications, operator-queue items, and sync failures, linking to the [Operations page](../operations/operating-room.md). Hidden when the count is zero.
-- **Activity trends** -- executions per day (stacked by trigger type), success rate, duration (avg and p95), and context consumption over a selectable 7/14/30-day window. Trigger types are bucketed as Chat/Tasks, MCP, Channels, Public, Scheduled, Loops, Agent-to-agent, Voice, and Other.
-- **Health & reliability** -- current health badge, reachability, restart count, plus uptime and latency trend lines. Health history covers at most the last 7 days; if fleet monitoring has never run, the panel shows "No health data available -- the monitoring service may be off."
-- **Recent activity** -- the last five executions; click one to open it in the Tasks tab.
-- **Footprint** -- schedule, skill, and share counts, plus git sync status.
+- **Now** -- one line at the top: **Stopped**, **Working on "…"**, the number of tasks queued, or **Idle** with the time of the last run. Beside it are **Next run** (or **Nothing scheduled** with an **Add a schedule** link), a link counting the items that need attention (pending notifications, operator-queue items and sync failures; it opens the [Operations page](../operations/operating-room.md) and is hidden at zero), and a **New task** button.
+- **Activity** -- runs per day over a selectable 7, 14 or 30-day window, with **What started them** breaking the runs down by trigger.
+- **Recent work** -- the last five runs; click one to open it in the Tasks tab, or **All tasks** for the full list.
+- **Finished**, **Time per run**, **Context used** -- three tiles for the same window: the share of runs that finished, the average run duration, and the average share of the context window used. Each shows `—` until the first run.
+- **Reported by this agent** -- the agent's own declared metrics. An agent with none says so, and owners get a **Declare a metric on Dashboard** link.
+- **Schedules** -- the agent's schedules with their next run; each row opens the schedule in the Schedules tab.
+- **Health** -- the current health badge, the share of the last 24 hours the agent was reachable, a reachability strip, average latency, restart count and git sync status. If no health check has been recorded for the agent, the panel says so and an admin gets a **Turn monitoring on in Operations** link.
 
 The agent header's second and third rows show the present: for a running agent, CPU and memory against their limits (with sparklines); for a stopped one, when it was created and the CPU and memory allocated to it. Once the agent has run anything, a second line shows spend — today, a 7-day sparkline and trend, and lifetime cost and run count (API-price equivalents for a subscription-funded agent). Nothing in the strip is a control; the limits and funding are set under **Settings › General**.
 
@@ -89,18 +89,22 @@ The **display label** is the friendly name shown across the UI — the header, a
 
 Renaming moves the immutable slug itself — the heavier operation. Because the slug is what URLs, MCP tool names, schedules, and webhooks resolve to, prefer the [Display Label](#display-label) above when you only need to change the friendly name.
 
-Open **Settings › General › Identity › Agent id** and click **Rename…**. The editor warns that the rename stops and restarts the agent, re-keys its URLs and MCP keys, and leaves its data volumes under the old id; **Rename id** confirms. (To change only the name people see, edit the **Display name** row above it.) Renaming is atomic: it updates the database, renames the Docker container, and broadcasts the change via WebSocket.
+Open **Settings › General › Identity › Agent id** and click **Rename…**. The editor warns that the rename stops the agent, re-keys its URLs and MCP keys, and leaves its data volumes under the old id; **Rename id** confirms. (To change only the name people see, edit the **Display name** row above it.) Renaming is atomic: it updates the database, renames the Docker container, and broadcasts the change via WebSocket.
+
+**A renamed agent is left stopped.** Start it again yourself: the next start recreates the container so the new name reaches it. The answer says so (`status: "stopped"`, `was_running`, and a note naming the new id). The new id is normalized first: lowercased, any character outside letters, digits, `-` and `_` becomes `-`, at most 63 characters.
 
 Restrictions: system agents cannot be renamed. Only owners and admins have permission to rename.
 
 - **API:** `PUT /api/agents/{name}/rename` with body `{"new_name": "new-name"}`
-- **MCP:** `rename_agent(name, new_name)`
+- **MCP:** `rename_agent(name, new_name)` — for a person's key only; an agent's key cannot rename
 
 ### Delete
 
 Open **Settings › General › Danger zone** and click **Delete…**. A confirmation dialog is required. The row appears only for agents you may delete; there is no delete button in the header.
 
-Deletion is a soft delete. The container is stopped and removed at once, and the agent's schedules stop firing. Its workspace volumes, schedules, chat history, sharing records, permissions and credentials are kept until a retention sweep purges them (`agent_soft_delete_retention_days`, default 180 days). Until then the name stays reserved, and an admin can recover the agent with `POST /api/admin/soft-deleted/agents/{name}/recover` (list them with `GET /api/admin/soft-deleted/agents`). Recovery restores the record but not the container, so start the agent afterwards.
+Deletion is a soft delete. The container is stopped and removed at once, and the agent's schedules stop firing. Its workspace volumes, schedules, chat history, sharing records, permissions and credentials are kept until a retention sweep purges them (`agent_soft_delete_retention_days`, default 180 days). Until then an admin can recover the agent with `POST /api/admin/soft-deleted/agents/{name}/recover` (list them with `GET /api/admin/soft-deleted/agents`). Recovery restores the record but not the container, so start the agent afterwards; until then it is listed as stopped. Over MCP, an admin's `list_deleted_agents` and `recover_agent` do the same, and `recover_agent` also starts the agent.
+
+**Reusing a deleted agent's name.** The person who owned the deleted agent, or an admin, can create a new agent with the same name. The deleted agent is not lost: it moves to an archive name of the form `<name>-deleted-<yyyymmdd>-<4 characters>`, keeps its volumes, record and history, and stays recoverable under that name for the rest of the retention window. Anyone else gets a `409` saying the name is in use or reserved by an agent they cannot manage. An agent's key can never take over a deleted agent's name. The name of a deleted system or ephemeral agent, and a renamed agent's former name, are not reusable this way.
 
 Volume clean-up stays inside this Trinity installation. Each agent volume carries the installation's id, so when two Trinity stacks share one Docker daemon, neither the purge nor the sweep for orphaned agent volumes touches the other stack's volumes. The orphan sweep never reclaims a volume created before that label existed; unattached ones of those are named in a warning in the backend log for a person to review.
 

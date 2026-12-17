@@ -30,7 +30,7 @@ curl -s -X POST http://localhost:8000/api/token \
 
 Both steps take a JSON object. A body that is not valid JSON, or not an object, answers `422` with `Request body must be a JSON object`; a missing or malformed field answers `422` in FastAPI's validation shape. On `/verify` a malformed body also counts as a failed attempt for the per-address rate limit, so it is not a free probe. `POST /api/access/request` parses its body the same way.
 
-Code requests share one budget per address: 3 in 10 minutes, counted together across the web sign-in, the MCP email sign-in and the Telegram, WhatsApp and Slack `/login` steps. A request over the budget gets the same answer as any other, and no email is sent.
+Code requests share one budget per address: 3 in 10 minutes, counted together across the web sign-in, the MCP email sign-in and the Telegram, WhatsApp and Slack `/login` steps. On the web sign-in, a request over the budget answers `429` with `Too many sign-in code requests. Try again in 10 minutes.`, and no email is sent; the login page then holds the button and says when you can ask again. This answer depends only on how often the address was asked for, never on whether it is allow-listed.
 
 The verify step re-checks the email allow-list before redeeming a code. An address that is not allow-listed gets the same 401 as a wrong code, whatever channel minted the code.
 
@@ -220,7 +220,7 @@ Two real-time endpoints, two credentials:
 | `/api/auth/email/request` | POST | None | Request email verification code |
 | `/api/auth/email/verify` | POST | None | Verify email code, returns token |
 | `/api/auth/email/handoff` | POST | None | Finish a sign-in the Workspace code page started — body `{email, handoff}`. Redeems the one-time token the Workspace returns after a correct code for a platform account, in place of a second emailed code; otherwise the same checks, rate limits and 2FA step as `/api/auth/email/verify` |
-| `/api/auth/mode` | GET | None | Get auth mode configuration — `email_auth_enabled`, `email_code_login_enabled`, `email_delivery_available` (`false` when no email provider can send; the login page then says the code is in the backend log), `setup_completed` |
+| `/api/auth/mode` | GET | None | Get auth mode configuration — `email_auth_enabled`, `email_code_login_enabled`, `email_delivery_available` (`false` when no email provider can send; the login page then says no email was sent), `email_code_in_log` (`true` only on a development install that prints codes to the backend log), `setup_completed` |
 | `/api/auth/logout` | POST | JWT | Revoke the current token immediately (idempotent; no-op for MCP keys) |
 | `/api/auth/validate` | GET | JWT | Validate current token (rejects revoked tokens) |
 | `/api/users/me` | GET | JWT | Get current user info, including `has_password` |

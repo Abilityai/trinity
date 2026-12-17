@@ -12,7 +12,7 @@ As a platform operator, I want all container logs automatically captured and org
 
 - **Infrastructure**: Automatic - Vector captures all Docker container logs via Docker socket
 - **Query**: CLI via `docker exec trinity-vector` with `jq`/`grep`
-- **Health**: `GET http://localhost:8686/health` (Vector API)
+- **Health**: `docker exec trinity-vector wget -q -O - http://127.0.0.1:8686/health` (Vector's API listens on its container's loopback and is not published; trinity-enterprise#1314)
 - **Admin API**: `GET /api/logs/stats`, `GET /api/logs/retention`, `POST /api/logs/archive`
 
 ## Architecture
@@ -221,8 +221,7 @@ vector:
     - /var/run/docker.sock:/var/run/docker.sock:ro
     - ./config/vector.yaml:/etc/vector/vector.yaml:ro
     - trinity-logs:/data/logs
-  ports:
-    - "8686:8686"  # Vector API (health checks)
+  # No `ports:` — the API is for the container's own healthcheck only
   networks:
     - trinity-network
   security_opt:
@@ -348,10 +347,10 @@ docker exec trinity-vector cat /data/logs/platform-2026-01-20.json | tail -100 |
 
 ```bash
 # Vector health
-curl http://localhost:8686/health
+docker exec trinity-vector wget -q -O - http://127.0.0.1:8686/health
 
 # Vector topology
-curl http://localhost:8686/api/v1/topology
+docker exec trinity-vector wget -q -O - http://127.0.0.1:8686/api/v1/topology
 ```
 
 ## Log Retention & Archival
@@ -389,11 +388,13 @@ Files rotate automatically at midnight UTC.
 The backend runs a nightly job (default: 3 AM UTC) using APScheduler:
 
 1. **Finds old files**: Identifies logs older than retention period via filename date parsing
-2. **Compresses**: Gzip level 9 (~90% size reduction) to `/tmp/archives/`
+2. **Compresses**: Gzip level 9 (~90% size reduction) to a staging directory of its own for each run, `/data/archives/.staging/run-*/` (`/tmp/archives/` when the storage backend is not local or the directory is unusable)
 3. **Verifies**: SHA256 integrity check (decompresses and compares checksums)
 4. **Stores locally**: Moves to archive volume via `LocalArchiveStorage`
 5. **Writes metadata**: JSON sidecar file with original size, compression ratio, timestamp
 6. **Cleans up**: Deletes original files after successful archive
+
+All file work runs in worker threads, so a multi-GB file does not hold the event loop, and one worker runs the job at a time (Redis lease `log_archive:running`, fail-open). A manual `POST /api/logs/archive` during a run answers 409 (#5234).
 
 ### Storage Backend
 
@@ -544,7 +545,7 @@ docker run --rm \
 |----------|----------|--------|---------|
 | `/data/logs/` | Active log files | `trinity-logs` | Daily logs (current + retention period) |
 | `/data/archives/` | Compressed archives | `trinity-archives` | Local storage of archived logs |
-| `/tmp/archives/` | Staging area | tmpfs | Temporary compression before storage |
+| `/data/archives/.staging/run-*/` | Staging area, one directory per run | `trinity-archives` | Temporary compression before storage |
 
 ### Archive File Structure
 
@@ -705,7 +706,7 @@ docker exec trinity-vector sh -c "echo '' > /data/logs/agents-$TODAY.json"
    - Verify: `docker exec trinity-vector sh -c "grep trinity-backend /data/logs/platform-$(date +%Y-%m-%d).json | tail -1" | jq '.parsed'`
 
 6. **Verify Health Endpoint**
-   - Action: `curl http://localhost:8686/health`
+   - Action: `docker exec trinity-vector wget -q -O - http://127.0.0.1:8686/health`
    - Expected: Returns health status
    - Verify: Non-error HTTP response
 

@@ -42,6 +42,9 @@ on:
       - 'scripts/deploy/start.sh'
       - 'tests/deploy/**'
       - 'src/mcp-server/Dockerfile'
+      # The backend image's pins (trinity-enterprise#1124): a change here
+      # changes what the image installs, so it must rebuild and boot it.
+      - 'src/backend/requirements.txt'
       - '.github/workflows/container-security.yml'
   pull_request:
   workflow_dispatch:
@@ -85,7 +88,10 @@ jobs:
           fi
           CHANGED="$(git diff --name-only "$PR_BASE_SHA...$PR_HEAD_SHA")"
           echo "Changed files in PR:"; echo "$CHANGED"
-          if printf '%s\n' "$CHANGED" | grep -qE '^(docker/|docker-compose[^/]*\.yml$|scripts/deploy/start\.sh$|src/mcp-server/Dockerfile$|\.github/workflows/container-security\.yml$)'; then
+          # src/backend/requirements.txt holds the backend image's pins
+          # (trinity-enterprise#1124). A Dependabot bump edits only that file,
+          # so without it here the required boot would self-skip on every bump.
+          if printf '%s\n' "$CHANGED" | grep -qE '^(docker/|docker-compose[^/]*\.yml$|scripts/deploy/start\.sh$|src/mcp-server/Dockerfile$|src/backend/requirements\.txt$|\.github/workflows/container-security\.yml$)'; then
             echo "relevant=true" >> "$GITHUB_OUTPUT"
             echo "container-surface files changed — running the full verification."
           else

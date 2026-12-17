@@ -47,7 +47,8 @@ HEADING = "Your environment"
 HOME = "/home/developer"
 
 # Ships on every turn of every agent (the #1535 / ent#536 budget discipline).
-MAX_BLOCK_CHARS = 2600
+# 2600 until trinity-enterprise#1385 named OpenCode's protected paths.
+MAX_BLOCK_CHARS = 2760
 
 TIERS = (PromptTier.VERBOSE, PromptTier.MINIMAL)
 HOOKED_RUNTIMES = ("claude-code", "claude", "")
@@ -121,10 +122,19 @@ class TestFacts:
          "noexec", "`$TMPDIR`", "`~/.tmp`", "UTC", "`.trinity/persistent-state.yaml`",
          "untracked", "`memory/`", "`setup.sh`", "never put secrets in it",
          "`template.yaml`", "refresh_metric_definitions",
-         "People cannot edit it from the Files tab; you can."],
+         "People cannot edit it from the Files tab; you can.",
+         # ent#1373: the folders people's files land in are gitignored
+         "`uploads/<session>/`, `inbox/<who>/`: people's files; uncommitted"],
     )
     def test_fact_present(self, token):
         assert token in _section(_render(PromptTier.VERBOSE, "claude-code"))
+
+    @pytest.mark.parametrize("bare", ["`uploads/`", "`inbox/`"])
+    def test_never_claims_a_whole_drop_folder_is_uncommitted(self, bare):
+        """ent#1373: only the per-session / per-person SUBFOLDERS are ignored;
+        a file the agent writes directly under `inbox/` is still committed, so
+        the block must not name the bare folder as uncommitted."""
+        assert bare not in _section(_render(PromptTier.VERBOSE, "claude-code"))
 
 
 # T3 — no marker ever ships unfilled.
@@ -202,6 +212,7 @@ class TestReservedDirectories:
             ("services/agent_shared_files_service.py", "PUBLISH_DIR"),
             ("services/upload_service.py", "UPLOAD_BASE"),
             ("services/agent_service/helpers.py", "_SHARED_IN_PREFIX"),
+            ("client_portal/service.py", "_PORTAL_INBOX_ROOT"),  # ent#1373
         ],
     )
     def test_owning_constant_is_named(self, relpath, name):

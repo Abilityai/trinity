@@ -390,6 +390,14 @@ def test_dispatch_routes_resolve_the_target_through_the_access_gate(module, rout
 #: the reason its principal is never an agent key, or its reach is decided
 #: otherwise.
 _EXEMPT = {
+    ("services/approver_run_service.py", "owner_tier_viewer"):
+        "trinity-enterprise#1437: rates the PERSON viewing a queue card (a person "
+        "row, never a machine principal's) as the agent's owner or an admin; it "
+        "grants nothing and no agent-key reach is involved",
+    ("services/approver_run_service.py", "_still_theirs"):
+        "trinity-enterprise#1437: re-checks that the PERSON who asked (the owner of "
+        "the web Chat tab thread, read from that thread) can still open the agent "
+        "before the platform posts its run's reply there; no requesting principal",
     ("services/turn_tier_service.py", "_user_tier"):
         "ent#926: rates the PERSON who started a turn (from the execution row), "
         "never the requesting principal, so no agent-key reach is involved",
@@ -411,6 +419,13 @@ _EXEMPT = {
         "ent#1148: asks whether the PERSON a delegated turn is for can open the callee "
         "(from the execution row), never the requesting principal; the clamp then rates "
         "the calling agent's OWNER through _user_tier",
+    ("services/turn_tier_service.py", "_opens_agent"):
+        "trinity-enterprise#1318: asks whether the PERSON a turn is for (from the "
+        "execution row) can open the agent, so a seat without access gives nothing; "
+        "never the requesting principal",
+    ("services/turn_tier_service.py", "can_user_access_agent"):
+        "trinity-enterprise#1318: RunTierLookups' memo of the same question for a "
+        "schedule's CREATOR, passed through to the database's rule; no principal",
     ("dependencies.py", "_acting_person_may_open"):
         "ent#1148: asks whether the PERSON an agent key is acting for can open the route's "
         "agent; the key's own reach was already narrowed by the route's dependency",

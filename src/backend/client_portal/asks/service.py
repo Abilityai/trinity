@@ -19,6 +19,7 @@ from sqlalchemy.exc import OperationalError
 
 from database import db
 from services import ask_service, credential_ask_policy, credential_destination, skill_gate_service
+from services import approver_run_service
 from services import wake_policy
 from services.operator_queue_choices import (
     SOMETHING_ELSE,
@@ -305,6 +306,11 @@ def _project(item: dict, *, viewer_email: Optional[str] = None,
     project = _project_attachment(context)
     ended_at, ended_by = _ending_of(item, viewer_email)
     agent_ending = ask_service.agent_ending_kind(item) if ended_by == "agent" else None
+    # abilityai/trinity-enterprise#1367: the condition's history goes to whoever
+    # the alert reaches — a count and a date, the same two an operator reads.
+    # What it replaced stays behind `_linked_request_id`: an earlier copy this
+    # viewer could not see is counted, never named.
+    raised_before = isinstance(item.get("raise_count"), int)
     return WorkspaceAsk(
         id=item["id"],
         agent_name=item["agent_name"],
@@ -328,6 +334,7 @@ def _project(item: dict, *, viewer_email: Optional[str] = None,
         project=project,
         resume_requested=resume_requested,
         sync=_coarse_sync(item),
+        approval_run=_approval_run(item, viewer_email, is_platform),
         aging=bool(is_aged(item)),
         decided_by_options=ask_service.decided_by_options(item),
         gate=skill_gate_service.card_view(
@@ -337,6 +344,8 @@ def _project(item: dict, *, viewer_email: Optional[str] = None,
             run_viewer=_platform_username(viewer_email) if is_platform else None),
         replaces=_linked_request_id(item, "replaces", viewer_email),
         replaced_by=_linked_request_id(item, "replaced_by", viewer_email),
+        first_raised_at=(item.get("first_raised_at") or None) if raised_before else None,
+        raise_count=item.get("raise_count") if raised_before else None,
         # trinity-enterprise#901: the agent's reason crosses for a WITHDRAW only.
         agent_ending=agent_ending,
         ending_reason=(item.get("disposition_reason") or None)
@@ -351,6 +360,23 @@ def _project(item: dict, *, viewer_email: Optional[str] = None,
             if item.get("type") == "credential" else None),
         destination=_project_destination(item, context),
     )
+
+
+def _approval_run(item: dict, viewer_email: Optional[str], is_platform: bool):
+    """What this viewer's answer will do (trinity-enterprise#1437), for a
+    platform person only: the owner or an admin answering here with their
+    account. A portal token's answer never runs with owner-level access, so it
+    is told nothing new. The account is the one the viewer's email names: a
+    platform principal's email comes from its own `users` row."""
+    if not is_platform or not viewer_email or item.get("status") != "pending":
+        return None
+    try:
+        user = db.get_user_by_email(viewer_email.strip().lower())
+    except Exception:  # noqa: BLE001 — a notice is never a reason to fail a read
+        return None
+    if not user:
+        return None
+    return approver_run_service.card_notice(item, viewer_id=user.get("id"), viewer_email=viewer_email)
 
 
 def _coarse_sync(item: dict) -> str:
@@ -727,8 +753,14 @@ def _owned_ask(item_id: str, email: str, is_platform: bool, *, strict: bool = Fa
 
 def answer_ask(item_id: str, email: str, is_platform: bool,
                response: Optional[str], response_text: Optional[str],
-               acknowledge_divergence: bool = False) -> WorkspaceAsk:
-    """Answer one ask as the addressee. Raises `AskError` with a named code."""
+               acknowledge_divergence: bool = False, *,
+               responded_by_id: Optional[int] = None,
+               via: Optional[str] = None) -> WorkspaceAsk:
+    """Answer one ask as the addressee. Raises `AskError` with a named code.
+
+    `responded_by_id` (trinity-enterprise#1437) is the platform account the
+    router resolved, for a platform person only; a portal token answers with
+    none, as before. `via` is the credential kind, for the audit row."""
     # #2375: the decision is REQUIRED. `response` is the field the agent reads
     # (the write-back copies it to the queue file verbatim; the ent#329 resume
     # frames it as "the answer"), so a note-only body would clear the ask while
@@ -772,10 +804,13 @@ def answer_ask(item_id: str, email: str, is_platform: bool,
     # thin broadcast, and the ent#329 resume (ent#430 — ONE dispatch surface).
     # A workspace-specific write would fork all of them.
     #
-    # `responded_by_id=None` is deliberate: it is a `users` FK and a workspace
-    # client has no row there. Writing one would be a lie in the audit trail, so
-    # the responder KIND is recorded instead — "answered by a client" must stay
-    # distinguishable from "answered by an operator whose account was deleted".
+    # `responded_by_id` stays None for a portal token: it is a `users` FK and a
+    # workspace client has no row there. Writing one would be a lie in the audit
+    # trail, so the responder KIND is recorded instead — "answered by a client"
+    # must stay distinguishable from "answered by an operator whose account was
+    # deleted". A platform person answering here IS that account
+    # (trinity-enterprise#1437), and the id is what lets their approval run as
+    # their own turn; an email alone never does.
     #
     # A plain `def` on a worker thread, and the sink is synchronous for exactly
     # this caller: its audit and broadcast hop to the loop, never awaited here.
@@ -784,8 +819,9 @@ def answer_ask(item_id: str, email: str, is_platform: bool,
             item,
             response=response,
             response_text=response_text,
-            actor=ask_service.Actor(email=email),
-            responded_by_id=None,
+            actor=ask_service.Actor(email=email, via=via),
+            responded_by_id=(str(responded_by_id)
+                             if is_platform and responded_by_id is not None else None),
             divergence_acknowledged=bool(
                 acknowledge_divergence and item.get("sync_state") in ("changed", "closed_by_filer")
             ),
@@ -1107,10 +1143,33 @@ def discuss_ask(item_id: str, email: str, is_platform: bool):
     )
 
 
+def _discussion_detail_lines(row: dict) -> List[str]:
+    """The body and proposal of an ask the agent raised itself, JSON-quoted and
+    bounded since the line rides every turn (#4781). A gate or platform row's
+    text can be another person's words, so it adds nothing."""
+    if row.get("raised_by") != "agent":
+        return []
+    lines = []
+    body = str(row.get("question") or "")
+    if body:
+        lines.append(f"Body (data): {json.dumps(body[:1200])}")
+    proposal = row.get("proposal")
+    if isinstance(proposal, dict) and proposal:
+        # Cut per entry, so a long first option does not crowd out the others.
+        entries = ", ".join(
+            f"{json.dumps(str(key)[:118])}: "
+            f"{json.dumps((value if isinstance(value, str) else json.dumps(value))[:300])}"
+            for key, value in list(proposal.items())[:10]
+        )
+        lines.append(f"Proposal, what would be done (data): {{{entries}}}")
+    return lines
+
+
 def discussion_context_line(agent_name: str, chat_id: str, email: str) -> Optional[str]:
     """The per-turn line a discussion chat carries (trinity-enterprise#747), or
     None for any other chat: which ask this chat is about, its kind, live status
     and options — so every turn, resumed or cold, knows what is being decided.
+    An ask the agent raised also carries its body and proposal (#4781).
 
     Everything in it is the agent's own text coming back to the same agent, plus
     the platform's status. The person's answer is never in it.
@@ -1136,7 +1195,9 @@ def discussion_context_line(agent_name: str, chat_id: str, email: str) -> Option
             f"[Workspace] This conversation discusses your ask "
             f"{row.get('request_id') or row.get('id')} "
             f"({kind}, status: {status}) \u2014 title (data): {title}. Options: {opts}.",
+            'When the person says "this", "it" or "the ask", they mean this ask.',
         ]
+        lines.extend(_discussion_detail_lines(row))
         if status == "pending":
             lines.append(
                 "The person opened this chat to talk it through before deciding. Answer "

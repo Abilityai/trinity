@@ -16,7 +16,7 @@ The Agent Detail page has one **Settings** tab (visible to owners only), pinned 
 | **Credentials** | `credentials` | What secrets it runs with | The agent's credentials: the per-variable checklist, quick inject, file upload, and encrypted export and import (see [Credential Management](../credentials/credential-management.md)) |
 | **Guardrails** | `guardrails` | What it may do | **Tool access** — which tools the agent may use, as a profile; read-only mode is the **Strict read-only** profile (see [Agent Guardrails](agent-guardrails.md#tool-access)). **Bounds** — guardrail rules behind **Manage rules**, [permissions to change itself](#permissions-to-change-itself), the number of skills that need approval with **Open Skills**. **Unprompted work** — autonomy, read-only here. **Checks** — cross-model validation, shown only when the instance has the matching entitlement. **Reliability** — the dispatch circuit breaker and wake-on-ask-ended |
 | **People** | `people` | Who works with it | The former Access tab, unchanged — see [Agent Sharing](../sharing-and-access/agent-sharing.md) |
-| **Channels** | `channels` | Where outsiders reach it | **Voice replies** (see [Voice Replies](../advanced/voice-replies.md)), and a row that opens the **Channels** tab, which still holds chat policy, channels, public links and the client roster |
+| **Channels** | `channels` | Where outsiders reach it | Five sections: **Who can chat** (access policy, pending requests), **Messaging** (one row each for Slack, Telegram, WhatsApp and voice calls), **Web** (public links, portal clients, shared files), **How it speaks outside** (public chat model, additional instructions, [voice replies](../advanced/voice-replies.md)) and **Who has talked to it** (the client roster) — see [Agent Sharing](../sharing-and-access/agent-sharing.md) |
 | **Integrations** | `integrations` | What calls it, what it calls | **Programmatic access** — **Expose via MCP** and the agent's **Trinity access key** (see [MCP Server](../integrations/mcp-server.md#dedicated-agent-tools-expose-via-mcp)); rows that open the **Permissions**, **A2A** and **Payments** tabs, each shown only when you can see that tab |
 | **Storage** | `storage` | What it keeps and shares | **Repository** — the bound repository, **Bind to your own repo**, **GitHub authentication** and the **Sync** switches (see [GitHub Sync](../integrations/github-sync.md)). **Shared folders** and **File sharing** (see [Agent Files](agent-files.md)) |
 
@@ -26,7 +26,7 @@ The Agent Detail page has one **Settings** tab (visible to owners only), pinned 
 
 **Who sees what.** Settings is owner-only. The system agent gets **General** (read-only), **Credentials**, **Guardrails** (without the autonomy section) and **Integrations**. A `?section=` naming a pane you cannot see lands on the first pane you can.
 
-**Where the old tabs went.** The Info, Credentials, Access and Folders tabs are gone, and their old links still resolve: `?tab=info` opens General, `?tab=guardrails` opens Guardrails, `?tab=credentials` opens Credentials, `?tab=folders` opens Storage, `?tab=access` opens People. The page header keeps identity, the running state and badges, the **Autonomy** chip, Start/Stop, the bound GitHub repository with its branch and push/pull counts, the tags (owners edit them from the header or here) and a small context-window ring — nothing else. Live CPU, memory and spend are read on the **Overview** tab. The **Git** tab keeps the operational half of git: status, pending changes, recent commits, **Pull**, **Push** and **Refresh**.
+**Where the old tabs went.** The Info, Credentials, Access and Folders tabs are gone, and their old links still resolve: `?tab=info` opens General, `?tab=guardrails` opens Guardrails, `?tab=credentials` opens Credentials, `?tab=folders` opens Storage, `?tab=access` opens People, and `?tab=sharing` or `?tab=channels` opens Channels (add `&channel=slack`, `telegram`, `whatsapp` or `voip` to open that channel's dialog as well). The page header keeps identity, the running state and badges, the **Autonomy** chip, Start/Stop, the bound GitHub repository with its branch and push/pull counts, the tags (owners edit them from the header or here) a small context-window ring, live CPU and memory while the agent runs, and a 7-day spend row. The **Overview** tab does not repeat them. The **Git** tab keeps the operational half of git: status, pending changes, recent commits, **Pull**, **Push** and **Refresh**.
 
 The sections below say which pane holds each setting. Everything is also available through the API.
 
@@ -133,7 +133,7 @@ How it behaves when enabled:
 
 Two switches must both be on for the breaker to engage: the per-agent toggle (owner-only) and the platform-wide `DISPATCH_BREAKER_ENABLED` environment variable (also off by default).
 
-When a breaker is open, the agent header and the agent's Dashboard tile show a "⚡ circuit open" badge, and the Overview tab's health panel shows a "Circuit open" chip. Switch the breaker on or off under **Settings › Guardrails › Reliability**, or via the API:
+When a breaker is open, the agent header and the agent's Dashboard tile show a "⚡ circuit open" badge, and the Overview tab's health panel shows a "Circuit open, see header" badge. Switch the breaker on or off under **Settings › Guardrails › Reliability**, or via the API:
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
@@ -156,7 +156,7 @@ How one of the agent's parked requests (an approval, a question) ended always re
 
 Controls which credential the agent uses for Claude: the platform API key or a Claude subscription.
 
-- Choose under **Settings › General › Model and funding › Funding**: **Platform API key** or one of your subscriptions. The badge beside it reads **Subscription**, **API key** or **Not set**. The cost figures on Overview follow this choice
+- Choose under **Settings › General › Model and funding › Funding**: **Platform API key** or one of your subscriptions. The badge beside it reads **Subscription**, **API key** or **Not set**. The cost figures in the page header follow this choice
 - Trinity replaces the container as the switch requires; while the container's environment still disagrees with the saved choice, the bar at the top of Settings lists **Funding**
 
 ### Model Selection
@@ -166,12 +166,14 @@ Choose the Claude model the agent runs on.
 - Change it under **Settings › General › Model and funding › Model**. The model is read from the agent, so the row can be read or changed only while the agent is running; stopped, it says *Start the agent to read or change its model*
 - On a Claude Code agent, the model you pick is also saved as the agent's **own model**. Turns the platform starts without naming a model — wakes, ask endings, event tasks, and reminders, schedules and loops with no model of their own — run on it, and it survives a restart. The change is recorded in the audit log as `update_agent_model`. If the agent accepts the model but saving it fails, the request answers `500` with `model_not_saved` and the agent is put back on its previous model
 - **Where the own model comes from.** At creation, Trinity saves the model the template declares (`runtime.model`, or a top-level `model:` in `template.yaml`), for `local:` and `github:` templates alike. An agent created before this existed gets one at the next backend start, from its running container or its template, if it has none yet. A value set by a person is never overwritten. A model this instance cannot run is skipped (the read below names it), and those turns run on the platform default instead
-- **Which model a turn runs on**: a model the request names (a schedule's, a loop's, a reminder's, or a pick in chat) wins; then the agent's own model; then the platform default. Gemini and Codex agents run on their own runtime's model
+- **Which model a turn runs on**: a model the request names (a schedule's, a loop's, a reminder's, or a pick in chat) wins; then the agent's own model; then the platform default. Gemini and Codex agents run on their own runtime's model, and an OpenCode agent on the platform's OpenCode default when one is set
 - Available models lead with the current generation: **Opus 5.5** (the most capable Opus), **Fable 5.2** (most capable, best for the longest tasks), **Sonnet 5.5** (fast and smart, with a 1M-token context window) and **Haiku 5.5** (fastest and cheapest), each marked *(latest)*, followed by earlier generations. **Opus 5**, **Fable 5.1**, **Fable 5**, **Sonnet 5** and **Haiku 4.5** are still offered and still supported; they are simply no longer the latest in their tiers.
 - Custom model input is supported.
 - If Claude Code refuses the model — an id it does not know, or one newer than the agent's Claude Code version — the run fails with error code `model_unsupported` (HTTP `400`) and the API's own message. It is not treated as an authentication failure, so the agent is not switched to another subscription or to the platform API key. Pick a supported model, or rebuild the base image so the agent runs a newer Claude Code.
 - Selection is persisted to `localStorage`; `model_used` is recorded in the execution audit trail.
-- **Platform default**: when an agent has no own model, executions use the platform default model configured in Settings → Platform. The UI surfaces this fallback so empty selections aren't mistaken for failures.
+- **New agents start on Opus 5.5**: a Claude Code agent created from a template that names no model gets **Opus 5.5** as its own model, shown under Settings → Model. Change it there at any time. This does not apply when an admin saved a platform default in Settings → Platform (the new agent then follows that), or when the agent's base image carries a Claude Code too old for Opus 5.5 (it follows the platform default). Agents that existed before this change keep the model they had. Opus costs more per token than Sonnet, so on API-key billing a new agent costs more to run than one created before.
+- **Platform default**: when an agent has no own model, executions use the platform default model configured in Settings → Platform — **Sonnet 5.5** unless an admin chose another. The UI surfaces this fallback so empty selections aren't mistaken for failures.
+- **Agents on an older base image** keep running on **Sonnet 4.6** when the built-in platform default needs a newer Claude Code than the agent has. A default an admin saved in Settings → Platform is always used as saved. The stale base-image alert names those agents; restart them to move them onto the current image and the platform default.
 - `GET /api/agents/{name}/model` reports the model the container runs now (`model`), the saved own model (`default_model`), the model a platform-started turn runs on (`backend_turn_model`) and where it came from (`default_model_source`: `agent`, `platform_default` or `runtime`), and why a saved model was skipped (`default_model_refused`)
 
 ### Runtime
@@ -181,6 +183,7 @@ Set via `runtime.type` in `template.yaml`.
 - `claude-code` (default)
 - `gemini-cli`
 - `codex` (OpenAI Codex)
+- `opencode` (model ids are always `provider/model`)
 
 See [Agent Runtimes](agent-runtimes.md) for capability differences (session resume, cost reporting, MCP support).
 

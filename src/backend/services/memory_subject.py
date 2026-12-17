@@ -49,8 +49,11 @@ AGENT_SCOPE_TRIGGERS = frozenset({
 # Named here so a reader can tell "reviewed" from "forgotten": voice/voip turns
 # carry no durable identity we trust for memory, paid turns are anonymous
 # x402 calls, rooms and sessions are multi-party, skill_gate/validation runs are
-# the platform judging the agent, not the agent serving anyone.
-NEVER_TRIGGERS = frozenset({"voice", "voip", "paid", "room", "session", "skill_gate", "validation"})
+# the platform judging the agent, not the agent serving anyone. An
+# `approved_action` run (trinity-enterprise#1437) carries words another person
+# shaped, recorded as the approver's turn: it must not write the owner's memory.
+NEVER_TRIGGERS = frozenset({"voice", "voip", "paid", "room", "session", "skill_gate", "validation",
+                            "approved_action"})
 
 # No dot inside the runs either side of a domain separator: that overlap made the
 # match quadratic on a long dotted domain (CodeQL py/polynomial-redos). The shape and

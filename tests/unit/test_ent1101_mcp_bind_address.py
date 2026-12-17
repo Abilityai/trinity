@@ -258,7 +258,8 @@ def test_provision_site_writes_the_loopback_bind(tmp_path):
         _extract("provision_site").replace("/etc/trinity", str(tmp_path / "etc-trinity")),
         # Everything provision_site delegates to is out of scope here.
         *(f"{f}() {{ :; }}" for f in ("provision_default_admin_source", "provision_setup_claim",
-                                      "provision_apply_ip", "provision_refresh_units")),
+                                      "provision_apply_ip", "provision_refresh_units",
+                                      "tailnet_switch_ask", "provision_tailnet_switch")),
         "provision_default_provenance() { echo test; }",
         "provision_public_ip() { echo 203.0.113.20; }",
         "provision_site",

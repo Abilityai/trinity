@@ -10,6 +10,8 @@
 - **Status**: ✅ Implemented (2025-11-28)
 - **Description**: Cron-based automation with APScheduler
 - **Key Features**: Schedule CRUD, timezone support, execution history, manual trigger
+- **One run at a time, one name per agent (#4892)**: a manual or webhook trigger while a run of the schedule is starting or in flight (`running`/`queued`) starts nothing and answers `already_running` with that run's `execution_id`; a schedule whose name (trimmed, case-insensitive) another live schedule of the same agent already has is refused on create and on a rename that changes the name with 409 `schedule_name_taken`, naming the existing one (saving a pre-existing duplicate with its name unchanged still works); a cron fire while a manual run of the schedule is in flight is recorded as skipped, naming that run
+- **Run tier**: what tier a schedule's runs get, and why, is shown on every schedule read: `requirements/auth.md` §2.12.1 (#4281)
 - **Flow**: `docs/memory/feature-flows/scheduling.md`
 
 ### 10.2 Autonomy Mode
@@ -540,7 +542,7 @@
 - **Description**: Extends RELIABILITY-006 past the trigger boundary to the **sink**. Trigger-boundary dedup stops a re-POSTed `/chat`/webhook from creating a *second execution*, but it does not reach an agent's individual outbound tool calls — so a re-delivered turn (the at-least-once semantics pull-mode / work-stealing will introduce, Epic #1045/#1081) re-emits the same side effect (re-sends a message, places a second call, re-mints a share, double-charges a payment). The same `services/idempotency_service.py` adds a per-sink guard enforced at the action, per resolved action identity. **No schema/migration change** — reuses the `idempotency_keys` table and the 24h TTL (already exceeds the lease window).
 - **Key Features**:
   - New `effect_guard(effect_type, identifying_args, *, execution_id, agent_name, dedup_label, payment_request_id)` async context manager over the existing `begin`/`complete`/`fail` lifecycle.
-  - Two scopes: `effect:{execution_id}` for messages/voip/share_file (after `resolve_and_validate_execution` confirms the execution belongs to the agent — generalizes MEM-001); `payment:{agent_request_id}` for Nevermined settles (a Nevermined observability id, **not** a provider exactly-once token — the local guard enforces at-most-once per id; residual at-least-once retry tracked by #1408).
+  - Two scopes: `effect:{execution_id}` for messages/voip/share_file (after `resolve_and_validate_execution` confirms the execution belongs to the agent — generalizes MEM-001); `payment:{agent_request_id}` for Nevermined settles (a Nevermined observability id, **not** a provider exactly-once token — the local guard enforces at-most-once per id; the cross-id settle rules are #1408, `security.md` §20.12).
   - Key = `{effect_type}:sha256(execution_id ∥ effect_type ∥ resolved_identifying_args ∥ dedup_label)` over **resolved, immutable** identity only (recipient/channel/account/filename) — **never** the LLM-generated body (non-deterministic across a re-run → would defeat dedup). `dedup_label` lets an agent intentionally repeat an effect to the same target in one turn.
   - `in_flight ≠ completed`: a completed replay returns the stored sanitized snapshot (no re-emit); an in-flight replay raises `EffectInProgressError` → router **409** (never a silent skip-and-succeed).
   - Wired sinks: `proactive_message_service.send_message`, `voip_service.place_outbound_call`, `agent_shared_files_service.create_share`, `nevermined_payment_service.settle_payment_once`. MCP `execution_id` + `dedup_label` params on `send_message`/`call_user`/`share_file` (Invariant #13); **fail-open when absent** (safe today — pull-mode re-delivery is OFF).
@@ -1020,6 +1022,9 @@ schedules:
   fixed known-good list; cron field validity is timezone-independent).
 - **Flow**: `docs/memory/feature-flows/scheduling.md` (§ Client-side cron validation)
 
+### 10.18 A schedule can run a script playbook (#1512)
+- **Status**: ✅ Implemented (#1512). A schedule whose message is `/name [args]` for a playbook that declares `script:` runs that script with no model (requirements `skills.md` §21.8). A schedule gains no new field. Such a run is never retried by `max_retries` (the next tick is the retry), its row carries `script_run`, and it is capped at 120 s or the agent's execution timeout, whichever is lower.
+
 ---
 
 ## 34. Agent-Defined Pipelines (#919)
@@ -1036,7 +1041,10 @@ schedules:
   owns all of that via existing primitives (schedules CRUD, events,
   operator queue, pre-check hook, `dashboard.yaml`). Trinity's only
   contribution is making the agent's pipeline state uniformly
-  discoverable.
+  discoverable. This binds the open-source core and agent-owned
+  pipelines: the core runs no central engine. An edition module may add
+  declared, platform-run workflows through the documented provider slots
+  (CLAUDE.md rule 8); it never reads or drives an agent-owned pipeline.
 - **File convention** (the canonical contract):
   - `~/.trinity/pipelines/<pipeline_id>.yaml` — pipeline definition
     (DAG, stages, transitions, preconditions, retry/escalation policy)

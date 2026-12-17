@@ -4162,11 +4162,15 @@ class TestIssue1540EngineSeam:
         `canary_db_split` is SQLite-on-both-sides (a different *file*, not
         psycopg2), so it proves the read-*routing* moved off `db.connection` but
         never exercises PG's dialect — this test does. Run before PR-ready:
-          docker run -d -e POSTGRES_PASSWORD=x -p 5433:5432 postgres:16-alpine
-          TRINITY_TEST_PG_URL=postgresql+psycopg2://postgres:x@localhost:5433/postgres \\
+          docker run -d -e POSTGRES_PASSWORD=x -e POSTGRES_DB=trinity_test -p 5433:5432 postgres:16-alpine
+          TRINITY_TEST_PG_URL=postgresql+psycopg2://postgres:x@localhost:5433/trinity_test \\
             .venv-test/bin/python -m pytest tests/test_canary_invariants.py -k pg
         """
-        pg_url = os.environ["TRINITY_TEST_PG_URL"]
+        # abilityai/trinity-enterprise#1130: the tables below are dropped, so the
+        # database must be marked for tests even if the variable changed mid-run.
+        from pg_test_target import postgres_test_url
+
+        pg_url = postgres_test_url("TRINITY_TEST_PG_URL")
         monkeypatch.setenv("DATABASE_URL", pg_url)
         import db.engine as engine_mod
         engine_mod.dispose_engines()
@@ -4299,7 +4303,11 @@ class TestIssue1540EngineSeam:
         """
         from datetime import timedelta as _timedelta
 
-        pg_url = os.environ["TRINITY_TEST_PG_URL"]
+        # abilityai/trinity-enterprise#1130: the tables below are dropped, so the
+        # database must be marked for tests even if the variable changed mid-run.
+        from pg_test_target import postgres_test_url
+
+        pg_url = postgres_test_url("TRINITY_TEST_PG_URL")
         monkeypatch.setenv("DATABASE_URL", pg_url)
         import db.engine as engine_mod
         engine_mod.dispose_engines()

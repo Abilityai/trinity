@@ -145,7 +145,7 @@ export const KEY_PROVIDERS = {
     enables:
       'Sends the one-time codes for email sign-in — for you and for anyone you share an agent with.',
     skipConsequence:
-      'Without it, nobody can sign in with an email code: only the admin password works, and codes are written to the server log instead of sent.',
+      'Without it, nobody can sign in with an email code: only the admin password works. No email is sent, and the code is not in the backend log.',
     providerUrl: 'https://resend.com/api-keys',
     providerLabel: 'Create a key',
     docsUrl: `${DOCS_PAGE}#email-provider-resend`,

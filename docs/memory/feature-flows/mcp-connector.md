@@ -18,9 +18,9 @@ the public repo and the entitlement gate was dropped front and back. Part B
 | Service (pure) | `src/backend/services/connector_service.py` | `build_snippets`, `resolve_exposed_playbooks`, `connector_name`; `fetch_live_playbooks` (`:108`) reads the agent's list through `services/agent_skills_listing.py::fetch_live` (trinity-enterprise#754: the one proxy, which also refreshes the agent's last-known list; HTTP mapping unchanged — [skills-tab.md](skills-tab.md)) |
 | DB | `src/backend/db/connector.py` (`ConnectorOperations`) | config CRUD + key mint/regenerate/revoke; facade delegators on `database.py` (`db.get_connector_config`, …) |
 | Models | `src/backend/models.py` | `ConnectorConfigUpdate/Status/KeySecret/Playbook/ClientSnippet` (Invariant #14) |
-| MCP tools | `src/mcp-server/src/tools/connector.ts` | `list_playbooks` / `run_playbook` / `ask` — `connectorOnly` `canAccess` (already OSS) |
+| MCP tools | `src/mcp-server/src/tools/connector.ts` | `list_playbooks` / `run_playbook` / `ask` / `get_result` — `connectorOnly` `canAccess` (already OSS). Long runs: Part C |
 | Auth fence | `src/backend/dependencies.py` | `_enforce_connector_scope` / `_reject_connector_principal` — edition-agnostic (already OSS) |
-| UI | `components/ConnectorChannelPanel.vue` + `ExposedToolsPanel.vue` | in `SharingPanel.vue`, un-gated (#118). Copy says "skills" since trinity-enterprise#754 ("Exposed skills", "its skills become tools"); `exposed_playbooks`, `list_playbooks` and `run_playbook` keep their names. Each row is two lines (trinity-enterprise#584): the checkbox, the full `/name` on one line and its badges, then the description on one line, both cut with … and whole on hover, "No description yet" in italic |
+| UI | `components/ConnectorChannelPanel.vue` + `ExposedToolsPanel.vue` | in Settings › Integrations (`IntegrationsPane.vue`, ent#340), un-gated (#118). Copy says "skills" since trinity-enterprise#754 ("Exposed skills", "its skills become tools"); `exposed_playbooks`, `list_playbooks` and `run_playbook` keep their names. Each row is two lines (trinity-enterprise#584): the checkbox, the full `/name` on one line and its badges, then the description on one line, both cut with … and whole on hover, "No description yet" in italic |
 | UI (2nd surface) | `components/McpExposedPanel.vue` "Connect an external client" section | #1575: one-click **Copy connection config** on the #846 Expose-via-MCP panel (Settings tab), shown when `mcp_exposed` is on. Reuses the SAME connector endpoints (`GET/POST/DELETE /connector[/key]`) + `ExposedToolsPanel` picker — mint-or-reuse the scoped key, copy the `.mcp.json` (with the live key embedded, via `utils/clipboard.copyToClipboard`), regenerate/revoke. No new backend/key/endpoint. Copy-once secret: an existing key re-copies the placeholder config and offers "Regenerate & copy" for a fresh live key |
 
 ## Endpoints (all under `/api/agents`)
@@ -32,6 +32,7 @@ the public repo and the entitlement gate was dropped front and back. Part B
 | POST | `/{name}/connector/key` | `require_interactive` + `OwnedAgentByName` | Mint/regenerate the scoped key — **secret returned once**; auto-enables; snippets embed the real key. Atomic delete-old + insert-new (single-active-key invariant) |
 | DELETE | `/{name}/connector/key` | `require_person` + `OwnedAgentByName` | Revoke all connector-scoped keys (idempotent) |
 | GET | `/{name}/connector/playbooks` | `AuthorizedAgentByName` (accepts a `scope='connector'` key) | Effective exposed playbooks the connector advertises |
+| GET | `/{name}/connector/receipt?key=` | `AuthorizedAgentByName` (accepts a `scope='connector'` key) | Which run the caller's own chat idempotency key names: `{state, execution_id}`. A read of the claim; starts nothing (Part C) |
 
 ## Key + policy
 
@@ -75,7 +76,7 @@ mcp-server authenticate()            server.ts
   │  flag OFF → throw (pre-#848 behaviour)
   │  INVALID key → throw either way
   ▼
-tools advertised: request_login, verify_login, list_playbooks, run_playbook, ask
+tools advertised: request_login, verify_login, list_playbooks, run_playbook, ask, get_result
   │  (identical before AND after login — NOT because the list is frozen: FastMCP
   │   re-filters live sessions on addTool/removeTool, which the #846 reconciler
   │   fires every ~20s, so a login-keyed gate would flip non-deterministically)
@@ -190,3 +191,214 @@ email, so it stays as sensitive as the rest of the internal surface.
 **Deferred:** an explicit "request access to agent X" affordance. The per-call gate
 returns a flat 403 rather than writing an `access_requests` row, because that gate
 runs per tool call and would otherwise be a spam vector (§7.6).
+
+**Turn tier (abilityai/trinity-enterprise#1625):** after the per-call gate, `dispatch_chat` asks
+`turn_tier_service.door_match(db, agent, email)` and stamps the account as
+`source_matched_user_id` on the row it creates in advance (`create_chat_execution`, Part C
+below), the row the turn is rated from (owner or admin `owner`, a shared person
+`(share, person, uid)`); it passes the same account to the dispatch. The gate already
+requires access and sign-in creates the account, so every keyless caller is matched and a
+shared caller has no shell. A failing lookup answers `502` before the row exists and
+dispatches nothing. The request body cannot name the
+account (`McpInlineChatRequest` has no such field; the email is the MCP session's,
+bound at `verify_login`). OAuth sign-in is not part of this.
+
+## Part C — a run longer than the tool call (trinity-enterprise#1412)
+
+An MCP client gives a tool call about half a minute. The MCP server therefore waits
+`MCP_CHAT_TIMEOUT_MS` (25 s) for `run_playbook` / `ask`, while the backend keeps the run
+going for minutes. A long run answers a **receipt** that names the run, and a repeat of
+the same call starts nothing. Both sign-in paths get the receipt and the retry key; they
+differ on a gated playbook (below). Requirements:
+`docs/memory/requirements/mcp.md` §7.5.
+
+```
+run_playbook / ask                         tools/connector.ts  dispatchChat
+  │  key = ConnectorRetryKeys.keyFor(caller, agent, message)
+  │        one random key per call, kept in this process until the call's
+  │        answer has been handed over (24 h, 5000 entries at most)
+  ▼
+connector key:  POST /api/agents/{agent}/chat            Idempotency-Key: <key>
+email session:  POST /api/internal/mcp-auth/chat         {…, idempotency_key}
+  │  backend claims (scope, key), creates the row, records the row's id on the
+  │  claim, dispatches
+  ├─ answered in time ─────────────► the reply; the key is forgotten
+  ├─ gate: pending_approval ───────► "waiting for a decision"; the key is KEPT
+  │                                  (what a repeat then does: Gated playbooks, below)
+  ├─ gate: decided / refused ──────► the named answer; the key is forgotten
+  └─ the wait ends (abort, or the backend's own 504)      ChatWaitEnded
+        ▼
+     read the claim — never send the chat again (that would be a dispatch)
+       connector key:  GET  /api/agents/{agent}/connector/receipt?key=<key>
+       email session:  POST /api/internal/mcp-auth/receipt
+       → {state: none | in_flight | completed, execution_id}   idempotency_service.peek
+        ▼
+     {status: "queued_timeout", agent, run_id, execution_id, message}
+       the message names get_result; no id yet → "call again with the same arguments"
+
+the same call again, while the run is in flight
+  │  same key → the backend answers 409 with the run's id (or the stored receipt)
+  ▼
+the same receipt; nothing is dispatched
+
+the same call again, after the run finished with success
+  │  same key → the backend answers the run's reply, X-Idempotent-Replay: true
+  ▼
+the reply, marked idempotent_replay: true; the key is forgotten, so the call
+after this one is a new run
+
+get_result(run_id, agent?)                 tools/connector.ts
+  │  a malformed id answers run_not_found without a backend call
+  ▼
+connector key:  GET  /api/agents/{agent}/connector/result?run_id=
+email session:  POST /api/internal/mcp-auth/result
+  ├─ a result ──────────────► passed through; an ended run forgets its key,
+  │                           so the next call is a new run
+  ├─ 404 {code: run_not_found} ─► run_not_found
+  ├─ a plain-string 404 / 403 ──► result_read_unavailable (no result read is
+  │                               served on this instance)
+  └─ a skill-gate answer ───────► the same named answer run_playbook gives
+```
+
+**The result read.** `get_result` proxies a result read that an edition may serve. Where
+none is served the tool answers `result_read_unavailable`; the receipt, the retry key and
+the two claim reads do not depend on it.
+
+**The claim is the source of the run id.** The idempotency claim carries the execution id
+from the moment the row exists (`attach_execution`), and `peek` reads it without taking a
+claim. Scope is derived from authentication alone: `make_caller_scope` for a connector key
+(`key:<key id>`), `make_inline_auth_scope` for a verified email. One caller's key reads
+`none` in another's name.
+
+**The email session's claim follows its run** (`routers/mcp_auth.py::inline_chat`):
+
+| The run | The claim |
+|---|---|
+| answered | completed with the reply; a repeat replays it |
+| the wait ended and the run is not known to be over (`execution_liveness`: live, may still report back, could not be read, or succeeded meanwhile) | completed with a receipt, never released: a release would let a repeat start that run again. A repeat is answered with the receipt while the run goes on, and with the run's reply once it has finished with success (below) |
+| the wait ended and the run is over without an answer (`ended`, `gone`) | released; the plain `504` "try again" |
+| failed, refused, or the row could not be created | released; a repeat runs |
+| the request was interrupted | released in the `finally` (a cancel is not an `Exception`) |
+
+A claim nothing will settle is taken back right after `begin`, by the rule `/chat` and
+`/task` use, through the admission module's public entry point
+(`dispatch_admission_service.reclaim_dead_claim`): a claim a dead process left in flight,
+once its lease has passed and its run has ended or never existed (#3298), and a stored
+receipt whose run ended without an answer (#3245). A run that is alive, may still report
+back or succeeded keeps its claim. The door settles the decision that call returns, since
+a reclaim takes the claim again under a new owner token.
+
+**A stored receipt is read again on every repeat** (`mcp_auth_service.replay_answer`).
+This door's wait ends long before a long run does, and the run never writes to the claim,
+so the receipt alone would come back for the whole life of the claim; where no result read
+is served, the reply could then not be read at all and the same request could not be run
+again. So when the claim holds this door's own receipt and the run it names has finished
+with success (`execution_liveness` says `succeeded` and the row agrees), the repeat is
+answered with `{agent, response, execution_id}` built from the row
+(`task_execution_service.result_from_execution_row`), the body a call that waited to the
+end would have got, with `X-Idempotent-Replay: true`. The access gate has run first, the
+run is the one the claim names (never an id the caller typed), and the claim is left as it
+is. Any doubt answers the receipt: a run still going, a cancelled run's partial text, a
+row that cannot be read. A stored reply is replayed as stored. The MCP server hands a
+reply over and forgets the key, so the call after it starts a new run.
+
+The row for this door is created in `mcp_auth_service.create_chat_execution`, before
+dispatch. A door that creates its own row stamps whose turn it is itself (`execute_task`
+stamps nothing on a row it was handed), so the helper takes every attribution column as a
+keyword (today the verified email and the account its door matched,
+abilityai/trinity-enterprise#1625) and offers the new row to
+`execution_attribution.record_row`.
+
+**Gated playbooks.** A request the skill gate holds answers `pending_approval`. Nothing
+is sent to a connector key later, and the hint the MCP server appends for that case names
+an operator tool (`list_recent_executions`), so the connector tool replaces that hint with
+"call this tool again later with the same arguments"; the gate's own sentence stays. The
+key is kept while the request waits, and the two callers then differ:
+
+- **Connector key.** Its `/chat` hands the key to the gate as the request's occurrence, so
+  the repeat reads the same request: still waiting, or its decision by name.
+- **Email session.** Its door frees the claim when the gate stops the turn, and the gate
+  there counts each call as its own request (the occurrence is the execution row, one per
+  call). A repeat raises a new request, as it did before this change, up to the gate's
+  per-requester cap. That caller is told the outcome in the Inbox and is not told to call
+  again.
+
+An approved request runs as a new execution. Its id is never given to the connector
+caller, so `get_result` cannot read it.
+
+**Stated limits.**
+
+- **A repeat inside 24 h can be answered with the earlier run.** An occurrence that got a
+  receipt stays open until its result is read to an end with `get_result`, a repeat is
+  handed the answer, or 24 h pass. Until then the same call with the same arguments, from
+  the same caller through the same MCP server process, starts nothing: it is answered with
+  the earlier run's receipt, or with that run's reply once it has finished. Both carry
+  `idempotent_replay: true`, on both sign-in paths. A playbook called every day with
+  identical arguments meets this when yesterday's receipt was never followed up. To run it
+  again: read the earlier run to its end with `get_result`, or call once more after the
+  answer marked `idempotent_replay` (that answer ends the occurrence).
+- A connector key's call on a pull-mode agent that outlasts the backend's own wait stores a
+  receipt, and `/chat` replays a stored receipt for the life of the claim even after its
+  run finished (#3245, unchanged here). That caller reads the outcome with `get_result`,
+  where the instance serves it.
+- The retry keys live in one MCP server process. A restart, or a second replica, does not
+  have them: a repeat across either can start a second run.
+- People who share one connector key are one caller: the same call from two of them is
+  one run, and either can read its result.
+- The receipt arrives after the playbook-list read, the `MCP_CHAT_TIMEOUT_MS` wait and at
+  most `MCP_RECOVERY_TIMEOUT_MS` (5 s). A client whose own window is shorter than that sum
+  gives up before the receipt. Raising `MCP_CHAT_TIMEOUT_MS` makes that worse.
+- A result is readable for as long as the instance keeps the execution row
+  (`execution_row_retention_days`).
+
+**Tests.** `src/mcp-server/src/connector.test.ts` (the tool, through a fake client),
+`connector-long-runs.test.ts` (the real `TrinityClient` over a stubbed `fetch`),
+`inline-auth.test.ts`; `tests/unit/test_1412_connector_receipt.py` (the keyed read and the
+fence), `tests/unit/test_848_mcp_inline_auth.py` (the email session's claim and row).
+
+## Part D — what a connector key sends and is answered (trinity-enterprise#1681)
+
+A connector key reaches its agent through `POST /api/agents/{agent}/chat`, the route every
+caller uses. For this principal the route takes less and answers less. Requirements:
+`docs/memory/requirements/mcp.md` §7.5.
+
+```
+POST /api/agents/{agent}/chat   (connector key)     routers/chat.py  chat_with_agent
+  │  connector_service.is_connector_principal(current_user)
+  │  request: message + caller_wait_ms            refused_chat_fields → 422
+  │           any other field set                  connector_field_not_allowed
+  ▼           (before the project check, the claim, the slot and the row)
+the turn runs as for every caller
+  ▼
+answer:   a reply            → connector_service.chat_answer   ConnectorChatAnswer
+          a replay           → the same function, over the stored snapshot
+          a run still going  → status queued_timeout + the run id
+          a failed turn      → connector_service.chat_error_detail: code + one sentence
+```
+
+- **The answer is built from named fields**: `run_id`, `agent`, `status`, `response`, `started_at`, `completed_at`, `message`
+  (`models.ConnectorChatAnswer`). Nothing is copied from the turn's answer by default, so a
+  field that answer gains later stays out until it is named. The two times are read from the
+  run's row; a row that cannot be read costs the times, never the reply.
+- **A replay is shaped at the answer**, not at the store, so a snapshot of any age is
+  answered the same way.
+- **A failed turn** keeps the route's status and headers (`X-Trinity-Error-Code`,
+  `X-Trinity-Execution-Id`, `Retry-After`). Its body is the code, one fixed sentence, and the
+  retry hint when the turn gave one.
+- **The request is an allow-list too** (`connector_service.CHAT_REQUEST_FIELDS`): the message
+  and the wait the connector tools send with every call. `model`, `project_id` and `wake`
+  are refused, and so is a field the request model gains later, until it is named.
+  `X-Source-Agent` is refused for every principal that is not that agent
+  (`resolve_source_agent`), and the calling-turn header is kept for an agent key only.
+- **The tools hold the same fields.** `run_playbook` and `ask` pass a reply through
+  `connectorAnswer` (`tools/connector.ts`), which builds the same named fields and adds
+  `execution_id` beside `run_id`, as `get_result` does. Receipts, gate answers and the
+  client's busy answer are not replies and are not touched.
+- **The keyless door** answers its own named model (`McpInlineChatResponse`: `agent`,
+  `response`, `execution_id`); the tool gives both doors one shape.
+- **Every other principal** (a signed-in session, a personal key, an agent calling an
+  agent) sends and receives what it did.
+
+**Tests.** `tests/unit/test_ent1681_connector_chat_answer.py` (the route, driven with its
+three service calls replaced: fresh, replayed, receipt, failed, refused fields, the other
+principals), `src/mcp-server/src/connector.test.ts` (the tools).
