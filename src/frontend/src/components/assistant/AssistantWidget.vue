@@ -440,6 +440,19 @@
                   @click="store.discardDesign(m.id, c.id)"
                 >Discard</BaseButton>
               </div>
+              <!-- ent#1756: a card the page could not show is its visible line (the label), with nothing to press -->
+              <template v-else-if="c.card.action === 'unshown'" />
+              <!-- ent#1756: workflows, drawn from the card's arguments and the saved forms; one press saves them in order -->
+              <AssistantWorkflowsCard
+                v-else-if="c.card.action === 'workflows'"
+                :entry="c"
+                :live="c.state === 'open'"
+                :read-form="store.readWorkflowForm"
+                :read-catalog="store.readWorkflowCatalog"
+                :busy="store.sending"
+                @press="answer(m.id, c.id, true)"
+                @decline="answer(m.id, c.id, false)"
+              />
               <!-- A credential: a masked field whose value goes to this instance, never to the assistant -->
               <AssistantCredentialField v-else-if="c.card.action === 'credential'" :message-id="m.id" :entry="c" :route="route" />
               <!-- Agents run on the person's own machine: the steps, written by the page (ent#1353) -->
@@ -828,6 +841,7 @@ import InlineError from '../InlineError.vue'
 import ChatBubble from '../chat/ChatBubble.vue'
 import AssistantCredentialField from './AssistantCredentialField.vue'
 import AssistantLocalMove from './AssistantLocalMove.vue'
+import AssistantWorkflowsCard from './AssistantWorkflowsCard.vue'
 import AssistantFindings from './AssistantFindings.vue'
 import PrivateAccessFlow from '../privateAccess/PrivateAccessFlow.vue'
 import HelpChatWidget from '../HelpChatWidget.vue'
