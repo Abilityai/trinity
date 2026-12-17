@@ -122,7 +122,10 @@ export const routes = [
     path: '/agents/:name/brain',
     name: 'AgentBrainOrb',
     component: () => import('../views/AgentBrainOrb.vue'),
-    meta: { requiresAuth: true },
+    // #5071 — hideHelpLauncher: the floating help launcher sat on the orb's own
+    // bottom-right corner (the "ambient" key row, and the mood line of ambient
+    // mode). Only the launcher: an open help conversation is not torn down.
+    meta: { requiresAuth: true, hideHelpLauncher: true },
     beforeEnter: async (to, from) => {
       const sessionsStore = useSessionsStore()
       const authStore = useAuthStore()
