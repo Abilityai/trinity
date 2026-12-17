@@ -238,12 +238,12 @@ def test_a_connector_that_is_off_reads_like_no_such_agent(world, change):
     assert (answer.status_code, answer.json()) == (404, {"detail": "Agent not found"})
 
 
-def test_the_workspace_only_refusal_is_skipped_for_this_scope_only(world):
+def test_the_workspace_only_refusal_is_skipped_for_this_scope_only(world, monkeypatch):
     """An MCP key whose free-text scope says `oauth` is not a sign-in."""
-    world.db.validate_mcp_api_key = lambda *_a, **_k: {
+    monkeypatch.setattr(world.db, "validate_mcp_api_key", lambda *_a, **_k: {
         "scope": "oauth", "agent_name": None, "key_id": "k1", "key_name": "k",
-        "user_id": "ana@example.com", "user_email": None}
-    world.db.get_user_by_username = lambda *_a, **_k: world.account
+        "user_id": "ana@example.com", "user_email": None})
+    monkeypatch.setattr(world.db, "get_user_by_username", lambda *_a, **_k: world.account)
     answer = world.call(bearer="trinity_mcp_abc")
     assert answer.status_code in (401, 403)
     world.account["role"] = "admin"
