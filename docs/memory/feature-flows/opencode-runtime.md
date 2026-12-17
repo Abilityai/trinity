@@ -198,8 +198,11 @@ The catalog is read by `GET /api/agents/runtimes` (MCP `list_runtimes`) and by `
 
 Frontend: `stores/runtimes.js` is the one reader of both routes. `components/settings/OpenCodeProviderPanel.vue` (Settings → Integrations) checks a key before it saves it and never shows a saved key back. `components/settings/DefaultRuntimePanel.vue` (Settings → Agents) sets the instance default. `CreateAgentModal.vue` offers the runtimes, names what the chosen one needs, and sends `runtime` only when the person picked one; the server's `runtime_not_configured` refusal is shown in the dialog.
 
+### From first-run setup (trinity-enterprise#1388)
+
+`onboarding/steps/OtherModelSource.vue` → `stores/runtimes.js::connectModelSource` → `PUT /api/settings/model-source` → `services/model_source_service.py`. The service checks the source (OpenRouter: the key endpoint, then the public model list; local: `GET {root}/v1/models`, no redirects, bounded read), then writes the key or address, the default model, and last the default runtime (`opencode`, only without Claude). `runtime_catalog.model_source()` is what the `model_source` feature flag and the step's "done" read.
+
 ## Out of scope / open
 
 - The base image with the pinned binary is not yet built and published; agents need a base-image rebuild + recreate.
-- A system manifest export does not write a member's `runtime` back out.
 - Output and logs pass the in-container credential sanitizer, but Claude Code's guardrail hooks (Bash deny-list, credential-file protection) do not run on OpenCode.
