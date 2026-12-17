@@ -1,0 +1,137 @@
+{
+  "version": "1.2.3",
+  "date": "2026-12-17",
+  "mode": "daily",
+  "scope": "diff",
+  "branch": "feature/1210-oauth-tier1",
+  "merge_base": "1b94cffba",
+  "issue": "abilityai/trinity-enterprise#1752",
+  "counts_as_full_run": false,
+  "docker_available": true,
+  "docker_note": "not used: no image was built in this run",
+  "phases_run": [
+    0,
+    1,
+    2,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14
+  ],
+  "phases_skipped_no_overlap": [
+    3
+  ],
+  "stack_cve_quicklist": [
+    {
+      "component": "Starlette (BadHost)",
+      "verdict": "not reachable from this diff: the new route fence reads request.scope[\"path\"]"
+    },
+    {
+      "component": "Vite",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Vitest",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "axios",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Redis image",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Claude Code in the base image",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "runc / Docker host",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Node CLIs in the base image",
+      "verdict": "no overlap with the diff"
+    }
+  ],
+  "attack_surface": {
+    "endpoints_added": 0,
+    "mcp_tools_added": 0,
+    "websocket_channels_added": 0,
+    "agent_context_ingress_added": 0,
+    "behaviour_change": "a provider slot through which a sign-in token can become a person's account with its own scope on four routes; with no provider registered nothing changes"
+  },
+  "accepted_by_ruling": [],
+  "findings": [
+    {
+      "id": 1,
+      "severity": "MEDIUM",
+      "confidence": 9,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "state": "fixed on branch",
+      "category": "shared-resource-held-by-a-stranger",
+      "owasp_2025": "A10",
+      "asi": null,
+      "llm": null,
+      "phase": 9,
+      "file": "src/backend/services/public_document.py",
+      "title": "name lookups for a stranger's address waited in the shared thread pool",
+      "exploit": "a stranger asks for many documents at names whose name server never answers; each request ends on time and leaves a waiting thread in the pool that also serves password checks"
+    },
+    {
+      "id": 2,
+      "severity": "LOW",
+      "confidence": 9,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "state": "fixed on branch",
+      "category": "secret-shape-missing-from-redaction",
+      "owasp_2025": "A09",
+      "asi": null,
+      "llm": "LLM02",
+      "phase": 2,
+      "file": "src/backend/utils/credential_sanitizer.py",
+      "title": "the sign-in token and code were in none of the redaction lists",
+      "exploit": "a token pasted into a chat or printed in a log stays readable; it is worth nothing at the API without the MCP server's internal secret"
+    }
+  ],
+  "hypotheses": [],
+  "coverage_gaps": [
+    "the deployed path was not exercised: no image was built, and nginx and the tunnel were tested by configuration tests only",
+    "no dependency scanner ran, because no dependency changed",
+    "the audit host's own failures (missing packages, hook tests that need Linux, pin-parity tests) are the same on an untouched copy of `dev`; the pull request's CI regression diff is the authority for them"
+  ],
+  "supply_chain_summary": {
+    "scanner": "none (no dependency, lockfile or image base change in the diff)"
+  },
+  "checks": {
+    "mutations": "235 single-line breaks in the two halves, each red in the end; files restored from copies. Every one that survived a first pass got a test.",
+    "pinned_guards_and_related_suites": "690 files with CI's flags: 28,254 passed, 69 failed. An untouched copy of `dev` shows the same failures and some of its own, most of them because the copy has no `main` branch to compare with. One failing id is on the branch only, `test_ent689_readiness_gate.py::test_alembic_seed_matches_the_sqlite_track` with `alembic.op` unset: it passes alone and after every test file of this diff, and the diff touches no migration. An earlier run showed 21 tests red after one test of this diff, which left two replaced methods on the shared database object; fixed, and the same order is green.",
+    "mcp_server_suite": "878 passed",
+    "end_to_end": "the official MCP client library against the real MCP server and the real backend as processes, three ways to sign in"
+  },
+  "filter_stats": {
+    "candidates": 2,
+    "reported": 2,
+    "dropped": 0
+  },
+  "totals": {
+    "critical": 0,
+    "high": 0,
+    "medium": 1,
+    "low": 1,
+    "open": 0,
+    "fixed_on_branch": 2
+  },
+  "verifier": "independent fresh-context read of the code and the invariants, not the producer's conclusions; finding 1 reproduced by a failing test before the fix",
+  "trend": "Diff run: no trend."
+}
