@@ -233,8 +233,8 @@ own usage docstring says `hasMinRole.value(...)` and is stale.
 
 **Editor**: a plain `<textarea>`. The repo's orphaned monaco-based `components/YamlEditor.vue` (deleted in #2492)
 (zero consumers since the Process Engine was decommissioned) was **not** revived: the
-production CSP is `script-src 'self'` with no `unsafe-eval` and no `worker-src`, while the
-dev CSP *does* allow `unsafe-eval` — so `npm run dev` cannot prove production. Every
+production CSP is `script-src 'self'` with no `unsafe-eval` and no `worker-src`, and the
+dev server sends the same script policy. Every
 acceptance criterion is satisfiable without it. Reviving it (or deleting the unreachable
 `monaco-editor` dependency) is a scoped follow-up gated on proving it against the real
 nginx CSP.
