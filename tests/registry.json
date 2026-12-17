@@ -2141,9 +2141,9 @@
     },
     {
       "file": "unit/test_2545_skill_source_pin.py",
-      "feature": "#2545, #3123, #3430",
+      "feature": "#2545, #3123, #3430, ent#1492",
       "added": "2026-09-06",
-      "updated": "2026-10-15",
+      "updated": "2026-12-04",
       "categories": [
         "backend",
         "skills",
@@ -2151,7 +2151,7 @@
         "docs",
         "unit"
       ],
-      "description": "Bundled community skills-catalog pin guard (static, parses SOURCE so a shell override cannot leak in): `config.DEFAULT_SKILL_SOURCE_REF` is a vX.Y.Z tag at or above the floor v0.5.0 (#3430: the first trinity-skills release whose `project-status` and `add-pipeline` match the platform's ask-id and escalation-title contracts; #3123 set v0.3.0, #2545 v0.2.0); `.env.example` and `docs/user-docs/automation/skills-and-playbooks.md` state the same default (exactly one regex match in the doc); the fresh-install seed note reports the configured ref."
+      "description": "Bundled community skills-catalog pin guard (static, parses SOURCE so a shell override cannot leak in): `config.DEFAULT_SKILL_SOURCE_REF` is a vX.Y.Z tag at or above the floor v0.5.5 (ent#1492: the first trinity-skills release with no OpenCode shell line in any skill and with project skills on the current Projects task contract; #3430 set v0.5.0, whose `project-status` and `add-pipeline` match the platform's ask-id and escalation-title contracts, #3123 v0.3.0, #2545 v0.2.0); `.env.example` and `docs/user-docs/automation/skills-and-playbooks.md` state the same default (exactly one regex match in the doc); the fresh-install seed note reports the configured ref."
     },
     {
       "file": "unit/test_3246_platform_alert_surfaces.py",
@@ -11410,7 +11410,7 @@
         "security",
         "guardrails"
       ],
-      "description": "abilityai/trinity-enterprise#1637: the vendored allow-list policy. Entry validation by named code (bare name, interpreter without a script, launcher, Bun, Deno, tsx, ts-node, R and Java in every spelling, home, shared and temp folders, path and option shape, duplicate, too many), the line reader's table (every refused character with the character that did it, quoted and not), each rule of check (one command, the X+= line, the working folder, links, a second environment's interpreter, /proc), entry states (a link judged by its own name and its file's, the stricter wins), `&` read as a chain in each of the three copies, the plain-call rule, the locked folders as named and as resolved, the revision, the list file's write (an older counter never replaces a newer one) and load, and the module under python -I -S."
+      "description": "abilityai/trinity-enterprise#1637: the vendored allow-list policy. Entry validation by named code (bare name, interpreter without a script, launcher, Bun, Deno, tsx, ts-node, vite-node, jiti, esno, esmo, R and Java in every spelling (also as a script Node runs from node_modules, by its name or its package), pnpx, corepack and yarnpkg as launchers, an owner's own script outside node_modules judged by where it leads and not by its name, home, shared and temp folders, path and option shape, duplicate, too many), the line reader's table (every refused character with the character that did it, quoted and not), each rule of check (one command, the X+= line, the working folder, links, a second environment's interpreter, /proc), entry states (a link judged by its own name and its file's, the stricter wins), `&` read as a chain in each of the three copies, the plain-call rule, the locked folders as named and as resolved, the revision, the list file's write (an older counter never replaces a newer one) and load, and the module under python -I -S."
     },
     {
       "file": "unit/test_ent1637_bash_differential.py",
@@ -11883,6 +11883,28 @@
         "security"
       ],
       "description": "The voice system prompt is set at owner tier and the canvas reaches the voice model as content. PUT /api/agents/{name}/voice/prompt on the real router with the real owner and access gates: a person the agent is shared with gets the same 404 as on PUT voice/name and nothing is stored, still reads it with GET, and the owner sets it; the census marks the PUT owner tier, so an agent key in a restricted turn is refused it. The Workspace call's canvas section and the mid-call canvas read: every block on one line between one opening marker line (reference, not instructions) and one closing line, the framing says so, the content cannot reproduce the closing line, an empty canvas stays 'The canvas is empty.', and the marker lines are added on top of the canvas text's own limit, so the content keeps its room (50, 600 and 1,500). POST /api/agents/{name}/voice/start continues only the caller's own chat session with the agent (an admin's, any on it); another person's or another agent's session is the same 404 as a missing one and no voice session is created. Only the db and the voice service are stubbed."
+    },
+    {
+      "file": "unit/test_5297_sibling_signal_guard.py",
+      "feature": "#5297",
+      "added": "2026-12-17",
+      "categories": [
+        "testing",
+        "reliability",
+        "agent-runtime"
+      ],
+      "description": "#5297: the unit suite's signal guard refuses a signal to a sibling process in its own cgroup. A decoy started outside pytest's descent with no session token survives os.kill, os.killpg and the real kill_cgroup_orphans; a process the test started stays killable after it detaches (new session, parent gone, explicit env=)."
+    },
+    {
+      "file": "unit/test_5297_second_look.py",
+      "feature": "#5297",
+      "added": "2026-12-17",
+      "categories": [
+        "testing",
+        "reliability",
+        "agent-runtime"
+      ],
+      "description": "#5297: before refusing a signal the guard reads the members again for at most 500 ms and refuses only if a member that fails the rule is still there. A member that vanishes or turns zombie on the second look is allowed; a sibling that stays is refused with nothing delivered; a reused pid (same pid, new start time) is judged afresh and refused; patching time.sleep/time.monotonic changes nothing. /proc faked, real killers replaced by recorders."
     },
     {
       "file": "unit/test_personless_turn_rating.py",
