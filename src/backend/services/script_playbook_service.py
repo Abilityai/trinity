@@ -52,6 +52,7 @@ from database import db
 from services import docker_service
 from services import peer_skill_policy, skill_gate_service, tool_access_profiles, turn_tier_service
 from services.skill_packaging import parse_frontmatter
+from utils.sign_in_token import split_key_ref
 
 logger = logging.getLogger(__name__)
 
@@ -1557,10 +1558,11 @@ def _requester(execution_id: str) -> Optional[dict]:
         row = None
     if row is None:
         return None
+    key_id, grant = split_key_ref(getattr(row, "source_mcp_key_id", None))
     return {"triggered_by": getattr(row, "triggered_by", None),
             "user_id": getattr(row, "source_user_id", None),
             "agent_name": getattr(row, "source_agent_name", None),
-            "mcp_key_id": getattr(row, "source_mcp_key_id", None)}
+            "mcp_key_id": key_id, "sign_in_grant": grant}
 
 
 async def audit_started(agent_name: str, call: ScriptCall, *, execution_id: str, record: dict) -> None:

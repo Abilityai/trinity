@@ -405,6 +405,7 @@ def build_chat_payload(
             source_user_email=current_user.email or current_user.username,
             source_agent_name=x_source_agent,
             source_mcp_key_name=getattr(current_user, "mcp_key_name", None),
+            source_mcp_key_id=getattr(current_user, "mcp_key_id", None),
             model=model,
         )
         payload["system_prompt"] = compose_system_prompt(
