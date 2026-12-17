@@ -38,6 +38,17 @@ so no package copy can bypass it — and applies two rules:
      kind. The token cannot turn the guard off: it only vouches for processes
      that carry this session's own random value.
 
+A member that fails rules 2-3 gets a SECOND LOOK before the signal is refused
+(#5297): the guard reads the members again, every few ms for at most
+`_SECOND_LOOK_S`, and refuses only if a failing member is still there (not gone,
+not a zombie) on the last read. An exiting process of the test's own (its parent
+gone, its environment unreadable past `exit_mm`) is gone or a zombie within
+moments; a live sibling is still there. Nothing is delivered while waiting, the
+decision is made on that last fresh read, members are told apart by pid plus
+start time (a reused pid is a new member), and an unreadable member is still
+refused when the time is up. This replaces chasing each `/proc` shape of an
+exiting process (a PF_EXITING rule, the earlier "is it gone now?" re-checks).
+
 A refused signal raises `ForeignProcessSignal` (NOT an `OSError`, which the
 production code swallows) AND is recorded, so the autouse fixture in
 tests/unit/conftest.py fails the test loudly even when the caller swallowed
@@ -52,6 +63,7 @@ from __future__ import annotations
 import os
 import secrets
 import subprocess
+import time
 from pathlib import Path
 from typing import List, Optional, Set
 
@@ -59,6 +71,16 @@ _PROC = Path("/proc")
 _real_kill = os.kill
 _real_killpg = os.killpg
 _installed = False
+# Saved now, not looked up per call: tests patch `time`, and the guard's wait
+# must not change with them.
+_monotonic = time.monotonic
+_sleep = time.sleep
+
+#: The second look (#5297): how long a member that fails the rule may take to
+#: finish exiting before the signal is refused, and the pause between reads.
+#: An exiting process is gone or a zombie within moments; a sibling is not.
+_SECOND_LOOK_S = 0.5
+_SECOND_LOOK_STEP_S = 0.005
 _session_cgroup: Optional[str] = None
 _session_pid: Optional[int] = None
 
@@ -125,10 +147,6 @@ def _started_by_session(pid: int) -> bool:
     return _descends_from_session(pid) or _carries_session_token(pid)
 
 
-def _is_ours(pid: int) -> bool:
-    return _in_session_cgroup(pid) and _started_by_session(pid)
-
-
 def _is_gone(pid: int) -> bool:
     """The process no longer exists (or is a zombie the group kill cannot
     reach anyway). Distinct from "cgroup unreadable": a LIVE pid whose cgroup
@@ -154,39 +172,6 @@ def _is_gone(pid: int) -> bool:
         # cgroup check treat it as foreign. Fail closed, per the docstring above.
         return False
     return False
-
-
-#: `/proc/<pid>/stat` field 9 (flags) bits, from include/linux/sched.h.
-_PF_EXITING = 0x00000004
-_PF_KTHREAD = 0x00200000
-
-
-def _is_exiting(pid: int) -> bool:
-    """The process is in its exit path with its memory map already released
-    (#5297). Between `exit_mm` and becoming a zombie, `environ` no longer
-    yields the session token (captured: EACCES), its parent may be gone, and
-    `State:` still reads R — so a member of a group the test itself started
-    read as "not started by the session". Captured at a real refusal in
-    `TestDrainReaderThreads`: no `VmSize:` in `status`, empty `maps`, stat
-    flags 0x40044c (PF_EXITING).
-
-    BOTH must hold, else it is not exiting (fail closed): the kernel flags it
-    PF_EXITING and it is not a kernel thread, AND a readable `status` shows no
-    memory map. An empty environment alone (the decoy), a kernel thread (never
-    has a map), an unreadable `status` or `stat`, and an exiting process that
-    still holds its map (its environ is still readable, so rule 3 applies)
-    stay refused. Signalling a process already past `exit_mm` cannot harm it."""
-    try:
-        stat = (_PROC / str(pid) / "stat").read_text()
-        flags = int(stat[stat.rindex(")") + 2:].split()[6])
-        status = (_PROC / str(pid) / "status").read_text().splitlines()
-    except (OSError, ValueError, IndexError):
-        return False
-    if not flags & _PF_EXITING or flags & _PF_KTHREAD:
-        return False
-    if not any(line.startswith("State:") for line in status):
-        return False
-    return not any(line.startswith("VmSize:") for line in status)
 
 
 def _ppid(pid: int) -> Optional[int]:
@@ -250,6 +235,50 @@ def _refuse(kind: str, target: int, sig: int, why: str) -> None:
     raise ForeignProcessSignal(msg)
 
 
+def _start_time(pid: int) -> Optional[int]:
+    """`/proc/<pid>/stat` field 22: with the pid, the identity of a process."""
+    try:
+        stat = (_PROC / str(pid) / "stat").read_text()
+        return int(stat[stat.rindex(")") + 2:].split()[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _fails(pid: int, started: Set[tuple]) -> bool:
+    """`pid` is still there and is not ours on this read.
+
+    Rule 3 is remembered per (pid, start time) in `started`, because what a
+    process carries from its start does not change, while an exiting process
+    stops showing it (its environment is unreadable past `exit_mm`). A reused
+    pid has another start time: a new member, judged from the start. Rule 2
+    and "still there" are read fresh every time."""
+    start = _start_time(pid)
+    ours = False
+    if start is not None and _in_session_cgroup(pid):
+        if (pid, start) in started:
+            ours = True
+        elif _started_by_session(pid) and _start_time(pid) == start:
+            started.add((pid, start))
+            ours = True
+    return not ours and not _is_gone(pid)
+
+
+def _second_look(read_members) -> tuple:
+    """Read the members until none fails the rule, or for at most
+    `_SECOND_LOOK_S`; return the LAST read and who fails on it. Delivers
+    nothing. The decision is made on that last, fresh read: a failing member
+    that exited (gone or zombie) drops out, one that stays is refused, and an
+    unreadable one stays failing until the time is up."""
+    started: Set[tuple] = set()
+    deadline = _monotonic() + _SECOND_LOOK_S
+    while True:
+        members = read_members()
+        failing = [m for m in members if _fails(m, started)]
+        if not failing or _monotonic() >= deadline:
+            return members, failing
+        _sleep(_SECOND_LOOK_STEP_S)
+
+
 def guarded_kill(pid: int, sig: int, /) -> None:
     if sig == 0:
         return _real_kill(pid, sig)  # liveness probe — delivers nothing
@@ -257,14 +286,9 @@ def guarded_kill(pid: int, sig: int, /) -> None:
         return guarded_killpg(os.getpgrp() if pid == 0 else -pid, sig)
     if _is_self_or_ancestor(pid):
         _refuse("os.kill", pid, sig, "target is this process or an ancestor of it")
-    if not (_PROC / str(pid)).exists():
-        return _real_kill(pid, sig)  # gone — let the real ESRCH surface
-    if _is_ours(pid):
-        return _real_kill(pid, sig)
-    if _is_gone(pid):
-        return _real_kill(pid, sig)  # #4138: exited during the cgroup read
-    if _in_session_cgroup(pid) and _is_exiting(pid):
-        return _real_kill(pid, sig)  # #5297: past exit_mm, token unreadable
+    _, failing = _second_look(lambda: [pid] if (_PROC / str(pid)).exists() else [])
+    if not failing:
+        return _real_kill(pid, sig)  # ours, or gone (the real ESRCH surfaces)
     _refuse("os.kill", pid, sig, "target is not in the test session's cgroup, "
             "or was not started by the test session (#5297)")
 
@@ -274,26 +298,11 @@ def guarded_killpg(pgid: int, sig: int, /) -> None:
         return _real_killpg(pgid, sig)
     if pgid == os.getpgrp():
         _refuse("os.killpg", pgid, sig, "target is the test session's own process group")
-    members = _pgid_members(pgid)
-    if not members:
-        return _real_killpg(pgid, sig)  # nothing there — real ESRCH surfaces
+    members, failing = _second_look(lambda: _pgid_members(pgid))
     if any(_is_self_or_ancestor(m) for m in members):
         _refuse("os.killpg", pgid, sig, "group contains this process or an ancestor")
-    # Membership is decided per LIVE member. A member that exited after the
-    # walk (see `_is_gone`) is neither ours nor foreign — it is not there.
-    live = [m for m in members if not _is_gone(m)]
-    # #4138: liveness and membership are two reads. A member that exits between
-    # them has no readable cgroup and looked foreign, so a group that was all
-    # ours was refused. Ask again whether it is still there before refusing; a
-    # member that is still alive and still not ours is refused as before.
-    foreign = [m for m in live if not _is_ours(m)]
-    foreign = [m for m in foreign if not _is_gone(m)]
-    # #5297: a member past `exit_mm` can no longer show the session token, and
-    # its parent may be gone. Still in the session cgroup, it is exiting, not
-    # foreign. See `_is_exiting` for what stays refused.
-    foreign = [m for m in foreign if not (_in_session_cgroup(m) and _is_exiting(m))]
-    if not foreign:
-        return _real_killpg(pgid, sig)
+    if not failing:
+        return _real_killpg(pgid, sig)  # all ours, or empty (real ESRCH surfaces)
     _refuse("os.killpg", pgid, sig, "group contains a process outside the session cgroup, "
             "or one the test session did not start (#5297)")
 

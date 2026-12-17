@@ -11665,7 +11665,7 @@
       "description": "#5297: the unit suite's signal guard refuses a signal to a sibling process in its own cgroup. A decoy started outside pytest's descent with no session token survives os.kill, os.killpg and the real kill_cgroup_orphans; a process the test started stays killable after it detaches (new session, parent gone, explicit env=)."
     },
     {
-      "file": "unit/test_5297_exiting_member.py",
+      "file": "unit/test_5297_second_look.py",
       "feature": "#5297",
       "added": "2026-12-17",
       "categories": [
@@ -11673,7 +11673,7 @@
         "reliability",
         "agent-runtime"
       ],
-      "description": "#5297: a member of the test's own process group that is past exit_mm (PF_EXITING, no memory map, environ unreadable, parent gone, not yet a zombie) is not refused by the signal guard; an empty environment alone, a kernel thread, an unreadable status or stat, an exiting process still holding its map, and an exiting process outside the session cgroup stay refused. /proc stubbed, real killers replaced by recorders."
+      "description": "#5297: before refusing a signal the guard reads the members again for at most 500 ms and refuses only if a member that fails the rule is still there. A member that vanishes or turns zombie on the second look is allowed; a sibling that stays is refused with nothing delivered; a reused pid (same pid, new start time) is judged afresh and refused; patching time.sleep/time.monotonic changes nothing. /proc faked, real killers replaced by recorders."
     }
   ]
 }
