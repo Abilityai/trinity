@@ -9602,7 +9602,7 @@
         "security",
         "unit"
       ],
-      "description": "#4281: the frozen rating matrix of turn_actor over a spec'd fake built from one table of users and one ownership map (_turn_tier_world.World): a user id, the Workspace branch, every owner-configured trigger plus __manual__ and '', schedule-backed runs (live, soft-deleted, read raises, another agent's, no recorded creator), creator admin/owner/share/dangling, and an agent whose owner user row is gone. Each row x visitor_shell on/off asserts the full triple (no person id on an owner row), shell_allowed, restricts_standing_work and turn_person. Characterization: green at the base (35041e532) and after; mutants leaking the creator on an owner row (14 cases), swapping PERSON->VISITOR (8 and 18 cases) and reading the tier through get_agent_owner (4 cases) each turn it red."
+      "description": "#4281: the frozen rating matrix of turn_actor over a spec'd fake built from one table of users and one ownership map (_turn_tier_world.World): a user id, the Workspace branch, every owner-configured trigger plus __manual__ and '', schedule-backed runs (live, soft-deleted, read raises, another agent's, no recorded creator), creator admin/owner/share/dangling, and an agent whose owner user row is gone. Each row x visitor_shell on/off asserts the full triple (no person id on an owner row), shell_allowed, restricts_standing_work and turn_person. Characterization: green at the base (35041e532) and after; mutants leaking the creator on an owner row (14 cases), swapping PERSON->VISITOR (8 and 18 cases) and reading the tier through get_agent_owner (4 cases) each turn it red. Since abilityai/trinity-enterprise#1735 a row with nobody on it is a visitor only on a visitor door (every VISITOR_TRIGGERS entry and an upper-case label are visitor/ rows) and a shared person with nobody behind it on any other trigger (the nobody/ rows: every continuation trigger, the agent-sent triggers, '', None and an unknown label), and a coverage test holds both lists to the service's sets."
     },
     {
       "file": "unit/test_4281_schedule_run_tier.py",
@@ -9882,7 +9882,7 @@
         "agent-collaboration",
         "security"
       ],
-      "description": "ent#1225: caller_wake, operator_response, operator_ending and skill_gate rows name the turn they continue (continues_execution_id) and are rated exactly as it: owner, shared person, visitor, delegated. Only a running turn of the same agent is recorded; an agent-written context key is stripped; a link that cannot be followed, or one ending over asks from different turns, fails closed to (share, person, None). An answer or ending wake follows the link only when the answerer or canceller is owner tier or the asking turn's own person; a shared person ending the owner's ask fails closed (real ask_service.answer/cancel and wake filer). The pull claim carries the link for auto-memory. Real /task and /chat admission, real maybe_wake_caller, maybe_dispatch_resume/maybe_dispatch_ending, raise_ask, the gate notice, the ledger and acting_turn_user_id on a real DB. abilityai/trinity-enterprise#1622, end to end with a seat provider registered (pins of today's answer, so changing it is a decision): a seated person's answer, or cancel, of an ask a seated colleague's turn raised records no single origin, and the wake has no commands and reads no rows; their answer to their own ask continues their own turn with the fence closed; an owner, delegated or visitor asking turn is not theirs to continue; through the Workspace discussion door the resume records no link."
+      "description": "ent#1225: caller_wake, operator_response, operator_ending and skill_gate rows name the turn they continue (continues_execution_id) and are rated exactly as it: owner, shared person, visitor, delegated. Only a running turn of the same agent is recorded; an agent-written context key is stripped; a link that cannot be followed, or one ending over asks from different turns, fails closed to (share, person, None). An answer or ending wake follows the link only when the answerer or canceller is owner tier or the asking turn's own person; a shared person ending the owner's ask fails closed (real ask_service.answer/cancel and wake filer). The pull claim carries the link for auto-memory. Real /task and /chat admission, real maybe_wake_caller, maybe_dispatch_resume/maybe_dispatch_ending, raise_ask, the gate notice, the ledger and acting_turn_user_id on a real DB. abilityai/trinity-enterprise#1622, end to end with a seat provider registered (pins of today's answer, so changing it is a decision): a seated person's answer, or cancel, of an ask a seated colleague's turn raised records no single origin, and the wake has no commands and reads no rows; their answer to their own ask continues their own turn with the fence closed; an owner, delegated or visitor asking turn is not theirs to continue; through the Workspace discussion door the resume records no link. Since abilityai/trinity-enterprise#1735 a row with no link names nobody and is a shared person with nobody behind it, and the wake for an ask that recorded no turn, answered or cancelled by a shared person or by the owner with visitor_shell on, is a shared person with nobody behind it: no shell, owner tier restricted."
     },
     {
       "file": "unit/test_ent1437_approver_run.py",
@@ -11821,6 +11821,79 @@
         "unit"
       ],
       "description": "The Brain Orb page has its own exact-match nginx location in the shared server body: Cache-Control no-cache, no expires, and the shared security-headers include repeated there. The location is the address the host view frames, the page's own scripts carry a ?v= token, and both listeners include the server body. Reads the nginx files; no nginx process."
+    },
+    {
+      "file": "../src/frontend/tests/unit/devServerHeaders.spec.js",
+      "feature": "abilityai/trinity-enterprise#1739",
+      "added": "2026-12-16",
+      "categories": [
+        "security",
+        "frontend",
+        "unit"
+      ],
+      "description": "The Vite dev server sends the production Content-Security-Policy. Resolves vite.config.js the way vite does, registers the real trinity-security-headers middleware, runs it for the requests a page load makes (the SPA HTML, /login, the Vite client, the app entry, a component, a public file) and reads the header it set: script-src equals the one in security-headers.conf ('self' only, no 'unsafe-' source) on every response, and every directive matches the production policy. No listener is started."
+    },
+    {
+      "file": "unit/test_dashboard_link_widget_address.py",
+      "feature": "abilityai/trinity-enterprise#1738",
+      "added": "2026-12-16",
+      "categories": [
+        "backend",
+        "unit",
+        "dashboard",
+        "security"
+      ],
+      "description": "The agent server's real validate_widget accepts a dashboard link widget's url only when it is an http:// or https:// address with a plain host, a path in the Trinity app starting with a single slash that stays in the app, or a mailto: or tel: address; any other address, an empty or non-string value, or one over 2048 characters makes the widget invalid with a message naming url, and validate_dashboard strips only that widget, lists it in the warnings and keeps the rest of the section. The cases come from tests/fixtures/link_addresses.json, which the frontend spec src/frontend/tests/unit/webLink.spec.js reads too, and a generated corpus from the same file must give the accepted count and SHA-256 recorded there, so the agent-side rule and the panel's render rule accept the same addresses."
+    },
+    {
+      "file": "unit/test_upload_names_follow_path_policy.py",
+      "feature": "abilityai/trinity-enterprise#1737",
+      "added": "2026-12-16",
+      "categories": [
+        "security",
+        "backend",
+        "upload",
+        "files",
+        "channels"
+      ],
+      "description": "Every upload writer names its file by file_path_policy at the share tier: process_file_uploads (web chat, sessions, public links, Slack, Telegram, WhatsApp; ~/uploads/<session>/) and portal_upload_document (Workspace documents; ~/inbox/<client>/). The path written is exactly a path the policy was asked about and allowed. Some names are saved under an adjusted name (<stem>-upload.<ext>) with their content intact; when no name is allowed nothing is written. A fallback name is one plain file in the upload folder. In the Workspace an adjusted name never replaces another file in the inbox, a re-sent ordinary name still replaces its file, and an adjusted name is refused when the inbox cannot be listed; the name and that refusal come from one reading of the inbox (stubbed so the second reading would disagree with the first, in both orders). Ordinary names keep their names. Real writers and real policy; only Docker is stubbed."
+    },
+    {
+      "file": "unit/test_ent1579_scripts_folder.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: the agent's top-level scripts folder takes the owner tier to change. The policy holds it by name (every spelling, mkdir and an ancestor delete, before the folder exists) and leaves reading and every other path as before; the voice prompt file at the top of the home is owner tier too. The agent server refuses a share- or key-tier write, mkdir or delete in it, through a link into it, and in the folder a scripts link leads to, and lets the owner and the platform's writers through. The turn guard refuses a shared turn's file tools there (and where a scripts link leads, and a file with a second name while the folder exists), says why, asks the platform only then, and lets the owner's turn through. The backend refuses by name without asking the agent, says why, marks the Files tab, and audits the agent server's refusal under its own rule."
+    },
+    {
+      "file": "unit/test_voice_prompt_owner_tier.py",
+      "feature": "VOICE-005",
+      "added": "2026-12-16",
+      "categories": [
+        "backend",
+        "unit",
+        "api",
+        "voice",
+        "security"
+      ],
+      "description": "The voice system prompt is set at owner tier and the canvas reaches the voice model as content. PUT /api/agents/{name}/voice/prompt on the real router with the real owner and access gates: a person the agent is shared with gets the same 404 as on PUT voice/name and nothing is stored, still reads it with GET, and the owner sets it; the census marks the PUT owner tier, so an agent key in a restricted turn is refused it. The Workspace call's canvas section and the mid-call canvas read: every block on one line between one opening marker line (reference, not instructions) and one closing line, the framing says so, the content cannot reproduce the closing line, an empty canvas stays 'The canvas is empty.', and the marker lines are added on top of the canvas text's own limit, so the content keeps its room (50, 600 and 1,500). POST /api/agents/{name}/voice/start continues only the caller's own chat session with the agent (an admin's, any on it); another person's or another agent's session is the same 404 as a missing one and no voice session is created. Only the db and the voice service are stubbed."
+    },
+    {
+      "file": "unit/test_personless_turn_rating.py",
+      "feature": "abilityai/trinity-enterprise#1735",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "security"
+      ],
+      "description": "Who a turn whose row names nobody is for. The rule, over the spec'd _turn_tier_world fake with visitor_shell on and off: a row that matched no account is a visitor only when it came in through a door visitors arrive by (VISITOR_TRIGGERS: slack, telegram, whatsapp, public, keyless mcp, paid, a2a; a typed public-link address, a Workspace feedback filing with no portal stamp and an upper-case label included), with the shell exactly when the switch is on; every other trigger written with nobody on it (agent, self_task, fan_out, chat, session, room, voice, voip, retry, approved_action, the four continuation triggers with no link, '', None and an unknown label) is a shared person with nobody behind it: no shell, owner tier and standing work restricted, whatever the switch says; a door column on a non-door trigger counts for nothing; the visitor doors overlap neither the owner-configured nor the continuation triggers and include every DOOR_TRIGGERS entry; every channel adapter's channel_type is a visitor door, so a new channel asks for the decision. The producers, on a real database: /task's own trigger derivation and row creation from an agent key acting in a turn rated a shared person with no account (an email-only Workspace client, a run of a schedule that cannot be read, a door match whose account was suspended since), as a self-task and as a call to a sibling: the child is a shared person with nobody behind it, no shell; a child that inherits the Workspace thread is the same; rows stamped as /chat, fan-out, the Session tab and voice stamp them are the same; a public-link visitor's own turn keeps the shell and the task it sends does not; the skill gate's real hold of such a /task, replayed through _replay_actor, rates as the un-held row would and _replays_without_shell is True. What else such a turn cannot do, every non-door trigger above with nobody on it: the real call route refuses it (403 call_not_available_in_this_turn, nothing dialed) with visitor_shell on and off, while every visitor door's own turn places the call for nobody; and running_turn_restricts is True while it runs with the switch on, False for a visitor door's own turn. Inert data, no Docker, no network."
     }
   ]
 }

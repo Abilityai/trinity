@@ -294,11 +294,13 @@ def test_an_owner_turn_or_no_turn_dispatches_as_before(run):
     assert t.turn_origin_email(dep.db, principal, "owner@example.com") == "owner@example.com"
 
 
-def test_a_child_of_a_visitor_turn_rates_as_a_visitor_not_the_owner():
-    """`self_task` left the owner-configured list: a no-user self-task is a visitor's."""
+def test_a_child_with_nobody_on_it_is_not_the_owners():
+    """`self_task` left the owner-configured list: a no-user self-task (a
+    visitor's, or a person's with no account) is a shared person with nobody
+    behind it."""
     from services import turn_tier_service as t
     EXECUTIONS["e-child"] = SimpleNamespace(agent_name=AGENT, source_user_id=None, triggered_by="self_task")
-    assert t.turn_actor(dep.db, AGENT, "e-child") == ("share", "visitor", None)
+    assert t.turn_actor(dep.db, AGENT, "e-child") == ("share", "person", None)
 
 
 def test_no_row_is_stamped_with_the_bare_caller_id():
