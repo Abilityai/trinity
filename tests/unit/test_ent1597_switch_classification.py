@@ -249,7 +249,7 @@ def test_chat_classifies_before_auth_and_billing():
 
 
 @pytest.mark.asyncio
-async def test_chat_answers_400_and_never_switches():
+async def test_chat_answers_400_and_never_switches(monkeypatch):
     from services.chat_execution_service import (
         ERROR_CODE_HEADER,
         ChatDispatchError,
@@ -259,9 +259,9 @@ async def test_chat_answers_400_and_never_switches():
     switch = AsyncMock(return_value={"new_subscription": "sub-b"})
     fake = SimpleNamespace(handle_subscription_failure=switch,
                            is_auth_failure=failure_classifier.is_auth_failure)
-    with patch.dict("sys.modules", {"services.subscription_auto_switch": fake}):
-        with pytest.raises(ChatDispatchError) as exc:
-            await _apply_sub003_autoswitch("agent1", TAGGED, 400, response=_typed(400, TAGGED))
+    monkeypatch.setitem(sys.modules, "services.subscription_auto_switch", fake)
+    with pytest.raises(ChatDispatchError) as exc:
+        await _apply_sub003_autoswitch("agent1", TAGGED, 400, response=_typed(400, TAGGED))
     switch.assert_not_awaited()
     assert exc.value.status_code == 400
     assert exc.value.headers == {ERROR_CODE_HEADER: "model_source_refused"}
