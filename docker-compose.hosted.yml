@@ -278,6 +278,11 @@ services:
       # Prod compose launches standalone (no base merge / env_file), so wire it here too.
       - SKILLS_RECONCILE_MAX_REMOVALS=${SKILLS_RECONCILE_MAX_REMOVALS:-10}   # per-agent blast-radius cap
       - SKILLS_FLEET_INJECT_CONCURRENCY=${SKILLS_FLEET_INJECT_CONCURRENCY:-5}  # parallel agents per sweep
+      # Script playbooks (#1512): scripts run at once across the fleet. Resolved
+      # Settings row (script_runner_pool_size) -> this variable -> 8, read when the
+      # runner starts. Empty default like the ent#671 fallbacks: unset reaches the
+      # container unset and the code default answers.
+      - SCRIPT_RUNNER_POOL_SIZE=${SCRIPT_RUNNER_POOL_SIZE:-}  # 1-64; restart to apply
       # Public webhook trigger hardening (#1023, #1424) — 60s windows fixed in code.
       # Prod compose launches standalone (no base merge / env_file), so wire it here too.
       - WEBHOOK_RATE_LIMIT=${WEBHOOK_RATE_LIMIT:-10}             # triggers per token per 60s

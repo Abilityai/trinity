@@ -82,6 +82,15 @@ const features = [
     entitlement: 'audit',
     soon: false,
   },
+  {
+    id: 'workflows',
+    title: 'Workflows',
+    icon: '🔀',
+    description: 'Steps that run one after another across your agents, with approvals where a person decides.',
+    route: '/enterprise/workflows',
+    entitlement: 'workflow_runs',
+    soon: false,
+  },
 ]
 
 const cards = computed(() =>
