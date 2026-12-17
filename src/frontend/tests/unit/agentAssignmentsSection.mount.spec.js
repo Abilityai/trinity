@@ -118,7 +118,9 @@ describe('what an admin sees', () => {
     roster = { agent_name: AGENT, assignments: [], mine: null, primary: null }
     const w = render()
     await flushPromises()
-    expect(q(w, 'assignments-no-primary').text()).toContain('nowhere to go')
+    // trinity-enterprise#1626: with no primary, asks go to the owner.
+    expect(q(w, 'assignments-no-primary').text()).toBe(
+      "This agent has no primary. Its asks go to the owner, and skills that need the primary's approval can't run.")
     expect(q(w, 'assignments-empty').text()).toContain('Add the person this agent coaches first.')
     expect(q(w, 'assignments-seat').text()).toBe('No seat yet')
   })
@@ -159,12 +161,16 @@ describe('writes', () => {
     expect(api.patch).toHaveBeenCalledWith(`/api/enterprise/assignments/agents/${AGENT}/a2`, { kind: 'viewer' })
   })
 
-  it('removes a stakeholder', async () => {
+  it('removes a stakeholder, after the confirm (trinity-enterprise#1626)', async () => {
     const w = render()
     await flushPromises()
     await w.find('[data-testid="assignment-row"] [data-testid="assignment-remove"]').trigger('click')
     await flushPromises()
+    expect(api.delete).not.toHaveBeenCalled()
+    document.body.querySelector('[data-testid="confirm-dialog-confirm"]').click()
+    await flushPromises()
     expect(api.delete).toHaveBeenCalledWith(`/api/enterprise/assignments/agents/${AGENT}/a2`)
+    w.unmount()
   })
 })
 
@@ -253,7 +259,7 @@ describe('who cannot change it', () => {
     expect(q(w, 'assignment-kind').exists()).toBe(false)
     expect(q(w, 'assignment-remove').exists()).toBe(false)
     expect(q(w, 'assignment-replace').exists()).toBe(false)
-    expect(q(w, 'assignments-readonly-note').text()).toBe('Only an instance admin can change who this agent serves.')
+    expect(q(w, 'assignments-readonly-note').text()).toBe("Only the agent's owner or an instance admin can change who this agent serves.")
     expect(api.get).not.toHaveBeenCalledWith('/api/users')
   })
 

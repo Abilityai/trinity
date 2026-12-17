@@ -11612,6 +11612,57 @@
         "unit"
       ],
       "description": "OpenCode turns keep a byte-stable system prompt for the provider prompt cache. Drives the real composer and execute_headless with a stub Popen and reads the instruction bytes from the descriptor the child is handed: two turns with different execution ids, people and times give identical bytes at the same /proc/self/fd/3 path; a changed caller prompt changes them; parallel turns each read their own sealed memfd; a resumed session still gets its own Execution Context block in the message; a --command turn keeps the block in the instructions; text in the block cannot close it; the caller prompt cannot place the marker; Claude/Codex/Gemini composition unchanged."
+    },
+    {
+      "file": "unit/test_dashboard_link_widget_address.py",
+      "feature": "abilityai/trinity-enterprise#1738",
+      "added": "2026-12-16",
+      "categories": [
+        "backend",
+        "unit",
+        "dashboard",
+        "security"
+      ],
+      "description": "The agent server's real validate_widget accepts a dashboard link widget's url only when it is an http:// or https:// address with a plain host, a path in the Trinity app starting with a single slash that stays in the app, or a mailto: or tel: address; any other address, an empty or non-string value, or one over 2048 characters makes the widget invalid with a message naming url, and validate_dashboard strips only that widget, lists it in the warnings and keeps the rest of the section. The cases come from tests/fixtures/link_addresses.json, which the frontend spec src/frontend/tests/unit/webLink.spec.js reads too, and a generated corpus from the same file must give the accepted count and SHA-256 recorded there, so the agent-side rule and the panel's render rule accept the same addresses."
+    },
+    {
+      "file": "unit/test_upload_names_follow_path_policy.py",
+      "feature": "abilityai/trinity-enterprise#1737",
+      "added": "2026-12-16",
+      "categories": [
+        "security",
+        "backend",
+        "upload",
+        "files",
+        "channels"
+      ],
+      "description": "Every upload writer names its file by file_path_policy at the share tier: process_file_uploads (web chat, sessions, public links, Slack, Telegram, WhatsApp; ~/uploads/<session>/) and portal_upload_document (Workspace documents; ~/inbox/<client>/). The path written is exactly a path the policy was asked about and allowed. Some names are saved under an adjusted name (<stem>-upload.<ext>) with their content intact; when no name is allowed nothing is written. A fallback name is one plain file in the upload folder. In the Workspace an adjusted name never replaces another file in the inbox, a re-sent ordinary name still replaces its file, and an adjusted name is refused when the inbox cannot be listed; the name and that refusal come from one reading of the inbox (stubbed so the second reading would disagree with the first, in both orders). Ordinary names keep their names. Real writers and real policy; only Docker is stubbed."
+    },
+    {
+      "file": "unit/test_ent1579_scripts_folder.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: the agent's top-level scripts folder takes the owner tier to change. The policy holds it by name (every spelling, mkdir and an ancestor delete, before the folder exists) and leaves reading and every other path as before; the voice prompt file at the top of the home is owner tier too. The agent server refuses a share- or key-tier write, mkdir or delete in it, through a link into it, and in the folder a scripts link leads to, and lets the owner and the platform's writers through. The turn guard refuses a shared turn's file tools there (and where a scripts link leads, and a file with a second name while the folder exists), says why, asks the platform only then, and lets the owner's turn through. The backend refuses by name without asking the agent, says why, marks the Files tab, and audits the agent server's refusal under its own rule."
+    },
+    {
+      "file": "unit/test_voice_prompt_owner_tier.py",
+      "feature": "VOICE-005",
+      "added": "2026-12-16",
+      "categories": [
+        "backend",
+        "unit",
+        "api",
+        "voice",
+        "security"
+      ],
+      "description": "The voice system prompt is set at owner tier and the canvas reaches the voice model as content. PUT /api/agents/{name}/voice/prompt on the real router with the real owner and access gates: a person the agent is shared with gets the same 404 as on PUT voice/name and nothing is stored, still reads it with GET, and the owner sets it; the census marks the PUT owner tier, so an agent key in a restricted turn is refused it. The Workspace call's canvas section and the mid-call canvas read: every block on one line between one opening marker line (reference, not instructions) and one closing line, the framing says so, the content cannot reproduce the closing line, an empty canvas stays 'The canvas is empty.', and the marker lines are added on top of the canvas text's own limit, so the content keeps its room (50, 600 and 1,500). POST /api/agents/{name}/voice/start continues only the caller's own chat session with the agent (an admin's, any on it); another person's or another agent's session is the same 404 as a missing one and no voice session is created. Only the db and the voice service are stubbed."
     }
   ]
 }

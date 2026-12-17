@@ -838,7 +838,8 @@ ChannelMessageRouter.handle_message()
     |     |- Size validation (TOCTOU)
     |     |- Magic-byte MIME validation (if available)
     |     |- sanitize_filename: NFKC + basename + safe-char regex +
-    |     |    200-char truncation + collision dedup (-1, -2, …)
+    |     |    200-char truncation + collision dedup (-1, -2, …) +
+    |     |    path policy (some names -> <stem>-upload.<ext>)
     |     |- container_put_archive → /home/developer/uploads/{session}/{name}
     |     |- Audit log (includes uploader and dest_path)
     |     |- Inject "[File uploaded by {uploader}]: {name} ({size}) saved to {path}"
@@ -872,12 +873,15 @@ the Slack pattern).
    fullwidth `．．／`) cannot survive `os.path.basename`.
 2. **`os.path.basename`** — strips any leading directory components.
 3. **Safe-char regex** — replaces anything outside `\w.\-()` with `_`.
-4. **Empty/dot-only fallback** — defaults to `file_{file_id}`.
+4. **Empty/dot-only fallback** — defaults to `file_{file_id}`, the id reduced to the same safe characters.
 5. **200-char truncation** — preserves the extension when possible
    (`stem[:keep].ext`) so file type stays detectable.
 6. **Collision dedup** — appends `-1`, `-2`, … before the extension when
    the sanitized name is already in the per-message set. Each
    `_handle_file_uploads` call gets a fresh `used_names` set.
+7. **Path policy** — `upload_name` asks `file_path_policy.decide(SHARE, WRITE, …)` about the
+   final name in the session folder; some names are saved as `<stem>-upload.<ext>`, and when
+   no name is allowed the file is not saved and the agent is told.
 
 **Chat injection format** (every channel, not just Telegram):
 - Successful file: `[File uploaded by {uploader}]: {filename} ({size}) saved to {dest_path}`
