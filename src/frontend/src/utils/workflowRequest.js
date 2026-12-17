@@ -50,3 +50,20 @@ export function workflowRunPath(ask) {
 export function canOpenWorkflowRun(role) {
   return typeof role === 'string' && role !== '' && role !== 'user'
 }
+
+/**
+ * trinity-enterprise#1749 follow-up — the sentence a workflow approval request
+ * holds for the one person who cannot approve it (the run's starter, when the
+ * step it releases cannot be undone), or null. The platform names that person
+ * (`not_approvable_by`) and writes the words (`not_approvable_text`); the
+ * request's own text is one text for every addressee, so this is how that one
+ * person is told before they press anything. The server still refuses an
+ * approval from them; this only says so first.
+ */
+export function workflowStarterNotice(ask, viewerEmail) {
+  if (!isWorkflowRequest(ask) || ask.proposal.kind !== 'workflow_approval') return null
+  const { not_approvable_by: who, not_approvable_text: text } = ask.proposal
+  if (typeof who !== 'string' || typeof text !== 'string' || !who || !text) return null
+  if (typeof viewerEmail !== 'string' || who.toLowerCase() !== viewerEmail.trim().toLowerCase()) return null
+  return text
+}
