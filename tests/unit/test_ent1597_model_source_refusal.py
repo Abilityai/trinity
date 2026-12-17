@@ -229,7 +229,7 @@ _RETRY_429 = dict(_RETRY_401, error_status=429, error="rate_limit")
 
 
 @pytest.fixture
-def shim(tmp_path, monkeypatch):
+def shim(tmp_path, monkeypatch, no_orphan_sweep):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     exe = bin_dir / "claude"
