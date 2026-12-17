@@ -11654,6 +11654,28 @@
       "description": "The voice system prompt is set at owner tier and the canvas reaches the voice model as content. PUT /api/agents/{name}/voice/prompt on the real router with the real owner and access gates: a person the agent is shared with gets the same 404 as on PUT voice/name and nothing is stored, still reads it with GET, and the owner sets it; the census marks the PUT owner tier, so an agent key in a restricted turn is refused it. The Workspace call's canvas section and the mid-call canvas read: every block on one line between one opening marker line (reference, not instructions) and one closing line, the framing says so, the content cannot reproduce the closing line, an empty canvas stays 'The canvas is empty.', and the marker lines are added on top of the canvas text's own limit, so the content keeps its room (50, 600 and 1,500). POST /api/agents/{name}/voice/start continues only the caller's own chat session with the agent (an admin's, any on it); another person's or another agent's session is the same 404 as a missing one and no voice session is created. Only the db and the voice service are stubbed."
     },
     {
+      "file": "unit/test_5297_sibling_signal_guard.py",
+      "feature": "#5297",
+      "added": "2026-12-17",
+      "categories": [
+        "testing",
+        "reliability",
+        "agent-runtime"
+      ],
+      "description": "#5297: the unit suite's signal guard refuses a signal to a sibling process in its own cgroup. A decoy started outside pytest's descent with no session token survives os.kill, os.killpg and the real kill_cgroup_orphans; a process the test started stays killable after it detaches (new session, parent gone, explicit env=)."
+    },
+    {
+      "file": "unit/test_5297_second_look.py",
+      "feature": "#5297",
+      "added": "2026-12-17",
+      "categories": [
+        "testing",
+        "reliability",
+        "agent-runtime"
+      ],
+      "description": "#5297: before refusing a signal the guard reads the members again for at most 500 ms and refuses only if a member that fails the rule is still there. A member that vanishes or turns zombie on the second look is allowed; a sibling that stays is refused with nothing delivered; a reused pid (same pid, new start time) is judged afresh and refused; patching time.sleep/time.monotonic changes nothing. /proc faked, real killers replaced by recorders."
+    },
+    {
       "file": "unit/test_personless_turn_rating.py",
       "feature": "abilityai/trinity-enterprise#1735",
       "added": "2026-12-17",
