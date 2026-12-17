@@ -79,7 +79,7 @@ describe('the heading never shows a name only the model supplied (Must 4)', () =
 })
 
 describe('run-time workflow tools never quote a name the model sent (item 9, ruled)', () => {
-  for (const tool of ['start_workflow_run', 'cancel_workflow_run', 'retry_workflow_step', 'set_workflow_limits', 'record_workflow_step_output']) {
+  for (const tool of ['start_workflow_run', 'cancel_workflow_run', 'retry_workflow_step', 'set_workflow_limits', 'record_workflow_step_output', 'approve_workflow_step', 'reject_workflow_step']) {
     it(tool, () => {
       const { sentence } = toolCopy({ action: 'tool', tool, args: { workflow_id: 'w1', run_id: 'r1', name: 'Payroll export' } })
       expect(sentence).not.toContain('Payroll export')
