@@ -617,6 +617,16 @@ _OPENCODE_RUNTIMES = frozenset({"opencode"})
 # An older agent image that does not split leaves the marker in the system
 # prompt, where it is an inert HTML comment.
 TURN_CONTEXT_MARKER = "<!-- trinity:turn-context -->"
+
+
+def without_turn_context_marker(text: str) -> str:
+    """``text`` with no marker left in it. Removed until none is left, because
+    removing one copy can join the text around it into another."""
+    while TURN_CONTEXT_MARKER in text:
+        text = text.replace(TURN_CONTEXT_MARKER, "")
+    return text
+
+
 _OPENCODE_MCP_PREFIX = "trinity_"
 
 _OPENCODE_MCP_ORIENTATION = (
@@ -1583,13 +1593,13 @@ def compose_system_prompt(
     if caller_prompt and caller_prompt.strip():
         # The marker is the platform's alone: a caller prompt (custom
         # instructions, per-user memory) can never place one.
-        parts.append(caller_prompt.strip().replace(TURN_CONTEXT_MARKER, ""))
+        parts.append(without_turn_context_marker(caller_prompt.strip()))
 
     composed = "\n\n".join(parts)
     if turn_context:
         composed += (
             "\n\n" + TURN_CONTEXT_MARKER + "\n"
-            + turn_context.replace(TURN_CONTEXT_MARKER, "")
+            + without_turn_context_marker(turn_context)
         )
     return composed
 

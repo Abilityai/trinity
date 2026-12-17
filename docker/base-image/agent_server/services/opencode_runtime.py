@@ -82,6 +82,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -236,6 +237,18 @@ _MIN_RETRY_BUDGET_SEC = 90
 #: Single greppable token for every retry line and for the give-up detail.
 #: Counting these per host is how F6 stops being invisible in the ledger.
 STALL_RETRY_MARKER = "[OpenCode][STALL-RETRY]"
+
+
+class OpenCodeInstructionsError(RuntimeError):
+    """This turn's instructions could not be sealed in memory (#5156).
+
+    The turn is refused, never run without them: its config names the
+    descriptor, so a child started without it would have no platform prompt.
+    """
+
+
+#: Fixed words for the 5xx detail (#4284: no exception text in a 5xx).
+INSTRUCTIONS_UNAVAILABLE_DETAIL = "OpenCode could not prepare this turn's instructions"
 
 
 class OpenCodeStallError(RuntimeError):
@@ -429,23 +442,62 @@ TURN_CONTEXT_NOTE = (
 # immutable once sealed even to the same uid, and nothing on disk.
 INSTRUCTIONS_FD = 3
 INSTRUCTIONS_FD_PATH = f"/proc/self/fd/{INSTRUCTIONS_FD}"
-# dash rejects a multi-digit source in `3<&N`; bash does not.
-_FD_WRAPPER = ("/bin/bash", "-c", 'exec 3<&"$0" && exec "$@"')
+# Places the descriptor at fd 3, closes the source copy and execs OpenCode with
+# exactly the environment it was given. The spawn env carries the agent-writable
+# `.env`, so the wrapper must take nothing from it: no shell (a shell reads
+# functions, options and start-up files from its environment), and Python in
+# isolated mode without `site` (no PYTHON* variable, no user site-packages).
+# The environment is passed on from /proc/self/environ, as received, because
+# the interpreter may add a locale variable to its own copy at start-up.
+_FD_WRAPPER_CODE = (
+    "import os, sys\n"
+    "src = int(sys.argv[1])\n"
+    f"if src != {INSTRUCTIONS_FD}:\n"
+    f"    os.dup2(src, {INSTRUCTIONS_FD})\n"
+    "    os.close(src)\n"
+    f"os.set_inheritable({INSTRUCTIONS_FD}, True)\n"
+    "with open('/proc/self/environ', 'rb') as fh:\n"
+    "    env = dict(i.split(b'=', 1) for i in fh.read().split(b'\\0') if b'=' in i)\n"
+    "os.execvpe(sys.argv[2], sys.argv[2:], env)\n"
+)
+
+
+def _fd_wrapper() -> tuple[str, ...]:
+    return (sys.executable or "/usr/local/bin/python3", "-I", "-S", "-c", _FD_WRAPPER_CODE)
+
+
+def _without_marker(text: str) -> str:
+    # Until none is left: removing one copy can join the text around it into another.
+    while TURN_CONTEXT_MARKER in text:
+        text = text.replace(TURN_CONTEXT_MARKER, "")
+    return text
 
 
 def split_turn_context(system_prompt: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
-    """``(instructions, turn_context)`` — split at the FIRST marker.
+    """``(instructions, turn_context)`` — split at the LAST marker.
 
-    Splitting at the first marker can only move text OUT of the system prompt
-    (demote it), never into it, so a marker smuggled into later text gains
-    nothing. No marker (older backend, Execution Context off) → unchanged.
+    The backend appends its marker after everything else, so only what follows
+    the last one is the platform's block; text before it (a caller prompt) is
+    never moved into the block, whatever it contains. No marker (older backend,
+    Execution Context off) → unchanged.
     """
     if not system_prompt or TURN_CONTEXT_MARKER not in system_prompt:
         return system_prompt, None
-    head, _, tail = system_prompt.partition(TURN_CONTEXT_MARKER)
-    head = head.rstrip()
-    tail = tail.replace(TURN_CONTEXT_MARKER, "").strip()
+    head, _, tail = system_prompt.rpartition(TURN_CONTEXT_MARKER)
+    head = _without_marker(head).rstrip()
+    tail = tail.strip()
     return (head or None), (tail or None)
+
+
+# The block's tags in any spelling a reader could take for them (case, spaces,
+# attributes).
+_TURN_CONTEXT_TAG = re.compile(r"(<\s*/?\s*trinity-turn-context)(?![\w-])", re.IGNORECASE)
+
+
+def _neutralise_tags(text: str) -> str:
+    """``text`` with the block's opening and closing tags broken by a zero-width
+    space, so it can neither close the block nor look like it."""
+    return _TURN_CONTEXT_TAG.sub("\\1\u200b", text)
 
 
 def stable_instructions(system_prompt: Optional[str], *, command_turn: bool = False) -> Optional[str]:
@@ -468,27 +520,29 @@ def with_turn_context(system_prompt: Optional[str], message: str, *, command_tur
     _, tail = split_turn_context(system_prompt)
     if tail is None or command_turn:
         return message
-    # Text a person or an agent wrote can sit inside the block (an ask title):
-    # it must not be able to close the block early or open a second one.
-    safe = tail.replace(_TURN_CONTEXT_CLOSE, "</trinity-turn-context\u200b>").replace(
-        _TURN_CONTEXT_OPEN, "<trinity-turn-context\u200b>"
-    )
-    block = f"{_TURN_CONTEXT_OPEN}\n{safe}\n{_TURN_CONTEXT_CLOSE}"
-    return f"{block}\n\n{message}" if message else block
+    # Text a person or an agent wrote can sit inside the block (an ask title)
+    # and makes up the message: neither can close the block early, open a
+    # second one, or show the model the tags it is told mark the platform's.
+    block = f"{_TURN_CONTEXT_OPEN}\n{_neutralise_tags(tail)}\n{_TURN_CONTEXT_CLOSE}"
+    return f"{block}\n\n{_neutralise_tags(message)}" if message else block
+
+
+# Linux kernel ABI values (include/uapi/linux/fcntl.h, linux/memfd.h). Some
+# Python builds do not export the seal constants, and keying on their presence
+# would switch sealing off without a word.
+_F_ADD_SEALS = 1033  # F_LINUX_SPECIFIC_BASE + 9
+_F_SEAL_SEAL, _F_SEAL_SHRINK, _F_SEAL_GROW, _F_SEAL_WRITE = 0x1, 0x2, 0x4, 0x8
+_MFD_CLOEXEC, _MFD_ALLOW_SEALING = 0x1, 0x2
 
 
 def memfd_supported() -> bool:
     """Sealed memfds exist here (Linux). Elsewhere the turn file is used."""
-    try:
-        import fcntl
-    except ImportError:  # pragma: no cover — non-POSIX
-        return False
-    return hasattr(os, "memfd_create") and hasattr(fcntl, "F_ADD_SEALS")
+    return sys.platform.startswith("linux") and hasattr(os, "memfd_create")
 
 
 def sealed_instructions_fd(text: str) -> Optional[int]:
-    """A sealed, close-on-exec memfd holding ``text``, or None when one could
-    not be made."""
+    """A sealed, close-on-exec memfd holding ``text``; None where memfds do not
+    exist. :class:`OpenCodeInstructionsError` when one could not be made."""
     if not memfd_supported():
         return None
     import fcntl
@@ -496,28 +550,31 @@ def sealed_instructions_fd(text: str) -> Optional[int]:
 
     fd = -1
     try:
-        fd = create("trinity-instructions", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+        fd = create(
+            "trinity-instructions",
+            getattr(os, "MFD_CLOEXEC", _MFD_CLOEXEC)
+            | getattr(os, "MFD_ALLOW_SEALING", _MFD_ALLOW_SEALING),
+        )
         data = text.encode("utf-8")
         view = memoryview(data)
         while view:
             view = view[os.write(fd, view):]
         fcntl.fcntl(
-            fd, fcntl.F_ADD_SEALS,
-            fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL,
+            fd, getattr(fcntl, "F_ADD_SEALS", _F_ADD_SEALS),
+            _F_SEAL_WRITE | _F_SEAL_GROW | _F_SEAL_SHRINK | _F_SEAL_SEAL,
         )
         return fd
     except OSError as exc:
-        logger.warning("[OpenCode] sealed instructions unavailable (%s); using the turn file", exc)
         if fd >= 0:
             os.close(fd)
-        return None
+        raise OpenCodeInstructionsError(f"instructions could not be sealed ({exc})") from exc
 
 
 def with_instructions_fd(cmd: List[str], fd: Optional[int]) -> List[str]:
     """``cmd`` run with ``fd`` placed at :data:`INSTRUCTIONS_FD` in the child."""
     if fd is None:
         return cmd
-    return [*_FD_WRAPPER, str(fd), *cmd]
+    return [*_fd_wrapper(), str(fd), *cmd]
 
 
 def _prepare_turn_config(
@@ -1684,11 +1741,19 @@ class OpenCodeRuntime(AgentRuntime):
         # execution.
         instructions_fd: Optional[int] = None
         if instructions_path:
-            instructions_fd = sealed_instructions_fd(instructions_text or "")
-            if instructions_fd is None:
-                # Fail closed: the config names the descriptor, so a turn
-                # spawned without it would run with no platform prompt.
-                raise RuntimeError("OpenCode instructions could not be sealed for this turn")
+            # Fail closed: the config names the descriptor, so a turn spawned
+            # without it would run with no platform prompt.
+            try:
+                instructions_fd = sealed_instructions_fd(instructions_text or "")
+                if instructions_fd is None:
+                    raise OpenCodeInstructionsError("instructions could not be sealed (no memfd)")
+            except OpenCodeInstructionsError as exc:
+                logger.error(
+                    "[OpenCode] this turn's %s; the turn is refused execution_id=%s",
+                    exc, execution_id,
+                )
+                _cleanup_turn_dir(turn_dir)
+                raise
         try:
             process = subprocess.Popen(
                 with_instructions_fd(cmd, instructions_fd),
@@ -2132,6 +2197,8 @@ class OpenCodeRuntime(AgentRuntime):
                 raise HTTPException(status_code=400, detail=str(exc))
             except OpenCodeProviderConfigError as exc:
                 raise HTTPException(status_code=400, detail=str(exc))
+            except OpenCodeInstructionsError:
+                raise HTTPException(status_code=500, detail=INSTRUCTIONS_UNAVAILABLE_DETAIL)
             except HTTPException:
                 raise
             except TimeoutError as exc:
@@ -2196,6 +2263,8 @@ class OpenCodeRuntime(AgentRuntime):
             # 400 with the reason text, so the execution's `error` names
             # OPENCODE_OLLAMA_BASE_URL instead of carrying an `err_*` ref.
             raise HTTPException(status_code=400, detail=str(exc))
+        except OpenCodeInstructionsError:
+            raise HTTPException(status_code=500, detail=INSTRUCTIONS_UNAVAILABLE_DETAIL)
         except HTTPException:
             raise
         except TimeoutError as exc:
@@ -2293,6 +2362,8 @@ class OpenCodeRuntime(AgentRuntime):
             # 400 with the reason text, so the execution's `error` names
             # OPENCODE_OLLAMA_BASE_URL instead of carrying an `err_*` ref.
             raise HTTPException(status_code=400, detail=str(exc))
+        except OpenCodeInstructionsError:
+            raise HTTPException(status_code=500, detail=INSTRUCTIONS_UNAVAILABLE_DETAIL)
         except HTTPException:
             raise
         except TimeoutError as exc:

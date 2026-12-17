@@ -87,6 +87,7 @@ from services.platform_prompt_service import (
     compose_system_prompt,
     get_platform_system_prompt,
     is_execution_context_enabled,
+    without_turn_context_marker,
 )
 from db.write_params import ExecutionResult, TaskExecutionFields
 from db.skill_gate_requests import APPROVED_RUN_STATES
@@ -2709,8 +2710,10 @@ class TaskExecutionService:
             platform_prompt = get_platform_system_prompt(
                 runtime=agent_runtime, model=model
             )
+            # #5156: the turn-context marker is the platform's alone, here too.
             effective_system_prompt = (
-                platform_prompt + "\n\n" + system_prompt if system_prompt else platform_prompt
+                platform_prompt + "\n\n" + without_turn_context_marker(system_prompt)
+                if system_prompt else platform_prompt
             )
 
         return effective_system_prompt
