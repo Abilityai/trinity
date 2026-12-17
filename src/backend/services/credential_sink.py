@@ -19,9 +19,9 @@ agent untouched:
 
 1. the NAME re-checked against the ask policy (a file-channel row validated
    nothing; `set_env_value(..., ask_rule=True)`, which every credential ask's
-   answer passes) or, for a person who manages the agent filling its field
-   directly (no `ask_rule`: the edition's assistant panel), against the
-   owner's own fill rule, which refuses only what the platform writes or the
+   answer passes) or, for the edition's assistant panel (no `ask_rule`: the
+   platform's assistant proposes the name and a person who manages the agent
+   types the value), against the owner's own fill rule, which refuses only what the platform writes or the
    agent does not read (`credential_ask_policy.credential_name_problem`); and
    the value checked (`invalid_value`: empty, below the scrub's
    identity floor, over `VALUE_MAX_BYTES`, or carrying a line break — the
@@ -365,10 +365,11 @@ async def set_env_value(
 
     ``ask_rule=True`` for the answer to an agent's credential ask: the name is
     held to the ask rule (`credential_ask_policy.ask_name_problem`), with the
-    agent's runtime read before the write. Without it, the call is a person who
-    manages the agent filling its field directly (the edition's assistant
-    panel, which checks that person first), held to the rule that fill has
-    always had (`credential_name_problem`), and the runtime is not read. Every
+    agent's runtime read before the write. Without it, the call is the
+    edition's assistant panel's credential card (the platform's assistant
+    proposes the name; a person who manages the agent, whom the panel checks
+    first, types the value), held to the rule that card has always had
+    (`credential_name_problem`), and the runtime is not read. Every
     call in this tree passes ``ask_rule=True`` (pinned by test).
 
     With a ``destination`` (trinity-enterprise#1109, #1158) the value is

@@ -366,9 +366,10 @@ AES-256-GCM envelopes. What changed is how git *reads* one.
     practice a model list can be filled from an ask and a number or a yes/no
     setting cannot: the owner sets those. The
     same rule holds when the ask is answered and on the receiving side of a
-    delivery (`mode: "merge"`). It is the ask's rule only: a person who
-    manages the agent filling one of its variables directly (the assistant
-    panel's credential card) keeps the rule that fill had before, refusing
+    delivery (`mode: "merge"`). It is the ask's rule only: the assistant
+    panel's credential card (the platform's assistant proposes the variable's
+    name and a person who manages the agent types the value) keeps the rule
+    that card had before, refusing
     only a name the platform writes into every agent or one the agent does
     not take from its `.env` (`credential_ask_policy.credential_name_problem`;
     the ask's is `ask_name_problem`, never looser), and the runtime is not

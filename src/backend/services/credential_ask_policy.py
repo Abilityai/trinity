@@ -22,13 +22,14 @@ own code, from what the backend writes into an agent's environment, and from
 the programs the image pins.
 
 Two callers, two rules. An agent's credential ask is held to
-`ask_name_problem`. A person who manages the agent filling one of its
-variables directly (the edition's assistant panel calls the sink's
-`set_env_value` without `ask_rule`) is held to `credential_name_problem`, the
-first three reasons below over the names the platform writes for every agent
-and the ones the agent does not take from its `.env`: the rule that fill had
-before the ask rule, so an owner sets every name they set before. The ask
-rule starts from it and is never looser.
+`ask_name_problem`. The edition's assistant panel, whose credential card
+carries a variable name the platform's assistant proposes and a value that a
+person who manages the agent types, calls the sink's `set_env_value` without
+`ask_rule` and is held to `credential_name_problem`, the first three reasons
+below over the names the platform writes for every agent and the ones the
+agent does not take from its `.env`: the rule that card had before the ask
+rule, so it stores every name it stored before. The ask rule starts from it
+and is never looser.
 
 Four rules, each a named reason the sink turns into a 422
 `invalid_credential_name`:
@@ -303,8 +304,9 @@ def _reserved_by_program(upper: str, runtime: Optional[str]) -> bool:
 def credential_name_problem(name: object) -> Optional[str]:
     """Why nobody may set ``name`` in an agent's `.env` through the sink — one
     of ``not_a_name`` / ``too_long`` / ``reserved`` — or None. The rule of the
-    owner's own fill (a person who manages the agent filling its field
-    directly): a name the platform writes for every agent, or one the agent
+    owner's own fill (the assistant panel's credential card: the platform's
+    assistant proposes the name, a person who manages the agent types the
+    value): a name the platform writes for every agent, or one the agent
     does not take from its `.env`. A credential ask is held to
     `ask_name_problem`, which starts here."""
     if not is_credential_var_name(name):

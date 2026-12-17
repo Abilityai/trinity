@@ -513,12 +513,13 @@ def test_every_secret_the_backend_writes_into_an_agent_is_reserved():
 # The owner's own fill keeps its rule
 # ---------------------------------------------------------------------------
 #
-# A person who manages the agent may also fill one of its variables directly,
-# not in answer to an agent's ask (the edition's assistant panel calls
-# `credential_name_problem` and then the sink's `set_env_value` without
-# `ask_rule`). That fill keeps the rule it had before the ask rule above: it
+# The edition's assistant panel also fills an agent's variable, not in answer
+# to an agent's ask: its credential card carries a name the platform's
+# assistant proposes and a value a person who manages the agent types, and it
+# calls `credential_name_problem` and then the sink's `set_env_value` without
+# `ask_rule`. That fill keeps the rule it had before the ask rule above: it
 # refuses only a name the platform writes for the agent or one the agent does
-# not take from its `.env`, so an owner sets every name they set before.
+# not take from its `.env`, so it stores every name it stored before.
 
 #: Names an owner's own fill stores, though an ask may not name them.
 _ONLY_THE_OWNER_FILLS = [

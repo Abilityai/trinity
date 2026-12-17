@@ -717,9 +717,10 @@ class TestRuntimeRead:
 
 
 class TestTheOwnersOwnFill:
-    """A person who manages the agent filling one of its variables directly,
-    not in answer to an agent's ask: the sink called without `ask_rule`, as
-    the edition's assistant panel calls it. That fill keeps the rule it had
+    """The edition's assistant panel's credential card, not an answer to an
+    agent's ask: the platform's assistant proposes the name, a person who
+    manages the agent types the value, and the sink is called without
+    `ask_rule`. That fill keeps the rule it had
     before the credential ask's: every name the owner stored before is stored
     on every runtime, the runtime is never read for it, and a name the
     platform writes for the agent is still refused."""
