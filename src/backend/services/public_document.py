@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
 import httpx
@@ -22,6 +23,10 @@ from utils.url_validation import PublicUrlRefusal, ValidatedPublicUrl, _validate
 logger = logging.getLogger(__name__)
 
 _MAX_ADDRESSES = 3
+#: A name lookup blocks its thread for as long as the name server keeps it
+#: waiting, whatever our time limit says. So these lookups have their own few
+#: threads and can fill no others: the shared ones also sign people in.
+_LOOKUPS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="public-document")
 
 
 class DocumentRefused(Exception):
@@ -51,7 +56,7 @@ async def fetch(url: str, *, max_bytes: int, seconds: float) -> bytes:
     lookup, the connection and the body together."""
     try:
         async with asyncio.timeout(seconds):
-            checked = await asyncio.to_thread(_checked, url)
+            checked = await asyncio.get_running_loop().run_in_executor(_LOOKUPS, _checked, url)
             return await _read(checked, max_bytes, seconds)
     except TimeoutError:
         raise DocumentRefused("timeout") from None

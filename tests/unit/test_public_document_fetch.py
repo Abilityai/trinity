@@ -68,6 +68,35 @@ def test_the_document_is_read_from_the_address_that_was_checked(net):
     assert "authorization" not in request.headers and "cookie" not in request.headers
 
 
+def test_names_that_never_resolve_do_not_hold_up_the_rest_of_trinity(net, monkeypatch):
+    """The time limit frees the request, not the thread that waits for a name
+    server. Those threads are few and nobody else's: the shared ones also sign
+    people in and answer the health check."""
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    from services import public_document
+
+    release, waiting = threading.Event(), []
+
+    def never(host, *a, **k):
+        waiting.append(host)
+        release.wait(10)
+        raise socket.gaierror("no answer")
+    monkeypatch.setattr(socket, "getaddrinfo", never)
+
+    async def attack():
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(2))
+        made = await asyncio.gather(*(public_document.fetch(
+            f"https://n{n}.example/x", max_bytes=100, seconds=0.2) for n in range(20)), return_exceptions=True)
+        try:
+            return made, await asyncio.wait_for(asyncio.to_thread(lambda: "alive"), 2)
+        finally:
+            release.set()
+    made, other = asyncio.run(attack())
+    assert other == "alive" and [m.reason for m in made] == ["timeout"] * 20
+    assert 0 < len(waiting) <= 4
+
+
 @pytest.mark.parametrize("url", [
     "http://app.example/client.json", "https://app.example:8443/client.json",
     "https://user:pw@app.example/client.json", "file:///etc/passwd", "", "https:///x",
