@@ -9689,6 +9689,16 @@
       "description": "#4281, MOUNTED SchedulesPanel: badge, server reason and creator name on a shared_person row; none on null; a share holder sees 'you created this' and no Take over; a failed refresh keeps the badge; the create dialog notice below owner tier and a named save refusal shown as its message; Take over only on can_take_over; the review shows full prompt, tools, model, validation, delivery and webhook state; the POST echoes exactly the reviewed version (not a refetch), clears another person's delivery by default, keeps with the address, leaves the owner's own delivery alone; 409 changed_since_review shows the current version and the next confirm sends it; 409 run_in_progress in the dialog; webhook read failure said; initial focus not on Take over; Run-now confirm; restricted-run badge in the history and the sentence in the detail modal."
     },
     {
+      "file": "../src/frontend/tests/unit/scheduleRunNowKeyboardReach.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1762",
+      "added": "2026-12-17",
+      "categories": [
+        "frontend",
+        "unit"
+      ],
+      "description": "abilityai/trinity-enterprise#1762, MOUNTED ScheduleRunNowDialog in the real BaseModal: the review opens with focus on Cancel (also when reopened); Tab and Shift+Tab cycle Run, the scrolling body and the prompt (a region named by its Prompt heading) and never leave the dialog; with the changed notice up focus rests on Cancel, the run button is disabled and the cycle is body, prompt, the notice's two controls, Cancel; when the notice arrives the footer holding the focused Cancel is scrolled into view, and a notice moves nothing while focus is in the prompt. How much fits at a given window size is measured in a real browser, not here."
+    },
+    {
       "file": "../src/frontend/tests/unit/restrictedRunMarker4281.mount.spec.js",
       "feature": "#4281",
       "added": "2026-11-08",

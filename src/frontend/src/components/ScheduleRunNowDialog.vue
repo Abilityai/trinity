@@ -9,6 +9,12 @@
     passes a refusal back as `error`. After a "changed" refusal the panel shows
     the current version with `reviewAgain`: the run button stays disabled and
     focus goes to Cancel until the person says they reviewed what is shown.
+
+    Everything stays reachable in a short window (200% zoom, a phone). Only the
+    body shrinks, and never below `min-h-28`; past that the whole review
+    scrolls inside the panel, so the notice cannot push the buttons out of a
+    panel that clips. The body and the prompt are focusable regions, so the
+    keyboard can scroll them; focus still opens on Cancel (see `cancelButton`).
   -->
   <BaseModal
     :model-value="modelValue"
@@ -17,7 +23,7 @@
     :close-on-backdrop="!busy"
     @close="cancel"
   >
-    <div v-if="schedule" class="flex min-h-0 flex-col" data-testid="run-now-review">
+    <div v-if="schedule" class="flex min-h-0 flex-col overflow-y-auto" data-testid="run-now-review">
       <div class="border-b border-gray-200 px-6 pb-4 pt-5 dark:border-gray-750">
         <h3 id="run-now-review-title" class="text-[18px] font-[650] text-gray-900 dark:text-gray-100">
           Run “{{ schedule.name }}” now?
@@ -27,11 +33,19 @@
         </p>
       </div>
 
-      <div class="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-4">
+      <div
+        class="min-h-28 flex-1 space-y-4 overflow-y-auto px-6 py-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-action-primary-500/40 dark:focus-visible:ring-action-primary-400/40"
+        tabindex="0"
+        role="region"
+        aria-labelledby="run-now-review-title"
+      >
         <section>
-          <h4 class="mb-1 text-[11px] font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">Prompt</h4>
+          <h4 id="run-now-review-prompt-label" class="mb-1 text-[11px] font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">Prompt</h4>
           <pre
-            class="max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded-md border border-gray-200 bg-gray-50 p-3 font-mono text-[12.5px] text-gray-900 dark:border-gray-750 dark:bg-gray-900 dark:text-gray-100"
+            class="max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded-md border border-gray-200 bg-gray-50 p-3 font-mono text-[12.5px] text-gray-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action-primary-500/40 dark:border-gray-750 dark:bg-gray-900 dark:text-gray-100 dark:focus-visible:ring-action-primary-400/40"
+            tabindex="0"
+            role="region"
+            aria-labelledby="run-now-review-prompt-label"
             data-testid="run-now-review-prompt"
           >{{ schedule.message }}</pre>
         </section>
@@ -63,7 +77,7 @@
         </p>
       </div>
 
-      <div class="space-y-3 border-t border-gray-200 bg-gray-50 px-6 py-3 dark:border-gray-750 dark:bg-gray-900">
+      <div ref="footer" class="space-y-3 border-t border-gray-200 bg-gray-50 px-6 py-3 dark:border-gray-750 dark:bg-gray-900">
         <div v-if="error" data-testid="run-now-review-error">
           <InlineError
             :message="error"
@@ -76,6 +90,7 @@
         <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
           <BaseButton ref="cancelButton" variant="secondary" :disabled="busy" data-testid="run-now-review-cancel" @click="cancel">Cancel</BaseButton>
           <BaseButton
+            ref="runButton"
             variant="primary"
             :loading="busy"
             loading-label="Starting…"
@@ -118,11 +133,35 @@ const canRun = computed(() => Boolean(props.schedule?.updated_at) && props.sched
 // they say they have read it, focus rests on Cancel, never on the run button:
 // a repeated key press must not start a version that just appeared.
 const cancelButton = ref(null)
+const runButton = ref(null)
+const footer = ref(null)
+function focusCancel () {
+  cancelButton.value?.$el?.focus?.()
+}
 watch(() => props.reviewAgain, async () => {
   if (!props.modelValue) return
   await nextTick()
-  cancelButton.value?.$el?.focus?.()
+  focusCancel()
 })
+// The body and the prompt come before Cancel in the tab order, so the modal
+// shell's first-safe-control rule would open on the body. This runs after the
+// shell's own initial focus (a post-flush watcher's tick resolves after the
+// shell's pre-flush one), so the review still opens on Cancel.
+watch(() => props.modelValue, async (open) => {
+  if (!open) return
+  await nextTick()
+  if (props.modelValue) focusCancel()
+}, { flush: 'post' })
+// A notice grows the footer. In a short window that can push the focused
+// button below the edge the review scrolls at, so the footer is brought back
+// into view: focus stays where the person can see it, with the notice above.
+watch(() => props.error, async (error) => {
+  if (!error || !props.modelValue) return
+  await nextTick()
+  const focused = document.activeElement
+  const buttons = [cancelButton.value?.$el, runButton.value?.$el]
+  if (focused && buttons.includes(focused)) footer.value?.scrollIntoView?.({ block: 'nearest' })
+}, { flush: 'post' })
 const introText = computed(() => {
   const s = props.schedule
   if (s?.runs_as_reason?.code === 'creator_missing') {
