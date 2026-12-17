@@ -237,7 +237,7 @@ def test_a_script_run_names_the_grant_as_a_grant(world):
     asked = scripts._requester(run_row(source_user_id=world.other_id))
     assert (asked["mcp_key_id"], asked["sign_in_grant"]) == (None, GRANT)
     asked = scripts._requester(run_row(source_mcp_key_id="Zk3v9-Q"))
-    assert (asked["mcp_key_id"], asked["sign_in_grant"]) == ("Zk3v9-Q", None)
+    assert asked["mcp_key_id"] == "Zk3v9-Q" and "sign_in_grant" not in asked, "a key's row is as before"
 
 
 # ---------------------------------------------------------------------------
