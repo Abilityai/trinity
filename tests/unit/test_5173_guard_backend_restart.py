@@ -74,6 +74,9 @@ SHORT = 0.3
 ATTEMPT = 0.3
 PAUSE = 0.05
 SHORT_BOUND = SHORT + ATTEMPT + 0.6
+# The hook stops asking when its next pause would end past the deadline, so it may
+# leave up to one pause (at most 1.5 x PAUSE) early, and never sooner.
+SHORT_LOW = SHORT - 1.5 * PAUSE - 0.01
 FULL_LOW = WAIT * 0.8
 FULL_BOUND = WAIT + ATTEMPT + 0.8
 
@@ -220,7 +223,7 @@ def test_an_owner_turn_goes_on_through_a_backend_restart(world, surface):
     code, said, took, records = call(world, *SURFACES[surface])
     assert code == 0, said
     # It asked again for a short while first, not the full wait.
-    assert SHORT * 0.8 <= took <= SHORT_BOUND
+    assert SHORT_LOW <= took <= SHORT_BOUND
     (reused,) = [r for r in records if r["event"] == "turn_tier_reused"]
     assert 0 <= reused["age_seconds"] <= 5
 
