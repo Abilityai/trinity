@@ -13,6 +13,7 @@ existing routers and services.
 import hashlib
 import json
 import logging
+import re
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
@@ -53,6 +54,22 @@ class AuditEventType(str, Enum):
     # agent Files routes (human clicks and capability writes, not a stream).
     AGENT_FILES = "agent_files"
     SYSTEM = "system"
+
+
+# A caller-named system actor id: ``<prefix>:<name>``. The ``:`` keeps it from
+# reading as an agent name (which cannot hold one) or a user id (digits), and
+# ``trinity-system`` has none, so it can never be spelled. A prefix that names
+# an actor kind (or the platform) is reserved, so a system row's id never reads
+# as a user's, an agent's, a key's or an admin's to a person scanning the column.
+_SYSTEM_ACTOR_ID = re.compile(r"[a-z]{2,16}:[A-Za-z0-9_-]{1,64}")
+_SYSTEM_ACTOR_ID_RESERVED_PREFIXES = frozenset({
+    "trinity", "user", "agent", "system", "admin", "mcp", "external"})
+
+
+def valid_system_actor_id(value: Any) -> bool:
+    """Is ``value`` a usable ``system_actor_id`` (see ``log``)?"""
+    return (isinstance(value, str) and _SYSTEM_ACTOR_ID.fullmatch(value) is not None
+            and value.split(":", 1)[0] not in _SYSTEM_ACTOR_ID_RESERVED_PREFIXES)
 
 
 class AuditActorType(str, Enum):
@@ -109,6 +126,12 @@ class PlatformAuditService:
         # without this the row is unattributable. Never overrides an email the
         # resolver established from a real user.
         actor_email: Optional[str] = None,
+        # Which system act wrote the row, in place of the fixed
+        # ``trinity-system`` id. Used ONLY when the resolver attributes the row
+        # to the system (no user, agent, external agent or key); never a new
+        # actor type. ``<prefix>:<name>`` (``valid_system_actor_id``); a bad
+        # value is refused with a warning and the row keeps ``trinity-system``.
+        system_actor_id: Optional[str] = None,
         # MCP context (when via MCP API key)
         mcp_key_id: Optional[str] = None,
         mcp_key_name: Optional[str] = None,
@@ -172,6 +195,12 @@ class PlatformAuditService:
                 mcp_key_id=mcp_key_id,
                 actor_external_id=actor_external_id,
             )
+            if system_actor_id is not None and actor_type == AuditActorType.SYSTEM.value:
+                if valid_system_actor_id(system_actor_id):
+                    actor_id = system_actor_id
+                else:
+                    logger.warning("[PlatformAuditService] system_actor_id refused (%s/%s); "
+                                   "the row keeps trinity-system", event_type, event_action)
             # Resolver wins when it found a real identity; the explicit value is
             # a fallback, not an override.
             actor_email = resolved_email or actor_email
