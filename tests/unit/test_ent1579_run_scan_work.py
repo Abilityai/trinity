@@ -792,6 +792,7 @@ def test_an_owners_write_the_guard_cannot_clear_in_time_goes_on(hook, home, monk
 
 
 def test_an_ordinary_write_in_time_is_decided_as_before(hook, home, monkeypatch, capsys, tmp_path):
+    before = signal.getsignal(signal.SIGALRM)
     skill(home, shell("python3 tools/x.py"))
     put(home, "tools/x.py")
     assert _call(hook, home, monkeypatch, capsys, tmp_path, "notes/a.md", "share")[0] == 0
@@ -800,7 +801,8 @@ def test_an_ordinary_write_in_time_is_decided_as_before(hook, home, monkeypatch,
     assert _call(hook, home, monkeypatch, capsys, tmp_path, "tools/x.py", "share", tool="Read")[0] == 0
     # Nothing is left behind to fire later in the process.
     assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)
-    assert signal.getsignal(signal.SIGALRM) in (signal.SIG_DFL, signal.default_int_handler, None)
+    # The handler that was there before the guard ran is there again.
+    assert signal.getsignal(signal.SIGALRM) == (signal.SIG_DFL if before is None else before)
 
 
 def test_the_deadline_does_nothing_once_the_work_is_done(hook):
