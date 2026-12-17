@@ -112,6 +112,28 @@ What that person sees in the [Workspace](../sharing-and-access/workspace.md):
 
 An ask is answered through the Workspace's own route (below), which records the answer with the same write-back, audit fields and wake-on-answer behaviour as an operator's. A client whose share was revoked stops seeing the ask.
 
+### What a yes runs
+
+There are three ways to say yes to an agent, and each runs something different:
+
+| Kind | What it is | What a yes runs |
+|---|---|---|
+| A yes in chat | You tell the agent to go on in your own conversation | Your own turn goes on. Nothing is recorded as an approval; use it only for what can be undone |
+| An approval request | The agent asks and shows a proposed action | The first option runs that action once, when the person who answers has the access: the owner, an admin, or the primary or approver it was addressed to. Any other answer goes back to the agent |
+| A gated skill | The owner marked the skill; Trinity holds the request | Approve runs the held request once, exactly as shown. Use a gate for money, production and anything sent out |
+
+**Whose access the run has.** An approval request is often raised in a turn that cannot run commands: a shared person's chat, a visitor's, a schedule's. When one of the people above chooses its first option, Trinity does not hand the answer back to that turn. It runs the proposed action once, in a new turn recorded as theirs, by account:
+
+- The owner's or an admin's yes runs it with owner-level access.
+- Where people can be seated on agents, the yes of the person seated as primary or approver, on a request addressed to them, runs it with the access the agent has when they chat with it, commands included. Managing the agent stays with its owner: its settings, credentials, keys and sharing, and setting up schedules, loops, reminders or events. A collaborator's or a viewer's answer goes back to the agent without commands, and so does an answer to a request addressed to the operators.
+- Only the action shown on the card runs, only by its first option, and at most a day after the answer. A note added with the answer goes with it. The card says before you answer whether your yes runs it, and where the agent's reply is posted.
+- With **Seated people get the agent in full** turned off on the agent, or the seat removed before the run starts, only the owner's or an admin's yes runs the action. A seated person's card says so.
+- An answer to a request raised in your own turn continues that turn instead: nothing new runs, and a typed answer is never an approval.
+- The same holds when you answer from the Workspace discussion chat: a yes there runs the action the same way, and an answer to your own request continues your own turn. Any other answer from that chat goes back to the agent without commands.
+- A gated skill asked for by someone without commands (a shared person, a visitor) runs, on the approver's **Approve**, as the approver's own turn in the same way. A request from someone who already has commands runs as theirs. An approval that could not run within a day ends as **Not run**, and both the requester and the approver are told.
+
+Limits: an approved action that needs a gated skill is stopped by the gate, for the owner's yes too, so the agent should request that skill itself. An action only the owner may take (a setting, a schedule) is refused when the primary or approver approved it. A request raised in a [room](../collaboration/rooms.md) is continued in the room instead. The person who said yes sees the agent's reply only when they discussed the request or raised it themselves.
+
 ### Gated-skill approvals
 
 When the owner marks a skill on an agent **Requires approval** (see [Skills and Playbooks](skills-and-playbooks.md#requiring-approval-for-a-skill)), Trinity itself raises the approval. Any request that names the skill — from a person, another agent, a schedule, a channel or a public link — is held **before the agent sees it**:
