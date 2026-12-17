@@ -49,6 +49,7 @@ from services.agent_model_service import resolve_default_model
 from services.connector_service import (
     claim_receipt, fetch_live_playbooks, resolve_exposed_playbooks,
 )
+from services.execution_envelope import failure_words
 from services.settings_service import settings_service
 
 logger = logging.getLogger(__name__)
@@ -577,9 +578,10 @@ async def dispatch_chat(
 
     if result.status in ("failed", "cancelled"):
         error = result.error or ""
-        if "at capacity" in error:
+        words = failure_words(result)  # #1512: never a script's own output
+        if "at capacity" in words:
             raise HTTPException(status_code=429, detail="Agent is busy. Please try again later.")
-        if "timed out" in error:
+        if "timed out" in words:
             # A queued turn can outlast this wait (#3114): "timed out" says the
             # WAIT ended, not the run. "Please try again" is said only for a
             # run known to be over without an answer. Every other verdict

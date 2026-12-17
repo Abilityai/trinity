@@ -97,9 +97,9 @@
 
             <!-- ent#1548: while the host waits for HTTPS certificates on the person's network there is no link to ask for. -->
             <template v-if="s.key === 'invitation' && s.status === 'current' && !waitingForHttps">
-              <div v-if="store.invitation" class="space-y-1" data-testid="private-access-invitation">
+              <div v-if="webLink(store.invitation)" class="space-y-1" data-testid="private-access-invitation">
                 <a
-                  :href="store.invitation"
+                  :href="webLink(store.invitation)"
                   target="_blank"
                   rel="noopener noreferrer"
                   class="inline-block font-medium underline text-action-primary-600 dark:text-action-primary-400"
@@ -202,6 +202,7 @@ import InlineError from '../InlineError.vue'
 import AssistantLocalMove from '../assistant/AssistantLocalMove.vue'
 import { OWN_AGENT_NOTE, OWN_AGENT_TITLE } from '../../utils/localMove'
 import { usePrivateAccessStore } from '../../stores/privateAccess'
+import { webLink } from '../../utils/webLink'
 import { COSTS, HTTPS_FIX_LABEL, MARK, PREPARE_THEN, SIGNING_IN_LOST, TAILSCALE_DOWNLOAD, canClose, canStayPublic, failedWords, httpsFixLink, inUseWarning, isClosed, keyExpiryWarning, offerable, prepareSteps, ownTailnet, shown, signingIn, stillMoving, steps, switchState, tailnetAddress, tailscaleSaid, unavailableWords } from '../../utils/privateAccess'
 
 const props = defineProps({

@@ -36,7 +36,7 @@
 ### 13.4 Agent Dashboard
 - **Status**: ✅ Implemented (2026-01-12, Updated 2026-02-23)
 - **Description**: Agent-defined dashboard via `dashboard.yaml` with widget system
-- **Key Features**: 11 widget types — the closed set `metric`, `status`, `progress`, `text`, `markdown`, `table`, `list`, `link`, `image`, `divider`, `spacer` (no chart/badge/countdown type exists — #2110; trends are DASH-001 sparklines on metric/progress widgets keyed by a stable `id`), auto-refresh, historical tracking with sparklines (DASH-001), platform metrics injection
+- **Key Features**: 11 widget types — the closed set `metric`, `status`, `progress`, `text`, `markdown`, `table`, `list`, `link`, `image`, `divider`, `spacer` (no chart/badge/countdown type exists — #2110; trends are DASH-001 sparklines on metric/progress widgets keyed by a stable `id`), auto-refresh, historical tracking with sparklines (DASH-001), platform metrics injection. A `link` widget's `url` is an http(s) address, a path in the Trinity app, or a `mailto:`/`tel:` address: the agent strips any other widget with a warning, and the Dashboard tab never makes any other address a link, whatever the file or the cache holds
 - **DASH-001 Enhancements** (2026-02-23):
   - Historical value tracking in `agent_dashboard_values` table
   - Sparkline charts showing metric trends

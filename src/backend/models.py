@@ -2636,6 +2636,9 @@ class ConnectorPlaybook(BaseModel):
     description: Optional[str] = None
     argument_hint: Optional[str] = None
     automation: Optional[str] = None
+    # #1512: True when the playbook declares `script:` — it runs as a script,
+    # with no model. A mark only; the file name is not sent to the caller.
+    script: bool = False
 
 
 class McpExternalAccessStatus(BaseModel):
@@ -5186,6 +5189,15 @@ class DefaultAgentRuntimeUpdate(BaseModel):
 class OpenCodeDefaultModelUpdate(BaseModel):
     """Request body for the OpenCode default model; empty clears it."""
     model: str = Field(default="", max_length=200)
+
+
+class ModelSourceConnect(BaseModel):
+    """Request body for connecting a model source other than Claude
+    (trinity-enterprise#1388). `api_key` is OpenRouter's, `base_url` is local's."""
+    source: Literal["openrouter", "local"]
+    model: str = Field(max_length=200)
+    api_key: str = Field(default="", max_length=500)
+    base_url: str = Field(default="", max_length=500)
 
 
 class ApiKeyTest(BaseModel):

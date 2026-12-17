@@ -71,6 +71,9 @@ _TRIGGER_BUCKETS = {
     # trinity-enterprise#1236: the platform waking a project's steward agent —
     # the turn its schedule used to start, so it is counted with schedules.
     "project_steward": "Scheduled",
+    # trinity-enterprise#1550: a step of a declared run, started by the
+    # platform for the run's starter, counted with schedules.
+    "run_step": "Scheduled",
     "voip": "Voice", "voice": "Voice",
 }
 

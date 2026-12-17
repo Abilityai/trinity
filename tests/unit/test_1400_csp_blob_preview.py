@@ -123,8 +123,8 @@ def test_csp_directives_allow_blob(loader):
 def test_csp_sources_in_sync_for_blob_directives():
     """The dev (vite) and prod (nginx) CSPs must agree on the blob: directives.
 
-    script-src legitimately differs (dev needs 'unsafe-inline'/'unsafe-eval' for
-    HMR), so only the preview-relevant directives are compared.
+    Only the preview-relevant directives are compared here; script-src parity
+    is src/frontend/tests/unit/devServerHeaders.spec.js.
     """
     nginx = _parse_csp(_nginx_csp())
     vite = _parse_csp(_vite_csp())

@@ -388,6 +388,54 @@ def agent_reach(agent_name: str, email: str) -> Optional[bool]:
         return None
 
 
+# The kinds whose people DECIDE an ask addressed to them, so that their approval
+# runs as their own turn (trinity-enterprise#1675). A canon role (`role:<id>`)
+# decides through the same kinds: the provider counts only primary and approver
+# seats in a role, never a collaborator or a viewer seated in it.
+DECIDING_ROLES = ("primary", "approver")
+
+
+def fills_deciding_role(agent_name: str, to_role: Any, email: Optional[str]) -> bool:
+    """Does this person fill, NOW, the deciding role `to_role` names on
+    ``agent_name`` (``primary``, ``approver`` or ``role:<id>``), and can they
+    still reach a decision on it (:func:`agent_reach`)? Only the seat
+    provider's answer counts: no owner default for ``primary``, nobody for
+    ``operator``, ``viewer``, ``project`` or no role. No answer is no; never
+    raises."""
+    from services import assignment_provider
+
+    who = (email or "").strip().lower()
+    if "@" not in who:
+        return False
+    try:
+        if to_role in DECIDING_ROLES:
+            people = assignment_provider.resolve_role_people(agent_name, to_role)
+        else:
+            role_id = parse_role_id(to_role)
+            if role_id is None:
+                return False
+            people = assignment_provider.resolve_role_id_people(agent_name, role_id)
+        return who in (people or []) and agent_reach(agent_name, who) is True
+    except Exception:  # noqa: BLE001 - an authorization: no answer is no
+        logger.warning("[role_addressing] could not tell who decides %s on %s",
+                       to_role, agent_name, exc_info=True)
+        return False
+
+
+def decides(agent_name: str, to_role: Any, email: Optional[str], put_to) -> bool:
+    """May this person decide, NOW, what was put to ``to_role`` on
+    ``agent_name``, so that their approval runs as their own turn
+    (trinity-enterprise#1675)? All three: the card was put to them (``put_to``,
+    the ask's ``resolved_to``: somebody seated only after an open card was
+    answered never decides it), they fill that deciding role now
+    (:func:`fills_deciding_role`) and they can still open the agent. Never
+    raises."""
+    who = (email or "").strip().lower()
+    if "@" not in who or who not in {str(p).strip().lower() for p in (put_to or [])}:
+        return False
+    return fills_deciding_role(agent_name, to_role, who)
+
+
 def can_open_agent(agent_name: str, email: str) -> bool:
     """Can this person reach a decision raised on ``agent_name``?
     (trinity-enterprise#881)
