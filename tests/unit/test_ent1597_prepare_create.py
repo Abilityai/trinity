@@ -54,10 +54,8 @@ def _pinned(monkeypatch):
     msp.clear_provider()
 
 
-class _Refusal(Exception):
-    def __init__(self, status_code, code, message):
-        self.status_code, self.code, self.message = status_code, code, message
-        super().__init__(message)
+class _Refusal(msp.ModelSourceCreateRefused):
+    """A provider's named refusal: the provider raises the seam's class."""
 
 
 class _Provider:

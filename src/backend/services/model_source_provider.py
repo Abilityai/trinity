@@ -273,8 +273,9 @@ async def prepare_create(agent_name: str, runtime: Optional[str], request) -> bo
     """Decide, before a create builds the container env, whether the new agent
     starts on the source. False (and the provider is not asked) with no
     provider, a provider without the hook or the system agent; any runtime
-    is asked, since the provider decides which runtimes are offered. Raises :class:`ModelSourceCreateRefused` for the provider's named
-    refusal and :class:`ModelSourceUnavailable` for any other failure."""
+    is asked, since the provider decides which runtimes are offered. Passes on
+    the provider's own :class:`ModelSourceCreateRefused` (or a subclass) for a
+    named refusal and raises :class:`ModelSourceUnavailable` for any other failure."""
     # Any runtime reaches the provider, which holds the runtime rule: a create
     # naming the source on a runtime it is not offered to is refused there.
     if _provider is None or agent_name == _SYSTEM_AGENT:
@@ -284,10 +285,11 @@ async def prepare_create(agent_name: str, runtime: Optional[str], request) -> bo
         return False
     try:
         prepared = bool(await hook(agent_name, runtime or "claude-code", request))
+    except ModelSourceCreateRefused:
+        # The provider's named refusal, built by the provider in its own
+        # words: passed on as raised, never rebuilt from an exception here.
+        raise
     except Exception as e:  # noqa: BLE001
-        named = _named(e)
-        if named:
-            raise ModelSourceCreateRefused(*named) from None
         # Type only: the message can carry key material.
         logger.error("[model_source_provider] prepare_create failed for %s: %s",
                      agent_name, type(e).__name__)

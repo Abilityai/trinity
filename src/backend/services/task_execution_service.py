@@ -1934,21 +1934,28 @@ class TaskExecutionService:
             # reminder). The run ends failed in the provider's words, before any
             # agent call — never raised out of the dispatch, never another model.
             error_msg = model_source_provider.refusal_row_text(agent_name, str(e))
-            if execution_id:
-                db.update_execution_status(
-                    execution_id=execution_id,
-                    status=TaskExecutionStatus.FAILED,
-                    result=ExecutionResult(error=error_msg),
-                )
+            # #1804: the shared terminal writer — CAS, close the paired
+            # activity (a producer's pre-created row may carry one), emit the
+            # terminal event and the channel report on a win.
+            await _write_terminal_and_gate(
+                execution_id,
+                None,
+                status=TaskExecutionStatus.FAILED,
+                error=error_msg,
+                agent_name=agent_name,
+            )
             if slot_acquired:
                 await capacity.release(agent_name, execution_id or "")
-            return TaskExecutionResult(
+            # #2638: every return carries the turn's switch. None can have
+            # happened yet (no dispatch), so this state is empty by construction.
+            _now = datetime.utcnow()
+            return _with_switch(TaskExecutionResult(
                 execution_id=execution_id or "",
                 status=TaskExecutionStatus.FAILED,
                 response="",
                 error=model_source_provider.refusal_sentence(error_msg),
                 error_code=TaskExecutionErrorCode.MODEL_SOURCE_REFUSED,
-            )
+            ), _AttemptState(start_time=_now, turn_started_at=_now))
         if _stamp_default:
             # ent#1202: a row created elsewhere (the scheduler's reminder,
             # schedule and loop rows) was stamped before this resolution, so
