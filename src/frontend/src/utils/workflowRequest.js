@@ -13,9 +13,6 @@
 
 export const WORKFLOW_REQUEST_KINDS = Object.freeze(['workflow_approval', 'workflow_stop'])
 
-/** The workflow-run entitlement the run page's route requires (router/index.js). */
-export const WORKFLOW_RUNS_FEATURE = 'workflow_runs'
-
 const RUN_PATH = /^\/enterprise\/workflows\/[A-Za-z0-9][A-Za-z0-9_-]*\/runs\/\d+$/
 const SLUG = /^[A-Za-z0-9][A-Za-z0-9_-]*$/
 
@@ -44,10 +41,12 @@ export function workflowRunPath(ask) {
 
 /**
  * Can this reader open the run page? A platform account above the
- * Workspace-only rung (the run API refuses `user` with `workspace_only`) on an
- * install entitled to workflows. A Workspace client has no platform account.
- * The server still decides; this only keeps a dead link off the card.
+ * Workspace-only rung (the run API refuses `user` with `workspace_only`). A
+ * Workspace client has no platform account. The entitlement is not read here:
+ * the Workspace must not call the operator feature-flags route (#837), and the
+ * run page's route already requires `workflow_runs`. The server still decides;
+ * this only keeps a link a reader could never follow off the card.
  */
-export function canOpenWorkflowRun(role, entitled) {
-  return typeof role === 'string' && role !== '' && role !== 'user' && !!entitled
+export function canOpenWorkflowRun(role) {
+  return typeof role === 'string' && role !== '' && role !== 'user'
 }

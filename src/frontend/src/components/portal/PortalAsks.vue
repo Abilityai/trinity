@@ -476,9 +476,8 @@ import { isGateCard, gateRejecting } from '@/utils/skillGateCard'
 import { SOMETHING_ELSE, SOMETHING_ELSE_LABEL, offeredChips, decidedByOptions } from '@/utils/operatorQueue'
 import { approvalRunNotice } from '@/utils/operatorQueue'
 // trinity-enterprise#1749: a workflow run's approval / stop request.
-import { isWorkflowRequest, workflowOptionWord, workflowRunPath, canOpenWorkflowRun, WORKFLOW_RUNS_FEATURE } from '@/utils/workflowRequest'
+import { isWorkflowRequest, workflowOptionWord, workflowRunPath, canOpenWorkflowRun } from '@/utils/workflowRequest'
 import { useAuthStore } from '@/stores/auth'
-import { useEnterpriseStore } from '@/stores/enterprise'
 import { formatLocalDateTime, formatRelativeTime } from '@/utils/timestamps'
 // trinity-enterprise#610 A2 round 1: the row's urgency rule, for the pane's card header.
 import { priorityBadge, expiresSoonLabel, needsExpiryTick } from './portalAskUrgency'
@@ -630,16 +629,11 @@ const impactOf = (ask) => briefImpactFor(ask)
 // capital (the value sent stays the option); other kinds' labels as written.
 const optionText = (ask, opt) => (isWorkflowRequest(ask) ? workflowOptionWord(opt) : opt)
 // "Open the run" only for a reader who can open the run page: a platform
-// account above the Workspace-only rung, on an install entitled to workflows.
+// account above the Workspace-only rung. The entitlement is the run route's to
+// check (`requiresEntitlement: 'workflow_runs'`); the Workspace never reads the
+// operator feature-flags route, which refuses a Workspace-only reader (#837).
 const authStore = useAuthStore()
-const enterpriseStore = useEnterpriseStore()
-const platformRole = computed(() => authStore.user?.role)
-const canOpenRun = computed(() =>
-  canOpenWorkflowRun(platformRole.value, enterpriseStore.isEntitled(WORKFLOW_RUNS_FEATURE)))
-watch(platformRole, (role) => {
-  // The feature-flags read refuses a Workspace-only reader; never ask for them.
-  if (canOpenWorkflowRun(role, true)) enterpriseStore.loadFeatureFlags()
-}, { immediate: true })
+const canOpenRun = computed(() => canOpenWorkflowRun(authStore.user?.role))
 const runLinkOf = (ask) => (canOpenRun.value ? workflowRunPath(ask) : null)
 const stacked = (ask) => Object.keys(impactOf(ask)).length > 0
 const impactId = (ask, i) => `${tid.value.prefix}-impact-${ask.id}-${i}`

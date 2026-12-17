@@ -8,8 +8,9 @@
  * person reads (they sit behind a closed "Details" disclosure), the answer
  * buttons read as words with a capital (the value sent stays the raw option),
  * and "Open the run" shows only to a person who can open the run page (a
- * platform account above the Workspace-only rung, on an install entitled to
- * workflows). Other request kinds keep their card unchanged.
+ * platform account above the Workspace-only rung; the run route checks the
+ * entitlement — the Workspace never reads the operator feature-flags route,
+ * #837). Other request kinds keep their card unchanged.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
@@ -34,7 +35,6 @@ vi.mock('axios', () => {
 })
 
 import { useClientPortalStore } from '@/stores/clientPortal'
-import { useEnterpriseStore } from '@/stores/enterprise'
 import PortalAsks from '@/components/portal/PortalAsks.vue'
 
 const RUN_PATH = '/enterprise/workflows/release-note/runs/7'
@@ -63,7 +63,6 @@ beforeEach(() => {
   vi.clearAllMocks()
   auth.user = { role: 'operator' }
   store = useClientPortalStore()
-  useEnterpriseStore()._setFeaturesForTest(['workflow_runs'])
   router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:p(.*)*', component: { template: '<div/>' } }] })
 })
 afterEach(() => { wrapper?.unmount(); wrapper = null })
@@ -131,12 +130,6 @@ describe('Workspace Inbox — workflow request card (ent#1749)', () => {
     auth.user = { role: 'user' }
     const w = await mountAsks([ask('a5')])
     expect(tid(w, 'portal-ask-run-a5').exists()).toBe(false)
-  })
-
-  it('no link when the install is not entitled to workflows', async () => {
-    useEnterpriseStore()._setFeaturesForTest([])
-    const w = await mountAsks([ask('a6')])
-    expect(tid(w, 'portal-ask-run-a6').exists()).toBe(false)
   })
 
   it('no link for a reader with no platform account (a client)', async () => {
