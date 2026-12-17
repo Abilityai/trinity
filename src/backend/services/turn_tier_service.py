@@ -52,6 +52,16 @@ drove it cannot be told from the row, so it is a shared `person` with nobody
 behind it. A visitor's own turn at the door keeps what `visitor_shell` gives
 it; what that turn sends on does not.
 
+A schedule run can also carry a person. A schedule's automatic retry
+(`retry`, RETRY-001) copies the person of the run it retries (#1970) as a
+record of who started the first attempt; it is rated as the schedule's own
+run, so no retry has more access than the schedule's runs, whatever the
+schedule holds by the time it is armed or fires. A Run now (`manual`) carries
+the person who pressed it, and is rated as theirs, only when they started it
+from the version they reviewed (`run_now_lifts`, `routers/schedules.py`); one
+started without a reviewed version carries no person and is the schedule's
+own run.
+
 A Workspace turn carries no `source_user_id` either: it is stamped with the
 signed-in person's email (`source_channel="portal"`). That email is the
 platform's own record of who is chatting, so the turn is rated as that person —
@@ -226,6 +236,9 @@ OWNER_CONFIGURED_TRIGGERS = frozenset({
 # The `schedule_id` of a run that belongs to no schedule (reminders, replays):
 # there is no creator to look up.
 _NO_SCHEDULE_IDS = frozenset({"", "__manual__"})
+
+# A schedule's automatic retry (RETRY-001). The scheduler is its only writer.
+SCHEDULE_RETRY_TRIGGER = "retry"
 
 VISITOR_SHELL_KEY = "visitor_shell"
 # trinity-enterprise#1318: the owner's per-agent switch for a seated person's
@@ -644,6 +657,20 @@ def _field(execution, name: str):
     return getattr(execution, name, None)
 
 
+def _rating_person(execution):
+    """The `source_user_id` a row is rated by: the column, except on a
+    schedule's retry, which is rated as that schedule's own run (None). The
+    retry keeps the person of the run it retries as attribution only (#1970)."""
+    uid = _field(execution, "source_user_id")
+    if uid is None:
+        return None
+    if (_field(execution, "triggered_by") or "").lower() == SCHEDULE_RETRY_TRIGGER:
+        sid = _field(execution, "schedule_id")
+        if isinstance(sid, str) and sid not in _NO_SCHEDULE_IDS:
+            return None
+    return uid
+
+
 def _schedule_of(db, agent_name: str, execution):
     """`(has_schedule, schedule-or-None)` for a run's schedule on `agent_name`."""
     sid = _field(execution, "schedule_id")
@@ -765,16 +792,56 @@ def schedule_run_tier(db, agent_name: str, schedule) -> RunTier:
     return RunTier(tier, kind, schedule_run_cause(db, agent_name, schedule, tier), creator)
 
 
+def run_now_lifts(db, agent_name: str, schedule, user_id) -> bool:
+    """Whether a Run now of `schedule` that carries `user_id` as its person
+    would be rated differently from the schedule's own runs: the owner's or an
+    admin's Run now of a schedule a shared person, a seated person or a
+    provider's member created. Such a run carries the person only when they
+    started it from the version they reviewed; otherwise it carries no person
+    and is the schedule's own run (`routers/schedules.py::trigger_schedule`).
+
+    `db` is the database or a `RunTierLookups` over it. A rating that cannot be
+    computed answers True: the run then needs a review to carry the person."""
+    try:
+        tier, kind, creator = _schedule_tier(db, agent_name, schedule)
+        own = (tier, kind, creator if kind is not None else None)
+        return _person_tier(db, user_id, agent_name) != own
+    except Exception as exc:  # noqa: BLE001 - fail closed: no lift without a review
+        logger.warning("[run-now] could not compare run tiers for schedule %s on %s: %s",
+                       _field(schedule, "id"), agent_name, exc)
+        return True
+
+
+def run_has_caller_access(db, agent_name: str, execution) -> bool:
+    """Whether a schedule's run is rated differently from that schedule's own
+    runs: a Run now that carries the access of the person who started it from
+    a reviewed version (`run_now_lifts`). No validation turn follows such a run
+    (`validation_service.validate_execution`). A rating that cannot be computed
+    answers True. A schedule that cannot be read is rated as `turn_actor`
+    rates its runs (a shared person with nobody behind it): a run that carries
+    a person still answers True, and one that carries none has exactly that
+    access and answers False."""
+    try:
+        _, schedule = _schedule_of(db, agent_name, execution)
+        tier, kind, creator = _schedule_tier(db, agent_name, schedule)
+        own = (tier, kind, creator if kind is not None else None)
+        return turn_actor(db, agent_name, execution=execution) != own
+    except Exception as exc:  # noqa: BLE001 - fail closed: such a run is not validated
+        logger.warning("[validation] could not compare run tiers for execution %s on %s: %s",
+                       _field(execution, "id"), agent_name, exc)
+        return True
+
+
 def run_schedule(db, agent_name: str, execution) -> Tuple[bool, Optional[object]]:
     """`(True, schedule-or-None)` for a schedule-backed run of `agent_name`: no
-    person started it (`source_user_id` is empty) and it names a schedule. The
+    person rates it (`_rating_person` is empty) and it names a schedule. The
     schedule is None when it cannot be read. `(False, None)` for any other run.
     The same test `turn_actor` applies before it rates a run by its creator,
     on the same row: a continuation is the turn it continues (`rated_turn`)."""
     if execution is None or _field(execution, "agent_name") != agent_name:
         return False, None
     execution = rated_turn(db, agent_name, execution)
-    if execution is None or _field(execution, "source_user_id") is not None:
+    if execution is None or _rating_person(execution) is not None:
         return False, None
     return _schedule_of(db, agent_name, execution)
 
@@ -833,7 +900,7 @@ def turn_schedule_detail(db, agent_name: str, execution, tier: str) -> Dict[str,
     if tier != SHARE:
         return detail
     execution = rated_turn(db, agent_name, execution)
-    if execution is None or _field(execution, "source_user_id") is not None:
+    if execution is None or _rating_person(execution) is not None:
         return detail
     has_schedule, schedule = _schedule_of(db, agent_name, execution)
     if not has_schedule:
@@ -1258,11 +1325,12 @@ def seated_tier_person(db, agent_name: str, user_id) -> Optional[int]:
 
 def _turn_account(db, agent_name: str, execution) -> Optional[int]:
     """The platform account a person's turn is for, as `turn_actor` reads it:
-    `source_user_id`, else the account of a Workspace or room turn's email,
-    else the account a door matched (abilityai/trinity-enterprise#1625), else
-    the creator of the schedule the run belongs to. None for a turn no person
-    is behind (a visitor, an email with no account, an unreadable schedule)."""
-    person = _int_or_none(_field(execution, "source_user_id"))
+    `source_user_id` (on a schedule's retry, none: `_rating_person`), else the
+    account of a Workspace or room turn's email, else the account a door
+    matched (abilityai/trinity-enterprise#1625), else the creator of the
+    schedule the run belongs to. None for a turn no person is behind (a
+    visitor, an email with no account, an unreadable schedule)."""
+    person = _int_or_none(_rating_person(execution))
     if person is not None:
         return person
     workspace, person = _workspace_person(db, execution)
@@ -1312,7 +1380,7 @@ def _rate(db, agent_name: str, execution, hops: int) -> Tuple[str, Optional[str]
         if origin is None or hops >= _MAX_CONTINUATION_HOPS:
             return SHARE, PERSON, None
         return _rate(db, agent_name, origin, hops + 1)
-    user_id = _field(execution, "source_user_id")
+    user_id = _rating_person(execution)
     if user_id is None:
         # A schedule-backed turn is its creator's: a person the agent is shared
         # with may create a schedule, and its runs must not be the owner's.
@@ -1356,8 +1424,8 @@ def turn_tier(db, agent_name: str, execution_id: Optional[str] = None, *, execut
 
 def turn_person(db, agent_name: str, execution, _hops: int = 0) -> Optional[int]:
     """The platform user a turn is for: its `source_user_id`, or for a schedule
-    run with none, the schedule's creator; for a Workspace or room turn, the
-    account of its email; for a door row, the account its door matched
+    run with none and for a schedule's retry, the schedule's creator; for a
+    Workspace or room turn, the account of its email; for a door row, the account its door matched
     (abilityai/trinity-enterprise#1625); for a continuation, the person of the turn it continues
     (ent#1225). None when the turn has no person."""
     continuation, origin = _continued_turn(db, agent_name, execution)
@@ -1365,7 +1433,7 @@ def turn_person(db, agent_name: str, execution, _hops: int = 0) -> Optional[int]
         if origin is None or _hops >= _MAX_CONTINUATION_HOPS:
             return None
         return turn_person(db, agent_name, origin, _hops + 1)
-    uid = _field(execution, "source_user_id")
+    uid = _rating_person(execution)
     if uid is None:
         has_schedule, schedule = _schedule_of(db, agent_name, execution)
         if has_schedule and schedule is not None:

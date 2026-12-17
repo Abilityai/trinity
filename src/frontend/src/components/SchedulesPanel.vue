@@ -1019,6 +1019,19 @@
       @confirm="submitTakeOver"
       @dismiss-error="takeOverError = ''"
     />
+
+    <!-- The review before a Run now that has the viewer's access, not the
+         schedule's own (`run_now_lifts`). -->
+    <ScheduleRunNowDialog
+      v-model="runNowOpen"
+      :schedule="runNowTarget"
+      :viewer-email="authStore.userEmail"
+      :busy="runNowTarget !== null && triggerLoading === runNowTarget.id"
+      :error="runNowError"
+      :review-again="runNowReviewAgain"
+      @confirm="submitRunNow"
+      @dismiss-error="acknowledgeRunNowNotice"
+    />
   </div>
 </template>
 
@@ -1050,7 +1063,8 @@ import BaseBadge from './base/BaseBadge.vue'
 import BaseButton from './base/BaseButton.vue'
 import RestrictedRunMarker from './RestrictedRunMarker.vue'
 import ScheduleTakeOverDialog from './ScheduleTakeOverDialog.vue'
-import { runTierView, warnsOnRunNow, takeOverRefusalText } from '../utils/scheduleRunTier'
+import ScheduleRunNowDialog from './ScheduleRunNowDialog.vue'
+import { runTierView, warnsOnRunNow, takeOverRefusalText, runNowRefusalText } from '../utils/scheduleRunTier'
 import { apiErrorCode } from '../utils/apiError'
 
 // Platform default model fetched from /api/settings/feature-flags (#831)
@@ -1642,21 +1656,72 @@ async function stopEmailing(schedule) {
   }
 }
 
-// #4281: an owner-tier person's Run now on a shared person's schedule runs
-// once with THEIR access (shell, every tool the owner added), not the access
-// its scheduled runs get. Ask first; every other Run now goes straight through.
+// #4281: an owner-tier person's Run now on a schedule whose runs have another
+// person's access runs once with THEIR access, not the access its scheduled
+// runs get, and only from the version they reviewed. The review shows a COPY
+// of the read taken when it opens, and the request names that copy's version,
+// so a list refresh while it is open cannot change what is sent. Every other
+// Run now goes straight through and names no version.
+const runNowOpen = ref(false)
+const runNowTarget = ref(null)
+const runNowError = ref('')
+// Set from a "changed" refusal until the person says they read the version now
+// shown: the review's run button is disabled meanwhile, so input meant for the
+// version they confirmed cannot start the one that replaced it.
+const runNowReviewAgain = ref(false)
+// Which opening of the review is on screen. An answer that arrives for an
+// earlier opening (the review was opened again, on this or another schedule,
+// while it was on its way) changes nothing; the review that asked is gone.
+let runNowOpening = 0
+
 function requestRun(schedule) {
   if (!warnsOnRunNow(schedule, props.ownerTier)) {
     triggerSchedule(schedule)
     return
   }
-  confirmDialog.title = 'Run this schedule now?'
-  confirmDialog.message = `"${schedule.name}" was created by a person the agent is shared with, so its scheduled runs have no shell and no tools the owner added. You are starting this one, so this one run has your access: shell commands and every tool the owner added. Its scheduled runs keep the restricted access.`
-  confirmDialog.confirmText = 'Run once with my access'
-  confirmDialog.variant = 'warning'
-  confirmDialog.confirmVariant = 'primary'
-  confirmDialog.onConfirm = () => triggerSchedule(schedule)
-  confirmDialog.visible = true
+  runNowOpening += 1
+  runNowTarget.value = snapshotOf(schedule)
+  runNowError.value = ''
+  runNowReviewAgain.value = false
+  runNowOpen.value = true
+}
+
+function acknowledgeRunNowNotice() {
+  runNowError.value = ''
+  runNowReviewAgain.value = false
+}
+
+async function submitRunNow(body) {
+  const target = runNowTarget.value
+  const opening = runNowOpening
+  const stillThisReview = () => opening === runNowOpening
+  runNowError.value = ''
+  const error = await postTrigger(target, body)
+  if (!stillThisReview()) return
+  if (!error) {
+    runNowOpen.value = false
+    return
+  }
+  const code = apiErrorCode(error)
+  if (code === 'schedule_changed_since_review') {
+    runNowReviewAgain.value = true
+    // Show the version that now exists, so the next confirm runs what the
+    // person can see, once they say they have read it.
+    await loadSchedules()
+    if (!stillThisReview()) return
+    const fresh = loadError.value ? null : schedules.value.find((s) => s.id === target.id)
+    if (fresh) {
+      runNowTarget.value = snapshotOf(fresh)
+      runNowError.value = runNowRefusalText(code, apiErrorMessage(error, 'This schedule changed, so nothing was run.'))
+    } else {
+      runNowError.value = loadError.value
+        ? "Nothing was run, and Trinity couldn't load the current version of this schedule. Close this review and open it again once the list has loaded."
+        : 'This schedule no longer exists, so nothing was run.'
+      runNowTarget.value = { ...target, gone: true }
+    }
+    return
+  }
+  runNowError.value = triggerFailureText(target, error)
 }
 
 // #4281 take-over. The dialog shows a COPY of the read the person
@@ -1732,36 +1797,55 @@ async function submitTakeOver(body) {
   }
 }
 
-// Trigger schedule manually
-async function triggerSchedule(schedule) {
+// Start a run of `schedule`; the error when it failed, else null.
+async function postTrigger(schedule, body = {}) {
   triggerLoading.value = schedule.id
-  clearActionError()
   try {
-    await axios.post(`/api/agents/${props.agentName}/schedules/${schedule.id}/trigger`, {}, {
+    await axios.post(`/api/agents/${props.agentName}/schedules/${schedule.id}/trigger`, body, {
       headers: authStore.authHeader
     })
     // Reload executions if expanded
     if (expandedSchedule.value === schedule.id) {
       await loadExecutions(schedule.id)
     }
+    return null
   } catch (error) {
-    // #1968: the backend now answers 409 when the schedule is already running,
-    // instead of reporting a success that started nothing. That is not the
-    // "nothing was changed — try again" case reportActionFailure describes: a
-    // run IS in flight, and retrying only hits the same lock. Say what is
-    // actually true, and reload so the user can see the run in question.
-    if (error?.response?.status === 409) {
-      actionError.value = `"${schedule.name}" is already running — no new run was started.`
-      actionErrorDetail.value = ''
-      if (expandedSchedule.value === schedule.id) {
-        await loadExecutions(schedule.id)
-      }
-    } else {
-      reportActionFailure(error, `run the schedule "${schedule.name}" now`)
+    // #1968: an uncoded 409 is the lock: a run is in flight. Reload so the
+    // user can see the run in question.
+    if (error?.response?.status === 409 && !apiErrorCode(error) && expandedSchedule.value === schedule.id) {
+      await loadExecutions(schedule.id)
     }
+    return error
   } finally {
     triggerLoading.value = null
   }
+}
+
+// Trigger schedule manually
+async function triggerSchedule(schedule) {
+  clearActionError()
+  const error = await postTrigger(schedule)
+  if (!error) return
+  // #1968: an uncoded 409 means the schedule is already running, which is not
+  // the "nothing was changed — try again" case: a run IS in flight, and
+  // retrying only hits the same lock. A coded 409 is a refusal and says its
+  // own reason (reportActionFailure).
+  if (error?.response?.status === 409 && !apiErrorCode(error)) {
+    actionError.value = `"${schedule.name}" is already running — no new run was started.`
+    actionErrorDetail.value = ''
+  } else {
+    reportActionFailure(error, `run the schedule "${schedule.name}" now`)
+  }
+}
+
+// The same three answers, said inside the Run now review.
+function triggerFailureText(schedule, error) {
+  const what = `run the schedule "${schedule.name}" now`
+  if (error?.response?.status === 409 && !apiErrorCode(error)) {
+    return `"${schedule.name}" is already running — no new run was started.`
+  }
+  if (apiErrorCode(error)) return `Couldn't ${what}. ${apiErrorMessage(error, 'Request failed')}`
+  return `Couldn't ${what}. Nothing was changed — try again.`
 }
 
 // Toggle execution history
