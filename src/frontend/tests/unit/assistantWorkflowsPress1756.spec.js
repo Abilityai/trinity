@@ -64,4 +64,11 @@ describe('the workflows press through the store (ent#1756)', () => {
     await s.send('hello', { path: '/' })
     expect(turns.at(-1).context.workflow_cards).toBe(true)
   })
+
+  it('the heading takes the name read from the instance (Must 4)', () => {
+    const s = useAssistantStore()
+    s.messages = [{ id: 'm1', role: 'assistant', content: 'Here.', cards: [{ id: 'c1', state: 'open', label: 'Workflows: A, switch off a workflow', card }] }]
+    s.nameWorkflowsCard('m1', 'c1', ['', 'B as saved'])
+    expect(s.messages[0].cards[0].label).toBe('Workflows: A, switch off B as saved')
+  })
 })

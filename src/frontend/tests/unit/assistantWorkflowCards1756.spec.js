@@ -3,7 +3,7 @@
  * card the page cannot show, and the page's words for every workflow tool.
  */
 import { describe, it, expect } from 'vitest'
-import { acceptCards, cardLabel, toolCopy, validWorkflows, WORKFLOWS_CARD_MAX, WORKFLOW_CHANGE_MAX, UNSHOWN_LINE } from '@/utils/assistantCards'
+import { acceptCards, cardLabel, toolCopy, workflowsLabel, validWorkflows, WORKFLOWS_CARD_MAX, WORKFLOW_CHANGE_MAX, UNSHOWN_LINE } from '@/utils/assistantCards'
 
 const def = { slug: 'weekly-report', name: 'Weekly report', stations: [{ key: 'draft', name: 'Draft', after: [], agent: 'writer', playbook: 'draft-report' }] }
 const create = { kind: 'create', definition: def }
@@ -59,5 +59,21 @@ describe('the workflows card (ent#1756)', () => {
       expect(words.sentence, tool).not.toMatch(/_|w1/)
       expect(words.button, tool).toBeTruthy()
     }
+  })
+})
+
+describe('the heading never shows a name only the model supplied (Must 4)', () => {
+  const card = { action: 'workflows', changes: [
+    { kind: 'create', definition: { name: 'New report', stations: [{ key: 'a' }] } },
+    { kind: 'archive', workflow: 'w7', name: 'Weekly report' },
+    { kind: 'update', workflow: 'w8', name: 'Payroll', read_version: 2, set: { name: 'X' } },
+  ] }
+  it('plain words until read, a create its own name', () => {
+    const label = cardLabel(card, [])
+    expect(label).toBe('Workflows: New report, archive a workflow, change a workflow')
+    expect(label).not.toMatch(/Weekly report|Payroll/)
+  })
+  it('the name read from the instance once read', () => {
+    expect(workflowsLabel(card, ['', 'Payroll export', ''])).toBe('Workflows: New report, archive Payroll export, change a workflow')
   })
 })

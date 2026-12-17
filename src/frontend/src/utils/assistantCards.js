@@ -747,10 +747,19 @@ function delivery(args, agent, { update = false } = {}) {
 
 const wfName = (n) => (typeof n === 'string' && n.trim() ? ` “${n.trim().slice(0, 120)}”` : '')
 
-/** ent#1756: the workflows card's label, by the names it carries (a create's own name). */
-export function workflowsLabel(card) {
-  const names = (card.changes || []).map((c) => (c.kind === 'create' ? c.definition?.name : c.name)).filter((n) => typeof n === 'string' && n.trim())
-  return `Workflows: ${names.length ? names.map((n) => n.trim().slice(0, 120)).join(', ') : 'changes'}`
+const WF_VERB = Object.freeze({ update: 'change', pause: 'switch off', resume: 'switch on', archive: 'archive', restore: 'restore' })
+const clip = (n) => (typeof n === 'string' && n.trim() ? n.trim().slice(0, 120) : '')
+
+/**
+ * ent#1756: the workflows card's label. A create by the name it saves; every
+ * other kind by the name `read[i]` read from the instance, and plain words
+ * until it is read: never a name only the model supplied (Must 4).
+ */
+export function workflowsLabel(card, read = []) {
+  const parts = (card.changes || []).map((c, i) => (c.kind === 'create'
+    ? clip(c.definition?.name) || 'a new workflow'
+    : `${WF_VERB[c.kind] || 'change'} ${clip(read[i]) || 'a workflow'}`))
+  return `Workflows: ${parts.length ? parts.join(', ') : 'changes'}`
 }
 
 // Tools the page has its own words for. `sentence` is what happens; `button` names it.

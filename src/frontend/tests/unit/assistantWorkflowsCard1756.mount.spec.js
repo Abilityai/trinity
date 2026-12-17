@@ -139,3 +139,13 @@ describe('a reload during a press (Must 3)', () => {
     })
   }
 })
+
+describe('the heading takes the name read from the instance (Must 4)', () => {
+  it('emits the read name, never the model\'s', async () => {
+    const entry = { id: 'c3', state: 'open', card: { action: 'workflows', changes: [{ kind: 'archive', workflow: 'w1', name: 'Something else' }] } }
+    const w = mount(AssistantWorkflowsCard, { props: { entry, live: true, readForm: async () => formOf(3, 'Payroll export'), ...opts } })
+    await flushPromises()
+    expect(w.emitted('named').at(-1)[0]).toEqual(['Payroll export'])
+    expect(w.text()).not.toContain('Something else')
+  })
+})

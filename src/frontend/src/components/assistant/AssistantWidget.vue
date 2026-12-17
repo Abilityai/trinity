@@ -453,6 +453,7 @@
                 :busy="store.sending"
                 @press="answer(m.id, c.id, true)"
                 @decline="answer(m.id, c.id, false)"
+                @named="(read) => store.nameWorkflowsCard(m.id, c.id, read)"
               />
               <!-- A credential: a masked field whose value goes to this instance, never to the assistant -->
               <AssistantCredentialField v-else-if="c.card.action === 'credential'" :message-id="m.id" :entry="c" :route="route" />

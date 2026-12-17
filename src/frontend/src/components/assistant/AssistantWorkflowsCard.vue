@@ -22,7 +22,7 @@ const props = defineProps({
   now: { type: Date, default: null },
   tz: { type: String, default: undefined },
 })
-const emit = defineEmits(['press', 'decline'])
+const emit = defineEmits(['press', 'decline', 'named'])
 
 // Per change: read 'reading' | 'ok' | 'failed' | 'gone'; check 'checking' | {data} | 'failed'.
 const forms = reactive({})
@@ -50,6 +50,8 @@ async function readOne(i) {
   try {
     forms[i] = await props.readForm(c.workflow)
     reads[i] = 'ok'
+    // Must 4: the heading takes the name the instance answered, never the model's.
+    emit('named', changes().map((x, k) => forms[k]?.workflow?.name || ''))
   } catch (e) {
     reads[i] = isGone(e) ? 'gone' : 'failed'
     return
@@ -89,7 +91,7 @@ const blocks = computed(() => changes().map((c, i) => {
   const form = forms[i]
   const rows = changeRows(c, {
     saved: form?.definition || null,
-    savedName: form?.workflow?.name || (props.live ? '' : c.name),
+    savedName: form?.workflow?.name || '',
     catalog: state.catalog,
     now: when(),
     tz: props.tz,
