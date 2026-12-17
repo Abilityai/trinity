@@ -60,6 +60,12 @@ class _Refusal(Exception):
         super().__init__(message)
 
 
+class _CreateRefusal(msp.ModelSourceCreateRefused):
+    """A create refusal as the real provider raises it: a subclass of the
+    seam's class (the enterprise ``AgentModelsRefusal`` is one), passed on as
+    raised. The seam no longer rebuilds a refusal from an exception's shape."""
+
+
 class _Provider:
     """A provider holding rows for ``managed``; ``refuse`` makes every turn and
     env read refuse; ``fail`` makes them raise an unnamed error."""
@@ -239,10 +245,24 @@ def _config():
 
 def test_a_refused_create_mints_and_stages_nothing(monkeypatch):
     mod, seen = _wire_create(monkeypatch)
-    msp.register_provider(_Provider(refuse_create=_Refusal(422, "made_up_refusal", SENTENCE)))
+    msp.register_provider(_Provider(refuse_create=_CreateRefusal(422, "made_up_refusal", SENTENCE)))
     with pytest.raises(HTTPException) as e:
         asyncio.run(mod.create_agent_internal(_config(), SimpleNamespace(username="u", id=1, role="admin")))
     assert e.value.status_code == 422 and e.value.detail["code"] == "made_up_refusal"
+    assert e.value.detail["message"] == SENTENCE
+    assert seen == []
+
+
+def test_a_create_failure_of_another_class_is_unavailable_and_stages_nothing(monkeypatch):
+    """An exception merely shaped like a refusal (status_code/code/message, not
+    the seam's class) is an unnamed failure: 503, its text never shown, and the
+    create still mints and stages nothing."""
+    mod, seen = _wire_create(monkeypatch)
+    msp.register_provider(_Provider(refuse_create=_Refusal(422, "made_up_refusal", SENTENCE)))
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(mod.create_agent_internal(_config(), SimpleNamespace(username="u", id=1, role="admin")))
+    assert e.value.status_code == 503 and e.value.detail["code"] == "model_source_unavailable"
+    assert SENTENCE not in str(e.value.detail)
     assert seen == []
 
 

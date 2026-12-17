@@ -14,7 +14,7 @@ Harness: ``test_2328_per_task_max_turns_wire._wire`` (the seams of the real
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -58,14 +58,25 @@ def provider():
 
 
 def _run(ce, model):
+    """Run the real ``execute_task``. The refusal ends through the shared
+    terminal writer ``_write_terminal_and_gate`` (#1804), which awaits the
+    activity close and spawns the terminal event and the channel report; those
+    three are recorded here so the test can assert what that writer did."""
     svc = ce.get_task_execution_service()
     tes = type(svc).execute_task.__globals__
     tes["db"].get_default_model_raw.return_value = "stored-default"
-    with patch.dict(tes, {"_resolve_agent_runtime": lambda name: "claude-code"}):
-        return asyncio.run(svc.execute_task(
+    activity = tes["activity_service"]
+    activity.close_execution_activity = AsyncMock()
+    events = MagicMock()
+    report = MagicMock()
+    with patch.dict(tes, {"_resolve_agent_runtime": lambda name: "claude-code"}), \
+         patch.object(tes["event_dispatch_service"], "spawn_task_terminal_event", events), \
+         patch.object(tes["channel_completion_report"], "spawn_completion_report", report):
+        result = asyncio.run(svc.execute_task(
             agent_name=AGENT, message="weekly recon", triggered_by="schedule",
             model=model, execution_id=EXEC,
-        )), tes["db"]
+        ))
+    return result, tes["db"], activity.close_execution_activity, events
 
 
 @pytest.mark.parametrize("pin,asked", [
@@ -74,7 +85,7 @@ def _run(ce, model):
 ])
 def test_a_refused_scheduled_task_ends_failed_with_the_sentence(chat_layer, provider, pin, asked):  # noqa: F811
     with _wire(chat_layer) as payloads:
-        result, mock_db = _run(chat_layer, pin)
+        result, mock_db, closed, events = _run(chat_layer, pin)
     assert payloads == []                       # nothing reached the agent
     assert asked in provider.asked              # the provider was the one asked
     assert result.status == "failed"
@@ -83,3 +94,12 @@ def test_a_refused_scheduled_task_ends_failed_with_the_sentence(chat_layer, prov
               if c.kwargs.get("status") == TaskExecutionStatus.FAILED]
     assert stored, "the execution row was not ended failed"
     assert any(SENTENCE in str(c) for c in stored)
+    # The shared terminal writer (#1804): the CAS winner closes the paired
+    # activity once, failed, with the sentence, and the terminal event goes
+    # out once, for this agent and this execution.
+    closed.assert_awaited_once()
+    assert closed.await_args.args[:2] == (EXEC, TaskExecutionStatus.FAILED)
+    assert SENTENCE in (closed.await_args.kwargs.get("error") or "")
+    events.assert_called_once()
+    assert events.call_args.args[:2] == (AGENT, EXEC)
+    assert events.call_args.kwargs["terminal_status"] == TaskExecutionStatus.FAILED
