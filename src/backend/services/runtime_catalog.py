@@ -110,11 +110,37 @@ def _opencode_gap(model: str) -> Optional[Dict[str, str]]:
     return None
 
 
+def claude_ready() -> bool:
+    """A Claude subscription or a platform Anthropic key is there."""
+    return bool(get_anthropic_api_key()) or db.has_any_subscription()
+
+
+def model_source() -> Optional[str]:
+    """What new agents on this instance can think with: "claude",
+    "openrouter", "local", or None (trinity-enterprise#1388).
+
+    A source other than Claude counts only once new agents default to the
+    runtime that runs on it. A key saved while the default is still Claude Code
+    leaves the next agent idle, so it does not finish setup. An address the
+    agent would have to guess (`ollama/…` with none saved) does not count.
+    """
+    if claude_ready():
+        return "claude"
+    if get_default_runtime() != "opencode":
+        return None
+    provider = opencode_model().split("/", 1)[0].lower()
+    if provider == "openrouter" and settings_service.get_openrouter_api_key():
+        return "openrouter"
+    if provider == "ollama" and settings_service.get_opencode_default_provider_base_url():
+        return "local"
+    return None
+
+
 def _gap(runtime: str, model: Optional[str] = None) -> Optional[Dict[str, str]]:
     if runtime == "opencode":
         return _opencode_gap(opencode_model(model))
     if runtime == "claude-code":
-        if not get_anthropic_api_key() and not db.has_any_subscription():
+        if not claude_ready():
             return {
                 "reason": "This instance has no Claude subscription and no Anthropic API key.",
                 "fix": f"An admin adds one under {_SETTINGS_KEYS} or Settings › Integrations › Subscriptions.",
