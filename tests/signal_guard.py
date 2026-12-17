@@ -156,6 +156,39 @@ def _is_gone(pid: int) -> bool:
     return False
 
 
+#: `/proc/<pid>/stat` field 9 (flags) bits, from include/linux/sched.h.
+_PF_EXITING = 0x00000004
+_PF_KTHREAD = 0x00200000
+
+
+def _is_exiting(pid: int) -> bool:
+    """The process is in its exit path with its memory map already released
+    (#5297). Between `exit_mm` and becoming a zombie, `environ` no longer
+    yields the session token (captured: EACCES), its parent may be gone, and
+    `State:` still reads R — so a member of a group the test itself started
+    read as "not started by the session". Captured at a real refusal in
+    `TestDrainReaderThreads`: no `VmSize:` in `status`, empty `maps`, stat
+    flags 0x40044c (PF_EXITING).
+
+    BOTH must hold, else it is not exiting (fail closed): the kernel flags it
+    PF_EXITING and it is not a kernel thread, AND a readable `status` shows no
+    memory map. An empty environment alone (the decoy), a kernel thread (never
+    has a map), an unreadable `status` or `stat`, and an exiting process that
+    still holds its map (its environ is still readable, so rule 3 applies)
+    stay refused. Signalling a process already past `exit_mm` cannot harm it."""
+    try:
+        stat = (_PROC / str(pid) / "stat").read_text()
+        flags = int(stat[stat.rindex(")") + 2:].split()[6])
+        status = (_PROC / str(pid) / "status").read_text().splitlines()
+    except (OSError, ValueError, IndexError):
+        return False
+    if not flags & _PF_EXITING or flags & _PF_KTHREAD:
+        return False
+    if not any(line.startswith("State:") for line in status):
+        return False
+    return not any(line.startswith("VmSize:") for line in status)
+
+
 def _ppid(pid: int) -> Optional[int]:
     try:
         for line in (_PROC / str(pid) / "status").read_text().splitlines():
@@ -230,6 +263,8 @@ def guarded_kill(pid: int, sig: int, /) -> None:
         return _real_kill(pid, sig)
     if _is_gone(pid):
         return _real_kill(pid, sig)  # #4138: exited during the cgroup read
+    if _in_session_cgroup(pid) and _is_exiting(pid):
+        return _real_kill(pid, sig)  # #5297: past exit_mm, token unreadable
     _refuse("os.kill", pid, sig, "target is not in the test session's cgroup, "
             "or was not started by the test session (#5297)")
 
@@ -253,6 +288,10 @@ def guarded_killpg(pgid: int, sig: int, /) -> None:
     # member that is still alive and still not ours is refused as before.
     foreign = [m for m in live if not _is_ours(m)]
     foreign = [m for m in foreign if not _is_gone(m)]
+    # #5297: a member past `exit_mm` can no longer show the session token, and
+    # its parent may be gone. Still in the session cgroup, it is exiting, not
+    # foreign. See `_is_exiting` for what stays refused.
+    foreign = [m for m in foreign if not (_in_session_cgroup(m) and _is_exiting(m))]
     if not foreign:
         return _real_killpg(pgid, sig)
     _refuse("os.killpg", pgid, sig, "group contains a process outside the session cgroup, "
