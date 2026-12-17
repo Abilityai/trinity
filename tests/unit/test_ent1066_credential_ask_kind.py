@@ -478,11 +478,11 @@ class TestReservedNamesMirrorTheAgentImage:
         from services import credential_ask_policy as policy
         for name in ("TRINITY_MCP_API_KEY", "TRINITY_BACKEND_URL", "TRINITY_AGENT_NAME",
                      "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
-            assert policy.credential_name_problem(name) == "reserved", name
+            assert policy.ask_name_problem(name) == "reserved", name
 
     def test_a_plain_name_has_no_problem(self):
         from services import credential_ask_policy as policy
-        assert policy.credential_name_problem(NAME) is None
+        assert policy.ask_name_problem(NAME) is None
 
 
 # ===========================================================================

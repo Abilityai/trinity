@@ -514,6 +514,22 @@ class TestTheAsk:
         e = _refused_raise(ask, body, "destination_key_env_invalid")
         assert e.extra.get("reason") == reason
 
+    @pytest.mark.parametrize("key_env,reason,words", [
+        ("MEMBER_HOST", "not_a_credential_name",
+         ["_API_KEY", "_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_PASSPHRASE", "_PAT",
+          "_CREDENTIAL"]),
+        ("GITHUB_TOKEN", "reserved", ["the platform", "its own account"]),
+        ("not a name", "not_a_name", ["letters, digits and '_'"]),
+        ("K" * 65, "too_long", ["64 characters"]),
+    ])
+    def test_a_refused_key_variable_says_what_the_name_must_be(self, ask, key_env, reason, words):
+        body = _body("d-key-words")
+        body["context"]["credential_destination"]["key_env"] = key_env
+        e = _refused_raise(ask, body, "destination_key_env_invalid")
+        assert e.extra.get("reason") == reason
+        for word in words:
+            assert word in e.message, (word, e.message)
+
     @pytest.mark.parametrize("shape", ["text", [1], {"instance_url": INSTANCE}])
     def test_a_destination_of_the_wrong_shape_is_refused(self, ask, shape):
         body = _body("d-shape")
@@ -656,6 +672,25 @@ class TestDelivery:
         text = f"{e.detail} {json.dumps(e.data, default=str)} {caplog.text}"
         assert VALUE not in text and KEY not in text
         assert not [a for a in world.audit if a.get("event_action") == "credential_delivered"]
+
+    def test_a_name_the_destination_will_not_store_is_said_so_and_not_as_a_retry(
+            self, world, caplog):
+        """The receiving inject route answers 422 for a name it will not set
+        (its own runtime's model key, for one). Sending again cannot change
+        that, so the person is not told to: the refusal says nothing was
+        stored there and that the ask is to be dismissed, by a code the field
+        turns itself off on."""
+        caplog.set_level(logging.DEBUG)
+        world.instance.status = 422
+        uid = _pending(world.db, "del-422")
+        e = _refused(uid, 422, "destination_name_refused")
+        assert e.data.get("status") == 422
+        assert "nothing was stored" in e.detail and "Dismiss" in e.detail
+        assert "running" not in e.detail and "send it again" not in e.detail
+        assert _staged(world) == 0
+        assert world.db.get_operator_queue_item(uid)["status"] == "pending"
+        text = f"{e.detail} {json.dumps(e.data, default=str)} {caplog.text}"
+        assert VALUE not in text and KEY not in text
 
     @pytest.mark.parametrize("answer,reason", [
         (lambda h, p, *a, **k: [_record("10.0.0.9", p)], "endpoint_private_address"),
@@ -890,6 +925,23 @@ class TestMergeInject:
         else:
             assert 'OPENAI_API_KEY="inert-value"' in inject_app.agent.env_text
 
+    def test_a_runtime_the_receiver_cannot_read_is_not_a_5xx(self, inject_app, monkeypatch):
+        """Nothing is written when the receiving agent's runtime cannot be
+        read. A 5xx from this route means the write may have happened (the
+        sending Trinity reads only the status, and says "may or may not" for
+        a 5xx), so this answer is a 409, which it reads as nothing stored."""
+        import services.credential_sink as sink
+
+        async def _cannot_tell(name):
+            return None
+
+        monkeypatch.setattr(sink, "read_runtime_off_loop", _cannot_tell)
+        r = inject_app.client.post(f"/api/agents/{TARGET}/credentials/inject",
+                                   json={"mode": "merge", "env": {"OPENAI_API_KEY": "inert-value"}})
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"]["code"] == "runtime_unreadable"
+        assert inject_app.agent.calls == [] and inject_app.audit == []
+
     def test_the_default_mode_is_the_whole_file_write_unchanged(self, inject_app):
         r = inject_app.client.post(f"/api/agents/{TARGET}/credentials/inject",
                                    json={"files": {".env": "ONLY=this\n"}})
@@ -920,11 +972,34 @@ class TestManifestCredentials:
         assert manifest.unknown_agent_keys == {}
         assert not [w for w in system_service.validate_manifest(manifest) if "credentials" in w]
 
-    @pytest.mark.parametrize("creds", ["[not a name]", "[1]", "[TRINITY_MCP_API_KEY]", "[EDITOR]"])
+    @pytest.mark.parametrize("creds", ["[not a name]", "[1]", "[TRINITY_MCP_API_KEY]"])
     def test_a_bad_credentials_entry_is_refused_by_name(self, creds):
         from services import system_service
         with pytest.raises(ValueError, match="credentials"):
             system_service.parse_manifest(self._manifest(creds))
+
+    def test_a_manifest_that_named_a_variable_the_owner_sets_still_deploys(self):
+        """`credentials:` lists the names a member needs, for the person
+        reading the preview; nothing is written from it. A name the owner sets
+        rather than a credential ask (a connection string, a tool's own
+        token) is listed as before, not a reason to refuse the manifest."""
+        from services import system_service
+        creds = ["DATABASE_URL", "GITHUB_TOKEN", "OPENAI_API_KEY", "VAULT_SERVICE_TOKEN"]
+        manifest = system_service.parse_manifest(self._manifest("[" + ", ".join(creds) + "]"))
+        assert manifest.agents["digest"].credentials == creds
+        assert system_service._configured_preview(manifest.agents["digest"])["credentials"] == creds
+
+    @pytest.mark.parametrize("creds,words", [
+        ("[TRINITY_MCP_API_KEY]", ["the platform sets", "from its .env"]),
+        ("[PATH]", ["the agent does not read"]),
+        ("['bad name']", ["letters, digits and '_'"]),
+    ])
+    def test_a_refused_credentials_entry_says_what_the_name_must_be(self, creds, words):
+        from services import system_service
+        with pytest.raises(ValueError) as info:
+            system_service.parse_manifest(self._manifest(creds))
+        for word in words:
+            assert word in str(info.value), (word, str(info.value))
 
     def test_a_bad_credentials_entry_is_named_by_position_never_echoed(self):
         """A value pasted where a name belongs must not come back in the error."""

@@ -100,8 +100,10 @@ const value = ref('')
 const revealed = ref(false)
 const sending = ref(false)
 const error = ref('')
-// A name the platform will not set: no value fixes that, so the field and
-// Send stay off and the caption keeps the way out after the message is closed.
+// A name the platform will not set, here or on the Trinity it goes to: no
+// value fixes that, so the field and Send stay off and the caption keeps the
+// way out after the message is closed.
+const NAME_REFUSALS = new Set(['invalid_credential_name', 'destination_name_refused'])
 const refused = ref(false)
 
 // Typing again is the fix for every other refusal; the old words go with it.
@@ -131,6 +133,11 @@ function refusalCopy(err) {
   if (code === 'invalid_credential_name') {
     return `${detail.message || 'This ask names a variable the platform will not set.'} Nothing was stored, and sending again won't change that.`
   }
+  if (code === 'destination_name_refused') {
+    // The Trinity it goes to will not set this name; its own sentence names
+    // the host and says what to do.
+    return detail.message || "The Trinity this goes to won't set this variable, so nothing was stored. Sending again won't change that."
+  }
   const said = code ? detail.message : typeof detail === 'string' ? detail : ''
   return said || "Couldn't store the value. Nothing was posted to the chat; try again."
 }
@@ -151,7 +158,7 @@ async function submit() {
     emit('provided', answered)
   } catch (err) {
     error.value = refusalCopy(err)
-    refused.value = err?.response?.data?.detail?.code === 'invalid_credential_name'
+    refused.value = NAME_REFUSALS.has(err?.response?.data?.detail?.code)
   } finally {
     sending.value = false
   }

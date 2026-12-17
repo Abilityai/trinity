@@ -271,8 +271,24 @@ describe('sending the value', () => {
     expect(leaked()).toBe(false)
   })
 
+  it('a name the Trinity it goes to will not store: the field turns off and the card says to dismiss it', async () => {
+    const words = 'The Trinity at member.example.com will not store this variable for the agent there (HTTP 422), so nothing was stored. Dismiss this ask to tell the agent.'
+    http.post.mockRejectedValueOnce(refusal(422, { code: 'destination_name_refused', message: words, status: 422 }))
+    const w = mountAsks()
+    await field(w).setValue(SECRET)
+    await tid(w, 'portal-credential-form-c1').trigger('submit')
+    await flushPromises()
+    const err = tid(w, 'portal-credential-error-c1')
+    expect(err.text()).toContain(words)
+    expect(err.text()).not.toMatch(/try again|send it again/i)
+    expect(field(w).attributes('disabled')).toBeDefined()
+    expect(tid(w, 'portal-credential-send-c1').attributes('disabled')).toBeDefined()
+    expect(tid(w, 'portal-credential-caption-c1').text()).toMatch(/Dismiss/)
+    expect(leaked()).toBe(false)
+  })
+
   it('a runtime the platform could not read is a plain retry, said in words', async () => {
-    http.post.mockRejectedValueOnce(refusal(503, { code: 'runtime_unreadable', message: 'x' }))
+    http.post.mockRejectedValueOnce(refusal(409, { code: 'runtime_unreadable', message: 'x' }))
     const w = mountAsks()
     await field(w).setValue(SECRET)
     await tid(w, 'portal-credential-form-c1').trigger('submit')

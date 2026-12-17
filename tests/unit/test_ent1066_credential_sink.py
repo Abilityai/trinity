@@ -517,7 +517,7 @@ class TestInvalidValue:
 
         world.status["container"] = _Unreadable()
         uid = _pending(world.db, "iv-runtime-unreadable", name="OPENAI_API_KEY")
-        _refused(uid, 503, "runtime_unreadable")
+        _refused(uid, 409, "runtime_unreadable")
         assert world.agent.calls == [] and _staged(world) == 0
         assert world.db.get_operator_queue_item(uid)["status"] == "pending"
 
@@ -615,7 +615,7 @@ class TestTheAnswerKeepsDockerOffTheLoop:
         uid = _pending(world.db, "loop-runtime-hang", name="OPENAI_API_KEY")
         outcome, ticks, elapsed = asyncio.run(_ticks_while(self._answer(uid)))
         assert getattr(outcome, "code", None) == "runtime_unreadable", outcome
-        assert outcome.status_code == 503
+        assert outcome.status_code == 409
         assert elapsed < 1.5, elapsed
         # A free loop ticks every 5 ms; a quarter of that still tells it from
         # one a blocking read held.
@@ -714,6 +714,79 @@ class TestRuntimeRead:
 
         monkeypatch.setattr(sink, "read_runtime", _boom)
         assert asyncio.run(sink.read_runtime_off_loop("agent-x")) is None
+
+
+class TestTheOwnersOwnFill:
+    """A person who manages the agent filling one of its variables directly,
+    not in answer to an agent's ask: the sink called without `ask_rule`, as
+    the edition's assistant panel calls it. That fill keeps the rule it had
+    before the credential ask's: every name the owner stored before is stored
+    on every runtime, the runtime is never read for it, and a name the
+    platform writes for the agent is still refused."""
+
+    @pytest.fixture
+    def runtime_reads(self, world, monkeypatch):
+        reads = []
+        real = world.sink.read_runtime
+
+        def _recording(name):
+            reads.append(name)
+            return real(name)
+
+        monkeypatch.setattr(world.sink, "read_runtime", _recording)
+        world.status["container"] = SimpleNamespace(labels={"trinity.agent-runtime": "codex"},
+                                                    attrs={})
+        return reads
+
+    def _fill(self, world, name, value="inert-owner-filled-value"):
+        return asyncio.run(world.sink.set_env_value(
+            AGENT, name, value, actor_email=OWNER, ask_id="assistant",
+            endpoint="/api/enterprise/assistant/credential"))
+
+    @pytest.mark.parametrize("name", [
+        "GITHUB_TOKEN", "GH_TOKEN", "GITHUB_PAT", "GEMINI_API_KEY", "OPENAI_API_KEY",
+        "NVM_API_KEY", "DATABASE_URL",
+    ])
+    def test_every_name_the_owner_filled_before_is_stored_on_any_runtime(
+            self, world, runtime_reads, name):
+        self._fill(world, name)
+        assert world.agent.env_text.count(f"{name}=") == 1
+        assert runtime_reads == []
+
+    def test_a_name_the_platform_writes_is_still_refused(self, world, runtime_reads):
+        with pytest.raises(world.sink.CredentialSinkError) as info:
+            self._fill(world, "ANTHROPIC_API_KEY", "sk-ant-inert-value-123")
+        assert (info.value.status_code, info.value.code) == (422, "invalid_credential_name")
+        assert world.agent.calls == [] and _staged(world) == 0
+
+    def test_the_same_names_answering_an_agent_s_ask_are_refused(self, world, runtime_reads):
+        for name in ("GITHUB_TOKEN", "OPENAI_API_KEY", "DATABASE_URL"):
+            with pytest.raises(world.sink.CredentialSinkError) as info:
+                asyncio.run(world.sink.set_env_value(
+                    AGENT, name, "inert-asked-value", actor_email=OWNER, ask_id="ask-1",
+                    ask_rule=True))
+            assert info.value.code == "invalid_credential_name", name
+        assert world.agent.calls == [] and _staged(world) == 0
+
+
+def test_every_call_of_the_sink_in_this_tree_answers_an_ask():
+    """`set_env_value` without `ask_rule` is the owner's own fill, which only
+    the edition's assistant panel makes. Every call in this tree is a
+    credential ask's answer and says so, so the ask rule is never dropped by
+    leaving the argument out."""
+    calls = []
+    for path in Path(_BACKEND).rglob("*.py"):
+        rel = path.relative_to(_BACKEND)
+        if rel.parts[0] == "enterprise":
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(
+                    node.func, "id", None)) == "set_env_value":
+                passed = {k.arg: k.value for k in node.keywords}
+                calls.append((str(rel), isinstance(passed.get("ask_rule"), ast.Constant)
+                              and passed["ask_rule"].value is True))
+    assert calls, "the scan found no call"
+    assert [c for c in calls if not c[1]] == []
 
 
 class TestStagingFailsClosed:

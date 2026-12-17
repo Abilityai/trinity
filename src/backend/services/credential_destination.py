@@ -311,13 +311,11 @@ def validate(destination: object, *, agent_name: str) -> Dict[str, str]:
     instance_url = validate_instance_url(destination.get("instance_url"))
     agent = _check_agent(destination.get("agent_name"))
     key_env = destination.get("key_env")
-    problem = credential_ask_policy.credential_name_problem(key_env)
+    problem = credential_ask_policy.ask_name_problem(key_env)
     if problem is not None:
         raise DestinationProblem(
             "destination_key_env_invalid", problem,
-            "destination.key_env must name the variable in YOUR environment that holds your key "
-            "to that Trinity — a variable name of at most 64 characters that is not one the "
-            "platform writes.")
+            credential_ask_policy.key_env_refusal_message(problem))
     assert isinstance(key_env, str)
     check_deliverable(agent_name, instance_url)
     return {"instance_url": instance_url, "agent_name": agent, "key_env": key_env}
@@ -381,7 +379,7 @@ def destination_of(context: object) -> Optional[Dict[str, str]]:
         out = {f: raw.get(f) for f in FIELDS}
         if not all(isinstance(v, str) and v for v in out.values()):
             return None
-        if credential_ask_policy.credential_name_problem(out["key_env"]) is not None:
+        if credential_ask_policy.ask_name_problem(out["key_env"]) is not None:
             return None
     if not AGENT_NAME_RE.match(out["agent_name"]):
         return None

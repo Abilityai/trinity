@@ -628,8 +628,14 @@
   when it grows a name the policy does not reserve
   (`tests/unit/test_credential_ask_secret_names.py`). A value supplied through an ask
   therefore only ever provides a secret to code that reads it by name. The
-  one function decides at raise, at answer and on the owner inject route's
-  `mode: "merge"`.
+  one function (`ask_name_problem`) decides at raise, at answer, on the owner
+  inject route's `mode: "merge"` and for a destination's `key_env`. A person
+  who manages the agent filling one of its variables directly (the assistant
+  panel's credential card), and a system manifest's `credentials:` list
+  (names only, never written from), keep the earlier rule
+  (`credential_name_problem`: the platform-written names and the ones the
+  agent does not take from its `.env`); the ask rule starts from it and is
+  never looser (parity-tested).
 - **Paste guard**: both Workspace chat routes refuse a message that looks like a
   credential with 422 `secret_in_message` before admission — no reply context,
   title, session row, execution row or idempotency key. The detector

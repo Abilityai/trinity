@@ -366,7 +366,13 @@ AES-256-GCM envelopes. What changed is how git *reads* one.
     practice a model list can be filled from an ask and a number or a yes/no
     setting cannot: the owner sets those. The
     same rule holds when the ask is answered and on the receiving side of a
-    delivery (`mode: "merge"`). A value stored while the agent ran one
+    delivery (`mode: "merge"`). It is the ask's rule only: a person who
+    manages the agent filling one of its variables directly (the assistant
+    panel's credential card) keeps the rule that fill had before, refusing
+    only a name the platform writes into every agent or one the agent does
+    not take from its `.env` (`credential_ask_policy.credential_name_problem`;
+    the ask's is `ask_name_problem`, never looser), and the runtime is not
+    read for it. A value stored while the agent ran one
     runtime stays in `.env` if the agent is later recreated on another; the
     answer-time check covers pending asks only. With no single person to ask it is refused (422
     `no_person`).
@@ -542,7 +548,7 @@ AES-256-GCM envelopes. What changed is how git *reads* one.
     nothing rests on the hub after delivery. Audit
     `credentials` / `credential_delivered` with the name, the ask id and the
     destination (host + agent), never the value or the key.
-  - Delivery failures are plain retries, each named: `destination_outbound_disabled`
+  - Delivery failures are named, and each but `destination_name_refused` is a plain retry: `destination_outbound_disabled`
     / `destination_not_approved` (422, the switch or the registry changed since
     the ask), `destination_url_invalid` (422, the URL no longer validates),
     `destination_unreachable` (503 — connect failure: nothing was written; a
@@ -551,10 +557,15 @@ AES-256-GCM envelopes. What changed is how git *reads* one.
     `destination_agent_missing` (409, 404 there — no such agent, or one the key
     cannot reach), `destination_unconfirmed` (503, a 5xx or an unreadable
     answer — "may or may not have been stored", the value stays staged: the
-    receiving route's own 503 means exactly that), `destination_refused` (409,
-    any other non-2xx or a redirect, with the status). A refusal that cannot
-    have written unstages the value, so "nothing was stored" holds for the
-    scrub too.
+    receiving route's own 503 means exactly that), `destination_name_refused`
+    (422, the receiving route refused the name: sending it again cannot change
+    that, so the words say to dismiss the ask and the Workspace field turns
+    off), `destination_refused` (409, any other non-2xx or a redirect, with
+    the status). A refusal that cannot have written unstages the value, so
+    "nothing was stored" holds for the scrub too. The receiving route keeps
+    its 5xx for "may or may not": a runtime it cannot read is a 409
+    `runtime_unreadable` (nothing written), which the sending side reads as a
+    plain retry.
   - The receiving instance's `POST /api/agents/{name}/credentials/inject` gains
     `mode: "merge"` with `env: {NAME: value}`: read `.env` through the agent
     (only a file the agent proves absent is empty), set the named lines in
@@ -567,6 +578,10 @@ AES-256-GCM envelopes. What changed is how git *reads* one.
   - A system manifest member may declare `credentials: [NAME, ...]` (variable
     names, validated); the parsed manifest carries it and the dry-run preview
     lists it per member. The platform prompts for nothing — that is the agent's.
+    The list is read, never written from, so its names are held to the
+    owner's own fill rule (§3.10), not the ask's: a name the owner sets (a
+    connection string, a tool's own token) is listed as before, and a refused
+    entry is named by position with the rule it breaks.
   - The wake for a delivered credential says the name was delivered to that
     agent on that instance and is NOT in the asking agent's environment.
 - **Not in scope**: a vault as the hub's resting place (the scrub staging is

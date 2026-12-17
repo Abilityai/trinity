@@ -69,7 +69,7 @@ def _policy():
     "MAILBOX_READ_CREDENTIAL", "CLIENT_SECRET", "my_token", "Service_Api_Key",
 ])
 def test_the_name_of_a_secret_is_accepted(name):
-    assert _policy().credential_name_problem(name) is None
+    assert _policy().ask_name_problem(name) is None
 
 
 # ---------------------------------------------------------------------------
@@ -85,7 +85,7 @@ def test_the_name_of_a_secret_is_accepted(name):
     "TOKEN", "KEY_FILE", "TOKEN_PATH", "MY_SETTING",
 ])
 def test_a_name_that_is_not_a_secret_is_refused(name):
-    assert _policy().credential_name_problem(name) == "not_a_credential_name"
+    assert _policy().ask_name_problem(name) == "not_a_credential_name"
 
 
 def test_the_refusal_says_who_sets_such_a_variable_and_which_names_an_ask_takes():
@@ -119,7 +119,7 @@ def test_every_reason_has_words_a_person_can_act_on(reason):
     "OPENCODE_PROVIDER_LMSTUDIO_CONTEXT",
 ])
 def test_the_opencode_settings_stay_askable_by_name(name):
-    assert _policy().credential_name_problem(name) is None
+    assert _policy().ask_name_problem(name) is None
 
 
 @pytest.mark.parametrize("name", [
@@ -127,7 +127,7 @@ def test_the_opencode_settings_stay_askable_by_name(name):
     "MY_TOOL_MODELS", "STALL_RETRIES", "SERVICE_CONTEXT", "PROVIDER_IMAGES",
 ])
 def test_the_opencode_exception_names_no_other_variable(name):
-    assert _policy().credential_name_problem(name) == "not_a_credential_name"
+    assert _policy().ask_name_problem(name) == "not_a_credential_name"
 
 
 # ---------------------------------------------------------------------------
@@ -141,7 +141,7 @@ def test_the_opencode_exception_names_no_other_variable(name):
     "GIT_CONFIG_PARAMETERS",
 ])
 def test_a_name_the_platform_injects_is_reserved(name):
-    assert _policy().credential_name_problem(name) == "reserved"
+    assert _policy().ask_name_problem(name) == "reserved"
 
 
 def test_the_platform_injected_names_match_the_template_service_list():
@@ -154,7 +154,7 @@ def test_the_platform_injected_names_match_the_template_service_list():
 
 @pytest.mark.parametrize("name", ["ANTHROPIC_API_KEY", "TRINITY_MCP_API_KEY", "GIT_CONFIG_KEY_0"])
 def test_a_reserved_name_is_reserved_even_when_it_ends_in_a_secret_word(name):
-    assert _policy().credential_name_problem(name) == "reserved"
+    assert _policy().ask_name_problem(name) == "reserved"
 
 
 # ---------------------------------------------------------------------------
@@ -203,7 +203,7 @@ def test_a_line_setting_one_reaches_no_spawn_and_not_the_server(agent_env, tmp_p
 
 @pytest.mark.parametrize("name", _IMAGE_REFUSED)
 def test_the_backend_reserves_what_the_image_refuses(name):
-    assert _policy().credential_name_problem(name) == "reserved"
+    assert _policy().ask_name_problem(name) == "reserved"
 
 
 # ---------------------------------------------------------------------------
@@ -229,7 +229,7 @@ _SECRET_SHAPED = re.compile(
 
 
 def _problem(name, runtime=None):
-    return _policy().credential_name_problem(name, runtime=runtime)
+    return _policy().ask_name_problem(name, runtime=runtime)
 
 
 @pytest.mark.parametrize("name", [
@@ -451,7 +451,7 @@ def test_every_secret_name_the_image_reads_is_reserved_or_named_as_not_its_own()
     open_names = sorted(
         n for n in names
         if n not in _IMAGE_NAMES_THAT_ARE_NOT_ITS_OWN_CREDENTIAL
-        and policy.credential_name_problem(n, runtime=policy.ANY_RUNTIME) is None)
+        and policy.ask_name_problem(n, runtime=policy.ANY_RUNTIME) is None)
     assert open_names == []
     # and the list above names nothing the image no longer mentions
     assert set(_IMAGE_NAMES_THAT_ARE_NOT_ITS_OWN_CREDENTIAL) <= names
@@ -506,4 +506,56 @@ def test_every_secret_the_backend_writes_into_an_agent_is_reserved():
     secrets = sorted(n for n in names if _SECRET_SHAPED.fullmatch(n))
     assert "GH_TOKEN" in secrets and "TRINITY_MCP_API_KEY" in secrets  # the scan reads
     assert [n for n in secrets
-            if policy.credential_name_problem(n, runtime=policy.ANY_RUNTIME) is None] == []
+            if policy.ask_name_problem(n, runtime=policy.ANY_RUNTIME) is None] == []
+
+
+# ---------------------------------------------------------------------------
+# The owner's own fill keeps its rule
+# ---------------------------------------------------------------------------
+#
+# A person who manages the agent may also fill one of its variables directly,
+# not in answer to an agent's ask (the edition's assistant panel calls
+# `credential_name_problem` and then the sink's `set_env_value` without
+# `ask_rule`). That fill keeps the rule it had before the ask rule above: it
+# refuses only a name the platform writes for the agent or one the agent does
+# not take from its `.env`, so an owner sets every name they set before.
+
+#: Names an owner's own fill stores, though an ask may not name them.
+_ONLY_THE_OWNER_FILLS = [
+    "GITHUB_TOKEN", "GH_TOKEN", "GITHUB_PAT", "GEMINI_API_KEY", "OPENAI_API_KEY",
+    "GOOGLE_API_KEY", "OPENROUTER_API_KEY", "NVM_API_KEY", "DATABASE_URL", "SENTRY_DSN",
+    "OPENCODE_PROVIDER_GROQ_API_KEY", "EXA_API_KEY", "TRINITY_ANY_TOKEN",
+]
+_OWNER_FILLED = _ONLY_THE_OWNER_FILLS + ["SLACK_BOT_TOKEN", "TELEGRAM_BOT_TOKEN", "VAULT_SERVICE_TOKEN"]
+
+#: What the owner's fill still refuses, and why.
+_OWNER_REFUSED = [
+    ("ANTHROPIC_API_KEY", "reserved"), ("CLAUDE_CODE_OAUTH_TOKEN", "reserved"),
+    ("TRINITY_MCP_API_KEY", "reserved"), ("TRINITY_BACKEND_URL", "reserved"),
+    ("PATH", "reserved"), ("GIT_CONFIG_PARAMETERS", "reserved"), ("PERL5OPT", "reserved"),
+    ("GIT_CONFIG_KEY_0", "reserved"), ("HTTPS_PROXY", "reserved"),
+    ("OPENCODE_MODELS_URL", "reserved"), ("not a name", "not_a_name"), ("K" * 65, "too_long"),
+]
+
+
+@pytest.mark.parametrize("name", _OWNER_FILLED)
+def test_the_owner_s_own_fill_stores_every_name_it_stored_before(name):
+    assert _policy().credential_name_problem(name) is None
+
+
+@pytest.mark.parametrize("name,reason", _OWNER_REFUSED)
+def test_the_owner_s_own_fill_still_refuses_what_the_platform_or_the_agent_owns(name, reason):
+    assert _policy().credential_name_problem(name) == reason
+
+
+@pytest.mark.parametrize("name", _ONLY_THE_OWNER_FILLS)
+def test_an_ask_may_not_name_what_only_the_owner_fills(name):
+    policy = _policy()
+    assert policy.ask_name_problem(name, runtime=policy.ANY_RUNTIME) is not None
+
+
+@pytest.mark.parametrize("name", [n for n, _ in _OWNER_REFUSED] + _OWNER_FILLED)
+def test_the_ask_rule_is_never_looser_than_the_owner_s(name):
+    policy = _policy()
+    if policy.credential_name_problem(name) is not None:
+        assert policy.ask_name_problem(name) == policy.credential_name_problem(name)

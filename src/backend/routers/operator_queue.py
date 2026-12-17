@@ -754,7 +754,7 @@ def _destination_key_env(ask: Dict[str, Any]) -> Optional[str]:
     if not isinstance(destination, dict) or "instance" in destination:
         return None
     key_env = destination.get("key_env")
-    if credential_ask_policy.credential_name_problem(key_env) is not None:
+    if credential_ask_policy.ask_name_problem(key_env) is not None:
         return None
     return key_env
 

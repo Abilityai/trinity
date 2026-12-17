@@ -21,6 +21,15 @@ reserve is the secret-shaped names those programs read, and
 own code, from what the backend writes into an agent's environment, and from
 the programs the image pins.
 
+Two callers, two rules. An agent's credential ask is held to
+`ask_name_problem`. A person who manages the agent filling one of its
+variables directly (the edition's assistant panel calls the sink's
+`set_env_value` without `ask_rule`) is held to `credential_name_problem`, the
+first three reasons below over the names the platform writes for every agent
+and the ones the agent does not take from its `.env`: the rule that fill had
+before the ask rule, so an owner sets every name they set before. The ask
+rule starts from it and is never looser.
+
 Four rules, each a named reason the sink turns into a 422
 `invalid_credential_name`:
 
@@ -64,14 +73,19 @@ from services.credential_charset import is_credential_var_name
 #: caps its own keys at 64 too; a longer name is a mistake, not a credential.
 CREDENTIAL_NAME_MAX = 64
 
+#: Names the PLATFORM writes into every agent's environment (its MCP key,
+#: backend URL, agent name, the model credential and the subscription token).
+#: Nobody sets one through the sink, the owner's own fill included.
+FILL_RESERVED_PLATFORM_NAMES = frozenset({
+    "TRINITY_MCP_API_KEY", "TRINITY_BACKEND_URL", "TRINITY_AGENT_NAME",
+    "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN",
+})
+
 #: Names the PLATFORM writes into an agent's environment. A credential ask may
 #: never name one: the person would be overwriting the platform's own wiring.
 #: `NVM_API_KEY` is the organisation's payment key, written into `.env` when
 #: the agent is bound to Nevermined.
-PLATFORM_WRITTEN_ENV_NAMES = frozenset({
-    "TRINITY_MCP_API_KEY", "TRINITY_BACKEND_URL", "TRINITY_AGENT_NAME",
-    "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "NVM_API_KEY",
-})
+PLATFORM_WRITTEN_ENV_NAMES = FILL_RESERVED_PLATFORM_NAMES | {"NVM_API_KEY"}
 
 #: Mirror of `template_service._PLATFORM_INJECTED_EXACT` / `_PREFIXES`: the
 #: names Trinity injects into an agent at creation (the git credential, the
@@ -140,12 +154,20 @@ _AGENT_RUNTIME_PROTECTED_KEYS = frozenset({
     "AGENT_RUNTIME_MODEL",
 })
 
-#: Every name a credential ask may not carry.
-RESERVED_ENV_NAMES = frozenset(
-    PLATFORM_WRITTEN_ENV_NAMES | PLATFORM_INJECTED_ENV_NAMES
-    | _AGENT_PROTECTED_KEYS | _AGENT_ROUTING_KEYS
+#: Every name the agent does not take from its `.env` (the mirrors above).
+_AGENT_REFUSED_ENV_NAMES = frozenset(
+    _AGENT_PROTECTED_KEYS | _AGENT_ROUTING_KEYS
     | _AGENT_RUNTIME_ENDPOINT_KEYS | _AGENT_RUNTIME_OPT_OUT_KEYS
     | _AGENT_RUNTIME_PROTECTED_KEYS
+)
+
+#: Every name nobody sets through the sink, the owner's own fill included: a
+#: line the agent would drop, or the platform's own wiring.
+FILL_RESERVED_ENV_NAMES = FILL_RESERVED_PLATFORM_NAMES | _AGENT_REFUSED_ENV_NAMES
+
+#: Every name a credential ask may not carry.
+RESERVED_ENV_NAMES = frozenset(
+    PLATFORM_WRITTEN_ENV_NAMES | PLATFORM_INJECTED_ENV_NAMES | _AGENT_REFUSED_ENV_NAMES
 )
 
 #: Mirror of the agent image's `execution_env.PROTECTED_KEY_PREFIXES` — an
@@ -165,6 +187,11 @@ _RUNTIME_PREFIX_ASKABLE_NAMES = frozenset({
 })
 _RUNTIME_PREFIX_ASKABLE_PATTERNS = (
     re.compile(r"OPENCODE_PROVIDER_[A-Za-z0-9][A-Za-z0-9._-]*_(?:MODELS|IMAGES|CONTEXT)"),
+)
+#: The owner's own fill also sets a provider's key in that family, as it did
+#: before the ask rule reserved it (the image takes it from `.env`).
+_RUNTIME_PREFIX_FILLABLE_PATTERNS = (
+    re.compile(r"OPENCODE_PROVIDER_[A-Za-z0-9][A-Za-z0-9._-]*_(?:API_KEY|MODELS|IMAGES|CONTEXT)"),
 )
 
 #: The namespaces of the programs the agent image runs for the agent: the
@@ -236,6 +263,13 @@ def _reserved_by_runtime_prefix(name: str) -> bool:
     return not _is_opencode_setting(name)
 
 
+def _fill_reserved_by_runtime_prefix(name: str) -> bool:
+    if not name.startswith(RESERVED_ENV_NAME_RUNTIME_PREFIXES):
+        return False
+    return not (name in _RUNTIME_PREFIX_ASKABLE_NAMES
+                or any(p.fullmatch(name) for p in _RUNTIME_PREFIX_FILLABLE_PATTERNS))
+
+
 def _is_opencode_setting(name: str) -> bool:
     """The named exception to the secret-name rule: the OpenCode settings the
     platform documents for an agent's `.env` (its model lists, image and
@@ -266,18 +300,39 @@ def _reserved_by_program(upper: str, runtime: Optional[str]) -> bool:
                or upper.startswith(RUNTIME_SERVICE_PREFIXES.get(f, ())) for f in families)
 
 
-def credential_name_problem(name: object, *, runtime: Optional[str] = None) -> Optional[str]:
-    """Why ``name`` may not be the variable a credential ask fills — one of
-    ``not_a_name`` / ``too_long`` / ``reserved`` / ``not_a_credential_name`` —
-    or None when it may. Reserved is checked before shape, so a reserved name
-    is named as reserved even when it ends in a secret word. ``runtime`` is the
-    agent's runtime label when the caller knows it (`ANY_RUNTIME` when it could
-    not be read); it adds that runtime's own model credential names."""
+def credential_name_problem(name: object) -> Optional[str]:
+    """Why nobody may set ``name`` in an agent's `.env` through the sink — one
+    of ``not_a_name`` / ``too_long`` / ``reserved`` — or None. The rule of the
+    owner's own fill (a person who manages the agent filling its field
+    directly): a name the platform writes for every agent, or one the agent
+    does not take from its `.env`. A credential ask is held to
+    `ask_name_problem`, which starts here."""
     if not is_credential_var_name(name):
         return "not_a_name"
     assert isinstance(name, str)
     if len(name) > CREDENTIAL_NAME_MAX:
         return "too_long"
+    if (
+        name in FILL_RESERVED_ENV_NAMES
+        or name.startswith(RESERVED_ENV_NAME_PREFIXES)
+        or _fill_reserved_by_runtime_prefix(name)
+    ):
+        return "reserved"
+    return None
+
+
+def ask_name_problem(name: object, *, runtime: Optional[str] = None) -> Optional[str]:
+    """Why ``name`` may not be the variable a credential ask fills — one of
+    ``not_a_name`` / ``too_long`` / ``reserved`` / ``not_a_credential_name`` —
+    or None when it may. Never looser than `credential_name_problem`. Reserved
+    is checked before shape, so a reserved name is named as reserved even when
+    it ends in a secret word. ``runtime`` is the agent's runtime label when the
+    caller knows it (`ANY_RUNTIME` when it could not be read); it adds that
+    runtime's own model credential names."""
+    problem = credential_name_problem(name)
+    if problem is not None:
+        return problem
+    assert isinstance(name, str)
     if (
         name in RESERVED_ENV_NAMES
         or name.startswith(RESERVED_ENV_NAME_PREFIXES)
@@ -312,11 +367,41 @@ def refusal_message(reason: Optional[str]) -> str:
             "digit.")
 
 
+def fill_refusal_message(reason: Optional[str]) -> str:
+    """The words for a name `credential_name_problem` refuses: what a variable
+    name must be, or why nobody sets this one. Never echoes the name."""
+    if reason == "too_long":
+        return f"A variable name is at most {CREDENTIAL_NAME_MAX} characters."
+    if reason == "reserved":
+        return ("The platform sets this variable for the agent, or the agent does not read it "
+                "from its .env.")
+    return ("A variable name is letters, digits and '_', not starting with a digit.")
+
+
+def key_env_refusal_message(reason: Optional[str]) -> str:
+    """The words for a destination's `key_env` that `ask_name_problem`
+    refuses: the variable in the asking agent's own environment that holds its
+    key to the other Trinity. Never echoes the name."""
+    head = ("destination.key_env must name the variable in YOUR environment that holds your "
+            "key to that Trinity")
+    if reason == "not_a_credential_name":
+        endings = ", ".join(CREDENTIAL_NAME_SUFFIXES[:-1]) + " or " + CREDENTIAL_NAME_SUFFIXES[-1]
+        return f"{head}, and a key's variable name ends in {endings}."
+    if reason == "reserved":
+        return (f"{head}. This one is a variable the platform sets for you, or one the platform "
+                "or a program it runs for you reads for its own account, so it cannot carry your "
+                "key.")
+    if reason == "too_long":
+        return f"{head}: a variable name of at most {CREDENTIAL_NAME_MAX} characters."
+    return (f"{head}: letters, digits and '_', not starting with a digit, at most "
+            f"{CREDENTIAL_NAME_MAX} characters.")
+
+
 def credential_name_of(context: object) -> Optional[str]:
     """The name a stored credential row carries, or None when the row carries
-    none that passes this policy. Read at answer time as well as at raise time:
-    a row can arrive through the file channel, which validates nothing."""
+    none that passes the ask rule. Read at answer time as well as at raise
+    time: a row can arrive through the file channel, which validates nothing."""
     if not isinstance(context, dict):
         return None
     name = context.get("credential_name")
-    return name if credential_name_problem(name) is None else None
+    return name if ask_name_problem(name) is None else None

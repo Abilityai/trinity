@@ -1969,7 +1969,7 @@ def _refuse_credential_name(context: Mapping[str, Any], runtime: Optional[str] =
 
     if credential_destination.CONTEXT_KEY in context:
         runtime = None
-    problem = credential_ask_policy.credential_name_problem(
+    problem = credential_ask_policy.ask_name_problem(
         context.get("credential_name"), runtime=runtime)
     if problem is not None:
         raise AskRejected(
