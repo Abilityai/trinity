@@ -146,6 +146,41 @@ def agent_allows_open_access(agent_name: str) -> bool:
     return bool(db.get_access_policy(agent_name).get("open_access"))
 
 
+# trinity#5226: a public link identifies a person by a code sent to an address,
+# not by an account, so the account's `suspended_at` is read here, at the code's
+# redemption and on every request that carries a session (the channel doors'
+# rule, `adapters/message_router.py`). The refusals reuse the answers a wrong
+# code and an expired session already get, so they tell nobody the account's
+# state. Fails closed: a lookup that fails is an outage, never a wrong code.
+_UNAVAILABLE = "Agent is not available. Please try again later."
+
+
+def email_account_suspended(email: Optional[str]) -> bool:
+    """Is the account holding this address suspended? No account → False.
+    Raises `PublicChatError(503)` when the lookup fails."""
+    try:
+        return db.is_email_account_suspended((email or "").strip().lower())
+    except Exception:  # noqa: BLE001 — an outage refuses, never admits
+        logger.exception("[PublicChat] account lookup failed; refusing")
+        raise PublicChatError(status_code=503, detail=_UNAVAILABLE)
+
+
+def validate_public_session(link_id: str, session_token: str):
+    """`(valid, email)` for a public-link session: `db.validate_session`, and
+    not valid when the address now belongs to a suspended account, so a
+    session minted before the suspension is refused on its next request. The
+    one check every route that takes a session calls (pinned by
+    `tests/unit/test_5226_public_link_suspended_account.py`). Raises
+    `PublicChatError(503)` when the account lookup fails."""
+    valid, email = db.validate_session(link_id, session_token)
+    if not valid:
+        return False, None
+    if email_account_suspended(email):
+        logger.info("[PublicChat] session refused: account suspended (link=%s)", link_id)
+        return False, None
+    return True, email
+
+
 # An anonymous session id: the alphabet `secrets.token_urlsafe` mints from, up to
 # 128 characters. The public chat page only sends back an id the server minted.
 _ANONYMOUS_SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
@@ -278,7 +313,7 @@ async def run_public_chat(link: dict, chat_request, client_ip: str):
                 detail="Session token required for this link"
             )
 
-        session_valid, email = db.validate_session(link["id"], chat_request.session_token)
+        session_valid, email = validate_public_session(link["id"], chat_request.session_token)
         if not session_valid:
             raise PublicChatError(
                 status_code=401,
