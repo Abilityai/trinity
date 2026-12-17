@@ -3791,7 +3791,8 @@ to localStorage in the clear.
   player), no primary with a seat, no seat lookup or a lookup error all read as "not a
   companion", so the brief fires; each decision is logged with its reason. The template is
   no longer read, so an agent cannot take itself out of scope by editing its own files —
-  the seat is admin-written. A companion template with no assigned primary therefore sends
+  the seat is written by the agent's owner or an admin in a signed-in session, never by the agent
+  (abilityai/trinity-enterprise#1626). A companion template with no assigned primary therefore sends
   its brief until its primary is assigned.
   - **Rollout (ruled 2026-09-24, amended from option 1 at plan review)**: a one-time,
     database-only seed on both migration tracks stamps `ready` (`changed_by =

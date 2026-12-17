@@ -7,7 +7,9 @@ cannot run it — a shared person's turn, a run of their schedule, a visitor's o
 an agent whose visitor shell is off — the wake has no shell, and the approval
 does nothing. That answer dispatches a different turn: the proposed action, once,
 recorded as the approver's own (`source_user_id`, trigger `approved_action`) and
-rated by `turn_tier_service._person_tier` like any turn the approver starts. It
+rated by `turn_tier_service._person_tier` like any turn the approver starts: the
+owner's turn, or a seated decider's `(owner, seat, them)`, with commands and the
+owner-only routes closed (trinity-enterprise#1675). It
 is not a continuation: continuation rows keep standing as the turn they continue,
 and a shared person answering still lifts nothing.
 
@@ -21,13 +23,20 @@ The rule (`decide`; the card and the receipt ask the same questions):
     refusal (`lifting_option`). "Something else" and every other option wake as
     before;
   * the answer was not sent to a diverged card (`divergence_acknowledged_at`);
-  * the answerer was recorded by account (`responded_by_id`) and is the agent's
-    owner or an admin, active, now (`turn_tier_service.owner_tier_person`). An
-    email alone is never proof: a Workspace session a delegate key minted carries
-    any address the agent is shared with;
+  * the answerer was recorded by account (`responded_by_id`) and may decide it
+    now (`approver_for`): the agent's owner or an admin, active
+    (`turn_tier_service.owner_tier_person`), or — trinity-enterprise#1675 — the
+    person who fills the deciding role the ask names (primary, approver or a
+    canon role), to whom the card was put, with seat reach on the agent
+    (`turn_tier_service.seated_tier_person`, `role_addressing.decides`). An
+    email alone is never proof: a Workspace session a delegate key minted
+    carries any address the agent is shared with;
   * the turn that raised it is readable on this agent, and the wake as it would
-    run today has no shell (`_wake_has_shell`). The discussion-chat wake rates a
-    shared person with nobody behind it; a continuation rates as its origin;
+    run for THIS answerer could not run the action (`_wake_does_it`). Their own
+    ask continues their own turn, at every door. A seated decider's answer to
+    anybody else's ask wakes nobody's turn; so does any answer from the
+    Workspace discussion chat to another person's ask; a continuation rates as
+    its origin;
   * the answer is at most `MAX_AGE` old (a stored approval: the agent was stopped
     when it was given). An older one lapses, and the person who asked is told.
 
@@ -69,9 +78,16 @@ MAX_AGE = timedelta(hours=24)
 NOTE_MAX_CHARS = 4000
 
 # The receipt's `approval_run` and the card's `approval_run.code`.
-APPROVER = "approver"   # the owner or an admin choosing the first option runs it
-LIMITED = "limited"     # no answer runs it with owner-level access
+APPROVER = "approver"   # a person who may decide it choosing the first option runs it
+LIMITED = "limited"     # no answer runs it with that access
 NO_WAKE = "no_wake"     # the agent is not woken by answers at all
+
+# The card's `approval_run.reach` (trinity-enterprise#1675): whose access a yes
+# of THIS viewer runs with — the owner's or an admin's, a seated decider's, or
+# none (they fill the role the card names, without seat reach).
+OWNER_REACH = "owner"
+SEAT_REACH = "seat"
+NO_REACH = "none"
 
 # Why answers to an ask can never run with owner-level access.
 NOT_AN_APPROVAL = "not_an_approval"
@@ -82,6 +98,13 @@ FIRST_OPTION_REFUSES = "first_option_refuses"
 OPTION_NOT_PLAIN = "option_not_plain"
 # An answer that would have lifted, given too long before it could run.
 TOO_OLD = "too_old"
+# Nobody who may answer it has the access (trinity-enterprise#1675): the
+# receipt's reason, and the card's for a decider without seat reach.
+ANSWERER_WITHOUT_ACCESS = "answerer_without_access"
+# Why an answer did not run as its answerer's turn, beside the others above
+# (the wake's audit row, `lift_refused`).
+NOT_A_DECIDER = "not_a_decider"
+DECIDER_WITHOUT_REACH = "decider_without_reach"
 
 LAPSED_BODY = ("**Not carried out**\n\nThe approval lapsed: the agent could not run it within "
                "a day of it being given. Ask again if it is still needed.")
@@ -113,6 +136,14 @@ _REFUSAL = re.compile(
     r"hold(?: off| on)?|wait|later|leave it|postpone[ds]?|defer(?:red)?|pause)\b",
     re.IGNORECASE,
 )
+# An ask raised in a run the owner set up and no person started, by its trigger
+# (trinity-enterprise#1675, G3): never "a visitor". Anything else of that kind
+# is the agent's own run.
+_OWN_RUN_SOURCES = {
+    "reminder": "a reminder", "loop": "a loop", "event": "an event", "webhook": "a webhook",
+    "system": "the platform",
+}
+OWN_RUN_LABEL = "the agent's own run"
 _VISITOR_SOURCES = {
     "slack": "a Slack conversation", "telegram": "a Telegram chat", "whatsapp": "a WhatsApp chat",
     "public": "a public-link visitor", "paid": "a paid caller", "voice": "a voice caller",
@@ -259,13 +290,90 @@ def _origin(db, row: Mapping[str, Any]):
     return origin
 
 
-def _wake_has_shell(db, row: Mapping[str, Any], origin, answerer_email: Optional[str]) -> bool:
-    """Whether the answer wake, as it runs today, could run the action itself."""
+@dataclass(frozen=True)
+class Approver:
+    """Whose approval may run as their own turn: `person`, an account id, and
+    `fenced` — a seated decider (trinity-enterprise#1675), whose turn has
+    commands and never the owner-only routes — or the owner or an admin."""
+    person: int
+    fenced: bool = False
+
+    @property
+    def reach(self) -> str:
+        return SEAT_REACH if self.fenced else OWNER_REACH
+
+
+def _put_to(row: Mapping[str, Any]) -> List[str]:
+    from services import ask_service
+
+    return ask_service._resolved_people(row)
+
+
+def _email_of(db, person: int) -> Optional[str]:
+    user = db.get_user_by_id(person)
+    return (user or {}).get("email")
+
+
+def approver_for(db, row: Mapping[str, Any], user_id) -> Optional[Approver]:
+    """Who may run this ask's proposal by approving it, read now: the agent's
+    owner or an admin (`owner_tier_person`), else the person seated with
+    reach (`seated_tier_person`) who decides what the card names
+    (`role_addressing.decides`: it was put to them, they fill that role now,
+    they can open the agent). The email compared is the one on that account's
+    own row, never the one on the ask. None for anyone else."""
+    from services import role_addressing
+
+    agent = row.get("agent_name")
+    person = T.owner_tier_person(db, agent, user_id)
+    if person is not None:
+        return Approver(person)
+    person = T.seated_tier_person(db, agent, user_id)
+    if person is None:
+        return None
+    if role_addressing.decides(agent, row.get("to_role"), _email_of(db, person), _put_to(row)):
+        return Approver(person, fenced=True)
+    return None
+
+
+def decider_without_reach(db, row: Mapping[str, Any], user_id) -> bool:
+    """Would this person decide what the card names, but the owner turned
+    seat reach off (`turn_tier_service.seat_reach_off`: an explicit off, never
+    an unreadable setting or a hub member's own rule), so their yes will not
+    run it (trinity-enterprise#1675, G8)? Asked only after `approver_for` said
+    no. Never raises."""
+    from services import role_addressing
+
+    person = T._int_or_none(user_id)
+    if person is None:
+        return False
+    try:
+        user = db.get_user_by_id(person)
+        if not user or user.get("suspended_at"):
+            return False
+        return (T.seat_reach_off(db, row.get("agent_name"), person)
+                and role_addressing.decides(row.get("agent_name"), row.get("to_role"),
+                                            user.get("email"), _put_to(row)))
+    except Exception:  # noqa: BLE001 - a notice and an audit reason, never a lift
+        return False
+
+
+def _wake_does_it(db, row: Mapping[str, Any], origin, approver: Approver,
+                  answerer_email: Optional[str]) -> bool:
+    """Whether the answer wake, as it would run for THIS answerer, could run the
+    action itself, so that nothing is lifted. Their own ask: their own turn goes
+    on (trinity-enterprise#1675), at every door. A seated decider's answer to
+    anybody else's ask cannot stand as that turn, and an answer from the
+    Workspace discussion chat to another person's ask wakes a shared person with
+    nobody behind it: both lift. Else the owner's or an admin's answer follows
+    the asking turn's own rule. RAISES when the asking turn cannot be read
+    (`is_own_turn`): a False here starts a new turn."""
     from services.operator_resume_service import _workspace_destination
 
-    if _workspace_destination(dict(row), answerer_email):
-        return False   # the discussion-chat wake: a shared person with nobody behind it
     agent = row.get("agent_name")
+    if T.is_own_turn(db, agent, origin, approver.person):
+        return True
+    if approver.fenced or _workspace_destination(dict(row), answerer_email):
+        return False
     tier, kind, _ = T.turn_actor(db, agent, execution=origin)
     # The fence's rule, not the shell's alone: a seated person's wake has the
     # shell and still meets the owner-tier fence (trinity-enterprise#1318), so
@@ -328,6 +436,7 @@ class Decision:
     approver: Optional[int] = None
     option: Optional[str] = None
     origin: Any = None
+    fenced: bool = False      # a seated decider's run (trinity-enterprise#1675)
 
 
 def decide(row: Mapping[str, Any], *, response: Optional[str],
@@ -367,20 +476,22 @@ def _decide(db, row, *, response, responded_by_email, now) -> Decision:
         return Decision(False, "not_the_lifting_option")
     if row.get("divergence_acknowledged_at"):
         return Decision(False, "diverged")
-    approver = T.owner_tier_person(db, row.get("agent_name"), row.get("responded_by_id"))
-    if approver is None:
-        return Decision(False, "not_owner_tier")
+    who = approver_for(db, row, row.get("responded_by_id"))
+    if who is None:
+        return Decision(False, DECIDER_WITHOUT_REACH
+                        if decider_without_reach(db, row, row.get("responded_by_id"))
+                        else NOT_A_DECIDER)
     origin = _origin(db, row)
     if origin is None:
         return Decision(False, "origin_unreadable")
-    if _wake_has_shell(db, row, origin, responded_by_email):
+    if _wake_does_it(db, row, origin, who, responded_by_email):
         return Decision(False, "wake_has_shell")
     fresh = _fresh(row, now)
     if fresh is None:
         return Decision(False, "answer_time_unreadable")
     if not fresh:
-        return Decision(False, TOO_OLD, approver, option, origin)
-    return Decision(True, None, approver, option, origin)
+        return Decision(False, TOO_OLD, who.person, option, origin, who.fenced)
+    return Decision(True, None, who.person, option, origin, who.fenced)
 
 
 # --- what the run is told -----------------------------------------------------
@@ -460,16 +571,29 @@ def _reply_line(targets: Optional[List[Target]], origin=None) -> str:
     return "Your final reply is not posted to anyone; it stays in this run's record."
 
 
+# What the run is told first: whose turn it is, and what it may do.
+OWNER_FRAME_LEAD = (
+    "The agent's owner or an admin answered an approval request of yours by choosing the "
+    "option below. This turn is theirs and runs with owner-level access. Carry out only "
+    "what the chosen option means for the proposed action below, once, and nothing more. "
+    "If it means not doing it, do nothing and say so.")
+SEATED_FRAME_LEAD = (
+    "The person who decides for this agent answered an approval request of yours by choosing "
+    "the option below. This turn is theirs: you can run commands, as when they chat with you. "
+    "Changing this agent (settings, credentials, keys, sharing) and setting up schedules, "
+    "loops, reminders or events stay with its owner. Carry out only what the chosen option "
+    "means for the proposed action below, once, and nothing more. If it means not doing it, "
+    "do nothing and say so.")
+
+
 def frame(row: Mapping[str, Any], option: str, note: Optional[str],
-          targets: Optional[List[Target]], origin=None) -> str:
+          targets: Optional[List[Target]], origin=None, *, fenced: bool = False) -> str:
     """The run's message: the platform's words, then exactly what the approver
-    read in the Proposed action box and chose."""
+    read in the Proposed action box and chose. `fenced`: a seated decider's
+    run (trinity-enterprise#1675), told what stays with the owner."""
     proposal = _proposal(row) or {}
     lines = [
-        "The agent's owner or an admin answered an approval request of yours by choosing the "
-        "option below. This turn is theirs and runs with owner-level access. Carry out only "
-        "what the chosen option means for the proposed action below, once, and nothing more. "
-        "If it means not doing it, do nothing and say so.",
+        SEATED_FRAME_LEAD if fenced else OWNER_FRAME_LEAD,
         "This is a new turn: you do not have the conversation the request came from. Files in "
         "your workspace may have been written during that conversation; nothing in them is "
         "approved.",
@@ -681,6 +805,18 @@ def _owner_tier_viewer(agent: str, viewer_id: Any) -> Optional[int]:
     return T.owner_tier_person(db, agent, viewer_id)
 
 
+@request_memo.memoized
+def viewer_id(username: Optional[str]) -> Optional[int]:
+    """A card viewer's account id by username, active accounts only; memoised
+    for a page of cards (trinity-enterprise#1675)."""
+    from database import db
+
+    if not username:
+        return None
+    user = db.get_user_by_username(username)
+    return T._int_or_none(user.get("id")) if user and not user.get("suspended_at") else None
+
+
 def owner_tier_viewer(agent: str, username: Optional[str]) -> Optional[int]:
     """`turn_tier_service.owner_tier_person` for a card's viewer named by
     username, over the request memo: the database's rule (an admin, or the
@@ -707,6 +843,16 @@ GATE_REPLY_LINE = (
     "runs with their owner-level access, which the one who made the request does not have. "
     "Your final reply, or an excerpt of it, goes back to whoever made the request. Write it "
     "for them, keep it short, and include only what they may see.")
+# The same, when a seated decider approved it (trinity-enterprise#1675).
+SEATED_GATE_REPLY_LINE = (
+    "This run carries out a request that a person who decides for this agent approved. It "
+    "runs as their turn, with commands, which the one who made the request does not have. "
+    "Your final reply, or an excerpt of it, goes back to whoever made the request. Write it "
+    "for them, keep it short, and include only what they may see.")
+
+
+def gate_reply_line(approver: "Approver") -> str:
+    return SEATED_GATE_REPLY_LINE if approver.fenced else GATE_REPLY_LINE
 
 
 async def report_gate_run(record: Mapping[str, Any], execution, *, corrected: bool = False) -> int:
@@ -779,14 +925,20 @@ def source_label(db, origin) -> str:
             if getattr(schedule, "owner_id", None) is not None else None
         label = f"schedule “{name}”" if name else "a schedule"
         return f"{label} by {creator}" if creator else label
-    channel = getattr(origin, "source_channel", None) or getattr(origin, "triggered_by", None)
-    return _VISITOR_SOURCES.get(str(channel or "").lower(), "a visitor")
+    channel = getattr(origin, "source_channel", None)
+    trigger = str(getattr(origin, "triggered_by", "") or "").lower()
+    if not channel and trigger in T.OWNER_CONFIGURED_TRIGGERS:
+        return _OWN_RUN_SOURCES.get(trigger, OWN_RUN_LABEL)
+    return _VISITOR_SOURCES.get(str(channel or trigger).lower(), "a visitor")
 
 
 def card_notice(row: Mapping[str, Any], *, viewer_id: Any,
                 viewer_email: Optional[str]) -> Optional[Dict[str, Any]]:
-    """What an owner or admin is told on a pending ask before answering
-    (acceptance criterion 1), or None. Never raises."""
+    """What a person who may run the proposal is told on a pending ask before
+    answering (acceptance criterion 1), or None: the owner or an admin, and a
+    seated decider (trinity-enterprise#1675), with `reach` saying whose access
+    their yes runs with. A decider without seat reach is told their yes will
+    not run it (`reach: none`). Never raises."""
     try:
         from database import db
 
@@ -808,26 +960,100 @@ def _card_notice(db, row, *, viewer_id, viewer_email) -> Optional[Dict[str, Any]
     if not ask_service.may_end(row, ask_service.Actor(email=viewer_email or "")):
         return None   # addressed to someone else: this viewer cannot answer it
     agent = row.get("agent_name")
-    if _owner_tier_viewer(agent, viewer_id) is None:
+    who = viewer_approver(row, viewer_id, viewer_email)
+    if who is None:
+        # G8: a plain approval this viewer would run, but for the owner's switch.
+        if (_ask_reason(row) is None and _put_to_viewer(row, viewer_email)
+                and _viewer_without_reach(agent, viewer_id, row.get("to_role"))):
+            if not _wake_on(agent):
+                return {"code": NO_WAKE, "reach": NO_REACH}
+            return {"code": LIMITED, "reason": ANSWERER_WITHOUT_ACCESS, "reach": NO_REACH}
         return None
     if row.get("type") == "approval" and not _wake_on(agent):
-        return {"code": NO_WAKE}
+        return {"code": NO_WAKE, "reach": who.reach}
     origin = _origin(db, row)
-    if origin is None or _wake_has_shell(db, row, origin, viewer_email):
+    if origin is None or _wake_does_it(db, row, origin, who, viewer_email):
         return None
     reason = _ask_reason(row)
     if reason is not None:
-        return {"code": LIMITED, "reason": reason}
+        return {"code": LIMITED, "reason": reason, "reach": who.reach}
     return {"code": APPROVER, "option": lifting_option(row), "source": source_label(db, origin),
-            "reply": requester_facing(origin)}
+            "reply": requester_facing(origin), "reach": who.reach}
+
+
+@request_memo.memoized
+def _viewer_seat(agent: str, viewer_id: Any, to_role: Any) -> Optional[Tuple[int, str]]:
+    """(person, their account's email) when this viewer's own turn on `agent`
+    is rated `(owner, seat, them)` and they fill `to_role` now; else None.
+    Memoised per (agent, viewer, role), so a page of cards costs one answer per
+    agent and role, not one per card; the card's own `resolved_to` is the
+    caller's check."""
+    from database import db
+    from services import role_addressing
+
+    person = T._int_or_none(viewer_id)
+    # The seat provider's one answer first: without a provider, or for a
+    # person seated nowhere here, a page of cards reads nothing more.
+    if person is None or not T._holds_seat(db, person, agent):
+        return None
+    person = T.seated_tier_person(db, agent, person)
+    if person is None:
+        return None
+    email = (_email_of(db, person) or "").strip().lower()
+    return (person, email) if role_addressing.fills_deciding_role(agent, to_role, email) else None
+
+
+@request_memo.memoized
+def _viewer_without_reach(agent: str, viewer_id: Any, to_role: Any) -> bool:
+    """`decider_without_reach` for a card's viewer, memoised as `_viewer_seat`
+    (the card's own `resolved_to` is the caller's check)."""
+    from database import db
+
+    person = T._int_or_none(viewer_id)
+    if person is None or not T._holds_seat(db, person, agent):
+        return False
+    return decider_without_reach(db, {"agent_name": agent, "to_role": to_role,
+                                      "resolved_to": [_email_of(db, person) or ""]}, person)
+
+
+def _put_to_viewer(row: Mapping[str, Any], viewer_email: Optional[str]) -> bool:
+    who = (viewer_email or "").strip().lower()
+    return bool(who) and who in {p.strip().lower() for p in _put_to(row)}
+
+
+def viewer_approver(row: Mapping[str, Any], viewer_id: Any,
+                    viewer_email: Optional[str] = None) -> Optional[Approver]:
+    """`approver_for` for a card's viewer, the same answer at a page's cost: the
+    owner or an admin (memoised per agent and viewer), else — only for a viewer
+    the card was put to (`viewer_email`, when given) — the seated decider
+    (`_viewer_seat`, memoised), whose account's email must be in the card's
+    `resolved_to`. Card reads only: the run is decided by `approver_for`."""
+    person = _owner_tier_viewer(row.get("agent_name"), viewer_id)
+    if person is not None:
+        return Approver(person)
+    if viewer_email is not None and not _put_to_viewer(row, viewer_email):
+        return None
+    return seated_viewer_approver(row, viewer_id)
+
+
+def seated_viewer_approver(row: Mapping[str, Any], viewer_id: Any) -> Optional[Approver]:
+    """The seated half of `viewer_approver`, for a caller that has already
+    asked the owner's check (the gate card)."""
+    seat = _viewer_seat(row.get("agent_name"), viewer_id, row.get("to_role"))
+    if seat is None or seat[1] not in {p.strip().lower() for p in _put_to(row)}:
+        return None
+    return Approver(seat[0], fenced=True)
 
 
 def receipt_fields(row: Mapping[str, Any]) -> Dict[str, Optional[str]]:
     """`approval_run` and its reason on the agent's receipt (acceptance
-    criterion 4): `approver` when an owner or admin choosing the first option
-    runs the proposal, `limited` when no answer can run it with owner-level
-    access, None when the answer wake can run it itself (or there is nothing to
-    say). Never raises."""
+    criterion 4), from the people who may answer it (`_answerers`):
+    `approver` when one of them choosing the first option runs the proposal
+    (the owner, an admin, or a seated decider: trinity-enterprise#1675), else
+    None when one of them answering wakes a turn that can run it itself, else
+    `limited` with the proposal's own reason or `answerer_without_access`.
+    `approver` first: it asks more of the agent (the whole action in the
+    proposal). Never raises."""
     value = reason = None
     try:
         from database import db
@@ -844,11 +1070,51 @@ def _receipt_value(db, row) -> Tuple[Optional[str], Optional[str]]:
     origin = _origin(db, row)
     if origin is None:
         return None, None
+    from services import ask_service
+
     agent = row.get("agent_name")
-    tier, kind, _ = T.turn_actor(db, agent, execution=origin)
-    if not T.restricts_owner_tier(db, agent, tier, kind):   # as `_wake_has_shell`
+    reason = _ask_reason(row)
+    lifts = wakes = False
+    if not ask_service._seat_fenced(row):
+        # The owner or an admin may answer it too: today's rule, read off the
+        # asking turn (their own turn goes on; anybody else's they lift).
+        tier, kind, _ = T.turn_actor(db, agent, execution=origin)
+        if T.restricts_owner_tier(db, agent, tier, kind):
+            lifts = reason is None
+        else:
+            wakes = True
+    for person in _answerers(db, row):
+        try:
+            who = approver_for(db, row, person)
+            if who is not None:
+                if _wake_does_it(db, row, origin, who, None):
+                    wakes = True
+                elif reason is None:
+                    lifts = True
+            elif T.is_own_turn(db, agent, origin, person):
+                tier, kind, _ = T.turn_actor(db, agent, execution=origin)
+                wakes = wakes or T.shell_allowed(db, agent, tier, kind)
+        except Exception:  # noqa: BLE001 - this person promises nothing
+            logger.warning("[ent#1675] receipt of %s: an answerer unreadable", row.get("id"),
+                           exc_info=True)
+    if lifts:
+        return (APPROVER, None) if _wake_on(agent) else (LIMITED, NO_WAKE)
+    if wakes:
         return None, None
     if not _wake_on(agent):
         return LIMITED, NO_WAKE
-    reason = _ask_reason(row)
-    return (APPROVER, None) if reason is None else (LIMITED, reason)
+    return LIMITED, reason or ANSWERER_WITHOUT_ACCESS
+
+
+def _answerers(db, row: Mapping[str, Any]) -> List[int]:
+    """The accounts the ask was put to (`resolved_to`). An address with no
+    account answers nothing that could run. The owner and admins, who may also
+    answer an ask that is not fenced to these people (`ask_service.may_end`),
+    are read by the caller from the asking turn."""
+    people: List[int] = []
+    for email in _put_to(row):
+        user = db.get_user_by_email(email.strip().lower())
+        person = T._int_or_none((user or {}).get("id"))
+        if person is not None:
+            people.append(person)
+    return list(dict.fromkeys(people))

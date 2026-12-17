@@ -361,10 +361,10 @@ def _caller_tier(current_user, agent_name: str) -> str:
 
 
 # trinity-enterprise#820: what a share holder is told when a path takes the
-# owner tier through these routes.
+# owner tier through these routes (the scripts folder: trinity-enterprise#1579).
 _SHARE_TIER_MESSAGE = (
     "Only the agent's owner or an admin can change this. A share covers the "
-    "agent's files except credentials, runtime config and its instructions."
+    "agent's files except credentials, runtime config, its instructions and its scripts folder."
 )
 
 
@@ -407,7 +407,10 @@ def _tier_refusal_detail(code: str, path: str, rule: str = "") -> dict:
 
 # trinity-enterprise#1637: refusals only the agent server can make, because
 # only it sees where a link leads and how many names a file has.
-_AGENT_SIDE_REFUSALS = (_COMMAND_FOLDER_RULE, _HIDDEN_PATH_RULE, "hard_linked_file")
+# trinity-enterprise#1579: the agent's scripts folder where a link of that name
+# leads, which only the agent server can see; audited under its own rule.
+_RUN_FOLDER_RULE = "run_folder"
+_AGENT_SIDE_REFUSALS = (_COMMAND_FOLDER_RULE, _HIDDEN_PATH_RULE, "hard_linked_file", _RUN_FOLDER_RULE)
 
 
 async def _audit_agent_refusal(action, response, request, current_user, agent_name, path, tier) -> None:
@@ -422,7 +425,9 @@ async def _audit_agent_refusal(action, response, request, current_user, agent_na
     code = detail.get("code") if isinstance(detail, dict) else None
     if code in _AGENT_SIDE_REFUSALS:
         await _audit_mutation(f"{action}_refused", request, current_user, agent_name, path, 403,
-                              tier, code=code, rule=code if code in _LOCK_MESSAGES else _COMMAND_FOLDER_RULE)
+                              tier, code=code,
+                              rule=code if code in _LOCK_MESSAGES or code == _RUN_FOLDER_RULE
+                              else _COMMAND_FOLDER_RULE)
 
 
 async def _audit_mutation(event_action, request, current_user, agent_name, path, status, tier,

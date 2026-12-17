@@ -83,6 +83,17 @@ export const useRuntimesStore = defineStore('runtimes', {
       await this._afterProviderChange()
     },
 
+    /**
+     * trinity-enterprise#1388 — finish setup on OpenRouter or a local model:
+     * the server asks the source, and saves it only if it works.
+     * `{source, model, api_key | base_url}`.
+     */
+    async connectModelSource(body) {
+      const { data } = await api.put('/api/settings/model-source', body)
+      await this._afterProviderChange()
+      return data
+    },
+
     /** Empty clears it. */
     async setOpenCodeDefaultModel(model) {
       await api.put('/api/settings/opencode-provider/default-model', { model })

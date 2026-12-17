@@ -52,7 +52,7 @@ It should not any more for plain configuration values. The sanitizer used to tre
 
 ## Can I add my Claude key without SSH-ing to the server?
 
-Yes — no terminal and no `.env` edit is needed for any platform key. On a new install the first-run setup's **Connect Claude** step takes either a Claude subscription token (from `claude setup-token`, prefix `sk-ant-oat01-`) or an Anthropic API key (`sk-ant-api…`), and pasting one into the other's tab is caught before anything is sent. Later, or on an install that skipped it, use **Settings → Integrations → API Keys**: **Check & save** tests the key with its provider before it is stored, and **Remove** deletes it (the `.env` value, if any, applies again). A key saved in Settings wins over the same key in `.env` and takes effect without a restart. To get back to a skipped setup step, use **Settings → General → First-run setup → Re-run setup**. See [Platform Keys](../credentials/platform-keys.md).
+Yes — no terminal and no `.env` edit is needed for any platform key. On a new install the first-run setup's **Connect a model** step takes a Claude subscription token (from `claude setup-token`, prefix `sk-ant-oat01-`) or an Anthropic API key (`sk-ant-api…`), and pasting one into the other's tab is caught before anything is sent. It also takes an OpenRouter key or the address of a local model server. Later, or on an install that skipped it, use **Settings → Integrations → API Keys**: **Check & save** tests the key with its provider before it is stored, and **Remove** deletes it (the `.env` value, if any, applies again). A key saved in Settings wins over the same key in `.env` and takes effect without a restart. To get back to a skipped setup step, use **Settings → General → First-run setup → Re-run setup**. See [Platform Keys](../credentials/platform-keys.md).
 
 ## What happens to my agents when I connect the first Claude credential or remove the platform API key?
 
@@ -60,7 +60,7 @@ Both trigger the same adoption sweep. Connecting the first credential — the AP
 
 ## Can I check a subscription token before registering it?
 
-Yes. The first-run **Connect Claude** step checks the token with Anthropic before it registers anything, and the same check is available over the API as `POST /api/subscriptions/test` with `{token}` — one minimal request on the plan, nothing stored — returning `valid`, a `status` such as `ok`, `rate_limited` or `invalid_token`, and the fix to apply. The **Add Subscription** form under **Settings → Integrations → Claude Subscriptions** only checks the `sk-ant-oat01-` prefix; a bad token registered there shows up later as an **auth** failure event on the subscription. See [Subscription Credentials](../credentials/subscription-credentials.md).
+Yes. The first-run **Connect a model** step checks the token with Anthropic before it registers anything, and the same check is available over the API as `POST /api/subscriptions/test` with `{token}` — one minimal request on the plan, nothing stored — returning `valid`, a `status` such as `ok`, `rate_limited` or `invalid_token`, and the fix to apply. The **Add Subscription** form under **Settings → Integrations → Claude Subscriptions** only checks the `sk-ant-oat01-` prefix; a bad token registered there shows up later as an **auth** failure event on the subscription. See [Subscription Credentials](../credentials/subscription-credentials.md).
 
 ## Why was my Gemini key refused, and which agents get it?
 

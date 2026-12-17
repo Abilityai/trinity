@@ -1530,6 +1530,26 @@ def _export_resources(name: str, label_resources: Optional[Dict]) -> Optional[Di
     return merged or None
 
 
+def _export_runtime(agent: Dict, default_runtime: str) -> Dict[str, str]:
+    """A member's `runtime` / `runtime_model`, when a redeploy without them
+    would not get the same agent (trinity-enterprise#1383). A Claude Code member
+    on an install whose default is Claude Code writes neither, so its export
+    reads as it always has. Raises on a runtime this build does not know."""
+    from services import runtime_catalog
+    from services.docker_service import read_runtime_model
+
+    label = agent.get("runtime")
+    if not label:
+        return {}  # the caller's row names none: nothing to say
+    runtime = runtime_catalog.canonical(label)
+    if runtime is None:
+        raise ValueError("unknown runtime label")
+    if runtime == default_runtime == runtime_catalog.FALLBACK_RUNTIME:
+        return {}
+    model = read_runtime_model(agent["name"])
+    return {"runtime": runtime, **({"runtime_model": model} if model else {})}
+
+
 def export_manifest(system_name: str, agents: List[Dict], *,
                     naming: Optional[str] = None,
                     viewer: Optional[User] = None) -> str:
@@ -1576,6 +1596,8 @@ def export_manifest(system_name: str, agents: List[Dict], *,
     # order the roster read returned — members, edges and every header list
     # follow this order.
     agents = sorted(agents, key=lambda a: a['name'])
+
+    from services import runtime_catalog
 
     # Extract short names (remove system prefix)
     agent_configs = {}
@@ -1644,6 +1666,13 @@ def export_manifest(system_name: str, agents: List[Dict], *,
         except Exception as e:
             logger.warning(f"Failed to get the resources of {full_name}: {e}")
             unobserved_reads.append(f"resources of {full_name}")
+
+        # trinity-enterprise#1383: what the member runs on. Create-only on apply.
+        try:
+            config.update(_export_runtime(agent, runtime_catalog.get_default_runtime()))
+        except Exception as e:
+            logger.warning(f"Failed to get the runtime of {full_name}: {type(e).__name__}")
+            unobserved_reads.append(f"runtime of {full_name}")
 
         readable = _export_readable(viewer, full_name)
         withheld.extend(f"{group} of {full_name}" for group, ok in readable.items() if not ok)

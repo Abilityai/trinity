@@ -58,7 +58,7 @@ sections:                       # required, at least one
 | `markdown` | `content` | Rendered Markdown |
 | `table` | `columns`, `rows` | A table |
 | `list` | `items` | A bullet or numbered list |
-| `link` | `label`, `url` | A link or button |
+| `link` | `label`, `url` | A link or button. `url` is an `http://` or `https://` address, a path in Trinity such as `/agents/my-agent`, or a `mailto:` or `tel:` address; a widget with any other address is skipped |
 | `image` | `src`, `alt` | An image |
 | `divider` | — | A horizontal rule |
 | `spacer` | — | Vertical space |
