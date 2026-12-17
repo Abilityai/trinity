@@ -1,5 +1,6 @@
 """Execution-row create/update lifecycle, dispatch marker, and execution getters."""
 
+import json
 import logging
 from dataclasses import asdict
 from datetime import datetime
@@ -130,6 +131,8 @@ class ScheduleExecutionsMixin:
             # The platform-recorded turn this row continues (ent#1225).
             continues_execution_id=row["continues_execution_id"]
                 if "continues_execution_id" in row_keys else None,
+            # The record of a script playbook run (#1512); NULL = a model run.
+            script_run=row["script_run"] if "script_run" in row_keys else None,
             # The account a door verified and matched at dispatch (abilityai/trinity-enterprise#1625).
             source_matched_user_id=row["source_matched_user_id"]
                 if "source_matched_user_id" in row_keys else None,
@@ -1199,6 +1202,70 @@ class ScheduleExecutionsMixin:
             )
             return result.rowcount > 0
 
+    def set_execution_script_run(self, execution_id: str, script_run: Dict, *,
+                                 claim_terminal: bool = False,
+                                 unclaimed_only: bool = False) -> bool:
+        """Write the record of a script playbook run (#1512).
+
+        `script_run` is the whole record (a non-empty dict), stored as JSON; a
+        second write replaces the first (the runner writes the start record,
+        then the full record before the terminal write). NULL is the model-run
+        mark, so this setter never writes it. Returns whether a row was updated.
+
+        The same UPDATE clears ``model_used``: every door stamps a model before
+        the script step knows the call is a script (the scheduler and loops at
+        creation, `execute_task` on resolve), and no model ran.
+
+        ``claim_terminal=True`` is the one-terminal claim (ruling 2026-12-08):
+        the record carries ``terminal`` and is written only while the row is
+        non-terminal AND no earlier record claimed a terminal. One atomic
+        UPDATE, so of a cancel and a natural exit arriving together exactly
+        one gets ``True``; the other writes nothing and must not settle.
+
+        ``unclaimed_only=True`` writes under the same two conditions without
+        naming a terminal: the runner's start record never overwrites a record
+        a cancel already claimed (review H1).
+        """
+        if not isinstance(script_run, dict) or not script_run:
+            raise ValueError("script_run must be a non-empty object")
+        conds = [schedule_executions.c.id == execution_id]
+        if claim_terminal and not script_run.get("terminal"):
+            raise ValueError("a terminal claim names its terminal")
+        if claim_terminal or unclaimed_only:
+            conds += [
+                schedule_executions.c.status.notin_((
+                    TaskExecutionStatus.SUCCESS, TaskExecutionStatus.FAILED,
+                    TaskExecutionStatus.CANCELLED, TaskExecutionStatus.SKIPPED)),
+                or_(schedule_executions.c.script_run.is_(None),
+                    schedule_executions.c.script_run.notlike('%"terminal":%')),
+            ]
+        with get_engine().begin() as conn:
+            result = conn.execute(
+                update(schedule_executions)
+                .where(and_(*conds))
+                .values(script_run=json.dumps(script_run, sort_keys=True), model_used=None)
+            )
+            return result.rowcount > 0
+
+    def get_execution_script_run(self, execution_id: str) -> Optional[Dict]:
+        """The script-run record of a row, or None for a model run / no row (#1512).
+
+        A stored value that does not parse as an object reads as
+        `{"unreadable": True}`: still a script run, never a model run.
+        """
+        with get_engine().connect() as conn:
+            raw = conn.execute(
+                select(schedule_executions.c.script_run)
+                .where(schedule_executions.c.id == execution_id)
+            ).scalar()
+        if raw is None:
+            return None
+        try:
+            value = json.loads(raw)
+        except (TypeError, ValueError):
+            return {"unreadable": True}
+        return value if isinstance(value, dict) else {"unreadable": True}
+
     def get_execution_chat_session_id(self, execution_id: str) -> Optional[str]:
         """The /chat thread a turn answers, or None for any other turn (#3380)."""
         with get_engine().connect() as conn:
@@ -1217,8 +1284,9 @@ class ScheduleExecutionsMixin:
         model left the row NULL while it ran on the resolved one.
 
         Guarded on ``model_used IS NULL``: it only ever FILLS a blank. A row
-        stamped at creation with an explicit model is never rewritten. Returns
-        whether the stamp landed.
+        stamped at creation with an explicit model is never rewritten, and a
+        script playbook run (#1512) stays blank: no model ran. Returns whether
+        the stamp landed.
         """
         if not execution_id or not model:
             return False
@@ -1227,6 +1295,7 @@ class ScheduleExecutionsMixin:
             .where(and_(
                 schedule_executions.c.id == execution_id,
                 schedule_executions.c.model_used.is_(None),
+                schedule_executions.c.script_run.is_(None),
             ))
             .values(model_used=model)
         )
