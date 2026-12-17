@@ -142,7 +142,18 @@
           <span class="md:invisible" data-testid="assistant-title">Trinity</span>
           <span v-if="store.subscribed" class="px-1.5 py-0.5 text-[10px] font-bold leading-none rounded bg-white/20">PRO</span>
         </p>
-        <p class="text-[12.5px] text-white/90 truncate" data-testid="assistant-plan">{{ store.planLine }}</p>
+        <!-- ent#1697: in credits, the line opens into what they were spent on -->
+        <button
+          v-if="store.creditsSpent.length"
+          type="button"
+          class="block max-w-full text-left text-[12.5px] text-white/90 hover:text-white truncate rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
+          :aria-expanded="creditsOpen ? 'true' : 'false'"
+          aria-controls="assistant-credits-spent"
+          title="What the credits were spent on"
+          data-testid="assistant-plan"
+          @click="creditsOpen = !creditsOpen"
+        >{{ store.planLine }}</button>
+        <p v-else class="text-[12.5px] text-white/90 truncate" data-testid="assistant-plan">{{ store.planLine }}</p>
       </div>
       <button
         v-if="!store.off"
@@ -165,6 +176,19 @@
         <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 19l-7-7 7-7M19 19l-7-7 7-7" /></svg>
       </button>
     </header>
+
+    <!-- ent#1697: what the credits were spent on, in the instance's own words; opened from the line above -->
+    <section
+      v-if="creditsOpen && store.creditsSpent.length"
+      id="assistant-credits-spent"
+      class="shrink-0 px-4 py-2 border-b border-gray-200 dark:border-gray-750 bg-gray-100 dark:bg-gray-750 text-[12.5px] text-gray-600 dark:text-gray-300"
+      data-testid="assistant-credits-spent"
+    >
+      <p class="font-semibold text-gray-900 dark:text-gray-100">Spent so far</p>
+      <ul class="mt-1 space-y-0.5 tabular-nums">
+        <li v-for="(line, i) in store.creditsSpent" :key="i">{{ line }}</li>
+      </ul>
+    </section>
 
     <!--
       Getting started: the same server-derived steps the systems rail shows where
@@ -1041,13 +1065,18 @@ function elapsed(since) {
 
 // Which limit was reached, in one sentence (Abilityai/trinity-gateway#37): the trial's days
 // end it for good, so nothing "comes back"; messages name their number and period.
-const trialEnded = computed(() => store.limit?.reached === 'days')
+// ent#1697: a trial counted in credits has no reset, so using them ends it the same way.
+const creditsTrialEnded = computed(() => store.limit?.reached === 'credits' && !store.subscribed && store.limit?.credits && store.limit.credits.resets_at == null)
+const trialEnded = computed(() => store.limit?.reached === 'days' || Boolean(creditsTrialEnded.value))
+const creditsOpen = ref(false)
 // trinity-enterprise#1663: an offer to subscribe kept from before is not shown while subscribing is off.
 const shownCards = (m) => (m.cards || []).filter((c) => c.card?.action !== 'upgrade' || store.subscribing)
 const limitWords = computed(() => {
   const l = store.limit || {}
   // trinity-enterprise#1645: the instance's own sentence when it sends one; the words below are for an older one.
   if (typeof l.notice === 'string' && l.notice.trim()) return l.notice.trim()
+  if (creditsTrialEnded.value) return 'Your trial credits are used.'
+  if (l.reached === 'credits') return "You've used this period's credits."
   if (trialEnded.value) return l.days_limit ? `Your ${l.days_limit}-day free trial has ended.` : 'Your free trial has ended.'
   if (store.subscribed) return "You've reached this period's allowance."
   const period = l.period_hours === 24 ? "today's" : l.period_hours === 168 ? "this week's" : 'the'
@@ -1056,7 +1085,9 @@ const limitWords = computed(() => {
 
 // When the allowance comes back, in the person's own words for time.
 const resetWords = computed(() => {
-  const at = store.limit?.resets_at ? new Date(store.limit.resets_at) : null
+  // ent#1697: in credits, they come back when the credits reset.
+  const resetsAt = store.limit?.credits ? store.limit.credits.resets_at : store.limit?.resets_at
+  const at = resetsAt ? new Date(resetsAt) : null
   if (!at || Number.isNaN(at.getTime())) return ''
   const hours = Math.max(1, Math.round((at.getTime() - Date.now()) / 3600000))
   if (hours <= 1) return 'within the hour'

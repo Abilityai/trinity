@@ -11399,6 +11399,164 @@
         "unit"
       ],
       "description": "abilityai/trinity-enterprise#1684: the Python the backend starts in an agent's container imports nothing from the folder it starts in. Each probe (compatibility report, MCP key check, credential requirements, skills, the git settings check) is driven through its own entry point with only the container exec replaced: the command the code built runs in a real interpreter and answers the same with and without modules named like standard ones in that folder. A scan of the backend fails for a new start without -I and names the place; the start script's own -m call runs from /app."
+    },
+    {
+      "file": "unit/test_ent1637_command_allow_list.py",
+      "feature": "abilityai/trinity-enterprise#1637",
+      "added": "2026-12-15",
+      "categories": [
+        "agent",
+        "unit",
+        "security",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1637: the vendored allow-list policy. Entry validation by named code (bare name, interpreter without a script, launcher, Bun, Deno, tsx, ts-node, R and Java in every spelling, home, shared and temp folders, path and option shape, duplicate, too many), the line reader's table (every refused character with the character that did it, quoted and not), each rule of check (one command, the X+= line, the working folder, links, a second environment's interpreter, /proc), entry states (a link judged by its own name and its file's, the stricter wins), `&` read as a chain in each of the three copies, the plain-call rule, the locked folders as named and as resolved, the revision, the list file's write (an older counter never replaces a newer one) and load, and the module under python -I -S."
+    },
+    {
+      "file": "unit/test_ent1637_bash_differential.py",
+      "feature": "abilityai/trinity-enterprise#1637",
+      "added": "2026-12-15",
+      "categories": [
+        "agent",
+        "unit",
+        "security",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1637: about 2,000 lines over a hostile alphabet go through the check, and every accepted line is run by real bash the way Claude Code runs a Bash tool line (one eval under /bin/bash -c, stdin from /dev/null, extglob off). One program ran, its words are the words the reader read, its environment and working folder are the plain call's, and no canary file exists. A second test shows the harness sees a second command, an assignment and a cd when a line holds one."
+    },
+    {
+      "file": "unit/test_ent1637_allow_list_parity.py",
+      "feature": "abilityai/trinity-enterprise#1637",
+      "added": "2026-12-15",
+      "categories": [
+        "agent",
+        "backend",
+        "unit",
+        "parity"
+      ],
+      "description": "abilityai/trinity-enterprise#1637: command_allow_list.py is byte-identical in the backend, the hooks and the agent server, and imports only the standard library."
+    },
+    {
+      "file": "unit/test_ent1637_path_policy_locks.py",
+      "feature": "abilityai/trinity-enterprise#1637",
+      "added": "2026-12-15",
+      "categories": [
+        "agent",
+        "backend",
+        "unit",
+        "security",
+        "files"
+      ],
+      "description": "abilityai/trinity-enterprise#1637: file_path_policy with owner_dirs and lock_hidden. A share holder and a key cannot write or delete a locked path (a script's folder, an interpreter's environment, node_modules and package.json above them, the home's bin, hidden names at the top of the home), reads do not change, every other verdict and every verdict with no locks is what it was, the Files tab's marks, a link that lands in a locked folder; the shell snapshot folder is code the agent runs for every tier below the owner, and the .claude grants are left alone."
+    },
+    {
+      "file": "unit/test_ent1637_guard_hook.py",
+      "feature": "abilityai/trinity-enterprise#1637",
+      "added": "2026-12-15",
+      "categories": [
+        "agent",
+        "unit",
+        "security",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1637: turn-tier-guard.py driven like Claude Code does over a temp home and list file. One allowed command runs in every turn rated below the owner (a schedule's run included), an interpreter runs its script only, every other command is refused with the allowed commands named, each rule's fix text and code, a relative path read in the hook's cwd, a plain call only, a copy that is not the platform's runs nothing, no usable list is as before, an unrated turn and a turn with the shell are unchanged, the owner's MCP servers do not come with the list, the folder lock and the hard-link refusal for file tools, the shell snapshot folder, the revision read from the platform's answer and dropped from any answer but a share one, no older list running Bun, Deno, tsx, ts-node, R or Java and a link to one refused with its state, package.json above a locked folder held like node_modules, and the deny list still winning."
+    },
+    {
+      "file": "unit/test_ent1637_boot_seed.py",
+      "feature": "abilityai/trinity-enterprise#1637",
+      "added": "2026-12-15",
+      "categories": [
+        "agent",
+        "unit",
+        "security",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1637: write-runtime-config.py writes the list file from AGENT_GUARDRAILS when the container has none (root-owned mode 0444), never replaces a file that is there, writes nothing without a list, leaves the other guardrails as before; the image ships the module root-owned and checks it at build."
+    },
+    {
+      "file": "unit/test_ent1637_set.py",
+      "feature": "abilityai/trinity-enterprise#1637",
+      "added": "2026-12-15",
+      "categories": [
+        "backend",
+        "unit",
+        "security",
+        "auth",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1637: command_allow_list_service. No key of any scope saves the list, only the owner or an admin does, reading is owner tier; a save stores the list with a counter that only grows and puts it in the container by a root exec; named validation with nothing stored; 409 when another save won; an added or changed entry that does not reach the container is rolled back past the late write's counter; a removal is stored anyway; a stopped agent's next start recreates its container; one audit row per change; the turn answer names the revision only for a turn with no shell and only while the setting is offered, and an unknown turn gets no answer; the Files locks come from the stored list; PUT /guardrails keeps the list on both branches, refuses a body naming it and never shows it; every writer of the guardrails row is listed by file."
+    },
+    {
+      "file": "unit/test_ent1637_files_tier.py",
+      "feature": "abilityai/trinity-enterprise#1637",
+      "added": "2026-12-15",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files"
+      ],
+      "description": "abilityai/trinity-enterprise#1637: the Files routes with a stored list. A share holder and a key cannot write, mkdir or delete in a locked folder, a hidden name or the shell snapshot folder (the agent is never asked), the refusal says why, the owner and every other path are as before, the caller's tier goes to the agent server with every change, the Files tab marks the nodes; the agent server refuses a share- or key-tier change inside a folder locked as resolved (a link into it, the folder a linked interpreter leads to) and a write to a file with a second name, holds an unknown tier like a key, and holds nothing without a list."
+    },
+    {
+      "file": "../src/frontend/tests/unit/allowedCommandsSection.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1637",
+      "added": "2026-12-15",
+      "categories": [
+        "frontend",
+        "unit",
+        "settings",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1637: AllowedCommandsSection mounted. Skeleton, load failure with retry, the empty copy only after a read that succeeded with none, each row's command, state and folders, the stopped and not-applied states with the restart report, adding sends the whole list and says when it applies, a named refusal stays in the dialog, the limit, removal asks first and sends the list without the entry, a failed removal says why, and the runtime and old-image notes."
+    },
+    {
+      "file": "../src/frontend/tests/unit/guardrailsAllowedCommands.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1637",
+      "added": "2026-12-15",
+      "categories": [
+        "frontend",
+        "unit",
+        "settings",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1637: GuardrailsPane mounted. The section is shown only with its entitlement and never on the system agent, asks the backend nothing when absent, gets the agent and its runtime, and sits after Bounds."
+    },
+    {
+      "file": "../src/frontend/tests/unit/allowedCommandsWire.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1637",
+      "added": "2026-12-15",
+      "categories": [
+        "frontend",
+        "unit",
+        "settings",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1637: AllowedCommandsSection mounted over the real agents store with only the HTTP client replaced. The read goes to the agent's allowed-commands route, and a save is a PUT there whose body carries the whole list and the counter of the list that was changed."
+    },
+    {
+      "file": "unit/test_ent1637_image_python_path.py",
+      "feature": "abilityai/trinity-enterprise#1637",
+      "added": "2026-12-15",
+      "categories": [
+        "unit",
+        "security",
+        "base-image",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1637: the agent image's PYTHONPATH holds no entry that means the folder a program is started in. A real interpreter is started with the Dockerfile's value and runs a script from another folder without importing anything from the start folder; with the old value it does import from there; the image build's own check refuses an empty or relative entry, and the build runs that check. startup.sh's own block, run under bash with the value an older image left on a recreated container, drops only the empty entries, exports the result before anything is started, and a real interpreter started after it imports nothing from the start folder."
+    },
+    {
+      "file": "unit/test_5111_owner_stop_alerts.py",
+      "feature": "abilityai/trinity#5111",
+      "added": "2026-12-16",
+      "categories": [
+        "backend",
+        "monitoring",
+        "unit"
+      ],
+      "description": "abilityai/trinity#5111: an agent stopped through the stop route's own helper writes no health alert row, from the health check or the heartbeat watch, and the start after it writes none either. A crash, an OOM kill, a failed start, a crash loop, a silent running agent, a crash right after a start and an unreadable Docker still alert. Real SQLite or PostgreSQL rows; only Docker, Redis and the HTTP health layers are doubles."
     }
   ]
 }
