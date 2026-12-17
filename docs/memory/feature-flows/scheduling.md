@@ -535,7 +535,7 @@ DELETE .../schedules/{id}         delete_schedule()                 _sync_schedu
 **Files:**
 - `src/frontend/src/components/SchedulesPanel.vue` - deleteSchedule() method
 - `src/backend/routers/schedules.py` - delete_schedule endpoint
-- `src/backend/db/schedules/crud.py` - delete_schedule_with_outcome() (delete_schedule() wraps it)
+- `src/backend/db/schedules/crud.py` - delete_schedule_with_outcome(), the only schedule delete (the caller gets what the audit row and the notice need)
 - `src/scheduler/service.py:224-316` - _sync_schedules() detects deleted schedules
 
 ### 6. View All Executions (Tasks Tab)

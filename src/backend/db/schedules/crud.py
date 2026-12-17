@@ -483,29 +483,16 @@ class ScheduleCrudMixin:
 
         return self.get_schedule(schedule_id)
 
-    def delete_schedule(self, schedule_id: str, username: str) -> bool:
-        """Soft-delete a schedule (Issue #834 Phase 1b).
-
-        Sets `agent_schedules.deleted_at = NOW`. Executions stay intact —
-        they're billing-relevant (subscription_id rollup) and #772's
-        retention sweep ages them out independently.
-
-        The scheduler service filters `deleted_at IS NULL` on its
-        enabled-schedules poll, so soft-deleted schedules stop firing
-        immediately. `cleanup_service.py` hard-purges rows past
-        `schedule_soft_delete_retention_days` (default 30).
-
-        Idempotent: re-deleting an already-soft-deleted schedule still
-        returns True provided the caller has permission.
-
-        The creator or an admin only; the router's delete, which also admits
-        the agent's owner, is `delete_schedule_with_outcome`.
-        """
-        return self.delete_schedule_with_outcome(schedule_id, username)["outcome"] != "refused"
-
     def delete_schedule_with_outcome(self, schedule_id: str, username: str, *,
                                      as_agent_owner: bool = False) -> Dict:
         """Soft-delete a schedule and say what happened (trinity-enterprise#1627).
+
+        The only schedule delete: the caller gets what the audit row and the
+        creator's notice need. Soft delete (Issue #834 Phase 1b): sets
+        `deleted_at`; executions stay (billing-relevant, aged out by #772's
+        retention sweep); the scheduler's poll filters `deleted_at IS NULL`, so
+        the schedule stops firing at once; `cleanup_service.py` hard-purges rows
+        past `schedule_soft_delete_retention_days`.
 
         Allowed to its creator, to an admin, and, with `as_agent_owner`, to the
         agent's live owner. `as_agent_owner` is the router's to set, for a

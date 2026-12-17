@@ -1983,9 +1983,6 @@ class DatabaseManager:
     def update_schedule(self, schedule_id: str, username: str, updates: dict):
         return self._schedule_ops.update_schedule(schedule_id, username, updates)
 
-    def delete_schedule(self, schedule_id: str, username: str):
-        return self._schedule_ops.delete_schedule(schedule_id, username)
-
     def delete_schedule_with_outcome(self, schedule_id: str, username: str, *, as_agent_owner: bool = False):
         return self._schedule_ops.delete_schedule_with_outcome(
             schedule_id, username, as_agent_owner=as_agent_owner)

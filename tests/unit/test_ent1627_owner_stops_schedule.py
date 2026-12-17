@@ -584,3 +584,16 @@ def test_a_hostile_schedule_name_is_bounded_and_never_reaches_the_subject(client
     assert mail[0]["subject"] == DISABLE_SUBJECT
     assert f"your schedule “{bounded}” on the agent" in mail[0]["intro"]
     assert "\n" not in mail[0]["intro"]
+
+
+def test_there_is_no_schedule_delete_that_skips_the_record_and_the_notice():
+    """The old boolean delete told its caller nothing about what it deleted or
+    whose it was, so a new caller could delete with no audit row and no notice.
+    The only schedule delete returns the outcome, the creator and the name."""
+    from database import db as live
+    from db.schedules import ScheduleOperations
+
+    assert not hasattr(ScheduleOperations, "delete_schedule")
+    assert not hasattr(type(live), "delete_schedule")
+    assert callable(getattr(type(live), "delete_schedule_with_outcome", None))
+
