@@ -804,23 +804,25 @@ const TOOL_COPY = Object.freeze({
   stop_agent: (a, { fleet }) => ({ sentence: `Stops ${who(a.name, fleet)}. It can be started again.`, button: 'Stop it' }),
   delete_agent: (a, { fleet }) => ({ sentence: `Deletes ${who(a.name, fleet)} from this instance. This cannot be undone.`, button: 'Delete it' }),
   // ent#1756: every workflow tool in the page's words. The panel proposes saves on the workflows
-  // card; these are the backstop so no workflow tool ever reads as its own name.
+  // card; these are the backstop so no workflow tool ever reads as its own name. A run-time
+  // tool says "a workflow": `name` is not its parameter, so it could only be the model's text;
+  // the exact arguments sit behind the tool card's Details line.
   declare_workflow: (a) => ({ sentence: `Saves a new workflow${wfName(a.definition?.name || a.name)}, as you.`, button: 'Save it' }),
   save_workflow_version: (a) => ({ sentence: `Saves a new version of the workflow${wfName(a.definition?.name || a.name)}, as you.`, button: 'Save it' }),
-  start_workflow_run: (a) => ({ sentence: `Starts a run of the workflow${wfName(a.name)} now, as you.`, button: 'Start a run' }),
+  start_workflow_run: () => ({ sentence: 'Starts a run of a workflow now, as you.', button: 'Start a run' }),
   pause_workflow: (a) => ({ sentence: `Switches off the workflow${wfName(a.name)}: no new run starts until it is switched on again.`, button: 'Switch it off' }),
   resume_workflow: (a) => ({ sentence: `Switches on the workflow${wfName(a.name)}: runs start again.`, button: 'Switch it on' }),
   archive_workflow: (a) => ({ sentence: `Archives the workflow${wfName(a.name)}: its schedule stops and no run starts. Every run and version is kept; restored, it comes back switched off.`, button: 'Archive it' }),
   restore_workflow: (a) => ({ sentence: `Restores the workflow${wfName(a.name)}. It comes back switched off.`, button: 'Restore it' }),
-  cancel_workflow_run: (a) => ({ sentence: `Cancels a run of the workflow${wfName(a.name)}. Steps already done stay done.`, button: 'Cancel the run' }),
-  retry_workflow_step: (a) => ({ sentence: `Runs a failed step of the workflow${wfName(a.name)} again. It may already have done something: run it again only if that is safe.`, button: 'Run the step again' }),
+  cancel_workflow_run: () => ({ sentence: 'Cancels a run of a workflow. Steps already done stay done.', button: 'Cancel the run' }),
+  retry_workflow_step: () => ({ sentence: 'Runs a failed step of a workflow again. It may already have done something: run it again only if that is safe.', button: 'Run the step again' }),
   approve_workflow_step: (a) => ({ sentence: `Says yes to a step waiting for approval in the workflow${wfName(a.name)}, as you.`, button: 'Approve' }),
   reject_workflow_step: (a) => ({ sentence: `Says no to a step waiting for approval in the workflow${wfName(a.name)}. The run ends for good.`, button: 'Reject' }),
-  set_workflow_limits: (a) => ({ sentence: `Changes how many runs of the workflow${wfName(a.name)} may be open at once and start in an hour.`, button: 'Change the limits' }),
+  set_workflow_limits: () => ({ sentence: 'Changes how many runs of a workflow may be open at once and start in an hour.', button: 'Change the limits' }),
   approve_workflow_station: () => ({ sentence: 'Agrees, as the agent\'s owner, that a workflow may run this step on your agent.', button: 'Agree' }),
   reject_workflow_station: () => ({ sentence: 'Refuses, as the agent\'s owner, to let a workflow run this step on your agent: that version cannot run.', button: 'Refuse' }),
   withdraw_workflow_station: () => ({ sentence: 'Withdraws your agreement for a step on your agent: that version stops at its next step; a step already running finishes.', button: 'Withdraw' }),
-  record_workflow_step_output: (a) => ({ sentence: `Records what a step of the workflow${wfName(a.name)} handed on, as you.`, button: 'Record it' }),
+  record_workflow_step_output: () => ({ sentence: 'Records what a step of a workflow handed on, as you.', button: 'Record it' }),
 })
 
 /** What a tool card says will happen, and what its button says. Never the tool's parameters. */
