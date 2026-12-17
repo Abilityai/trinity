@@ -78,6 +78,18 @@ A fresh install refuses MCP callers from outside the server until an admin turns
 - **Verdict:** the backend is the sole resolver (Settings row → `MCP_EXTERNAL_ACCESS` opt-in → default off); the MCP server reads `GET /api/internal/mcp-external-access` behind `X-Internal-Secret`. Fail-closed for off-box only: no verdict obtainable → `503 external_mcp_access_unverified`; off → `403 external_mcp_access_off`. On-box callers never wait on the backend.
 - **Write path:** `PUT`/`DELETE /api/settings/mcp-external-access` behind `assert_admin` (agent keys refused, #1890) and audit-logged; the generic `PUT /api/settings/{key}` refuses the key (422), the ent#236/ent#346 single-write-path pattern.
 
+### 2b. A person signed in to the MCP server (trinity-enterprise#1752)
+
+A sign-in token is a third kind of bearer beside the JWT and the MCP key, and the narrowest. Rules: requirements `mcp.md` §7.9. The slot is `services/mcp_sign_in_gate.py`; with no provider registered none of this is reachable.
+
+- **Recognised by its form** (`utils/sign_in_token.py`, twin `src/mcp-server/src/sign-in-token.ts`, shared vectors), so it never reaches the JWT or the key branch, and a damaged one is refused there.
+- **Counts only with `X-Internal-Secret`.** The MCP server adds the secret for this bearer only, to the backend address only, and follows no redirect. A token taken from an app opens nothing at `/api/*`.
+- **Deny by default, twice.** `mcp_scope="oauth"` is in no allowlist, and `enforce_routes` answers 403 `sign_in_route_not_allowed` outside the four connector routes before any route's own gate. `tests/unit/test_ent1752_sign_in_route_walk.py` walks every route of the app with an administrator's token.
+- **The account decides the rest**: suspension, the terms gate and the agent's access check run per request. The Workspace-only floor (§1) is skipped for this scope, because the scope opens no operator route.
+- **A grant id is never a key id.** `requester_from_principal` and `platform_audit_service.log` are the two places that keep `signin:` values out of the key columns they feed; `tests/unit/test_ent1752_run_key_readers.py` lists every reader of the run row's column and fails on a new one.
+- **Pages from the backend.** `/oauth/*` and `/.well-known/oauth-*` are proxied by nginx without the server block's headers; the pages send their own (no script, no framing, `no-referrer`). The middleware in `main.py` gives `Referrer-Policy` and `Cross-Origin-Opener-Policy` as defaults and keeps `X-Frame-Options: DENY` fixed.
+- **Reading a document at an address a stranger names** goes through `services/public_document.py`: public HTTPS on 443, every resolved address checked and the connection pinned to it, no redirect, a size and a time limit, and never the administrator's trusted-network list that outbound A2A may use (§5b).
+
 ### 3. MCP Server → Backend (Key Passthrough)
 
 The FastMCP `authenticate` callback validates the user's key via the backend and returns the `McpAuthContext`; MCP tools then call the backend API with the user's own key — the backend's `get_current_user()` accepts JWT OR MCP API key. In production (`MCP_REQUIRE_API_KEY=true`) the MCP server holds NO admin credentials.

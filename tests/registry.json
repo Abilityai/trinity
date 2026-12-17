@@ -11720,6 +11720,61 @@
         "security"
       ],
       "description": "Imports the real app in a subprocess and asks every route that has the platform door with an administrator's sign-in token and a valid internal secret. Four routes open; every other one refuses with the fence's own code, so a refusal for another reason cannot pass. Three that also serve a stranger are pinned with the answer a stranger gets, and the seven that read a bearer themselves refuse the token."
+    },
+    {
+      "file": "unit/test_public_document_fetch.py",
+      "feature": "abilityai/trinity-enterprise#1752",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "security"
+      ],
+      "description": "services/public_document.fetch reads a small document at an address a stranger chose: public HTTPS on 443 only, every resolved address checked and the connection pinned to the checked one, the next address only when the first cannot be reached, no redirect, a byte limit on the wire and a time limit that includes the name lookup, and never the administrator's trusted-network list."
+    },
+    {
+      "file": "unit/test_sign_in_page_headers.py",
+      "feature": "abilityai/trinity-enterprise#1752",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "security",
+        "deployment"
+      ],
+      "description": "The headers middleware of main.py, run for real: a page that sets its own Referrer-Policy and Cross-Origin-Opener-Policy keeps them once, every other answer keeps the strict ones, and framing stays denied. nginx hands /oauth/ and /.well-known/oauth- to the backend without the server block's headers."
+    },
+    {
+      "file": "../src/mcp-server/src/sign-in-token.test.ts",
+      "feature": "abilityai/trinity-enterprise#1752",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "mcp-server",
+        "security"
+      ],
+      "description": "The TypeScript twin of utils/sign_in_token.py reads the same vectors (tests/fixtures/sign-in-tokens.json). Run with `cd src/mcp-server && npm test`."
+    },
+    {
+      "file": "../src/mcp-server/src/sign-in.test.ts",
+      "feature": "abilityai/trinity-enterprise#1752",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "mcp-server",
+        "security"
+      ],
+      "description": "A real FastMCP server over HTTP with a stand-in backend: the pointer to the sign-in on a 401 for an outside caller only and only where sign-in is offered, 401 against 503, a session that outlives a replaced token and no other person's, the internal secret sent for a sign-in token only and to the backend only, and index.ts started as it runs in the image. Run with `cd src/mcp-server && npm test`."
+    },
+    {
+      "file": "../src/frontend/tests/unit/executionSignedInFrom.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1752",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "frontend"
+      ],
+      "description": "The run page mounted: a run started over a sign-in says `Signed in from: <host>` and shows no key line and no id; a run started with an MCP key is as before."
     }
   ]
 }
