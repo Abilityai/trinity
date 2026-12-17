@@ -373,3 +373,57 @@ def test_the_change_is_audited_without_the_key(client, openrouter, monkeypatch):
     assert [e["details"]["setting"] for e in seen] == ["model_source"]
     assert seen[0]["details"]["default_runtime_changed"] is True
     assert KEY not in str(seen)
+
+
+# --- the check ends before the browser gives up (30 s) ----------------------
+
+def _within(seconds, coro):
+    async def run():
+        return await asyncio.wait_for(coro, seconds)
+    return asyncio.run(run())
+
+
+def test_a_name_lookup_that_never_answers_is_refused_in_time(monkeypatch):
+    async def never(*a, **kw):
+        await asyncio.sleep(60)
+
+    async def check():
+        monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", never, raising=False)
+        await mss._check_local("http://models.example.com:11434", "m")
+
+    monkeypatch.setattr(mss, "CHECK_TIMEOUT_SECONDS", 0.2)
+    with pytest.raises(mss.ModelSourceRefused) as refused:
+        _within(5, check())
+    assert refused.value.field == "base_url" and "in time" in refused.value.message
+
+
+def test_a_server_that_trickles_its_answer_is_refused_in_time(monkeypatch):
+    """Each read arrives within the limit; the whole answer does not."""
+    async def trickle(reader, writer):
+        try:
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n")
+            while True:
+                writer.write(b" ")
+                await writer.drain()
+                await asyncio.sleep(0.05)
+        except (ConnectionError, asyncio.CancelledError):
+            pass
+        finally:
+            writer.close()
+
+    async def allow(root):
+        return None
+
+    async def check():
+        srv = await asyncio.start_server(trickle, "127.0.0.1", 0)
+        port = srv.sockets[0].getsockname()[1]
+        try:
+            await mss._check_local(f"http://127.0.0.1:{port}", "m")
+        finally:
+            srv.close()
+
+    monkeypatch.setattr(mss, "_refuse_unusable_host", allow)
+    monkeypatch.setattr(mss, "CHECK_TIMEOUT_SECONDS", 0.3)
+    with pytest.raises(mss.ModelSourceRefused) as refused:
+        _within(5, check())
+    assert refused.value.field == "base_url" and "in time" in refused.value.message

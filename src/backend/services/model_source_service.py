@@ -30,6 +30,8 @@ from services.settings_service import (
     set_secret_setting,
 )
 
+# For each whole step (the name lookup, one model list), not per read. A check is
+# two steps at most, so its answer arrives before the browser gives up at 30 s.
 CHECK_TIMEOUT_SECONDS = 10.0
 MAX_BODY_BYTES = 8 * 1024 * 1024
 
@@ -61,8 +63,9 @@ def _bare_model(raw: str, prefix: str, example: str) -> str:
 
 
 async def _model_ids(url: str) -> tuple[int, set]:
-    """`(status, ids)` of an OpenAI-style model list. Redirects are not followed."""
-    async with httpx.AsyncClient(timeout=CHECK_TIMEOUT_SECONDS, follow_redirects=False) as client:
+    """`(status, ids)` of an OpenAI-style model list. Redirects are not followed.
+    Raises TimeoutError when the whole answer takes longer than the limit."""
+    async with asyncio.timeout(CHECK_TIMEOUT_SECONDS), httpx.AsyncClient(timeout=CHECK_TIMEOUT_SECONDS, follow_redirects=False) as client:
         async with client.stream("GET", url) as resp:
             if resp.status_code != 200:
                 return resp.status_code, set()
@@ -86,7 +89,7 @@ async def _check_openrouter(key: str, model: str) -> None:
         raise ModelSourceRefused("api_key", result.get("error") or "OpenRouter did not accept this key.")
     try:
         status, ids = await _model_ids(_OPENROUTER_MODELS_URL)
-    except (httpx.HTTPError, _BadBody):
+    except (httpx.HTTPError, TimeoutError, _BadBody):
         status, ids = 0, set()
     if status != 200 or not ids:
         raise ModelSourceRefused(
@@ -123,7 +126,12 @@ async def _refuse_unusable_host(root: str) -> None:
     parts = urlsplit(root)
     port = parts.port or (443 if parts.scheme == "https" else 80)
     try:
-        infos = await asyncio.get_running_loop().getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)
+        async with asyncio.timeout(CHECK_TIMEOUT_SECONDS):
+            infos = await asyncio.get_running_loop().getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)
+    except TimeoutError:  # before OSError, its parent
+        raise ModelSourceRefused(
+            "base_url", f"The name '{parts.hostname}' couldn't be looked up in time. Try again in a moment, "
+                        "or use the machine's IP address.")
     except (OSError, UnicodeError):
         raise ModelSourceRefused(
             "base_url", f"The name '{parts.hostname}' couldn't be found from the Trinity server. "
@@ -145,7 +153,7 @@ async def _check_local(root: str, model: str) -> None:
     api = root if root.endswith("/v1") else f"{root}/v1"
     try:
         status, ids = await _model_ids(f"{api}/models")
-    except httpx.TimeoutException:
+    except (httpx.TimeoutException, TimeoutError):
         raise ModelSourceRefused(
             "base_url", "Nothing answered at that address in time. Check that the model server is running "
                         "and that a firewall doesn't block it.")
