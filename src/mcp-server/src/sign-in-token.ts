@@ -32,3 +32,6 @@ export function parseSignInToken(value: string | undefined): SignInToken | undef
 export function isSignInGrant(value: string | undefined): boolean {
   return typeof value === "string" && value.startsWith(SIGN_IN_GRANT_PREFIX);
 }
+
+/** What a person reads when the backend cannot check a credential. Not a refusal: the credential may be good. */
+export const BACKEND_SILENT = "Trinity is not answering right now. Try again in a minute.";
