@@ -1930,14 +1930,12 @@
  "voice.py::set_voice_prompt": {
   "method": "PUT",
   "path": "/api/agents/{name}/voice/prompt",
-  "reason": "legacy",
-  "tier": "accessor"
+  "tier": "owner"
  },
  "voice.py::voice_start": {
   "method": "POST",
   "path": "/api/agents/{name}/voice/start",
-  "reason": "legacy",
-  "tier": "accessor"
+  "tier": "owner"
  },
  "voice.py::voice_status": {
   "method": "GET",

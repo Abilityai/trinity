@@ -1146,7 +1146,7 @@ export class TrinityClient {
    */
   async getConnectorPlaybooks(
     name: string
-  ): Promise<Array<{ name: string; description?: string; argument_hint?: string; automation?: string }>> {
+  ): Promise<Array<{ name: string; description?: string; argument_hint?: string; automation?: string; script?: boolean }>> {
     return this.request(
       "GET",
       `/api/agents/${encodeURIComponent(name)}/connector/playbooks`
@@ -3664,7 +3664,7 @@ export class TrinityClient {
   async getInlineConnectorPlaybooks(
     email: string,
     agent: string
-  ): Promise<Array<{ name: string; description?: string }>> {
+  ): Promise<Array<{ name: string; description?: string; script?: boolean }>> {
     const response = await this.internalFetch(
       "/api/internal/mcp-auth/playbooks",
       { email, agent },
@@ -3676,7 +3676,7 @@ export class TrinityClient {
     if (!response.ok) {
       throw new Error(`Could not list playbooks for "${agent}": ${response.status}`);
     }
-    return (await response.json()) as Array<{ name: string; description?: string }>;
+    return (await response.json()) as Array<{ name: string; description?: string; script?: boolean }>;
   }
 
   /**

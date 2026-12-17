@@ -167,7 +167,7 @@ The switch saves as soon as you change it and applies to the next message, with 
 
 ### People Seated on the Agent
 
-On an instance where people are seated on agents, a person an admin seated as **primary**, **approver** or **collaborator** has the agent work in full for them: commands, its own playbooks and the tools you added, on every runtime, in their own chat, in the Workspace, in a run of a schedule they created, and when another agent calls this one during their turn. The agent must also be shared with them; a seat alone gives nothing. A **viewer** seat gives no extra reach. A seat on the built-in system agent gives nothing either, whatever the switch says.
+On an instance where people are seated on agents, a person the agent's owner or an admin seated as **primary**, **approver** or **collaborator** has the agent work in full for them: commands, its own playbooks and the tools you added, on every runtime, in their own chat, in the Workspace, in a run of a schedule they created, and when another agent calls this one during their turn. The agent must also be shared with them; a seat alone gives nothing. A **viewer** seat gives no extra reach. A seat on the built-in system agent gives nothing either, whatever the switch says.
 
 During their turn the agent still cannot use Trinity to change its settings, credentials, instructions, keys or sharing, cannot set up schedules, loops, reminders or events, and reads only that person's executions and chat history. With commands it can still read and edit the files in its own home, its instructions and `.env` included (see below). If the agent asks you to approve something for them, your approval runs as your own turn, as before.
 

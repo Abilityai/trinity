@@ -429,6 +429,46 @@ def _provider_rates_owner(db, user_id: int, agent_name: str) -> bool:
         return False
 
 
+# --- the run-step provider (an optional private module's answer) -------------
+#
+# An edition module that runs a declared sequence of dispatched steps writes
+# each step's execution row with `triggered_by=RUN_STEP_TRIGGER` and no
+# `source_user_id`. Such a step runs at its agent's own tier, but only when the
+# registered provider confirms the row is a live step it dispatched: with no
+# provider (an OSS build), a provider that answers anything but True, or one
+# that raises, the row names nobody and came through no visitor's door, so it
+# rates a shared person with nobody behind it. The trigger is not in
+# `OWNER_CONFIGURED_TRIGGERS` on purpose: its owner tier is never a label.
+
+RUN_STEP_TRIGGER = "run_step"
+
+RunStepProvider = Callable[..., bool]
+_run_step_provider: Optional[RunStepProvider] = None
+
+
+def register_run_step_provider(provider: RunStepProvider) -> None:
+    """Register `provider(db, agent_name, execution) -> bool`. The last
+    registration wins."""
+    global _run_step_provider
+    _run_step_provider = provider
+
+
+def clear_run_step_provider() -> None:
+    global _run_step_provider
+    _run_step_provider = None
+
+
+def _run_step_confirmed(db, agent_name: str, execution) -> bool:
+    provider = _run_step_provider
+    if provider is None:
+        return False
+    try:
+        return provider(db, agent_name, execution) is True
+    except Exception:  # noqa: BLE001 — fail closed: a shared person, nobody behind it
+        logger.warning("[turn_tier] run-step provider failed; rating as a shared person", exc_info=True)
+        return False
+
+
 # --- the person-match provider (an optional private module's answer) --------
 
 PersonMatchProvider = Callable[[object, int, str], bool]
@@ -1241,6 +1281,8 @@ def _rate(db, agent_name: str, execution, hops: int) -> Tuple[str, Optional[str]
             return _person_tier(db, person, agent_name)
         trigger = (_field(execution, "triggered_by") or "").lower()
         if trigger in OWNER_CONFIGURED_TRIGGERS:
+            return OWNER, None, None
+        if trigger == RUN_STEP_TRIGGER and _run_step_confirmed(db, agent_name, execution):
             return OWNER, None, None
         if trigger in VISITOR_TRIGGERS:
             return SHARE, VISITOR, None

@@ -716,7 +716,9 @@ def test_the_alembic_revision_does_the_same_on_the_same_rows(full_sqlite, monkey
 @pytest.mark.requires_postgres
 def test_the_alembic_revision_on_postgresql(db_backend):
     """Stamped at the head before both revisions (0127), upgraded by Alembic
-    itself through 0128 and this one."""
+    itself through 0128 and this one. The target is this revision, not
+    `head`: later revisions stack on top of it, and the test is about what
+    0129 did, not about which revision is newest."""
     if db_backend != "postgres":
         pytest.skip("PostgreSQL only: TEST_POSTGRES_URL names no test database")
     from alembic import command
@@ -737,7 +739,7 @@ def test_the_alembic_revision_on_postgresql(db_backend):
         conn.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(255) NOT NULL PRIMARY KEY)"))
     cfg = alembic_runner._config()
     command.stamp(cfg, BEFORE_BOTH)
-    command.upgrade(cfg, "head")
+    command.upgrade(cfg, REVISION)
     with get_engine().connect() as conn:
         stored = dict(conn.execute(text("SELECT agent_name, guardrails_config FROM agent_ownership")).fetchall())
         marker = conn.execute(text("SELECT value FROM system_settings WHERE key = :k"), {"k": MARKER}).scalar()

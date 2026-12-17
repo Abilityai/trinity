@@ -558,18 +558,8 @@ export function validTool(raw) {
 const IRREVERSIBLE = /^(delete_|remove_|teardown_|revoke_|clear_|reset_|withdraw_|close_)|^(rename_agent|deploy_system|apply_system|restart_system|unassign_skill_set)$/
 export const irreversibleTool = (card) => card?.action === 'tool' && IRREVERSIBLE.test(card.tool || '')
 
-/**
- * A link Trinity's side supplied, if it is a plain web address; '' otherwise.
- * Nothing else (a `javascript:` or `data:` address) is ever put in an href or opened.
- */
-export function webLink(raw) {
-  try {
-    const url = new URL(String(raw || ''))
-    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : ''
-  } catch {
-    return ''
-  }
-}
+// The web-address rule lives in `utils/webLink.js`; re-exported for this module's importers.
+export { webLink } from './webLink'
 
 /** `delete_agent` as words, and each argument as the person would read it. */
 export function toolWords(card) {
