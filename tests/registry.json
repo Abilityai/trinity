@@ -11601,6 +11601,17 @@
         "unit"
       ],
       "description": "The Vite dev server sends the production Content-Security-Policy. Resolves vite.config.js the way vite does, registers the real trinity-security-headers middleware, runs it for the requests a page load makes (the SPA HTML, /login, the Vite client, the app entry, a component, a public file) and reads the header it set: script-src equals the one in security-headers.conf ('self' only, no 'unsafe-' source) on every response, and every directive matches the production policy. No listener is started."
+    },
+    {
+      "file": "unit/test_5156_opencode_prompt_cache.py",
+      "feature": "abilityai/trinity#5156",
+      "added": "2026-12-17",
+      "categories": [
+        "agent-runtime",
+        "opencode",
+        "unit"
+      ],
+      "description": "OpenCode turns keep a byte-stable system prompt for the provider prompt cache. Drives the real composer and execute_headless with a stub Popen and reads the instruction bytes from the descriptor the child is handed: two turns with different execution ids, people and times give identical bytes at the same /proc/self/fd/3 path; a changed caller prompt changes them; parallel turns each read their own sealed memfd; a resumed session still gets its own Execution Context block in the message; a --command turn keeps the block in the instructions; text in the block cannot close it; the caller prompt cannot place the marker; Claude/Codex/Gemini composition unchanged."
     }
   ]
 }
