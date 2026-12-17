@@ -716,9 +716,11 @@ async def _guard_leftover_side_volumes(
     CLOSED when Docker is reachable but cannot answer; no Docker client at all
     builds nothing. #4406: create passes `docker_available` from its one
     client read, as for `_guard_leftover_workspace_volume`."""
+    if config.ephemeral:
+        return
     if docker_available is None:
         docker_available = bool(docker_service.get_docker_client())
-    if config.ephemeral or not docker_available:
+    if not docker_available:
         return
     try:
         present = await side_volumes_present(config.name)
