@@ -919,7 +919,8 @@ def test_the_column_counts_only_on_a_door_trigger(world, trigger):
     if not _has_column():
         pytest.fail("no source_matched_user_id column")
     eid = _door_row(world, trigger, OWNER, OWNER_EMAIL)
-    expected = OWNER_TIER if trigger == "schedule" else VISITOR
+    expected = (OWNER_TIER if trigger == "schedule"
+                else VISITOR if trigger in ("a2a", "paid") else ("share", "person", None))
     assert _rated(world, eid) == expected
 
 
@@ -963,14 +964,14 @@ def test_a_child_turn_of_a_visitor_turn_carries_nobody(world):
 
 @pytest.mark.parametrize("who,expected", [
     (MATE, lambda w: ("owner", "delegated", w.ids[MATE])),
-    (None, lambda w: VISITOR),
+    (None, lambda w: ("share", "person", None)),
 ])
 def test_a_matched_persons_call_into_a_sibling_they_cannot_open_follows_the_delegation_rule(world, who, expected):
     """A matched shared person's door turn calls another agent of the same
     owner, one the person cannot open. The child carries the person, as a
     Workspace person's child does, so the existing delegation rule runs it at
     that agent's owner tier with the person named. A visitor's child carries
-    nobody and stays a visitor there."""
+    nobody, and is a shared person with nobody behind it there."""
     from db.write_params import TaskExecutionFields
     from models import User
     T, callee = _tts(), "zq1625-callee"

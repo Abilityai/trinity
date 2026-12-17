@@ -398,3 +398,49 @@ class TestPersonSeatsRoundTrip:
         _assert_round_trips(res)
         assert _codes(_member(res)) == [("person_seats", "report", "seat_unobserved")]
         assert _member(res).changes[0].desired == [{"role": "fleet-owner", "kind": "approver"}]
+
+
+# --- trinity-enterprise#1383: what a member runs on ------------------------
+
+
+def _runtime_export(monkeypatch, runtime, *, default=None, model=None):
+    from database import db
+    from services import docker_service
+
+    if default:
+        db.set_setting("default_agent_runtime", default)
+    monkeypatch.setattr(docker_service, "read_runtime_model", lambda name: model)
+    text = system_service.export_manifest(
+        SYSTEM, [{**_row(LEAD), "runtime": runtime}], viewer=W.owner_viewer())
+    return text, yaml.safe_load(text)["agents"]["lead"]
+
+
+def test_an_opencode_member_exports_its_runtime_and_redeploys_on_it(world, monkeypatch):
+    text, member = _runtime_export(monkeypatch, "opencode", model="openrouter/acme/model-1")
+    assert (member["runtime"], member["runtime_model"]) == ("opencode", "openrouter/acme/model-1")
+
+    cfg = system_service.parse_manifest(text).agents["lead"]
+    created = system_service._member_agent_config(LEAD, cfg, {"cpu": "2", "memory": "4g"})
+    assert (created.runtime, created.runtime_model) == ("opencode", "openrouter/acme/model-1")
+
+
+def test_a_claude_member_exports_as_before(world, monkeypatch):
+    _, member = _runtime_export(monkeypatch, "claude-code", model="opus")
+    assert "runtime" not in member and "runtime_model" not in member
+
+
+def test_a_claude_member_is_named_where_the_default_is_another_runtime(world, monkeypatch):
+    _, member = _runtime_export(monkeypatch, "claude-code", default="opencode")
+    assert member["runtime"] == "claude-code" and "runtime_model" not in member
+
+
+def test_a_runtime_this_build_does_not_know_is_named_not_exported(world, monkeypatch):
+    text, member = _runtime_export(monkeypatch, "from-a-newer-build")
+    assert "runtime" not in member
+    assert f"runtime of {LEAD}" in text.splitlines()[0] + text.splitlines()[1]
+
+
+def test_a_member_on_the_default_runtime_still_names_it_when_that_is_not_claude(world, monkeypatch):
+    """The export may be redeployed on an install with another default."""
+    _, member = _runtime_export(monkeypatch, "opencode", default="opencode")
+    assert member["runtime"] == "opencode"

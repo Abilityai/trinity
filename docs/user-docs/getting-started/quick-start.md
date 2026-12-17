@@ -10,11 +10,12 @@ The fastest path: let Trinity guide you. A fresh install creates two seeded agen
 Company Brain and a Chief of Staff (see [First-Time Setup → Your Starter Fleet](setup.md#your-starter-fleet)), and the Dashboard
 opens with **first-run setup** — one guided sequence over the Dashboard (the full step list is
 in [First-Time Setup → Your First Dashboard](setup.md#your-first-dashboard)). Its
-**Connect Claude** step is the one you cannot skip: paste a Claude subscription
-token or an Anthropic API key, and Trinity checks it with Anthropic before saving it, so your
-agent can actually think. Then the **Your first agent** step offers two doors:
+**Connect a model** step is the one you cannot skip: paste a Claude subscription
+token or an Anthropic API key, or use an OpenRouter key or a model you run yourself. Trinity
+checks it before saving it, so your agent can actually think. Then the **Your first agent** step offers two doors:
 
 - **Show me** — **Watch cornelius work** opens a seeded agent's chat, before you build anything.
+  It needs Claude, so it is not offered when you connected another model.
 - **Make me one** — *pick what it should do*, with four purpose cards (**Research a market or
   topic**, **Advise on strategy**, **Write content & reports**, **Start from scratch**). Your pick
   opens the real **Create Agent** form with the matching starter template pre-selected; once the

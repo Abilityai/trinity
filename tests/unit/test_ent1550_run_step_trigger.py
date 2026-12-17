@@ -5,7 +5,9 @@ step's execution row with `triggered_by="run_step"` and no `source_user_id`. A
 step runs at its agent's own tier (owner), but only when the registered
 run-step provider confirms the row is a live step it dispatched. With no
 provider (an OSS build), a provider answering anything but True, or one that
-raises, the row is a visitor's turn: owner tier is never granted by the label.
+raises, the row names nobody and came through no visitor's door, so it is a
+shared person with nobody behind it (trinity-enterprise#1735): owner tier is
+never granted by the label.
 
 The trigger is also classified in every set the #4105 census and the
 ent#1236 pattern name, asserted through the consumer where one is cheap.
@@ -50,9 +52,9 @@ def test_the_constant_is_the_value_rows_carry():
     assert TRIGGER not in t.OWNER_CONFIGURED_TRIGGERS     # owner tier is never the label's
 
 
-def test_without_a_provider_a_run_step_is_a_visitor():
+def test_without_a_provider_a_run_step_is_a_person_nobody_can_name():
     from services import turn_tier_service as t
-    assert t.turn_actor(SimpleNamespace(), AGENT, execution=_row()) == (t.SHARE, t.VISITOR, None)
+    assert t.turn_actor(SimpleNamespace(), AGENT, execution=_row()) == (t.SHARE, t.PERSON, None)
 
 
 def test_a_confirmed_run_step_runs_at_the_agents_own_tier():
@@ -64,10 +66,10 @@ def test_a_confirmed_run_step_runs_at_the_agents_own_tier():
 
 
 @pytest.mark.parametrize("answer", [False, None, 1, "yes"])
-def test_anything_but_true_is_a_visitor(answer):
+def test_anything_but_true_is_a_person_nobody_can_name(answer):
     from services import turn_tier_service as t
     t.register_run_step_provider(lambda db, agent, ex: answer)
-    assert t.turn_actor(SimpleNamespace(), AGENT, execution=_row()) == (t.SHARE, t.VISITOR, None)
+    assert t.turn_actor(SimpleNamespace(), AGENT, execution=_row()) == (t.SHARE, t.PERSON, None)
 
 
 def test_a_provider_that_raises_fails_closed():
@@ -76,7 +78,7 @@ def test_a_provider_that_raises_fails_closed():
     def boom(db, agent, ex):
         raise RuntimeError("down")
     t.register_run_step_provider(boom)
-    assert t.turn_actor(SimpleNamespace(), AGENT, execution=_row()) == (t.SHARE, t.VISITOR, None)
+    assert t.turn_actor(SimpleNamespace(), AGENT, execution=_row()) == (t.SHARE, t.PERSON, None)
 
 
 def test_the_provider_is_asked_only_for_the_run_step_trigger():

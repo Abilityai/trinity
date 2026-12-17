@@ -427,6 +427,7 @@ def _older_list(w, entries):
     ("node_modules/.bin/tsx", "node_modules/.bin/tsx tools/app.ts q"),
     ("/usr/bin/Rscript", "/usr/bin/Rscript tools/app.R q"),
     ("/usr/bin/java", "/usr/bin/java tools/App.java q"),
+    ("node_modules/.bin/vite-node", "node_modules/.bin/vite-node tools/app.ts q"),
     ("/usr/local/bin/deno", "deno tools/app.ts q"),                 # the bare name
 ])
 def test_the_guard_runs_none_of_the_programs_that_read_their_settings_first(world, monkeypatch, capsys,
@@ -435,6 +436,22 @@ def test_the_guard_runs_none_of_the_programs_that_read_their_settings_first(worl
     code, said, _ = bash(world, monkeypatch, capsys, line, rev=rev)
     assert code == 2 and "allowed_command" not in [e for e, _ in world.events]
     assert "The owner allows these commands in every turn: `resources/search/run.sh`." in said
+
+
+@pytest.mark.parametrize("script", ["node_modules/.bin/tsx", "node_modules/tsx/dist/cli.mjs"])
+def test_the_guard_runs_none_of_them_as_the_script_node_runs(world, monkeypatch, capsys, script):
+    rev = _older_list(world, [{"program": "/usr/local/bin/node", "script": script, "options": []}, PLAIN])
+    code, said, _ = bash(world, monkeypatch, capsys, f"/usr/local/bin/node {script} tools/app.ts", rev=rev)
+    assert code == 2 and "allowed_command" not in [e for e, _ in world.events]
+    assert "The owner allows these commands in every turn: `resources/search/run.sh`." in said
+
+
+def test_a_list_written_before_keeps_an_owners_script_named_like_a_launcher(world):
+    own = [{"program": "/bin/bash", "script": f"jobs/{name}", "options": []} for name in ("watch", "script", "time")]
+    own.append({"program": "/usr/bin/python3", "script": "jobs/screen", "options": []})
+    _older_list(world, own + [PLAIN])
+    held = world.acl.load(world.list_path, world.home)
+    assert held["entries"] == own + [PLAIN] and held["skipped"] == 0
 
 
 def test_the_guard_runs_no_link_that_leads_to_one_of_them(world, monkeypatch, capsys):
