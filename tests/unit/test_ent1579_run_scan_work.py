@@ -767,7 +767,7 @@ def _slow_scan(seconds):
 
 def _stalled_scan(*args, **kwargs):
     """One call into the regular-expression engine that runs for seconds."""
-    re.match(r"(a+)+$", "a" * 26 + "b")
+    re.search(r"a*b", "a" * 200_000)
     return (), None
 
 
