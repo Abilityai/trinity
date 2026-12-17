@@ -26,6 +26,7 @@ import { acceptCards, agentWords, buildOutcome, cardAgents, CARD_ACTIONS, cardBu
 import { useAgentsStore } from './agents'
 import { useNetworkStore } from './network'
 import { useAuthStore } from './auth'
+import { useEnterpriseStore } from './enterprise'
 import { useFirstRunStore } from './firstRun'
 import { examplesOutOfSight, examplesShownOnRequest, examplesToHide, firstResultSeen, inFirstSession, markFirstResultSeen, resultPath } from '../utils/firstSession'
 import { markPrivateOffer, privateLine } from '../utils/privateAccess'
@@ -36,6 +37,7 @@ export const FEATURE_ID = 'assistant'
 
 const BASE = '/api/enterprise/assistant'
 const STEP_TIMEOUT_MS = 260000
+const WORKFLOWS_FEATURE = 'workflow_runs'   // ent#1756: the same entitlement the workflow pages are gated by
 const BUILD_TIMEOUT_MS = 600000
 const BUILD_POLL_MS = 5000       // ent#1449: a build the reload caught, read back from the instance's agents
 const BUILD_STILL_MS = 60000     // the same few of its agents there for this long: the build is over (none there waits for BUILD_TIMEOUT_MS)
@@ -884,7 +886,9 @@ export const useAssistantStore = defineStore('assistant', {
           message: clicked.length ? `${clicked.join('\n')}\n${message}` : message,
           context: { ...buildContext(route, fleet.filter((a) => !this.outOfSight(fleet).has(a.name))), ...(said ? { said } : {}), ...setupSteps(),
             // trinity-enterprise#1355: the assistant leads this session and follows its script for it.
-            ...(firstSession ? { first_session: true } : {}), ...(brainState ? { brain: brainState } : {}) },
+            ...(firstSession ? { first_session: true } : {}), ...(brainState ? { brain: brainState } : {}),
+            // ent#1756: only where the instance has workflows; this page can draw their card.
+            ...(useEnterpriseStore().isEntitled(WORKFLOWS_FEATURE) ? { workflow_cards: true } : {}) },
           counted,
         })
         reached = true
