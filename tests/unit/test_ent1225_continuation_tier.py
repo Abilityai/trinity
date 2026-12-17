@@ -13,8 +13,8 @@ Each continuation row now names the turn it continues
 (`schedule_executions.continues_execution_id`), written only by the platform
 and only for a turn that was RUNNING on that agent when the platform recorded
 it. `turn_actor` rates a continuation as that turn. A link that cannot be
-followed rates a shared person with nobody behind it (no shell, no reads); a
-row with no link is rated as before.
+followed rates a shared person with nobody behind it (no shell, no reads); so
+does a row with no link, which names nobody.
 
 Everything runs on a real database. The producers' own dispatch is replaced by
 a writer that records the RUNNING row from the kwargs the producer handed it.
@@ -168,9 +168,9 @@ def test_a_lookup_that_raises_fails_closed(world, monkeypatch):
     assert T.turn_actor(db, A, cont) == (T.SHARE, T.PERSON, None)
 
 
-def test_a_row_with_no_link_is_rated_as_before(world):
+def test_a_row_with_no_link_names_nobody_and_is_a_shared_person(world):
     cont = _row(A, "operator_response")
-    assert T.turn_actor(db, A, cont) == (T.SHARE, T.VISITOR, None)
+    assert T.turn_actor(db, A, cont) == (T.SHARE, T.PERSON, None)
 
 
 def test_the_link_is_followed_only_on_a_continuation(world):
@@ -819,9 +819,9 @@ def ended(world, resume, raised, monkeypatch):
     monkeypatch.setattr(ors, "spawn_ending_dispatch",
                         lambda rows, **kw: spawned.append(ors.maybe_dispatch_ending(rows, **kw)))
 
-    def _end_by(standing, email, how="answer", request_id="a1225-e", user=None):
+    def _end_by(standing, email, how="answer", request_id="a1225-e", user=None, linked=True):
         origin = _origins(world)[standing]
-        raised(request_id, turn=origin)
+        raised(request_id, turn=origin if linked else None)
         item = next(i for i in db.list_operator_queue_items(agent_name=A)
                     if i.get("request_id") == request_id)
         # As `routers/operator_queue.py::_actor` builds it for a signed-in person.
@@ -874,6 +874,22 @@ def test_the_owner_answering_a_shared_persons_question_stands_as_that_person(wor
     turn instead (trinity-enterprise#1437, `test_ent1437_approver_run.py`)."""
     woken = ended("shared", OWNER_EMAIL)
     assert T.turn_actor(db, A, woken) == (T.SHARE, T.PERSON, world.ids[MATE])
+
+
+@pytest.mark.parametrize("how", ["answer", "cancel"])
+@pytest.mark.parametrize("email", [MATE_EMAIL, OWNER_EMAIL], ids=["shared-person", "owner"])
+def test_the_wake_for_an_ask_that_recorded_no_turn_is_a_shared_person(world, ended, how, email):
+    """An ask that recorded no raising turn (one filed with no turn id) names
+    no turn to stand as. Its wake names nobody and is a shared person with
+    nobody behind it, whoever answered: never a visitor, whom the owner's
+    switch may give the shell."""
+    assert db.set_guardrails_config(A, {"visitor_shell": True})
+    woken = ended("owner", email, how, linked=False)
+    assert db.get_execution(woken).continues_execution_id is None
+    tier, kind, person = T.turn_actor(db, A, woken)
+    assert (tier, kind, person) == (T.SHARE, T.PERSON, None)
+    assert T.shell_allowed(db, A, tier, kind) is False
+    assert T.restricts_owner_tier(db, A, tier, kind) is True
 
 
 def _no_email_user(username: str, role: str) -> User:
