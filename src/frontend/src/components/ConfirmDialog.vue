@@ -35,7 +35,7 @@
               <!-- Content -->
               <div class="mt-3 text-center sm:mt-0 sm:ml-4 sm:text-left flex-1">
                 <h3 id="confirm-dialog-title-h" class="text-lg leading-6 font-medium text-gray-900 dark:text-white" data-testid="confirm-dialog-title">
-                  {{ title }}
+                  {{ resolvedTitle }}
                 </h3>
                 <div class="mt-2">
                   <p class="text-sm text-gray-500 dark:text-gray-400" data-testid="confirm-dialog-message">
@@ -61,7 +61,7 @@
               data-destructive
               @click="onConfirm"
             >
-              {{ confirmText }}
+              {{ resolvedConfirmText }}
             </BaseButton>
             <BaseButton
               variant="secondary"
@@ -69,7 +69,7 @@
               data-testid="confirm-dialog-cancel"
               @click="onCancel"
             >
-              {{ cancelText }}
+              {{ resolvedCancelText }}
             </BaseButton>
           </div>
       </div>
@@ -78,9 +78,12 @@
 </template>
 
 <script setup>
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useI18n } from '@/i18n'
 import BaseButton from './base/BaseButton.vue'
 import BaseModal from './base/BaseModal.vue'
+
+const { t } = useI18n()
 
 // The icon's disc and ink per variant (danger / warning unchanged).
 const ICON_BG = {
@@ -101,7 +104,7 @@ const props = defineProps({
   },
   title: {
     type: String,
-    default: 'Confirm Action'
+    default: ''
   },
   message: {
     type: String,
@@ -109,11 +112,11 @@ const props = defineProps({
   },
   confirmText: {
     type: String,
-    default: 'Confirm'
+    default: ''
   },
   cancelText: {
     type: String,
-    default: 'Cancel'
+    default: ''
   },
   variant: {
     type: String,
@@ -134,6 +137,10 @@ const props = defineProps({
     validator: (value) => ['danger', 'primary'].includes(value)
   }
 })
+
+const resolvedTitle = computed(() => props.title || t('confirm.defaultTitle'))
+const resolvedConfirmText = computed(() => props.confirmText || t('common.confirm'))
+const resolvedCancelText = computed(() => props.cancelText || t('common.cancel'))
 
 const emit = defineEmits(['confirm', 'cancel', 'update:visible'])
 

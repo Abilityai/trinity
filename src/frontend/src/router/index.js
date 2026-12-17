@@ -1,5 +1,7 @@
+import { watch } from 'vue'
 import { createRouter, createWebHistory } from 'vue-router'
 import { setBaseTitle } from '@/utils/tabTitle'
+import { i18n, t } from '@/i18n'
 import axios from 'axios'
 import { useAuthStore } from '../stores/auth'
 import { isWorkspaceOnlyRole, landingAfterSignIn, operatorRouteRedirect } from '../utils/workspaceOnly'
@@ -519,16 +521,55 @@ router.beforeEach(async (to, from) => {
 // title with no reload. Routes without a title (redirects, catch-all) fall back
 // to the branded default that index.html ships as the pre-hydration title.
 const BASE_TITLE = 'Trinity'
-router.afterEach((to) => {
-  const raw = to.meta?.title
-  const label = typeof raw === 'function' ? raw(to) : raw
+const ROUTE_TITLE_KEYS = {
+  Setup: 'routes.setup',
+  Login: 'routes.login',
+  PublicChat: 'routes.chat',
+  TermsAcceptance: 'routes.terms',
+  Dashboard: 'routes.dashboard',
+  Library: 'routes.library',
+  Operations: 'routes.operations',
+  Settings: 'routes.settings',
+  EnterpriseLanding: 'routes.enterprise',
+  EnterpriseAudit: 'routes.auditLog',
+  'shared-canvas': 'routes.sharedCanvas',
+  Workspace: 'routes.workspace',
+  WorkspaceInbox: 'routes.workspaceInbox',
+  WorkspaceThread: 'routes.workspace',
+  WorkspaceRoom: 'routes.workspace',
+  WorkspaceProjects: 'routes.workspaceProjects',
+  WorkspaceProject: 'routes.workspaceProjects',
+  MobileAdmin: 'routes.mobile',
+}
+
+function applyRouteTitle(to) {
+  if (!to) return
+  let label
+  if (to.name === 'ExecutionDetail') {
+    label = `${agentTabTitle(to.params.name)} · ${t('routes.execution')}`
+  } else if (to.name === 'WorkspaceAgent') {
+    label = `${t('routes.workspace')} · ${agentTabTitle(to.params.agentName)}`
+  } else if (to.name && ROUTE_TITLE_KEYS[to.name]) {
+    label = t(ROUTE_TITLE_KEYS[to.name])
+  } else {
+    const raw = to.meta?.title
+    label = typeof raw === 'function' ? raw(to) : raw
+  }
   // ent#557: routed THROUGH `setBaseTitle` rather than assigned here. The
   // Workspace's unread count is a prefix on this string and changes on its own
   // schedule, so with two direct writers the last one to fire would erase the
   // other's half — a navigation would drop the count, a count update would drop
   // the label. `utils/tabTitle.js` holds both halves and renders the whole
   // string; this line still owns what the LABEL says.
-  setBaseTitle(label ? `${BASE_TITLE} — ${label}` : `${BASE_TITLE} — Agent Orchestration`)
+  setBaseTitle(label ? `${BASE_TITLE} — ${label}` : `${BASE_TITLE} — ${t('routes.defaultTagline')}`)
+}
+
+router.afterEach((to) => {
+  applyRouteTitle(to)
+})
+
+watch(() => i18n.global.locale.value, () => {
+  applyRouteTitle(router.currentRoute.value)
 })
 
 export function getSetupClaimRequired() {

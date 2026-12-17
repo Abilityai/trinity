@@ -8,11 +8,13 @@
  * wears — so the control cannot claim "System" while showing a sun.
  */
 
+import { t } from '@/i18n'
+
 /** The three choices, in display order. `id` is exactly what `setTheme` takes. */
 export const THEME_OPTIONS = Object.freeze([
-  Object.freeze({ id: 'light', label: 'Light', icon: 'sun' }),
-  Object.freeze({ id: 'dark', label: 'Dark', icon: 'moon' }),
-  Object.freeze({ id: 'system', label: 'System', icon: 'monitor' }),
+  Object.freeze({ id: 'light', label: 'Light', labelKey: 'theme.light', icon: 'sun' }),
+  Object.freeze({ id: 'dark', label: 'Dark', labelKey: 'theme.dark', icon: 'moon' }),
+  Object.freeze({ id: 'system', label: 'System', labelKey: 'theme.system', icon: 'monitor' }),
 ])
 
 export const THEME_IDS = Object.freeze(THEME_OPTIONS.map((o) => o.id))
@@ -24,9 +26,9 @@ export function normalizeTheme(theme) {
 
 /** The theme actually on screen: the choice, or the OS answer when `system`. */
 export function resolvedTheme(theme, isDark) {
-  const t = normalizeTheme(theme)
-  if (t === 'system') return isDark ? 'dark' : 'light'
-  return t
+  const value = normalizeTheme(theme)
+  if (value === 'system') return isDark ? 'dark' : 'light'
+  return value
 }
 
 /**
@@ -35,9 +37,15 @@ export function resolvedTheme(theme, isDark) {
  * currently means dark without opening the menu.
  */
 export function themeSwitchLabel(theme, isDark) {
-  const t = normalizeTheme(theme)
-  if (t === 'system') return `System · ${resolvedTheme(t, isDark)}`
-  return THEME_OPTIONS.find((o) => o.id === t).label
+  const value = normalizeTheme(theme)
+  if (value === 'system') {
+    const resolved = resolvedTheme(value, isDark)
+    return t('theme.systemResolved', {
+      resolved: t(resolved === 'dark' ? 'theme.resolvedDark' : 'theme.resolvedLight'),
+    })
+  }
+  const option = THEME_OPTIONS.find((o) => o.id === value)
+  return t(option.labelKey)
 }
 
 /** The trigger's icon follows the RESOLVED theme, never the choice. */
@@ -47,5 +55,5 @@ export function themeSwitchIcon(theme, isDark) {
 
 /** Accessible name for the trigger — names the control AND the current choice. */
 export function themeSwitchAriaLabel(theme, isDark) {
-  return `Theme: ${themeSwitchLabel(theme, isDark)}`
+  return t('theme.ariaLabel', { label: themeSwitchLabel(theme, isDark) })
 }

@@ -37,7 +37,7 @@
             v-if="notification.type === 'error'"
             type="button"
             class="ml-3 font-medium opacity-70 hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-status-danger-500/40 rounded"
-            aria-label="Dismiss notification"
+            :aria-label="t('agentDetail.dismissNotification')"
             @click="dismissNotification"
           >✕</button>
         </div>
@@ -49,16 +49,16 @@
           <svg class="mx-auto h-12 w-12 text-gray-500 dark:text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" d="M9.75 9.75l4.5 4.5m0-4.5l-4.5 4.5M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
           </svg>
-          <h2 class="mt-4 text-lg font-semibold text-gray-900 dark:text-gray-100">Agent not found</h2>
+          <h2 class="mt-4 text-lg font-semibold text-gray-900 dark:text-gray-100">{{ t('agentDetail.notFoundTitle') }}</h2>
           <p class="mt-2 text-sm text-gray-600 dark:text-gray-400">
             <span class="font-mono text-gray-800 dark:text-gray-200">{{ route.params.name }}</span>
-            doesn't exist, or you don't have access to it.
+            {{ t('agentDetail.notFoundMessage') }}
           </p>
           <router-link
             to="/"
             class="mt-6 inline-block px-4 py-2 rounded-lg bg-action-primary-600 hover:bg-action-primary-700 text-white text-sm font-medium transition-colors"
           >
-            Back to Dashboard
+            {{ t('agentDetail.backToDashboard') }}
           </router-link>
         </div>
 
@@ -69,7 +69,7 @@
             data-testid="agent-load-retry"
             class="shrink-0 px-3 py-1 rounded border border-status-danger-400 dark:border-status-danger-700 text-sm font-medium hover:bg-status-danger-200 dark:hover:bg-status-danger-900 transition-colors"
           >
-            Retry
+            {{ t('common.retry') }}
           </button>
         </div>
 
@@ -411,6 +411,8 @@
 </template>
 
 <script setup>
+import { useI18n } from '../i18n'
+const { t } = useI18n()
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch, nextTick } from 'vue'
 import { readStoredToken } from '../utils/platformSession'
 import { useRoute, useRouter } from 'vue-router'

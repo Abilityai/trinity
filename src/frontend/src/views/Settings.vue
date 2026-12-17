@@ -12,9 +12,9 @@
     <main class="max-w-7xl mx-auto py-6 sm:px-6 lg:px-8">
       <div class="px-4 py-6 sm:px-0">
         <div class="mb-8">
-          <h1 class="text-3xl font-bold text-gray-900 dark:text-white">Settings</h1>
+          <h1 class="text-3xl font-bold text-gray-900 dark:text-white">{{ t('settings.title') }}</h1>
           <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-            System-wide configuration for the Trinity platform
+            {{ t('settings.subtitle') }}
           </p>
         </div>
 
@@ -44,7 +44,7 @@
           <div class="h-10 w-full rounded bg-gray-100 dark:bg-gray-800/60 animate-pulse motion-reduce:animate-none"></div>
           <div class="h-10 w-full rounded bg-gray-100 dark:bg-gray-800/60 animate-pulse motion-reduce:animate-none"></div>
           <div class="h-10 w-3/4 rounded bg-gray-100 dark:bg-gray-800/60 animate-pulse motion-reduce:animate-none"></div>
-          <span class="sr-only">Loading settings…</span>
+          <span class="sr-only">{{ t('settings.loadingSr') }}</span>
         </div>
 
         <!-- Settings Content -->
@@ -79,9 +79,9 @@
             <div class="px-6 py-5">
               <div class="flex items-center justify-between">
                 <div>
-                  <h3 class="text-lg font-medium text-gray-900 dark:text-gray-100">Data Retention</h3>
+                  <h3 class="text-lg font-medium text-gray-900 dark:text-gray-100">{{ t('settings.retention.title') }}</h3>
                   <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                    How long Trinity keeps logs, executions, health checks, metric points, and soft-deleted agents/schedules.
+                    {{ t('settings.retention.description') }}
                   </p>
                 </div>
                 <span
@@ -90,10 +90,10 @@
                   :class="retention.edition === 'enterprise'
                     ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900 dark:text-indigo-200'
                     : 'bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-200'"
-                >{{ retention.edition === 'enterprise' ? 'Enterprise' : 'Community' }}</span>
+                >{{ retention.edition === 'enterprise' ? t('settings.retention.enterprise') : t('settings.retention.community') }}</span>
               </div>
 
-              <div v-if="retentionLoading" class="mt-4 text-sm text-gray-500 dark:text-gray-400">Loading…</div>
+              <div v-if="retentionLoading" class="mt-4 text-sm text-gray-500 dark:text-gray-400">{{ t('common.loading') }}</div>
               <div v-else-if="retentionError" class="mt-4 text-sm text-red-600 dark:text-red-400">{{ retentionError }}</div>
 
               <div v-else-if="retention" class="mt-5 space-y-4">
@@ -101,9 +101,9 @@
                      an admin's explicit approval. Irreversible (destroys volumes),
                      so we name exactly what will be deleted before offering approve. -->
                 <div v-if="(retention.pending_acknowledgements || []).length" class="rounded-md bg-amber-50 dark:bg-amber-900/30 border border-amber-300 dark:border-amber-700 p-4">
-                  <h4 class="text-sm font-semibold text-amber-900 dark:text-amber-200">⚠ Deletion awaiting your approval</h4>
+                  <h4 class="text-sm font-semibold text-amber-900 dark:text-amber-200">⚠ {{ t('settings.retention.deletionAwaitingTitle') }}</h4>
                   <p class="mt-1 text-xs text-amber-800 dark:text-amber-300">
-                    A cleanup cycle wants to permanently delete more than the safety threshold at once. Nothing is deleted until you approve — and approving is <strong>irreversible</strong>. Each approval is single-use.
+                    {{ t('settings.retention.deletionAwaitingBody') }}
                   </p>
                   <ul class="mt-3 space-y-3">
                     <li v-for="p in retention.pending_acknowledgements" :key="p.key" class="rounded-md bg-white dark:bg-gray-800 border border-amber-200 dark:border-amber-800 p-3">
@@ -116,7 +116,7 @@
                         <button
                           @click="acknowledgePrune(p)" :disabled="acknowledgingKey === p.key"
                           class="inline-flex items-center px-3 py-1.5 text-xs font-medium rounded-md text-white bg-red-600 hover:bg-red-700 disabled:opacity-50"
-                        >{{ acknowledgingKey === p.key ? 'Approving…' : 'Approve deletion' }}</button>
+                        >{{ acknowledgingKey === p.key ? t('settings.retention.approving') : t('settings.retention.approveDeletion') }}</button>
                         <span v-if="ackErrorKey === p.key && ackError" class="text-xs text-red-600 dark:text-red-400">{{ ackError }}</span>
                       </div>
                     </li>
@@ -125,17 +125,17 @@
                 <!-- Honest empty state (AC #1709) -->
                 <div v-else class="rounded-md bg-gray-50 dark:bg-gray-900/40 border border-gray-200 dark:border-gray-700 p-3">
                   <p class="text-xs text-gray-500 dark:text-gray-400">
-                    ✓ No deletions are awaiting approval. If a cleanup cycle ever needs to delete more than the safety threshold at once (e.g. several soft-deleted agents reaching their purge date — which destroys their data volumes), it pauses and asks here first.
+                    ✓ {{ t('settings.retention.noDeletionsAwaiting') }}
                   </p>
                 </div>
-                <p v-if="ackDone" class="text-xs text-green-600 dark:text-green-400">Approved — the next cleanup cycle will delete these, then the guard re-arms (single-use).</p>
+                <p v-if="ackDone" class="text-xs text-green-600 dark:text-green-400">{{ t('settings.retention.approvedNote') }}</p>
 
                 <!-- Community: read-only fixed floor + upgrade hint -->
                 <div v-if="!retentionEntitled" class="rounded-md bg-indigo-50 dark:bg-indigo-900/30 border border-indigo-200 dark:border-indigo-800 p-4">
                   <p class="text-sm text-indigo-800 dark:text-indigo-200">
-                    The community edition keeps a fixed
-                    <strong>{{ retention.community_floor_days }}-day</strong> retention floor.
-                    An enterprise license unlocks configurable, longer windows — set per class, applied live with no restart.
+                    {{ t('settings.retention.communityFloorPrefix') }}
+                    <strong>{{ t('settings.retention.communityFloorDays', { days: retention.community_floor_days }) }}</strong>
+                    {{ t('settings.retention.communityFloorSuffix') }}
                   </p>
                 </div>
 
@@ -164,11 +164,11 @@
                   </div>
                   <!-- Audit log — always shown, never editable (integrity floor) -->
                   <div>
-                    <label class="block text-sm font-medium text-gray-700 dark:text-gray-300">Audit log</label>
+                    <label class="block text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('settings.retention.auditLog') }}</label>
                     <div class="mt-1 flex items-center gap-2">
                       <input type="number" :value="retention.windows.audit_log_retention_days" disabled
                         :class="RETENTION_INPUT_CLASS" />
-                      <span class="text-xs text-gray-400">days (365-day integrity floor)</span>
+                      <span class="text-xs text-gray-400">{{ t('settings.retention.auditLogHint') }}</span>
                     </div>
                   </div>
                 </div>
@@ -177,7 +177,7 @@
                   <button
                     @click="saveRetention" :disabled="retentionSaving || !retentionDirty"
                     class="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50"
-                  >{{ retentionSaving ? 'Saving…' : 'Save retention' }}</button>
+                  >{{ retentionSaving ? t('common.saving') : t('settings.retention.saveRetention') }}</button>
                   <span v-if="retentionSaved" class="text-sm text-green-600 dark:text-green-400">Saved — applied live.</span>
                   <span class="text-xs text-gray-400">0 disables a sweep · values below the {{ retention.community_floor_days }}-day floor are raised to it.</span>
                 </div>
@@ -208,6 +208,11 @@
                OSS-core; this operator view is entitlement-gated (`telemetry`).
                The panel fetches the gated enterprise endpoint itself. -->
           <ActivationFunnelPanel v-if="activeTab === 'activation'" />
+
+          <!-- Display language preference (browser-local, shared with NavBar & Workspace) -->
+          <div v-if="activeTab === 'general'" class="mb-6">
+            <LanguagePanel />
+          </div>
 
           <!-- ent#1420 — Private access: make a self-serve instance private, or reopen it.
                Renders nothing on any other instance. -->
@@ -2399,6 +2404,8 @@ import ActivationFunnelPanel from '../components/settings/ActivationFunnelPanel.
 import TelemetrySharingPanel from '../components/settings/TelemetrySharingPanel.vue'
 import RetrievalMemoryPanel from '../components/settings/RetrievalMemoryPanel.vue'
 import FirstRunRerunPanel from '../components/settings/FirstRunRerunPanel.vue'
+import LanguagePanel from '../components/settings/LanguagePanel.vue'
+import { useI18n } from '../i18n'
 import OperatorIntakePanel from '../components/settings/OperatorIntakePanel.vue'
 import PortalSessionPolicyPanel from '../components/settings/PortalSessionPolicyPanel.vue'
 import RoomBudgetDefaultsPanel from '../components/settings/RoomBudgetDefaultsPanel.vue'
@@ -2481,35 +2488,37 @@ const showSuccess = ref(false)
 // Backend require_admin on each endpoint stays as the actual security boundary;
 // hiding tabs is convenience.
 // activeTab syncs with the ?tab= URL query param so deep links work.
+const { t } = useI18n()
+
 const ALL_TABS = [
-  { id: 'general',      label: 'General',      adminOnly: true  },
-  { id: 'access',       label: 'Access',       adminOnly: true  },
-  { id: 'integrations', label: 'Integrations', adminOnly: true  },
-  { id: 'mcp-keys',     label: 'MCP Keys',     adminOnly: false },
-  { id: 'agent-permissions', label: 'Agent Permissions', adminOnly: false, requires: 'permissions_matrix' },
-  { id: 'security',     label: 'Security',     adminOnly: false, requires: '2fa' },
-  { id: 'sso',          label: 'SSO',          adminOnly: true,  requires: 'sso' },
-  { id: 'credential-vault', label: 'Vault',    adminOnly: true,  requires: 'credential_vault' },
+  { id: 'general',      labelKey: 'settings.tabs.general',      adminOnly: true  },
+  { id: 'access',       labelKey: 'settings.tabs.access',       adminOnly: true  },
+  { id: 'integrations', labelKey: 'settings.tabs.integrations', adminOnly: true  },
+  { id: 'mcp-keys',     labelKey: 'settings.tabs.mcpKeys',      adminOnly: false },
+  { id: 'agent-permissions', labelKey: 'settings.tabs.agentPermissions', adminOnly: false, requires: 'permissions_matrix' },
+  { id: 'security',     labelKey: 'settings.tabs.security',     adminOnly: false, requires: '2fa' },
+  { id: 'sso',          labelKey: 'settings.tabs.sso',          adminOnly: true,  requires: 'sso' },
+  { id: 'credential-vault', labelKey: 'settings.tabs.vault',    adminOnly: true,  requires: 'credential_vault' },
   // ent#242 — the skill runner's operator half. `requires:` hides the tab
   // outright when unentitled; the server gates every route regardless
   // (`requires_entitlement("skill_runner")` + `require_human_admin`), so
   // this is UX, not containment.
-  { id: 'skill-runner', label: 'Skill Runner', adminOnly: true,  requires: 'skill_runner' },
-  { id: 'agents',       label: 'Agents',       adminOnly: true  },
-  { id: 'retention',    label: 'Retention',    adminOnly: true  },
+  { id: 'skill-runner', labelKey: 'settings.tabs.skillRunner', adminOnly: true,  requires: 'skill_runner' },
+  { id: 'agents',       labelKey: 'settings.tabs.agents',       adminOnly: true  },
+  { id: 'retention',    labelKey: 'settings.tabs.retention',    adminOnly: true  },
   // ent#184 — local product-event activation funnel. Capture is OSS-core;
   // this operator view is entitlement-gated (`telemetry`), so the tab is hidden
   // in OSS-only builds. Local-only data, admin-only.
-  { id: 'activation',   label: 'Activation',   adminOnly: true, requires: 'telemetry' },
+  { id: 'activation',   labelKey: 'settings.tabs.activation',   adminOnly: true, requires: 'telemetry' },
 ]
 const { isAdmin } = useRole()
 const visibleTabs = computed(() =>
-  ALL_TABS.filter(t => {
+  ALL_TABS.filter(tab => {
     // #5 — the Security (2FA) tab only appears when the enterprise `2fa`
     // feature is entitled; otherwise it's hidden in OSS-only builds.
-    if (t.requires) return enterpriseStore.isEntitled(t.requires)
-    return isAdmin.value || !t.adminOnly
-  })
+    if (tab.requires) return enterpriseStore.isEntitled(tab.requires)
+    return isAdmin.value || !tab.adminOnly
+  }).map(tab => ({ ...tab, label: t(tab.labelKey) }))
 )
 const validTabIds = computed(() => visibleTabs.value.map(t => t.id))
 const DEFAULT_TAB = computed(() =>
