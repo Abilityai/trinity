@@ -225,7 +225,7 @@ describe('the webhook panel of a disabled schedule', () => {
     const w = mountPanel()
     await flush()
     await openWebhook(w)
-    expect(w.find('[data-testid="schedule-webhook-paused"]').text()).toBe('Off while the schedule is disabled. The URL stays the same.')
+    expect(w.find('[data-testid="schedule-webhook-paused"]').text()).toBe('Off while the schedule is disabled. It comes back on when the schedule is enabled.')
     expect(w.text()).toContain('Webhook URL')
     w.unmount()
   })

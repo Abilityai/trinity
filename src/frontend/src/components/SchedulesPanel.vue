@@ -707,7 +707,7 @@
                 <!-- trinity-enterprise#1627: a disable by someone other than the creator stops
                      the webhook and enabling restores it; the note takes the label's ink. -->
                 <label class="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">Webhook URL<span
-                  v-if="!wh(schedule).status.webhook_enabled" class="block mt-0.5 font-normal" data-testid="schedule-webhook-paused">Off while the schedule is disabled. The URL stays the same.</span></label>
+                  v-if="!wh(schedule).status.webhook_enabled" class="block mt-0.5 font-normal" data-testid="schedule-webhook-paused">Off while the schedule is disabled. It comes back on when the schedule is enabled.</span></label>
                 <div class="flex items-center gap-2">
                   <input readonly :value="wh(schedule).revealed ? wh(schedule).status.webhook_url : maskUrl(wh(schedule).status.webhook_url)"
                     class="flex-1 font-mono text-xs px-2 py-1.5 rounded border border-gray-300 dark:border-gray-600 bg-gray-50 dark:bg-gray-800 text-gray-800 dark:text-gray-200" />
