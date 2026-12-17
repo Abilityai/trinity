@@ -530,6 +530,28 @@ class TestTheAsk:
         for word in words:
             assert word in e.message, (word, e.message)
 
+    @pytest.mark.parametrize("runtime,refused", [
+        ("codex", True), ("opencode", True), ("*", True), ("claude-code", False), (None, False),
+    ], ids=["its-runtime", "opencode", "runtime-ambiguous", "other-runtime", "runtime-unread"])
+    def test_the_key_variable_is_judged_by_the_asking_agent_s_runtime(self, ask, runtime, refused):
+        """`key_env` names a variable in the ASKING agent's own environment, so
+        that agent's runtime decides it: the name its runtime reads as the model
+        credential cannot carry a key to another Trinity. On another runtime it
+        is an ordinary key, and a runtime that was not read leaves it to Send."""
+        body = _body("d-key-rt-" + {"*": "any"}.get(runtime, str(runtime)))
+        body["context"]["credential_destination"]["key_env"] = "OPENAI_API_KEY"
+        if refused:
+            with pytest.raises(ask.svc.AskRejected) as info:
+                ask.svc.raise_ask(ASKER, body, raised_by="agent", channel="mcp",
+                                  credential_runtime=runtime)
+            assert (info.value.status_code, info.value.code) == (422, "destination_key_env_invalid")
+            assert info.value.extra.get("reason") == "reserved"
+            assert "its own account" in info.value.message
+        else:
+            receipt = ask.svc.raise_ask(ASKER, body, raised_by="agent", channel="mcp",
+                                        credential_runtime=runtime)
+            assert receipt["status"] == "created"
+
     @pytest.mark.parametrize("shape", ["text", [1], {"instance_url": INSTANCE}])
     def test_a_destination_of_the_wrong_shape_is_refused(self, ask, shape):
         body = _body("d-shape")
@@ -821,6 +843,86 @@ class TestDelivery:
         _refused(uid, 503, "scrub_unavailable")
         assert world.asker.calls == [] and world.instance.calls == []
 
+    @pytest.mark.parametrize("runtime", ["codex", "opencode", "*"])
+    def test_a_key_variable_the_asking_agent_s_runtime_reads_carries_no_key(
+            self, world, monkeypatch, runtime):
+        """Send holds `key_env` to the ask rule with the asking agent's runtime,
+        read when it is sent: the variable that runtime reads as its model
+        credential is never read for a key and never leaves. Nothing is read
+        from the agent, nothing is sent, nothing stays staged, and the refusal
+        names neither the variable nor its value."""
+        world.asker.env_text = f'OTHER="keep me"\nOPENAI_API_KEY="{KEY}"\n'
+        reads = []
+
+        async def _runtime(name):
+            reads.append(name)
+            return runtime
+
+        monkeypatch.setattr(world.sink, "read_runtime_off_loop", _runtime)
+        uid = _pending(world.db, "del-key-rt-" + {"*": "any"}.get(runtime, runtime),
+                       destination={**DEST, "key_env": "OPENAI_API_KEY"})
+        e = _refused(uid, 422, "destination_key_env_invalid")
+        assert reads == [ASKER]
+        assert world.asker.calls == [] and world.instance.calls == []
+        assert _staged(world) == 0
+        assert world.db.get_operator_queue_item(uid)["status"] == "pending"
+        assert "OPENAI_API_KEY" not in e.detail and KEY not in e.detail
+
+    def test_the_same_key_variable_is_sent_from_an_agent_on_another_runtime(
+            self, world, monkeypatch):
+        world.asker.env_text = f'OTHER="keep me"\nOPENAI_API_KEY="{KEY}"\n'
+
+        async def _runtime(name):
+            return "claude-code"
+
+        monkeypatch.setattr(world.sink, "read_runtime_off_loop", _runtime)
+        uid = _pending(world.db, "del-key-rt-other",
+                       destination={**DEST, "key_env": "OPENAI_API_KEY"})
+        _provide(uid)
+        assert world.instance.calls[0]["headers"]["Authorization"] == f"Bearer {KEY}"
+
+    def test_a_runtime_that_cannot_be_read_sends_no_runtime_s_key_variable(
+            self, world, monkeypatch):
+        world.asker.env_text = f'OTHER="keep me"\nOPENAI_API_KEY="{KEY}"\n'
+
+        async def _cannot_tell(name):
+            return None
+
+        monkeypatch.setattr(world.sink, "read_runtime_off_loop", _cannot_tell)
+        uid = _pending(world.db, "del-key-rt-unread",
+                       destination={**DEST, "key_env": "OPENAI_API_KEY"})
+        _refused(uid, 409, "runtime_unreadable")
+        assert world.asker.calls == [] and world.instance.calls == []
+        assert _staged(world) == 0
+
+    def test_a_key_variable_no_runtime_reserves_never_waits_on_the_runtime(
+            self, world, monkeypatch):
+        reads = []
+
+        async def _runtime(name):
+            reads.append(name)
+            return "codex"
+
+        monkeypatch.setattr(world.sink, "read_runtime_off_loop", _runtime)
+        uid = _pending(world.db, "del-key-rt-none")
+        _provide(uid)
+        assert reads == [] and len(world.instance.calls) == 1
+
+    def test_a_pending_ask_whose_key_variable_the_rule_refuses_says_where_and_sends_nothing(
+            self, world):
+        """An ask raised before the rule, whose `key_env` the rule now refuses:
+        the card still says where the value was to go (never "stored on the
+        agent"), and Send refuses before the asking agent's file is read."""
+        from client_portal.asks import service
+        world.asker.env_text = f'OTHER="keep me"\nGITHUB_TOKEN="{KEY}"\n'
+        uid = _pending(world.db, "del-legacy-key", destination={**DEST, "key_env": "GITHUB_TOKEN"})
+        out = service._project(world.db.get_operator_queue_item(uid), viewer_email=OWNER)
+        assert out.credential_destination == {"agent_name": TARGET, "host": HOST}
+        e = _refused(uid, 422, "destination_key_env_invalid")
+        assert world.asker.calls == [] and world.instance.calls == []
+        assert _staged(world) == 0
+        assert "GITHUB_TOKEN" not in e.detail and KEY not in e.detail
+
 
 # ===========================================================================
 # 3. The receiving side: mode "merge" on the owner inject route
@@ -941,6 +1043,21 @@ class TestMergeInject:
         assert r.status_code == 409, r.text
         assert r.json()["detail"]["code"] == "runtime_unreadable"
         assert inject_app.agent.calls == [] and inject_app.audit == []
+
+    def test_a_full_file_on_the_receiving_side_is_a_retry_not_a_refused_name(
+            self, inject_app, monkeypatch):
+        """On this route a 422 is a name this Trinity will not set, and the
+        sending Trinity reads only the status. A file that would grow past its
+        cap is not that: nothing is written and room can be made, so it is a
+        409, which the sending side shows as nothing stored, send again."""
+        import services.credential_sink as sink
+        monkeypatch.setattr(sink, "ENV_MAX_BYTES", len(inject_app.agent.env_text) + 8)
+        r = inject_app.client.post(f"/api/agents/{TARGET}/credentials/inject",
+                                   json={"mode": "merge", "env": {NAME: VALUE}})
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"]["code"] == "env_too_large"
+        assert [m for m, _ in inject_app.agent.calls] == ["GET"]
+        assert inject_app.audit == []
 
     def test_the_default_mode_is_the_whole_file_write_unchanged(self, inject_app):
         r = inject_app.client.post(f"/api/agents/{TARGET}/credentials/inject",

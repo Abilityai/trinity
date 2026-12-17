@@ -704,17 +704,19 @@ async def raise_my_ask(
     from this agent's own `.env` first (trinity-enterprise#1158 §2), so a
     missing or unusable key is refused before a person types anything. The
     sink decides whether the result applies; an unreadable file decides nothing.
-    A credential ask whose value lands in this agent has the agent's runtime
+    A credential ask whose value lands in this agent, or whose destination
+    names a `key_env` in this agent's environment, has the agent's runtime
     read from its container the same way, so the runtime's own model key is
-    refused before a person types anything; a runtime that cannot be read
-    decides nothing, and the answer re-checks.
+    refused (as the name, or as the key's variable) before a person types
+    anything; a runtime that cannot be read decides nothing, and the answer
+    re-checks.
     """
     ask = body.model_dump(exclude_none=True)
     key_env = _destination_key_env(ask)
     key_state = (await credential_sink.key_env_state(name, key_env)
                  if key_env is not None else None)
     runtime = (await credential_sink.read_runtime_off_loop(name)
-               if _lands_in_this_agent(ask) else None)
+               if _lands_in_this_agent(ask) or key_env is not None else None)
     try:
         receipt = ask_service.raise_ask(
             name,

@@ -479,7 +479,16 @@ async def merge_env_values(agent_name: str, values: Dict[str, str]) -> None:
         _check_value(item, scrub_floor=False)
     if not checked:
         raise CredentialSinkError(422, "invalid_value", "Name at least one variable to set.")
-    await _deliver(agent_name, checked, ask_rule=True)
+    try:
+        await _deliver(agent_name, checked, ask_rule=True)
+    except CredentialSinkError as e:
+        if e.code != "env_too_large":
+            raise
+        # On this route a 422 is a name this Trinity will not set, and the
+        # sending Trinity reads only the status. A file with no room is not
+        # that: nothing was written and room can be made, so it is a 409, which
+        # the sending side shows as nothing stored, send again.
+        raise CredentialSinkError(409, e.code, e.message, dict(e.data)) from None
 
 
 async def _deliver(agent_name: str, values: Dict[str, str], *, ask_rule: bool) -> None:
@@ -595,6 +604,35 @@ async def key_env_state(agent_name: str, key_env: str) -> Optional[str]:
         logger.warning("credential key check: could not read agent=%s; delivery will check",
                        agent_name)
         return None
+
+
+async def _check_key_env(agent_name: str, key_env: str) -> None:
+    """The older destination form's `key_env`, held at Send to the credential
+    ask's rule with the asking agent's runtime: a variable the platform sets,
+    or that the agent's runtime or a program the platform runs reads for its
+    own account, never carries the agent's key to another Trinity. The
+    runtime is read (off the loop, within its limit) only for a name some
+    runtime reserves; one that cannot be read sends no such name. Before the
+    agent's file is read, so nothing is read, sent or kept. Like
+    `_read_key_by_name`, the refusal never names the variable."""
+    problem = credential_ask_policy.ask_name_problem(key_env)
+    if problem is None and credential_ask_policy.ask_name_problem(
+            key_env, runtime=credential_ask_policy.ANY_RUNTIME) is not None:
+        runtime = await read_runtime_off_loop(agent_name)
+        if runtime is None:
+            raise CredentialSinkError(
+                409, "runtime_unreadable",
+                "The platform could not read which runtime the agent that asked runs, so "
+                "nothing was sent or stored; send the credential again in a minute.")
+        problem = credential_ask_policy.ask_name_problem(key_env, runtime=runtime)
+    if problem is not None:
+        raise _destination_failure(
+            "destination_key_env_invalid",
+            "The variable the agent that asked named for its key to that Trinity cannot carry "
+            "one (the platform sets it, or the platform or a program it runs reads it for its "
+            "own account), so nothing was sent or stored. Sending again won't change that; "
+            "dismiss this ask, and the agent can ask again with a key of its own.",
+            {"reason": problem}, status_code=422)
 
 
 async def _read_key_by_name(agent_name: str, key_env: str) -> str:
@@ -757,6 +795,7 @@ async def _deliver_remote_once(agent_name: str, destination: Dict[str, str], nam
             credential_destination.check_deliverable(agent_name, instance_url)
         except credential_destination.DestinationProblem as exc:
             raise _not_deliverable(exc) from None
+        await _check_key_env(agent_name, destination["key_env"])
         key = await _read_key_by_name(agent_name, destination["key_env"])
     try:
         validated = await a2a_client.validate_endpoint(instance_url)

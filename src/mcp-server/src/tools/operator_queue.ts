@@ -232,7 +232,7 @@ const askForCredentialParameters = z.object({
         .min(1)
         .max(64)
         .optional()
-        .describe("Older form, with instance_url: the NAME of the variable in YOUR OWN environment that holds your key to that Trinity. The key itself never travels: the platform reads it by name when it delivers. The name ends in _API_KEY, _KEY, _TOKEN, _SECRET, _PASSWORD, _PASSPHRASE, _PAT or _CREDENTIAL and is not one the platform sets for you or a program it runs for you reads for its own account; any other is refused with destination_key_env_invalid."),
+        .describe("Older form, with instance_url: the NAME of the variable in YOUR OWN environment that holds your key to that Trinity. The key itself never travels: the platform reads it by name when it delivers. The name ends in _API_KEY, _KEY, _TOKEN, _SECRET, _PASSWORD, _PASSPHRASE, _PAT or _CREDENTIAL and is not one the platform sets for you or a program it runs for you reads for its own account (your runtime's own model key included); any other is refused with destination_key_env_invalid."),
     })
     .superRefine((v, ctx) => {
       // trinity-enterprise#1158: exactly one shape — {instance, agent_name} or

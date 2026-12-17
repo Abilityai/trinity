@@ -914,6 +914,39 @@ class TestQueueFile:
             assert rows == ["cred-other"]
             assert poller.marker()["invalid_credential"] == ["cred-model"]
 
+    @pytest.mark.parametrize("runtime,filed", [
+        ("codex", False), ("claude-code", True), (None, True),
+    ], ids=["its-runtime", "other-runtime", "runtime-unread"])
+    def test_an_entry_whose_key_variable_its_runtime_reads_is_held(
+            self, agent, people, shared, poller, monkeypatch, runtime, filed):
+        """The older destination form names a variable in the agent's own
+        environment for its key to the other Trinity: the file channel judges
+        it by the agent's runtime as the native raise does."""
+        from services import credential_destination, credential_sink
+        reads = []
+
+        def _runtime(name):
+            reads.append(name)
+            return runtime
+
+        stored = {"instance_url": "https://partner.example.com", "agent_name": "billing",
+                  "key_env": "OPENAI_API_KEY"}
+        monkeypatch.setattr(credential_sink, "read_runtime", _runtime)
+        monkeypatch.setattr(credential_destination, "validate",
+                            lambda destination, agent_name: dict(stored))
+        shared.add(people["alice"])
+        _seat(primary=[people["alice"]])
+        poller.put(_entry("cred-key", context={"credential_name": NAME,
+                                               "credential_destination": dict(stored)}))
+        poller.run()
+        assert reads == [agent]
+        rows = [r["request_id"] for r in _rows(agent)]
+        if filed:
+            assert rows == ["cred-key"]
+        else:
+            assert rows == []
+            assert poller.marker()["invalid_credential"] == ["cred-key"]
+
     def test_the_runtime_is_read_on_a_thread_that_is_not_the_loop_s(
             self, agent, people, shared, poller, monkeypatch):
         """#4674 moved the poller's Docker work off the event loop; the runtime

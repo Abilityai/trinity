@@ -581,8 +581,12 @@ class CredentialCycle:
         try:
             context = req.get("context")
             lands_here = isinstance(context, dict) and _DESTINATION_KEY not in context
-            ask.file_credential_entry_checks(
-                req, runtime=await self._runtime_read() if lands_here else None)
+            # the older destination form names a variable in this agent's
+            # own environment for its key, which this agent's runtime decides
+            key_here = (isinstance(context, dict) and isinstance(context.get(_DESTINATION_KEY), dict)
+                        and "key_env" in context[_DESTINATION_KEY])
+            runtime = await self._runtime_read() if lands_here or key_here else None
+            ask.file_credential_entry_checks(req, runtime=runtime if lands_here else None)
             reader, hold = self._reader_verdict()
             if hold:
                 self.unchecked = self.unchecked or hold == HOLD_UNCHECKED
@@ -591,7 +595,7 @@ class CredentialCycle:
                 if self._destination_checks >= _MARKER_MAX_IDS:
                     return None, HOLD_NOT_JUDGED
                 self._destination_checks += 1
-            return (reader, ask.file_credential_context(self.agent_name, req)), None
+            return (reader, ask.file_credential_context(self.agent_name, req, runtime=runtime)), None
         except ask.AskRejected:
             return None, HOLD_INVALID_CREDENTIAL
         except Exception:  # noqa: BLE001 — never break the sync; an unjudged entry is held

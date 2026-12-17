@@ -535,7 +535,12 @@ AES-256-GCM envelopes. What changed is how git *reads* one.
     Workspace projection carries `credential_destination: {agent_name, host}` —
     never the key's name. The agent's receipt carries the same view.
   - On Send the sink (`services/credential_sink.py`) stages the value in the
-    scrub as before, then (key_env form): reads the asking agent's key BY NAME from its own
+    scrub as before, then (key_env form): holds `key_env` to the credential
+    ask's rule with the asking agent's runtime, read off the loop for a name
+    some runtime reserves (422 `destination_key_env_invalid`, 409
+    `runtime_unreadable`; nothing read or sent; a pending ask raised before
+    the rule lands here, and its card still shows where the value was to
+    go), reads the asking agent's key BY NAME from its own
     `.env` through the agent's read endpoint (`destination_key_missing`, 409,
     when the agent holds no such variable; `destination_key_invalid`, 409,
     when it cannot travel as a header; the asking agent must be running),
@@ -566,7 +571,11 @@ AES-256-GCM envelopes. What changed is how git *reads* one.
     "nothing was stored" holds for the scrub too. The receiving route keeps
     its 5xx for "may or may not": a runtime it cannot read is a 409
     `runtime_unreadable` (nothing written), which the sending side reads as a
-    plain retry.
+    plain retry. Its 422 is a name it will not set, so a file with no room
+    (`env_too_large`) is a 409 there too. The sending side reads only the
+    status: a receiving Trinity without this change answers 422 for a full
+    file, and a request it cannot parse is 422 too; both are shown as a
+    refused name, and nothing was stored in either case.
   - The receiving instance's `POST /api/agents/{name}/credentials/inject` gains
     `mode: "merge"` with `env: {NAME: value}`: read `.env` through the agent
     (only a file the agent proves absent is empty), set the named lines in

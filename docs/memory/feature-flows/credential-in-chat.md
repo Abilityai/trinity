@@ -121,7 +121,12 @@ trinity-enterprise#1158 the route reads that `.env` at raise (off the loop,
 delivery) and refuses a missing or unusable key before a person types:
 `destination_key_env_missing` / `destination_key_invalid` (422; an unreadable
 file or a stopped agent decides nothing, and delivery stays the
-authoritative check).
+authoritative check). `key_env` is a variable in the ASKING agent's
+environment, so it is held to the credential ask's rule with that agent's
+runtime (read off the loop like the name's): the name its runtime reads as the
+model credential is refused at raise as `destination_key_env_invalid` when the
+runtime can be read, and at Send in every case, before the agent's file is
+read.
 
 ```
 agent ──ask_for_credential(name, why, destination={instance_url, agent_name, key_env})──▶ MCP
@@ -137,7 +142,9 @@ person's field: "Sent to the agent lopez-digest on the Trinity at member.example
              └─ credential_sink.set_env_value(..., destination)
                   stage_secret (fail closed)
                   · _deliver_remote: the switch and the registry re-read (422 destination_outbound_disabled /
-                    destination_not_approved, nothing read) → the ASKING agent running → its .env read →
+                    destination_not_approved, nothing read) → key_env held to the ask rule with the ASKING
+                    agent's runtime (_check_key_env; 422 destination_key_env_invalid, 409 runtime_unreadable,
+                    nothing read or sent) → the ASKING agent running → its .env read →
                     the key by NAME (destination_key_missing; destination_key_invalid if not header-safe)
                     · URL resolved OFF the loop (a2a_client.validate_endpoint), connection pinned
                     (Host + SNI = the registered host) · audit credential_delivery_attempt BEFORE the POST
@@ -147,7 +154,8 @@ person's field: "Sent to the agent lopez-digest on the Trinity at member.example
                   · refusals: destination_unreachable (503; connect → unstaged, timeout → stays staged,
                     may_have_written), destination_unconfirmed (503; a 5xx or an unreadable answer → stays
                     staged, "may or may not"), destination_key_refused (401/403), destination_agent_missing
-                    (404), destination_name_refused (422 there: the name; 422 here, the field turns off),
+                    (404), destination_name_refused (422 there: the name; 422 here, the field turns off;
+                    a file with no room there is a 409, a plain retry),
                     destination_refused (other, or a redirect) — 409, ask pending, value in no
                     log/audit/message
              └─ ask_service.answer(response="provided", via_credential_sink=True)
@@ -212,7 +220,7 @@ receiving instance: POST /api/agents/{name}/credentials/inject mode "merge"
 | `agent_not_running` | 409 | sink | Start the agent, then send again |
 | `env_busy` | 409 | sink | Another sink write holds the agent's lease |
 | `env_unreadable` | 409 | sink | The agent did not hand `.env` back as text (`reason`: `not_utf8`, or `unconfirmed` — a read error or an image too old to report `missing`); the file is left as it is |
-| `env_too_large` | 422 | sink | `.env` would exceed 256 KiB |
+| `env_too_large` | 422 / 409 | sink / inject `mode: "merge"` | `.env` would exceed 256 KiB; nothing stored. 409 on the merge route, where a 422 means a name the receiving Trinity will not set and the sending side reads only the status |
 | `agent_unreachable` | 503 | sink | The agent's read (nothing stored) or inject (may or may not be stored) failed |
 | `already_resolved` | 409 / 400 | door | Ended first; `credential_written: true` when the value landed |
 | `secret_in_message` | 422 | Workspace chat | The message looked like a secret; nothing stored |
@@ -224,13 +232,14 @@ receiving instance: POST /api/agents/{name}/credentials/inject mode "merge"
 | `destination_key_env_missing` / `destination_key_invalid` | 422 | raise (ent#1158, key_env form) | The asking agent's `.env` holds nothing (or nothing header-safe) under `key_env`; the message names `destination.instance` as the way forward |
 | `destination_key_invalid` | 409 / 422 | sink | key_env form: the key cannot travel as a header (409); instance form: the entry's credential is not header-safe (422) |
 | `destination_unreadable` | 409 | answer (ent#1158) | The stored destination parses as neither shape; nothing written anywhere — the agent raises again |
+| `destination_key_env_invalid` | 422 | sink (key_env form) | The stored `key_env` is one the credential ask's rule refuses for the asking agent (a name the platform sets, one a program reads for its own account, or its runtime's model key): nothing read, sent or stored; the card still shows where the value was to go. A pending ask raised before the rule lands here |
 | `destination_on_non_credential` | 422 | raise | Only a credential ask carries a destination |
 | `destination_key_missing` | 409 | sink | The asking agent holds no key under `key_env`; nothing stored |
 | `destination_url_invalid` | 422 | sink | The URL no longer passes the gate at delivery time; nothing stored |
 | `destination_unreachable` | 503 | sink | Connect failure (nothing stored, unstaged) or a timeout after the request left (`may_have_written: true`, stays staged) |
 | `destination_key_refused` | 409 | sink | The destination answered 401/403 to the key (the instance form names the key registered for that Trinity: an admin rotates it on the entry, or gives it inject rights); nothing stored |
 | `destination_agent_missing` | 409 | sink | The destination answered 404 — no such agent, or one the key cannot reach |
-| `destination_name_refused` | 422 | sink | The destination answered 422: it will not set this name for its agent (its runtime's model key, for one). Nothing stored; sending again cannot change it, so the words say to dismiss the ask and the field turns off |
+| `destination_name_refused` | 422 | sink | The destination answered 422: it will not set this name for its agent (its runtime's model key, for one). Nothing stored; sending again cannot change it, so the words say to dismiss the ask and the field turns off. Only the status is read: a receiving Trinity without this change also answers 422 when its agent's file has no room, and a request it cannot parse is 422 too; both are shown as a refused name |
 | `destination_refused` | 409 | sink | Any other non-2xx (`status`); nothing stored here |
 | `merge_takes_env` | 400 | inject route | `mode: "merge"` with `files`, or without `env` |
 

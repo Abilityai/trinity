@@ -381,6 +381,24 @@ class TestRaiseRouteReadsTheRuntime:
         assert route.reads == []
         assert route.seen.get("credential_runtime") is None
 
+    def test_a_value_for_another_trinity_under_this_agent_s_key_variable_reads_its_runtime(
+            self, route, monkeypatch):
+        """The older destination form names a variable in THIS agent's own
+        environment (`key_env`) for its key to the other Trinity, so this
+        agent's runtime is read for it as for a value stored here."""
+        from services import credential_sink
+
+        async def _key_state(agent, key_env):
+            return "ok"
+
+        monkeypatch.setattr(credential_sink, "key_env_state", _key_state)
+        route.call(_body("rt-key", context={
+            "credential_name": "SERVICE_TOKEN",
+            "credential_destination": {"instance_url": "https://member.example.com",
+                                       "agent_name": "elsewhere", "key_env": "OPENAI_API_KEY"}}))
+        assert route.reads == [self.AGENT]
+        assert route.seen["credential_runtime"] == "codex"
+
     def test_a_runtime_read_that_never_returns_leaves_the_route_prompt(self, monkeypatch):
         """#4674: the Docker read runs on a thread that is not the loop's, so a
         daemon that never answers holds the raise for its limit only, other

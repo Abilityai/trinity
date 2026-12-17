@@ -1979,13 +1979,19 @@ def _refuse_credential_name(context: Mapping[str, Any], runtime: Optional[str] =
             reason=problem)
 
 
-def _credential_destination_stored(context: Mapping[str, Any], agent_name: str) -> Mapping[str, Any]:
+def _credential_destination_stored(context: Mapping[str, Any], agent_name: str,
+                                   runtime: Optional[str] = None) -> Mapping[str, Any]:
     """`context` with its destination, if it names one, in the STORED form
     (trinity-enterprise#1109): where the value lands when that is not this
     agent — validated by name (shape, the outbound A2A switch, the admin's
     endpoint registry for THIS agent; no resolver call on the loop), and
-    normalised. Reads the registry, unlike the two checks above."""
-    from services import credential_destination
+    normalised. Reads the registry, unlike the two checks above.
+
+    ``runtime`` is the asking agent's runtime when the caller read it: the
+    older form's `key_env` is a variable in THIS agent's environment, so the
+    name its runtime reads as the model credential cannot carry its key. Send
+    checks again with the runtime read then."""
+    from services import credential_ask_policy, credential_destination
 
     if credential_destination.CONTEXT_KEY not in context:
         return context
@@ -1994,6 +2000,13 @@ def _credential_destination_stored(context: Mapping[str, Any], agent_name: str) 
             context[credential_destination.CONTEXT_KEY], agent_name=agent_name)
     except credential_destination.DestinationProblem as exc:
         raise AskRejected(422, exc.code, exc.message, reason=exc.reason) from None
+    key_env = stored.get("key_env")
+    if key_env is not None and runtime is not None:
+        problem = credential_ask_policy.ask_name_problem(key_env, runtime=runtime)
+        if problem is not None:
+            raise AskRejected(422, "destination_key_env_invalid",
+                              credential_ask_policy.key_env_refusal_message(problem),
+                              reason=problem)
     return {**context, credential_destination.CONTEXT_KEY: stored}
 
 
@@ -2031,9 +2044,11 @@ def file_credential_reader(agent_name: str) -> str:
     return addressee
 
 
-def file_credential_context(agent_name: str, entry: Mapping[str, Any]) -> Dict[str, Any]:
+def file_credential_context(agent_name: str, entry: Mapping[str, Any],
+                            runtime: Optional[str] = None) -> Dict[str, Any]:
     """The context a credential row from the file stores: the entry's, with
-    its destination in the stored form. Raises `AskRejected` by the codes
+    its destination in the stored form (a `key_env` judged by the agent's
+    ``runtime`` when the poller read it). Raises `AskRejected` by the codes
     `raise_ask` uses.
 
     Sized AS THE POLLER'S CLAMP STORES IT — the stored destination plus the
@@ -2047,7 +2062,7 @@ def file_credential_context(agent_name: str, entry: Mapping[str, Any]) -> Dict[s
     context = entry.get("context")
     context = dict(context) if isinstance(context, Mapping) else {}
     context = {k: v for k, v in context.items() if k not in oqs._PLATFORM_CONTEXT_KEYS}
-    context = dict(_credential_destination_stored(context, agent_name))
+    context = dict(_credential_destination_stored(context, agent_name, runtime))
     sized = oqs._json_bytes({**context, oqs._WORKSPACE_THREAD_KEY: "x" * 64})
     if sized is None:
         raise AskRejected(422, "invalid_context", "context must serialize as JSON.")
@@ -2133,7 +2148,7 @@ def _validated_ask(ask: Any, oqs, *, raised_by: str = "agent",
         raise AskRejected(422, "invalid_context", "context must be an object.")
     if kind == "credential":
         _refuse_credential_name(context, credential_runtime)
-        context = _credential_destination_stored(context, agent_name)
+        context = _credential_destination_stored(context, agent_name, credential_runtime)
     elif isinstance(context, Mapping) and "credential_destination" in context:
         raise AskRejected(422, "destination_on_non_credential",
                           "Only a credential ask carries a destination.")

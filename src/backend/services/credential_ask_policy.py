@@ -277,8 +277,10 @@ def _is_opencode_setting(name: str) -> bool:
     context switches and stall watchdog), which trinity-enterprise#1385 kept
     askable. Each is a list of model ids, a number or a yes/no; none chooses an
     endpoint, a driver or a program (those `OPENCODE_*` names are reserved
-    above), so a value typed into one changes only which of the agent's
-    declared models it may use and how patiently it waits."""
+    above). A value typed into one changes the models the agent's OpenCode
+    providers list, their image and context settings, and how patiently a
+    turn waits. This rule does not check that the provider id is one the
+    agent already declares."""
     return name in _RUNTIME_PREFIX_ASKABLE_NAMES or any(
         p.fullmatch(name) for p in _RUNTIME_PREFIX_ASKABLE_PATTERNS)
 
