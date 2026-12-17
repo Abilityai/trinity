@@ -9,7 +9,7 @@ import { mergeUpdate, changeRows, firstRunWords, pressWorkflows, saveRefusal } f
 const saved = {
   slug: 'weekly-report', name: 'Weekly report', unknown_key: { keep: true },
   schedule: { cron: '0 9 * * 1', enabled: true },
-  starters: [{ agent: 'scout' }],
+  starters: ['scout'],
   stations: [
     { key: 'draft', name: 'Draft', after: [], agent: 'writer', playbook: 'draft-report', instructions: 'Write it short.' },
     { key: 'send', name: 'Send', after: ['draft'], agent: 'mailer', playbook: 'send', irreversible: true },
@@ -272,5 +272,11 @@ describe('the wording, in the reviewer\'s words (item 6)', () => {
     const shown = changeRows({ kind: 'create', definition: saved }, { catalog, now, tz: 'Europe/Lisbon' }).map((r) => r.text)
     expect(shown).toContain('First run: Monday 21 December, 09:00 your time.')
     expect(firstRunWords(saved.schedule, { now, tz: 'Europe/Lisbon' }).line).toBe('first run Monday 21 December 09:00 your time')
+  })
+})
+
+describe('the saved definitions here are the instance\'s shape (item 7)', () => {
+  it('a definition\'s starters are agent names (declaration.py: else starters_invalid)', () => {
+    expect(saved.starters.every((s) => typeof s === 'string')).toBe(true)
   })
 })
