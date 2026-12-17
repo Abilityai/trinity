@@ -221,6 +221,10 @@ def _model_for_turn(agent_name: str, model: Optional[str]) -> Optional[str]:
     requests were already checked at the router, so a level passes unchanged."""
     from services import model_source_provider
 
+    if not model_source_provider.is_managed(agent_name):
+        # No provider, or the agent is off the source: today's path, which
+        # reads no runtime for an explicit model.
+        return model
     return model_source_provider.stored_pin_model(agent_name, _resolve_agent_runtime(agent_name), model)
 
 
