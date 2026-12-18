@@ -39,7 +39,14 @@ Architecture: [agent-runtime.md](../architecture/agent-runtime.md#agent-runtimes
    (Abilityai/lilu#652).
 4. **Turn** (`opencode_runtime.py`). Per turn, `_prepare_turn_config` writes a
    0600 `opencode.json` under a per-turn `XDG_CONFIG_HOME`:
-   - the platform prompt in `instructions:` (there is no system-prompt flag);
+   - the platform prompt in `instructions:` (there is no system-prompt flag),
+     as the fixed path `/proc/self/fd/3`: a sealed memfd placed at fd 3 by a
+     no-shell wrapper (`python3 -I -S`), so the path and the bytes are the same
+     on every turn and the provider prompt cache can read them (#5156). The
+     per-turn Execution Context block is not in it: it opens the stdin message
+     inside `<trinity-turn-context>`. Off Linux the text is a file in the turn
+     dir, and a turn whose memfd cannot be sealed is refused (500, turn dir
+     removed);
    - `.mcp.json` translated onto the `mcp:` key (`opencode_mcp.py`);
    - the env-declared provider blocks (`opencode_provider.apply_provider_config`);
    - `.claude/commands/*` and `.claude/skills/*/SKILL.md` as `command.<name>`;
@@ -106,8 +113,13 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
   `/bin/bash`), so neither a workspace `shell` nor `$SHELL` picks the program
   a checked command runs in. It reads the workspace, OpenCode's auth and database, never the
   per-turn config folder, so the guard's own `plugin:` entry there is not a
-  refusal. On a turn that denies a tool, OpenCode takes no snapshots and
-  installs no package from git, and while the shell is denied its git calls get
+  refusal. No turn takes OpenCode snapshots (trinity-enterprise#1387: a
+  snapshot hashed and copied every untracked workspace file before the first
+  model call, so the silent window before a turn's first output grew with the
+  workspace), and none asks OpenCode for a session title: the top layer
+  disables OpenCode's `title` agent, whose call ran on a model the owner did
+  not choose and was missing from the turn's reported cost (FR-8e). On a turn
+  that denies a tool, OpenCode installs no package from git, and while the shell is denied its git calls get
   no transport; its file search runs the image's `/usr/bin/rg`. The guard's
   `"*": "deny"` on the same agent (below) is not one of those denies: it is
   lifted on every turn whose guard loads. The programs OpenCode starts on its own are held only as far as
@@ -243,7 +255,7 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 | Provider auth failure | 503 |
 | Model refused by the provider | 400 |
 | Rate limit | 429 |
-| More steps than `max_turns` | 422 `Task exceeded turn limit:` |
+| The turn needs more model calls than `max_turns` (the step on the limit asks for another, or a step beyond it starts; the process group ends at once, before that call) | 422 `Task exceeded turn limit:` |
 | Timeout, or a silent turn after `OPENCODE_STALL_RETRIES` relaunches | 504 |
 | Pipe dropped | 502 |
 | Empty response (`reasoning_only`, `empty_response`), generic | 500 |
@@ -270,6 +282,7 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 - `tests/unit/test_ent1385_opencode_authority.py` — top layer, refusals, deny-turn settings, the program-start inventory
 - `tests/unit/test_ent1384_opencode_turn_scope.py` — a shared person's and a visitor's turn refused before the spawn, the visitor whatever `visitor_shell` says
 - `tests/unit/test_ent1382_opencode_shell_line_warning.py` — the early warning names exactly what a run refuses (one rule), listing and `/health` on OpenCode only
+- `tests/unit/test_ent1387_opencode_real_binary.py` — the pinned binary itself: a chat, a headless and a playbook turn with their reported tokens and cost, a model that never answers or stops half way (504 inside the budget), no snapshot store anywhere (with a control that finds one when snapshots are on), no session-title call; skipped without the binary, failed instead with `TRINITY_REQUIRE_OPENCODE_BIN=1`
 - `tests/unit/test_lilu257_opencode_mcp_prompt.py` — MCP translation, platform prompt
 - `tests/unit/test_lilu257_opencode_backend_registration.py`, `test_lilu257_runtime_seam_hygiene.py`
 - `tests/unit/test_lilu659_opencode_part_and_images.py` — images capability
@@ -299,3 +312,4 @@ Frontend: `stores/runtimes.js` is the one reader of both routes. `components/set
 
 - The base image with the pinned binary is not yet built and published; agents need a base-image rebuild + recreate.
 - The guardrail hooks run on OpenCode (above), and the agent's own OpenCode settings can no longer offer a tool past the guard's gate or re-allow a read-only or denied tool. What OpenCode runs or reads with no tool call is refused on every turn (a command's shell line, its `@` files, a colon-named command, workspace `instructions` and `{file:…}`; a `task` prompt's `@` file by the bridge) and the shell program is pinned; each is measured on 1.18.32 with the check off and as shipped (`tests/unit/test_ent1382_opencode_unhooked_paths.py`). `/health` `guardrail_controls` reports the bridge-carried controls as `hook` (read-only and denied tools as `config`). Stated limits: a workspace MCP server starts its own program, and the agent's `.env` sets where traces are exported. Not changed: the default instruction files and skill files are read as written, symbolic links included. A schedule's or skill's allowed tools and the chat-path turn cap read `not_enforced`.
+- CI does not install the binary yet, so the real-binary tests are skipped there (abilityai/trinity-enterprise#1387).

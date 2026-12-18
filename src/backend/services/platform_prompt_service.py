@@ -610,6 +610,24 @@ _CODEX_MCP_ORIENTATION = (
 # ``trinity`` because that is the key ``trinity_mcp._inject_claude_mcp``
 # writes into ``.mcp.json``, which is what ``opencode_mcp`` translates from.
 _OPENCODE_RUNTIMES = frozenset({"opencode"})
+
+# #5156: on the OpenCode runtime the per-turn Execution Context block follows
+# this line, last in the composed prompt. The agent server
+# (agent_server/services/opencode_runtime.py, same constant) splits there and
+# delivers the block in the turn's message, after the last cache breakpoint.
+# An older agent image that does not split leaves the marker in the system
+# prompt, where it is an inert HTML comment.
+TURN_CONTEXT_MARKER = "<!-- trinity:turn-context -->"
+
+
+def without_turn_context_marker(text: str) -> str:
+    """``text`` with no marker left in it. Removed until none is left, because
+    removing one copy can join the text around it into another."""
+    while TURN_CONTEXT_MARKER in text:
+        text = text.replace(TURN_CONTEXT_MARKER, "")
+    return text
+
+
 _OPENCODE_MCP_PREFIX = "trinity_"
 
 _OPENCODE_MCP_ORIENTATION = (
@@ -1470,6 +1488,7 @@ def compose_system_prompt(
     chat path, where the container picks one after composition — leaves it
     ``None`` and gets VERBOSE, which is the pre-ent#243 prompt.
     """
+    turn_context: Optional[str] = None
     parts: List[str] = [
         get_platform_system_prompt(
             runtime=runtime,
@@ -1561,13 +1580,29 @@ def compose_system_prompt(
             )
         block = build_execution_context(ctx)
         if block:
-            parts.append(block)
+            if (runtime or "").lower() in _OPENCODE_RUNTIMES:
+                # #5156: the block changes on every turn (execution id,
+                # timestamp, person, asks). On OpenCode it goes LAST, behind a
+                # fixed marker, so the agent server can lift it out of the
+                # system prompt into the turn's own message and the system
+                # prompt stays byte-identical turn to turn (prompt cache).
+                turn_context = block
+            else:
+                parts.append(block)
             _note_carried_wakes(ctx)
 
     if caller_prompt and caller_prompt.strip():
-        parts.append(caller_prompt.strip())
+        # The marker is the platform's alone: a caller prompt (custom
+        # instructions, per-user memory) can never place one.
+        parts.append(without_turn_context_marker(caller_prompt.strip()))
 
-    return "\n\n".join(parts)
+    composed = "\n\n".join(parts)
+    if turn_context:
+        composed += (
+            "\n\n" + TURN_CONTEXT_MARKER + "\n"
+            + without_turn_context_marker(turn_context)
+        )
+    return composed
 
 
 def build_public_channel_caller_prompt(

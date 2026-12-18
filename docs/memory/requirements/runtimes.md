@@ -48,7 +48,7 @@
 - **Description**: `opencode run --format json --auto`, CLI pinned to v1.18.32; one runtime reaches OpenRouter, a local Ollama, or any OpenAI-compatible endpoint by the `provider/` prefix of the model id. Detail: [RT-OPENCODE](#rt-opencode--opencode-as-a-fourth-runtime-abilityaililu257-steps-01) below, flow [opencode-runtime.md](../feature-flows/opencode-runtime.md)
 - **Model sources**: `OPENCODE_PROVIDER_<ID>_{BASE_URL,API_KEY,MODELS,NPM,IMAGES}` in the agent `.env`; platform settings `openrouter_api_key` (encrypted, injected as `OPENROUTER_API_KEY` into `runtime == opencode` agents only), `opencode_default_provider_base_url` (Ollama fallback), `platform_default_model_opencode` (the model a turn with none runs on — never the Claude fleet default). An `openrouter/…` turn with no key anywhere is refused with a named 400 before the subprocess starts
 - **Env-delivered controls (B1)**: the per-turn config is OpenCode's lowest-precedence layer, so a workspace `opencode.json` could override it. The share kill switch (`OPENCODE_DISABLE_SHARE=1`, every spawn) and the read-only deny set (`OPENCODE_PERMISSION`, read-only mode only) are therefore delivered through env, which OpenCode applies after every config file. Guardrail `disallowed_tools` reach the turn through the top layer below
-- **Turn authority (trinity-enterprise#1385)**: an agent's own files (its `.env`, a workspace `opencode.json` or `.opencode/`, its skill files, OpenCode's state under `.tmp/opencode/`) cannot add plugins or custom tools, turn sharing on, or allow a denied tool again through OpenCode's settings, and cannot change which providers a turn uses or where its model calls go, except a per-agent provider address in `.env`, which still applies. Every turn takes `OPENCODE_CONFIG_CONTENT` (sharing, providers, the built-in model catalog, the running command, and a per-turn primary agent carrying the turn's denies); a workspace source no later layer can take back refuses the turn with a named 400 before OpenCode starts. On a turn that denies a tool, OpenCode's own program starts are held only where checked (snapshots off, no package from git, no git transport while the shell is denied, the image's ripgrep); that list is not complete. Not held on any turn: a workspace MCP server, a process that outlives a turn, telemetry endpoints set in `.env`. What a turn would run or read with no hook (a command's shell line or `@` file, a colon-named command, workspace `instructions` and `{file:…}`, a `task` prompt's `@` file) is refused on every turn and the shell program is pinned (trinity-enterprise#1382, RT-OPENCODE-GUARD FR-15). Cost: a model id newer than the pinned release fails before any model call. User guide: `docs/user-docs/agents/agent-runtimes.md`
+- **Turn authority (trinity-enterprise#1385)**: an agent's own files (its `.env`, a workspace `opencode.json` or `.opencode/`, its skill files, OpenCode's state under `.tmp/opencode/`) cannot add plugins or custom tools, turn sharing on, or allow a denied tool again through OpenCode's settings, and cannot change which providers a turn uses or where its model calls go, except a per-agent provider address in `.env`, which still applies. Every turn takes `OPENCODE_CONFIG_CONTENT` (sharing, providers, the built-in model catalog, the running command, and a per-turn primary agent carrying the turn's denies); a workspace source no later layer can take back refuses the turn with a named 400 before OpenCode starts. No turn takes OpenCode's workspace snapshots (trinity-enterprise#1387, FR-8d), and no turn asks OpenCode for a session title (FR-8e). On a turn that denies a tool, OpenCode's own program starts are held only where checked (no package from git, no git transport while the shell is denied, the image's ripgrep); that list is not complete. Not held on any turn: a workspace MCP server, a process that outlives a turn, telemetry endpoints set in `.env`. What a turn would run or read with no hook (a command's shell line or `@` file, a colon-named command, workspace `instructions` and `{file:…}`, a `task` prompt's `@` file) is refused on every turn and the shell program is pinned (trinity-enterprise#1382, RT-OPENCODE-GUARD FR-15). Cost: a model id newer than the pinned release fails before any model call. User guide: `docs/user-docs/agents/agent-runtimes.md`
 - **Guardrail signals (trinity-enterprise#1382)**: read-only is decided by the root-owned `/opt/trinity/read-only-config.json` while it exists and the agent-owned `~/.trinity/read-only-config.json` only while it is missing (the `read-only-guard.py` and Codex order), so an agent cannot leave read-only mode by rewriting its own copy. A denied MCP tool in Claude form maps to OpenCode's id: `mcp__<server>__<tool>` → `<server>_<tool>`, `mcp__<server>` or `mcp__<server>__*` → `<server>_*`, each half with characters outside `[a-zA-Z0-9_-]` turned into `_`; a name with `__` inside it denies every split; a server-wide deny (`<server>_*`) also hides a server whose name starts with `<server>_`, over-denial only, because OpenCode's own names cannot tell the two apart; a name with no OpenCode spelling stays logged by name
 - **Prompt on stdin (B2)**: the message is written to stdin and stdin closed, never an argv element (the #3838 class), so a >128 KiB message cannot fail `Popen` with `E2BIG`; a failed handoff ends and unregisters the child
 
@@ -601,6 +601,70 @@ yet. Until it does, the mitigation below is what ships — it raises the odds a
 turn survives an affected host and makes such a host *countable*; it does not
 fix anything, and the air-gap/npm-registry exposure noted above remains its own
 issue.
+
+**FR-8d — the silent window grows with the workspace; no turn takes snapshots
+(trinity-enterprise#1387).** Measured 2026-12-17 on a second host (an x86-64
+Ubuntu 26.04 machine, kernel 7.0, the base image built from `dev`, the pinned
+1.18.32 binary, a local fake model, so no provider time is in the figures).
+Before its first model call, and again after every step, OpenCode snapshots the
+git worktree that holds the turn's directory: it hashes every untracked file
+under 2 MB and writes it into its own store under `$XDG_DATA_HOME`. An agent
+home created from a repository, or kept in git sync, is a git worktree, and the
+state folder is cleared at every container start, so the first turn after a
+start copies the whole untracked workspace.
+Time to the first `step_start` on a cold state folder: no git 2.2 s; 5,000 small
+untracked files 3.1–3.7 s; 50,000 small files 34–99 s; 400 files of 1 MB 12 s,
+with 413 MB written to the state folder. With snapshots off, every one of these
+is 2.5–3.0 s and the state folder holds under 1 MB. Committed files cost little
+(the store reuses the worktree's own objects). On a state folder without room,
+the turn fails with `failed to add snapshot files … No space left on device`
+and `SQLiteError: database or disk is full`, the FR-8c signature. The FR-8a
+protocol (a cold state folder per run, `timeout 120`) on a workspace with
+100,000 small untracked files: 4 of 6 runs wrote zero bytes and exited 124 with
+the debug log ending at `message=initialized`, the line right after
+`message=init`, where FR-8a and FR-8c record their stalled runs as ending
+(whether those runs also logged `message=initialized` was not recorded);
+uncapped, that run's first output came at 126 s. With snapshots off,
+3 of 3 completed in 2.4–3.1 s. The watchdog's relaunch keeps the state folder,
+so it reuses part of the killed attempt's work and usually recovers (20 s
+window, 50,000 files: 2 of 2 recovered after one relaunch).
+Trinity never uses OpenCode's undo, so every turn now runs with
+`snapshot: false` in the top layer (`opencode_authority.top_layer`); the cost is
+that OpenCode's own undo covers no turn. This explains the FR-8a split if the
+stalling host's run directory held many untracked files; that directory was not
+recorded, so the FR-8a host is not confirmed. To confirm it there: count the
+untracked files (`git -C <dir> ls-files --others --exclude-standard | wc -l`)
+in the directory the stalled runs used, then repeat the 15 runs with
+`"snapshot": false`. Real-binary proof: `tests/unit/test_ent1387_opencode_real_binary.py`.
+The same tests showed `max_turns` was enforced only when the watchdog next
+looked, once a second, so a fast model started 11 model calls under
+`max_turns=3`. `max_turns` now counts model calls as Claude Code's
+`--max-turns` does (measured on Claude Code 2.1.322 against a local fake
+model): `max_turns=N` allows N calls; an answer on call N completes; a call N
+that asks for a tool ends the turn as a 422 without call N+1. The stdout reader
+ends the process group on the step on the limit when OpenCode would start
+another (its finish reason is `tool-calls` or `unknown`, or it called a tool),
+and on any step that starts beyond the limit. A turn that needs more calls than
+the limit therefore fails even when its last call would have been the answer
+(three tool steps and an answer under `max_turns=3`: completed with 4 calls on
+the earlier code, a 422 with 3 calls now, as on Claude Code), and no answer is
+paid for and then thrown away. From the 1.18.32 source, not measured: a step
+OpenCode starts to compact a long conversation counts as a call (it is one); a
+sub-agent's steps run in a child session, are not printed, and do not count.
+
+**FR-8e — a turn makes only the model calls the owner chose
+(trinity-enterprise#1387).** On a new session's first step, OpenCode 1.18.32
+names the session with a model call of its own through its built-in `title`
+agent, on the provider's small model (`claude-haiku-4-5` on Anthropic) or else
+the turn's model. The turn's reported tokens and cost leave that call out, so an
+owner paid for a model they did not choose and could not see. The top layer now
+disables the `title` agent on every turn (`opencode_authority.TITLE_AGENT`),
+and a workspace file cannot switch it back on, because the top layer merges
+last. What it costs: OpenCode sessions keep OpenCode's default title
+(`New session - <time>`). Nothing in Trinity reads OpenCode session titles
+(the runtime keeps only the session id). Real-binary proof:
+a new chat session, a headless turn and a playbook call each make exactly one
+model call (three title calls before the change).
 
 **FR-8b — bounded retries, and a retried turn says so.** The retry count is
 `OPENCODE_STALL_RETRIES`, **default 2** (3 attempts), clamped to 0–5; a junk
