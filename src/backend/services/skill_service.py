@@ -1735,7 +1735,8 @@ class SkillService:
 
         b64 = base64.b64encode(script.encode("utf-8")).decode("ascii")
         # b64 charset is [A-Za-z0-9+/=] — shell-safe inside the double quotes.
-        command = f'bash -c "echo {b64} | base64 -d | python3 - 2>/dev/null"'
+        # -I: import nothing from the agent's home (trinity-enterprise#1684).
+        command = f'bash -c "echo {b64} | base64 -d | python3 -I - 2>/dev/null"'
         try:
             result = await execute_command_in_container(
                 container_name=f"agent-{agent_name}",

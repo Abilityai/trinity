@@ -60,7 +60,8 @@ def _db(monkeypatch):
     monkeypatch.setattr(dep.db, "get_user_by_email", lambda email: BY_EMAIL.get(email))
     monkeypatch.setattr(dep.db, "can_user_share_agent", lambda u, a: u == "owner")
     monkeypatch.setattr(dep.db, "get_schedule", lambda sid: SCHEDULES.get(sid))
-    monkeypatch.setattr(dep.db, "get_guardrails_config", lambda a, strict=False: {})   # visitor_shell on
+    # visitor_shell on (since abilityai/trinity-enterprise#1624 a setting that is not there reads off)
+    monkeypatch.setattr(dep.db, "get_guardrails_config", lambda a, strict=False: {"visitor_shell": True})
     RUNNING.clear()
     monkeypatch.setattr(dep.db, "get_running_turn_attribution", lambda agent: list(RUNNING))
 
@@ -95,7 +96,9 @@ class TestAWorkspaceTurnIsThePersonChatting:
 
     @pytest.mark.parametrize("channel", [None, "", "public_link", "telegram", "slack"])
     def test_a_public_link_or_channel_email_never_lifts_a_visitor(self, channel):
-        """A visitor can type the owner's address; only the Workspace stamp counts."""
+        """A visitor can type the owner's address; only the Workspace stamp counts,
+        or the account a door matched and recorded (`source_matched_user_id`,
+        abilityai/trinity-enterprise#1625), which these rows do not carry."""
         assert _actor(_row("owner@example.com", channel=channel)) == ("share", "visitor", None)
 
     def test_a_schedule_run_delivered_to_the_workspace_keeps_the_schedule_rule(self):
@@ -125,8 +128,11 @@ class TestTheFenceMeetsTheTurnsRunning:
         assert dep.restricted_agent_turn(self._key(run=None)) is False
 
     def test_a_visitor_turn_with_visitor_shell_on_is_not_fenced(self):
+        """From owner-tier routes. Standing work is fenced whatever the switch
+        (abilityai/trinity-enterprise#1624)."""
         RUNNING.append(_row("someone@example.org", channel="public_link", rid="e-pl"))
         assert dep.restricted_agent_turn(self._key(run=None)) is False
+        assert dep.restricted_agent_turn(self._key(run=None), standing_work=True) is True
 
     def test_an_unreadable_ledger_fences(self, monkeypatch):
         def boom(agent):

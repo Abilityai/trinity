@@ -518,6 +518,33 @@ class TestTheAdminRecord:
         assert row["user_id"] == ADMIN["id"] and row["email"] == ADMIN["email"]
         assert row["terms_version"] == version and row["accepted_at"]
 
+    def test_the_email_filter_answers_a_tie_newest_id_first(self, jwt_as):
+        """Rows sharing one `accepted_at` come back newest id first on the
+        `?email=` branch too, as on the list (abilityai/trinity-enterprise#1518):
+        three rows for one address, inserted out of id order, three versions so
+        the per-address unique key admits them, queried in another case."""
+        from db.engine import get_engine
+        from db.tables import terms_acceptances
+
+        tie = "2026-11-03T00:00:00Z"
+        with get_engine().begin() as conn:
+            conn.execute(terms_acceptances.insert(), [
+                {"id": row_id, "user_id": None, "email": "pat@example.com",
+                 "terms_version": version, "accepted_at": tie}
+                for row_id, version in ((2, "2026-11"), (5, "2026-10"), (3, "2026-09"))
+            ])
+        c = _app()
+        token = jwt_as(ADMIN)
+        _accept(c, token)  # the admin's own row: another address, filtered out
+        r = c.get("/api/terms/acceptances", params={"email": "PAT@Example.com"},
+                  headers=_bearer(token))
+        assert r.status_code == 200, r.text
+        assert [row["id"] for row in r.json()] == [5, 3, 2]
+        r = c.get("/api/terms/acceptances", params={"email": "PAT@Example.com", "limit": 1},
+                  headers=_bearer(token))
+        assert r.status_code == 200, r.text
+        assert [row["id"] for row in r.json()] == [5]
+
 
 # --------------------------------------------------------------------------- #
 # Setup precedes acceptance; the router is registered

@@ -33,16 +33,24 @@ After that the script is in the checkout. Rolling back to the older release remo
 1. **Preflights** before touching anything: Docker reachable, `CREDENTIAL_ENCRYPTION_KEY` set, no local edits to tracked files, enough free disk, the compose files render, and on an enterprise install the enterprise pin recorded by the target release is available. Any failure stops here with nothing changed.
 2. **Backs up the database** through the running backend (SQLite: a verified copy at `backups/pre-migration-<timestamp>.db`; PostgreSQL: a fresh `pg_dump` at `backups/pre-update-<timestamp>.dump`), and records the schema position — which migrations the database has applied.
 3. **Checks out** the target, and on an enterprise install the enterprise tree at the pin that release records.
-4. **Compares published ports** (address and port) with what is running. If a binding would move or disappear (for example because a `.env` key such as `FRONTEND_PORT` now applies), it puts the checkout back and stops before any container changes — pass `--accept-port-change` once your proxy is updated. A binding that is only added prints a warning and the update continues.
+4. **Compares published ports** (address and port) with what is running. If a binding would move or disappear (for example because a `.env` key such as `FRONTEND_PORT` now applies), it puts the checkout back and stops before any container changes — pass `--accept-port-change` once your proxy is updated. A binding that is only added prints a warning and the update continues. An install still on v1.0.5 or earlier meets this once: those releases published the log collector's and the metrics collector's ports on the host and later ones publish none, so the update stops, lists each as `MOVED … -> [none]`, and asks for `--accept-port-change`. Nothing outside the stack should depend on those ports.
 5. **Rebuilds and restarts** the platform services (hosted: pulls via `start.sh --hosted`). The agent base image is rebuilt only when the release changed it (`--rebuild-base` forces it); agents pick it up on their next cold stop/start.
-6. **Verifies the published URL** — `FRONTEND_URL` from `.env`, or `--url https://your-domain` — not just `localhost`, retrying for up to two minutes while the frontend restarts (`TRINITY_UPDATE_PUBLISHED_TIMEOUT`): the page must be real HTML, its hashed UI bundle must load, and `/api/auth/mode` must answer through the same address. On an enterprise install it also confirms the enterprise modules registered.
+6. **Verifies the published URL** — `FRONTEND_URL` from `.env`, or `--url https://your-domain` — not just `localhost`, retrying for up to two minutes while the frontend restarts (`TRINITY_UPDATE_PUBLISHED_TIMEOUT`): the page must be real HTML, its hashed UI bundle must load (on an install started with plain `start.sh`, the development server's entry module counts instead), and `/api/auth/mode` must answer through the same address. On an enterprise install it also confirms the enterprise modules registered.
 
 If verification fails it prints `./scripts/deploy/update.sh --rollback` (and offers it on a terminal). Rollback first checks whether a migration ran during the update:
 
 - **No migration ran** — the code, the enterprise tree and the hosted image tag return to the recorded version, are rebuilt and re-verified. The database is untouched. On a hosted install left on `latest`, the tag to return to is read from the running image; if it cannot be, the update warns and the rollback refuses, so pin `TRINITY_IMAGE_TAG` before updating.
 - **A migration ran** (or it cannot tell) — it **refuses** to roll back the code alone, because the older release cannot be assumed to run on the newer schema. It names the pre-update backup and prints the exact steps: stop `backend` and `scheduler`, restore the backup (the commands are printed for SQLite or PostgreSQL), then run `./scripts/deploy/update.sh --rollback --db-restored`. Restoring discards every write made since the backup, so it never happens automatically.
 
+Three things to know about a rollback:
+
+- **On the bundled PostgreSQL, the printed restore command ends with one `pg_restore` error line about `transaction_timeout` and exit code 1.** The restore is complete; go on with `--rollback --db-restored`. This is a known issue.
+- **A rollback recreates no agent.** An agent that was restarted after the update keeps the newer image until its next stop and start.
+- **An update is carried out by the script of the version you are leaving**, so a fix to the update itself takes effect from the following update on. One case matters when updating to v1.1.0: on an install started with plain `./scripts/deploy/start.sh` (the development compose file), the update is applied and then ends with *The update did not verify* and advice to roll back, because the older script does not accept the development server's page. Do not roll back for that message alone when the line above it says the page `references no hashed /assets/ bundle`. Check the running backend instead: `docker exec trinity-backend printenv VERSION` starts with the new version after a good update.
+
 `--verify` runs step 6 on its own at any time.
+
+**After the update, stop and start every agent.** A release that changes the agent base image reaches a running agent only at its next cold stop and start; until then the agent runs on the old image (see [Base Image Upgrade](#base-image-upgrade-if-needed)).
 
 The manual procedure below is what the command automates; use it when you need to run a step by hand.
 
@@ -57,8 +65,8 @@ The manual procedure below is what the command automates; use it when you need t
 
 Before touching anything:
 
-- [ ] **Back up the database** (Step 1 below — do this first, always). The platform also takes its own `pre-migration-<timestamp>.db` copy at boot whenever a schema migration is about to run, but an explicit copy you can name is still the one to roll back to.
-- [ ] Confirm at least 2 GB disk free: `df -h /`
+- [ ] **Back up the database** (Step 1 below — do this first, always). The update command takes its own copy first (`pre-update-<timestamp>.dump` on PostgreSQL), and a SQLite install also gets a `pre-migration-<timestamp>.db` copy at boot whenever a schema migration is about to run, but an explicit copy you can name is still the one to roll back to.
+- [ ] Confirm at least 5 GB disk free: `df -h /` (the update command refuses to start with less; `TRINITY_UPDATE_MIN_FREE_GB` changes the threshold)
 - [ ] Note the current version: `git rev-parse HEAD` (source) or the `TRINITY_IMAGE_TAG` line in `.env` (hosted)
 - [ ] Check that no critical agent tasks are running: `docker ps --filter "label=trinity.platform=agent"`
 - [ ] Confirm Docker is running: `docker info >/dev/null 2>&1`

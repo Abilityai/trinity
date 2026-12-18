@@ -108,10 +108,11 @@ describe('a reply lost on the way to the browser is fetched again (ent#1463)', (
   })
 
   it('an instance that stays "still answering" ends the send, in the panel\'s own words', async () => {
-    turns = [DROPPED, ...Array(200).fill(RUNNING)]
-    const store = await send('hi, what can you do?', 300)     // past the panel's longest wait
+    // ent#1615: the panel follows a step still running within Trinity's own limits (50 minutes), not 260 s.
+    turns = [DROPPED, ...Array(1100).fill(RUNNING)]
+    const store = await send('hi, what can you do?', 3100)    // past the panel's longest wait
     expect(store.sending).toBe(false)
-    expect(posted().length).toBeLessThan(201)                 // it stopped asking
+    expect(posted().length).toBeLessThan(1101)                // it stopped asking
     expect(new Set(posted().map((b) => b.turn_id)).size).toBe(1)
     expect(store.sendError).toBe('Trinity is still working on that message, and this panel stopped waiting for it. '
       + 'Wait a minute, then ask what it did. Sending it again counts as a new message.')

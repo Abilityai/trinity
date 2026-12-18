@@ -52,6 +52,7 @@ from services import metric_registry
 from services import agent_model_seed
 from services import git_service
 from services import github_token_provider
+from services import model_source_provider  # trinity-enterprise#1597
 from services.settings_service import apply_opencode_provider_env, get_anthropic_api_key, resolve_github_pat, resolve_github_pat_candidates, get_agent_full_capabilities, get_agent_quota_for_role, get_agent_default_resources, get_agent_default_require_email, get_ephemeral_agent_quota, get_ephemeral_ttl_ceiling_seconds
 from services.entitlement_service import entitlement_service
 from services import rate_limiter
@@ -72,6 +73,7 @@ from . import snapshot_import
 from . import custom_instructions  # #4890
 from .helpers import validate_base_image, is_claude_runtime, validate_runtime, validate_runtime_model
 from utils.template_runtime import template_runtime
+from services import runtime_catalog
 from .lifecycle import RESTRICTED_CAPABILITIES, FULL_CAPABILITIES
 from .capabilities import (
     AGENT_TMPFS_MOUNT,
@@ -478,6 +480,9 @@ class _RollbackHandles:
     # the #1667 leftover-volume guard from 409ing the user's retry).
     copy_staging_dir: Optional[str] = None
     copy_volume_name: Optional[str] = None
+    # trinity-enterprise#1597 (E5): the provider prepared the managed model
+    # source for this create, so a rollback tells it to abandon.
+    model_source_prepared: bool = False
 
 
 def _apply_ephemeral_pregates(config: AgentConfig, current_user: User) -> Optional[str]:
@@ -2038,6 +2043,9 @@ def _apply_template_runtime(config: AgentConfig, template_data) -> None:
     declared_type, declared_model = template_runtime(template_data)
     if declared_type is not None:
         config.runtime = declared_type
+        # A template that names its runtime brings that runtime's credentials
+        # too, so the platform-provider check below is not applied to it.
+        config._runtime_from_template = True
     if declared_model is not None:
         config.runtime_model = declared_model
 
@@ -2056,10 +2064,20 @@ def _check_runtime(config: AgentConfig) -> None:
     `provider/model`; a bare id would otherwise fail inside the container long
     after creation reported success.
     """
+    # trinity-enterprise#1383: neither the template nor the request named a
+    # runtime, so the instance default decides (Claude Code until an admin
+    # changes it). Written onto the config, so every later reader sees one value.
+    if not config.runtime:
+        config.runtime = runtime_catalog.get_default_runtime()
     validate_runtime(config.runtime)
-    if config.runtime:
-        config.runtime = config.runtime.lower()
+    config.runtime = config.runtime.lower()
     validate_runtime_model(config.runtime, config.runtime_model)
+    # OpenCode chosen by the request or by the instance default runs on the
+    # platform's provider. With none configured the create is refused by name
+    # here, before any reservation, and is never created on Claude Code instead.
+    # Absent reads as "not the template's", the stricter side: the check runs.
+    if not getattr(config, "_runtime_from_template", False):
+        runtime_catalog.require_ready(config.runtime, config.runtime_model)
 
 
 def _resolve_local_template_dir(raw_name: str) -> Path:
@@ -2850,6 +2868,9 @@ def _build_base_env(config: AgentConfig) -> dict:
     # first start already runs with them (and the drift check agrees).
     if not _guardrails and config.run_limits:
         _guardrails = dict(config.run_limits)
+    # trinity-enterprise#1597: a managed source's denied tools join the deny
+    # list the container is built with; nothing is stored.
+    _guardrails = model_source_provider.container_guardrails(config.name, config.runtime, _guardrails)
     if _guardrails:
         import json as _json
         env_vars['AGENT_GUARDRAILS'] = _json.dumps(_guardrails)
@@ -3044,7 +3065,15 @@ def _build_env_vars(
     """Assemble the full container env in the monolith's exact sequence and
     return `(env_vars, auto_assigned_subscription_id)`."""
     env_vars = _build_base_env(config)
-    auto_assigned_subscription_id = _apply_subscription_env(config, env_vars)
+    # trinity-enterprise#1597: an agent created on the managed model source is
+    # paid through it, so no subscription is auto-assigned. Inert (None) with no
+    # provider, for non-Claude runtimes and for the system agent.
+    managed = model_source_provider.agent_env(config.name, config.runtime)
+    if managed is not None:
+        model_source_provider.apply_env(env_vars, managed)
+        auto_assigned_subscription_id = None
+    else:
+        auto_assigned_subscription_id = _apply_subscription_env(config, env_vars)
     _apply_gemini_and_otel_env(config, env_vars)
     _apply_mcp_and_auth_env(config, env_vars, agent_mcp_key, trinity_mcp_url)
     _apply_github_env(
@@ -3063,6 +3092,83 @@ def _build_env_vars(
     from services.agent_service.pull_mode import apply_pull_mode_env
     apply_pull_mode_env(config.name, env_vars)
     return env_vars, auto_assigned_subscription_id
+
+
+async def _create_env_with_model_source(
+    config: AgentConfig,
+    agent_mcp_key,
+    trinity_mcp_url: str,
+    tr: _TemplateResolution,
+    *,
+    prepared: Optional[bool] = None,
+) -> tuple[dict, Optional[str], bool]:
+    """trinity-enterprise#1597 (E5): ask the model source provider whether the
+    new agent starts on the managed source BEFORE the env is built, so its first
+    container starts there and no subscription is auto-assigned. Returns
+    `(env_vars, auto_assigned_subscription_id, model_source_prepared)`; with no
+    provider this is exactly `_build_env_vars` and `False`. `prepared` is the
+    answer already asked by the orchestrator (`_ask_model_source`, ruling 3)."""
+    if prepared is None:
+        prepared = await _ask_model_source(config)
+    try:
+        env_vars, auto_assigned_subscription_id = _build_env_vars(
+            config, agent_mcp_key, trinity_mcp_url, tr
+        )
+    except BaseException:
+        if prepared:
+            model_source_provider.abandon_create(config.name)
+        raise
+    return env_vars, auto_assigned_subscription_id, prepared
+
+
+_MODEL_SOURCE_NEEDS_A_PERSON = {
+    "code": "model_source_needs_a_person",
+    "message": (
+        "An agent cannot choose the model source or level for an agent it creates. "
+        "A person chooses them on the agent's page."
+    ),
+}
+
+
+def _refuse_agent_named_model_source(config: AgentConfig, current_user) -> None:
+    """ent#1597 (F1, ruled): who pays for an agent is a person's choice. The
+    choose/change routes take `require_person`, so an explicit `model_source`
+    or `model_tier` on a create by any principal that is not a person (an
+    agent-scoped key, a loopback vouched for an agent, a system, ops or
+    connector key; ghost creates included) is refused here, before the provider
+    is asked and so before anything is minted. Same predicate as
+    `dependencies.assert_person`: a signed-in session or the person's own
+    `user` key."""
+    if current_user is None:
+        return
+    import dependencies
+    if dependencies.is_person_principal(current_user) and not getattr(
+        current_user, "vouched_source_agent", None
+    ):
+        return
+    if (config.model_source or "").strip() or (config.model_tier or "").strip():
+        raise HTTPException(status_code=403, detail=dict(_MODEL_SOURCE_NEEDS_A_PERSON))
+
+
+async def _ask_model_source(config: AgentConfig, current_user=None) -> bool:
+    """The provider's answer for a create (E5), as an HTTP refusal when it
+    refuses. False with no provider.
+
+    An agent principal that names neither field still reaches the provider:
+    the instance default level is the admin's standing choice, and it applies
+    to an agent-made agent as to any other create."""
+    _refuse_agent_named_model_source(config, current_user)
+    try:
+        prepared = await model_source_provider.prepare_create(config.name, config.runtime, config)
+    except model_source_provider.ModelSourceCreateRefused as e:
+        raise HTTPException(status_code=e.status_code,
+                            detail={"code": e.code, "message": e.message}) from None
+    except model_source_provider.ModelSourceUnavailable:
+        raise HTTPException(status_code=503, detail={
+            "code": "model_source_unavailable",
+            "message": "The model source could not be prepared for this agent. Try again later.",
+        }) from None
+    return prepared
 
 
 async def _workspace_volume_mount(config: AgentConfig, volumes: dict) -> None:
@@ -3393,6 +3499,15 @@ def _install_bundled_avatar(config: AgentConfig) -> bool:
         source = os.path.normpath(os.path.join(template_dir, filename))
         if not source.startswith(template_roots):
             return False
+        # The check above is on the name. What is read is where the name leads,
+        # so that has to stay inside this template as well (ent#1363).
+        real_source = os.path.realpath(source)
+        if not real_source.startswith(os.path.join(os.path.realpath(template_dir), "")):
+            logger.warning(
+                "[AVATAR-003] bundled avatar %s of %s is a link out of its template; skipped",
+                filename, config.template)
+            continue
+        source = real_source
         if not os.path.isfile(source) or os.path.getsize(source) > _BUNDLED_AVATAR_MAX_BYTES:
             continue
         from PIL import Image
@@ -3588,12 +3703,15 @@ def _register_agent(
     # #4442: seed the agent's own model, the one its wakes and other
     # platform-started turns run on, from the request's runtime model or the
     # template's declared one. Fill-blank only, so another writer's value stays.
-    _own_model = config.runtime_model or declared_model
-    if _own_model:
-        try:
+    # #4922: a new Claude Code agent that names neither starts on
+    # `NEW_AGENT_DEFAULT_MODEL` (None where it must follow the platform default).
+    try:
+        _own_model = (config.runtime_model or declared_model
+                      or agent_model_seed.new_agent_model(config.name, config.runtime))
+        if _own_model:
             agent_model_seed.seed_default_model(config.name, _own_model, config.runtime, db_ops=db)
-        except Exception as e:
-            logger.warning(f"Could not seed the model of {config.name}: {type(e).__name__}")
+    except Exception as e:
+        logger.warning(f"Could not seed the model of {config.name}: {type(e).__name__}")
 
     # trinity-enterprise#69 Part 2: auto-grant the parent→child
     # permission edge so the spawning agent can immediately
@@ -4134,6 +4252,10 @@ def _rollback_failed_creation(handles: _RollbackHandles) -> None:
     container. The container is now reclaimed by
     ``_reclaim_failed_creation_container``, called right after this one.
     """
+    # trinity-enterprise#1597 (E5): a create prepared on the managed model
+    # source is abandoned (the provider queues its key's revoke; DB only).
+    if handles.model_source_prepared:
+        model_source_provider.abandon_create(handles.agent_name)
     # S7 Layer 0 (#382): if anything after the reservation fails,
     # roll back the agent_git_config row so the working branch is
     # released and a retry can claim it fresh.
@@ -4550,12 +4672,16 @@ async def _reclaim_failed_creation_container(
 
 
 def _release_ephemeral_on_no_docker(handles: _RollbackHandles) -> None:
-    """The docker-unavailable else-branch cleanup (PRESERVED exactly): release
-    ONLY the ephemeral quota slot. The MCP key and git-config reservation are
+    """The docker-unavailable else-branch cleanup: release the ephemeral quota
+    slot and abandon a prepared model source (ent#1597). The MCP key and git-config reservation are
     deliberately NOT rolled back here (a pre-existing, preserved leak)."""
     # trinity-enterprise#69 (review M2): release the quota reservation on
     # the Docker-unavailable path too — otherwise repeated attempts during
     # an outage consume the owner's ghost quota for the counter TTL.
+    # trinity-enterprise#1597: a create prepared on the model source is
+    # abandoned here too, so the provider queues its key's revoke.
+    if handles.model_source_prepared:
+        model_source_provider.abandon_create(handles.agent_name)
     if handles.ephemeral_slot_reserved and handles.ephemeral_owner_id is not None:
         try:
             ephemeral_service.release_ephemeral_slot(handles.ephemeral_owner_id)
@@ -4835,69 +4961,89 @@ async def create_agent_internal(
     if memory_ceiling:
         _apply_memory_ceiling(config, memory_ceiling)
 
-    (
-        config_path,
-        credentials_path,
-        template_volume,
-        cred_files_volume,
-    ) = _stage_config_files(config, tr.template_data, tr.github_template_path)
+    # trinity-enterprise#1597 (ruling 3): the model source provider is asked
+    # before anything is minted or staged, so a refused create leaves no MCP
+    # key, file or row. With no provider this is False and nothing else runs.
+    model_source_prepared = await _ask_model_source(config, current_user)
+    # ent#1597: one abandon window from the mint to the env build, so a raise in
+    # the token-coverage or run-limits code below also abandons a prepared source.
+    env_reached = False
+    try:
+        (
+            config_path,
+            credentials_path,
+            template_volume,
+            cred_files_volume,
+        ) = _stage_config_files(config, tr.template_data, tr.github_template_path)
 
-    # Phase: Agent-to-Agent Collaboration — mint the agent-scoped MCP key
-    # (a rollback handle, rolled back in the except below).
-    agent_mcp_key, trinity_mcp_url = _mint_agent_mcp_key(config, current_user)
+        # Phase: Agent-to-Agent Collaboration — mint the agent-scoped MCP key
+        # (a rollback handle, rolled back in the except below).
+        agent_mcp_key, trinity_mcp_url = _mint_agent_mcp_key(config, current_user)
 
-    # trinity-enterprise#1278: a covered repo takes the broker flag only where
-    # the platform PAT would have been baked. Unknown coverage bakes the PAT;
-    # the next start's drift check converts the container. The container
-    # authenticates its token fetch with the agent key, so no key means no
-    # broker.
-    #
-    # trinity-enterprise#1279: a create read through the app (tier "app") is
-    # covered by definition and takes the broker flag; without an agent key it
-    # cannot, and the create is refused inside the rollback block below.
-    if tr.github_pat_tier == "app":
-        tr.git_token_broker = bool(tr.github_repo_for_agent and agent_mcp_key)
-    else:
-        tr.git_token_broker = github_token_provider.wants_broker(
-            coverage=(
-                await github_token_provider.coverage(tr.github_repo_for_agent)
-                if tr.github_repo_for_agent and tr.github_pat_tier == "global" and agent_mcp_key
-                else False
-            ),
-            carried_flag=False,
-            would_bake_pat=bool(tr.github_pat_for_agent),
-            has_own_pat=False,
+        # trinity-enterprise#1278: a covered repo takes the broker flag only where
+        # the platform PAT would have been baked. Unknown coverage bakes the PAT;
+        # the next start's drift check converts the container. The container
+        # authenticates its token fetch with the agent key, so no key means no
+        # broker.
+        #
+        # trinity-enterprise#1279: a create read through the app (tier "app") is
+        # covered by definition and takes the broker flag; without an agent key it
+        # cannot, and the create is refused inside the rollback block below.
+        if tr.github_pat_tier == "app":
+            tr.git_token_broker = bool(tr.github_repo_for_agent and agent_mcp_key)
+        else:
+            tr.git_token_broker = github_token_provider.wants_broker(
+                coverage=(
+                    await github_token_provider.coverage(tr.github_repo_for_agent)
+                    if tr.github_repo_for_agent and tr.github_pat_tier == "global" and agent_mcp_key
+                    else False
+                ),
+                carried_flag=False,
+                would_bake_pat=bool(tr.github_pat_for_agent),
+                has_own_pat=False,
+            )
+        # trinity-enterprise#1512: the run limits this agent is created with — the
+        # caller's (a manifest member's) over the template's, field by field —
+        # written only for a caller the guardrails route would let set them.
+        _declared_limits = run_limits_policy.merge_declared(tr.declared_run_limits, config.run_limits)
+        if _declared_limits and not _run_limits_admitted(current_user):
+            logger.warning(
+                "run_limits_held_back: %s is created with the default run limits; the "
+                "declared ones need the guardrails route's gate (a person, or an agent "
+                "holding agents.manage)", config.name)
+            _declared_limits = {}
+        # Operator ruling 2026-12-05: a declared turn limit below the platform
+        # default is raised to it (never refused: a refused build blocks the
+        # client), and the create answer says so. Every create — a template, a
+        # manifest member, a caller's body — passes this one funnel.
+        _limits_raised = run_limits_policy.raised(_declared_limits)
+        if _limits_raised:
+            logger.info("run_limit_raised_to_default: %s — %s", config.name,
+                        run_limits_policy.raised_listing(_limits_raised))
+        config.run_limits = run_limits_policy.floored(_declared_limits) or None
+
+        # From here the env build abandons a prepared source itself.
+        env_reached = True
+        env_vars, auto_assigned_subscription_id, model_source_prepared = (
+            await _create_env_with_model_source(config, agent_mcp_key, trinity_mcp_url, tr,
+                                                prepared=model_source_prepared)
         )
-    # trinity-enterprise#1512: the run limits this agent is created with — the
-    # caller's (a manifest member's) over the template's, field by field —
-    # written only for a caller the guardrails route would let set them.
-    _declared_limits = run_limits_policy.merge_declared(tr.declared_run_limits, config.run_limits)
-    if _declared_limits and not _run_limits_admitted(current_user):
-        logger.warning(
-            "run_limits_held_back: %s is created with the default run limits; the "
-            "declared ones need the guardrails route's gate (a person, or an agent "
-            "holding agents.manage)", config.name)
-        _declared_limits = {}
-    # Operator ruling 2026-12-05: a declared turn limit below the platform
-    # default is raised to it (never refused: a refused build blocks the
-    # client), and the create answer says so. Every create — a template, a
-    # manifest member, a caller's body — passes this one funnel.
-    _limits_raised = run_limits_policy.raised(_declared_limits)
-    if _limits_raised:
-        logger.info("run_limit_raised_to_default: %s — %s", config.name,
-                    run_limits_policy.raised_listing(_limits_raised))
-    config.run_limits = run_limits_policy.floored(_declared_limits) or None
-
-    env_vars, auto_assigned_subscription_id = _build_env_vars(
-        config, agent_mcp_key, trinity_mcp_url, tr
-    )
+    except BaseException:
+        if model_source_prepared and not env_reached:
+            model_source_provider.abandon_create(config.name)
+        raise
 
     # trinity-enterprise#69: atomic ephemeral quota reservation, placed
     # immediately before the docker block so every later failure path releases
     # it via the except/else rollback below.
-    ephemeral_slot_reserved, ephemeral_owner_id = _reserve_ephemeral_slot(
-        config, current_user
-    )
+    try:
+        ephemeral_slot_reserved, ephemeral_owner_id = _reserve_ephemeral_slot(
+            config, current_user
+        )
+    except BaseException:
+        if model_source_prepared:
+            model_source_provider.abandon_create(config.name)
+        raise
 
     # AC #3: assemble the rollback handles the except/else read. Only the
     # orchestrator populates them; each field mirrors a value fixed BEFORE the
@@ -4918,6 +5064,7 @@ async def create_agent_internal(
         copy_staging_dir=(
             tr.copy_snapshot.staging_dir if tr.copy_snapshot else None
         ),
+        model_source_prepared=model_source_prepared,
     )
 
     if docker_client:

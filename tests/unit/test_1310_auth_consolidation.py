@@ -17,8 +17,9 @@ Structure:
   * A2 access gates         — stranger → 403 + exact detail (assert_agent_access)
   * A3 owner gates          — stranger → 403 + exact detail (assert_agent_owner)
   * A4 Shape-F (owns-or-admin) — stranger→403, admin ADMITTED, anti-IDOR binding
-  * A5 public.py (owns, no-admin) — stranger→403 AND admin-non-owner→403 (the
-        access-WIDENING regression guard) + anti-IDOR binding
+  * A5 public.py (strict-self, no-admin) — stranger AND admin-non-owner refused
+        (the access-WIDENING regression guard) + anti-IDOR binding; since
+        ent#1436 every refusal there is the one 404 "Session not found"
   * A6 anti-exfil sibling   — Agent B's key sharing Agent A's files → 403
   * A7 schedules ordering   — low-priv on a nonexistent agent → 403 (not 404)
   * A8 loops composite gate — admin/initiator ADMITTED, stranger fallback → 403
@@ -516,10 +517,21 @@ def test_chat_anti_idor_binding(seeded, monkeypatch):
 
 
 # =============================================================================
-# A5 — public.py strict-self (assert_owns, NO admin bypass). The critical
-#     access-WIDENING guard: an admin who is NOT the session owner must STILL
-#     get 403 (mapping this to assert_owns_or_admin would flip it to 200).
+# A5 — public.py strict-self (NO admin bypass). The critical access-WIDENING
+#     guard: an admin who is NOT the session owner must STILL be refused
+#     (an owns-or-admin check here would flip it to 200). Since ent#1436 the
+#     site answers one 404 for a missing session, a session on another agent
+#     and another person's session, so it no longer calls `assert_owns` (403).
 # =============================================================================
+
+_PUBLIC_SESSION_404 = "Session not found"
+
+
+def _assert_404(exc, detail):
+    assert exc is not None, "expected an HTTPException, got a clean return"
+    assert exc.status_code == 404, f"expected 404, got {exc.status_code}"
+    assert exc.detail == detail, f"detail drift: {exc.detail!r} != {detail!r}"
+
 
 def _stub_public_link_session(monkeypatch, link_agent=_AGENT, session_agent=None, user_id=_OWNER_ID):
     session_agent = session_agent or link_agent
@@ -535,17 +547,17 @@ def test_public_link_session_denies_stranger(seeded, monkeypatch):
     _stub_public_link_session(monkeypatch)
     exc = _raised(public.get_public_link_session_detail(
         token="t", session_id="c1", current_user=_stranger()))
-    _assert_403(exc, "You don't have access to this session")
+    _assert_404(exc, _PUBLIC_SESSION_404)
 
 
 def test_public_link_session_denies_admin_non_owner(seeded, monkeypatch):
     """WIDENING GUARD: strict-self, no admin bypass. An admin who is not the
-    session owner is 403 here — this fails if the site is (wrongly) mapped to
-    assert_owns_or_admin."""
+    session owner is refused here — this fails if the site is (wrongly) mapped
+    to assert_owns_or_admin."""
     _stub_public_link_session(monkeypatch, user_id=_OWNER_ID)
     exc = _raised(public.get_public_link_session_detail(
         token="t", session_id="c1", current_user=_admin()))
-    _assert_403(exc, "You don't have access to this session")
+    _assert_404(exc, _PUBLIC_SESSION_404)
 
 
 def test_public_link_session_admits_owner(seeded, monkeypatch):
@@ -557,11 +569,11 @@ def test_public_link_session_admits_owner(seeded, monkeypatch):
 
 def test_public_link_anti_idor_binding(seeded, monkeypatch):
     # Link resolves to _AGENT but the session belongs to a different agent →
-    # the binding 403 fires before the owner check.
+    # refused even for the session's own person, with the same answer.
     _stub_public_link_session(monkeypatch, link_agent=_AGENT, session_agent="other-agent")
     exc = _raised(public.get_public_link_session_detail(
         token="t", session_id="c1", current_user=_owner()))
-    _assert_403(exc, "Session does not belong to this agent")
+    _assert_404(exc, _PUBLIC_SESSION_404)
 
 
 # =============================================================================

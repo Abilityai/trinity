@@ -679,6 +679,13 @@ async def _start_maintenance_services() -> None:
     from services.agent_service import deploy as _deploy_boot
     _deploy_boot.schedule_store_link_scan()
 
+    # abilityai/trinity-enterprise#1624: one alert per agent that kept
+    # `visitor_shell` on when its default changed, from the record the
+    # migration wrote. Every worker runs it; it files each alert once and
+    # never raises (rationale in the module).
+    from services import visitor_shell_alerts
+    visitor_shell_alerts.file_pending()
+
 
 async def _skills_library_boot_catch_up() -> None:
     """Bring the skills library to its pin before the auto-sync loop starts.
@@ -1370,6 +1377,12 @@ from error_handlers import inter_agent_depth_exceeded as _inter_agent_depth_exce
 
 app.add_exception_handler(_InterAgentDepthExceeded, _inter_agent_depth_exceeded)
 
+# An agent-to-agent call refused by the run-context admission slot gets the same
+# named 403 shape (the slot is inert unless an edition module registers it).
+from services.chat_signals import DelegationRefused as _DelegationRefused
+
+app.add_exception_handler(_DelegationRefused, _inter_agent_depth_exceeded)
+
 # trinity-enterprise#751: a request naming a gated skill is not dispatched — 202
 # pending_approval, or a named refusal — wherever in the stack the gate fired.
 from services.skill_gate_errors import SkillGateError as _SkillGateError
@@ -1391,6 +1404,13 @@ from dependencies import HumanOnlyRefused as _HumanOnlyRefused
 from error_handlers import human_only_refused as _human_only_refused
 
 app.add_exception_handler(_HumanOnlyRefused, _human_only_refused)
+
+# trinity-enterprise#1597: a container start the model source refuses is a 409
+# with the provider's code and sentence on every route that builds a container.
+from services.model_source_provider import ModelSourceUnavailable as _ModelSourceUnavailable
+from error_handlers import model_source_unavailable as _model_source_unavailable
+
+app.add_exception_handler(_ModelSourceUnavailable, _model_source_unavailable)
 
 # Add CORS middleware
 app.add_middleware(

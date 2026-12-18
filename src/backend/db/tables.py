@@ -337,6 +337,10 @@ schedule_executions = Table(
     Column("chat_session_id", Text),
     # ent#1225 — the platform-recorded turn this row continues; NULL = none.
     Column("continues_execution_id", Text),
+    # #1512 — the record of a script playbook run (JSON); NULL = a model run.
+    Column("script_run", Text),
+    # abilityai/trinity-enterprise#1625 — the account a door verified and matched at dispatch; NULL = none.
+    Column("source_matched_user_id", Integer),
 )
 
 agent_loops = Table(
