@@ -2077,7 +2077,11 @@ def _check_runtime(config: AgentConfig) -> None:
     # here, before any reservation, and is never created on Claude Code instead.
     # Absent reads as "not the template's", the stricter side: the check runs.
     if not getattr(config, "_runtime_from_template", False):
-        runtime_catalog.require_ready(config.runtime, config.runtime_model)
+        # trinity-enterprise#1350: a create the managed model source will pay
+        # for has its provider; asked for OpenCode only (inert with no provider).
+        managed = config.runtime == "opencode" and model_source_provider.would_manage(
+            config.name, config.runtime, config)
+        runtime_catalog.require_ready(config.runtime, config.runtime_model, managed=managed)
 
 
 def _resolve_local_template_dir(raw_name: str) -> Path:
