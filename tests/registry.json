@@ -11604,6 +11604,270 @@
       "description": "A schedule's retry (triggered_by retry) is rated by the schedule's creator rule, never by the person copied onto the row from the run it retries: over the spec'd _turn_tier_world, turn_actor, turn_person, run_schedule, schedule_backed_run_tier and turn_schedule_detail agree for shared, owner, admin, no-creator and unreadable schedules; the Run now row itself keeps its person; a retry row with no schedule is rated by its person; is_own_turn takes a retry as its schedule creator's own turn, whoever started the first attempt. Through the real scheduler, _maybe_schedule_retry and _recover_pending_retries into _execute_retry create a row that still names the owner as attribution and that the real turn_actor rates as the creator, after the schedule's prompt changed."
     },
     {
+      "file": "unit/test_ent1597_model_source_seam.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "unit",
+        "agent-lifecycle",
+        "credentials"
+      ],
+      "description": "abilityai/trinity-enterprise#1597: the managed model source seam on the container auth env. With no provider the create, recreate and rebuild env and the drift matcher are today's, written out literally; with one, its env is applied at all three sites, a subscription still wins, non-Claude runtimes and the system agent never consult it, a provider failure stops the start, the names it wrote are removed when the agent leaves (with or without a provider), and the matcher converges in one recreate."
+    },
+    {
+      "file": "unit/test_ent1597_execution_env_managed.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "agent-server",
+        "unit",
+        "credentials"
+      ],
+      "description": "abilityai/trinity-enterprise#1597 checkpoint 3: on a container whose baseline marks a managed model source, .env cannot replace the source token, ANTHROPIC_API_KEY and CLAUDE_CODE_OAUTH_TOKEN never reach a spawn, the per-turn credential override is ignored and not reported as honoured, and .env cannot switch the marker on; extra secret prefixes from the baseline are redacted; execute_task sends a saved pin through _model_for_turn."
+    },
+    {
+      "file": "unit/test_ent1597_model_source_refusal.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "agent-server",
+        "unit",
+        "error-classification"
+      ],
+      "description": "abilityai/trinity-enterprise#1597 checkpoint 4: on a container whose baseline marks a managed model source, a printed refusal ending in a bracketed code from the baseline's code set is answered 400 model_source_refused in both executors, before the rate-limit, auth, model and zero-token branches; the stderr abort does not fire on it; a 401 retry event stops the run at once; an empty exit is not called unauthenticated. Without the marker each case keeps today's status."
+    },
+    {
+      "file": "unit/test_ent1597_switch_classification.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "unit",
+        "error-classification",
+        "subscriptions"
+      ],
+      "description": "abilityai/trinity-enterprise#1597 checkpoint 5: a managed model source's refusal is never auth on the backend or the scheduler copy; classify_switch_failure answers None; the task, chat, callback and pull paths code it model_source_refused and store it tagged in the provider's words at once (T-9); the platform key is never offered to a managed agent and its walk records nothing; the fleet auth report gains a managed bucket only with a provider; a provider's secret prefixes reach the backend sanitizer."
+    },
+    {
+      "file": "unit/test_ent1597_public_terms.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "public-repo",
+        "guard"
+      ],
+      "description": "abilityai/trinity-enterprise#1597: no private product term (held as SHA-256 digests) appears in any tracked file outside the private submodules."
+    },
+    {
+      "file": "unit/test_ent1597_prepare_create.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "agent-lifecycle"
+      ],
+      "description": "abilityai/trinity-enterprise#1597 (E5): the create path asks the model source provider before it builds the env; inert with no provider (golden), a named refusal stops the create, a prepared create is abandoned on failure."
+    },
+    {
+      "file": "unit/test_ent1597_auth_status.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend"
+      ],
+      "description": "abilityai/trinity-enterprise#1597: every 'is this agent authenticated' surface reads an agent on a managed model source as authenticated, and an unregistered seam leaves each surface as before."
+    },
+    {
+      "file": "unit/test_ent1597_model_resolution.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend"
+      ],
+      "description": "abilityai/trinity-enterprise#1597: the model a turn runs on goes through the managed model source's resolver first for a Claude Code agent; inert with no provider."
+    },
+    {
+      "file": "unit/test_ent1597_create_fields.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "agent-lifecycle"
+      ],
+      "description": "abilityai/trinity-enterprise#1597: a create request can name a managed model source and its level (generic fields, length-capped)."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_ent1597_keys.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "ent#1597: private module tests (keys)."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_ent1597_lifecycle.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "ent#1597: private module tests (key lifecycle)."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_ent1597_env_words.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "ent#1597: private module tests (container env)."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_ent1597_fleet_switcher.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "ent#1597: private module tests (credential switcher)."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_ent1597_seam_absent.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-18",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "ent#1597: private module tests (public seam absent)."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_ent1597_router.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise",
+        "api"
+      ],
+      "description": "ent#1597: private module tests (routes)."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_ent1597_usage_speaks.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "ent#1597: private module tests (usage read)."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_ent1597_web_tools.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "ent#1597: private module tests (tool policy)."
+    },
+    {
+      "file": "unit/test_ent1597_review_fixes.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "agent-lifecycle"
+      ]
+    },
+    {
+      "file": "unit/test_ent1597_container_start_refusal.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "agent-lifecycle"
+      ],
+      "description": "abilityai/trinity-enterprise#1597: a container start the managed model source refuses answers 409 with the provider's code and sentence on every route that builds a container (app-level handler, registration pinned); a recreate of an agent holding a key row asks the provider on any runtime."
+    },
+    {
+      "file": "unit/test_ent1597_scheduled_refusal.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "execution"
+      ],
+      "description": "abilityai/trinity-enterprise#1597: a scheduled task whose stored pin or stored default the managed model source refuses ends failed in the provider's words through the real execute_task, with nothing sent to the agent."
+    },
+    {
+      "file": "unit/test_ent1597_agent_create_source.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "agent-lifecycle"
+      ],
+      "description": "abilityai/trinity-enterprise#1597: an agent principal naming the model source or level on a create (ghost included) is refused with a coded 403 before the provider is asked; a person's create is unchanged; the instance default still reaches an agent-made create."
+    },
+    {
+      "file": "unit/test_ent1597_output_scanner_prefixes.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "agent-runtime",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1597: the tool-output scanner redacts values starting with a prefix named in TRINITY_EXTRA_SECRET_PREFIXES (carried into the root-owned runtime config at boot, the response sanitizer's rule); an empty or missing list changes nothing."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_ent1597_runtime_offer.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "ent#1597: private module tests (runtimes offered)."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_ent1597_review_fixes.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "ent#1597: private module tests (review fixes)."
+    },
+    {
       "file": "unit/test_ent1685_shared_file_types.py",
       "feature": "abilityai/trinity-enterprise#1685",
       "added": "2026-12-16",
