@@ -11971,6 +11971,19 @@
         "unit"
       ],
       "description": "The agent's Info tab in the Workspace shows Your access for a seated person. Mounts PortalAgentReach: true renders the works-in-full text word for word, false the owner-turned-it-off text word for word, null, undefined and a missing prop render nothing (no Boolean casting to the off text), and neither text names a seat kind. Shallow-mounts PortalAgentDetails over a mocked page fetch: works_in_full true, false and null reach the block as its prop, a payload without the field passes null, and the block sits under the description and above the role card."
+    },
+    {
+      "file": "unit/test_ent1621_seat_reach_in_full.py",
+      "feature": "abilityai/trinity-enterprise#1621",
+      "added": "2026-12-18",
+      "categories": [
+        "backend",
+        "unit",
+        "security",
+        "auth",
+        "agent-server"
+      ],
+      "description": "What the agent in full gives a seated person, item by item, on every runtime, through the join: the turn-tier route's own handler builds the answer for a seated person's turn (switch on: owner, seat, shell; off: share with reason seat_reach_off) and a local HTTP server serves that JSON to each consumer. Claude Code's real turn-tier hook asks the platform and allows a command, an owner MCP tool, both MCP resource tools, reading and editing .env, writing the instructions, reading a transcript and a search of the home; with the switch off it refuses the shell and the owner's servers with the seat-reach-off codes and the owner-only files and searches with their own. Claude Code with its hooks skipped runs the seated turn through both of its entry points and refuses it with the switch off. Gemini CLI, Codex and OpenCode, both entry points each, call the real owner-tier check, which lets the seated turn through and, switched off, refuses it with the seat-reach-off words before the CLI starts. What stays the person's: the settings and credential routes are owner rows of the route-tier table, a seated person's own signed-in session is refused the owner dependencies and the owner check inside a handler without the seat being asked, and the Files routes rate them at share tier while .env is an owner-tier read. The hook cells need a Linux home path (on macOS /home resolves elsewhere and the hook never asks)."
     }
   ]
 }
