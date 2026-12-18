@@ -11867,6 +11867,17 @@
       "description": "The Vite dev server sends the production Content-Security-Policy. Resolves vite.config.js the way vite does, registers the real trinity-security-headers middleware, runs it for the requests a page load makes (the SPA HTML, /login, the Vite client, the app entry, a component, a public file) and reads the header it set: script-src equals the one in security-headers.conf ('self' only, no 'unsafe-' source) on every response, and every directive matches the production policy. No listener is started."
     },
     {
+      "file": "unit/test_5156_opencode_prompt_cache.py",
+      "feature": "abilityai/trinity#5156",
+      "added": "2026-12-17",
+      "categories": [
+        "agent-runtime",
+        "opencode",
+        "unit"
+      ],
+      "description": "OpenCode turns keep a byte-stable system prompt for the provider prompt cache. Drives the real composer and execute_headless with a stub Popen and reads the instruction bytes from the descriptor the child is handed: two turns with different execution ids, people and times give identical bytes at the same /proc/self/fd/3 path; a changed caller prompt changes them; parallel turns each read their own sealed memfd; a resumed session still gets its own Execution Context block in the message; a --command turn keeps the block in the instructions and its message as written; only what follows the last marker is the block, and the instructions carry no marker; the block's tags are neutralised in the block and in the caller's message (any case, spacing or attributes); a caller prompt or a field in the block cannot place a marker even nested, nor can the two fallback compositions; the descriptor wrapper is spawned for real with shell and interpreter start-up settings in its environment and runs none of them, passes the environment on exactly and leaves the instructions at fd 3 only; sealing works without the fcntl seal constants and the descriptor is close-on-exec; the parent keeps no copy; a turn whose instructions cannot be sealed is refused with a named 500 on the task, chat and isolated-chat paths, its turn dir removed and nothing spawned; off Linux the instructions are a file in the turn dir. Linux-only tests skip elsewhere with the reason stated; Claude/Codex/Gemini composition unchanged."
+    },
+    {
       "file": "unit/test_dashboard_link_widget_address.py",
       "feature": "abilityai/trinity-enterprise#1738",
       "added": "2026-12-16",
