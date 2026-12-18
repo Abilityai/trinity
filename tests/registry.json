@@ -1,6 +1,16 @@
 {
   "test_files": [
     {
+      "file": "unit/test_ent1387_opencode_real_binary.py",
+      "feature": "abilityai/trinity-enterprise#1387",
+      "added": "2026-12-17",
+      "categories": [
+        "agents",
+        "docker"
+      ],
+      "description": "OpenCode turns on the pinned binary itself, through the runtime's own _execute_opencode, against a local fake model (127.0.0.1, no key, no cost). A chat turn resumes its own session; a headless (scheduled) turn and a /name playbook call complete and report the tokens and cost OpenCode counted; a model that never answers ends as a 504 with the STALL-RETRY marker after one relaunch, well inside the turn budget; a model that stops half way ends as a 504 at the turn budget, never a success; a turn in a git workspace writes no git object store anywhere under its folders, and a control with snapshots on shows the check finds one (a snapshot hashed and copied every untracked workspace file before the first model call: 34-99 s for 50,000 small files on a cold state folder); a new chat session, a headless turn and a playbook call each make exactly one model call, with no session-title call of OpenCode's own on a model the owner did not choose. The binary must be the version the base image pins. Skipped with the reason when no binary is installed; with TRINITY_REQUIRE_OPENCODE_BIN=1 an absent binary fails instead, so a CI job meant to run these cannot pass by skipping them."
+    },
+    {
       "file": "unit/test_ent1383_choose_runtime.py",
       "feature": "abilityai/trinity-enterprise#1383",
       "added": "2026-12-04",
@@ -10070,7 +10080,7 @@
         "agents",
         "docker"
       ],
-      "description": "Agent-side OpenCode runtime (Abilityai/lilu#257 step 1), mirroring the Codex suite over the pure pieces of opencode_runtime.py; the subprocess is stubbed and `opencode` is never spawned. Load-bearing cases: an EMPTY FINAL TEXT IS A FAILED TURN (#520) — live on qwen3.6:27b via Ollama, which answers in a non-standard `reasoning` field with `content: \"\"` while reporting success, so exit 0 is not proof of a completed turn; the reasoning is never promoted into the response (a scratchpad is not an answer, and promoting it launders a failed turn into a plausible success), while a tool-only turn stays a success at \"(Task completed)\" for Codex parity. No cost double-count: `tokens.reasoning` ⊂ `tokens.output` and `tokens.cache.read` ⊂ `tokens.input`, both recorded separately and added to nothing; cost is NATIVE so a static check asserts no pricing table or `calculate_*` exists at all (#2207). Final text is the LAST step's text, not every text emitted. Error mapping: auth 503, rate 429, generic 500 (NOT 503 — that is the backend's AUTH signal and the dispatch breaker counts AUTH only), pipe drop 502, timeout 504, with anchored auth patterns so an incidental 401 in tool output is not read as the agent's credential failing. Factory resolves `opencode` case-insensitively (#1187 casing trap) and still RAISES on an unknown value. `provider/model` shape validated with a named 400 at the runtime boundary. Per-turn XDG_CONFIG_HOME carries the system prompt via `instructions:` (there is no system-prompt flag on `opencode run`, verified against the real --help), turn configs do not collide under parallel /api/task, cleanup unlinks rather than recursing into the symlinked provider tree, and a traversal-shaped execution_id cannot escape the turn root."
+      "description": "Agent-side OpenCode runtime (Abilityai/lilu#257 step 1), mirroring the Codex suite over the pure pieces of opencode_runtime.py; the subprocess is stubbed and `opencode` is never spawned. Load-bearing cases: an EMPTY FINAL TEXT IS A FAILED TURN (#520) — live on qwen3.6:27b via Ollama, which answers in a non-standard `reasoning` field with `content: \"\"` while reporting success, so exit 0 is not proof of a completed turn; the reasoning is never promoted into the response (a scratchpad is not an answer, and promoting it launders a failed turn into a plausible success), while a tool-only turn stays a success at \"(Task completed)\" for Codex parity. No cost double-count: `tokens.reasoning` ⊂ `tokens.output` and `tokens.cache.read` ⊂ `tokens.input`, both recorded separately and added to nothing; cost is NATIVE so a static check asserts no pricing table or `calculate_*` exists at all (#2207). Final text is the LAST step's text, not every text emitted. Error mapping: auth 503, rate 429, generic 500 (NOT 503 — that is the backend's AUTH signal and the dispatch breaker counts AUTH only), pipe drop 502, timeout 504, with anchored auth patterns so an incidental 401 in tool output is not read as the agent's credential failing. Factory resolves `opencode` case-insensitively (#1187 casing trap) and still RAISES on an unknown value. `provider/model` shape validated with a named 400 at the runtime boundary. Per-turn XDG_CONFIG_HOME carries the system prompt via `instructions:` (there is no system-prompt flag on `opencode run`, verified against the real --help), turn configs do not collide under parallel /api/task, cleanup unlinks rather than recursing into the symlinked provider tree, and a traversal-shaped execution_id cannot escape the turn root. max_turns counts model calls as Claude Code's --max-turns does (abilityai/trinity-enterprise#1387): an answer on the last allowed step completes; a step on the limit that asks for another (finish reason tool-calls or unknown, or a tool called) ends the turn as a 422 before the next call, as does any step that starts beyond the limit, including when the process has already exited before its output was read; the decision mirrors the pinned OpenCode loop per finish reason. Its real_binary tests run the pinned binary against a local fake model (exactly N model calls under max_turns=N in each boundary case) and, like test_ent1387_opencode_real_binary.py, fail instead of skipping when TRINITY_REQUIRE_OPENCODE_BIN=1 and no binary is installed."
     },
     {
       "file": "unit/test_lilu257_runtime_seam_hygiene.py",
@@ -11912,6 +11922,17 @@
       "description": "The Vite dev server sends the production Content-Security-Policy. Resolves vite.config.js the way vite does, registers the real trinity-security-headers middleware, runs it for the requests a page load makes (the SPA HTML, /login, the Vite client, the app entry, a component, a public file) and reads the header it set: script-src equals the one in security-headers.conf ('self' only, no 'unsafe-' source) on every response, and every directive matches the production policy. No listener is started."
     },
     {
+      "file": "unit/test_5156_opencode_prompt_cache.py",
+      "feature": "abilityai/trinity#5156",
+      "added": "2026-12-17",
+      "categories": [
+        "agent-runtime",
+        "opencode",
+        "unit"
+      ],
+      "description": "OpenCode turns keep a byte-stable system prompt for the provider prompt cache. Drives the real composer and execute_headless with a stub Popen and reads the instruction bytes from the descriptor the child is handed: two turns with different execution ids, people and times give identical bytes at the same /proc/self/fd/3 path; a changed caller prompt changes them; parallel turns each read their own sealed memfd; a resumed session still gets its own Execution Context block in the message; a --command turn keeps the block in the instructions and its message as written; only what follows the last marker is the block, and the instructions carry no marker; the block's tags are neutralised in the block and in the caller's message (any case, spacing or attributes); a caller prompt or a field in the block cannot place a marker even nested, nor can the two fallback compositions; the descriptor wrapper is spawned for real with shell and interpreter start-up settings in its environment and runs none of them, passes the environment on exactly and leaves the instructions at fd 3 only; sealing works without the fcntl seal constants and the descriptor is close-on-exec; the parent keeps no copy; a turn whose instructions cannot be sealed is refused with a named 500 on the task, chat and isolated-chat paths, its turn dir removed and nothing spawned; off Linux the instructions are a file in the turn dir. Linux-only tests skip elsewhere with the reason stated; Claude/Codex/Gemini composition unchanged."
+    },
+    {
       "file": "unit/test_dashboard_link_widget_address.py",
       "feature": "abilityai/trinity-enterprise#1738",
       "added": "2026-12-16",
@@ -11994,6 +12015,29 @@
         "security"
       ],
       "description": "Who a turn whose row names nobody is for. The rule, over the spec'd _turn_tier_world fake with visitor_shell on and off: a row that matched no account is a visitor only when it came in through a door visitors arrive by (VISITOR_TRIGGERS: slack, telegram, whatsapp, public, keyless mcp, paid, a2a; a typed public-link address, a Workspace feedback filing with no portal stamp and an upper-case label included), with the shell exactly when the switch is on; every other trigger written with nobody on it (agent, self_task, fan_out, chat, session, room, voice, voip, retry, approved_action, the four continuation triggers with no link, '', None and an unknown label) is a shared person with nobody behind it: no shell, owner tier and standing work restricted, whatever the switch says; a door column on a non-door trigger counts for nothing; the visitor doors overlap neither the owner-configured nor the continuation triggers and include every DOOR_TRIGGERS entry; every channel adapter's channel_type is a visitor door, so a new channel asks for the decision. The producers, on a real database: /task's own trigger derivation and row creation from an agent key acting in a turn rated a shared person with no account (an email-only Workspace client, a run of a schedule that cannot be read, a door match whose account was suspended since), as a self-task and as a call to a sibling: the child is a shared person with nobody behind it, no shell; a child that inherits the Workspace thread is the same; rows stamped as /chat, fan-out, the Session tab and voice stamp them are the same; a public-link visitor's own turn keeps the shell and the task it sends does not; the skill gate's real hold of such a /task, replayed through _replay_actor, rates as the un-held row would and _replays_without_shell is True. What else such a turn cannot do, every non-door trigger above with nobody on it: the real call route refuses it (403 call_not_available_in_this_turn, nothing dialed) with visitor_shell on and off, while every visitor door's own turn places the call for nobody; and running_turn_restricts is True while it runs with the switch on, False for a visitor door's own turn. Inert data, no Docker, no network."
+    },
+    {
+      "file": "unit/test_ent1627_owner_stops_schedule.py",
+      "feature": "abilityai/trinity-enterprise#1627",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "schedules",
+        "security"
+      ],
+      "description": "The agent's owner stops a schedule someone else created, without a take-over, over the real schedule routes on a real database: the owner (signed in or with their user key) and an admin delete it; another share holder and an agent key may not (the key's refusal is named, on an admin-owned agent too), while the key still edits and deletes its owner's own; a creator who lost access is a 404 on PUT and DELETE; the owner's edit is refused with or without the take-over offer; a disable by someone else stops the webhook (token kept, the real webhook route refuses it) and an enable, by the owner or by the creator's PUT, restores it; each change is one audit row with the key id and scope and no prompt; the creator is told in-app and by mail (own provider only, not when suspended, at most five an hour), never about their own change or an enable, and a failing mail or notification never fails the action; a hostile name stays bounded and out of the subject."
+    },
+    {
+      "file": "../src/frontend/tests/unit/scheduleStop1627.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1627",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "frontend",
+        "schedules"
+      ],
+      "description": "Mounted Schedules tab: disabling or deleting a schedule another person created asks first and names its creator (\"another person\" when the read names nobody); enabling and the owner's own schedules do not ask; a share holder switches their own schedule through the update route; the Edit form sends enabled only when it changed; the webhook panel says the webhook is off while the schedule is."
     }
   ]
 }
