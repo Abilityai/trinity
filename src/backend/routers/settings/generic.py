@@ -46,7 +46,7 @@ from models import (
 )
 from database import db, SystemSetting, SystemSettingUpdate
 from dependencies import get_current_user, assert_admin, is_interactive_principal
-from routers.settings.mcp_url import MCP_URL_SETTING_KEY, _validate_mcp_url
+from routers.settings.mcp_url import MCP_URL_SETTING_KEY, validate_mcp_url
 from services.platform_audit_service import platform_audit_service, AuditEventType
 from services import operator_intake_service, telemetry_sharing_service
 
@@ -634,7 +634,7 @@ async def update_setting(
     # trinity-enterprise#1752: sign-in tokens are issued for this address, so it is
     # checked here as `PUT /api/settings/mcp-url` checks it. Clearing stays legal.
     if key == MCP_URL_SETTING_KEY and body.value.strip():
-        body.value = _validate_mcp_url(body.value)
+        body.value = validate_mcp_url(body.value)
 
     # #2691: `public_chat_url` is the one generic-PUT key whose write has
     # immediate side effects on live integrations — every Telegram webhook is

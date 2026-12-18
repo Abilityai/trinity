@@ -11997,6 +11997,18 @@
       "description": "A sign-in token at the real get_current_user, with a stand-in module. Opens the four connector routes as the account, with scope oauth. 401: no module, no or wrong internal secret, a damaged or refresh token, an unknown one, another grant, an address no longer offered, a suspended or deleted account. 503: the module or the offer cannot say. 403 with the fence's own code on any other route, method or path, for every role, and for a permission the core does not know. An agent whose connector is off reads like no such agent. The scope is in none of the lists that open an operator route, and an MCP key whose scope column says oauth is refused. Also /api/mcp/validate (terms that are due read as 401), the offer the MCP server reads (none and unknown are two answers), the addresses (configuration only, https except on this computer, one per host name), the one validator of the stored address."
     },
     {
+      "file": "unit/test_ent1752_sign_in_chat_limit.py",
+      "feature": "abilityai/trinity-enterprise#1752",
+      "added": "2026-12-18",
+      "categories": [
+        "unit",
+        "backend",
+        "security",
+        "mcp"
+      ],
+      "description": "A person signed in from an app is held to the Workspace chat door's limits on POST /api/agents/{name}/chat, through the real routes and the real door. 429 in the door's words with Retry-After and the code too_many_messages past the burst and past the hourly limit; a refused turn reaches no container, no admission and no run. The two doors (and the Workspace streaming door) are one budget on the door's own keys, per person and agent, whatever the account's role; the email is compared lower-case and an account without one has a key of its own. Not counted: the other three connector routes, a chat the fence or the access check refuses, a session, a user key, an agent key, a connector key, a key row named oauth."
+    },
+    {
       "file": "unit/test_ent1752_sign_in_route_walk.py",
       "feature": "abilityai/trinity-enterprise#1752",
       "added": "2026-12-17",

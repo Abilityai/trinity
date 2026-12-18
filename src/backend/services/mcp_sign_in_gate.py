@@ -29,6 +29,11 @@ uniform 404 otherwise). The terms gate and the route's own access check run
 after it, as for every credential. Called once, from
 ``dependencies._resolve_platform_credential``.
 
+``count_chat_turn`` holds a signed-in person's chat to the limits of the
+Workspace chat door, on the same keys (``person_chat_limit``): one budget per
+person and agent, whichever door a turn came through. The chat route calls it
+after the checks above and before anything is claimed or stored.
+
 Addresses come from configuration only. A request's Host chooses among them and
 never builds one, so a forged Host cannot make this instance vouch for another.
 """
@@ -49,6 +54,7 @@ from utils.sign_in_token import SIGN_IN_SCOPE, grant_ref, is_sign_in_grant, pars
 logger = logging.getLogger(__name__)
 
 ROUTE_NOT_ALLOWED = "sign_in_route_not_allowed"
+CHAT_LIMIT_CODE = "too_many_messages"
 RETRY_AFTER_SECONDS = "5"
 METADATA_PATH = "/.well-known/oauth-protected-resource"
 
@@ -299,6 +305,33 @@ def enforce_routes(request: Any, username: str, permissions: FrozenSet[str]) -> 
     allowed = db.can_user_access_agent(username, agent)
     if not (connector and connector.get("enabled") and allowed):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+
+
+def count_chat_turn(user: Any, agent_name: str) -> None:
+    """Count one chat turn of a person signed in from an app; 429 past either
+    limit of the Workspace chat door.
+
+    Every sign-in counts, whatever the account's role: one rule for a person
+    through an app. The person is the account's email as the Workspace door
+    writes it (lower-case), so the two doors are one budget. An account without
+    an email, which the Workspace seats nowhere, counts on a key that no email
+    can equal. A principal that is not a sign-in is not counted here.
+
+    The refusal is named (``X-Trinity-Error-Code``): nothing was claimed or
+    started, and the MCP server tells the app so. Its answer to a 429 it cannot
+    place is "the run may have started"."""
+    if not is_sign_in_principal(user):
+        return
+    from services import person_chat_limit
+    from services.chat_execution_service import ERROR_CODE_HEADER
+
+    email = getattr(user, "email", None)
+    try:
+        person_chat_limit.enforce(email.lower() if email else f"account:{user.id}", agent_name)
+    except HTTPException as refused:
+        raise HTTPException(
+            status_code=refused.status_code, detail=refused.detail,
+            headers={**(refused.headers or {}), ERROR_CODE_HEADER: CHAT_LIMIT_CODE}) from None
 
 
 def end_for_user(user_id: int) -> int:

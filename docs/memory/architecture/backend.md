@@ -195,6 +195,7 @@
 - `cleanup_service.py` - Watchdog reconciliation + retention sweeps — see [Soft Delete & Retention](reliability.md#soft-delete-retention--recovery-834-772)
 - `idempotency_service.py` - Trigger-boundary dedup (`begin`/`complete`/`fail`) (RELIABILITY-006, #525; Invariant #18); `effect_guard` per-execution effects (#1084); `intent_guard` caller-declared cross-execution keys on human-facing sends (trinity-enterprise#665)
 - `rate_limiter.py` - Shared sliding-window request limiter (#1023; see Container Security)
+- `person_chat_limit.py` - How many chat turns one person may send one agent (ent#287, ent#1752): the two env-tunable limits and their keys in one place. Called by the Workspace chat door and, for a person signed in from an app, by `mcp_sign_in_gate.count_chat_turn`: one budget for both.
 
 *Real-time delivery:*
 - `event_bus.py` - Redis Streams transport for WebSocket delivery — see [Real-time Delivery](integrations.md#real-time-delivery-reliability-003-306)
