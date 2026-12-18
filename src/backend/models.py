@@ -357,6 +357,10 @@ class AgentStatus(BaseModel):
     # label. None = unknown (created before the label, rebuilt by
     # recreate_missing_container, or the system agent) — never a default.
     kind: Optional[Literal["agent", "deployment"]] = None
+    # #5118: the container was rebuilt with nothing on record saying which
+    # runtime it had, so `runtime` is a guess. Read from its label, so it holds
+    # however the agent was started.
+    runtime_assumed: bool = False
 
     class Config:
         json_encoders = {

@@ -13,6 +13,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import importlib.util
+import logging
 import sqlite3
 import sys
 from pathlib import Path
@@ -162,7 +163,7 @@ def test_an_unreadable_record_falls_back_to_the_template():
 
 
 @pytest.mark.parametrize("assumed", [True, False])
-def test_the_start_answer_names_an_assumed_runtime(monkeypatch, assumed):
+def test_the_start_answer_names_an_assumed_runtime(monkeypatch, assumed, caplog):
     """Through the real start and the real route: the route rebuilds the answer
     from a list of keys, so a field added only to the service never arrives."""
     from routers import agents as router
@@ -191,13 +192,60 @@ def test_the_start_answer_names_an_assumed_runtime(monkeypatch, assumed):
     monkeypatch.setattr(router.platform_audit_service, "log", AsyncMock())
     monkeypatch.setattr(router, "manager", None)
     monkeypatch.setattr(router, "filtered_manager", None)
-    answer = asyncio.run(router.start_agent_endpoint(
-        "a1", SimpleNamespace(client=None, scope={"path": "/x"}),
-        SimpleNamespace(mcp_scope=None, agent_name=None, username="bob")))
+    with caplog.at_level(logging.WARNING):
+        answer = asyncio.run(router.start_agent_endpoint(
+            "a1", SimpleNamespace(client=None, scope={"path": "/x"}),
+            SimpleNamespace(mcp_scope=None, agent_name=None, username="bob")))
+
+    # The start logs it itself, so a caller that answers nobody leaves it too.
+    assert ("[#5118]" in caplog.text and "not on record" in caplog.text) is assumed
 
     assert answer["runtime_assumed"] is assumed
     assert ("not on record" in answer["message"]) is assumed
     assert answer["message"].startswith("Agent a1 started")
+
+
+# --------------------------------------------------------------------------- #
+# Every way an agent is started says so, not one route
+# --------------------------------------------------------------------------- #
+def _starts(assumed):
+    return AsyncMock(return_value={"message": "Agent a1 started", "runtime_assumed": assumed})
+
+
+def _running():
+    return SimpleNamespace(labels={}, status="running", attrs={})
+
+
+@pytest.mark.parametrize("assumed", [True, False])
+def test_a_system_restart_names_the_members_started_on_an_assumed_runtime(monkeypatch, assumed):
+    from routers import agents as agents_router, systems
+    from services import docker_service
+
+    monkeypatch.setattr(agents_router, "get_accessible_agents",
+                        lambda user: [{"name": "a1", "status": "running"}])
+    monkeypatch.setattr(agents_router, "start_agent_internal", _starts(assumed))
+    monkeypatch.setattr(docker_service, "get_agent_container", lambda name: _running())
+    monkeypatch.setattr(systems, "container_stop", AsyncMock())
+    monkeypatch.setattr(systems, "system_member_names", lambda system, names: names)
+    monkeypatch.setattr(systems, "reject_agent_principal", lambda user: None)
+    answer = asyncio.run(systems.restart_system("s", SimpleNamespace(client=None), SimpleNamespace(username="bob")))
+    assert answer["restarted"] == ["a1"]
+    assert answer["runtime_assumed"] == (["a1"] if assumed else [])
+
+
+@pytest.mark.parametrize("answer, said", [({"runtime_assumed": True}, True), ({"runtime_assumed": False}, False),
+                                           ({"runtime_assumed": "yes"}, False), ({}, False), (None, False)])
+def test_only_a_start_that_says_so_carries_the_notice(answer, said):
+    assert (record.notice_from(answer, "a1") is not None) is said
+
+
+@pytest.mark.parametrize("labels, assumed", [({ASSUMED: "true"}, True), ({}, False), ({ASSUMED: "false"}, False)])
+def test_the_agent_page_reads_the_mark_from_the_container(labels, assumed):
+    """However the agent was started, its status says the runtime is a guess."""
+    from services import docker_service
+    container = SimpleNamespace(name="agent-a1", status="running", id="c1", attrs={},
+                                labels={"trinity.agent-name": "a1", **labels})
+    assert docker_service.get_agent_status_from_container(container).runtime_assumed is assumed
 
 
 # --------------------------------------------------------------------------- #

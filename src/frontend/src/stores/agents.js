@@ -256,7 +256,13 @@ export const useAgentsStore = defineStore('agents', {
         })
         const agent = this.agents.find(a => a.name === name)
         if (agent) agent.status = 'running'
-        return { success: true, message: response.data?.message || `Agent ${name} started` }
+        if (agent) agent.runtime_assumed = response.data?.runtime_assumed === true
+        // #5118: `runtime_assumed` says the start had to guess the runtime.
+        return {
+          success: true,
+          message: response.data?.message || `Agent ${name} started`,
+          runtime_assumed: response.data?.runtime_assumed === true,
+        }
       } catch (error) {
         const message = error.response?.data?.detail || error.message || 'Failed to start agent'
         console.error('Start agent error:', message)

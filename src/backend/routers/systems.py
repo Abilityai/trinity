@@ -495,6 +495,7 @@ async def restart_system(
 
     try:
         from routers.agents import get_accessible_agents, start_agent_internal
+        from services import agent_runtime_record
         from services.docker_service import get_agent_container
 
         # Get all agents user can access
@@ -516,6 +517,7 @@ async def restart_system(
 
         restarted = []
         failed = []
+        runtime_assumed = []
 
         for agent in system_agents:
             agent_name = agent['name']
@@ -528,8 +530,10 @@ async def restart_system(
                         logger.info(f"Stopped agent '{agent_name}' for system restart")
 
                 # Start agent (with Trinity injection)
-                await start_agent_internal(agent_name)
+                result = await start_agent_internal(agent_name)
                 restarted.append(agent_name)
+                if agent_runtime_record.notice_from(result, agent_name):
+                    runtime_assumed.append(agent_name)
                 logger.info(f"Restarted agent '{agent_name}' for system '{system_name}'")
 
             except Exception as e:
@@ -538,7 +542,9 @@ async def restart_system(
 
         return {
             "restarted": restarted,
-            "failed": failed
+            "failed": failed,
+            # #5118: members started on an assumed runtime; the log says why.
+            "runtime_assumed": runtime_assumed,
         }
 
     except HTTPException:

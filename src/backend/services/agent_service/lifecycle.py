@@ -771,7 +771,11 @@ async def start_agent_internal(agent_name: str, *, allow_key_mint: bool = True) 
 
     message = f"Agent {agent_name} started"
     if runtime_assumed:
-        message = f"{message}. {agent_runtime_record.assumed_notice(agent_name)}"
+        notice = agent_runtime_record.assumed_notice(agent_name)
+        message = f"{message}. {notice}"
+        # Logged here, not by a caller: a start nobody waits on (the automatic
+        # subscription switch, a fleet restart, the system agent) says it too.
+        logger.warning("[#5118] %s", notice)
 
     return {
         "message": message,

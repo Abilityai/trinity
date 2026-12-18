@@ -166,3 +166,12 @@ def schedule_boot_fill() -> None:
     except RuntimeError as e:
         coro.close()
         logger.debug("[#5118] agent runtime boot fill not scheduled (no loop): %s", e)
+
+
+def notice_from(result: Any, agent_name: str) -> Optional[str]:
+    """The notice in a start answer, or None when the runtime was known. For a
+    caller that answers a person and builds its own response: the start itself
+    logs the notice, whoever called it."""
+    if isinstance(result, dict) and result.get("runtime_assumed") is True:
+        return assumed_notice(agent_name)
+    return None
