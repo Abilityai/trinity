@@ -137,6 +137,7 @@ FENCED = {
     "src/backend/routers/loops.py::start_loop",
     "src/backend/routers/mcp_keys.py::get_mcp_api_key_endpoint",
     "src/backend/routers/reminders.py::create_reminder_endpoint",
+    "src/backend/routers/schedules.py::_record_change",
     "src/backend/routers/schedules.py::trigger_schedule",
     "src/backend/routers/sessions.py::send_session_message",
     "src/backend/services/agent_service/files.py::_audit_actor",
