@@ -22,7 +22,28 @@ export function runTierView (schedule) {
   let creatorLine = null
   if (schedule.created_by) creatorLine = `Created by ${schedule.created_by}`
   else if (schedule.created_by_you) creatorLine = 'You created this schedule'
-  return { badge: 'Runs without shell', reason, creatorLine }
+  return { badge: doesNotRun(schedule) ? 'Does not run' : 'Runs without shell', reason, creatorLine }
+}
+
+// trinity-enterprise#1623: the causes whose runs are refused at dispatch,
+// whoever starts them: the creator can no longer open the agent.
+const NOT_RUN_CAUSES = new Set(['creator_lost_access', 'creator_missing'])
+
+/** Does this schedule not run at all (its creator lost access)? Server's cause only. */
+export function doesNotRun (schedule) {
+  return schedule?.runs_as === SHARED_PERSON && NOT_RUN_CAUSES.has(schedule.runs_as_reason?.code)
+}
+
+export const DOES_NOT_RUN_TITLE = 'Does not run: its creator no longer has access to this agent'
+
+/**
+ * trinity-enterprise#1623: a seated creator's schedule runs with their seat's
+ * access. A quiet note naming whose seat, or null: only on a read that names
+ * the creator (the owner tier), never a guess.
+ */
+export function seatNote (schedule) {
+  if (schedule?.runs_as !== 'seat' || !schedule.created_by) return null
+  return `Runs with ${schedule.created_by}'s seat access.`
 }
 
 /**

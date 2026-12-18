@@ -161,9 +161,11 @@ export function createScheduleTools(
         FIRE_STATE_DESCRIPTION +
         "List all schedules configured for an agent with their status, last/next execution times. " +
         "Returns schedule details including cron expression, message, enabled status, and timezone. " +
-        "Each schedule also says what access its runs get: `runs_as` is `owner` or `shared_person` (runs with no shell " +
-        "and no owner-added tools, because its creator is not the agent's owner or an admin), with `runs_as_reason` " +
-        "{code, message}; `created_by_you`, and `created_by` (the creator's name) when the caller may see it. " +
+        "Each schedule also says what access its runs get: `runs_as` is `owner`, `seat` (the access of its creator's " +
+        "seat on this agent) or `shared_person` (runs with no shell and no owner-added tools, because its creator is " +
+        "not the agent's owner or an admin), with `runs_as_reason` {code, message}; `created_by_you`, and `created_by` " +
+        "(the creator's name) and `created_by_has_access` (false: the creator can no longer open the agent, so it " +
+        "does not run) when the caller may see them. " +
         "Access control: agents can only list schedules on self or permitted agents.",
       parameters: z.object({
         agent_name: z.string().describe("Name of the agent to list schedules for"),
@@ -387,7 +389,8 @@ export function createScheduleTools(
       description:
         FIRE_STATE_DESCRIPTION +
         "Get detailed information about a specific schedule including full configuration and execution history timestamps. " +
-        "Includes `runs_as` (`owner` | `shared_person`), `runs_as_reason`, `created_by_you` and, when the caller may see it, `created_by`. " +
+        "Includes `runs_as` (`owner` | `seat` | `shared_person`), `runs_as_reason`, `created_by_you` and, when the caller " +
+        "may see them, `created_by` and `created_by_has_access`. " +
         "Access control: agents can only get schedules on self or permitted agents.",
       parameters: z.object({
         agent_name: z.string().describe("Agent name"),
@@ -645,7 +648,7 @@ export function createScheduleTools(
       description:
         FIRE_STATE_DESCRIPTION +
         "Enable or disable a schedule without deleting it. Disabled schedules won't run but preserve their configuration. " +
-        "Disabling a schedule another person created also stops its webhook, and that person is told. " +
+        "Disabling a schedule another person created also stops its webhook, even when the schedule is already disabled, and that person is told. " +
         "With an agent key, changing ANOTHER agent's schedule needs the schedule-management permission an instance admin grants; without it the call is refused with `schedule_management_not_permitted`. " +
         "Access control: agents can toggle schedules on self or permitted agents. An agent's own key " +
         "cannot toggle a schedule that delivers to someone other than its owner " +
