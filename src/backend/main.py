@@ -1405,6 +1405,13 @@ from error_handlers import human_only_refused as _human_only_refused
 
 app.add_exception_handler(_HumanOnlyRefused, _human_only_refused)
 
+# trinity-enterprise#1597: a container start the model source refuses is a 409
+# with the provider's code and sentence on every route that builds a container.
+from services.model_source_provider import ModelSourceUnavailable as _ModelSourceUnavailable
+from error_handlers import model_source_unavailable as _model_source_unavailable
+
+app.add_exception_handler(_ModelSourceUnavailable, _model_source_unavailable)
+
 # Add CORS middleware
 app.add_middleware(
     CORSMiddleware,
