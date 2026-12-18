@@ -65,17 +65,21 @@ def world(db_backend, monkeypatch):
 
 @pytest.fixture
 def key_table(monkeypatch):
-    """Every key-table method, watched. `asked` holds each text argument."""
-    from db.mcp_keys import McpKeyOperations
+    """Every key-table method, watched. `asked` holds each text argument.
+
+    The class is the facade's own. Other files in this suite drop `db.*` from
+    `sys.modules`; after one of them ran in this process, a fresh import gives a
+    new class that no call lands on."""
+    table = type(db._mcp_key_ops)
     asked = []
-    for name, fn in list(vars(McpKeyOperations).items()):
+    for name, fn in list(vars(table).items()):
         if name.startswith("__") or isinstance(fn, (staticmethod, classmethod)) or not callable(fn):
             continue
 
         def watched(self, *a, __fn=fn, __name=name, **kw):
             asked.extend((__name, v) for v in (*a, *kw.values()) if isinstance(v, str))
             return __fn(self, *a, **kw)
-        monkeypatch.setattr(McpKeyOperations, name, watched)
+        monkeypatch.setattr(table, name, watched)
     return SimpleNamespace(asked=asked, grants=lambda: [x for x in asked if x[1].startswith("signin:")])
 
 

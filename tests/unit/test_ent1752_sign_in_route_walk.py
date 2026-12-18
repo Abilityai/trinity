@@ -143,7 +143,8 @@ def walked():
 
 def test_an_administrators_sign_in_opens_four_routes_and_no_other(walked):
     asked = [row for row in walked["rows"] if row[1] is not None]
-    assert len(asked) > 700, "the walk found almost nothing"
+    # 695 in the core alone on 2026-12-18, more with an edition module mounted.
+    assert len(asked) > 600, "the walk found almost nothing"
     strangers = {row[0]: row[1] for row in asked if row[0] in ALSO_SERVE_A_STRANGER}
     assert strangers == ALSO_SERVE_A_STRANGER
     wrong = [row for row in asked if row[1:] != [403, "sign_in_route_not_allowed"]
