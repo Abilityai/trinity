@@ -1473,9 +1473,10 @@ def restricts_standing_work(db, agent_name: str, tier: str, kind: Optional[str])
     return tier != OWNER or kind == SEAT
 
 
-def _running_turn_restricts(db, agent_name: str, restricts) -> bool:
+def _running_turn_restricts(db, agent_name: str, restricts, since: Optional[str] = None) -> bool:
     try:
-        rows = db.get_running_turn_attribution(agent_name)
+        rows = (db.get_running_turn_attribution(agent_name) if since is None
+                else db.get_running_turn_attribution(agent_name, since=since))
     except Exception:  # noqa: BLE001 - fail closed
         return True
     for _, (tier, kind, _) in _rated_rows(db, agent_name, rows):
@@ -1501,6 +1502,39 @@ def running_turn_restricts_standing_work(db, agent_name: str) -> bool:
     key and no header, so while one runs no call with the key sets up standing
     work (abilityai/trinity-enterprise#1624). Fails closed."""
     return _running_turn_restricts(db, agent_name, restricts_standing_work)
+
+
+def holds_shell_below_standing_work(db, agent_name: str, tier: str, kind: Optional[str]) -> bool:
+    """A turn that runs shell commands but may not set up standing work: a
+    seated person's, or a visitor's while the owner has `visitor_shell` on."""
+    return (restricts_standing_work(db, agent_name, tier, kind)
+            and shell_allowed(db, agent_name, tier, kind))
+
+
+def _ledger_instant(value) -> Optional[str]:
+    """`value` (a datetime or an ISO string) as the ledger's ISO-Z text, always
+    with microseconds so it compares with the stored strings as an instant.
+    None when it is missing or cannot be read."""
+    try:
+        moment = parse_iso_timestamp(value) if isinstance(value, str) else value
+        if not isinstance(moment, datetime):
+            return None
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    except (TypeError, ValueError):
+        return None
+
+
+def running_shell_turn_restricts_standing_work(db, agent_name: str, since=None) -> bool:
+    """Is any RUNNING turn on `agent_name` one that
+    `holds_shell_below_standing_work`? Read from the ledger. Fails closed.
+
+    With `since` (when a row started), any such turn that was running at some
+    moment from then on counts too, so a row is judged by every turn that ran
+    beside it, not only by the ones still running when it is judged."""
+    return _running_turn_restricts(db, agent_name, holds_shell_below_standing_work,
+                                   since=_ledger_instant(since))
 
 
 # --- the turn an agent's key is acting in (#2392 header, ent#926) ------------
