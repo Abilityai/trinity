@@ -13,12 +13,14 @@ on:
     paths:
       - 'docker/base-image/**'
       - 'tests/unit/test_lilu257_opencode_runtime.py'
+      - 'tests/unit/test_ent1387_opencode_real_binary.py'
       - '.github/workflows/opencode-real-binary.yml'
   push:
     branches: [dev, main]
     paths:
       - 'docker/base-image/**'
       - 'tests/unit/test_lilu257_opencode_runtime.py'
+      - 'tests/unit/test_ent1387_opencode_real_binary.py'
       - '.github/workflows/opencode-real-binary.yml'
 
 permissions:
@@ -69,8 +71,10 @@ jobs:
           pip install -r tests/requirements-test.txt
 
       - name: Run the real-binary tests
+        env:
+          TRINITY_REQUIRE_OPENCODE_BIN: '1'
         run: |
-          python -m pytest tests/unit/test_lilu257_opencode_runtime.py -k real_binary \
+          python -m pytest tests/unit/test_lilu257_opencode_runtime.py tests/unit/test_ent1387_opencode_real_binary.py -k real_binary \
             -rs --timeout=300 --junitxml=junit-opencode.xml
 
       - name: Fail if any real-binary test was skipped or none ran
