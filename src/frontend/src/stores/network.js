@@ -964,6 +964,13 @@ export const useNetworkStore = defineStore('network', () => {
     return setAgentTags(agentName, next)
   }
 
+  /** Take the agent out of a department: drop that one dept-* tag, keep the rest. */
+  function removeDept(agentName, dept) {
+    const agent = agents.value.find(a => a.name === agentName)
+    const current = agent ? agent.tags || [] : []
+    return setAgentTags(agentName, current.filter(t => t !== `dept-${dept}`))
+  }
+
   /** Record "report reports to manager" on the report agent's row. */
   function addReportsTo(reportName, managerName) {
     const agent = agents.value.find(a => a.name === reportName)
@@ -2043,6 +2050,7 @@ export const useNetworkStore = defineStore('network', () => {
     // org-overlay tag writes (trinity-enterprise#305)
     setAgentTags,
     assignDept,
+    removeDept,
     addReportsTo,
     removeReportsTo,
     nodes,
