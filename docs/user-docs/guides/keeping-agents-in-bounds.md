@@ -58,23 +58,24 @@ Trinity runs agents on four [runtimes](../agents/agent-runtimes.md). Everything 
 
 | In-container control | Claude Code | OpenAI Codex | Gemini CLI | OpenCode |
 |---|---|---|---|---|
-| Guardrail hooks (Bash deny-list, credential-file protection, leak scan) | Yes | No | No | No |
+| Guardrail hooks (Bash deny-list, credential-file protection, leak scan) | Yes | No | No | Yes, the same hooks through a Trinity plugin |
 | Read-only mode | Yes, through a hook | Yes, through Codex's own read-only sandbox | No | Yes, through OpenCode's own permissions |
 | Credential redaction of output | Yes, inside the container | Yes, inside the container | No; only the platform's pattern-based scrub when results are stored | Yes, inside the container |
 | Turn limit | Yes | No; the execution timeout bounds the run | No; the execution timeout bounds the run | Tasks only; the execution timeout bounds a chat turn |
 | Per-agent disallowed tools | Yes | No | No | Yes, for tool names OpenCode has an equivalent for |
 | Send tools removed by a [tool access profile](../agents/agent-guardrails.md#tool-access) (messages, notifications, calls, room posts, file links) | Yes, refused by the platform | Yes, refused by the platform | Yes, refused by the platform | Yes, refused by the platform |
 | A shared person's turn held to their file paths, with no shell | Yes, through a hook | Turn refused before it runs | Turn refused before it runs | Turn refused before it runs |
-| Gated-skill check inside the agent (a request that names a gated skill is held by the platform on every runtime) | Yes | No | No | No |
+| Gated-skill check inside the agent (a request that names a gated skill is held by the platform on every runtime) | Yes | No | No | Yes, through the same plugin |
+| A channel or public-link visitor's turn while visitors may run commands | Runs, with the shell | Runs, with the shell | Runs, with the shell | Turn refused before it runs |
 
-Guardrails are strongest on Claude Code. On Codex, Gemini CLI and OpenCode, rely on the platform boundary: what the agent holds, and the timeout.
+Guardrails are strongest on Claude Code, and OpenCode runs the same hooks. On Codex and Gemini CLI, rely on the platform boundary: what the agent holds, and the timeout.
 
 ## Honest limits
 
 - **The in-container hooks catch accidents, not a determined agent.** The agent user has passwordless `sudo` in its own container, so it could rewrite or get around them. That is why they are defence in depth, and why the boundary we rely on is outside the container.
 - **A nested coding-agent CLI is stopped on the ordinary path only.** A `claude` session an agent starts for itself is outside the gated-skill check inside the agent, so on an agent with gated skills the Bash guardrail refuses `claude`, `codex`, `gemini` and `opencode` started from the Bash tool. That covers Claude Code agents only. The guardrail matches the command text, so a script file, an interpreter such as `python -c`, `eval` or a wrapper it does not list can still start the CLI. Whether that CLI can sign in depends on how the agent authenticates, so don't rely on it either way. An agent can also act on a `SKILL.md` it read, and passwordless `sudo` stays out of scope. The refusal follows a marker the platform writes into the container, so it can lag a moment behind a recreate. A request that names a gated skill is still held by the platform before dispatch, on every runtime.
 - **Agents can reach the open internet today.** There is no outbound allow-list yet.
-- **An agent acts for whoever chats with it.** For a person the agent is shared with, Trinity holds the agent to that person's limits: their file paths, no shell, no standing work, and only their own executions ([Agent Sharing](../sharing-and-access/agent-sharing.md#what-the-agent-does-for-someone-you-share-it-with)). Channel and public-link visitors get the shell while the owner's **Channel and public visitors may run commands** switch is on. New agents start with it off; agents from before that change kept their setting and their owners got one alert. A visitor's conversation never sets up standing work, but a visitor with the shell can leave work behind that does, so leave the switch off unless you trust those visitors with the agent.
+- **An agent acts for whoever chats with it.** For a person the agent is shared with, Trinity holds the agent to that person's limits: their file paths, no shell, no standing work, and only their own executions ([Agent Sharing](../sharing-and-access/agent-sharing.md#what-the-agent-does-for-someone-you-share-it-with)). Channel and public-link visitors get the shell while the owner's **Channel and public visitors may run commands** switch is on; an OpenCode agent refuses them whatever the switch says (table above). New agents start with it off; agents from before that change kept their setting and their owners got one alert. A visitor's conversation never sets up standing work, but a visitor with the shell can leave work behind that does, so leave the switch off unless you trust those visitors with the agent.
 - **A raw credential plus a shell reaches past the skills.** An agent that holds a raw credential and a shell can act outside its skills. That is why "one key, one agent" is the boundary we rely on: give the payment key to the one agent that pays, and have every other agent ask it.
 
 ## See Also

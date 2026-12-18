@@ -47,7 +47,7 @@
           </BaseButton>
         </template>
         <template v-if="rulesOpen" #editor>
-          <GuardrailsPanel :key="rulesKey" :agent-name="agentName" :notify="notify" embedded @saved="onRulesSaved" />
+          <GuardrailsPanel :key="rulesKey" :agent-name="agentName" :runtime="runtime" :notify="notify" embedded @saved="onRulesSaved" />
         </template>
       </SettingRow>
 

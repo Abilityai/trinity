@@ -274,8 +274,10 @@ def annotate_self_approved_turns(agent_name: str, messages: List[Dict[str, Any]]
 # answer at all, which is NOT "not ok" and warns nobody.
 # `skipped` (trinity-enterprise#1176): the files are intact but Claude Code is
 # not applying them (an organization's server-managed settings outrank them).
+# `not_loaded` (trinity-enterprise#1382): an OpenCode agent's guard bridge is
+# intact but its last turn ran without the plugin loaded.
 HOOK_STATES = frozenset({"ok", "missing", "not_root_owned", "writable", "unsupported_runtime",
-                         "skipped"})
+                         "skipped", "not_loaded"})
 HOOK_PREDATES = "predates"
 HOOK_UNKNOWN = "unknown"
 HOOK_PROBE_TIMEOUT_SECONDS = 3.0
