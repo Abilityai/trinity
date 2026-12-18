@@ -115,6 +115,8 @@ agent_ownership = Table(
     Column("voice_name", Text),
     Column("public_channel_model", Text),  # #894: per-agent public-channel model override (NULL = platform default)
     Column("default_model", Text),  # ent#1202: the agent's own model for turns that name none (NULL = platform default)
+    Column("runtime", Text),        # #5118: the runtime its container was created with (NULL = not on record)
+    Column("runtime_model", Text),  # #5118: that container's AGENT_RUNTIME_MODEL; meaningful only beside a runtime
     Column("public_channel_system_prompt", Text),  # #1205: per-agent public/channel custom instructions
     Column("guardrails_config", Text),
     Column("file_sharing_enabled", Integer),

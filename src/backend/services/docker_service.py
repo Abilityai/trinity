@@ -8,6 +8,7 @@ import docker
 from models import AgentStatus
 from redis_breaker_util import get_breaker_redis
 from utils.helpers import parse_iso_timestamp, utc_now
+from services.agent_runtime_record import RUNTIME_ASSUMED_LABEL  # #5118
 
 logger = logging.getLogger(__name__)
 
@@ -192,6 +193,7 @@ def get_agent_status_from_container(container) -> AgentStatus:
         base_image_version=base_image_version,
         ephemeral=labels.get("trinity.ephemeral") == "true",  # trinity-enterprise#69
         kind=kind_from_labels(labels),  # trinity-enterprise#1007
+        runtime_assumed=labels.get(RUNTIME_ASSUMED_LABEL) == "true",  # #5118
     )
 
 
@@ -293,6 +295,7 @@ def list_all_agents_fast() -> List[AgentStatus]:
                 base_image_version=labels.get("trinity.base-image-version"),  # Label only, no image lookup
                 ephemeral=labels.get("trinity.ephemeral") == "true",  # trinity-enterprise#69
                 kind=kind_from_labels(labels),  # trinity-enterprise#1007
+                runtime_assumed=labels.get(RUNTIME_ASSUMED_LABEL) == "true",  # #5118
             )
             agents.append(agent)
 
