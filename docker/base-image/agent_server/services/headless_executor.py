@@ -29,7 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
 
@@ -56,6 +56,9 @@ from .error_classifier import (
     _model_rejection_detail,
     _model_rejection_message,
     _stream_error_reason,
+    model_source_refusal,
+    model_source_refusal_detail,
+    model_source_retry_refusal,
 )
 from .jsonl_recovery import (
     _extract_compact_events_from_jsonl,
@@ -638,6 +641,8 @@ class HeadlessRunContext:
     parse_failure_sample: Optional[str] = None
     auth_abort_event: threading.Event = field(default_factory=threading.Event)
     auth_abort_reason: List[str] = field(default_factory=list)
+    # trinity-enterprise#1597: a refusal the stdout reader stopped the run on.
+    model_source_refusal: Optional[Dict[str, Any]] = None
     permission_mode_validated: bool = False
     result_seen: threading.Event = field(default_factory=threading.Event)  # #970: claude emitted {"type":"result"}
     # #2127: background tasks still in flight that `claude --print` WAITS for.
@@ -1014,6 +1019,12 @@ def _run_headless_subprocess(ctx: HeadlessRunContext) -> None:
                 stripped = line.rstrip('\n')
                 ctx.verbose_output_lines.append(stripped)
 
+                # trinity-enterprise#1597: a managed model source's refusal is
+                # printed as "Failed to authenticate. API Error: 403 …"; it is
+                # classified at finalize, never aborted on as auth.
+                if model_source_refusal(None, stripped) is not None:
+                    continue
+
                 # Issue #285: detect auth failures in real time
                 if _is_auth_failure_message(stripped):
                     logger.warning(
@@ -1085,6 +1096,15 @@ def _run_headless_subprocess(ctx: HeadlessRunContext) -> None:
                             logger.warning(
                                 f"[Headless Task] publish_log_entry failed (continuing): {pub_err}"
                             )
+
+                        # trinity-enterprise#1597: stop on the first 401 retry
+                        # on a managed model source instead of ~3 minutes.
+                        retry_refusal = model_source_retry_refusal(raw_msg)
+                        if retry_refusal is not None:
+                            logger.warning("[Headless Task] Model source refused the key; stopping the run")
+                            ctx.model_source_refusal = retry_refusal
+                            _terminate_process_group(process, graceful_timeout=2, pgid=ctx.process_pgid, execution_tag=ctx.task_session_id)
+                            break
 
                         # Validate permissionMode on init message (first message from Claude Code).
                         # If permission bypass isn't active, kill immediately instead of timing out
@@ -1434,6 +1454,23 @@ def _finalize_headless_result(
     # SECURITY: Sanitize stderr output
     sanitized_lines = [sanitize_text(line) for line in ctx.verbose_output_lines]
     verbose_transcript = "\n".join(sanitized_lines)
+
+    # trinity-enterprise#1597: a managed model source's refusal outranks the
+    # rate-limit, auth, model and zero-token branches below, none of which
+    # reads it right. Only a failed run is examined.
+    if (
+        ctx.model_source_refusal is not None
+        or ctx.return_code != 0
+        or ctx.metadata.error_type
+        or ctx.auth_abort_event.is_set()
+    ):
+        refusal = ctx.model_source_refusal or model_source_refusal(ctx.metadata, verbose_transcript)
+        if refusal is not None:
+            logger.error(
+                f"[Headless Task] Model source refused the call: "
+                f"status={refusal.get('source_status')} code={refusal.get('source_code')}"
+            )
+            raise HTTPException(status_code=400, detail=model_source_refusal_detail(refusal))
 
     # Check for rate limit detected during stream parsing (takes priority)
     if ctx.metadata.error_type == "rate_limit":
