@@ -39,7 +39,7 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_4281_schedule_take_over import (  # noqa: E402,F401 — fixtures + harness
-    BODY, _land_a_take_over_inside, _person, audit, call, client, code_of, sql,
+    BODY, _globals_of, _land_a_take_over_inside, _person, audit, call, client, code_of, sql,
     created, encryption_key, read, stored, take_over, world,
 )
 
@@ -232,10 +232,9 @@ def test_a_creators_switch_authorized_before_a_take_over_cannot_land_after_it(cl
     """#4281's rule for the creator's other writes, kept for the switch the
     update route now makes: bound to the creator it authorized."""
     sid = created(client, world)
-    import db.schedules.crud as crud
 
-    fired = _land_a_take_over_inside(monkeypatch, crud, "utc_now_iso", world, sid,
-                                     "switch_schedule")
+    fired = _land_a_take_over_inside(monkeypatch, _globals_of("switch_schedule"),
+                                     "utc_now_iso", world, sid, "switch_schedule")
 
     resp = call(client, world, "mate", "PUT", f"/{sid}", json={"enabled": False})
 
