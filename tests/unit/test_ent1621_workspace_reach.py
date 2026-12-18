@@ -27,13 +27,13 @@ from services import turn_tier_service as tts
 pytestmark = pytest.mark.unit
 
 A, SYSTEM_AGENT = "agent-a", "trinity-system"
-OWNER, MATE, ADMIN, MEMBER, VIEWER, SHARED, GONE = 1, 9, 3, 4, 5, 6, 8
+OWNER, MATE, ADMIN, MEMBER, NO_REACH, SHARED, GONE = 1, 9, 3, 4, 5, 6, 8
 USERS = {
     OWNER: {"id": OWNER, "username": "owner", "role": "user", "email": "owner@example.com"},
     MATE: {"id": MATE, "username": "mate", "role": "user", "email": "mate@example.com"},
     ADMIN: {"id": ADMIN, "username": "admin", "role": "admin", "email": "admin@example.com"},
     MEMBER: {"id": MEMBER, "username": "member", "role": "user", "email": "member@example.com"},
-    VIEWER: {"id": VIEWER, "username": "viewer", "role": "user", "email": "viewer@example.com"},
+    NO_REACH: {"id": NO_REACH, "username": "noreach", "role": "user", "email": "noreach@example.com"},
     SHARED: {"id": SHARED, "username": "shared", "role": "user", "email": "shared@example.com"},
     GONE: {"id": GONE, "username": "gone", "role": "user", "email": "gone@example.com"},
 }
@@ -47,7 +47,7 @@ class _Db:
     def __init__(self, *, guardrails=None, suspended=(), shares=None):
         self.owners = {A: OWNER, SYSTEM_AGENT: OWNER}
         self.shares = shares if shares is not None else {
-            (name, agent) for name in ("mate", "member", "viewer", "shared", "gone")
+            (name, agent) for name in ("mate", "member", "noreach", "shared", "gone")
             for agent in (A, SYSTEM_AGENT)}
         self.guardrails = guardrails if guardrails is not None else {}
         self.suspended = set(suspended)
@@ -86,7 +86,7 @@ OFF = {A: {tts.SEAT_REACH_KEY: False}}
 
 @pytest.fixture(autouse=True)
 def providers():
-    """The seat provider (VIEWER holds a seat that gives no reach, so it is not
+    """The seat provider (NO_REACH holds a seat that gives no reach, so it is not
     here) and a member provider that rates MEMBER the owner of agent A."""
     tts.clear_person_tier_providers()
     tts.register_seat_reach_provider(lambda _db, uid, agent: (uid, agent) in SEATED_WITH_REACH)
@@ -128,9 +128,9 @@ class TestSeatReachView:
         assert tts.seat_reach_view(_Db(guardrails=guardrails), A, MEMBER) is None
 
     @pytest.mark.parametrize("guardrails", [None, OFF])
-    def test_a_viewer_seat_and_a_share_without_a_seat_see_nothing(self, guardrails):
+    def test_a_seat_that_gives_no_reach_and_a_share_without_a_seat_see_nothing(self, guardrails):
         db = _Db(guardrails=guardrails)
-        assert tts.seat_reach_view(db, A, VIEWER) is None
+        assert tts.seat_reach_view(db, A, NO_REACH) is None
         assert tts.seat_reach_view(db, A, SHARED) is None
 
     @pytest.mark.parametrize("guardrails", [None, OFF])
@@ -195,7 +195,7 @@ class TestThePage:
         page = page_module.build_page("mate@example.com", A, None, is_platform=True, is_person=True)
         assert page["works_in_full"] is False
 
-    @pytest.mark.parametrize("email", ["owner@example.com", "admin@example.com", "viewer@example.com",
+    @pytest.mark.parametrize("email", ["owner@example.com", "admin@example.com", "noreach@example.com",
                                        "shared@example.com", "nobody@example.com", "", None])
     def test_anyone_else_reads_none(self, page_module, email):
         page = page_module.build_page(email, A, None, is_platform=True, is_person=True)
