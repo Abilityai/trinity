@@ -125,7 +125,9 @@ What is decided at each fire is not predicted: the agent's own [pre-check](#pre-
 
 **Triggering a schedule that is already running** answers `409` with the running execution's id in the body (`execution_id`) and in the `X-Execution-Id` header; `trigger_agent_schedule` returns `status: "already_running"` with that `execution_id`, so the caller can wait for the run that is in flight.
 
-Enabling, disabling, and manually triggering a schedule are **owner or admin** actions — someone the agent is merely shared with can read its schedules and their history but cannot start or stop them. The same applies to the `toggle_agent_schedule` and `trigger_agent_schedule` MCP tools.
+Manually triggering a schedule is an **owner or admin** action — someone the agent is merely shared with can read its schedules and their history but cannot start them. The `toggle_agent_schedule` and `trigger_agent_schedule` MCP tools are owner or admin actions too.
+
+The agent's owner or an admin can disable, enable or delete any schedule on the agent without taking it over. If someone else created it, that person is told when it is disabled or deleted. A person the agent is shared with can change only the schedules they created, and only while they have access to the agent.
 
 ### Taking over a schedule someone else created
 

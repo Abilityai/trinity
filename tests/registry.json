@@ -11970,6 +11970,29 @@
         "security"
       ],
       "description": "Who a turn whose row names nobody is for. The rule, over the spec'd _turn_tier_world fake with visitor_shell on and off: a row that matched no account is a visitor only when it came in through a door visitors arrive by (VISITOR_TRIGGERS: slack, telegram, whatsapp, public, keyless mcp, paid, a2a; a typed public-link address, a Workspace feedback filing with no portal stamp and an upper-case label included), with the shell exactly when the switch is on; every other trigger written with nobody on it (agent, self_task, fan_out, chat, session, room, voice, voip, retry, approved_action, the four continuation triggers with no link, '', None and an unknown label) is a shared person with nobody behind it: no shell, owner tier and standing work restricted, whatever the switch says; a door column on a non-door trigger counts for nothing; the visitor doors overlap neither the owner-configured nor the continuation triggers and include every DOOR_TRIGGERS entry; every channel adapter's channel_type is a visitor door, so a new channel asks for the decision. The producers, on a real database: /task's own trigger derivation and row creation from an agent key acting in a turn rated a shared person with no account (an email-only Workspace client, a run of a schedule that cannot be read, a door match whose account was suspended since), as a self-task and as a call to a sibling: the child is a shared person with nobody behind it, no shell; a child that inherits the Workspace thread is the same; rows stamped as /chat, fan-out, the Session tab and voice stamp them are the same; a public-link visitor's own turn keeps the shell and the task it sends does not; the skill gate's real hold of such a /task, replayed through _replay_actor, rates as the un-held row would and _replays_without_shell is True. What else such a turn cannot do, every non-door trigger above with nobody on it: the real call route refuses it (403 call_not_available_in_this_turn, nothing dialed) with visitor_shell on and off, while every visitor door's own turn places the call for nobody; and running_turn_restricts is True while it runs with the switch on, False for a visitor door's own turn. Inert data, no Docker, no network."
+    },
+    {
+      "file": "unit/test_ent1627_owner_stops_schedule.py",
+      "feature": "abilityai/trinity-enterprise#1627",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "schedules",
+        "security"
+      ],
+      "description": "The agent's owner stops a schedule someone else created, without a take-over, over the real schedule routes on a real database: the owner (signed in or with their user key) and an admin delete it; another share holder and an agent key may not (the key's refusal is named, on an admin-owned agent too), while the key still edits and deletes its owner's own; a creator who lost access is a 404 on PUT and DELETE; the owner's edit is refused with or without the take-over offer; a disable by someone else stops the webhook (token kept, the real webhook route refuses it) and an enable, by the owner or by the creator's PUT, restores it; each change is one audit row with the key id and scope and no prompt; the creator is told in-app and by mail (own provider only, not when suspended, at most five an hour), never about their own change or an enable, and a failing mail or notification never fails the action; a hostile name stays bounded and out of the subject."
+    },
+    {
+      "file": "../src/frontend/tests/unit/scheduleStop1627.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1627",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "frontend",
+        "schedules"
+      ],
+      "description": "Mounted Schedules tab: disabling or deleting a schedule another person created asks first and names its creator (\"another person\" when the read names nobody); enabling and the owner's own schedules do not ask; a share holder switches their own schedule through the update route; the Edit form sends enabled only when it changed; the webhook panel says the webhook is off while the schedule is."
     }
   ]
 }
