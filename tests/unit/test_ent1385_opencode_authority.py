@@ -1526,16 +1526,25 @@ def test_the_image_pins_the_version_these_facts_were_read_at():
 def test_what_the_agent_refuses_a_credential_ask_may_not_name(name):
     from services import credential_ask_policy as policy
     if _env_module("opencode").is_protected_key(name):
-        assert policy.credential_name_problem(name) == "reserved", name
+        assert policy.ask_name_problem(name) == "reserved", name
+
+
+@pytest.mark.parametrize("name", [
+    "OPENCODE_PROVIDER_LMSTUDIO_MODELS", "OPENCODE_STALL_RETRIES",
+])
+def test_a_provider_setting_stays_askable(name):
+    from services import credential_ask_policy as policy
+    assert policy.ask_name_problem(name) is None
 
 
 @pytest.mark.parametrize("name", [
     "OPENCODE_PROVIDER_LMSTUDIO_API_KEY", "OPENCODE_PROVIDER_OPENROUTER_API_KEY",
-    "OPENCODE_PROVIDER_LMSTUDIO_MODELS", "OPENCODE_STALL_RETRIES",
 ])
-def test_a_provider_key_stays_askable(name):
+def test_a_provider_key_is_the_owner_s_to_set(name):
+    """The key the runtime calls its model with: the owner sets it in `.env`
+    (the image still takes it from there); a credential ask cannot."""
     from services import credential_ask_policy as policy
-    assert policy.credential_name_problem(name) is None
+    assert policy.ask_name_problem(name) == "reserved"
 
 
 @pytest.mark.parametrize("name", [
@@ -1544,7 +1553,7 @@ def test_a_provider_key_stays_askable(name):
 ])
 def test_an_endpoint_or_loader_name_is_not_askable(name):
     from services import credential_ask_policy as policy
-    assert policy.credential_name_problem(name) == "reserved"
+    assert policy.ask_name_problem(name) == "reserved"
 
 
 # ---------------------------------------------------------------------------
