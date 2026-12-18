@@ -418,6 +418,7 @@ _IMAGE = _REPO / "docker" / "base-image"
 _IMAGE_NAMES_THAT_ARE_NOT_ITS_OWN_CREDENTIAL = {
     "API_KEY": "a field of the OpenCode provider grammar, read as OPENCODE_PROVIDER_<ID>_API_KEY",
     "ENV_OPENROUTER_API_KEY": "a Python constant whose value is the name OPENROUTER_API_KEY",
+    "MODEL_SOURCE_TOKEN_KEY": "a Python constant whose value is the name ANTHROPIC_AUTH_TOKEN",
     "CONFIG_KEY": "a Python constant naming a JSON key",
     "CC_KEY": "a shell variable of the image build",
     "SECRET_KEY": "a backend secret; never in an agent, named only so an MCP config cannot use it",
@@ -475,6 +476,7 @@ _ENV_WRITER_MODULES = {
     "services/system_agent_service.py": "scan",
     "services/agent_mcp_key_service.py": "scan",
     "services/nevermined_delegation_service.py": "scan",
+    "services/model_source_provider.py": "scan",
     "services/settings_service.py": "its agent names are OPENCODE_PROVIDER_ENV_KEYS, read below",
     "services/template_service.py": "its agent names are _PLATFORM_INJECTED_EXACT, read below",
     "services/agent_env_patch.py": "the `.env` patch library; it writes the names its caller gives",
