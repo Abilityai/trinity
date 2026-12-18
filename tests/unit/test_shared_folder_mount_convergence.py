@@ -718,7 +718,9 @@ def test_a_person_arriving_during_a_rebuild_waits_for_it_then_acts(world, env, m
         out, _ = await asyncio.gather(env.sweep.tick(now=0.0), _person())
         return out
 
-    out = asyncio.run(_scenario())
+    # Bounded: a pass that never begins the rebuild fails here instead of
+    # leaving the person waiting for it.
+    out = asyncio.run(asyncio.wait_for(_scenario(), timeout=10))
     assert order == ["rebuild begins", "rebuild ends", "person acts"]
     # The person's action was announced during the rebuild, so the platform
     # leaves the agent stopped for the person to finish with.
