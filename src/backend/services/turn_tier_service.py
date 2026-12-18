@@ -408,6 +408,29 @@ def seat_reach_off(db, agent_name: str, person) -> bool:
     return seat_reach_setting(db, agent_name) is False
 
 
+def seat_reach_view(db, agent_name: str, user_id) -> Optional[bool]:
+    """What a person's seat gives them on this agent, for their own view of it
+    (trinity-enterprise#1621): True while their own turn here is rated
+    `(owner, seat, them)`; False while they are seated and rated a shared
+    person only because the owner's switch reads off; None for anyone else
+    (the owner, an admin, a person a provider rates owner, a seat that gives no
+    reach, a person who cannot open the agent, the built-in system agent) and
+    whenever an answer cannot be read. It shows; it never decides a turn.
+    Never raises."""
+    person = _int_or_none(user_id)
+    if person is None:
+        return None
+    try:
+        tier, kind, _ = _person_tier(db, person, agent_name)
+        if (tier, kind) == (OWNER, SEAT):
+            return True
+        if tier == SHARE and seat_reach_off(db, agent_name, person):
+            return False
+    except Exception:  # noqa: BLE001 - an unreadable answer shows nothing
+        return None
+    return None
+
+
 def held_to_person(tier: str, kind: Optional[str]) -> bool:
     """Does the agent key's platform reach stay a person's during this turn:
     its reads narrowed to them? Every share turn, and a seated person's

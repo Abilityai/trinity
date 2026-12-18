@@ -519,8 +519,32 @@ def _rating_tally(agent_name: str) -> dict:
     return {**tally, "unavailable": False}
 
 
+def works_in_full(agent_name: str, email: Optional[str], *, is_platform: bool,
+                  is_person: bool) -> Optional[bool]:
+    """Whether this agent works in full for the signed-in person reading the
+    page because of their seat (trinity-enterprise#1621): True, False (the
+    owner's switch is off), or None — anyone else, and any read that fails.
+
+    The turn-tier rating itself answers (`seat_reach_view`), so the page and
+    the turn cannot disagree. Only a platform principal that is a person has an
+    account to rate: a portal token carries an email and no account, and a
+    system key is not a person. None renders nothing, so a fault shows no
+    claim rather than a wrong one."""
+    if not (is_platform and is_person) or not isinstance(email, str) or not email.strip():
+        return None
+    from services import turn_tier_service
+    try:
+        user = db.get_user_by_email(email.strip().lower())
+    except Exception as e:  # noqa: BLE001
+        logger.warning("agent page: seat view read failed for %s: %s", agent_name, e)
+        return None
+    user_id = user.get("id") if isinstance(user, dict) else None
+    return turn_tier_service.seat_reach_view(db, agent_name, user_id)
+
+
 def build_page(email: str, agent_name: str, card: Optional[dict],
-               window: str = DEFAULT_WINDOW, *, is_platform: bool = False) -> dict:
+               window: str = DEFAULT_WINDOW, *, is_platform: bool = False,
+               is_person: bool = False) -> dict:
     """Assemble the page. `card` is the caller's roster entry (identity + what
     it can do), already resolved and access-checked by the caller.
 
@@ -567,6 +591,8 @@ def build_page(email: str, agent_name: str, card: Optional[dict],
         # screen with them.
         "ratings": _rating_tally(agent_name),
         "recent_work": _recent_work(agent_name, is_platform=is_platform, viewer_email=email),
+        # trinity-enterprise#1621: the reader's own seat reach, for "Your access".
+        "works_in_full": works_in_full(agent_name, email, is_platform=is_platform, is_person=is_person),
     }
 
 

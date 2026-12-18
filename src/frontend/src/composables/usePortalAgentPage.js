@@ -185,6 +185,8 @@ export function usePortalAgentPage(agentName, timeWindow) {
     capabilities: computed(() => page.value?.capabilities || []),
     // trinity-enterprise#584: `unavailable` = the briefing never got an answer.
     capabilitiesState: computed(() => page.value?.capabilities_state || 'ready'),
+    // trinity-enterprise#1621: true | false | null — null (or absent) shows nothing.
+    worksInFull: computed(() => page.value?.works_in_full ?? null),
     recentWork: computed(() => page.value?.recent_work || []),
   }
 }

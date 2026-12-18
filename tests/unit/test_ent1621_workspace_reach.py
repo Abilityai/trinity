@@ -1,0 +1,255 @@
+"""A seated person sees, in the Workspace, what their seat gives them on an
+agent (abilityai/trinity-enterprise#1621).
+
+An optional module may seat a person on an agent; while the owner's switch is
+on, their turn is rated `(owner, seat, them)` and the agent works in full for
+them. Nothing told the person so. The agent page now carries `works_in_full`:
+
+- `True`  while their own turn here would be rated seated;
+- `False` while they are seated and held at share tier only because the
+  owner's switch is off;
+- `None`  for everyone else, and whenever it cannot be read. `None` renders
+  nothing, so a fault shows no claim rather than a wrong one.
+
+The answer comes from the turn-tier rating itself
+(`turn_tier_service.seat_reach_view`), so the page cannot say one thing while
+the turn does another.
+"""
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from services import turn_tier_service as tts
+
+pytestmark = pytest.mark.unit
+
+A, SYSTEM_AGENT = "agent-a", "trinity-system"
+OWNER, MATE, ADMIN, MEMBER, VIEWER, SHARED, GONE = 1, 9, 3, 4, 5, 6, 8
+USERS = {
+    OWNER: {"id": OWNER, "username": "owner", "role": "user", "email": "owner@example.com"},
+    MATE: {"id": MATE, "username": "mate", "role": "user", "email": "mate@example.com"},
+    ADMIN: {"id": ADMIN, "username": "admin", "role": "admin", "email": "admin@example.com"},
+    MEMBER: {"id": MEMBER, "username": "member", "role": "user", "email": "member@example.com"},
+    VIEWER: {"id": VIEWER, "username": "viewer", "role": "user", "email": "viewer@example.com"},
+    SHARED: {"id": SHARED, "username": "shared", "role": "user", "email": "shared@example.com"},
+    GONE: {"id": GONE, "username": "gone", "role": "user", "email": "gone@example.com"},
+}
+BY_EMAIL = {u["email"]: u for u in USERS.values()}
+BY_NAME = {u["username"]: u for u in USERS.values()}
+
+
+class _Db:
+    """What the rating reads: users, one owner per agent, shares, the guardrails."""
+
+    def __init__(self, *, guardrails=None, suspended=(), shares=None):
+        self.owners = {A: OWNER, SYSTEM_AGENT: OWNER}
+        self.shares = shares if shares is not None else {
+            (name, agent) for name in ("mate", "member", "viewer", "shared", "gone")
+            for agent in (A, SYSTEM_AGENT)}
+        self.guardrails = guardrails if guardrails is not None else {}
+        self.suspended = set(suspended)
+
+    def get_user_by_id(self, uid):
+        user = USERS.get(int(uid))
+        if user is None:
+            return None
+        return dict(user, suspended_at="2026-12-01T00:00:00Z" if user["id"] in self.suspended else None)
+
+    def get_user_by_email(self, email):
+        return BY_EMAIL.get(email)
+
+    def get_guardrails_config(self, agent, strict=False):
+        value = self.guardrails.get(agent, {})
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    def is_system_agent(self, agent):
+        return agent == SYSTEM_AGENT
+
+    def can_user_share_agent(self, username, agent):
+        user = BY_NAME.get(username)
+        return bool(user) and (user["role"] == "admin" or self.owners.get(agent) == user["id"])
+
+    def can_user_access_agent(self, username, agent):
+        return self.can_user_share_agent(username, agent) or (username, agent) in self.shares
+
+
+# Who the optional module seats with reach: the owner and the admin too, so the
+# test proves that their own standing wins over a seat they also hold.
+SEATED_WITH_REACH = {(uid, agent) for uid in (OWNER, ADMIN, MATE, MEMBER, GONE) for agent in (A, SYSTEM_AGENT)}
+OFF = {A: {tts.SEAT_REACH_KEY: False}}
+
+
+@pytest.fixture(autouse=True)
+def providers():
+    """The seat provider (VIEWER holds a seat that gives no reach, so it is not
+    here) and a member provider that rates MEMBER the owner of agent A."""
+    tts.clear_person_tier_providers()
+    tts.register_seat_reach_provider(lambda _db, uid, agent: (uid, agent) in SEATED_WITH_REACH)
+    tts.register_person_tier_provider(lambda _db, uid, agent: (uid, agent) == (MEMBER, A))
+    yield
+    tts.clear_person_tier_providers()
+
+
+# ---- the rule ------------------------------------------------------------------------------
+
+class TestSeatReachView:
+    def test_a_seated_person_with_the_switch_on_sees_it_works_in_full(self):
+        assert tts.seat_reach_view(_Db(), A, MATE) is True
+
+    def test_it_is_the_turns_own_rating(self):
+        """The same person, the same agent: the view says what `_person_tier` rates."""
+        db = _Db()
+        assert tts._person_tier(db, MATE, A) == (tts.OWNER, tts.SEAT, MATE)
+        assert tts.seat_reach_view(db, A, MATE) is True
+
+    def test_with_the_switch_off_they_see_it_is_off(self):
+        assert tts.seat_reach_view(_Db(guardrails=OFF), A, MATE) is False
+
+    @pytest.mark.parametrize("stored", [{tts.SEAT_REACH_KEY: "yes"}, ["not", "an", "object"],
+                                        RuntimeError("unreadable")])
+    def test_a_switch_that_cannot_be_read_shows_nothing(self, stored):
+        """No reach for the turn, and nobody turned anything off: no claim either way."""
+        assert tts.seat_reach_view(_Db(guardrails={A: stored}), A, MATE) is None
+
+    @pytest.mark.parametrize("who", [OWNER, ADMIN])
+    @pytest.mark.parametrize("guardrails", [None, OFF])
+    def test_the_owner_and_an_admin_see_nothing_even_when_also_seated(self, who, guardrails):
+        assert tts.seat_reach_view(_Db(guardrails=guardrails), A, who) is None
+
+    @pytest.mark.parametrize("guardrails", [None, OFF])
+    def test_a_member_the_provider_rates_owner_sees_nothing(self, guardrails):
+        """Their own agent is theirs in full whatever the seat switch says; telling
+        them it is off would be false."""
+        assert tts.seat_reach_view(_Db(guardrails=guardrails), A, MEMBER) is None
+
+    @pytest.mark.parametrize("guardrails", [None, OFF])
+    def test_a_viewer_seat_and_a_share_without_a_seat_see_nothing(self, guardrails):
+        db = _Db(guardrails=guardrails)
+        assert tts.seat_reach_view(db, A, VIEWER) is None
+        assert tts.seat_reach_view(db, A, SHARED) is None
+
+    @pytest.mark.parametrize("guardrails", [None, OFF])
+    def test_a_seat_without_access_or_on_a_suspended_account_shows_nothing(self, guardrails):
+        unshared = _Db(guardrails=guardrails, shares=set())
+        assert tts.seat_reach_view(unshared, A, MATE) is None
+        assert tts.seat_reach_view(_Db(guardrails=guardrails, suspended={GONE}), A, GONE) is None
+
+    def test_a_seat_on_the_system_agent_shows_nothing(self):
+        assert tts.seat_reach_view(_Db(), SYSTEM_AGENT, MATE) is None
+        assert tts.seat_reach_view(_Db(guardrails={SYSTEM_AGENT: {tts.SEAT_REACH_KEY: False}}),
+                                   SYSTEM_AGENT, MATE) is None
+
+    def test_without_a_seat_provider_nothing_is_shown(self):
+        tts.clear_person_tier_providers()
+        assert tts.seat_reach_view(_Db(), A, MATE) is None
+        assert tts.seat_reach_view(_Db(guardrails=OFF), A, MATE) is None
+
+    def test_a_provider_that_raises_shows_nothing(self):
+        def boom(*_a):
+            raise RuntimeError("down")
+        tts.register_seat_reach_provider(boom)
+        assert tts.seat_reach_view(_Db(), A, MATE) is None
+
+    @pytest.mark.parametrize("person", [None, "", "x", 404])
+    def test_no_person_or_an_unknown_one_shows_nothing(self, person):
+        assert tts.seat_reach_view(_Db(), A, person) is None
+
+    def test_a_database_that_raises_shows_nothing_and_never_raises(self):
+        class _Broken(_Db):
+            def get_user_by_id(self, uid):
+                raise RuntimeError("db down")
+        assert tts.seat_reach_view(_Broken(), A, MATE) is None
+
+
+# ---- the page ------------------------------------------------------------------------------
+
+@pytest.fixture()
+def page_module(monkeypatch):
+    """`client_portal.agent_page` with its database replaced and its other reads
+    made trivial, so the page is built for real around `works_in_full`."""
+    from client_portal import agent_page
+    db = _Db()
+    monkeypatch.setattr(agent_page, "db", db)
+    monkeypatch.setattr(agent_page, "_health", lambda *a, **k: {"status": "unknown"})
+    monkeypatch.setattr(agent_page, "_stats", lambda *a, **k: {"window": "7d", "window_hours": 168,
+                                                               "total_executions": 0, "timeline": []})
+    monkeypatch.setattr(agent_page, "_recent_work", lambda *a, **k: [])
+    monkeypatch.setattr(agent_page, "_last_active", lambda *a, **k: None)
+    monkeypatch.setattr(agent_page, "_rating_tally", lambda *a, **k: {"up": 0, "down": 0, "total": 0,
+                                                                      "unavailable": False})
+    return SimpleNamespace(build_page=agent_page.build_page, test_db=db)
+
+
+class TestThePage:
+    def test_a_signed_in_seated_person_reads_true(self, page_module):
+        page = page_module.build_page("mate@example.com", A, None, is_platform=True, is_person=True)
+        assert page["works_in_full"] is True
+
+    def test_with_the_switch_off_they_read_false(self, page_module):
+        page_module.test_db.guardrails = dict(OFF)
+        page = page_module.build_page("mate@example.com", A, None, is_platform=True, is_person=True)
+        assert page["works_in_full"] is False
+
+    @pytest.mark.parametrize("email", ["owner@example.com", "admin@example.com", "viewer@example.com",
+                                       "shared@example.com", "nobody@example.com", "", None])
+    def test_anyone_else_reads_none(self, page_module, email):
+        page = page_module.build_page(email, A, None, is_platform=True, is_person=True)
+        assert page["works_in_full"] is None
+
+    def test_an_address_is_matched_as_the_account_stores_it(self, page_module):
+        page = page_module.build_page(" Mate@Example.com ", A, None, is_platform=True, is_person=True)
+        assert page["works_in_full"] is True
+
+    @pytest.mark.parametrize("is_platform,is_person", [(False, False), (False, True), (True, False)])
+    def test_a_workspace_client_or_a_key_that_is_not_a_person_reads_none(self, page_module, is_platform,
+                                                                         is_person):
+        """A portal token carries an email and no account; a system key is no person."""
+        page = page_module.build_page("mate@example.com", A, None, is_platform=is_platform,
+                                      is_person=is_person)
+        assert page["works_in_full"] is None
+
+    def test_a_caller_that_does_not_say_reads_none(self, page_module):
+        """The safe default: a call site that forgot the principal shows nothing."""
+        assert page_module.build_page("mate@example.com", A, None)["works_in_full"] is None
+
+    def test_the_response_model_keeps_it(self, page_module):
+        from client_portal.models import PortalAgentPage
+        page = page_module.build_page("mate@example.com", A, None, is_platform=True, is_person=True)
+        assert PortalAgentPage(**page).model_dump()["works_in_full"] is True
+        page_module.test_db.guardrails = dict(OFF)
+        page = page_module.build_page("mate@example.com", A, None, is_platform=True, is_person=True)
+        assert PortalAgentPage(**page).model_dump()["works_in_full"] is False
+        assert PortalAgentPage(**dict(page, works_in_full=None)).model_dump()["works_in_full"] is None
+
+
+class TestTheRoute:
+    """Through `GET /api/client-portal/agents/{name}/page`'s own handler."""
+
+    def _call(self, page_module, monkeypatch, principal):
+        from client_portal import router, service
+        monkeypatch.setattr(router, "_require_roster", lambda *a, **k: None)
+
+        async def card(*_a, **_k):
+            return None
+        monkeypatch.setattr(service, "get_agent_card", card)
+        return asyncio.run(router.portal_agent_page(A, "7d", principal))
+
+    def test_a_signed_in_person_gets_their_answer(self, page_module, monkeypatch):
+        from client_portal.portal_auth import PortalPrincipal
+        page = self._call(page_module, monkeypatch,
+                          PortalPrincipal(email="mate@example.com", is_platform=True, is_person=True))
+        assert page["works_in_full"] is True
+
+    @pytest.mark.parametrize("is_platform,is_person", [(False, False), (True, False)])
+    def test_a_portal_token_or_a_key_that_is_not_a_person_gets_none(self, page_module, monkeypatch,
+                                                                    is_platform, is_person):
+        from client_portal.portal_auth import PortalPrincipal
+        page = self._call(page_module, monkeypatch,
+                          PortalPrincipal(email="mate@example.com", is_platform=is_platform,
+                                          is_person=is_person))
+        assert page["works_in_full"] is None

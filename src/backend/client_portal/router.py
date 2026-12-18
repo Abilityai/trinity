@@ -838,6 +838,8 @@ async def portal_agent_page(
         # #2423: the page reports different things to a client and an operator,
         # and this is the same flag `get_agent_card` above already keys on.
         is_platform=principal.is_platform,
+        # trinity-enterprise#1621: only a person has a seat to read.
+        is_person=principal.is_person,
     )
 
 
