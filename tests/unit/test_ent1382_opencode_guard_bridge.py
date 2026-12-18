@@ -151,6 +151,24 @@ def test_file_guard_allows_ordinary_files_and_reads_relative_paths_from_the_dire
     )
 
 
+@pytest.mark.parametrize(
+    "tool,args",
+    [
+        ("write", {"filePath": "~/notes.txt", "content": "x"}),
+        ("edit", {"filePath": "~/notes.txt", "oldString": "a", "newString": "b"}),
+        ("apply_patch", {"patchText": "*** Begin Patch\n*** Add File: ~/notes.txt\n+x\n*** End Patch"}),
+    ],
+)
+def test_a_name_starting_with_a_tilde_is_checked_where_opencode_writes_it(b, tool, args):
+    """OpenCode does not expand `~`: `write` and `edit` join a relative name to
+    the turn's folder, and `apply_patch` resolves it from there, so `~/x` is a
+    file under a folder named `~` there. The check sees that same file."""
+    r = _before(b, tool, args, directory="/home/developer/.ssh")
+    assert r.returncode == 2, r.stderr
+    assert "protected path (/home/developer/.ssh/*)" in r.stderr.decode()
+    assert _before(b, tool, args, directory="/home/developer/work").returncode == 0
+
+
 def test_file_guard_refuses_writing_the_placeholder_back(b):
     r = _before(
         b,

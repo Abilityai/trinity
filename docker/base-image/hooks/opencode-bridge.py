@@ -380,9 +380,12 @@ def _tool_id(payload: dict) -> str:
 
 
 def _abs(path: str, directory: str) -> str:
+    """The file OpenCode's `write`, `edit` and `apply_patch` reach for ``path``:
+    as given when absolute, else under the turn's folder. OpenCode does not
+    expand ``~``, so ``~/x`` is a file in a folder named ``~`` there."""
     if not path:
         return path
-    if os.path.isabs(path) or path.startswith("~"):
+    if os.path.isabs(path):
         return path
     return os.path.join(directory or USER_HOME, path)
 
