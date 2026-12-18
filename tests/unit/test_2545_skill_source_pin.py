@@ -9,11 +9,16 @@ v0.1.1 by the time #2545 moved it.
 
 Four properties, none of them a literal that the next bump must edit:
 
-* **Floor, not literal.** The pin is at least v0.5.0 — the release whose
-  `project-status` files asks under an id the platform accepts and whose
-  `add-pipeline` teaches the real 120-character escalation title cap (#3430;
-  #3123 had set the floor at v0.3.0, the `update-dashboard` release, and #2545
-  at v0.2.0, the `project-management` release). A floor
+* **Floor, not literal.** The pin is at least v0.5.5 — the first release in
+  which no skill carries an OpenCode shell line, an exclamation mark directly
+  against a backtick, which OpenCode runs as a shell command before any
+  guardrail hook sees it, or a file named with a bare at sign, which OpenCode
+  reads into the turn unchecked, and whose project skills match the Projects task
+  contract (abilityai/trinity-enterprise#1492; #3430 had set the
+  floor at v0.5.0, the release whose `project-status` and `add-pipeline` match
+  the ask-id and escalation-title contracts, #3123 at v0.3.0, the
+  `update-dashboard` release, and #2545 at v0.2.0, the `project-management`
+  release). A floor
   fails on a regression (a bad merge or revert resetting the pin) and stays
   valid across every future bump; an exact-literal assertion would just be a
   change-detector.
@@ -51,14 +56,32 @@ _PIN_FILES = (
     "docs/user-docs/automation/skills-and-playbooks.md"
 )
 
-# Why v0.5.0 (#3430): on v0.3.0/v0.4.0 two bundled skills fail against current
+# Why v0.5.5 (abilityai/trinity-enterprise#1492): OpenCode runs every
+# exclamation-mark-backtick sequence in a command template as a shell command
+# before the model is called, and a skill invoked as /name is such a template —
+# prose, examples and code blocks alike, matched across line breaks. No guardrail
+# hook sees those commands, so OpenCode agents refuse a skill that carries one.
+# v0.5.0 to v0.5.3 ship eight: `skill-builder`'s dynamic-context examples really
+# ran (`gh pr diff`), and `create-playbook` and `add-git-sync` matched by
+# accident. OpenCode also reads a file named with a bare at sign in that text
+# into the turn unchecked, so OpenCode agents refuse a skill that names an
+# existing workspace file that way: `update-status` quoted `@STATUS.md`, so it
+# was refused wherever STATUS.md existed. v0.5.5 is v0.5.3 plus both fixes and
+# the catalog's `shell-line` and `file-include` validator rules, plus the six `project-*` skills brought onto the current
+# Projects task contract: v0.5.1 gave them a platform mode that, on an install
+# with Projects, sends a task owner the platform refuses and moves tasks to
+# `active` from scheduled runs, which the platform refuses too. 43 skills, none
+# dropped since v0.5.0; v0.5.1 to v0.5.3 add `nevermined-catalog`,
+# `propose-improvements` and `create-website`.
+#
+# Why v0.5.0 (#3430, the previous floor): on v0.3.0/v0.4.0 two bundled skills fail against current
 # `dev` — `project-status` files its asks under an id the platform refuses
 # (`invalid_request_id`), so none is ever raised, and `add-pipeline` teaches a
 # 300-character escalation title cap where the platform's cap is 120, so a longer
 # escalation is refused and never filed. v0.5.0 fixes both and adds
 # `update-status` (40 skills, none dropped since v0.3.0).
 #
-# Why v0.3.0 (#3123, the previous floor): it is the first catalog that lets an
+# Why v0.3.0 (#3123): it is the first catalog that lets an
 # agent get, from the Library, the `update-dashboard` playbook that
 # `metric_read_service.EMPTY_METRIC_MESSAGE` and the Dashboard tile
 # (`DashboardPanel.vue`, "Run /update-dashboard playbook") name. That copy says
@@ -80,7 +103,15 @@ _PIN_FILES = (
 #   git -C /tmp/ts diff --stat <old> <new> -- ':!*.md'      # non-instruction files
 #   git -C /tmp/ts diff --name-status <old> <new>          # added / modified files
 #   git -C /tmp/ts diff <old> <new> | grep -E '^\+.*https?://'   # URLs in added lines
-_FLOOR = (0, 5, 0)
+#
+# And run the tag's own validator, whose `shell-line` rule (v0.5.5 and later)
+# fails any OpenCode shell line, multi-line matches included — a line-based grep
+# misses those — and whose `file-include` rule fails a file named with a bare at
+# sign:
+#
+#   git -C /tmp/ts archive <new> | tar -x -C /tmp/ts-tree && \
+#     python3 /tmp/ts-tree/tools/validate.py --all
+_FLOOR = (0, 5, 5)
 
 
 def _config_default_ref() -> str:
@@ -113,9 +144,11 @@ def test_default_pin_is_at_least_the_floor_release():
     floor = "v" + ".".join(map(str, _FLOOR))
     assert _semver(ref) >= _FLOOR, (
         f"DEFAULT_SKILL_SOURCE_REF={ref!r} is below the floor {floor}. A fresh install "
-        "would seed a catalog whose `project-status` never raises an ask "
-        "(`invalid_request_id`) and whose `add-pipeline` teaches an escalation title "
-        f"cap the platform refuses (#3430). Fix: move the pin in {_PIN_FILES} together, then re-run the "
+        "would seed a catalog whose skills carry OpenCode shell lines, which run "
+        "before any guardrail hook, or name files OpenCode reads in unchecked, and whose project skills send task writes the "
+        "Projects platform refuses (abilityai/trinity-enterprise#1492), and, below "
+        "v0.5.0, whose `project-status` never raises an ask (`invalid_request_id`, "
+        f"#3430). Fix: move the pin in {_PIN_FILES} together, then re-run the "
         "membership check in the _FLOOR comment against the new tag."
     )
 
@@ -123,7 +156,7 @@ def test_default_pin_is_at_least_the_floor_release():
 def test_env_example_documents_the_same_default():
     assert _env_example_ref() == _config_default_ref(), (
         ".env.example's TRINITY_DEFAULT_SKILL_SOURCE_REF example is stale — the "
-        f"pin is bumped in {_PIN_FILES} together (#2545, #3123, #3430)"
+        f"pin is bumped in {_PIN_FILES} together (#2545, #3123, #3430, ent#1492)"
     )
 
 
@@ -136,7 +169,7 @@ def test_user_doc_states_the_same_default():
     assert refs[0] == _config_default_ref(), (
         f"{_USER_DOC.name} states the bundled pin as {refs[0]!r} but config.py "
         f"defaults to {_config_default_ref()!r} — the pin is bumped in {_PIN_FILES} "
-        "together (#3123, #3430)"
+        "together (#3123, #3430, ent#1492)"
     )
 
 

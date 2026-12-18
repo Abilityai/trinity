@@ -235,6 +235,10 @@ class AgentConfig(BaseModel):
     # Claude Code (`services/runtime_catalog.py`, trinity-enterprise#1383).
     runtime: Optional[str] = None  # "claude-code" | "opencode" | "codex" | "gemini-cli"
     runtime_model: Optional[str] = None  # Model override (e.g., "sonnet-4.5", "gemini-2.5-pro")
+    # A managed model source (trinity-enterprise#1597): read only by a registered
+    # provider's `prepare_create`; with none registered they change nothing.
+    model_source: Optional[str] = Field(default=None, max_length=64)
+    model_tier: Optional[str] = Field(default=None, max_length=64)
     # Set by the create path when the template itself declared the runtime; a
     # private attribute, so no request can claim it.
     _runtime_from_template: bool = PrivateAttr(default=False)
@@ -2938,6 +2942,7 @@ _PULL_ERROR_CODES = frozenset({
     "model_unsupported",  # #3012 — the agent's model-rejection 400
     "turn_refused",  # ent#926 — a runtime that cannot scope the turn refused it
     "turn_check_unavailable",  # ent#978 — the agent could not ask whose turn it is
+    "model_source_refused",  # ent#1597 — a managed model source refused the call
 })
 # reply.status value set (MESSAGE_ENVELOPE_SCHEMA §2.4/§4; `cancelled` per the
 # live #1083 3-way map — OPEN-1).
@@ -5189,6 +5194,15 @@ class DefaultAgentRuntimeUpdate(BaseModel):
 class OpenCodeDefaultModelUpdate(BaseModel):
     """Request body for the OpenCode default model; empty clears it."""
     model: str = Field(default="", max_length=200)
+
+
+class ModelSourceConnect(BaseModel):
+    """Request body for connecting a model source other than Claude
+    (trinity-enterprise#1388). `api_key` is OpenRouter's, `base_url` is local's."""
+    source: Literal["openrouter", "local"]
+    model: str = Field(max_length=200)
+    api_key: str = Field(default="", max_length=500)
+    base_url: str = Field(default="", max_length=500)
 
 
 class ApiKeyTest(BaseModel):

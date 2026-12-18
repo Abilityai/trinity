@@ -1,6 +1,6 @@
 {
   "_comment": "Blocking calls written directly inside `async def`, per file (#4674). May only shrink. Regenerate: python scripts/ci/check_sync_on_loop.py --write",
-  "total": 1881,
+  "total": 1879,
   "files": {
     "src/backend/adapters/message_router.py": 19,
     "src/backend/adapters/slack_adapter.py": 17,
@@ -104,7 +104,7 @@
     "src/backend/services/agent_service/files.py": 13,
     "src/backend/services/agent_service/folders.py": 19,
     "src/backend/services/agent_service/helpers.py": 3,
-    "src/backend/services/agent_service/lifecycle.py": 30,
+    "src/backend/services/agent_service/lifecycle.py": 28,
     "src/backend/services/agent_service/permissions.py": 15,
     "src/backend/services/agent_service/purge.py": 10,
     "src/backend/services/agent_service/queue.py": 4,

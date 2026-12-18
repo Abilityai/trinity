@@ -38,7 +38,8 @@ from services import agent_run_state  # #4891
 from services.agent_model_service import resolve_default_model
 from services import sync_waiter
 from services.pull_pilot import is_pull_pilot_agent, pull_queue_allowance
-from services.model_catalog import InvalidModelError, validate_dispatch_model
+from services import model_source_provider  # ent#1597
+from services.model_catalog import InvalidModelError
 from services.capacity_manager import (
     CapacityFull,
     CircuitOpen,
@@ -263,8 +264,8 @@ async def chat_with_agent(
     # and the dispatch payload cannot disagree about the value.
     # Abilityai/lilu#652: runtime-aware — an OpenCode agent takes `provider/model`.
     try:
-        request.model = validate_dispatch_model(
-            request.model, runtime=get_agent_runtime(name)
+        request.model = model_source_provider.validate_dispatch(
+            name, request.model, get_agent_runtime(name)
         )
     except InvalidModelError as e:
         raise HTTPException(status_code=422, detail=str(e))
@@ -522,8 +523,8 @@ async def execute_parallel_task(
     # the timeout below.
     # Abilityai/lilu#652: runtime-aware — an OpenCode agent takes `provider/model`.
     try:
-        request.model = validate_dispatch_model(
-            request.model, runtime=get_agent_runtime(name)
+        request.model = model_source_provider.validate_dispatch(
+            name, request.model, get_agent_runtime(name)
         )
     except InvalidModelError as e:
         raise HTTPException(status_code=422, detail=str(e))
