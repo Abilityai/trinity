@@ -116,6 +116,12 @@
             people with what the agent can reach. Off: they get answers without running commands,
             like anyone else you share the agent with. Applies to the next message.
           </p>
+          <!-- trinity-enterprise#1621: the one way the reach goes past the
+               agent itself; its own paragraph, no warning colour. -->
+          <p :class="HELP_CLASS">
+            A Trinity user key in an agent's environment gives every seated person with reach that
+            key's role on the whole instance; keep only the agent's own key there.
+          </p>
         </div>
       </form>
     </div>
