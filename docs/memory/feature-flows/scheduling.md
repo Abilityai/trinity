@@ -193,7 +193,7 @@ audit authorization/schedule_taken_over {schedule_id, previous_creator_id, new_c
 -> ScheduleResponse (runs_as owner)
 ```
 
-- **The former creator's in-flight writes**: `update_schedule` and `delete_schedule` add `owner_id = <caller>` for a non-admin; `generate_webhook_token(schedule_id, creator_id=)` adds it when the router allowed the caller at share tier (as creator). A write authorized just before the take-over gets rowcount 0 → 403.
+- **The former creator's in-flight writes**: `update_schedule` and `delete_schedule_with_outcome` add `owner_id = <caller>` for a non-admin (the owner's delete adds the creator it read instead, trinity-enterprise#1627); `generate_webhook_token(schedule_id, creator_id=)` adds it when the router allowed the caller at share tier (as creator). A write authorized just before the take-over gets rowcount 0 → 403.
 - **`ScheduleResponse.can_take_over`** (`schedule_take_over_service.can_take_over`): a person at owner tier (`_ScheduleView.owner_tier_person`), not the creator, `runs_as == shared_person` with cause `creator_not_owner_tier` or `creator_missing`.
 - **Run now**: `trigger_schedule` calls `_refuse_key_run_of_a_shared_persons_schedule` — a non-person principal on a schedule not rated owner → 409 `schedule_runs_as_shared_person` before the scheduler hop; on a schedule whose creator is a seated person (rated owner with the kind `seat`, trinity-enterprise#1318) → 409 `schedule_runs_as_seated_person`, whose text offers no take-over. A person's manual run has the person's tier. MCP `trigger_agent_schedule` tells the 409s apart (`schedules.ts::triggerConflictDetail`): the scheduler's running lock (body exactly `{"detail": "Schedule is already executing"}`) → `already_running`; any other 409 → `refused` with the backend's `code` and `message` (test: `src/mcp-server/src/tools/schedules.trigger-conflict.test.ts`). The backend sends that lock detail only when the scheduler's 409 says `status: already_running` (`_scheduler_conflict_body`); any other scheduler 409 is relayed as `{code, message}`, `code` defaulting to `scheduler_conflict`. **In flight, not just locked (#4892):** the scheduler lock covers only the dispatch (released once the backend accepts the run), so `_trigger_handler` also reads `get_inflight_execution_for_schedule` (`running`/`queued`, any `triggered_by`) under the lock and answers 409 `already_running` with that run's `execution_id`; the backend relays the id as `X-Execution-Id` (detail string unchanged) and in the 409 body beside the unchanged detail (`execution_id`, `message` naming the run), and the MCP tool returns it as `execution_id` (tests: `tests/unit/test_4892_schedule_trigger_dedup.py`). A run that died without ending holds triggers until the cleanup sweep fails it (agent timeout + `SLOT_TTL_BUFFER`; `queued` rows: backlog expiry, 24 h). A cron fire while a MANUAL run of the schedule is in flight records a `skipped` row naming that run and advances only `next_run_at` (`_execute_schedule_with_lock`); an earlier cron run in flight still overlaps as before (#132) (tests: `tests/unit/test_4892_stuck_run_and_cron_overlap.py`). Create and a real rename (trimmed, case-folded name changes) refuse a name another live schedule of the agent has — `_refuse_taken_schedule_name`, run off the event loop, 409 `schedule_name_taken`; an unchanged name is never checked, so pre-existing duplicates stay savable through the full form (`tests/unit/test_4892_schedule_name_taken_and_trigger_relay.py`).
 - Tests: `tests/unit/test_4281_schedule_take_over.py`.
@@ -487,20 +487,28 @@ POST .../trigger                  |
 ```
 Frontend                          Backend                           Dedicated Scheduler
 --------                          -------                           -------------------
-SchedulesPanel.vue               schedules.py:200/218              (within 60s)
-POST .../enable or disable        enable_schedule()                 _sync_schedules()
-                                  disable_schedule()                Detects enabled change
-                                  ↓                                 APScheduler add/remove job
-                                  db/schedules.py:set_schedule_enabled()
-                                  (recalculates next_run_at)
+SchedulesPanel.vue               schedules.py                      (within 60s)
+toggleSchedule()                  enable_schedule()                 _sync_schedules()
+ (owner tier, someone else's:     disable_schedule()                Detects enabled change
+  "Disable this schedule?")       ↓                                 APScheduler add/remove job
+switchSchedule()                  db.switch_schedule(id, on, actor_id=)
+ owner tier: POST .../enable|disable  (CAS on enabled; next_run_at;
+ share holder: PUT {enabled}           webhook off on another's disable,
+                                       back on with any enable)
+                                  ↓ changed
+                                  _record_change(): audit row
+                                  + schedule_stop_notice.tell_creator (after the response)
 ```
 
-**Access Control:** Uses `AuthorizedAgent` dependency - only users with agent access can toggle.
+**Access Control:** `OwnedAgent` on `/enable` and `/disable` (owner or admin). The creator switches their own schedule through `PUT .../schedules/{id}` with `{enabled}`, which takes `AuthorizedAgent` and the same `switch_schedule` pinned to the creator (trinity-enterprise#1627).
+
+**Stopping someone else's schedule (trinity-enterprise#1627):** a disable by anyone but the creator also stops its webhook (`webhook_enabled = 0`, token kept; the webhook route answers 403 "Webhook is disabled for this schedule"), a new URL made for it meanwhile stays off too (`generate_webhook_token`), and any enable restores it. A switch that changed the schedule writes `configuration/schedule_enabled|schedule_disabled`; a disable of someone else's tells the creator: a notification on the agent (category `schedule`, not broadcast) and, when this install's own mail provider can send, a mail to their account address. The Edit form sends `enabled` only when it was changed.
 
 **Files:**
-- `src/frontend/src/components/SchedulesPanel.vue` - toggleSchedule() method
-- `src/backend/routers/schedules.py:200-233` - enable/disable endpoints with AuthorizedAgent
-- `src/backend/db/schedules.py:290-315` - set_schedule_enabled() with next_run_at recalculation
+- `src/frontend/src/components/SchedulesPanel.vue` - toggleSchedule() / switchSchedule()
+- `src/backend/routers/schedules.py` - enable/disable endpoints, `_record_change`
+- `src/backend/db/schedules/crud.py` - switch_schedule() (set_schedule_enabled() wraps it)
+- `src/backend/services/schedule_stop_notice.py` - the creator's notification and mail
 - `src/scheduler/service.py:224-316` - _sync_schedules() detects enabled state changes
 
 ### 5. Delete Schedule Flow
@@ -512,20 +520,22 @@ POST .../enable or disable        enable_schedule()                 _sync_schedu
 ```
 Frontend                          Backend                           Dedicated Scheduler
 --------                          -------                           -------------------
-SchedulesPanel.vue               schedules.py:174                  (within 60s)
+SchedulesPanel.vue               schedules.py                      (within 60s)
 DELETE .../schedules/{id}         delete_schedule()                 _sync_schedules()
-                                  ↓                                 Detects deleted schedule
-                                  db.delete_schedule()              APScheduler remove_job()
-                                  DELETE executions
-                                  DELETE schedule
+ (owner tier, someone else's:     ↓                                 Detects deleted schedule
+  "Delete this schedule?")        db.delete_schedule_with_outcome() APScheduler remove_job()
+                                  (soft delete: sets deleted_at;
+                                   run history kept)
+                                  ↓ changed
+                                  _record_change(): audit row + creator's notice
 ```
 
-**Access Control:** Uses `CurrentUser` dependency with manual ownership check via `db.delete_schedule()`.
+**Access Control:** `AuthorizedAgent` (uniform 404 for a creator who lost access), then the writer: the creator, an admin, or the agent's owner as a person (`as_agent_owner=_is_person(...)`, pinned to the creator it read and the caller's live ownership). An agent or connector key may not delete a schedule its owner did not create (403 `schedule_created_by_another_person`). An admin can restore a deleted schedule for a limited time (`POST /api/admin/soft-deleted/schedules/{id}/recover`).
 
 **Files:**
 - `src/frontend/src/components/SchedulesPanel.vue` - deleteSchedule() method
-- `src/backend/routers/schedules.py:174-196` - delete_schedule endpoint
-- `src/backend/db/schedules.py` - db.delete_schedule()
+- `src/backend/routers/schedules.py` - delete_schedule endpoint
+- `src/backend/db/schedules/crud.py` - delete_schedule_with_outcome(), the only schedule delete (the caller gets what the audit row and the notice need)
 - `src/scheduler/service.py:224-316` - _sync_schedules() detects deleted schedules
 
 ### 6. View All Executions (Tasks Tab)

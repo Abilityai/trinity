@@ -42,6 +42,7 @@ from services.platform_prompt_service import (
     ExecutionContext,
     compose_system_prompt,
     is_execution_context_enabled,
+    without_turn_context_marker,
 )
 from services.slot_service import SLOT_TTL_BUFFER
 from services.runtime_secret_scrub import get_staged_values, scrub_obj, scrub_text
@@ -162,7 +163,8 @@ def _compose_pull_system_prompt(
             "(caller prompt only): %s",
             agent_name, e,
         )
-        return caller_prompt
+        # #5156: the turn-context marker is the platform's alone, here too.
+        return without_turn_context_marker(caller_prompt) if caller_prompt else caller_prompt
 
 
 # Platform-authored constant banner (#1629 / #1402): the model otherwise cannot
