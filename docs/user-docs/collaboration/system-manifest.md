@@ -83,7 +83,7 @@ Two known limits of the preview, both deliberate:
 A manifest describes:
 
 - A list of agents with name, template, resources, and configuration.
-- **Permissions** -- either a `preset:` (`full-mesh`: everyone can call everyone; `orchestrator-workers`: only an agent named `orchestrator` can call the rest; `none`: isolated) or an `explicit:` map of each caller to the agents it may call. Setting both is an error.
+- **Permissions** -- either a `preset:` (`full-mesh`: everyone can call everyone; `orchestrator-workers`: only an agent named `orchestrator` can call the rest; `none`: isolated) or an `explicit:` map of each caller to the agents it may call. Setting both is an error. Beside either (or alone), `external:` maps a member to agents **outside** the manifest it may call — see [Edges to agents in other systems](#edges-to-agents-in-other-systems).
 - Shared folder configuration for inter-agent file access.
 - Schedule definitions for autonomous execution. A schedule's optional `model` is written on deploy and apply, compared on apply (a change is a `schedule_update` naming `model`), and exported, so an export re-applies with the same model.
 - Auto-start settings controlling which agents launch on deploy.
@@ -118,6 +118,29 @@ agents:
 permissions:
   preset: orchestrator-workers
 ```
+
+### Edges to agents in other systems
+
+`preset:` and `explicit:` only name members of the same manifest. When a member has to call an agent that belongs to another system, declare that edge under `permissions.external`, by the target's full agent name:
+
+```yaml
+name: platform
+naming: bare
+agents:
+  steward:
+    template: local:steward
+permissions:
+  external:
+    steward: [ops-agent, knowledge-base]   # member -> agents outside this manifest
+```
+
+- **Shape**: a map of member key to a list of agent names. A source must be a deployed member of this manifest (an unknown key or a `deploy: false` member is a 400). A target must be a valid agent name and must not be a member of this manifest — an edge between members belongs in `explicit:` or a preset, where its name follows `naming:`. Duplicates collapse. `external:` combines with `preset:` or `explicit:`, or stands alone.
+- **Who may declare one**: exactly who may grant it by hand with `POST /api/agents/{agent}/permissions/{target}`. The caller is a person (an agent key is refused); the caller may manage the source (apply's member gates already require that, and a member deploy or apply creates is the caller's own); the target exists and the caller may access it (owner, shared with them, or admin). A target that does not exist and one you cannot access get the same refusal: `Target agent '<name>' does not exist or is not accessible`.
+- **Apply**: a missing edge is a write under its own code, `external_permission_missing`, so the dry run shows it apart from in-system edges. A refused target is the non-retryable blocker `external_permission_target_unavailable` and an agent key the blocker `external_permission_requires_person` — the run is refused and nothing is written. A failed read while checking a target is the retryable `member_reads_unavailable`. Re-applying an edge that is already there writes nothing.
+- **Deploy**: the dry run lists the edges in `permission_edges` and a refused target in `failed[]` (`status: invalid`). A real deploy with a refused target is a 403 `external_permission_refused` before any agent is created. The edges are written after the in-system matrix (which replaces each source's edges), so a `preset: none` beside them does not clear them; `permissions_configured` counts them.
+- **Never removed**: like every edge apply does not want, an edge from a member to a non-member that the manifest does not declare is left alone and not reported. Removing a line from `external:` does not revoke the edge; remove it in the agent's Permissions tab.
+- **Audit**: each edge written records the grant route's `permission_grant` audit row, with `via: system_manifest` and the system name in its details.
+- **Export** does not emit `external:` (edges leaving the system are dropped, below); keep the authored manifest as the source of truth for them.
 
 ### Target-state keys (apply and deploy)
 

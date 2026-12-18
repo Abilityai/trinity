@@ -343,7 +343,7 @@ export function createSystemTools(
         + "so `status: 'invalid'` with a populated `failed[]` means the manifest would not deploy cleanly. " +
         "Agents are created with naming pattern '{system}-{agent}' (e.g., 'content-production-orchestrator'); " +
         "with `naming: bare` the agent key is the full agent name. " +
-        "Supports permission presets: 'full-mesh', 'orchestrator-workers', 'none', or explicit rules. " +
+        "Supports permission presets: 'full-mesh', 'orchestrator-workers', 'none', or explicit rules, plus `external` edges from a member to agents outside the manifest (a person who may grant them only; otherwise 403 `external_permission_refused` before any create). " +
         "While the instance limits agent-created agents to a list of template sources, an agent key's manifest with a member outside it is refused as a whole (403 `template_source_not_allowed`, `members[]`), and a dry run lists those members in `failed[]`. " +
         "Deploy is best-effort: check `status` ('deployed' | 'partial' | 'failed') and `failed[]` " +
         "in the response — a partial deploy still creates the remaining agents. " +
@@ -376,7 +376,8 @@ export function createSystemTools(
             "    template: github:Org/other\n" +
             "    deploy: false  # optional: named in the system, never created\n" +
             "permissions:\n" +
-            "  preset: full-mesh  # or orchestrator-workers, none, explicit"
+            "  preset: full-mesh  # or orchestrator-workers, none, explicit\n" +
+            "  external: {orchestrator: [agent-in-another-system]}  # optional: edges to agents outside this manifest"
           ),
         dry_run: z
           .boolean()
