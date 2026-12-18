@@ -43,7 +43,9 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 from _ent1382_bridge_harness import (  # noqa: E402
+    TRIM_CASES,
     Bridge,
+    load_bridge,
     read_only_tree,
     write_test_plugin,
 )
@@ -1075,3 +1077,31 @@ async def test_real_binary_a_plugin_that_cannot_find_the_turn_agent_keeps_the_ga
     assert _Model.calls[0]["tools"] == []
     assert not (home / "pwned").exists()
     assert [e["reason"] for e in _events(spool)] == ["turn_agent_missing"]
+
+
+@_needs_binary
+@pytest.mark.asyncio
+async def test_real_binary_the_bridge_checks_the_files_a_patch_writes(real):
+    """apply_patch, which OpenCode offers a `gpt-` model: for every character
+    either JavaScript or Python counts as white space, around a path in the
+    patch's headers, the path the bridge hands the file guard is the file the
+    pinned binary writes."""
+    runtime, home, _bridge, _plugin, _spool, _tmp = real
+    out = home / "out"
+    patch = (
+        "*** Begin Patch\n"
+        + "".join(f"*** Add File: {pad}{out}/{i}.txt{pad}\n+{i}\n" for i, pad in enumerate(TRIM_CASES))
+        + "*** End Patch"
+    )
+    _Model.script = [{"tool": "apply_patch", "args": {"patchText": patch}}]
+    response, *_ = await runtime.execute_headless("go", model="fake/gpt-5", timeout_seconds=120)
+    assert response == "done"
+    assert "apply_patch" in _Model.calls[0]["tools"]
+    written = sorted(
+        os.path.normpath(p) for p in home.rglob("*") if p.is_file() and re.match(r"[0-9]+\.txt", p.name)
+    )
+    assert len(written) == len(TRIM_CASES), _Model.calls[1]["tool_results"]
+    checked = sorted(
+        os.path.normpath(os.path.join(str(home), path)) for path, _text in load_bridge().patch_targets(patch)
+    )
+    assert checked == written

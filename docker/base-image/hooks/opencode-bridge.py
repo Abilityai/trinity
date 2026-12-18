@@ -524,24 +524,37 @@ def _gated() -> bool:
 
 # -- apply_patch -------------------------------------------------------------
 
-_HEREDOC = re.compile(r"^(?:cat\s+)?<<['\"]?(\w+)['\"]?\s*\n([\s\S]*?)\n\1\s*$")
+# `stripHeredoc`'s pattern with JavaScript's `\w` (ASCII), `\s` and `$` (the
+# end of the text only) spelled out.
+_JS_WS_CLASS = "[" + re.escape(_JS_WS) + "]"
+_HEREDOC = re.compile(
+    r"\A(?:cat" + _JS_WS_CLASS + r"+)?<<['\"]?([A-Za-z0-9_]+)['\"]?" + _JS_WS_CLASS
+    + r"*\n([\s\S]*?)\n\1" + _JS_WS_CLASS + r"*\Z"
+)
+
+
+def _js_trim(text: str) -> str:
+    """JavaScript's ``trim()``. Python's ``strip()`` removes a different set of
+    characters, so a name read with it is not the name OpenCode then writes."""
+    return text.strip(_JS_WS)
 
 
 def patch_targets(patch_text: str):
     """Every path an apply_patch call writes, with the text it adds there, read
     with the pinned grammar (`packages/opencode/src/patch/index.ts`
     `parsePatch`): `*** Add File`, `*** Delete File`, `*** Update File` and its
-    `*** Move to`. None when OpenCode would not parse it either."""
-    cleaned = patch_text.strip()
+    `*** Move to`. None when OpenCode would not parse it either. Every trim is
+    JavaScript's, as OpenCode's, so each path is the one OpenCode writes."""
+    cleaned = _js_trim(patch_text)
     match = _HEREDOC.match(cleaned)
     if match:
         cleaned = match.group(2)
     lines = cleaned.split("\n")
     begin = next(
-        (i for i, line in enumerate(lines) if line.strip() == "*** Begin Patch"), -1
+        (i for i, line in enumerate(lines) if _js_trim(line) == "*** Begin Patch"), -1
     )
     end = next(
-        (i for i, line in enumerate(lines) if line.strip() == "*** End Patch"), -1
+        (i for i, line in enumerate(lines) if _js_trim(line) == "*** End Patch"), -1
     )
     if begin == -1 or end == -1 or begin >= end:
         return None
@@ -560,7 +573,7 @@ def patch_targets(patch_text: str):
         if kind is None:
             i += 1
             continue
-        path = line[len(f"*** {kind}:") :].strip()
+        path = _js_trim(line[len(f"*** {kind}:") :])
         i += 1
         move = None
         if (
@@ -568,7 +581,7 @@ def patch_targets(patch_text: str):
             and i < len(lines)
             and lines[i].startswith("*** Move to:")
         ):
-            move = lines[i][len("*** Move to:") :].strip()
+            move = _js_trim(lines[i][len("*** Move to:") :])
             i += 1
         added = []
         # An add's content and an update's chunks both end at the next `***`

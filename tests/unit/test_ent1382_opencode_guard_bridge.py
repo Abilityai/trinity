@@ -26,7 +26,17 @@ _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
-from _ent1382_bridge_harness import BASE, HOOKS, Bridge, context, load_bridge  # noqa: E402
+from _ent1382_bridge_harness import (  # noqa: E402
+    BASE,
+    HOOKS,
+    JS_TRIMS,
+    PY_STRIPS,
+    TRIM_CASES,
+    Bridge,
+    context,
+    js_trim,
+    load_bridge,
+)
 from _ent752_hook_harness import HookWorld  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -250,6 +260,53 @@ def test_patch_grammar_matches_the_pinned_parser():
         ("d", ""),
     ]
     assert bridge.patch_targets("*** End Patch\n*** Begin Patch") is None
+
+
+def test_the_trim_cases_include_characters_the_two_languages_disagree_on():
+    assert JS_TRIMS - PY_STRIPS and PY_STRIPS - JS_TRIMS
+
+
+@pytest.mark.parametrize("pad", TRIM_CASES, ids=lambda c: f"U+{ord(c):04X}")
+def test_patch_paths_are_read_as_opencode_trims_them(pad):
+    """`parsePatchHeader` trims each path with JavaScript's `trim()`: the bridge
+    checks the same name OpenCode then writes, for every character either
+    language counts as white space."""
+    text = (
+        "*** Begin Patch\n"
+        f"*** Add File: {pad}/srv/a{pad}\n+1\n"
+        f"*** Update File: {pad}b{pad}\n*** Move to: {pad}/srv/c{pad}\n@@\n-x\n+2\n"
+        f"*** Delete File: {pad}d{pad}\n"
+        "*** End Patch"
+    )
+    assert bridge.patch_targets(text) == [
+        (js_trim(f"{pad}/srv/a{pad}"), "1"),
+        (js_trim(f"{pad}b{pad}"), "2"),
+        (js_trim(f"{pad}/srv/c{pad}"), "2"),
+        (js_trim(f"{pad}d{pad}"), ""),
+    ]
+
+
+@pytest.mark.parametrize("pad", TRIM_CASES, ids=lambda c: f"U+{ord(c):04X}")
+def test_patch_markers_are_found_as_opencode_finds_them(pad):
+    """`parsePatch` trims the whole text and each line with JavaScript's
+    `trim()` before it looks for the markers, so the bridge reads the same
+    stretch of the patch, or none of it where OpenCode reads none."""
+    opened = f"{pad}*** Begin Patch{pad}\n*** Add File: a\n+1\n*** End Patch"
+    later = f"{pad}*** Begin Patch\n*** Add File: a\n+1\n*** Begin Patch\n*** End Patch"
+    if pad in JS_TRIMS:
+        assert bridge.patch_targets(opened) == [("a", "1")]
+        assert bridge.patch_targets(later) == [("a", "1")]
+    else:
+        assert bridge.patch_targets(opened) is None
+        assert bridge.patch_targets(later) == []
+
+
+@pytest.mark.parametrize("pad", sorted(JS_TRIMS - {"\n"}), ids=lambda c: f"U+{ord(c):04X}")
+def test_apply_patch_a_protected_path_is_refused_whatever_opencode_trims_from_its_header(b, pad):
+    patch = f"*** Begin Patch\n*** Add File: {pad}/home/developer/.aws/credentials{pad}\n+x\n*** End Patch"
+    r = _before(b, "apply_patch", {"patchText": patch})
+    assert r.returncode == 2, r.stderr
+    assert "protected path" in r.stderr.decode()
 
 
 # -- C4: the output scrub ----------------------------------------------------------

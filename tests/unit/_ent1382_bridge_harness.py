@@ -23,6 +23,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -33,6 +34,28 @@ BRIDGE = HOOKS / "opencode-bridge.py"
 PLUGIN = BASE / "opencode-guard" / "index.js"
 BASELINE = HOOKS / "guardrails-baseline.json"
 PYTHON = getattr(sys, "_base_executable", None) or sys.executable
+
+# What JavaScript's `String.prototype.trim` removes (ECMA-262, WhiteSpace and
+# LineTerminator): TAB, VT, FF, ZWNBSP, every space separator, LF, CR, LS, PS.
+# Written out here from the language's definition, not taken from the bridge.
+JS_TRIMS = frozenset(
+    "\t\x0b\x0c\ufeff\n\r\u2028\u2029"
+    + "".join(chr(c) for c in range(0x3001) if unicodedata.category(chr(c)) == "Zs")
+)
+# Python's `str.strip()` set, which is not the same.
+PY_STRIPS = frozenset(chr(c) for c in range(0x3001) if chr(c).isspace())
+# Every character one of the two trims and the other keeps, and some both trim.
+TRIM_CASES = sorted((JS_TRIMS ^ PY_STRIPS) | {" ", "\t", "\u00a0", "\u3000"})
+
+
+def js_trim(text: str) -> str:
+    """JavaScript's `trim()`, from `JS_TRIMS`."""
+    start, end = 0, len(text)
+    while start < end and text[start] in JS_TRIMS:
+        start += 1
+    while end > start and text[end - 1] in JS_TRIMS:
+        end -= 1
+    return text[start:end]
 
 _BRIDGE_WRAPPER = r"""
 import importlib.util, json, os, sys
