@@ -20,7 +20,6 @@ on:
       - 'docker/base-image/**'
       - 'tests/unit/test_lilu257_opencode_runtime.py'
       - '.github/workflows/opencode-real-binary.yml'
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -48,7 +47,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Install the pinned opencode binary
         # Same two packages as the Dockerfile: the wrapper and the glibc x64
