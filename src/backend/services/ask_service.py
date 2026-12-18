@@ -979,6 +979,57 @@ def readdress_resolver_for(request_id: Optional[str]) -> Optional[Callable[[str]
     return _readdress_resolvers[max(hits, key=len)] if hits else None
 
 
+# trinity-enterprise#1749: what ONE viewer may not answer on a pending platform
+# request, and why, in words for that viewer. A request's own text is one text
+# for every addressee; the rule that keeps one of them from an answer (a run's
+# starter may not approve a release that cannot be undone) is about that person
+# alone, so it is worked out per viewer at read time and never written on the
+# row: nothing about it reaches anyone else, and nobody's address is added to
+# what every addressee reads. Registered by the module that raises the family,
+# keyed on a literal request-id prefix under the reserved `gate-` family (the
+# `register_readdress_resolver` shape). Presentation only: the family's own
+# answer path still refuses the withheld answer.
+_withheld_answer_providers: Dict[str, Callable[[Mapping[str, Any], str], Any]] = {}
+
+
+def register_withheld_answer_provider(prefix: str, fn: Callable[[Mapping[str, Any], str], Any]):
+    """Register `fn(row, viewer_email)` for the platform family whose request ids
+    start with `prefix`. It returns `{"text": str, "options": [str, ...]}` (the
+    options this viewer may not give, and what they read instead) or None."""
+    from services import operator_queue_service as oqs
+    if not prefix or not prefix.startswith(oqs.GATE_ASK_ID_PREFIX) or prefix == oqs.GATE_ASK_ID_PREFIX:
+        raise ValueError(f"withheld-answer prefix must extend {oqs.GATE_ASK_ID_PREFIX!r}, got {prefix!r}")
+    if _SKILL_GATE_PREFIX.fullmatch(prefix):
+        raise ValueError(f"withheld-answer prefix {prefix!r} could prefix a skill-gate id")
+    _withheld_answer_providers[prefix] = fn
+    return fn
+
+
+def withheld_answer(row: Mapping[str, Any], viewer_email: Optional[str]) -> Optional[Dict[str, Any]]:
+    """`{"text", "options"}` for this viewer on this row, else None. Only a
+    pending row the platform raised (`raised_by == "gate"`, never the id prefix
+    alone); only options the row offers; never raises (a notice is never a
+    reason to fail a read)."""
+    if not viewer_email or row.get("status") != "pending" or row.get("raised_by") != "gate":
+        return None
+    rid = row.get("request_id") or row.get("id") or ""
+    hits = [p for p in _withheld_answer_providers if str(rid).startswith(p)]
+    if not hits:
+        return None
+    try:
+        out = _withheld_answer_providers[max(hits, key=len)](row, viewer_email.strip().lower())
+    except Exception:  # noqa: BLE001
+        logger.warning("[ask] withheld-answer provider failed for %s", rid, exc_info=True)
+        return None
+    if not isinstance(out, Mapping):
+        return None
+    text, offered = out.get("text"), row.get("options")
+    options = [o for o in (out.get("options") or []) if isinstance(offered, list) and o in offered]
+    if not isinstance(text, str) or not text.strip() or not options:
+        return None
+    return {"text": text, "options": options}
+
+
 def _people_list(values: Optional[Iterable[Any]]) -> List[str]:
     """Lower-cased, de-duplicated, in order; nothing blank."""
     out: List[str] = []

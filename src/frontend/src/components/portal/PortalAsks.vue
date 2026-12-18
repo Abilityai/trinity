@@ -479,9 +479,9 @@ import { briefImpactFor } from '@/utils/operatorQueue'
 import { isGateCard, gateRejecting } from '@/utils/skillGateCard'
 // #3242: the reserved off-menu approval answer.
 import { SOMETHING_ELSE, SOMETHING_ELSE_LABEL, offeredChips, decidedByOptions } from '@/utils/operatorQueue'
-import { approvalRunNotice } from '@/utils/operatorQueue'
+import { approvalRunNotice, notApprovable, answerableChips } from '@/utils/operatorQueue'
 // trinity-enterprise#1749: a workflow run's approval / stop request.
-import { isWorkflowRequest, workflowOptionWord, workflowRunPath, canOpenWorkflowRun, workflowStarterNotice } from '@/utils/workflowRequest'
+import { isWorkflowRequest, workflowOptionWord, workflowRunPath, canOpenWorkflowRun } from '@/utils/workflowRequest'
 import { useAuthStore } from '@/stores/auth'
 import { formatLocalDateTime, formatRelativeTime } from '@/utils/timestamps'
 // trinity-enterprise#610 A2 round 1: the row's urgency rule, for the pane's card header.
@@ -640,11 +640,12 @@ const optionText = (ask, opt) => (isWorkflowRequest(ask) ? workflowOptionWord(op
 const authStore = useAuthStore()
 const canOpenRun = computed(() => canOpenWorkflowRun(authStore.user?.role))
 const runLinkOf = (ask) => (canOpenRun.value ? workflowRunPath(ask) : null)
-// trinity-enterprise#1749 follow-up: the run's starter cannot approve a step
-// that cannot be undone. Told before pressing anything, and offered no Approve
-// (the platform refuses it from them); Reject stays theirs.
-const starterNotice = (ask) => workflowStarterNotice(ask, store.clientEmail || authStore.user?.email)
-const chipsOf = (ask) => (starterNotice(ask) ? offeredChips(ask).filter((o) => o !== 'approve') : offeredChips(ask))
+// trinity-enterprise#1749 follow-up: an answer this person may not give (a
+// workflow run's starter may not approve a step that cannot be undone). The
+// platform works it out for this viewer alone (`not_approvable`); told before
+// pressing anything, and the withheld answer is not offered. Reject stays theirs.
+const starterNotice = (ask) => notApprovable(ask)?.text || null
+const chipsOf = (ask) => answerableChips(ask)
 const stacked = (ask) => Object.keys(impactOf(ask)).length > 0
 const impactId = (ask, i) => `${tid.value.prefix}-impact-${ask.id}-${i}`
 // B3: a quick pick FILLS the answer and focuses it; the person still sends.

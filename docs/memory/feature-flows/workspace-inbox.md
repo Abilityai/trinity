@@ -165,10 +165,13 @@ Sign-in / reload on bare /workspace
               with a capital — the value sent stays the option — and "Open the run" to
               the run page only for a platform role above `user` (the run route checks
               `workflow_runs`; the card reads no operator store, #837); only a run-page-shaped path is linked;
-              for the one person a `workflow_approval` proposal names in `not_approvable_by`
-              (the run's starter, when the step it releases cannot be undone) the card shows
-              the platform's `not_approvable_text` before any button and offers Reject only —
-              the server still refuses their approval (`workflowStarterNotice`)) → the approval-run notice (`approval_run`,
+              an answer the viewer may not give (a run's starter, when the step it releases
+              cannot be undone) arrives as the card's per-viewer `not_approvable`
+              (`{text, options}`, `ask_service.withheld_answer` over a provider the raising
+              family registers; never written on the row, so no other addressee reads it):
+              the card shows `text` before any button and drops those options
+              (`utils/operatorQueue.js::notApprovable` / `answerableChips`, shared with the
+              operator queue card, item detail and `/m`); the server still refuses the answer) → the approval-run notice (`approval_run`,
               trinity-enterprise#1437: who it runs as, where it came from, where the
               reply goes; operating-room.md) → QueueBrief lead (Why now → "{agent}
               recommends") → options (stacked with an impact hint when the brief has one)

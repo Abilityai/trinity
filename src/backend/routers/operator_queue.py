@@ -219,7 +219,12 @@ def _person_rows(items: List[Dict[str, Any]], current_user: User) -> List[Dict[s
              # Person rows only: never in `_MACHINE_ROW_FIELDS`.
              "approval_run": approver_run_service.card_notice(
                  item, viewer_id=getattr(current_user, "id", None),
-                 viewer_email=getattr(current_user, "email", None))}
+                 viewer_email=getattr(current_user, "email", None)),
+             # trinity-enterprise#1749: what THIS person may not answer and
+             # why (a run's starter on an irreversible release), worked out
+             # per viewer, never written on the row. Person rows only.
+             "not_approvable": ask_service.withheld_answer(
+                 item, getattr(current_user, "email", None))}
             for item in items]
 
 

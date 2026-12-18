@@ -5,10 +5,11 @@
  * they read the request, before they press anything, not only as a refusal
  * after:
  *
- * - the Workspace Inbox card: the approval request's proposal names who cannot
- *   approve it (`not_approvable_by`) and what they read (`not_approvable_text`,
- *   written by the platform). For that person the card shows the sentence and
- *   offers no Approve; everyone else sees the card unchanged.
+ * - the Workspace Inbox card: the platform works out, for each viewer, the
+ *   answers that viewer may not give and the sentence they read
+ *   (`not_approvable: { text, options }`). Nothing about it is written on the
+ *   request every addressee reads, so for anyone else the card — Details
+ *   included — holds no sentence, no raw field rows and no starter's address.
  * - the run page: the decision's `starter_text` is a visible line (before, the
  *   starter's reason sat only in a screen-reader span and a hover title, behind
  *   the "Waiting for …" line).
@@ -46,8 +47,8 @@ const proposal = {
   kind: 'workflow_approval', workflow_id: 'wf_1', run_id: 'wfr_85dfe09979344af4a262',
   station: 'gate', round: 1, releases: ['ship'], run_no: 7, workflow_slug: 'release-note',
   run_path: '/enterprise/workflows/release-note/runs/7',
-  not_approvable_by: 'dana@example.com', not_approvable_text: NOTICE,
 }
+const STARTER = { not_approvable: { text: NOTICE, options: ['approve'] } }
 const ask = (id, over = {}) => ({
   id, agent_name: 'scout', kind: 'approval', priority: 'medium',
   title: 'Approve “Sign-off” in “Release note”?',
@@ -79,7 +80,7 @@ async function mountAsks(asks, clientEmail) {
 
 describe('Workspace Inbox — the starter is told before pressing Approve (ent#1749)', () => {
   it('the starter reads why, and is offered Reject only', async () => {
-    const { w } = await mountAsks([ask('s1')], 'Dana@Example.com')
+    const { w } = await mountAsks([ask('s1', STARTER)], 'dana@example.com')
     const note = tid(w, 'portal-ask-starter-s1')
     expect(note.exists()).toBe(true)
     expect(note.text()).toBe(NOTICE)
@@ -87,31 +88,33 @@ describe('Workspace Inbox — the starter is told before pressing Approve (ent#1
   })
 
   it('the starter can still reject from the card', async () => {
-    const { w, store } = await mountAsks([ask('s2')], 'dana@example.com')
+    const { w, store } = await mountAsks([ask('s2', STARTER)], 'dana@example.com')
     const answer = vi.spyOn(store, 'answerAsk').mockResolvedValue({})
     await w.findAll('[data-testid="portal-ask-option-s2"]')[0].trigger('click')
     await flushPromises()
     expect(answer).toHaveBeenCalledWith('s2', expect.objectContaining({ response: 'reject' }))
   })
 
-  it('another approver sees no notice and both answers', async () => {
+  it('another approver reads no sentence, no raw rows and no address, Details open, and both answers', async () => {
     const { w } = await mountAsks([ask('s3')], 'bob@example.com')
+    tid(w, 'portal-ask-details-s3').element.open = true
+    await flushPromises()
     expect(tid(w, 'portal-ask-starter-s3').exists()).toBe(false)
+    expect(w.text()).not.toContain('cannot approve it')
+    expect(w.text()).not.toContain('not_approvable')
+    expect(w.text()).not.toContain('dana@example.com')
     expect(w.findAll('[data-testid="portal-ask-option-s3"]').map((c) => c.text())).toEqual(['Approve', 'Reject'])
   })
 
-  it('a request that names nobody is unchanged', async () => {
-    const { not_approvable_by: _b, not_approvable_text: _t, ...plain } = proposal
-    const { w } = await mountAsks([ask('s4', { proposal: plain })], 'dana@example.com')
+  it('the card reads the platform\'s per-viewer field, never the viewer\'s address', async () => {
+    const { w } = await mountAsks([ask('s4')], 'dana@example.com')
     expect(tid(w, 'portal-ask-starter-s4').exists()).toBe(false)
     expect(w.findAll('[data-testid="portal-ask-option-s4"]').map((c) => c.text())).toEqual(['Approve', 'Reject'])
   })
 
-  it('only a workflow approval request is read this way', async () => {
-    const other = { ...proposal, kind: 'deploy' }
-    const { w } = await mountAsks([ask('s5', { proposal: other, decided_by_options: false })], 'dana@example.com')
+  it('an ended request shows no notice', async () => {
+    const { w } = await mountAsks([ask('s5', { ...STARTER, status: 'responded', ended_at: '2026-12-17T11:00:00Z' })], 'dana@example.com')
     expect(tid(w, 'portal-ask-starter-s5').exists()).toBe(false)
-    expect(w.findAll('[data-testid="portal-ask-option-s5"]').map((c) => c.text())).toEqual(['approve', 'reject'])
   })
 })
 
