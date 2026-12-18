@@ -567,13 +567,15 @@ async def test_a_stall_retry_gets_a_fresh_nonce_and_an_old_marker_does_not_count
     assert [e["reason"] for e in _events(spawns.spool)] == ["wrong_nonce"]
 
 
-def test_the_failure_is_one_no_delivery_path_redelivers():
+def test_the_failure_is_one_no_delivery_path_redelivers(monkeypatch, tmp_path):
     """A 502 is retried by the backend (#678 reader race) and a 503 is AUTH
     (SUB-003 switches subscriptions); 429/504 are retried too. The code rides
     in `metadata`: the pull boundary rejects an `error_code` outside its
     taxonomy, and a rejected result expires its lease and is delivered again."""
     from agent_server.services import pull_worker, result_callback
 
+    # The failure records its event: never into the agent image's own spool.
+    monkeypatch.setattr(guardrail_events, "SPOOL_PATH", str(tmp_path / "spool.jsonl"))
     exc = opencode_runtime._guard_not_loaded("exec-3", "missing")
     assert exc.status_code == 500 and exc.status_code not in (429, 502, 503, 504)
     assert "error_code" not in exc.detail
