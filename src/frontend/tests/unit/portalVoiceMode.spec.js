@@ -759,7 +759,7 @@ describe('a call started from a new chat is not ended by its own thread arriving
     const devCsp = read('../../vite.config.js')
     const prodCsp = read('../../security-headers.conf')
     // The policy LITERALS, not the comment above them that also says "script-src".
-    expect(devCsp.match(/"script-src ([^;"]*);/)[1]).toBe("'self' 'unsafe-inline' 'unsafe-eval'")
+    expect(devCsp.match(/"script-src ([^;"]*);/)[1]).toBe("'self'")
     expect(prodCsp.match(/script-src ([^;]*);/)[1]).not.toContain('blob:')
   })
 })

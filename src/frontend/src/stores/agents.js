@@ -1276,6 +1276,25 @@ export const useAgentsStore = defineStore('agents', {
       return response.data
     },
 
+    // trinity-enterprise#1637: commands the owner allows for every turn. The
+    // list is read and saved whole; `seq` is the counter of the list that was
+    // changed, so a list saved elsewhere in between is not overwritten.
+    async getAllowedCommands(name) {
+      const authStore = useAuthStore()
+      const response = await axios.get(`/api/agents/${name}/allowed-commands`, {
+        headers: authStore.authHeader
+      })
+      return response.data
+    },
+
+    async setAllowedCommands(name, entries, seq) {
+      const authStore = useAuthStore()
+      const response = await axios.put(`/api/agents/${name}/allowed-commands`, { entries, seq }, {
+        headers: authStore.authHeader
+      })
+      return response.data
+    },
+
     // Tool access (GUARD-008, trinity-enterprise#341) — the profile, its five
     // cards with per-runtime coverage, and whether a restart is waiting.
     async getToolAccess(name) {

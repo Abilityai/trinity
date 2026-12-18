@@ -25,7 +25,7 @@ After Slack's consent screen, Trinity sends you back to `FRONTEND_URL` when it i
 ### Per-Agent Channel Binding (Agent **Settings › Channels**)
 
 1. Open the agent detail page and open **Settings › Channels**.
-2. Under **Channels**, click **Configure** on the **Slack** row — the Slack configuration opens in a dialog.
+2. Under **Messaging**, click **Configure** on the **Slack** row — the Slack configuration opens in a dialog.
 3. Click **Create Channel**. A dedicated Slack channel is created and bound to this agent.
 4. All messages in that channel are routed to the bound agent.
 5. To disconnect, click **Unbind**.
@@ -35,7 +35,7 @@ After Slack's consent screen, Trinity sends you back to `FRONTEND_URL` when it i
 DMs to the Slack bot are routed to the workspace's **DM-default agent**. By default the first agent bound to a workspace becomes the DM default, but you can reassign it at any time.
 
 1. Open the agent detail page for the agent you want to receive DMs.
-2. Go to the **Settings › Channels** → Slack Channel section.
+2. Go to **Settings › Channels** → **Messaging** → the **Slack** row.
 3. Click **Set as DM Default**.
 4. The previous DM-default agent retains its channel binding but no longer receives DMs.
 

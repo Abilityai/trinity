@@ -108,9 +108,7 @@
       v-if="deciding"
       class="mt-2 text-[12.5px] text-gray-600 dark:text-gray-300"
       data-testid="gate-card-hint"
-    >{{ runsAsApprover
-      ? `Approve runs it once, exactly as written, with owner-level access, and its reply goes back to ${requester.label || 'whoever asked'}. Reject runs nothing.`
-      : 'Approve runs it once, exactly as written. Reject runs nothing.' }}</p>
+    >{{ hint }}</p>
     <p
       v-if="outcome"
       class="mt-2 flex flex-wrap items-center gap-2 text-[12.5px] text-gray-600 dark:text-gray-300"
@@ -159,8 +157,20 @@ const input = computed(() => {
 })
 const inputLines = computed(() => input.value.split('\n'))
 const long = computed(() => gateInputLong(input.value))
-// trinity-enterprise#1437: this viewer's Approve runs it with owner-level access.
+// trinity-enterprise#1437: this viewer's Approve runs it as their own turn —
+// with owner-level access, or (abilityai/trinity-enterprise#1675) a seated
+// decider's, with the access the agent has when they chat with it.
 const runsAsApprover = computed(() => gate.value.runs_as_approver === true)
+const hint = computed(() => {
+  const to = requester.value.label || 'whoever asked'
+  if (!runsAsApprover.value) return 'Approve runs it once, exactly as written. Reject runs nothing.'
+  if (gate.value.runs_as_reach === 'seat') {
+    return 'Approve runs it once, exactly as written, as your own turn: with the access the agent ' +
+      `has when you chat with it, commands included. Its reply goes back to ${to}. Reject runs nothing.`
+  }
+  return 'Approve runs it once, exactly as written, in a turn recorded as yours with owner-level ' +
+    `access, and its reply goes back to ${to}. Reject runs nothing.`
+})
 // PR #3648 review: with a Request row shown, the full input — what Approve
 // runs — is never folded away under it, so nothing it carries can hide. Nor
 // for a viewer whose Approve runs it with owner-level access (#1437).

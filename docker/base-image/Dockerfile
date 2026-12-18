@@ -396,6 +396,9 @@ COPY ./hooks/output-scanner.py /opt/trinity/hooks/output-scanner.py
 COPY ./hooks/read-only-guard.py /opt/trinity/hooks/read-only-guard.py
 COPY ./hooks/turn-tier-guard.py /opt/trinity/hooks/turn-tier-guard.py
 COPY ./hooks/file_path_policy.py /opt/trinity/hooks/file_path_policy.py
+# trinity-enterprise#1637: what one allowed command line must look like, and the
+# command the backend runs as root to put the owner's list in place.
+COPY ./hooks/command_allow_list.py /opt/trinity/hooks/command_allow_list.py
 # trinity-enterprise#752: the gated-skill hook (bootstrap + decision).
 COPY ./hooks/skill-gate.py /opt/trinity/hooks/skill-gate.py
 COPY ./hooks/_skill_gate.py /opt/trinity/hooks/_skill_gate.py
@@ -404,6 +407,8 @@ COPY ./hooks/write-runtime-config.py /opt/trinity/hooks/write-runtime-config.py
 COPY ./hooks/write-routing-env.py /opt/trinity/hooks/write-routing-env.py
 # trinity-enterprise#787: build-time smoke for the GUARD-002 registration.
 COPY ./hooks/guard002-smoke.py /opt/trinity/hooks/guard002-smoke.py
+# abilityai/trinity-enterprise#1494: build-time smoke for skill and command shell lines.
+COPY ./hooks/skill-shell-smoke.py /opt/trinity/hooks/skill-shell-smoke.py
 COPY ./hooks/guardrails-baseline.json /opt/trinity/guardrails-baseline.json
 # The cgroup orphan sweep runs only where this file exists
 # (agent_server/utils/orphan_sweep.py::is_agent_container), so a test or a
@@ -585,8 +590,12 @@ RUN python3 /app/agent_server/services/gemini_cli_args.py --smoke
 # that cannot run lets every gated skill through.
 RUN /usr/local/bin/python3 -I -S /opt/trinity/hooks/skill-gate.py --self-test
 
-# Add /app to Python path so agent_server module can be imported
-ENV PYTHONPATH="/app:${PYTHONPATH}"
+# Add /app to Python path so agent_server module can be imported.
+# No trailing separator (trinity-enterprise#1637): an empty entry is the folder
+# a program is started in, ahead of the standard library, and a turn that runs
+# no commands can still write files into the agent's home. guard002-smoke
+# below fails the build if such an entry comes back.
+ENV PYTHONPATH="/app"
 
 EXPOSE 22 8000
 
@@ -596,6 +605,19 @@ USER root
 # as the shipped managed file registers it, denies and allows what it should.
 # Runs before /logs is created for the agent user and removes what it writes.
 RUN /usr/local/bin/python3 -I -S /opt/trinity/hooks/guard002-smoke.py
+
+# abilityai/trinity-enterprise#1494: fail the build unless the pinned CLI puts the
+# policy notice in place of every shell line of a skill and a command, under the
+# drop-in, the runtime's `--settings` argv (SKILL_SHELL_OFF_ARGS) and both, and
+# runs every line in a control with neither (so the check can see a line run).
+# Each CLI run is `developer` with no credential and stops at the login check:
+# no model, no network. The control moves the drop-in aside; the step fails
+# unless it is back as shipped, and the stat below checks it again. The script
+# is removed in the same step: a build check that can move the drop-in has no
+# place in a running agent.
+RUN /usr/local/bin/python3 -I -S /opt/trinity/hooks/skill-shell-smoke.py && \
+    rm -f /opt/trinity/hooks/skill-shell-smoke.py && \
+    test "$(stat -c '%U:%G %a' /etc/claude-code/managed-settings.d/55-skill-shell.json)" = "root:root 444"
 
 RUN mkdir -p /workspace /data /logs && \
     chown -R developer:developer /workspace /data /logs && \

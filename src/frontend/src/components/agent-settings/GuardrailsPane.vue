@@ -78,6 +78,15 @@
       </SettingRow>
     </SettingsSection>
 
+    <!-- trinity-enterprise#1637: commands that run in every conversation. Where
+         the owner can allow commands; absent elsewhere. -->
+    <AllowedCommandsSection
+      v-if="allowedCommandsEntitled && !isSystem"
+      :agent-name="agentName"
+      :runtime="runtime"
+      :notify="notify"
+    />
+
     <SettingsSection
       v-if="!isSystem"
       title="Unprompted work"
@@ -152,6 +161,7 @@ import BaseButton from '../base/BaseButton.vue'
 import BaseBadge from '../base/BaseBadge.vue'
 import GuardrailsPanel from '../GuardrailsPanel.vue'
 import ToolAccessSection from './ToolAccessSection.vue'
+import AllowedCommandsSection from './AllowedCommandsSection.vue'
 import SelfChangePermissionsPanel from '../settings/SelfChangePermissionsPanel.vue'
 import CrossModelValidationPanel from '../CrossModelValidationPanel.vue'
 import ReliabilityPanel from '../ReliabilityPanel.vue'
@@ -176,6 +186,7 @@ const enterprise = useEnterpriseStore()
 const restartStore = useAgentRestartStore()
 
 const crossModelEntitled = computed(() => enterprise.isEntitled('cross_model_validation'))
+const allowedCommandsEntitled = computed(() => enterprise.isEntitled('allowed_commands'))
 
 // ---- guardrail rules summary ------------------------------------------------
 const rulesOpen = ref(false)

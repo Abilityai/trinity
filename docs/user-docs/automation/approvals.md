@@ -105,12 +105,34 @@ What that person sees in the [Workspace](../sharing-and-access/workspace.md):
 - The controls are the same three as the Operations page: option → optional note (*Add a note (optional)…*) → **Send**, or **Something else** (or start typing with no option picked) → instruction → **Send**; a typed answer → **Send**; **Got it** for an alert.
 - **Discuss** (on an approval or a question) opens a chat with the agent about that ask, titled after it, so you can ask "why?" before you decide. The ask stays pending and is still answered on its own card, which heads that chat. One chat per ask: clicking again shows **Continue discussion** and reopens the same chat. If you answer after discussing, and the owner has turned on the wake, the agent's result is posted into that discussion chat.
 - **Dismiss** (on an approval or a question) ends the ask without answering it — for an ask that needs no decision. There is no confirmation: the card shows *Dismissed — the agent hears nothing until this closes.* with an **Undo** for 5 seconds, then the dismissal is sent. The agent reads it as `dismissed` with an empty answer and is told not to raise the same ask again straight away; an agent set to wake when its asks end is woken once.
-- Answering clears the ask from every count at once, keeps it on the card as **Answered by you**, and shows a short confirmation: **Sent.**, or **Sent — {agent} is picking this up.** when the owner has turned on the wake.
+- Answering clears the ask from every count at once, moves the Inbox's **Action** tab on to the next waiting ask, keeps it on the card as **Answered by you**, and shows a short confirmation: **Sent.**, or **Sent — {agent} is picking this up.** when the owner has turned on the wake.
 - An ask that ended — answered, dismissed, cancelled, replaced or withdrawn by the agent, or expired — stays listed in the Inbox for 7 days with how it ended (**by you**, **by the operator**, **by the platform**, **by the agent**, or expired) and when, without answer controls. An ask you answered says which way: **You approved** / **You rejected** on the card (with *Your note: …* when you added one), **Approved · you** / **Rejected · you** on its row; any other answer is quoted. A withdrawn ask carries the agent's one-line reason under its ending; a replaced one names the ask that replaced it; in the chat that raised it, it stays as a muted line for as long as the queue keeps it. It is not silently removed, and it drops out of the count. The operator's reason for cancelling is never shown to you.
 - The Workspace refreshes asks every 20 seconds while the tab is visible. It reads at most 200 asks, pending ones first and the longest-waiting of those first, so a very long queue drops the newest asks, never the ones that have waited longest; a note under the list says so when the cap is reached.
 - A **credential ask** (raised with `ask_for_credential`) shows a masked secret field instead of an answer box; the value goes to the agent's environment and the ask reads **NAME provided**. It has no **Discuss**, and the Operations page cannot answer it — see [Credential Management](../credentials/credential-management.md#a-credential-an-agent-asks-for-in-the-chat).
 
 An ask is answered through the Workspace's own route (below), which records the answer with the same write-back, audit fields and wake-on-answer behaviour as an operator's. A client whose share was revoked stops seeing the ask.
+
+### What a yes runs
+
+There are three ways to say yes to an agent, and each runs something different:
+
+| Kind | What it is | What a yes runs |
+|---|---|---|
+| A yes in chat | You tell the agent to go on in your own conversation | Your own turn goes on. Nothing is recorded as an approval; use it only for what can be undone |
+| An approval request | The agent asks and shows a proposed action | The first option runs that action once, when the person who answers has the access: the owner, an admin, or the primary or approver it was addressed to. Any other answer goes back to the agent |
+| A gated skill | The owner marked the skill; Trinity holds the request | Approve runs the held request once, exactly as shown. Use a gate for money, production and anything sent out |
+
+**Whose access the run has.** An approval request is often raised in a turn that cannot run commands: a shared person's chat, a visitor's, a schedule's. When one of the people above chooses its first option, Trinity does not hand the answer back to that turn. It runs the proposed action once, in a new turn recorded as theirs, by account:
+
+- The owner's or an admin's yes runs it with owner-level access.
+- Where people can be seated on agents, the yes of the person seated as primary or approver, on a request addressed to them, runs it with the access the agent has when they chat with it, commands included. Managing the agent stays with its owner: its settings, credentials, keys and sharing, and setting up schedules, loops, reminders or events. A collaborator's or a viewer's answer goes back to the agent without commands, and so does an answer to a request addressed to the operators.
+- Only the action shown on the card runs, only by its first option, and at most a day after the answer. A note added with the answer goes with it. The card says before you answer whether your yes runs it, and where the agent's reply is posted.
+- With **Seated people get the agent in full** turned off on the agent, or the seat removed before the run starts, only the owner's or an admin's yes runs the action. A seated person's card says so.
+- An answer to a request raised in your own turn continues that turn instead: nothing new runs, and a typed answer is never an approval.
+- The same holds when you answer from the Workspace discussion chat: a yes there runs the action the same way, and an answer to your own request continues your own turn. Any other answer from that chat goes back to the agent without commands.
+- A gated skill asked for by someone without commands (a shared person, a visitor) runs, on the approver's **Approve**, as the approver's own turn in the same way. A request from someone who already has commands runs as theirs. An approval that could not run within a day ends as **Not run**, and both the requester and the approver are told.
+
+Limits: an approved action that needs a gated skill is stopped by the gate, for the owner's yes too, so the agent should request that skill itself. An action only the owner may take (a setting, a schedule) is refused when the primary or approver approved it. A request raised in a [room](../collaboration/rooms.md) is continued in the room instead. The person who said yes sees the agent's reply only when they discussed the request or raised it themselves.
 
 ### Gated-skill approvals
 

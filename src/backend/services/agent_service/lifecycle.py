@@ -32,6 +32,7 @@ from services.agent_runtime_state import clear_agent_breakers
 from services.agent_ssh_binding import agent_ssh_port_binding, raise_for_ssh_bind_failure
 from services.settings_service import apply_opencode_provider_env, get_anthropic_api_key, get_github_pat, get_agent_full_capabilities, get_agent_default_resources
 from services import agent_run_state  # #4891
+from services import model_source_provider  # trinity-enterprise#1597
 from services import skill_packaging
 from services.skill_service import skill_service
 from .helpers import check_shared_folder_mounts_match, check_api_key_env_matches, check_github_pat_env_matches, check_resource_limits_match, check_full_capabilities_match, check_guardrails_env_matches, check_agent_auth_token_env_matches, check_agent_name_env_matches, check_pull_mode_env_matches, check_agent_mcp_key_matches, check_base_image_matches, is_claude_runtime, is_system_agent_name
@@ -373,6 +374,21 @@ _WOULD_MINT_KEY_MESSAGE = (
 )
 
 
+def _warn_if_pilot_without_key(agent_name: str, env_vars: dict) -> None:
+    """#3590 / #4239: a pull pilot whose final container env has no usable
+    ``TRINITY_MCP_API_KEY`` runs no worker, while the backend routes its work to
+    the durable queue. An empty value counts as missing: the agent server's
+    gate reads it as unset, and the recreate path replays it from Config.Env."""
+    if env_vars.get("TRINITY_PULL_MODE") == "true" and not env_vars.get("TRINITY_MCP_API_KEY"):
+        logger.warning(
+            "[#3590] pull pilot %r built without TRINITY_MCP_API_KEY — its pull "
+            "worker cannot authenticate and queued work will not be claimed. "
+            "Start it again from stopped to re-bake the key (the system agent: "
+            "POST /api/system-agent/restart)",
+            agent_name,
+        )
+
+
 def _refuse_key_mint(reason: str) -> None:
     raise HTTPException(
         status_code=409,
@@ -431,7 +447,11 @@ async def start_agent_internal(agent_name: str, *, allow_key_mint: bool = True) 
     # leaves an inactive row, but a person's delete leaves no row, which is
     # also what the platform's own prune leaves, so the two cannot be told
     # apart and neither is healed for a caller that may not mint.
-    if not mcp_key_match and not allow_key_mint:
+    # #4239: a running system agent is never recreated (AC2 below), so nothing
+    # would be minted for it and the start stays an idempotent no-op.
+    if not mcp_key_match and not allow_key_mint and not (
+        was_already_running and is_system_agent_name(agent_name)
+    ):
         _refuse_key_mint("key_drift")
     git_coverage = await _git_token_coverage(agent_name)
     needs_recreation = (
@@ -542,9 +562,16 @@ async def start_agent_internal(agent_name: str, *, allow_key_mint: bool = True) 
         # never block a start. The predicate simply stays unsatisfied and the
         # next manual start retries.
         mcp_env_overrides = None
-        if not mcp_key_match:
-            from services.agent_mcp_key_service import heal_agent_mcp_key_env
-            mcp_env_overrides = await heal_agent_mcp_key_env(agent_name)
+        rebaked = False
+        if not mcp_key_match and is_system_agent_name(agent_name):
+            # #4239: the system key is scope='system'; the re-bake mints one and
+            # runs the recreate itself, under the regen lock. False = it did
+            # nothing, so the plain recreate below still applies the other drift.
+            from services import agent_mcp_key_service
+            rebaked = await agent_mcp_key_service.rebake_system_agent_key(container)
+        elif not mcp_key_match:
+            from services import agent_mcp_key_service
+            mcp_env_overrides = await agent_mcp_key_service.heal_agent_mcp_key_env(agent_name)
 
         # Recreate container with updated config
         # Use system user for internal operations
@@ -561,10 +588,11 @@ async def start_agent_internal(agent_name: str, *, allow_key_mint: bool = True) 
         #
         # `preserve_run_state` stays False: leaving the replacement stopped would
         # be wrong on the one path whose whole purpose is to start it.
-        await recreate_container_with_updated_config(
-            agent_name, container, "system", env_overrides=mcp_env_overrides,
-            require_running=False,
-        )
+        if not rebaked:
+            await recreate_container_with_updated_config(
+                agent_name, container, "system", env_overrides=mcp_env_overrides,
+                require_running=False,
+            )
         container = get_agent_container(agent_name)
 
     await container_start(container)
@@ -1178,29 +1206,7 @@ async def recreate_container_with_updated_config(
         or labels.get('trinity.agent-runtime')
         or 'claude-code'
     )
-    _is_claude_runtime = is_claude_runtime(_runtime)
-    subscription_id = db.get_agent_subscription_id(agent_name)
-    has_subscription = subscription_id is not None
-    use_platform_key = db.get_use_platform_api_key(agent_name)
-
-    if not _is_claude_runtime:
-        # Non-Claude: leave the agent's own credentials in place; never inject a
-        # Claude token.
-        env_vars.pop('CLAUDE_CODE_OAUTH_TOKEN', None)
-    elif has_subscription:
-        # Subscription assigned — inject token, remove API key
-        token = db.get_subscription_token(subscription_id)
-        if token:
-            env_vars['CLAUDE_CODE_OAUTH_TOKEN'] = token
-        env_vars.pop('ANTHROPIC_API_KEY', None)
-    elif use_platform_key:
-        # No subscription, use platform API key
-        env_vars['ANTHROPIC_API_KEY'] = get_anthropic_api_key()
-        env_vars.pop('CLAUDE_CODE_OAUTH_TOKEN', None)
-    else:
-        # No subscription, no platform key — user will auth in terminal
-        env_vars.pop('ANTHROPIC_API_KEY', None)
-        env_vars.pop('CLAUDE_CODE_OAUTH_TOKEN', None)
+    apply_claude_auth_env(agent_name, env_vars, _runtime)
 
     # Abilityai/lilu#653: OpenCode's platform provider tier follows the current
     # settings on every recreate, exactly as the platform Anthropic key does.
@@ -1234,7 +1240,8 @@ async def recreate_container_with_updated_config(
 
     # GUARD-001: re-serialise guardrails overrides into env so startup.sh
     # can render the runtime config with the latest values.
-    guardrails_override = db.get_guardrails_config(agent_name)
+    guardrails_override = model_source_provider.container_guardrails(
+        agent_name, _runtime, db.get_guardrails_config(agent_name))  # trinity-enterprise#1597
     if guardrails_override:
         import json as _json
         env_vars['AGENT_GUARDRAILS'] = _json.dumps(guardrails_override)
@@ -1420,6 +1427,7 @@ async def recreate_container_with_updated_config(
     # coerced to str because they go straight into the Docker `environment` dict.
     if env_overrides:
         env_vars.update({str(k): str(v) for k, v in env_overrides.items() if k})
+    _warn_if_pilot_without_key(agent_name, env_vars)
 
     try:
         new_container = await _provision_folders_and_run_agent_container(
@@ -1907,17 +1915,10 @@ async def recreate_missing_container(agent_name: str):
     # worker while the backend kept routing its work to the durable queue.
     from services.agent_service.pull_mode import apply_pull_mode_env
     apply_pull_mode_env(agent_name, env_vars)
-    if env_vars.get("TRINITY_PULL_MODE") == "true" and "TRINITY_MCP_API_KEY" not in env_vars:
-        # The worker authenticates with the agent's own key (#307/#1159), minted
-        # above; a swallowed mint leaves a pilot with the pull env and no
-        # credential to poll with — the #3590 stall with a different cause. The
-        # env is final here (no overrides follow), so this is never a false alarm.
-        logger.warning(
-            "[#3590] pull pilot %r rebuilt without TRINITY_MCP_API_KEY (key mint "
-            "failed) — its pull worker cannot authenticate and queued work will "
-            "not be claimed; regenerate the agent's MCP key and start it again",
-            agent_name,
-        )
+    # The worker authenticates with the agent's own key (#307/#1159), minted
+    # above; a swallowed mint leaves a pilot with the pull env and no credential
+    # to poll with. The env is final here (no overrides follow).
+    _warn_if_pilot_without_key(agent_name, env_vars)
 
     # trinity-enterprise#1007: no `trinity.kind` here — the create-time kind
     # lived only on the vanished container, so the rebuilt agent reads as
@@ -1963,28 +1964,64 @@ async def recreate_missing_container(agent_name: str):
     )
 
 
+def apply_claude_auth_env(
+    agent_name: str, env_vars: dict, runtime: Optional[str], *,
+    non_claude_drops_api_key: bool = False,
+) -> None:
+    """Set the Claude Code auth env from persisted state (SUB-002,
+    trinity-enterprise#1597). The one owner of this branch for the recreate and
+    the rebuild from nothing; creation decides it in `crud._build_env_vars`.
+
+    Order for a Claude Code agent: a subscription, then the managed model
+    source (`services.model_source_provider`, inert with no provider), then the
+    platform key, then nothing. Claude Code prefers ANTHROPIC_API_KEY over
+    CLAUDE_CODE_OAUTH_TOKEN, so each branch removes the other.
+
+    Non-Claude runtimes never receive a Claude token (#1187 decision 7) and
+    never consult the provider. The recreate keeps their own ANTHROPIC_API_KEY;
+    the rebuild from nothing drops it (``non_claude_drops_api_key``) — the two
+    callers have always differed there.
+    """
+    if not is_claude_runtime(runtime):
+        # A held key row decides on any runtime (ruling 5): the provider is
+        # asked and its refusal stops the recreate, never a silent fall back
+        # to the agent's own key.
+        if model_source_provider.is_managed(agent_name, runtime):
+            model_source_provider.agent_env(agent_name, runtime)
+        model_source_provider.clear_env(env_vars)
+        env_vars.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+        if non_claude_drops_api_key:
+            env_vars.pop("ANTHROPIC_API_KEY", None)
+        return
+    subscription_id = db.get_agent_subscription_id(agent_name)
+    if subscription_id is not None:
+        model_source_provider.clear_env(env_vars)
+        token = db.get_subscription_token(subscription_id)
+        if token:
+            env_vars["CLAUDE_CODE_OAUTH_TOKEN"] = token
+        env_vars.pop("ANTHROPIC_API_KEY", None)
+        return
+    managed = model_source_provider.agent_env(agent_name, runtime)
+    if managed is not None:
+        model_source_provider.apply_env(env_vars, managed)
+        return
+    model_source_provider.clear_env(env_vars)
+    if db.get_use_platform_api_key(agent_name):
+        env_vars["ANTHROPIC_API_KEY"] = get_anthropic_api_key()
+        env_vars.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+    else:
+        # No subscription, no platform key — user will auth in terminal
+        env_vars.pop("ANTHROPIC_API_KEY", None)
+        env_vars.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+
+
 def _apply_persisted_auth_env(
     agent_name: str, env_vars: dict, runtime: str, git_coverage: Optional[bool] = False
 ) -> None:
     """Set auth-related env from persisted DB state, mirroring the refresh block
     in `recreate_container_with_updated_config` (subscription token vs platform
     key, per-agent GitHub PAT, guardrails, stall-limit, derived agent token)."""
-    if not is_claude_runtime(runtime):
-        env_vars.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
-        env_vars.pop("ANTHROPIC_API_KEY", None)
-    else:
-        subscription_id = db.get_agent_subscription_id(agent_name)
-        if subscription_id:
-            token = db.get_subscription_token(subscription_id)
-            if token:
-                env_vars["CLAUDE_CODE_OAUTH_TOKEN"] = token
-            env_vars.pop("ANTHROPIC_API_KEY", None)
-        elif db.get_use_platform_api_key(agent_name):
-            env_vars["ANTHROPIC_API_KEY"] = get_anthropic_api_key()
-            env_vars.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
-        else:
-            env_vars.pop("ANTHROPIC_API_KEY", None)
-            env_vars.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+    apply_claude_auth_env(agent_name, env_vars, runtime, non_claude_drops_api_key=True)
     apply_opencode_provider_env(env_vars, runtime)  # Abilityai/lilu#653
 
     # Per-agent GitHub PAT (opt-in), plus GITHUB_REPO / GIT_SYNC from git config.
@@ -1997,7 +2034,8 @@ def _apply_persisted_auth_env(
         agent_name, env_vars, pat_gate="effective", coverage=git_coverage
     )
 
-    guardrails_override = db.get_guardrails_config(agent_name)
+    guardrails_override = model_source_provider.container_guardrails(
+        agent_name, runtime, db.get_guardrails_config(agent_name))  # trinity-enterprise#1597
     if guardrails_override:
         import json as _json
         env_vars["AGENT_GUARDRAILS"] = _json.dumps(guardrails_override)

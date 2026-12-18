@@ -42,6 +42,7 @@ from services.platform_prompt_service import (
     ExecutionContext,
     compose_system_prompt,
     is_execution_context_enabled,
+    without_turn_context_marker,
 )
 from services.slot_service import SLOT_TTL_BUFFER
 from services.runtime_secret_scrub import get_staged_values, scrub_obj, scrub_text
@@ -160,7 +161,8 @@ def _compose_pull_system_prompt(
             "(caller prompt only): %s",
             agent_name, e,
         )
-        return caller_prompt
+        # #5156: the turn-context marker is the platform's alone, here too.
+        return without_turn_context_marker(caller_prompt) if caller_prompt else caller_prompt
 
 
 # Platform-authored constant banner (#1629 / #1402): the model otherwise cannot
@@ -599,12 +601,16 @@ def _switch_failure_kind(
     """
     from services.failure_classifier import (
         is_model_rejection,
+        is_model_source_refusal,
         is_prompt_too_long,
         is_turn_check_unavailable,
         is_turn_limit,
     )
 
     if is_model_rejection(error_text):
+        return None
+    # trinity-enterprise#1597: a managed model source's refusal, whatever the code.
+    if is_model_source_refusal(error_text):
         return None
     # #3984 / #3849: a worker reports the agent's prompt-length 503 as `auth`;
     # no credential changes a turn cap or a prompt's length.
@@ -615,6 +621,17 @@ def _switch_failure_kind(
     if is_turn_check_unavailable(error_text):
         return None
     return _SWITCH_FAILURE_KINDS.get((error_code or "").strip().lower())
+
+
+def _pull_error_text(agent_name: str, error_code: str, text: str) -> str:
+    """The FAILED row's error text: ``[code] text``; a managed model source's
+    refusal is stored in the provider's words under its tag
+    (trinity-enterprise#1597, ruling T-9: at once, for every code)."""
+    if (error_code or "").strip().lower() == "model_source_refused":
+        from services.model_source_provider import refusal_row_text
+
+        return refusal_row_text(agent_name, text or "")
+    return f"[{error_code}] {text}".strip()
 
 
 def _recode_credential_independent_auth(error_code: str, error_text: str) -> str:
@@ -628,10 +645,13 @@ def _recode_credential_independent_auth(error_code: str, error_text: str) -> str
     """
     from services.failure_classifier import (
         is_model_rejection,
+        is_model_source_refusal,
         is_prompt_too_long,
         is_turn_check_unavailable,
     )
 
+    if is_model_source_refusal(error_text):
+        return "model_source_refused"
     if is_model_rejection(error_text):
         return "model_unsupported"
     if is_prompt_too_long(error_text):
@@ -877,7 +897,7 @@ def apply_task_result(
             # #3618: the text the terminate route writes; the reply stays in `response`.
             err_text = "Execution terminated by user"
         if error_code:
-            err_text = f"[{error_code}] {err_text}".strip()
+            err_text = _pull_error_text(execution.agent_name, error_code, err_text)
         if (error_code or "").strip().lower() == "timeout":
             # #2846: name the setting to change when the claim clamped the limit.
             err_text += _shortened_note(execution)

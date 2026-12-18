@@ -302,17 +302,23 @@ def test_the_approval_from_the_owners_discussion_chat_runs_it_and_reports_there(
 
 
 def test_the_owners_own_ask_answered_from_their_discussion_chat_runs_it(world, wired):
-    """G5, the other half: even the owner's own turn wakes with no shell when the
-    answer comes from the owner's discussion chat, so that answer lifts too."""
+    """G5, the other half: the owner's own ask answered from the owner's
+    discussion chat continues the owner's own turn, with owner-level access
+    (abilityai/trinity-enterprise#1675; it used to wake with no shell, so that
+    answer lifted). The action runs by the wake, and its reply reaches that
+    chat."""
     from services.operator_queue_service import _WORKSPACE_DISCUSSION_KEY
 
-    _, item = _raise(wired, world, _turn(world, OWNER))
+    turn = _turn(world, OWNER)
+    _, item = _raise(wired, world, turn)
     db.set_operator_queue_discussion_link(item["id"], _WORKSPACE_DISCUSSION_KEY, world.chats[OWNER])
     item = db.get_operator_queue_item(item["id"])
     woken = _answer(wired, item, _person(world, OWNER))
-    assert _lifted(world, item, woken)
-    _finish(woken)
-    assert any(REPLY in (m.get("content") or "") for m in _thread(world, OWNER))
+    assert not woken.startswith("ar-")
+    row = db.get_execution(woken)
+    assert row.continues_execution_id == turn
+    assert row.source_channel_chat_id == world.chats[OWNER]
+    assert T.turn_actor(db, world.agent, woken) == (T.OWNER, None, None)
 
 
 def test_an_admin_who_is_not_the_owner_lifts_it(world, wired):
@@ -453,7 +459,9 @@ def test_the_owners_own_ask_keeps_its_continuation(world, wired):
 
 
 def test_a_visitors_ask_lifts_only_when_its_wake_has_no_shell(world, wired):
-    """Ruling 2: any origin, only when needed. A visitor keeps the shell by default."""
+    """Ruling 2: any origin, only when needed. A visitor keeps the shell while
+    the owner has it on (off by default since abilityai/trinity-enterprise#1624)."""
+    db.set_guardrails_config(world.agent, {T.VISITOR_SHELL_KEY: True})
     _, kept = _raise(wired, world, _turn(world, "visitor"))
     assert not _answer(wired, kept, _person(world, OWNER)).startswith("ar-")
     db.set_guardrails_config(world.agent, {T.VISITOR_SHELL_KEY: False})

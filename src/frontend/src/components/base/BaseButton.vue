@@ -29,17 +29,36 @@
       VARIANT_CLASSES[variant],
     ]"
   >
-    <span
-      v-if="loading"
-      class="h-4 w-4 flex-none rounded-full border-2 border-current border-t-transparent animate-[spin_0.7s_linear_infinite]"
-      aria-hidden="true"
-    ></span>
-    <template v-if="loading && loadingLabel">{{ loadingLabel }}</template>
-    <slot v-else />
+    <!-- #5238: with `reserve`, one grid cell holds the content and the unseen
+         labels, so the button is as wide as the widest of them and a change of
+         label moves nothing beside it. Without it both spans are `contents`:
+         no box, the layout of a plain button. -->
+    <span :class="reserve.length ? 'grid place-items-center whitespace-nowrap tabular-nums' : 'contents'">
+      <span :class="reserve.length ? 'inline-flex items-center gap-[7px] [grid-area:1/1]' : 'contents'">
+        <span
+          v-if="loading"
+          class="h-4 w-4 flex-none rounded-full border-2 border-current border-t-transparent animate-[spin_0.7s_linear_infinite]"
+          aria-hidden="true"
+        ></span>
+        <template v-if="loading && loadingLabel">{{ loadingLabel }}</template>
+        <slot v-else />
+      </span>
+      <span
+        v-for="room in rooms"
+        :key="room.label"
+        class="invisible inline-flex items-center gap-[7px] [grid-area:1/1]"
+        aria-hidden="true"
+      >
+        <span v-if="room.spinner" class="h-4 w-4 flex-none"></span>
+        <span :data-reserve="room.label"></span>
+      </span>
+    </span>
   </button>
 </template>
 
 <script setup>
+import { computed } from 'vue'
+
 const SIZE_CLASSES = {
   md: 'text-[13.5px] px-3.5 py-[7px]',
   sm: 'text-[12.5px] px-2.5 py-1',
@@ -70,7 +89,7 @@ const VARIANT_CLASSES = {
     'hover:bg-action-primary-100 dark:hover:bg-action-primary-500/16',
 }
 
-defineProps({
+const props = defineProps({
   variant: {
     type: String,
     default: 'primary',
@@ -100,5 +119,27 @@ defineProps({
     type: String,
     default: '',
   },
+  // #5238: every label this button can show, when a change of label must not
+  // move what stands beside it. `loadingLabel` and its spinner are counted in
+  // already. Empty (the default): the button is as wide as what it says now.
+  reserve: {
+    type: Array,
+    default: () => [],
+  },
+})
+
+const rooms = computed(() => {
+  if (!props.reserve.length) return []
+  const list = props.reserve.map((label) => ({ label, spinner: false }))
+  if (props.loadingLabel) list.push({ label: props.loadingLabel, spinner: true })
+  return list
 })
 </script>
+
+<style scoped>
+/* The reserved labels are generated content: measured like text, and neither
+   read out, selected, nor found by a text search. */
+[data-reserve]::before {
+  content: attr(data-reserve);
+}
+</style>

@@ -159,7 +159,12 @@ Sign-in / reload on bare /workspace
               agent-label ("<display name> recommends"); order inside the card: body
               (PortalMarkdown) → QueueProposal (a gated-skill approval: GatedSkillRequest,
               ent#755, skill-gate.md §7; every row uncapped when the viewer's answer runs
-              it with owner-level access) → the approval-run notice (`approval_run`,
+              it with owner-level access; a workflow run's approval / stop request,
+              `proposal.kind ∈ {workflow_approval, workflow_stop}` (trinity-enterprise#1749,
+              utils/workflowRequest.js): the rows behind a closed "Details", options read
+              with a capital — the value sent stays the option — and "Open the run" to
+              the run page only for a platform role above `user` (the run route checks
+              `workflow_runs`; the card reads no operator store, #837); only a run-page-shaped path is linked) → the approval-run notice (`approval_run`,
               trinity-enterprise#1437: who it runs as, where it came from, where the
               reply goes; operating-room.md) → QueueBrief lead (Why now → "{agent}
               recommends") → options (stacked with an impact hint when the brief has one)

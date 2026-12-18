@@ -90,9 +90,9 @@ Open the address right away. You land on a **Create your admin account** form: e
 
 > **Until you create the admin, anyone who opens the address first can create it instead.** The window is the few minutes between the install finishing and your first visit, and the server holds nothing yet. If a Droplet you have not opened shows the sign-in page instead of the form, someone else got there first: delete it (see [Removing It](#removing-it)) and run the installer again. The 1-Click carries the same window; see [Single Server → Claim the admin account](single-server.md#claim-the-admin-account).
 
-Trinity then opens its first-run setup. The **Set up this instance** screen lists six steps: **Secure this instance** (marked **Recommended**), **Sign-in email**, **Connect Claude**, **Other keys**, **Your first agent** and **Usage sharing**.
+Trinity then opens its first-run setup. The **Set up this instance** screen lists six steps: **Secure this instance** (marked **Recommended**), **Sign-in email**, **Connect a model**, **Other keys**, **Your first agent** and **Usage sharing**.
 
-**Connect Claude** is the one required step: until it is done, no agent can run. Paste either a subscription token or an API key. For a token, run `claude setup-token` on any computer where [Claude Code](https://code.claude.com/docs/en/setup) is signed in to your plan, and copy the `sk-ant-oat01-...` value it prints. For an API key, create one at [console.anthropic.com](https://console.anthropic.com/settings/keys). Trinity checks the credential with Anthropic before it saves it, then hands it to the starter agents. See [Platform Keys → Claude](../../credentials/platform-keys.md#claude).
+**Connect a model** is the one required step: until it is done, no agent can run. To use Claude, paste either a subscription token or an API key. For a token, run `claude setup-token` on any computer where [Claude Code](https://code.claude.com/docs/en/setup) is signed in to your plan, and copy the `sk-ant-oat01-...` value it prints. For an API key, create one at [console.anthropic.com](https://console.anthropic.com/settings/keys). Trinity checks the credential with Anthropic before it saves it, then hands it to the starter agents. See [Platform Keys → Claude](../../credentials/platform-keys.md#claude). An OpenRouter key or a local model also finishes the step; see [First-Time Setup](../../getting-started/setup.md#your-first-dashboard).
 
 **Secure this instance** is also worth doing now (Step 5). The rest is optional, and **Finish later** closes the sequence. See [First-Time Setup](../../getting-started/setup.md#your-first-dashboard).
 
@@ -121,8 +121,8 @@ The first three checks run in your browser. The rest run on the Droplet: open a 
 | Check | How | Expected |
 |---|---|---|
 | The site serves Trinity | Open `https://<droplet-ip>` | The **Create your admin account** form (the sign-in page once the admin exists), valid padlock, no warning |
-| You can sign in | Your email and password | The Dashboard with the starter fleet, and first-run setup open over it |
-| Claude is connected | **Settings → Integrations**, after **Connect Claude** | A subscription named `primary` under **Subscriptions**, or the API key field filled in |
+| You can sign in | Your email and password | The Dashboard, with first-run setup open over it; the two seeded agents appear shortly after setup |
+| Claude is connected | **Settings → Integrations**, after **Connect a model** | A subscription named `primary` under **Subscriptions**, or the API key field filled in |
 | The install finished | `tail -20 /var/log/trinity-install.log` | The last line is `=== Trinity is ready at https://<droplet-ip> ===`. The first-boot script stops at the first failing command, so this line is written only after the install succeeded |
 | The certificate was issued | `cat /etc/trinity/tls-status` | `ok` |
 | The platform is healthy | `curl -s http://localhost:8000/health` | `{"status":"healthy",...}` |
@@ -159,7 +159,7 @@ Deleting the Droplet also deletes everything on it, including your agents and Tr
 - **Hands the Droplet a first-boot script.** The script clones the chosen release to `/opt/trinity` and runs `./scripts/deploy/start.sh --provision --cloud digitalocean --hosted --unattended`. That installs Docker, Caddy with a Let's Encrypt certificate for the IP address, and the host firewall, then installs Trinity from prebuilt images. The Marketplace 1-Click uses the same installer.
 - **Writes `/opt/trinity/.env`.** `ADMIN_PASSWORD` stays blank and `ADMIN_PASSWORD_SOURCE=browser` records that the admin is created in the browser. The file also gets `FRONTEND_PORT=8081` (Caddy owns ports 80 and 443 and forwards to the web UI), `FRONTEND_URL=https://<droplet-ip>` and `TRINITY_IMAGE_TAG=<release-tag>`. Finally, it records `TRINITY_INSTALL_SOURCE=do-script`, the marker that makes the **Secure this instance** step appear.
 - **Runs Trinity on PostgreSQL** (releases after v0.9.5; v0.9.5 itself starts on SQLite). The database is a bundled `trinity-postgres` container. `start.sh` generates its password into `.env` as `POSTGRES_PASSWORD`, next to the `DATABASE_URL` that points at it. Keep both with the rest of `.env`: a lost `POSTGRES_PASSWORD` cannot be regenerated for an existing database.
-- **Leaves Claude to the first sign-in.** It asks for no Claude credential. The **Connect Claude** step checks yours with Anthropic before saving it, which the installer could not do before the server existed.
+- **Leaves Claude to the first sign-in.** It asks for no Claude credential. The **Connect a model** step checks yours with Anthropic before saving it, which the installer could not do before the server existed.
 - **Waits for `https://<droplet-ip>/`** to answer with a valid certificate, for up to 15 minutes. The Droplet keeps its install log at `/var/log/trinity-install.log`.
 
 To install a different release, fetch the script from that release's tag. Alternatively, set `TRINITY_IMAGE_TAG` when you run it, for example `TRINITY_IMAGE_TAG=<release-tag> bash <(curl -fsSL ...)`. The value must be a published release tag, because the Droplet uses it both to check out the code and to pull the images. [Read the script on GitHub](https://github.com/abilityai/trinity/blob/main/scripts/deploy/trinity-do-create.sh).
