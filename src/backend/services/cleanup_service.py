@@ -391,7 +391,7 @@ async def _claim_retained_result(
             # Unreadable → None → the writers stamp now (as every other caller).
             completed_at=_retained_at(record),
         )
-        envelope = terminal_from_callback_payload(payload, execution_id)
+        envelope = terminal_from_callback_payload(payload, execution_id, agent_name)
         if envelope.status == TaskExecutionStatus.SUCCESS:
             envelope.response = (
                 f"{_RECOVERED_NOTICE}\n\n{envelope.response}"
