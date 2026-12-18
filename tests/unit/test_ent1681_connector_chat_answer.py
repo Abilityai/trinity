@@ -89,7 +89,9 @@ def world(monkeypatch):
     monkeypatch.setattr(chat_router, "get_agent_container",
                         lambda name: SimpleNamespace(status="running"))
     monkeypatch.setattr(chat_router, "get_agent_runtime", lambda name: "claude-code")
-    monkeypatch.setattr(chat_router, "validate_dispatch_model", lambda model, runtime=None: model)
+    # ent#1597: the route validates through the model-source seam.
+    monkeypatch.setattr(chat_router.model_source_provider, "validate_dispatch",
+                        lambda name, model, runtime=None: model)
     monkeypatch.setattr(chat_router, "check_requested_project", lambda *a, **k: None)
     monkeypatch.setattr(connector_service.db, "get_execution", lambda run_id: _row())
 

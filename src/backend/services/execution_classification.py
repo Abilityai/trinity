@@ -161,6 +161,24 @@ def is_turn_refusal(response) -> bool:
 
 
 TURN_CHECK_UNAVAILABLE_CODE = "turn_check_unavailable"
+MODEL_SOURCE_REFUSED_CODE = "model_source_refused"
+
+
+def is_model_source_refusal_response(response) -> bool:
+    """A managed model source refused the call (trinity-enterprise#1597): the
+    agent's 400 typed `model_source_refused`, or its text on any status. No
+    subscription or key changes it, so no subscription logic may act on it.
+    Never raises."""
+    if response is None:
+        return False
+    if _typed_error_code(response) == MODEL_SOURCE_REFUSED_CODE:
+        return True
+    if getattr(response, "status_code", 0) < 400:
+        return False
+    from services.failure_classifier import is_model_source_refusal
+
+    error_msg, _, _ = _extract_agent_error(response, "")
+    return is_model_source_refusal(error_msg)
 
 
 def is_turn_check_unavailable_response(response) -> bool:
@@ -260,6 +278,10 @@ def classify_switch_failure(response: httpx.Response) -> Optional[str]:
     # every subscription and the key. Read from the typed body only: a bare 403
     # stays auth.
     if is_turn_refusal(response):
+        return None
+    # trinity-enterprise#1597: a managed model source's refusal, whatever the
+    # status. Its sentence is a person's and may carry any auth word.
+    if is_model_source_refusal_response(response):
         return None
     # trinity-enterprise#978: the agent could not ask the platform whose turn it
     # is. An older image answers it 503, which the status rule below reads as
