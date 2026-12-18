@@ -189,6 +189,7 @@ def opencode_health(monkeypatch):
     monkeypatch.setattr(agent_state, "agent_runtime", "opencode")
     monkeypatch.setitem(opencode_runtime._guard_turn_state, "last", None)
     monkeypatch.setattr(opencode_runtime, "guard_files_state", lambda paths=None: "ok")
+    monkeypatch.setattr(opencode_runtime, "_shell_line_count_cache", {}, raising=False)
 
 
 def test_on_opencode_health_counts_them(home, opencode_health):
@@ -210,6 +211,54 @@ def test_health_that_cannot_count_says_so_and_still_answers(
     monkeypatch.setattr(opencode_runtime, "shell_line_commands", broken)
     body = asyncio.run(info.health_check())
     assert body["status"] == "healthy" and body["shell_line_commands"] is None
+
+
+def _counting_reads(monkeypatch) -> list:
+    reads = []
+    real = opencode_runtime._command_entry
+
+    def reading(path):
+        reads.append(path)
+        return real(path)
+
+    monkeypatch.setattr(opencode_runtime, "_command_entry", reading)
+    return reads
+
+
+def test_health_reads_the_files_again_only_when_one_changed(home, monkeypatch, opencode_health):
+    """`/health` is polled and unauthenticated: a poll that finds every skill
+    and command file as it was reads none of them again, and a changed file is
+    read and counted on the next poll."""
+    reads = _counting_reads(monkeypatch)
+    assert asyncio.run(info.health_check())["shell_line_commands"] == 4
+    assert reads
+    reads.clear()
+    assert asyncio.run(info.health_check())["shell_line_commands"] == 4
+    assert reads == []
+    (home / ".claude" / "skills" / "plain" / "SKILL.md").write_text(
+        "---\nname: plain\n---\n\nSummarise the notes, then run " + SHELL + "date`.\n",
+        encoding="utf-8",
+    )
+    assert asyncio.run(info.health_check())["shell_line_commands"] == 5
+    assert reads
+
+
+@pytest.mark.parametrize("shape", ["many files", "one large file"])
+def test_health_past_its_bound_reads_nothing_and_says_it_cannot_count(
+    tmp_path, monkeypatch, opencode_health, shape
+):
+    commands = tmp_path / ".claude" / "commands"
+    commands.mkdir(parents=True)
+    if shape == "many files":
+        for i in range(2000):
+            (commands / f"c{i}.md").write_text("Report " + SHELL + "uptime`.\n", encoding="utf-8")
+    else:
+        (commands / "big.md").write_text("Report " + SHELL + "uptime`.\n" + "x" * (16 << 20), encoding="utf-8")
+    monkeypatch.setattr(opencode_runtime, "_AGENT_HOME", str(tmp_path))
+    reads = _counting_reads(monkeypatch)
+    body = asyncio.run(info.health_check())
+    assert body["status"] == "healthy" and body["shell_line_commands"] is None
+    assert reads == []
 
 
 @pytest.mark.parametrize("runtime", ["claude-code", "codex", "gemini-cli"])

@@ -205,8 +205,10 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
   `routers/skills.py::_mark_run_refusals` sets `run_refusal: "shell_line"` on
   each listed skill whose folder is in that list (the Skills tab's card badge
   and stated total, [skills-tab.md](skills-tab.md)), and `/health` carries
-  `shell_line_commands` (a count, `null` when it cannot be counted; names stay
-  off the unauthenticated endpoint). Run stays offered; the refusal at run
+  `shell_line_commands` (`opencode_runtime.shell_line_count()`: a count,
+  `null` when it cannot be counted or past `SHELL_LINE_COUNT_MAX_FILES` /
+  `SHELL_LINE_COUNT_MAX_BYTES`, read again only when a file's size, change time
+  or inode changed; names stay off the unauthenticated endpoint). Run stays offered; the refusal at run
   time is the authority and also catches a shell line the arguments bring
   (arguments that fill such a placeholder leave none, and that run goes ahead).
 - **B2 — the prompt never travels in argv.** The message is written to stdin and

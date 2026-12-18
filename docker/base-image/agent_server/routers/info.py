@@ -219,13 +219,15 @@ def _shell_line_commands() -> dict:
     """trinity-enterprise#1382: OpenCode only. How many of the agent's skills
     and commands hold a shell line, which OpenCode would run with no guardrail
     check, so a run of each is refused. A count, never the names (`/health` is
-    unauthenticated; the Skills tab names them). None when it cannot be told."""
+    unauthenticated; the Skills tab names them). None when it cannot be told,
+    or when the files are more than a polled route should read
+    (`opencode_runtime.shell_line_count`)."""
     if _runtime_key() != "opencode":
         return {}
     from ..services import opencode_runtime
 
     try:
-        count = len(opencode_runtime.shell_line_commands())
+        count = opencode_runtime.shell_line_count()
     except Exception as e:
         logger.warning(f"event=health_shell_line_check_failed error={type(e).__name__}")
         count = None

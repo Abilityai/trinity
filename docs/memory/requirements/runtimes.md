@@ -842,7 +842,9 @@ skill `run_refusal: "shell_line"`, the Skills tab shows *won't run on
 OpenCode* on its card and *N skills won't run on OpenCode* in the tab's stated
 total (the fix on hover), and `/health` carries `shell_line_commands`, how many
 of the agent's skills and commands hold one (a count, never names; `null` when
-it cannot be told). Run stays offered and the run-time refusal stays the
+it cannot be told, or when the agent has more than 500 such files or more than
+8 MiB of them, since `/health` is polled and unauthenticated; the files are read
+again only when one has changed). Run stays offered and the run-time refusal stays the
 authority: a shell line that only the arguments bring is caught there alone,
 and arguments that fill such a placeholder leave no shell line, so that run is
 not refused although the skill is marked.

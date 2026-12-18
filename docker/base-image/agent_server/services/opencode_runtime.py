@@ -909,6 +909,32 @@ def _command_entry(path: str) -> Optional[Dict[str, str]]:
     return entry
 
 
+def _workspace_command_files(home: Optional[str] = None) -> List[Tuple[str, str]]:
+    """``(name, path)`` for every file :func:`load_workspace_commands` reads, in
+    the order it reads them: ``.claude/commands/<name>.md``, then
+    ``.claude/skills/<name>/SKILL.md``."""
+    base = os.path.join(home or _AGENT_HOME, ".claude")
+    files: List[Tuple[str, str]] = []
+    commands_dir = os.path.join(base, "commands")
+    skills_dir = os.path.join(base, "skills")
+    try:
+        command_files = sorted(os.listdir(commands_dir))
+    except OSError:
+        command_files = []
+    for filename in command_files:
+        name, ext = os.path.splitext(filename)
+        if ext == ".md" and _COMMAND_NAME_RE.match(name):
+            files.append((name, os.path.join(commands_dir, filename)))
+    try:
+        skill_names = sorted(os.listdir(skills_dir))
+    except OSError:
+        skill_names = []
+    for name in skill_names:
+        if _COMMAND_NAME_RE.match(name):
+            files.append((name, os.path.join(skills_dir, name, "SKILL.md")))
+    return files
+
+
 def load_workspace_commands(home: Optional[str] = None) -> Dict[str, Dict[str, str]]:
     """The agent's skills and commands as an OpenCode ``command`` map.
 
@@ -918,29 +944,9 @@ def load_workspace_commands(home: Optional[str] = None) -> Dict[str, Dict[str, s
     are skipped rather than sanitised, so a resolved name is always exactly
     what the operator typed.
     """
-    base = os.path.join(home or _AGENT_HOME, ".claude")
     commands: Dict[str, Dict[str, str]] = {}
-    commands_dir = os.path.join(base, "commands")
-    skills_dir = os.path.join(base, "skills")
-    try:
-        command_files = sorted(os.listdir(commands_dir))
-    except OSError:
-        command_files = []
-    for filename in command_files:
-        name, ext = os.path.splitext(filename)
-        if ext != ".md" or not _COMMAND_NAME_RE.match(name):
-            continue
-        entry = _command_entry(os.path.join(commands_dir, filename))
-        if entry:
-            commands[name] = entry
-    try:
-        skill_names = sorted(os.listdir(skills_dir))
-    except OSError:
-        skill_names = []
-    for name in skill_names:
-        if not _COMMAND_NAME_RE.match(name):
-            continue
-        entry = _command_entry(os.path.join(skills_dir, name, "SKILL.md"))
+    for name, path in _workspace_command_files(home):
+        entry = _command_entry(path)
         if entry:
             commands[name] = entry
     return commands
@@ -961,6 +967,45 @@ def shell_line_commands(home: Optional[str] = None) -> List[str]:
         name for name, entry in load_workspace_commands(home).items()
         if opencode_authority.command_holds_shell_line(entry.get("template", ""), "")
     )
+
+
+#: ``/health`` is polled and unauthenticated, so the count it reports
+#: (:func:`shell_line_count`) reads at most this many skill and command files,
+#: and this many bytes in all; past either it is unknown (``None``).
+SHELL_LINE_COUNT_MAX_FILES = 500
+SHELL_LINE_COUNT_MAX_BYTES = 8 << 20
+#: The last count, with the size, change time and inode of every file it read:
+#: a poll that finds them all unchanged reads none of them again.
+_shell_line_count_cache: Dict[str, object] = {}
+
+
+def shell_line_count(home: Optional[str] = None) -> Optional[int]:
+    """How many of the agent's commands :func:`shell_line_commands` names, for
+    ``/health``: ``None`` past :data:`SHELL_LINE_COUNT_MAX_FILES` or
+    :data:`SHELL_LINE_COUNT_MAX_BYTES`, and the last count while no file has
+    changed (trinity-enterprise#1382)."""
+    files = _workspace_command_files(home)
+    if len(files) > SHELL_LINE_COUNT_MAX_FILES:
+        return None
+    seen = []
+    total = 0
+    for _name, path in files:
+        try:
+            st = os.stat(path)
+        except OSError:
+            seen.append((path, None))
+            continue
+        total += st.st_size
+        if total > SHELL_LINE_COUNT_MAX_BYTES:
+            return None
+        seen.append((path, (st.st_size, st.st_mtime_ns, st.st_ino)))
+    key = tuple(seen)
+    if _shell_line_count_cache.get("key") == key:
+        return _shell_line_count_cache["count"]  # type: ignore[return-value]
+    count = len(shell_line_commands(home))
+    _shell_line_count_cache.clear()
+    _shell_line_count_cache.update(key=key, count=count)
+    return count
 
 
 def split_slash_command(prompt: Optional[str]) -> Optional[Tuple[str, str]]:
