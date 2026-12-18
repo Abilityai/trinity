@@ -39,7 +39,7 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_4281_schedule_take_over import (  # noqa: E402,F401 — fixtures + harness
-    BODY, _land_a_take_over_inside, _person, audit, call, client, code_of, sql,
+    BODY, _globals_of, _land_a_take_over_inside, _person, audit, call, client, code_of, sql,
     created, encryption_key, read, stored, take_over, world,
 )
 
@@ -232,10 +232,11 @@ def test_a_creators_switch_authorized_before_a_take_over_cannot_land_after_it(cl
     """#4281's rule for the creator's other writes, kept for the switch the
     update route now makes: bound to the creator it authorized."""
     sid = created(client, world)
-    import db.schedules.crud as crud
 
-    fired = _land_a_take_over_inside(monkeypatch, crud, "utc_now_iso", world, sid,
-                                     "switch_schedule")
+    # The live module dict, not `import db.schedules.crud`: after a test that
+    # evicts `sys.modules` (test_1595) that names a module `db` does not use.
+    fired = _land_a_take_over_inside(monkeypatch, _globals_of("switch_schedule"), "utc_now_iso",
+                                     world, sid, "switch_schedule")
 
     resp = call(client, world, "mate", "PUT", f"/{sid}", json={"enabled": False})
 
@@ -433,17 +434,17 @@ def test_two_stops_of_the_same_webhook_stop_it_once(client, world, monkeypatch):
     """Another switch off stops the webhook between this call's read and its
     write: this call then changes nothing and says so, so the stop is one
     audit row and one notice, not two."""
-    import db.schedules.crud as crud
+    live = _globals_of("switch_schedule")   # not `import db.schedules.crud`: see _globals_of
     sid, _ = _with_webhook(client, world)
     call(client, world, "mate", "PUT", f"/{sid}", json={"enabled": False})
-    original = crud.utc_now_iso
+    original = live["utc_now_iso"]
 
     def the_other_stop_lands_first():
         if sys._getframe(1).f_code.co_name == "switch_schedule":
             sql("UPDATE agent_schedules SET webhook_enabled = 0 WHERE id = :sid", sid=sid)
         return original()
 
-    monkeypatch.setattr(crud, "utc_now_iso", the_other_stop_lands_first)
+    monkeypatch.setitem(live, "utc_now_iso", the_other_stop_lands_first)
     outcome = db.switch_schedule(sid, False, actor_id=world.owner.id)
 
     assert (outcome["outcome"], outcome["webhook_stopped"]) == ("unchanged", False)
