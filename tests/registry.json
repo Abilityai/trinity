@@ -11702,6 +11702,17 @@
       "description": "ent#1597: private module tests (credential switcher)."
     },
     {
+      "file": "../src/backend/enterprise/tests/test_ent1597_seam_absent.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-18",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "ent#1597: private module tests (public seam absent)."
+    },
+    {
       "file": "../src/backend/enterprise/tests/test_ent1597_router.py",
       "feature": "abilityai/trinity-enterprise#1597",
       "added": "2026-12-17",
