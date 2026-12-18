@@ -12,7 +12,8 @@
  *   - Remove asks first, restates the consequence, and sends the list without
  *     that entry only on confirm;
  *   - a save the running agent did not take reports the restart it waits for;
- *   - a runtime with no guardrail hooks, and an image from before the check,
+ *   - a runtime that does not run the turn guard (no guardrail hooks, or
+ *     OpenCode, whose bridge leaves it out), and an image from before the check,
  *     each say that the list has no effect there.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
