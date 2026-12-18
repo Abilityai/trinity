@@ -115,6 +115,7 @@ def _load_monitoring_router():
     _deps.require_admin = lambda: None
     _deps.AuthorizedAgentByName = str
     _deps.OwnedAgentByName = str
+    _deps.agent_principal_name = lambda _user: None
     _deps.get_authorized_agent = lambda: None
 
     _agent_svc = types.ModuleType("services.agent_service")

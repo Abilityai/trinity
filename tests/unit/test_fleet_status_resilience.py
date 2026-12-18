@@ -79,13 +79,15 @@ def _load_monitoring_router():
         types.SimpleNamespace(get_all_circuit_states=MagicMock(return_value={})),
     )
 
-    # `dependencies` imports the world; stub the three names monitoring uses.
+    # `dependencies` imports the world; stub the names monitoring uses.
     sys.modules.setdefault(
         "dependencies",
         types.SimpleNamespace(
             get_current_user=MagicMock(),
             require_admin=MagicMock(),
             AuthorizedAgentByName=str,  # FastAPI annotation placeholder
+            OwnedAgentByName=str,  # MON-002 maintenance routes
+            agent_principal_name=MagicMock(return_value=None),
         ),
     )
 

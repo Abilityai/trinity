@@ -363,6 +363,24 @@
   - `mailbox_depth` intentionally NOT emitted — no agent-side mailbox until the actor model (#945); backend derives queue depth from `CapacityManager`.
   - Back-compat: existing `/health` keys unchanged; new keys additive.
 
+### 12.8b Monitoring Maintenance Window (MON-002)
+- **Status**: ✅ Implemented (2026-12-08)
+- **Requirement ID**: MON-002
+- **Description**: A per-agent alert silence, so a planned restart or redeploy does not raise health notifications. Before this, every planned restart produced a burst of "Agent X crashed / is critical / is degraded / has critical CPU usage" notifications, each followed by "Agent X recovered" about 30 s later.
+- **API**:
+  - `PUT /api/monitoring/agents/{agent_name}/maintenance`, body `{"minutes": 1..240, "reason": "1..200 chars"}` → 200 `{"agent_name", "until" (ISO-Z), "reason", "set_by"}`. Calling it again replaces the window (extend or shorten).
+  - `DELETE /api/monitoring/agents/{agent_name}/maintenance` → 200 `{"agent_name", "ended": bool}`. Idempotent (`ended: false` when no window was open).
+  - `GET /api/monitoring/maintenance` → `{"windows": [{"agent_name", "until", "reason", "set_by"}]}`: the active windows for agents the caller can access.
+  - PUT and DELETE are owner tier (`OwnedAgentByName`): silencing an agent's alerts is configuration. An agent key may set a window only for itself or an agent it spawned (the trinity-enterprise#629 manage reach; a permission edge is "may call", never "may manage"). GET is `get_current_user` filtered to the caller's accessible agents. 503 when the window store (Redis) is unreachable.
+- **Storage**: transient Redis keys with a TTL equal to the window (`trinity:monitoring:maintenance:<agent>`), shared by every worker; no schema change.
+- **Effect**: while a window is open, `MonitoringAlertService` creates no notification for that agent: degradation, stopped/crashed/OOM, high restart count, resource critical, heartbeat lost, heartbeat recovered, recovery. Health checks are still recorded, and each suppression is logged at info level with a running count. No notification row means no attention event downstream.
+- **Exit**: the status transitions happened inside the window, so the "previous == current" rule alone would never alert an agent that is still unhealthy afterwards. A suppression marker (`trinity:monitoring:maintenance-suppressed:<agent>`, 7-day TTL) records that something was silenced. On the first evaluation after the window ends: still worse than healthy → ONE degradation alert, as if from healthy; healthy → the marker is cleared silently.
+- **Fail open**: an unreadable window store means "no window", so alerts fire exactly as before. Suppression never happens because state is unreadable.
+- **Planned restarts**: the platform's own cold restart (`lifecycle.restart_agent_internal`, used by the restart routes and fleet restart), and the recreate path (`lifecycle.recreate_container_with_updated_config`, when the old container is running: config or image drift on start, and any in-place update that recreates through it) open a window for that agent before the stop, through one helper (`monitoring_maintenance.open_planned_restart_window`). Length: `PLANNED_RESTART_WINDOW_SECONDS` (default 600; 0 disables). A longer window that is already open is kept. The helper never raises: a failure is logged and the restart goes ahead. Deploy-local (`deploy.py`) is deliberately not wired: it creates a new versioned agent and leaves the previous version stopped, which is a retirement, not a restart, so a window would only postpone that agent's alerts.
+- **Not suppressed**: the event-dispatch and caller-wake budget alerts (`alert_event_dispatch_budget_exhausted`, `alert_caller_wake_budget_exhausted`). They report a looping subscription or delegation, not a health symptom of a restart.
+- **MCP**: none. Windows are set by deploy tooling and the platform's own restart paths.
+- **Flow**: `docs/memory/feature-flows/agent-monitoring.md` (Maintenance windows)
+
 ### 12.9 Cleanup Service for Stuck Resources
 - **Status**: ✅ Implemented (Updated 2026-09-22, Issue #2944)
 - **Requirement ID**: CLEANUP-001

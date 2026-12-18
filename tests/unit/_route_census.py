@@ -996,6 +996,22 @@ AGENT_CALLABLE_ANY: Dict[str, Tuple[str, str, str]] = {
     "routers/notifications.py::create_notification": (
         "POST /api/notifications", "an agent raises a notification; agent name comes from its key (NOTIF-001)",
         _SIB_FROM_KEY),
+    # MON-002: maintenance windows. An agent may silence its own health alerts around a
+    # restart it performs itself (or one of an agent it spawned); the owner tier applies.
+    "routers/monitoring.py::set_maintenance_window": (
+        "PUT /api/monitoring/agents/{agent_name}/maintenance",
+        "owner tier (OwnedAgentByName): a bounded (<= 240 min) silence of the agent's own health "
+        "notifications around a planned restart; health checks are still recorded (MON-002)",
+        _SIB_MANAGE),
+    "routers/monitoring.py::end_maintenance_window": (
+        "DELETE /api/monitoring/agents/{agent_name}/maintenance",
+        "owner tier (OwnedAgentByName): ends a silence early, which only restores alerting (MON-002)",
+        _SIB_MANAGE),
+    "routers/monitoring.py::list_maintenance_windows": (
+        "GET /api/monitoring/maintenance",
+        "a read of active windows (agent name, end, reason, who set it), filtered to the caller's "
+        "accessible agents (get_accessible_agents; an agent key sees its reach) (MON-002)",
+        _SIB_READ),
     # MCP schedule tools — the agent's own use; autonomy (person-only) bounds cron firing.
     "routers/schedules.py::create_schedule": (
         "POST /api/agents/{name}/schedules", "MCP create_schedule; unattended firing is gated by autonomy",
