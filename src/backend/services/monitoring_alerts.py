@@ -265,6 +265,15 @@ class MonitoringAlertService:
         if _filtered_websocket_manager:
             await _filtered_websocket_manager.broadcast_filtered(event)
 
+        # #4962: every monitoring notification passes here once — wake whoever
+        # watches this agent. Not agent-originated: monitoring raised it about
+        # the agent.
+        from services import event_dispatch_service
+        event_dispatch_service.spawn_attention_event(
+            notification.agent_name, event_dispatch_service.NOTIFICATION_SENT_EVENT,
+            event_dispatch_service.notification_event_payload(notification),
+            agent_originated=False)
+
     # =========================================================================
     # Specific Alert Types
     # =========================================================================
