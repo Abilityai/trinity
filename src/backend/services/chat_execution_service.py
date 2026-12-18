@@ -68,8 +68,13 @@ from services.task_execution_service import (
 from services.execution_classification import (
     _extract_agent_error as _extract_switch_error,
     classify_switch_failure,
+    is_model_source_refusal_response,
     is_turn_check_unavailable_response,
     is_turn_refusal,
+)
+from services import model_source_provider  # ent#1597
+from services.failure_classifier import (
+    is_model_source_refusal as failure_classifier_is_model_source_refusal,
 )
 from services.capacity_manager import (
     CapacityFull,
@@ -785,10 +790,18 @@ def _classify_agent_http_failure(
     ``response`` is the agent's HTTP response, for the typed body: a refusal is
     read from ``error_code: "turn_refused"`` only (ent#978 item 3), never from
     the 403 alone."""
-    from services.failure_classifier import is_model_rejection, is_prompt_too_long
+    from services.failure_classifier import (
+        is_model_rejection,
+        is_model_source_refusal,
+        is_prompt_too_long,
+    )
 
     if agent_status_code is None:
         return TaskExecutionErrorCode.NETWORK
+    # trinity-enterprise#1597: a managed model source refused the call, on any
+    # status — before the 503 → AUTH and 429 → BILLING rules.
+    if is_model_source_refusal(error_msg) or is_model_source_refusal_response(response):
+        return TaskExecutionErrorCode.MODEL_SOURCE_REFUSED
     if is_model_rejection(error_msg):
         return TaskExecutionErrorCode.MODEL_UNSUPPORTED
     if is_turn_refusal(response):
@@ -862,6 +875,14 @@ async def _apply_sub003_autoswitch(
     # runtime's own sentence as a 400, the status the agent itself answers.
     if code.value == TaskExecutionErrorCode.MODEL_UNSUPPORTED.value:
         raise ChatDispatchError(400, error_msg, headers=code_headers)
+
+    # trinity-enterprise#1597: a managed model source refused the call. The
+    # same 400 the agent answers, in the provider's words, never a walk.
+    if code.value == TaskExecutionErrorCode.MODEL_SOURCE_REFUSED.value:
+        raise ChatDispatchError(
+            400, model_source_provider.refusal_sentence(
+                model_source_provider.refusal_row_text(name, error_msg)),
+            headers=code_headers)
 
     # ent#926: the agent refused this turn for who it is for. Its own sentence,
     # as the 403 it is; a 503 would tell every caller to retry a refusal.
@@ -989,6 +1010,13 @@ async def _finalize_http_failure(
     """httpx failure finalizer: #1332 read-before-close mirroring + #678 salvage
     onto the FAILED row + SUB-003 auto-switch. Always raises."""
     error_msg, agent_status_code, partial_metadata = _parse_agent_http_error(e, name)
+    # trinity-enterprise#1597: the row stores a managed model source's refusal
+    # tagged, in the provider's words, at once for every code (ruling T-9).
+    if agent_status_code is not None and (
+        is_model_source_refusal_response(getattr(e, "response", None))
+        or failure_classifier_is_model_source_refusal(error_msg)
+    ):
+        error_msg = model_source_provider.refusal_row_text(name, error_msg)
     # #3470: the walk's trail for the FAILED row and the activity (which
     # credentials were tried). Kept OUT of `error_msg` itself: the classifier
     # and the client-facing wording below read the agent's own text, and the
@@ -2835,6 +2863,13 @@ def _map_task_failure(name, result, *, idem):
             _detail = (f"{result.error} (execution {_eid})"
                        if isinstance(_eid, str) and _eid else result.error)
             raise ChatDispatchError(504, _detail, headers=code_headers)
+        elif getattr(getattr(result, "error_code", None), "value", None) == (
+            TaskExecutionErrorCode.MODEL_SOURCE_REFUSED.value
+        ):
+            # trinity-enterprise#1597: same 400 as the /chat path.
+            raise ChatDispatchError(
+                400, model_source_provider.refusal_sentence(result.error or ""),
+                headers=code_headers)
         elif getattr(getattr(result, "error_code", None), "value", None) == (
             TaskExecutionErrorCode.MODEL_UNSUPPORTED.value
         ):
