@@ -1,6 +1,40 @@
 {
   "test_files": [
     {
+      "file": "unit/test_ent1770_platform_git_no_hooks.py",
+      "feature": "abilityai/trinity-enterprise#1770",
+      "added": "2026-12-18",
+      "categories": [
+        "agent-server",
+        "git",
+        "unit"
+      ],
+      "description": "The git the agent server runs on the agent's behalf runs no hook, with every client-side hook installed in a work-tree folder that core.hooksPath names and the inherited environment naming it too (GIT_CONFIG_PARAMETERS): a run_registered child, the auto-sync cycle (commit, fetch, rebase over a foreign push, lease push), the scheduled pull, reset-to-main, the Sync button (normal, pull_first, force_push) and the Pull button (clean, stash_reapply, force_reset), all on real repositories; a recorder shows every git argv of the operator endpoints, conflict and stash-restore branches included, carries -c core.hooksPath=/dev/null. startup.sh's GitHub block runs its git with no hook, and the agent server starts with the plain git, so a turn keeps the repository's hooks. A control commit without the option runs the hooks."
+    },
+    {
+      "file": "unit/test_ent1770_git_no_hooks_guard.py",
+      "feature": "abilityai/trinity-enterprise#1770",
+      "added": "2026-12-18",
+      "categories": [
+        "agent-server",
+        "backend",
+        "git",
+        "unit"
+      ],
+      "description": "Source guard over every tree where the platform runs git: every git argv in the base image's Python carries GIT_NO_HOOKS or goes to run_registered; startup.sh runs its git only inside its git shell function's window and never steps around it; every git command the backend builds carries core.hooksPath=/dev/null, is a no-hook form, runs from a function that passes GIT_NO_HOOKS_ENV to every container exec, or runs as the backend's own child process. Each no-hook form is run against a repository with every client-side hook installed and must run none."
+    },
+    {
+      "file": "unit/test_ent1770_backend_git_no_hooks.py",
+      "feature": "abilityai/trinity-enterprise#1770",
+      "added": "2026-12-18",
+      "categories": [
+        "backend",
+        "git",
+        "unit"
+      ],
+      "description": "The git the backend runs inside an agent runs no hook: enabling GitHub sync (init, first commit, push, working branch), the bind-to-your-repository push, the Push and start untrack sweeps, the injected-skill untrack and a script playbook's commit read. Each command is split as the Docker client splits it and run for real on a local repository whose core.hooksPath names a work-tree folder holding every client-side hook, with the container environment naming that folder too (GIT_CONFIG_PARAMETERS); a control commit shows the hooks are live."
+    },
+    {
       "file": "unit/test_ent1387_opencode_real_binary.py",
       "feature": "abilityai/trinity-enterprise#1387",
       "added": "2026-12-17",

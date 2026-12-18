@@ -24,7 +24,7 @@ from fastapi.responses import JSONResponse
 
 from ..models import GitSyncRequest, GitPullRequest
 from ..utils.git_conflict import classify_conflict
-from ..utils.registered_run import GIT_NO_AUTO_MAINTENANCE, run_registered
+from ..utils.registered_run import GIT_NO_AUTO_MAINTENANCE, GIT_NO_HOOKS, run_registered
 from .files import _read_persistent_state
 from .snapshot import build_snapshot, restore_from_tar
 
@@ -2392,7 +2392,7 @@ async def sync_to_github(request: GitSyncRequest):
     try:
         # Get current branch
         branch_result = subprocess.run(
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            ["git", *GIT_NO_HOOKS, "rev-parse", "--abbrev-ref", "HEAD"],
             capture_output=True,
             text=True,
             cwd=str(home_dir),
@@ -2404,7 +2404,7 @@ async def sync_to_github(request: GitSyncRequest):
         if strategy == "pull_first":
             # Fetch first
             fetch_result = subprocess.run(
-                ["git", *GIT_NO_AUTO_MAINTENANCE, "fetch", "origin"],
+                ["git", *GIT_NO_HOOKS, *GIT_NO_AUTO_MAINTENANCE, "fetch", "origin"],
                 capture_output=True,
                 text=True,
                 cwd=str(home_dir),
@@ -2420,7 +2420,7 @@ async def sync_to_github(request: GitSyncRequest):
 
             # Check if we're behind
             behind_result = subprocess.run(
-                ["git", "rev-list", "--count", f"HEAD..origin/{pull_branch}"],
+                ["git", *GIT_NO_HOOKS, "rev-list", "--count", f"HEAD..origin/{pull_branch}"],
                 capture_output=True,
                 text=True,
                 cwd=str(home_dir),
@@ -2431,7 +2431,7 @@ async def sync_to_github(request: GitSyncRequest):
             if commits_behind > 0:
                 # Stash local changes before pull
                 status_check = subprocess.run(
-                    ["git", "status", "--porcelain"],
+                    ["git", *GIT_NO_HOOKS, "status", "--porcelain"],
                     capture_output=True,
                     text=True,
                     cwd=str(home_dir),
@@ -2441,7 +2441,7 @@ async def sync_to_github(request: GitSyncRequest):
 
                 if has_changes:
                     stash_result = subprocess.run(
-                        ["git", "stash", "push", "-m", "Trinity auto-stash before sync"],
+                        ["git", *GIT_NO_HOOKS, "stash", "push", "-m", "Trinity auto-stash before sync"],
                         capture_output=True,
                         text=True,
                         cwd=str(home_dir),
@@ -2453,7 +2453,7 @@ async def sync_to_github(request: GitSyncRequest):
 
                 # Pull with rebase (from upstream branch, not working branch)
                 pull_result = subprocess.run(
-                    ["git", *GIT_NO_AUTO_MAINTENANCE, "pull", "--rebase", "origin", pull_branch],
+                    ["git", *GIT_NO_HOOKS, *GIT_NO_AUTO_MAINTENANCE, "pull", "--rebase", "origin", pull_branch],
                     capture_output=True,
                     text=True,
                     cwd=str(home_dir),
@@ -2461,9 +2461,9 @@ async def sync_to_github(request: GitSyncRequest):
                 )
 
                 if pull_result.returncode != 0:
-                    subprocess.run(["git", *GIT_NO_AUTO_MAINTENANCE, "rebase", "--abort"], cwd=str(home_dir), timeout=10, capture_output=True)
+                    subprocess.run(["git", *GIT_NO_HOOKS, *GIT_NO_AUTO_MAINTENANCE, "rebase", "--abort"], cwd=str(home_dir), timeout=10, capture_output=True)
                     if stash_created:
-                        subprocess.run(["git", "stash", "pop"], cwd=str(home_dir), timeout=30, capture_output=True)
+                        subprocess.run(["git", *GIT_NO_HOOKS, "stash", "pop"], cwd=str(home_dir), timeout=30, capture_output=True)
                     return _conflict_response(
                         status_code=409,
                         detail=f"Pull failed during sync: {pull_result.stderr}",
@@ -2476,7 +2476,7 @@ async def sync_to_github(request: GitSyncRequest):
                 # Reapply stash
                 if stash_created:
                     pop_result = subprocess.run(
-                        ["git", "stash", "pop"],
+                        ["git", *GIT_NO_HOOKS, "stash", "pop"],
                         capture_output=True,
                         text=True,
                         cwd=str(home_dir),
@@ -2491,7 +2491,7 @@ async def sync_to_github(request: GitSyncRequest):
             # `--` ends option parsing, so an element like `-f` is a pathspec,
             # never an option that force-stages an ignored file (ent#1117).
             add_result = subprocess.run(
-                ["git", "add", "--", *request.paths],
+                ["git", *GIT_NO_HOOKS, "add", "--", *request.paths],
                 capture_output=True,
                 text=True,
                 cwd=str(home_dir),
@@ -2502,7 +2502,7 @@ async def sync_to_github(request: GitSyncRequest):
         else:
             # Stage all changes
             add_result = subprocess.run(
-                ["git", "add", "-A"],
+                ["git", *GIT_NO_HOOKS, "add", "-A"],
                 capture_output=True,
                 text=True,
                 cwd=str(home_dir),
@@ -2517,7 +2517,7 @@ async def sync_to_github(request: GitSyncRequest):
 
         # Check if there's anything to commit
         status_result = subprocess.run(
-            ["git", "status", "--porcelain"],
+            ["git", *GIT_NO_HOOKS, "status", "--porcelain"],
             capture_output=True,
             text=True,
             cwd=str(home_dir),
@@ -2537,7 +2537,7 @@ async def sync_to_github(request: GitSyncRequest):
         # 2. Create commit
         commit_message = request.message or f"Trinity sync: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
         commit_result = subprocess.run(
-            ["git", *GIT_NO_AUTO_MAINTENANCE, "commit", "-m", commit_message],
+            ["git", *GIT_NO_HOOKS, *GIT_NO_AUTO_MAINTENANCE, "commit", "-m", commit_message],
             capture_output=True,
             text=True,
             cwd=str(home_dir),
@@ -2548,7 +2548,7 @@ async def sync_to_github(request: GitSyncRequest):
 
         # Get the commit SHA
         sha_result = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
+            ["git", *GIT_NO_HOOKS, "rev-parse", "HEAD"],
             capture_output=True,
             text=True,
             cwd=str(home_dir),
@@ -2565,7 +2565,7 @@ async def sync_to_github(request: GitSyncRequest):
             # than silently clobbering the peer's state (2026-04-17
             # alpaca incident).
             lease_sha = _read_last_remote_sha(current_branch)
-            push_cmd: list[str] = ["git", "push"]
+            push_cmd: list[str] = ["git", *GIT_NO_HOOKS, "push"]
             if lease_sha:
                 push_cmd.append(f"--force-with-lease={current_branch}:{lease_sha}")
             else:
@@ -2608,7 +2608,7 @@ async def sync_to_github(request: GitSyncRequest):
         else:
             # Normal push or pull_first (after pull, should be safe to push)
             push_result = subprocess.run(
-                ["git", "push", "-u", "origin", current_branch],
+                ["git", *GIT_NO_HOOKS, "push", "-u", "origin", current_branch],
                 capture_output=True,
                 text=True,
                 cwd=str(home_dir),
@@ -2620,7 +2620,7 @@ async def sync_to_github(request: GitSyncRequest):
                 stderr_lower = stderr.lower()
                 if "has no upstream branch" in stderr_lower:
                     upstream_result = subprocess.run(
-                        ["git", "push", "--set-upstream", "origin", current_branch],
+                        ["git", *GIT_NO_HOOKS, "push", "--set-upstream", "origin", current_branch],
                         capture_output=True,
                         text=True,
                         cwd=str(home_dir),
@@ -2685,7 +2685,7 @@ async def get_git_log(limit: int = 10):
 
     try:
         log_result = subprocess.run(
-            ["git", "log", f"-{limit}", "--format=%H|%h|%s|%an|%ai"],
+            ["git", *GIT_NO_HOOKS, "log", f"-{limit}", "--format=%H|%h|%s|%an|%ai"],
             capture_output=True,
             text=True,
             cwd=str(home_dir),
@@ -2755,7 +2755,7 @@ async def pull_from_github(request: GitPullRequest = GitPullRequest()):
         # exits 1 for a detached HEAD and 128 for a real error; only the
         # former is a pin — an unreadable repo is not answered "pinned".
         attached = subprocess.run(
-            ["git", "symbolic-ref", "--short", "-q", "HEAD"],
+            ["git", *GIT_NO_HOOKS, "symbolic-ref", "--short", "-q", "HEAD"],
             capture_output=True,
             text=True,
             cwd=str(home_dir),
@@ -2767,7 +2767,7 @@ async def pull_from_github(request: GitPullRequest = GitPullRequest()):
 
         # Always fetch first to update remote refs
         fetch_result = subprocess.run(
-            ["git", *GIT_NO_AUTO_MAINTENANCE, "fetch", "origin"],
+            ["git", *GIT_NO_HOOKS, *GIT_NO_AUTO_MAINTENANCE, "fetch", "origin"],
             capture_output=True,
             text=True,
             cwd=str(home_dir),
@@ -2778,7 +2778,7 @@ async def pull_from_github(request: GitPullRequest = GitPullRequest()):
 
         # Get current branch
         branch_result = subprocess.run(
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            ["git", *GIT_NO_HOOKS, "rev-parse", "--abbrev-ref", "HEAD"],
             capture_output=True,
             text=True,
             cwd=str(home_dir),
@@ -2791,7 +2791,7 @@ async def pull_from_github(request: GitPullRequest = GitPullRequest()):
 
         # Check for local uncommitted changes
         status_result = subprocess.run(
-            ["git", "status", "--porcelain"],
+            ["git", *GIT_NO_HOOKS, "status", "--porcelain"],
             capture_output=True,
             text=True,
             cwd=str(home_dir),
@@ -2803,7 +2803,7 @@ async def pull_from_github(request: GitPullRequest = GitPullRequest()):
         if strategy == "force_reset":
             # Discard all local changes and reset to remote
             reset_result = subprocess.run(
-                ["git", "reset", "--hard", f"origin/{pull_branch}"],
+                ["git", *GIT_NO_HOOKS, "reset", "--hard", f"origin/{pull_branch}"],
                 capture_output=True,
                 text=True,
                 cwd=str(home_dir),
@@ -2814,7 +2814,7 @@ async def pull_from_github(request: GitPullRequest = GitPullRequest()):
 
             # Clean untracked files too
             subprocess.run(
-                ["git", "clean", "-fd"],
+                ["git", *GIT_NO_HOOKS, "clean", "-fd"],
                 capture_output=True,
                 text=True,
                 cwd=str(home_dir),
@@ -2835,7 +2835,7 @@ async def pull_from_github(request: GitPullRequest = GitPullRequest()):
             # Stash local changes if any
             if has_local_changes:
                 stash_result = subprocess.run(
-                    ["git", "stash", "push", "-m", "Trinity auto-stash before pull"],
+                    ["git", *GIT_NO_HOOKS, "stash", "push", "-m", "Trinity auto-stash before pull"],
                     capture_output=True,
                     text=True,
                     cwd=str(home_dir),
@@ -2854,7 +2854,7 @@ async def pull_from_github(request: GitPullRequest = GitPullRequest()):
 
             # Pull with rebase (from upstream branch, not working branch)
             pull_result = subprocess.run(
-                ["git", *GIT_NO_AUTO_MAINTENANCE, "pull", "--rebase", "origin", pull_branch],
+                ["git", *GIT_NO_HOOKS, *GIT_NO_AUTO_MAINTENANCE, "pull", "--rebase", "origin", pull_branch],
                 capture_output=True,
                 text=True,
                 cwd=str(home_dir),
@@ -2863,11 +2863,11 @@ async def pull_from_github(request: GitPullRequest = GitPullRequest()):
 
             if pull_result.returncode != 0:
                 # Abort rebase if it failed
-                subprocess.run(["git", *GIT_NO_AUTO_MAINTENANCE, "rebase", "--abort"], cwd=str(home_dir), timeout=10, capture_output=True)
+                subprocess.run(["git", *GIT_NO_HOOKS, *GIT_NO_AUTO_MAINTENANCE, "rebase", "--abort"], cwd=str(home_dir), timeout=10, capture_output=True)
 
                 # Try to restore stash if we created one
                 if stash_created:
-                    subprocess.run(["git", "stash", "pop"], cwd=str(home_dir), timeout=30, capture_output=True)
+                    subprocess.run(["git", *GIT_NO_HOOKS, "stash", "pop"], cwd=str(home_dir), timeout=30, capture_output=True)
 
                 return _conflict_response(
                     status_code=409,
@@ -2881,7 +2881,7 @@ async def pull_from_github(request: GitPullRequest = GitPullRequest()):
             # Reapply stash if we created one
             if stash_created:
                 pop_result = subprocess.run(
-                    ["git", "stash", "pop"],
+                    ["git", *GIT_NO_HOOKS, "stash", "pop"],
                     capture_output=True,
                     text=True,
                     cwd=str(home_dir),
@@ -2902,7 +2902,7 @@ async def pull_from_github(request: GitPullRequest = GitPullRequest()):
         else:  # "clean" strategy (default)
             # Check if we're behind remote (using upstream branch)
             behind_result = subprocess.run(
-                ["git", "rev-list", "--count", f"HEAD..origin/{pull_branch}"],
+                ["git", *GIT_NO_HOOKS, "rev-list", "--count", f"HEAD..origin/{pull_branch}"],
                 capture_output=True,
                 text=True,
                 cwd=str(home_dir),
@@ -3021,7 +3021,7 @@ def _git(
     args: list[str], cwd: Path, timeout: int = 60
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["git", *GIT_NO_AUTO_MAINTENANCE, *args],  # #4001
+        ["git", *GIT_NO_HOOKS, *GIT_NO_AUTO_MAINTENANCE, *args],  # #4001
         cwd=str(cwd),
         capture_output=True,
         text=True,

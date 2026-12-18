@@ -1130,7 +1130,7 @@ def test_removed_is_reported_only_after_the_rm_actually_ran():
     gs = _gs()
     sw = _sweep()
     script = shlex.split(gs._build_rm_cached_ignored_command("/home/developer"))[2]
-    rm_at = script.index("git rm --cached")
+    rm_at = script.index(" rm --cached")
     report_at = script.index(sw._SWEEP_TAG_REMOVED)
     assert rm_at < report_at, (
         "the removed-paths report is emitted BEFORE the git rm — a failed sweep "

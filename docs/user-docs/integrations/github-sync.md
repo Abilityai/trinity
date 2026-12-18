@@ -119,6 +119,12 @@ One limit, reported rather than fixed: many default patterns are directory-form 
 
 When that happens, Trinity keeps the last committed copy in the commit. If there is no committed copy, or the committed copy itself registers `/opt/trinity/` hooks, it untracks the file instead. The file on the agent's disk is never touched, so the running agent keeps whatever it registers. The agent log names the reason and the keys, never a value.
 
+### Git hooks during Trinity's syncs
+
+Trinity's own git runs **no git hooks**. That covers the auto-sync cycle, the scheduled pull, **Sync**, **Pull**, the preserve-state reset, enabling GitHub sync, binding to your own repository, and the clone, fetch and push when the container starts. No hook runs from `.git/hooks`, from a `core.hooksPath` folder, from husky (`.husky/`), or from the pre-commit framework (`.pre-commit-config.yaml`).
+
+So lint, commit-message checks, pre-push tests and post-merge installs you set up as hooks do not run when Trinity syncs. They still run for git the agent runs in a chat or task, and for git you run in the agent's terminal. To check what an agent commits, run the check as a step of the agent's own work, or in CI on the repository.
+
 ### Sync health polling
 
 Trinity reads the git status of every git-enabled agent once a minute. Each read runs a `git fetch` inside the agent, so on a large fleet you can poll less often by setting `SYNC_HEALTH_POLL_INTERVAL_SECONDS` in the backend's `.env` (default `60`; see [Single-Server Deployment → `.env` reference](../guides/deploying/single-server.md#observability)). When an agent's consecutive sync failures reach three, an alert lands in the [Operating Room](../operations/operating-room.md#sync-health-alerts). When the failures are refused pushes, the alert is titled **Git token can't push**: the token can read the repository but not write to it, so the failures will not stop on their own. Give the token write access (fine-grained: **Contents: Read and write**; classic: the `repo` scope) or set a per-agent token that has it, and the next sync pushes everything that is waiting.
