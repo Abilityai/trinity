@@ -84,7 +84,7 @@ What it does not cover:
 - **Trinity's own MCP tools:** not scanned here, because some of them hand the agent a credential on purpose. That also leaves output such as an agent's container logs (`get_agent_logs`) unscanned.
 - **Another hook that also rewrites the output:** a hook the agent or a template adds in its own settings can bring the original back. The scanner's change is not final in that case.
 - **A scanner that cannot run in time** (30 seconds) or whose change Claude Code rejects: the original output goes through.
-- **Codex, Gemini and OpenCode agents:** these hooks run on Claude Code only.
+- **Codex and Gemini agents:** these hooks do not run there. On OpenCode agents the same scanner runs through a Trinity plugin, after the shell, file reads, searches, web fetches and MCP tools other than Trinity's own (see [How the Hooks Run](#how-the-hooks-run)).
 
 Trinity also redacts credentials again on the way out: in chat replies from Claude Code and Codex agents, and in stored execution logs on every runtime. That protects what leaves the agent, not what the model has already read.
 
@@ -92,7 +92,7 @@ Trinity also redacts credentials again on the way out: in chat replies from Clau
 
 When someone the agent is shared with is chatting with it, a `PreToolUse` hook on `Read`, `Grep`, `Glob`, `NotebookRead`, `Write`, `Edit`, `MultiEdit` and `NotebookEdit` holds the file tools to the paths that person could open in the [Files tab](agent-files.md), and the `Bash` tool is refused. The hook asks the platform whose turn is running; only an owner-tier turn (the owner, an admin, or work the owner set up) gets past an owner-tier path or the shell. If the platform cannot answer, the call is refused. What a shared person's turn may do is described in [Agent Sharing](../sharing-and-access/agent-sharing.md#what-the-agent-does-for-someone-you-share-it-with).
 
-Gemini CLI, Codex and OpenCode run no Claude Code hooks, so on those runtimes the agent refuses a shared person's turn before the CLI starts, with a message saying the owner can switch the agent to Claude Code.
+Gemini CLI and Codex run no Claude Code hooks, and OpenCode runs the guardrail hooks but not this one, so on those runtimes the agent refuses a shared person's turn before the CLI starts, with a message saying the owner can switch the agent to Claude Code.
 
 ### 5. Turn Limits
 
@@ -361,7 +361,7 @@ See [Backend API Docs](http://localhost:8000/docs) for full request/response sch
 - **Restart required** -- Guardrail changes require stopping and starting the agent; the bar at the top of Settings lists the pending save and restarts the agent for you. The rule for gated skills is the exception: it follows the agent's gates with no restart.
 - **Pattern matching** -- Bash deny-list uses regex patterns; creative command reformulation may evade detection. The patterns do not parse quotes, so text inside a quoted string or heredoc that reads like a command can be refused too.
 - **Built-in commands keep their shell lines** -- Claude Code's built-in commands and bundled skills still run their own fixed commands as they load, with no hook. Shell lines in your own and installed skills are off (see above).
-- **Claude Code only** -- The hooks apply to Claude Code. Codex honours read-only mode through its sandbox and OpenCode through its permissions; Gemini CLI turns are not covered. The turn limit applies to Claude Code, and on OpenCode to tasks only.
+- **Claude Code and OpenCode only** -- The hooks apply to Claude Code, and to OpenCode through a Trinity plugin ([How the Hooks Run](#how-the-hooks-run)); there a shared person's or a visitor's turn is refused before it runs. Codex honours read-only mode through its sandbox and OpenCode through its permissions; Gemini CLI turns are not covered. The turn limit applies to Claude Code, and on OpenCode to tasks only.
 - **Partial UI coverage** -- Settings › Guardrails manages tool access, turn limits and the visitor switch, and Settings › General the execution timeout; the extra deny lists are configured via the API.
 - **Allowed commands are checked on the command line only** -- What an allowed script does with its arguments, and what it loads from the folder it is started in, is yours to review (see [Before You Allow a Command](#before-you-allow-a-command)).
 

@@ -598,6 +598,32 @@ def test_the_not_loaded_message_claims_only_what_always_holds():
     assert f'fails with "{expected}"' in guide
 
 
+# A sentence in the user guide that says OpenCode runs no guardrail hooks: the
+# negation in the same clause as "OpenCode", or a Limitations entry headed as
+# Claude Code only. Release notes (`whats-new/`) say what was true then.
+_NO_HOOKS_ON_OPENCODE = re.compile(
+    r"OpenCode[^.,;]*?(?:\bruns? no\b|\bwithout the guardrail hooks\b|hooks run on Claude Code only)"
+    r"|\bno guardrail hooks on OpenCode\b"
+    r"|\*\*Claude Code only\*\* -- The hooks",
+    re.IGNORECASE,
+)
+
+
+def test_the_user_guide_says_opencode_runs_the_hooks():
+    """Every user doc agrees with the runtime coverage tables: OpenCode runs
+    the guardrail hooks through the guard plugin."""
+    docs = _HERE.parents[1] / "docs" / "user-docs"
+    found = [
+        f"{path.relative_to(docs)}: {match.group(0)}"
+        for path in sorted(docs.rglob("*.md"))
+        if "whats-new" not in path.parts
+        for match in _NO_HOOKS_ON_OPENCODE.finditer(path.read_text())
+    ]
+    assert found == []
+    for table in ("agents/agent-runtimes.md", "guides/keeping-agents-in-bounds.md"):
+        assert "| Yes, the same hooks through a Trinity plugin |" in (docs / table).read_text(), table
+
+
 def test_the_guard_event_ships_as_an_opencode_event(monkeypatch, tmp_path):
     """The spool record reaches the platform under its own runtime and hook:
     the forwarder used to call every OpenCode event `unknown`."""
