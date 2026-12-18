@@ -447,6 +447,21 @@ async def test_a_turn_that_denies_a_tool_installs_no_package_from_git(spawn, mon
 
 
 @pytest.mark.asyncio
+async def test_every_turn_gets_an_empty_npm_cache_inside_its_own_folder(spawn):
+    """trinity-enterprise#1387: a filled npm cache makes a slow-model turn
+    never end, so each turn's cache is its own and no `.env` value reaches it."""
+    runtime, s, _ = spawn
+    s.env_file.write_text("NPM_CONFIG_CACHE=/home/developer/.npm\n")
+    await _run(runtime)
+    env = s.last["env"]
+    assert [k for k in env if k.lower() == "npm_config_cache"] == ["npm_config_cache"]
+    assert env["npm_config_cache"] == os.path.join(s.last["turn_dir"], "npm-cache")
+    first = env["npm_config_cache"]
+    await _run(runtime)
+    assert s.last["env"]["npm_config_cache"] != first
+
+
+@pytest.mark.asyncio
 async def test_a_turn_that_denies_the_shell_gives_git_no_transport(spawn, monkeypatch):
     """No git call OpenCode makes on that turn reaches a remote, whatever the
     agent's git config or .env says."""
