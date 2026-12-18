@@ -333,6 +333,13 @@ def _edit_refused(view: "_ScheduleView", agent_name: str, schedule) -> HTTPExcep
     })
 
 
+def _switch_changed(outcome: dict) -> bool:
+    """A switch that changed something: the schedule's state, or only its
+    webhook, stopped on a schedule that was already off (trinity-enterprise#1623).
+    Either is an audit row, and a stop by someone else tells the creator."""
+    return outcome["outcome"] == "changed" or bool(outcome.get("webhook_stopped"))
+
+
 def _actor_person_id(current_user) -> Optional[int]:
     """Who switched or deleted it, as a person: the person an agent key acts
     for in their turn, else the caller (an agent key resolves to its owner)."""
@@ -878,7 +885,7 @@ async def update_schedule(
         if outcome["outcome"] == "refused":
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                                 detail="Cannot update schedule - access denied")
-        if outcome["outcome"] == "changed":
+        if _switch_changed(outcome):
             await _record_change(
                 "enabled" if switch_to else schedule_stop_notice.DISABLED, agent_name=name,
                 schedule_id=schedule_id, schedule_name=schedule.name, outcome=outcome,
@@ -995,7 +1002,8 @@ async def disable_schedule(
     """Disable a schedule. The body also says what tier its runs get (#4281).
 
     ent#1627: switching off a schedule someone else created stops its webhook
-    too, records who did it, and tells its creator."""
+    too, records who did it, and tells its creator; on a schedule already off
+    it stops the webhook alone, recorded and told the same way (ent#1623)."""
     schedule = db.get_schedule(schedule_id)
     if not schedule or schedule.agent_name != name:
         raise HTTPException(
@@ -1010,7 +1018,7 @@ async def disable_schedule(
     if outcome["outcome"] == "gone":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Schedule not found")
     schedule_tier_alerts.sync_for(name, schedule)  # #4281
-    if outcome["outcome"] == "changed":
+    if _switch_changed(outcome):
         await _record_change(
             schedule_stop_notice.DISABLED, agent_name=name, schedule_id=schedule_id,
             schedule_name=schedule.name, outcome=outcome, current_user=current_user,

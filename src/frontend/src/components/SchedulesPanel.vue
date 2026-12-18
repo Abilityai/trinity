@@ -769,6 +769,16 @@
 
               <!-- Destructive actions -->
               <div class="flex items-center gap-2 pt-1">
+                <!-- trinity-enterprise#1623: a schedule its creator switched off whose
+                     webhook is on; the switch would enable it, so this stops the webhook. -->
+                <BaseButton
+                  v-if="canTurnOffWebhook(schedule)"
+                  size="sm"
+                  variant="secondary"
+                  :disabled="wh(schedule).busy"
+                  data-testid="schedule-webhook-turn-off"
+                  @click="turnOffWebhook(schedule)"
+                >Turn off</BaseButton>
                 <button @click="rotateWebhook(schedule)" :disabled="wh(schedule).busy" class="text-xs px-2 py-1 rounded border border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700 dark:text-gray-300">Rotate URL</button>
                 <button @click="revokeWebhook(schedule)" :disabled="wh(schedule).busy" class="text-xs px-2 py-1 rounded border border-status-danger-300 dark:border-status-danger-700 text-status-danger-700 dark:text-status-danger-400 hover:bg-status-danger-50 dark:hover:bg-status-danger-900/20">Revoke</button>
                 <span class="text-[11px] text-gray-500 dark:text-gray-400">Rotating or revoking invalidates the old URL immediately.</span>
@@ -1279,6 +1289,42 @@ async function revokeWebhook(schedule) {
     schedule.webhook_enabled = false
   } catch (e) {
     s.error = e.response?.data?.detail || 'Failed to revoke webhook'
+  } finally {
+    s.busy = false
+  }
+}
+
+// trinity-enterprise#1623: the owner stops the webhook of a schedule its creator
+// already switched off. The disable route does it (the URL is kept, the creator
+// is told), so the owner has a stop short of revoking the URL or deleting it.
+function canTurnOffWebhook(schedule) {
+  return createdBySomeoneElse(schedule) && !schedule.enabled && wh(schedule).status?.webhook_enabled === true
+}
+
+function turnOffWebhook(schedule) {
+  confirmDialog.title = 'Turn off this webhook?'
+  confirmDialog.message = creatorLostAccess(schedule)
+    ? `“${schedule.name}” was created by ${creatorWords(schedule)}, who no longer has access to this agent. Its webhook stops and the URL is kept.`
+    : `“${schedule.name}” was created by ${creatorWords(schedule)}. Its webhook stops and the URL is kept. They will be told, and they can turn it back on by enabling the schedule.`
+  confirmDialog.confirmText = 'Turn off'
+  confirmDialog.variant = 'warning'
+  confirmDialog.confirmVariant = 'primary'
+  confirmDialog.onConfirm = () => stopWebhook(schedule)
+  confirmDialog.visible = true
+}
+
+async function stopWebhook(schedule) {
+  const s = webhookState[schedule.id]
+  s.busy = true; s.error = ''
+  try {
+    await axios.post(`/api/agents/${props.agentName}/schedules/${schedule.id}/disable`, {}, {
+      headers: authStore.authHeader
+    })
+    s.status = { ...s.status, webhook_enabled: false }
+    schedule.webhook_enabled = false
+    await loadSchedules()
+  } catch (e) {
+    s.error = apiErrorMessage(e, 'Failed to turn off the webhook')
   } finally {
     s.busy = false
   }

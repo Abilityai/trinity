@@ -648,7 +648,7 @@ export function createScheduleTools(
       description:
         FIRE_STATE_DESCRIPTION +
         "Enable or disable a schedule without deleting it. Disabled schedules won't run but preserve their configuration. " +
-        "Disabling a schedule another person created also stops its webhook, and that person is told. " +
+        "Disabling a schedule another person created also stops its webhook, even when the schedule is already disabled, and that person is told. " +
         "With an agent key, changing ANOTHER agent's schedule needs the schedule-management permission an instance admin grants; without it the call is refused with `schedule_management_not_permitted`. " +
         "Access control: agents can toggle schedules on self or permitted agents. An agent's own key " +
         "cannot toggle a schedule that delivers to someone other than its owner " +

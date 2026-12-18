@@ -221,3 +221,63 @@ describe('taking over a schedule that does not run', () => {
     w.unmount()
   })
 })
+
+// A schedule its creator switched off can keep its webhook on (a webhook-only
+// schedule). There the switch would enable it, so the owner's way to stop the
+// webhook, short of deleting the schedule or revoking its URL, is this button:
+// it calls the disable route, which stops the webhook and keeps the URL.
+describe('turning off the webhook of a schedule its creator switched off', () => {
+  const offWithWebhook = (over = {}) => schedule('a', { enabled: false, webhook_enabled: true, ...over })
+  const TURN_OFF = '[data-testid="schedule-webhook-turn-off"]'
+  async function openWebhook(w) {
+    const opener = rowOf(w, 'a').findAll('button').find((b) => /Webhook/.test(b.text()))
+    await opener.trigger('click')
+    await flush()
+  }
+
+  it('asks first, then stops the webhook through the disable route and says it is off', async () => {
+    lists = [[offWithWebhook()], [offWithWebhook({ webhook_enabled: false })]]
+    const w = mountPanel()
+    await flush()
+    await openWebhook(w)
+    const button = w.find(TURN_OFF)
+    expect(button.text()).toBe('Turn off')
+    await button.trigger('click')
+    await flush()
+    expect(dialogTitle()).toBe('Turn off this webhook?')
+    expect(dialogMessage()).toBe('“sched a” was created by Priya Quinn. Its webhook stops and the URL is kept. They will be told, and they can turn it back on by enabling the schedule.')
+    expect(posts(/\/disable$/)).toHaveLength(0)
+    await confirm()
+    await flush()
+    expect(posts(/\/disable$/).map(([u]) => u)).toEqual(['/api/agents/fin/schedules/a/disable'])
+    expect(w.find('[data-testid="schedule-webhook-paused"]').exists()).toBe(true)
+    expect(w.find(TURN_OFF).exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('promises no notice to a creator who no longer has access', async () => {
+    lists = [[offWithWebhook({ created_by_has_access: false })]]
+    const w = mountPanel()
+    await flush()
+    await openWebhook(w)
+    await w.find(TURN_OFF).trigger('click')
+    await flush()
+    expect(dialogMessage()).toBe('“sched a” was created by Priya Quinn, who no longer has access to this agent. Its webhook stops and the URL is kept.')
+    w.unmount()
+  })
+
+  it.each([
+    ['the schedule is on (its switch stops the webhook)', { enabled: true }, {}],
+    ['the caller created it', { created_by_you: true }, {}],
+    ['the webhook is already off', {}, { webhook_enabled: false }],
+    ['the caller is not at the owner tier', { created_by_you: true }, {}, { ownerTier: false }],
+  ])('is not offered when %s', async (_why, over, status, props = {}) => {
+    lists = [[offWithWebhook(over)]]
+    webhook = { ...webhook, ...status }
+    const w = mountPanel(props)
+    await flush()
+    await openWebhook(w)
+    expect(w.find(TURN_OFF).exists()).toBe(false)
+    w.unmount()
+  })
+})
