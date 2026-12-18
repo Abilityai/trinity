@@ -346,6 +346,18 @@ def test_an_edge_kept_without_access_waits_for_the_next_start(world, env):
     assert env.started == []
 
 
+def test_a_share_that_holds_waits_for_the_next_start_when_the_permission_is_gone(world, env):
+    # The owner still holds the share, so the rule gives this mount read-only,
+    # and the permission was removed while the consumer ran. The share the
+    # mount rests on has not ended: the mount is wider than the rule and
+    # waits for the consumer's next start, like any other such difference.
+    world.remove_agent_permission(CONSUMER, SOURCE)
+    env.boxes[CONSUMER] = _box(rw=True)
+    for now in (0.0, 60.0, 3600.0):
+        assert _tick(env, now)[CONSUMER] == "next_start"
+    assert env.started == []
+
+
 # --- what the sweep leaves alone ------------------------------------------------
 
 def test_a_consumer_holding_what_its_owner_may_hold_is_left_alone(world, env):
