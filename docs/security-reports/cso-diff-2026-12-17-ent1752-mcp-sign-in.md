@@ -35,7 +35,7 @@ Finding 2 needs a token to leak first, and the token is worth nothing at the API
 
 - Changed code proved by breaking it: 235 single-line breaks in the two halves, each red in the end; files restored from copies. Every one that survived a first pass got a test.
 - Pinned guards and the suites of the touched code, 690 files with CI's flags: 28,254 passed, 69 failed. An untouched copy of `dev` shows the same failures and some of its own, most of them because the copy has no `main` branch to compare with. One failing id is on the branch only, `test_ent689_readiness_gate.py::test_alembic_seed_matches_the_sqlite_track` with `alembic.op` unset: it passes alone and after every test file of this diff, and the diff touches no migration. An earlier run showed 21 tests red after one test of this diff, which left two replaced methods on the shared database object; fixed, and the same order is green.
-- The MCP server's suite: 878 passed. The official MCP client library signed in to the real MCP server and the real backend as processes, by three ways, and the token was refused at the API and on every other route tried.
+- The MCP server's suite: 1,960 passed (878 outside `src/tools/`, where the sign-in tests are, and 1,082 in it; the second half was first run on 2026-12-18). The official MCP client library signed in to the real MCP server and the real backend as processes, by three ways, and the token was refused at the API and on every other route tried.
 - Verifier: an independent fresh-context read that was given the code and the invariants, not the producer's conclusions.
 
 ## Coverage gaps

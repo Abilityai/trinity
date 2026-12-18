@@ -116,7 +116,7 @@
   "checks": {
     "mutations": "235 single-line breaks in the two halves, each red in the end; files restored from copies. Every one that survived a first pass got a test.",
     "pinned_guards_and_related_suites": "690 files with CI's flags: 28,254 passed, 69 failed. An untouched copy of `dev` shows the same failures and some of its own, most of them because the copy has no `main` branch to compare with. One failing id is on the branch only, `test_ent689_readiness_gate.py::test_alembic_seed_matches_the_sqlite_track` with `alembic.op` unset: it passes alone and after every test file of this diff, and the diff touches no migration. An earlier run showed 21 tests red after one test of this diff, which left two replaced methods on the shared database object; fixed, and the same order is green.",
-    "mcp_server_suite": "878 passed",
+    "mcp_server_suite": "1960 passed (878 outside src/tools, 1082 in it; the second half first run on 2026-12-18)",
     "end_to_end": "the official MCP client library against the real MCP server and the real backend as processes, three ways to sign in"
   },
   "filter_stats": {
