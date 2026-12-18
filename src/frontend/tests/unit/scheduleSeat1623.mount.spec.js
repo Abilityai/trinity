@@ -245,7 +245,7 @@ describe('turning off the webhook of a schedule its creator switched off', () =>
     await button.trigger('click')
     await flush()
     expect(dialogTitle()).toBe('Turn off this webhook?')
-    expect(dialogMessage()).toBe('“sched a” was created by Priya Quinn. Its webhook stops and the URL is kept. They will be told, and they can turn it back on by enabling the schedule.')
+    expect(dialogMessage()).toBe('“sched a” was created by Priya Quinn. Its webhook stops and the URL is kept. They will be told. Enabling the schedule turns the webhook back on and also starts its timed runs.')
     expect(posts(/\/disable$/)).toHaveLength(0)
     await confirm()
     await flush()

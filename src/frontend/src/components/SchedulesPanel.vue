@@ -1305,7 +1305,7 @@ function turnOffWebhook(schedule) {
   confirmDialog.title = 'Turn off this webhook?'
   confirmDialog.message = creatorLostAccess(schedule)
     ? `“${schedule.name}” was created by ${creatorWords(schedule)}, who no longer has access to this agent. Its webhook stops and the URL is kept.`
-    : `“${schedule.name}” was created by ${creatorWords(schedule)}. Its webhook stops and the URL is kept. They will be told, and they can turn it back on by enabling the schedule.`
+    : `“${schedule.name}” was created by ${creatorWords(schedule)}. Its webhook stops and the URL is kept. They will be told. Enabling the schedule turns the webhook back on and also starts its timed runs.`
   confirmDialog.confirmText = 'Turn off'
   confirmDialog.variant = 'warning'
   confirmDialog.confirmVariant = 'primary'

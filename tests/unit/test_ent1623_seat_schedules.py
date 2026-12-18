@@ -59,8 +59,17 @@ HEADER = "X-Trinity-Execution-Id"
 SEATED_REASON = ("Its runs have the access of the person who created it, through their seat on "
                  "this agent. If they lose the seat, or the owner turns seat reach off, its runs "
                  "get a shared person's access.")
-SEAT_REACH_OFF_ALERT = ("Seat reach is off on this agent, so {creator}'s schedules run with a shared "
-                        "person's access: no shell commands and no tools the owner added.")
+SEAT_SWITCH = ("Or turn “Seated people get the agent in full” back on in the agent's "
+               "Settings › Guardrails › Bounds › Manage rules.")
+# The operator's row for one schedule, word for word: "it" for one, "them" for more.
+SEAT_REACH_OFF_ALERT = ("Seat reach is off on this agent, so {creator}'s schedule runs with a shared "
+                        "person's access: no shell commands and no tools the owner added. "
+                        "Schedule: '{name}'. To give it the owner's access, the agent's owner can "
+                        "take it over. " + SEAT_SWITCH)
+LOST_ACCESS_ALERT = ("1 enabled schedule on {agent} created by {creator} does not run. Why: the "
+                     "person who created it no longer has access to this agent. Schedule: '{name}'. "
+                     "To run it again with the owner's access, the agent's owner can take it over. "
+                     "Or delete it.")
 
 
 def body(**extra):
@@ -299,13 +308,15 @@ def config_client(monkeypatch, client):
 
 def test_switching_seat_reach_off_alerts_once_and_on_again_clears(client, config_client, world, seats):
     seat(seats, world, world.mate)
-    sid = call(client, world, "mate", "POST", json=body()).json()["id"]
+    made = body()
+    sid = call(client, world, "mate", "POST", json=made).json()["id"]
     assert alerts(world) == []
     _put_guardrails(config_client, world, False)
     (row,) = alerts(world)
     assert context(row)["cause"] == "seat_reach_off"
     assert context(row)["schedule_ids"] == [sid]
-    assert row["question"].startswith(SEAT_REACH_OFF_ALERT.format(creator="Mate Shared"))
+    assert row["title"] == f"1 schedule on {world.agent} runs without the shell"
+    assert row["question"] == SEAT_REACH_OFF_ALERT.format(creator="Mate Shared", name=made["name"])
     _put_guardrails(config_client, world, False)                  # again: still one row
     assert len(alerts(world)) == 1
     _put_guardrails(config_client, world, True)                   # back on: the row ends
@@ -398,18 +409,114 @@ def test_a_suspended_creators_schedule_does_not_run(client, world, monkeypatch):
 
 
 def test_many_refused_runs_are_one_alert_and_access_back_runs_again(client, world, monkeypatch):
-    sid = call(client, world, "mate", "POST", json=body()).json()["id"]
+    made = body()
+    sid = call(client, world, "mate", "POST", json=made).json()["id"]
     _remove(world, "unshared")
     for _ in range(3):
         with pytest.raises(HTTPException):
             dispatch(world, _run_row(world, sid, "schedule"), monkeypatch)
-    assert len(alerts(world)) == 1
+    (row,) = alerts(world)
+    assert row["title"] == f"1 schedule on {world.agent} does not run"
+    assert row["question"] == LOST_ACCESS_ALERT.format(agent=world.agent, creator="Mate Shared",
+                                                       name=made["name"])
     db.share_agent(world.agent, world.owner.username, world.mate.username)
     eid = _run_row(world, sid, "schedule")
     assert dispatch(world, eid, monkeypatch)["status"] == "accepted"
     assert world.started == [eid]
     (row,) = alerts(world)                                         # a shared creator again
     assert context(row)["cause"] == tts.CREATOR_NOT_OWNER_TIER
+
+
+# The operator's row reads right for one schedule and for more: "it" and "them",
+# "runs" and "run". The texts for more are the ones shipped before; for each
+# cause, one schedule and two.
+_ONE = SimpleNamespace(name="a")
+_TWO = [SimpleNamespace(name="a"), SimpleNamespace(name="b")]
+_ALERT_TEXTS = [
+    (tts.CREATOR_LOST_ACCESS, [_ONE],
+     "1 schedule on ag does not run",
+     "1 enabled schedule on ag created by Mate does not run. Why: the person who created it no "
+     "longer has access to this agent. Schedule: 'a'. To run it again with the owner's access, "
+     "the agent's owner can take it over. Or delete it."),
+    (tts.CREATOR_LOST_ACCESS, _TWO,
+     "2 schedules on ag do not run",
+     "2 enabled schedules on ag created by Mate do not run. Why: the person who created them no "
+     "longer has access to this agent. Schedules: 'a', 'b'. To run them again with the owner's "
+     "access, the agent's owner can take them over. Or delete them."),
+    (tts.CREATOR_MISSING, [_ONE],
+     "1 schedule on ag does not run",
+     "1 enabled schedule on ag created by Mate does not run. Why: the account that created it no "
+     "longer exists. Schedule: 'a'. To run it again with the owner's access, the agent's owner "
+     "can take it over. Or delete it."),
+    (tts.CREATOR_MISSING, _TWO,
+     "2 schedules on ag do not run",
+     "2 enabled schedules on ag created by Mate do not run. Why: the account that created them no "
+     "longer exists. Schedules: 'a', 'b'. To run them again with the owner's access, the agent's "
+     "owner can take them over. Or delete them."),
+    (tts.CREATOR_NOT_OWNER_TIER, [_ONE],
+     "1 schedule on ag runs without the shell",
+     "1 enabled schedule on ag created by Mate runs with the access of a person the agent is "
+     "shared with: no shell commands and no tools the owner added. Why: the person who created "
+     "it is not this agent's owner or an admin. Schedule: 'a'. To give it the owner's access, "
+     "the agent's owner can take it over."),
+    (tts.CREATOR_NOT_OWNER_TIER, _TWO,
+     "2 schedules on ag run without the shell",
+     "2 enabled schedules on ag created by Mate run with the access of a person the agent is "
+     "shared with: no shell commands and no tools the owner added. Why: the person who created "
+     "them is not this agent's owner or an admin. Schedules: 'a', 'b'. To give them the owner's "
+     "access, the agent's owner can take them over."),
+    (tts.AGENT_HAS_NO_OWNER, [_ONE],
+     "1 schedule on ag runs without the shell",
+     "1 enabled schedule on ag created by Mate runs with the access of a person the agent is "
+     "shared with: no shell commands and no tools the owner added. Why: the agent has no owner "
+     "on record, so only an admin's schedules run with the owner's access. Schedule: 'a'. An "
+     "admin needs to restore the agent's owner."),
+    (tts.AGENT_HAS_NO_OWNER, _TWO,
+     "2 schedules on ag run without the shell",
+     "2 enabled schedules on ag created by Mate run with the access of a person the agent is "
+     "shared with: no shell commands and no tools the owner added. Why: the agent has no owner "
+     "on record, so only an admin's schedules run with the owner's access. Schedules: 'a', 'b'. "
+     "An admin needs to restore the agent's owner."),
+    (tts.SEAT_REACH_OFF, [_ONE],
+     "1 schedule on ag runs without the shell",
+     SEAT_REACH_OFF_ALERT.format(creator="Mate", name="a")),
+    (tts.SEAT_REACH_OFF, _TWO,
+     "2 schedules on ag run without the shell",
+     "Seat reach is off on this agent, so Mate's schedules run with a shared person's access: no "
+     "shell commands and no tools the owner added. Schedules: 'a', 'b'. To give them the owner's "
+     "access, the agent's owner can take them over. " + SEAT_SWITCH),
+    # A cause with no remedy of its own reads the fallback.
+    ("a_cause_with_no_remedy", [_ONE],
+     "1 schedule on ag runs without the shell",
+     "1 enabled schedule on ag created by Mate runs with the access of a person the agent is "
+     "shared with: no shell commands and no tools the owner added. Why: the person who created "
+     "it is not this agent's owner or an admin. Schedule: 'a'. The agent's owner can decide "
+     "whether it should run with the owner's access."),
+    ("a_cause_with_no_remedy", _TWO,
+     "2 schedules on ag run without the shell",
+     "2 enabled schedules on ag created by Mate run with the access of a person the agent is "
+     "shared with: no shell commands and no tools the owner added. Why: the person who created "
+     "them is not this agent's owner or an admin. Schedules: 'a', 'b'. The agent's owner can "
+     "decide whether they should run with the owner's access."),
+]
+
+
+@pytest.mark.parametrize("cause, schedules, title, question", _ALERT_TEXTS,
+                         ids=[f"{c}-{len(s)}" for c, s, _t, _q in _ALERT_TEXTS])
+def test_the_operators_row_reads_right_for_one_schedule_and_for_more(cause, schedules, title, question):
+    from services import schedule_tier_alerts
+    assert schedule_tier_alerts._text("ag", "Mate", cause, schedules) == (title, question)
+
+
+@pytest.mark.parametrize("schedules, words", [([_ONE], ("it", "this one")), (_TWO, ("them", "these"))])
+def test_the_recreate_remedy_reads_right_for_one_schedule_and_for_more(schedules, words, monkeypatch):
+    """The hook still knows `recreate`; its text agrees with the count too."""
+    from services import schedule_tier_alerts
+    monkeypatch.setattr(schedule_tier_alerts.tts, "schedule_remedy", lambda cause: "recreate")
+    _title, question = schedule_tier_alerts._text("ag", "Mate", tts.CREATOR_NOT_OWNER_TIER, schedules)
+    pronoun, which = words
+    assert question.endswith(f"To give {pronoun} the owner's access, the agent's owner can create "
+                             f"{pronoun} again as their own and disable {which}.")
 
 
 def test_a_schedule_with_no_recorded_creator_keeps_running(world):

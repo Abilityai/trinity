@@ -52,16 +52,27 @@ MAX_NAMED = 5          # schedules the row's text names
 
 CLEARED = "cleared"
 
+# Every text the row's sentences pick from is a pair: (one schedule, more than
+# one), so the words agree with the count ("it" or "them", trinity-enterprise#1623).
 # Keyed by the remedy codes as they go over the wire, not by turn_tier_service's
 # constants, so this module needs none of them at import. The backend sends
 # `take_over`; `recreate` keeps a text for the code the hook also knows.
 _REMEDY_TEXT = {
-    "recreate": ("To give them the owner's access, the agent's owner can create them again "
-                          "as their own and disable these."),
-    "take_over": "To give them the owner's access, the agent's owner can take them over.",
-    tts.REMEDY_REPAIR_AGENT_OWNER: "An admin needs to restore the agent's owner.",
+    "recreate": (("To give it the owner's access, the agent's owner can create it again "
+                  "as their own and disable this one."),
+                 ("To give them the owner's access, the agent's owner can create them again "
+                  "as their own and disable these.")),
+    "take_over": ("To give it the owner's access, the agent's owner can take it over.",
+                  "To give them the owner's access, the agent's owner can take them over."),
+    tts.REMEDY_REPAIR_AGENT_OWNER: ("An admin needs to restore the agent's owner.",) * 2,
 }
-_REMEDY_FALLBACK = "The agent's owner can decide whether they should run with the owner's access."
+_REMEDY_FALLBACK = ("The agent's owner can decide whether it should run with the owner's access.",
+                    "The agent's owner can decide whether they should run with the owner's access.")
+
+
+def _for(count: int, pair: Tuple[str, str]) -> str:
+    """The text of `pair` for `count` schedules: the first for one, the second for more."""
+    return pair[0] if count == 1 else pair[1]
 
 
 def _int_or_none(value) -> Optional[int]:
@@ -158,23 +169,31 @@ def _creator_text(lookups, creator_id: int, cause: str) -> str:
 # trinity-enterprise#1623: causes whose schedules do not run at all (dispatch
 # refuses each run), and the refusal a run of one of them fails with.
 _NOT_RUN_CAUSES = frozenset({tts.CREATOR_LOST_ACCESS, tts.CREATOR_MISSING})
-_NOT_RUN_REMEDY = ("To run them again with the owner's access, the agent's owner can take them over. "
+_NOT_RUN_REMEDY = ("To run it again with the owner's access, the agent's owner can take it over. "
+                   "Or delete it.",
+                   "To run them again with the owner's access, the agent's owner can take them over. "
                    "Or delete them.")
 LOST_ACCESS_ERROR = "schedule_creator_lost_access"
 LOST_ACCESS_MESSAGE = ("Not run: the person who created this schedule no longer has access to this "
                        "agent. The agent's owner or an admin can take it over or delete it.")
-_SEAT_REACH_OFF_TEXT = ("Seat reach is off on this agent, so {creator}'s schedules run with a shared "
+_SEAT_REACH_OFF_TEXT = ("Seat reach is off on this agent, so {creator}'s schedule runs with a shared "
+                        "person's access: no shell commands and no tools the owner added.",
+                        "Seat reach is off on this agent, so {creator}'s schedules run with a shared "
                         "person's access: no shell commands and no tools the owner added.")
+# The switch by the label GuardrailsPanel shows, where the owner finds it.
+_SEAT_SWITCH_TEXT = ("Or turn “Seated people get the agent in full” back on in the agent's "
+                     "Settings › Guardrails › Bounds › Manage rules.")
 
 
-def _why(cause: str) -> str:
+def _why(cause: str, count: int) -> str:
+    them = "it" if count == 1 else "them"
     if cause == tts.CREATOR_MISSING:
-        return "the account that created them no longer exists"
+        return f"the account that created {them} no longer exists"
     if cause == tts.CREATOR_LOST_ACCESS:
-        return "the person who created them no longer has access to this agent"
+        return f"the person who created {them} no longer has access to this agent"
     if cause == tts.AGENT_HAS_NO_OWNER:
         return "the agent has no owner on record, so only an admin's schedules run with the owner's access"
-    return "the person who created them is not this agent's owner or an admin"
+    return f"the person who created {them} is not this agent's owner or an admin"
 
 
 def _text(agent_name: str, creator: str, cause: str, schedules: List[Any]) -> Tuple[str, str]:
@@ -184,24 +203,23 @@ def _text(agent_name: str, creator: str, cause: str, schedules: List[Any]) -> Tu
         title = f"{count} schedule{plural} on {agent_name} {'do' if count != 1 else 'does'} not run"
         question = (
             f"{count} enabled schedule{plural} on {agent_name} created by {creator} "
-            f"{'do' if count != 1 else 'does'} not run. Why: {_why(cause)}. "
-            f"Schedule{plural}: {_names(schedules)}. {_NOT_RUN_REMEDY}"
+            f"{'do' if count != 1 else 'does'} not run. Why: {_why(cause, count)}. "
+            f"Schedule{plural}: {_names(schedules)}. {_for(count, _NOT_RUN_REMEDY)}"
         )
         return title, question
-    title = f"{count} schedule{plural} on {agent_name} run without the shell"
+    title = f"{count} schedule{plural} on {agent_name} {'run' if count != 1 else 'runs'} without the shell"
+    remedy = _for(count, _REMEDY_TEXT.get(tts.schedule_remedy(cause), _REMEDY_FALLBACK))
     if cause == tts.SEAT_REACH_OFF:
         question = (
-            f"{_SEAT_REACH_OFF_TEXT.format(creator=creator)} "
-            f"Schedule{plural}: {_names(schedules)}. "
-            f"{_REMEDY_TEXT.get(tts.schedule_remedy(cause), _REMEDY_FALLBACK)}"
+            f"{_for(count, _SEAT_REACH_OFF_TEXT).format(creator=creator)} "
+            f"Schedule{plural}: {_names(schedules)}. {remedy} {_SEAT_SWITCH_TEXT}"
         )
         return title, question
     question = (
         f"{count} enabled schedule{plural} on {agent_name} created by {creator} "
         f"{'run' if count != 1 else 'runs'} with the access of a person the agent is shared with: "
-        f"no shell commands and no tools the owner added. Why: {_why(cause)}. "
-        f"Schedule{plural}: {_names(schedules)}. "
-        f"{_REMEDY_TEXT.get(tts.schedule_remedy(cause), _REMEDY_FALLBACK)}"
+        f"no shell commands and no tools the owner added. Why: {_why(cause, count)}. "
+        f"Schedule{plural}: {_names(schedules)}. {remedy}"
     )
     return title, question
 
