@@ -43,6 +43,7 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 from _ent1382_bridge_harness import (  # noqa: E402
+    BASE,
     TRIM_CASES,
     Bridge,
     load_bridge,
@@ -717,6 +718,50 @@ async def test_an_owners_star_deny_and_the_turns_denies_survive_the_lift(monkeyp
     allow_all = {"permission": {"*": "allow"}, "tools": {"bash": True, "webfetch": True, "task": True}}
     assert [t for t in ("bash", "edit", "read", "glob", "webfetch", "task")
             if _offered(t, env, allow_all, agent, lifted=True)] == ["read", "glob"]
+
+
+# -- the image ships the guard -----------------------------------------------------------
+#
+# Every OpenCode turn needs the bridge and the plugin at the paths the runtime
+# checks, root-owned and read-only; without them each turn is refused as
+# `guardrails_not_loaded`. These are the build lines a merge once dropped.
+
+_INSTRUCTIONS = "\n".join(
+    line for line in (BASE / "Dockerfile").read_text().splitlines() if not line.lstrip().startswith("#")
+)
+
+
+def test_the_image_copies_the_bridge_and_the_plugin_to_the_paths_the_runtime_checks():
+    for line in (
+        f"COPY ./hooks/opencode-bridge.py {opencode_runtime.GUARD_BRIDGE}",
+        f"COPY ./opencode-guard/index.js {opencode_runtime.GUARD_PLUGIN}",
+    ):
+        assert line in _INSTRUCTIONS, line
+
+
+def test_the_image_makes_the_guard_read_only_and_root_owned_after_copying_it():
+    copied = max(
+        _INSTRUCTIONS.index(f"COPY ./hooks/opencode-bridge.py {opencode_runtime.GUARD_BRIDGE}"),
+        _INSTRUCTIONS.index(f"COPY ./opencode-guard/index.js {opencode_runtime.GUARD_PLUGIN}"),
+    )
+    for line in (
+        "chmod 0555 /opt/trinity/hooks/*.py",
+        f"chmod 0444 {opencode_runtime.GUARD_PLUGIN}",
+        f"chmod 0555 {opencode_runtime.GUARD_PLUGIN_DIR}",
+        "chown -R root:root /opt/trinity",
+    ):
+        assert line in _INSTRUCTIONS, line
+        assert _INSTRUCTIONS.index(line) > copied, line
+
+
+def test_the_build_fails_unless_the_bridge_and_the_plugin_load():
+    run = (
+        f"RUN /usr/local/bin/python3 -I -S {opencode_runtime.GUARD_BRIDGE} --self-test && \\\n"
+        f"    node -e \"import('{opencode_runtime.GUARD_PLUGIN}').then((m) => "
+        "{ if (typeof m.TrinityGuard !== 'function') process.exit(1) })"
+    )
+    assert run in _INSTRUCTIONS
+    assert _INSTRUCTIONS.index(run) > _INSTRUCTIONS.index(f"COPY ./opencode-guard/index.js {opencode_runtime.GUARD_PLUGIN}")
 
 
 # -- the real binary ---------------------------------------------------------------------
