@@ -12005,6 +12005,28 @@
         "schedules"
       ],
       "description": "Mounted Schedules tab: disabling or deleting a schedule another person created asks first and names its creator (\"another person\" when the read names nobody); enabling and the owner's own schedules do not ask; a share holder switches their own schedule through the update route; the Edit form sends enabled only when it changed; the webhook panel says the webhook is off while the schedule is."
+    },
+    {
+      "file": "unit/test_ent1350_seam_opencode.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-18",
+      "categories": [
+        "backend",
+        "unit",
+        "agent-lifecycle"
+      ],
+      "description": "The model source seam carries OpenCode: with no provider the env of create, recreate, rebuild and the matcher equals a golden captured from dev for both runtimes; on the source the other payers' keys are empty and the instance provider env is not written back; the three sites agree and the matcher does not loop; a leave restores the provider env; Claude Code rows stay refused; would_manage is false on any failure."
+    },
+    {
+      "file": "unit/test_ent1350_create_path.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-18",
+      "categories": [
+        "backend",
+        "unit",
+        "agent-lifecycle"
+      ],
+      "description": "Derived default runtime hook (admin row wins, no answer or a failure leaves Claude Code); an OpenCode create with nothing connected proceeds only when the source will pay; a managed OpenCode agent's blank turn runs at its level."
     }
   ]
 }
