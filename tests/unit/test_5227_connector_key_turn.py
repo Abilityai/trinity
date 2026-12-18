@@ -1,0 +1,356 @@
+"""A connector key's turn is a visitor's, whoever minted the key (#5227).
+
+A connector key is one secret its owner hands to anyone who should reach one
+agent from an MCP client, so the platform cannot tell who is using it. Its
+turn therefore records no person: not the user who minted the key, whose
+ownership or admin role used to rate every holder's turn at the owner's tier.
+The row carries the key (id and name) and the `mcp` trigger, whatever headers
+the request sends, and is rated as a visitor's: the shell follows the owner's
+`visitor_shell` switch, standing work is refused, the agent is not told the
+minting user is the caller, the gate's frozen request, the queued item and the
+`chat_started` audit row name no person, and each turn starts a fresh
+conversation instead of resuming the agent's chat.
+
+The owner's own session and own user-scoped key are unchanged: their turn
+records them, is rated as them, and continues the conversation.
+
+Real database; the real `get_current_user` builds every principal from a real
+minted key or a real session token; the real `/chat` admission and row setup
+(`admit_chat_request`, `prepare_chat_execution`, `build_chat_payload`), the
+real turn-tier route and the real standing-work fence. The gate-entry harness
+(`test_ent751_gate_entries.world`) stubs the skill-gate map, the capacity
+manager and the agent dispatch.
+"""
+from __future__ import annotations
+
+import asyncio
+import re
+import sys
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import Depends, FastAPI
+from fastapi.testclient import TestClient
+
+_UNIT = Path(__file__).resolve().parent
+if str(_UNIT) not in sys.path:
+    sys.path.insert(0, str(_UNIT))
+
+from db_harness import db_backend, run as _hrun  # noqa: E402,F401 - `db_backend` backs `world`
+from test_ent751_gate_entries import FIN, OWNER, OWNER_EMAIL, world  # noqa: E402,F401 - `world` is a fixture
+
+import dependencies as dep  # noqa: E402
+import services.chat_execution_service as _CE  # noqa: E402
+import services.dispatch_admission_service as _DISPATCH  # noqa: E402
+import services.skill_gate_service as _GATE  # noqa: E402
+from database import db  # noqa: E402
+from db_models import McpApiKeyCreate, UserCreate  # noqa: E402
+from dependencies import create_access_token, get_current_user  # noqa: E402
+from models import ChatMessageRequest  # noqa: E402
+from services import memory_subject  # noqa: E402
+from services import turn_tier_service as T  # noqa: E402
+from services.platform_audit_service import PlatformAuditService  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+ADMIN, ADMIN_EMAIL = "c5227-admin", "admin-5227@example.com"
+TURN = "X-Trinity-Execution-Id"
+VISITOR = ("share", "visitor", None)
+HEADERS = pytest.mark.parametrize("via", ["true", None], ids=["mcp-header", "no-header"])
+MINTERS = pytest.mark.parametrize("minter", ["owner", "admin"], ids=["owner-minted", "admin-minted"])
+SWITCH = pytest.mark.parametrize("visitor_shell", [True, False], ids=["visitor_shell-on", "visitor_shell-off"])
+
+
+# ---------------------------------------------------------------------------
+# The world: the gate harness's agent, its owner able to drive it, an admin
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def w(world, monkeypatch):
+    # The harness's owner is a Workspace-only account; the agent's own key would
+    # meet the operator floor before the standing-work fence. An operator owner.
+    _hrun("UPDATE users SET role = 'creator' WHERE username = :u", u=OWNER)
+    db.create_user(UserCreate(username=ADMIN, role="admin", email=ADMIN_EMAIL))
+    monkeypatch.setattr(_CE.activity_service, "track_activity", AsyncMock(return_value="act-5227"))
+    ids = {"owner": world.owner_id, "admin": db.get_user_by_username(ADMIN)["id"]}
+    emails = {"owner": OWNER_EMAIL, "admin": ADMIN_EMAIL}
+    agent_key = db.create_agent_mcp_api_key(FIN, OWNER).api_key
+    return SimpleNamespace(world=world, ids=ids, emails=emails, agent_key=agent_key)
+
+
+_seen = []
+_auth_app = FastAPI()
+
+
+@_auth_app.post("/api/agents/{name}/chat")
+def _chat_route(name: str, current_user=Depends(get_current_user)):
+    """The connector key's own route: the principal `get_current_user` builds."""
+    _seen.append(current_user)
+    return {}
+
+
+def _principal(token):
+    _seen.clear()
+    resp = TestClient(_auth_app).post(f"/api/agents/{FIN}/chat",
+                                      headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 200, resp.text
+    return _seen[-1]
+
+
+def _connector(w, minter="owner"):
+    """The principal of a connector key `minter` minted for the agent."""
+    principal = _principal(db.regenerate_connector_key(FIN, w.ids[minter])["api_key"])
+    assert (principal.connector_agent, principal.mcp_scope) == (FIN, "connector")
+    assert principal.id == w.ids[minter]
+    return principal
+
+
+def _owners_session(w):
+    return _principal(create_access_token({"sub": OWNER}))
+
+
+def _owners_user_key(w):
+    key = db.create_mcp_api_key(OWNER, McpApiKeyCreate(name="mine-5227")).api_key
+    principal = _principal(key)
+    assert principal.mcp_scope == "user"
+    return principal
+
+
+def _prepare(principal, *, via="true", message="hello"):
+    return asyncio.run(_CE.prepare_chat_execution(
+        name=FIN, request=ChatMessageRequest(message=message), current_user=principal,
+        x_source_agent=None, x_via_mcp=via, idem=SimpleNamespace(enabled=False, replay=False),
+        chat_execution_id=f"q-{uuid.uuid4().hex[:10]}",
+        capacity_result=SimpleNamespace(state="admitted"), queue_result="admitted"))
+
+
+def _admit(principal, *, via="true", message="hello", idem=None):
+    return asyncio.run(_DISPATCH.admit_chat_request(
+        name=FIN, request=ChatMessageRequest(message=message), current_user=principal,
+        x_source_agent=None, x_via_mcp=via, idempotency_key=idem or f"i-{uuid.uuid4().hex[:8]}"))
+
+
+# ---------------------------------------------------------------------------
+# 1. The row names the key and nobody else
+# ---------------------------------------------------------------------------
+
+@MINTERS
+@HEADERS
+def test_a_connector_key_puts_nobody_on_the_row(w, minter, via):
+    principal = _connector(w, minter)
+    row = db.get_execution(_prepare(principal, via=via).task_execution_id)
+    assert (row.source_user_id, row.source_user_email) == (None, None)
+    assert row.triggered_by == "mcp"
+    assert row.source_matched_user_id is None and row.source_agent_name is None
+
+
+@HEADERS
+def test_the_row_keeps_the_key_the_result_read_decides_by(w, via):
+    """The long-run result read serves a run to the connector key whose id is on
+    the row (`source_mcp_key_id`), started by `mcp`, with no calling agent. It
+    never reads the person, so removing the person keeps it working."""
+    principal = _connector(w)
+    row = db.get_execution(_prepare(principal, via=via).task_execution_id)
+    assert row.source_mcp_key_id == principal.mcp_key_id
+    assert row.source_mcp_key_name == principal.mcp_key_name == f"connector-{FIN}-key"
+
+
+# ---------------------------------------------------------------------------
+# 2. The rating (acceptance 5)
+# ---------------------------------------------------------------------------
+
+@MINTERS
+@HEADERS
+def test_a_connector_key_turn_is_rated_a_visitor(w, minter, via):
+    principal = _connector(w, minter)
+    run = _prepare(principal, via=via).task_execution_id
+    assert T.turn_actor(db, FIN, run) == VISITOR
+    assert T.turn_person(db, FIN, db.get_execution(run)) is None
+
+
+# ---------------------------------------------------------------------------
+# 3. The shell follows the owner's visitor switch, through the real route
+# ---------------------------------------------------------------------------
+
+@SWITCH
+def test_the_shell_follows_the_visitor_switch(w, visitor_shell):
+    """The answer the guard hook and the Gemini, Codex and OpenCode runtimes act on."""
+    from routers import agents as agents_router
+    assert db.set_guardrails_config(FIN, {"visitor_shell": visitor_shell})
+    run = _prepare(_connector(w)).task_execution_id
+    request = SimpleNamespace(headers={"Authorization": f"Bearer {w.agent_key}"})
+    answer = asyncio.run(agents_router.agent_execution_turn_tier(FIN, run, request))
+    assert (answer["tier"], answer["kind"], answer["shell"]) == ("share", "visitor", visitor_shell)
+
+
+# ---------------------------------------------------------------------------
+# 4. Standing work is refused in that turn and while it runs
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def schedules_client():
+    from routers import schedules as schedules_router
+    app = FastAPI()
+    app.include_router(schedules_router.router)
+    return TestClient(app)
+
+
+def _create_schedule(client, w, turn):
+    headers = {"Authorization": f"Bearer {w.agent_key}"}
+    if turn:
+        headers[TURN] = turn
+    return client.post(f"/api/agents/{FIN}/schedules", headers=headers, json={})
+
+
+@SWITCH
+def test_a_connector_key_turn_sets_up_no_schedule(w, schedules_client, visitor_shell):
+    """The agent's key acting in the connector key's turn (the header names it).
+    The body is empty on purpose: a request the fence lets through stops at
+    validation (422), never at a 403 with this code."""
+    assert db.set_guardrails_config(FIN, {"visitor_shell": visitor_shell})
+    run = _prepare(_connector(w)).task_execution_id
+    resp = _create_schedule(schedules_client, w, run)
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["detail"] == {"code": "standing_work_refused",
+                                      "message": dep.STANDING_WORK_REFUSED}
+
+
+def test_while_it_runs_no_key_call_sets_up_a_schedule(w, schedules_client):
+    """The ledger arm: the key leaves the header off."""
+    assert db.set_guardrails_config(FIN, {"visitor_shell": True})
+    _prepare(_connector(w))
+    resp = _create_schedule(schedules_client, w, None)
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["detail"] == {"code": "standing_work_turn_running",
+                                      "message": dep.STANDING_WORK_REFUSED_RUNNING_TURN}
+
+
+# ---------------------------------------------------------------------------
+# 5. The owner's own session and own key are unchanged (acceptance 3)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("who", [_owners_session, _owners_user_key], ids=["session", "user-key"])
+@HEADERS
+def test_the_owners_own_key_and_session_are_unchanged(w, who, via):
+    """Their turn records them, is rated as them, keeps the shell, and continues
+    the conversation: it is not isolated and its chat session is theirs."""
+    principal = who(w)
+    ctx = _prepare(principal, via=via)
+    row = db.get_execution(ctx.task_execution_id)
+    assert (row.source_user_id, row.source_user_email) == (w.ids["owner"], OWNER_EMAIL)
+    assert row.triggered_by == ("mcp" if via else "chat")
+    tier, kind, _ = T.turn_actor(db, FIN, ctx.task_execution_id)
+    assert tier == "owner" and T.shell_allowed(db, FIN, tier, kind) is True
+    assert ctx.isolated_session is False
+    assert ctx.session.user_id == w.ids["owner"]
+
+
+# ---------------------------------------------------------------------------
+# 6. The agent and the gate are not told the minting user is the caller
+# ---------------------------------------------------------------------------
+
+def _triggered_by_line(prompt):
+    lines = [ln for ln in prompt.splitlines() if "mcp key:" in ln]
+    assert len(lines) == 1, prompt
+    return lines[0]
+
+
+@MINTERS
+def test_the_agent_is_not_told_the_minting_user_is_the_caller(w, monkeypatch, minter):
+    monkeypatch.setattr(_CE, "is_execution_context_enabled", lambda: True)
+    principal = _connector(w, minter)
+    ctx = _prepare(principal)
+    payload = _CE.build_chat_payload(
+        name=FIN, request=ChatMessageRequest(message="hello"), triggered_by=ctx.triggered_by,
+        current_user=principal, x_source_agent=None, task_execution_id=ctx.task_execution_id,
+        isolated_session=ctx.isolated_session)
+    line = _triggered_by_line(payload["system_prompt"])
+    assert f"connector-{FIN}-key" in line
+    assert "user:" not in line and w.emails[minter] not in line
+
+
+class _Spy:
+    def __init__(self, monkeypatch):
+        self.calls = []
+        real = _GATE.enforce
+
+        async def _enforce(*args, **kwargs):
+            self.calls.append(kwargs)
+            return await real(*args, **kwargs)
+        monkeypatch.setattr(_GATE, "enforce", _enforce)
+
+
+@MINTERS
+@HEADERS
+def test_the_gate_reads_the_key_and_freezes_nobody(w, monkeypatch, minter, via):
+    """A gated skill's request from a connector key is held (a key never
+    self-approves). The gate reads the requester text the agent would read, and
+    freezes the row the approved run will write: no person, `mcp`."""
+    spy = _Spy(monkeypatch)
+    principal = _connector(w, minter)
+    with pytest.raises(_GATE.SkillApprovalRequired) as held:
+        _admit(principal, via=via, message="/pay-invoice 100 EUR")
+    [call] = spy.calls
+    assert f"connector-{FIN}-key" in call["context_text"]
+    assert w.emails[minter] not in call["context_text"]
+    frozen = db.get_gate_request(held.value.request_id)["dispatch"]
+    assert (frozen.get("source_user_id"), frozen.get("source_user_email")) == (None, None)
+    assert frozen.get("triggered_by") == "mcp"
+    assert frozen.get("source_mcp_key_id") == principal.mcp_key_id
+
+
+# ---------------------------------------------------------------------------
+# 7. Claude's shared auto-memory stays off for the key's turn
+# ---------------------------------------------------------------------------
+
+def test_a_connector_key_turn_keeps_no_shared_auto_memory(w):
+    run = _prepare(_connector(w)).task_execution_id
+    assert memory_subject.keeps_shared_auto_memory(
+        db.get_execution(run), OWNER_EMAIL, w.ids["owner"]) is False
+
+
+# ---------------------------------------------------------------------------
+# 8. Each turn starts a fresh conversation
+# ---------------------------------------------------------------------------
+
+@HEADERS
+def test_a_connector_key_turn_starts_a_fresh_conversation(w, via):
+    """Not the agent's chat conversation, which holds the owner's own turns."""
+    principal = _connector(w)
+    ctx = _prepare(principal, via=via)
+    assert ctx.isolated_session is True
+    payload = _CE.build_chat_payload(
+        name=FIN, request=ChatMessageRequest(message="hello"), triggered_by=ctx.triggered_by,
+        current_user=principal, x_source_agent=None, task_execution_id=ctx.task_execution_id,
+        isolated_session=ctx.isolated_session)
+    assert payload.get("isolated_session") is True
+
+
+# ---------------------------------------------------------------------------
+# 9. The admission names no person: the queued item and the audit row
+# ---------------------------------------------------------------------------
+
+def test_the_queued_item_names_nobody(w):
+    _admit(_connector(w))
+    kwargs = w.world.capacity.acquire.call_args.kwargs
+    assert (kwargs.get("source_user_id"), kwargs.get("source_user_email")) == (None, None)
+
+
+@MINTERS
+def test_the_audit_row_names_the_key_not_the_minting_user(w, monkeypatch, minter):
+    monkeypatch.setattr(_DISPATCH, "platform_audit_service", PlatformAuditService())
+    principal = _connector(w, minter)
+    _admit(principal)
+    from db.engine import get_engine
+    from sqlalchemy import text
+    with get_engine().connect() as conn:
+        rows = [dict(r._mapping) for r in conn.execute(text(
+            "SELECT actor_type, actor_id, actor_email, mcp_key_id, mcp_key_name, mcp_scope "
+            "FROM audit_log WHERE event_action = 'chat_started'"))]
+    assert len(rows) == 1, rows
+    assert rows[0] == {"actor_type": "mcp_client", "actor_id": principal.mcp_key_id,
+                       "actor_email": None, "mcp_key_id": principal.mcp_key_id,
+                       "mcp_key_name": f"connector-{FIN}-key", "mcp_scope": "connector"}
