@@ -106,8 +106,14 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
   or custom tool, front matter that is not YAML or JSON, a signed-in account, a
   resumed session that stores allow rules, a command shell block while the shell
   is denied, a file or web address read for the turn while reads or fetches are
-  denied). On a turn that denies a tool, OpenCode takes no snapshots and
-  installs no package from git, and while the shell is denied its git calls get
+  denied). No turn takes OpenCode snapshots (trinity-enterprise#1387: a
+  snapshot hashed and copied every untracked workspace file before the first
+  model call, so the silent window before a turn's first output grew with the
+  workspace), and none asks OpenCode for a session title: the top layer
+  disables OpenCode's `title` agent, whose call ran on a model the owner did
+  not choose and was missing from the turn's reported cost (FR-8e). On a turn
+  that denies a tool, OpenCode installs no package from
+  git, and while the shell is denied its git calls get
   no transport; its file search runs the image's `/usr/bin/rg`. The programs
   OpenCode starts on its own are held only as far as they were checked
   (`PROGRAM_STARTS`, read by hand from the pinned source and not known to be
@@ -159,7 +165,7 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 | Provider auth failure | 503 |
 | Model refused by the provider | 400 |
 | Rate limit | 429 |
-| More steps than `max_turns` | 422 `Task exceeded turn limit:` |
+| The turn needs more model calls than `max_turns` (the step on the limit asks for another, or a step beyond it starts; the process group ends at once, before that call) | 422 `Task exceeded turn limit:` |
 | Timeout, or a silent turn after `OPENCODE_STALL_RETRIES` relaunches | 504 |
 | Pipe dropped | 502 |
 | Empty response (`reasoning_only`, `empty_response`), generic | 500 |
@@ -184,6 +190,7 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 - `tests/unit/test_lilu257_opencode_runtime.py` — parse, errors, stdin delivery, env-delivered controls
 - `tests/unit/test_lilu257_opencode_provider.py` — provider grammar, OpenRouter refusal
 - `tests/unit/test_ent1385_opencode_authority.py` — top layer, refusals, deny-turn settings, the program-start inventory
+- `tests/unit/test_ent1387_opencode_real_binary.py` — the pinned binary itself: a chat, a headless and a playbook turn with their reported tokens and cost, a model that never answers or stops half way (504 inside the budget), no snapshot store anywhere (with a control that finds one when snapshots are on), no session-title call; skipped without the binary, failed instead with `TRINITY_REQUIRE_OPENCODE_BIN=1`
 - `tests/unit/test_lilu257_opencode_mcp_prompt.py` — MCP translation, platform prompt
 - `tests/unit/test_lilu257_opencode_backend_registration.py`, `test_lilu257_runtime_seam_hygiene.py`
 - `tests/unit/test_lilu659_opencode_part_and_images.py` — images capability
@@ -212,4 +219,5 @@ Frontend: `stores/runtimes.js` is the one reader of both routes. `components/set
 ## Out of scope / open
 
 - The base image with the pinned binary is not yet built and published; agents need a base-image rebuild + recreate.
+- CI does not install the binary yet, so the real-binary tests are skipped there (abilityai/trinity-enterprise#1387).
 - Output and logs pass the in-container credential sanitizer, but Claude Code's guardrail hooks (Bash deny-list, credential-file protection) do not run on OpenCode.
