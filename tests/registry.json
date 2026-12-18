@@ -11601,6 +11601,18 @@
       "description": "abilityai/trinity-enterprise#1637: GuardrailsPane mounted. The section is shown only with its entitlement and never on the system agent, asks the backend nothing when absent, gets the agent and its runtime, and sits after Bounds."
     },
     {
+      "file": "../src/frontend/tests/unit/guardrailsVisitorRuntimeNote.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1818",
+      "added": "2026-12-18",
+      "categories": [
+        "frontend",
+        "unit",
+        "settings",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1818: GuardrailsPanel and GuardrailsPane mounted. On an OpenCode agent the visitor switch's description ends with the sentence that the agent refuses every channel and public-link visitor's message whatever the switch says, the runtime read in any case; the switch still saves and is neither hidden nor disabled. On Claude Code, Codex and Gemini CLI the switch renders exactly as with no runtime given. The pane hands the agent's runtime to the rules editor."
+    },
+    {
       "file": "../src/frontend/tests/unit/allowedCommandsWire.mount.spec.js",
       "feature": "abilityai/trinity-enterprise#1637",
       "added": "2026-12-15",
