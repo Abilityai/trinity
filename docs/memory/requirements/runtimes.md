@@ -771,13 +771,17 @@ switch; Claude Code is unchanged.
 **FR-17 — a skill OpenCode will refuse is named before it runs.** FR-15
 refuses a run of a command with a shell line only when someone runs it. On
 OpenCode the agent also says so earlier, with the same rule over the same text
-(the command's own text, without arguments): `GET /api/skills` marks each such
+as a run with no arguments (the command's text with its `$1`…`$n` and
+`$ARGUMENTS` placeholders left empty, so a placeholder written between `!` and
+the backtick counts): `GET /api/skills` marks each such
 skill `run_refusal: "shell_line"`, the Skills tab shows *won't run on
 OpenCode* on its card and *N skills won't run on OpenCode* in the tab's stated
 total (the fix on hover), and `/health` carries `shell_line_commands`, how many
 of the agent's skills and commands hold one (a count, never names; `null` when
 it cannot be told). Run stays offered and the run-time refusal stays the
-authority: a shell line that only the arguments bring is caught there alone.
+authority: a shell line that only the arguments bring is caught there alone,
+and arguments that fill such a placeholder leave no shell line, so that run is
+not refused although the skill is marked.
 Other runtimes report neither field. The bundled skills library carries no
 shell line from `trinity-skills` v0.5.5 (#4930).
 

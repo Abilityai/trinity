@@ -182,17 +182,21 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
   back and a schedule run keep their own refusals; Gemini CLI and Codex do not
   pass the flag, so their visitors still follow the switch.
 - **A skill OpenCode will refuse is named before it runs (trinity-enterprise#1382).**
-  `opencode_authority.holds_shell_line` is the one rule: `check_sources` refuses
-  a run whose command text, arguments or built text hold a shell line, and
-  `opencode_runtime.shell_line_commands()` lists the commands whose own text
-  holds one, over the same `load_workspace_commands` map (a skill winning a
+  `opencode_authority.command_holds_shell_line(template, arguments)` is the one
+  rule (over `holds_shell_line`, OpenCode's own pattern): `check_sources`
+  refuses a run whose command text, arguments or built text hold a shell line,
+  and `opencode_runtime.shell_line_commands()` lists the commands that rule
+  refuses with empty arguments (so `!$ARGUMENTS` or `!$1` before a backtick,
+  which closes into a shell line when empty, is listed), over the same
+  `load_workspace_commands` map (a skill winning a
   name clash with a `.claude/commands` file). On OpenCode only,
   `routers/skills.py::_mark_run_refusals` sets `run_refusal: "shell_line"` on
   each listed skill whose folder is in that list (the Skills tab's card badge
   and stated total, [skills-tab.md](skills-tab.md)), and `/health` carries
   `shell_line_commands` (a count, `null` when it cannot be counted; names stay
   off the unauthenticated endpoint). Run stays offered; the refusal at run
-  time is the authority and also catches a shell line the arguments bring.
+  time is the authority and also catches a shell line the arguments bring
+  (arguments that fill such a placeholder leave none, and that run goes ahead).
 - **B2 — the prompt never travels in argv.** The message is written to stdin and
   stdin closed (the #3838 class on dev); `--` is kept, so a >128 KiB message no
   longer makes `Popen` raise `E2BIG`. A failed handoff (`BrokenPipeError`, child

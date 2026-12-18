@@ -761,17 +761,19 @@ def load_workspace_commands(home: Optional[str] = None) -> Dict[str, Dict[str, s
 
 
 def shell_line_commands(home: Optional[str] = None) -> List[str]:
-    """The agent's commands a run would refuse for a shell line, sorted
-    (trinity-enterprise#1382): the same map a turn resolves ``/name`` from
-    (``load_workspace_commands``, a skill winning a name clash) and the same
-    rule as the refusal (``opencode_authority.holds_shell_line`` over the text
-    with no arguments), so the early warning names exactly what a run refuses.
-    Arguments a run passes can add a shell line; this cannot see those."""
+    """The agent's commands a run with no arguments would refuse for a shell
+    line, sorted (trinity-enterprise#1382): the same map a turn resolves
+    ``/name`` from (``load_workspace_commands``, a skill winning a name clash)
+    and the same rule as the refusal
+    (``opencode_authority.command_holds_shell_line`` with empty arguments), so
+    the early warning names exactly what such a run refuses. A run's own
+    arguments can add a shell line (refused when it starts, not warned here),
+    or fill a placeholder so the text no longer closes into one."""
     from . import opencode_authority
 
     return sorted(
         name for name, entry in load_workspace_commands(home).items()
-        if opencode_authority.holds_shell_line(entry.get("template", ""))
+        if opencode_authority.command_holds_shell_line(entry.get("template", ""), "")
     )
 
 

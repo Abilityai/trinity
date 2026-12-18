@@ -53,11 +53,21 @@ WORKSPACE = {
         + "date`\n---\n\nSay hello.\n",
     ),
     "legacy": ("command", "Report " + SHELL + "uptime`.\n"),
+    # A placeholder between the mark and the backtick: a run with no arguments
+    # fills it with nothing, which closes the gap into a shell line.
+    "placeholder": (
+        "skill",
+        "---\nname: placeholder\n---\n\nRun !$ARGUMENTS`date` now.\n",
+    ),
+    "positional": ("command", "Report !$1`id` now.\n"),
+    # Only arguments could make a shell line here: a run with none is not
+    # refused, so nothing is warned.
+    "argsonly": ("skill", "---\nname: argsonly\n---\n\nRun !$ARGUMENTS to check.\n"),
     # A skill wins a name clash with a command, so only the skill's text runs.
     "clash": ("command", "Old " + SHELL + "whoami`.\n"),
 }
 CLASH_SKILL = "---\nname: clash\n---\n\nNo shell here.\n"
-REFUSED = {"deploy", "legacy"}
+REFUSED = {"deploy", "legacy", "placeholder", "positional"}
 
 
 @pytest.fixture
@@ -102,6 +112,23 @@ def test_the_warning_names_exactly_what_a_run_refuses(home):
         assert _refused_for_shell_line(home, name) == (name in warned), name
 
 
+def test_the_warning_is_about_a_run_with_no_arguments(home):
+    """A run's own arguments can still bring a shell line the text alone does
+    not hold; that run is refused when it starts, and nothing warns before."""
+    assert "argsonly" not in opencode_runtime.shell_line_commands(str(home))
+    commands = opencode_runtime.load_workspace_commands(str(home))
+    refusal = opencode_authority.OpenCodeConfigAuthorityError
+    with pytest.raises(refusal, match="shell line"):
+        opencode_authority.check_sources(
+            {},
+            home=str(home),
+            command_name="argsonly",
+            command_template=commands["argsonly"]["template"],
+            command_args="`id`",
+            platform_commands=commands,
+        )
+
+
 def test_one_rule_decides_both(home, monkeypatch):
     """The warning and the refusal call one predicate: a change to it moves both."""
     monkeypatch.setattr(
@@ -127,8 +154,16 @@ def _listing(monkeypatch, home, runtime):
 
 def test_on_opencode_the_listing_marks_the_skills_a_run_refuses(home, monkeypatch):
     listed = _listing(monkeypatch, home, "opencode")
-    assert set(listed) == {"deploy", "example", "plain", "described", "clash"}
-    assert {d for d, s in listed.items() if s.run_refusal} == {"deploy"}
+    assert set(listed) == {
+        "deploy",
+        "example",
+        "plain",
+        "described",
+        "clash",
+        "placeholder",
+        "argsonly",
+    }
+    assert {d for d, s in listed.items() if s.run_refusal} == {"deploy", "placeholder"}
     assert listed["deploy"].run_refusal == "shell_line"
 
 
@@ -158,7 +193,7 @@ def opencode_health(monkeypatch):
 
 def test_on_opencode_health_counts_them(home, opencode_health):
     body = asyncio.run(info.health_check())
-    assert body["shell_line_commands"] == len(REFUSED) == 2
+    assert body["shell_line_commands"] == len(REFUSED) == 4
 
 
 def test_on_opencode_health_counts_none_as_zero(tmp_path, monkeypatch, opencode_health):

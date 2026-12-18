@@ -183,10 +183,11 @@ SHELL_BLOCK_RE = re.compile(r"!`([^`]+)`")
 
 
 def holds_shell_line(text: str) -> bool:
-    """Does this command text hold a shell line, which OpenCode runs before the
-    model starts with no tool call (trinity-enterprise#1382)? The one rule the
-    run-time refusal (``check_sources``) and the early warning (the skills
-    listing and ``/health``, ``opencode_runtime.shell_line_commands``) share."""
+    """Does this text hold a shell line, which OpenCode runs before the model
+    starts with no tool call (trinity-enterprise#1382)? The pattern under
+    ``command_holds_shell_line``, the one rule the run-time refusal
+    (``check_sources``) and the early warning (the skills listing and
+    ``/health``, ``opencode_runtime.shell_line_commands``) share."""
     return bool(SHELL_BLOCK_RE.search(text or ""))
 
 #: The program every turn's bash tool runs commands with, pinned in the top
@@ -579,6 +580,21 @@ def expand_command_template(template: str, arguments: str) -> str:
     if not placeholders and _ARGUMENTS not in template and arguments.strip(_JS_WS):
         expanded = expanded + "\n\n" + arguments
     return expanded
+
+
+def command_holds_shell_line(template: str, arguments: str) -> bool:
+    """Would OpenCode find a shell line when it runs this command with these
+    arguments: in its text, in the arguments, or once they fill its
+    placeholders (a ``$1`` or ``$ARGUMENTS`` between ``!`` and the backtick
+    closes into one when it is empty)? The rule the run-time refusal
+    (``check_sources``) applies, and the early warning applies with no
+    arguments (``opencode_runtime.shell_line_commands``),
+    trinity-enterprise#1382."""
+    return (
+        holds_shell_line(template)
+        or holds_shell_line(arguments)
+        or holds_shell_line(expand_command_template(template, arguments))
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1079,7 +1095,7 @@ def check_sources(
         )
     template, arguments = command_template or "", command_args or ""
     expanded = expand_command_template(template, arguments)
-    if holds_shell_line(template) or holds_shell_line(arguments) or holds_shell_line(expanded):
+    if command_holds_shell_line(template, arguments):
         _refuse(
             f"the command {_shown(command_name)}",
             "holds a shell line (!`...`), which OpenCode runs before the model starts, with no guardrail check",
