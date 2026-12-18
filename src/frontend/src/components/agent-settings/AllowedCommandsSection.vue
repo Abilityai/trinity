@@ -189,11 +189,15 @@ const maxEntries = computed(() => data.value?.limits?.max_entries ?? 20)
 const atLimit = computed(() => entries.value.length >= maxEntries.value)
 
 const RUNTIME_NAMES = { 'gemini-cli': 'Gemini CLI', gemini: 'Gemini CLI', codex: 'Codex', opencode: 'OpenCode' }
-// A runtime with no guardrail hooks refuses a turn that cannot run commands
-// before it starts (`agent_server/services/turn_scope.py`), so no list applies.
+// The list is applied by the turn guard (`hooks/turn-tier-guard.py`). A runtime
+// with no guardrail hooks refuses a turn that cannot run commands before it
+// starts (`agent_server/services/turn_scope.py`), so no list applies. OpenCode
+// runs the other hooks through its bridge but not that one: it still refuses
+// such a turn before it starts (`hooks/opencode-bridge.py::EXEMPT_SCRIPTS`).
 const runtimeNote = computed(() => {
-  if (runtimeHasHooks(props.runtime)) return ''
-  const name = RUNTIME_NAMES[String(props.runtime).toLowerCase()] || 'another runtime'
+  const runtime = String(props.runtime || '').toLowerCase()
+  if (runtimeHasHooks(props.runtime) && runtime !== 'opencode') return ''
+  const name = RUNTIME_NAMES[runtime] || 'another runtime'
   return `This agent runs on ${name}. Conversations that cannot run commands are refused there, so this list has no effect.`
 })
 
