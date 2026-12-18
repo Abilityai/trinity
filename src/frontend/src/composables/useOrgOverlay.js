@@ -383,7 +383,9 @@ export function useOrgOverlay({ agents, layout, canvasEl, vz, vtx, vty, dragging
 
   // --- arrange / tidy ---
   function arrangeNow() {
-    gridStore.applyLayout(arrangeByDept(agents.value, meta.value))
+    // The current layout carries the info tiles: they keep their cells and the
+    // department blocks flow around them (#5325).
+    gridStore.applyLayout(arrangeByDept(agents.value, meta.value, layout.value))
     if (fitView) requestAnimationFrame(() => fitView())
   }
 
@@ -404,9 +406,20 @@ export function useOrgOverlay({ agents, layout, canvasEl, vz, vtx, vty, dragging
   const newDeptOpen = ref(false)
   const newDeptName = ref('')
   const newDeptError = ref('')
-  const assignMode = ref(null) // { dept, count }
+  // { dept, added: [names] } — the count is the number of DIFFERENT agents
+  // added, never the number of clicks (#5325).
+  const assignMode = ref(null)
+  // { dept } — "Remove agents" from a zone header: a click on a member takes
+  // it out of the department (#5325).
+  const removeMode = ref(null)
+  // Agents with a department write in flight — a quick second click on the
+  // same tile must not save twice.
+  const _deptWrites = new Set()
+
+  const hasDeptTag = (agent, dept) => (agent.tags || []).includes(DEPT_PREFIX + dept)
 
   function openNewDept() {
+    removeMode.value = null
     newDeptOpen.value = true
     newDeptName.value = ''
     newDeptError.value = ''
@@ -426,21 +439,30 @@ export function useOrgOverlay({ agents, layout, canvasEl, vz, vtx, vty, dragging
       return
     }
     newDeptOpen.value = false
-    assignMode.value = { dept: name, count: 0 }
+    assignMode.value = { dept: name, added: [] }
   }
 
-  /** Tile click while assign mode is armed adds the agent to the new dept. */
+  /** Tile click while assign mode is armed adds the agent to the new dept.
+   *  An agent already in it changes nothing and saves nothing. */
   async function assignModeClick(name) {
     const m = assignMode.value
     if (!m) return false
+    const a = agents.value.find((x) => x.name === name)
+    if (!a || hasDeptTag(a, m.dept) || _deptWrites.has(name)) return true
+    _deptWrites.add(name)
     try {
       await networkStore.assignDept(name, m.dept)
-      assignMode.value = { ...m, count: m.count + 1 }
+      const cur = assignMode.value
+      if (cur && cur.dept === m.dept && !cur.added.includes(name)) {
+        assignMode.value = { ...cur, added: [...cur.added, name] }
+      }
     } catch (e) {
       _toast(
         `Couldn’t add ${name} to ${m.dept} (${e?.response?.status || 'network error'}).`,
         { type: 'error' }
       )
+    } finally {
+      _deptWrites.delete(name)
     }
     return true
   }
@@ -448,9 +470,63 @@ export function useOrgOverlay({ agents, layout, canvasEl, vz, vtx, vty, dragging
   function endAssignMode() {
     const m = assignMode.value
     assignMode.value = null
-    if (m && m.count > 0) {
-      _toast(`${m.dept}: ${m.count} agent${m.count === 1 ? '' : 's'} assigned`)
+    const n = m ? m.added.length : 0
+    if (n > 0) {
+      _toast(`${m.dept}: ${n} agent${n === 1 ? '' : 's'} assigned`)
     }
+  }
+
+  /** Names a click in remove mode would take out; null when the mode is off. */
+  const removeMembers = computed(() => {
+    const m = removeMode.value
+    if (!m) return null
+    return new Set(agents.value.filter((a) => hasDeptTag(a, m.dept)).map((a) => a.name))
+  })
+
+  /** Zone header "Remove agents": arm removal for that department. Only a
+   *  department proper — a zone read from plain tags has nothing to remove. */
+  function startRemoveMode(z) {
+    if (!z || z.readOnly) return
+    newDeptOpen.value = false
+    assignMode.value = null
+    removeMode.value = { dept: z.dept }
+  }
+
+  function endRemoveMode() {
+    removeMode.value = null
+  }
+
+  /** Tile click while remove mode is armed takes a member out of the
+   *  department (its other tags stay), with Undo. A click on any other
+   *  tile changes nothing. */
+  async function removeModeClick(name) {
+    const m = removeMode.value
+    if (!m) return false
+    const a = agents.value.find((x) => x.name === name)
+    if (!a || !hasDeptTag(a, m.dept) || _deptWrites.has(name)) return true
+    _deptWrites.add(name)
+    try {
+      const { previous } = await networkStore.removeDept(name, m.dept)
+      const undo = () => networkStore.setAgentTags(name, previous)
+      const left = agents.value.some((x) => hasDeptTag(x, m.dept))
+      if (left) {
+        _toast(`${name} removed from ${m.dept}`, { undo })
+      } else {
+        // A department is only its tag: with no member left on this board its
+        // zone is gone, and so is the mode. "Here", because an owner filter
+        // can hide members the person cannot see.
+        if (removeMode.value && removeMode.value.dept === m.dept) removeMode.value = null
+        _toast(`${name} removed from ${m.dept}. No other agent here is in ${m.dept}, so its zone is gone.`, { undo })
+      }
+    } catch (e) {
+      _toast(
+        `Couldn’t remove ${name} from ${m.dept} (${e?.response?.status || 'network error'}). You need owner access to ${name}.`,
+        { type: 'error' }
+      )
+    } finally {
+      _deptWrites.delete(name)
+    }
+    return true
   }
 
   /** Roster changed mid-gesture: drop every in-flight org drag. */
@@ -522,6 +598,11 @@ export function useOrgOverlay({ agents, layout, canvasEl, vz, vtx, vty, dragging
     confirmNewDept,
     assignModeClick,
     endAssignMode,
+    removeMode,
+    removeMembers,
+    startRemoveMode,
+    endRemoveMode,
+    removeModeClick,
     // toast
     orgToast,
     dismissToast,
