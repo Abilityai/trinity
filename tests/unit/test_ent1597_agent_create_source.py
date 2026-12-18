@@ -2,10 +2,11 @@
 
 Drives the real ``crud.create_agent_internal`` up to the env build:
 
-* F1 (ruled): an explicit ``model_source`` or ``model_tier`` on a create by an
-  AGENT principal (an agent-scoped key, or a loopback vouched for an agent) is
-  refused with a coded 403 before the provider is asked, so nothing is minted,
-  staged or keyed. Ghost (ephemeral) creates included.
+* F1 (ruled): an explicit ``model_source`` or ``model_tier`` on a create by any
+  principal that is not a PERSON (an agent-scoped key, a loopback vouched for an
+  agent, a system or ops key) is refused with a coded 403 before the provider is
+  asked, so nothing is minted, staged or keyed. Ghost (ephemeral) creates
+  included. ``require_person`` semantics: a session or the person's own user key.
 * A person's create with the same fields reaches the provider unchanged.
 * An agent's create with neither field still reaches the provider, so the
   instance default (the admin's standing choice) applies to it as to any
@@ -192,6 +193,61 @@ def test_no_provider_an_agent_naming_the_source_is_still_refused(monkeypatch):
         asyncio.run(mod.create_agent_internal(_config(model_source="managed"), _agent_key()))
     assert e.value.detail["code"] == "model_source_needs_a_person"
     assert seen == []
+
+
+# --- ruling: naming a field takes a PERSON (require_person semantics) ---------
+
+
+def _system_key():
+    return SimpleNamespace(username="owner", id=1, role="admin", agent_name=None,
+                           mcp_scope="system", vouched_source_agent=None)
+
+
+def _ops_key():
+    return SimpleNamespace(username="owner", id=1, role="admin", agent_name=None,
+                           mcp_scope="ops", vouched_source_agent=None)
+
+
+def _user_key():
+    return SimpleNamespace(username="owner", id=1, role="admin", agent_name=None,
+                           mcp_scope="user", vouched_source_agent=None)
+
+
+@pytest.mark.parametrize("principal", [_system_key, _ops_key])
+@pytest.mark.parametrize("fields", _EXPLICIT)
+def test_a_system_or_ops_key_naming_the_source_or_level_is_refused(monkeypatch, principal, fields):
+    mod, seen = _wire(monkeypatch)
+    provider = _Provider()
+    msp.register_provider(provider)
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(mod.create_agent_internal(_config(**fields), principal()))
+    assert e.value.status_code == 403
+    assert e.value.detail["code"] == "model_source_needs_a_person"
+    assert provider.asked == [] and provider.mints == []
+    assert seen == []
+
+
+@pytest.mark.parametrize("principal", [_user_key, _person])
+@pytest.mark.parametrize("fields", _EXPLICIT)
+def test_a_persons_user_key_or_session_naming_the_source_is_allowed(monkeypatch, principal, fields):
+    mod, seen = _wire(monkeypatch)
+    provider = _Provider()
+    msp.register_provider(provider)
+    with pytest.raises(_Stop):
+        asyncio.run(mod.create_agent_internal(_config(**fields), principal()))
+    assert provider.asked == ["scout"]
+    assert seen == ["staged", "mcp_key", "env"]
+
+
+@pytest.mark.parametrize("principal", [_system_key, _ops_key])
+def test_a_system_or_ops_create_naming_neither_field_gets_the_instance_default(monkeypatch, principal):
+    mod, seen = _wire(monkeypatch)
+    provider = _Provider()
+    msp.register_provider(provider)
+    with pytest.raises(_Stop):
+        asyncio.run(mod.create_agent_internal(_config(), principal()))
+    assert provider.mints == [("scout", DEFAULT_LEVEL)]
+    assert seen == ["staged", "mcp_key", "env"]
 
 
 # --- item 5: one abandon window from the mint to the env build ----------------

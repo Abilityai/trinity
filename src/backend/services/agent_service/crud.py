@@ -2841,13 +2841,18 @@ _MODEL_SOURCE_NEEDS_A_PERSON = {
 def _refuse_agent_named_model_source(config: AgentConfig, current_user) -> None:
     """ent#1597 (F1, ruled): who pays for an agent is a person's choice. The
     choose/change routes take `require_person`, so an explicit `model_source`
-    or `model_tier` on a create by an agent principal (an agent-scoped key, or
-    a loopback vouched for an agent; ghost creates included) is refused here,
-    before the provider is asked and so before anything is minted."""
+    or `model_tier` on a create by any principal that is not a person (an
+    agent-scoped key, a loopback vouched for an agent, a system, ops or
+    connector key; ghost creates included) is refused here, before the provider
+    is asked and so before anything is minted. Same predicate as
+    `dependencies.assert_person`: a signed-in session or the person's own
+    `user` key."""
     if current_user is None:
         return
-    if not (getattr(current_user, "agent_name", None)
-            or getattr(current_user, "vouched_source_agent", None)):
+    import dependencies
+    if dependencies.is_person_principal(current_user) and not getattr(
+        current_user, "vouched_source_agent", None
+    ):
         return
     if (config.model_source or "").strip() or (config.model_tier or "").strip():
         raise HTTPException(status_code=403, detail=dict(_MODEL_SOURCE_NEEDS_A_PERSON))
