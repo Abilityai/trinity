@@ -49,6 +49,8 @@ vi.mock('../../src/stores/auth', () => ({
   useAuthStore: () => fakeStore({ role: 'admin', user: { username: 'u' }, authHeader: {} }),
 }))
 vi.mock('../../src/stores/settings', () => ({ useSettingsStore: () => fakeStore() }))
+// ADDON-001 — Settings reads the add-ons store to decide whether to offer the Add-ons tab.
+vi.mock('../../src/stores/addons', () => ({ useAddonsStore: () => ({ hasAny: false, addons: [], errors: [], fetchAddons: () => {} }) }))
 vi.mock('../../src/stores/sessions', () => ({ useSessionsStore: () => fakeStore() }))
 vi.mock('../../src/stores/enterprise', () => ({ useEnterpriseStore: () => fakeStore({ features: [] }) }))
 
