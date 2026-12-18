@@ -223,6 +223,8 @@ _ADDED_SINCE_SPLIT = {
      "update_opencode_default_model"),
     ("/api/settings/agent-defaults/runtime", ("GET",), "get_default_agent_runtime"),
     ("/api/settings/agent-defaults/runtime", ("PUT",), "update_default_agent_runtime"),
+    # trinity-enterprise#1388: finish setup on a source other than Claude.
+    ("/api/settings/model-source", ("PUT",), "connect_model_source"),
 }
 
 

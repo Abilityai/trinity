@@ -81,15 +81,18 @@ INTERPRETERS = ("python", "pypy", "node", "nodejs", "ruby", "perl", "php", "lua"
 # folder above the script; R and Rscript `.Rprofile` and `.Renviron` from the
 # start folder and the packages R loads at start from the user library under
 # `~/R`; Java, for a source file, classes from its class path, which is the
-# start folder by default. Refused in every spelling until a lock covers those.
-# Leaving them out of every list would not do: an unknown name is a plain
-# program, which needs no script.
+# start folder by default; vite-node, jiti and esno (with esmo, its second
+# command), the other TypeScript runners, settings of their own as the four do.
+# Refused in every spelling until a lock covers those, also as the script Node
+# runs from `node_modules`. Leaving them out of every list would not do: an
+# unknown name is a plain program, which needs no script.
 READS_CONFIG_FIRST = ("bun", "deno", "tsx", "ts-node", "ts-node-cwd", "ts-node-esm", "ts-node-script",
-                      "ts-node-transpile-only", "ts-script", "R", "Rscript", "java")
+                      "ts-node-transpile-only", "ts-script", "vite-node", "jiti", "esno", "esmo", "R",
+                      "Rscript", "java")
 LAUNCHERS = ("env", "sudo", "su", "doas", "xargs", "nohup", "setsid", "timeout", "nice", "ionice",
              "chrt", "stdbuf", "time", "watch", "strace", "ltrace", "gdb", "script", "expect",
              "unbuffer", "flock", "parallel", "find", "awk", "gawk", "mawk", "nawk", "sed",
-             "busybox", "ssh", "git", "make", "npm", "npx", "pnpm", "yarn", "bunx", "uv", "uvx",
+             "busybox", "ssh", "git", "make", "npm", "npx", "pnpm", "pnpx", "yarn", "yarnpkg", "corepack", "bunx", "uv", "uvx",
              "pip", "pipx", "poetry", "conda", "mamba", "docker", "podman", "kubectl", "tmux",
              "screen", "vi", "vim", "nvim", "nano", "emacs", "ed", "less", "more", "man", "tar",
              "chroot", "unshare", "nsenter", "systemd-run", "at", "crontab")
@@ -195,10 +198,28 @@ def name_class(name: str) -> Optional[str]:
 _CLASS_RANK = {None: 0, "interpreter": 1, "launcher": 2, CONFIG_FIRST: 3}
 
 
-def _strictest(*names) -> Optional[str]:
-    """The strictest class of these names: a link's own name and the name of
-    the file it leads to are both what the program is."""
-    return max((name_class(name) for name in names), key=_CLASS_RANK.__getitem__)
+def _names(path: Optional[str], script: bool = False):
+    """What a file is called: its own name, and inside `node_modules` the
+    package it belongs to (`node_modules/tsx/dist/cli.mjs` is tsx). A script
+    outside `node_modules` is the owner's own file and goes by no name: it is
+    judged by where it leads (`jobs/watch` is not the program watch)."""
+    if not path:
+        return []
+    parts = path.split("/")
+    for at in range(len(parts) - 2, -1, -1):
+        if parts[at] == "node_modules":
+            return [parts[-1]] + parts[at + 1:-1][:1]
+    return [] if script else [parts[-1]]
+
+
+def _judged(programs, scripts=()):
+    """(class, name): the strictest class among the names of a program and its
+    script, each as written and as the file it leads to, and the name that
+    carries it."""
+    names = ([name for path in programs for name in _names(path)]
+             + [name for path in scripts for name in _names(path, script=True)])
+    said = max(names, key=lambda name: _CLASS_RANK[name_class(name)])
+    return name_class(said), said
 
 
 def _under(path: str, root: str) -> bool:
@@ -265,8 +286,8 @@ def clean_entry(raw, home: str = HOME):
     program = _clean_path(typed, home)
     if program is None:
         return None, ("allowed_command_path_invalid", "")
-    name = posixpath.basename(program[1])
-    if name_class(name) == CONFIG_FIRST:  # before the path's form: no form of it is allowed
+    kind, name = _judged([program[1]])
+    if kind == CONFIG_FIRST:  # before the path's form: no form of it is allowed
         return None, ("allowed_command_" + CONFIG_FIRST, name)
     if "/" not in (typed[2:] if typed.startswith("~/") else typed):
         return None, ("allowed_command_bare_name", "")
@@ -275,7 +296,10 @@ def clean_entry(raw, home: str = HOME):
         script = _clean_path(raw["script"], home)
         if script is None:
             return None, ("allowed_command_path_invalid", "")
-    kind = name_class(name)
+    # A script inside `node_modules` is judged as the program is: `node node_modules/.bin/tsx` is tsx.
+    kind, name = _judged([program[1]], [script[1]] if script else [])
+    if kind == CONFIG_FIRST:
+        return None, ("allowed_command_" + CONFIG_FIRST, name)
     if kind == "launcher":
         return None, ("allowed_command_launcher", name)
     if kind == "interpreter" and script is None:
@@ -435,7 +459,8 @@ def entry_state(entry: dict, home: str = HOME) -> str:
     script = locate(_entry_abs(entry["script"], home), None) if entry.get("script") else None
     if program is None or (entry.get("script") and script is None):
         return MISSING
-    kind = _strictest(program.name, posixpath.basename(program.file))
+    kind, _ = _judged([_entry_abs(entry["program"], home), program.file],
+                      [_entry_abs(entry["script"], home), script.file] if script else [])
     if kind == CONFIG_FIRST:
         return CONFIG_FIRST
     if kind == "launcher":

@@ -457,7 +457,7 @@ const restrictionNote = computed(() => {
   if (selectedFile.value.type === 'link') return 'This is a link. Open the file it points to.'
   if (tier.value === 'owner') return 'This is a protected system file and cannot be changed here.'
   if (LOCK_NOTES[selectedFile.value.restricted_rule]) return LOCK_NOTES[selectedFile.value.restricted_rule]
-  return "Only the agent's owner or an admin can change this. A share covers the agent's files except credentials, runtime config and its instructions."
+  return "Only the agent's owner or an admin can change this. A share covers the agent's files except credentials, runtime config, its instructions and its scripts folder."
 })
 
 // A refusal's detail is either a string or `{ code, message }` (ent#819/#820).

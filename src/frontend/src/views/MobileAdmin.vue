@@ -316,7 +316,7 @@
                       Sending your instruction to {{ item.agent_name }} — it will carry out none of the options and re-plan from your text.
                     </p>
                     <p v-else-if="approvalRunLifts(item, selectedOptions[item.id])" class="ops-card-body" role="status" data-testid="queue-consequence">
-                      Sending <strong>{{ selectedOptions[item.id] }}</strong> to {{ item.agent_name }} — it runs the proposed action once, with owner-level access.
+                      Sending <strong>{{ selectedOptions[item.id] }}</strong> to {{ item.agent_name }} — it runs the proposed action once, {{ item.approval_run?.reach === 'seat' ? 'as your own turn' : 'with owner-level access' }}.
                     </p>
                     <p v-else class="ops-card-body" role="status" data-testid="queue-consequence">
                       Sending <strong><AskMarkdown :text="selectedOptions[item.id]" inline /></strong> to {{ item.agent_name }} — it reads this as your decision on its next run.

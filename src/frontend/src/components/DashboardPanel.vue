@@ -385,10 +385,13 @@
             <div
               v-else-if="widget.type === 'link'"
               class="p-2"
+              data-testid="dashboard-link-widget"
               :class="{ 'col-span-2': widget.colspan === 2 }"
             >
+              <!-- Only a web address or a path in this app becomes a link (utils/webLink.js). -->
               <a
-                :href="widget.url"
+                v-if="linkHref(widget.url)"
+                :href="linkHref(widget.url)"
                 :target="widget.external ? '_blank' : '_self'"
                 :class="getLinkStyle(widget)"
               >
@@ -397,6 +400,11 @@
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
                 </svg>
               </a>
+              <span
+                v-else
+                class="text-sm"
+                title="Not a web address, so it is not opened as a link"
+              >{{ widget.label }}</span>
             </div>
 
             <!-- Divider Widget -->
@@ -442,6 +450,7 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { renderMarkdown } from '../utils/markdown'
+import { linkHref } from '../utils/webLink'
 import { useAgentsStore } from '../stores/agents'
 import { useAuthStore } from '../stores/auth'
 import axios from 'axios'
