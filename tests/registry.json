@@ -11949,6 +11949,19 @@
         "security"
       ],
       "description": "Who a turn whose row names nobody is for. The rule, over the spec'd _turn_tier_world fake with visitor_shell on and off: a row that matched no account is a visitor only when it came in through a door visitors arrive by (VISITOR_TRIGGERS: slack, telegram, whatsapp, public, keyless mcp, paid, a2a; a typed public-link address, a Workspace feedback filing with no portal stamp and an upper-case label included), with the shell exactly when the switch is on; every other trigger written with nobody on it (agent, self_task, fan_out, chat, session, room, voice, voip, retry, approved_action, the four continuation triggers with no link, '', None and an unknown label) is a shared person with nobody behind it: no shell, owner tier and standing work restricted, whatever the switch says; a door column on a non-door trigger counts for nothing; the visitor doors overlap neither the owner-configured nor the continuation triggers and include every DOOR_TRIGGERS entry; every channel adapter's channel_type is a visitor door, so a new channel asks for the decision. The producers, on a real database: /task's own trigger derivation and row creation from an agent key acting in a turn rated a shared person with no account (an email-only Workspace client, a run of a schedule that cannot be read, a door match whose account was suspended since), as a self-task and as a call to a sibling: the child is a shared person with nobody behind it, no shell; a child that inherits the Workspace thread is the same; rows stamped as /chat, fan-out, the Session tab and voice stamp them are the same; a public-link visitor's own turn keeps the shell and the task it sends does not; the skill gate's real hold of such a /task, replayed through _replay_actor, rates as the un-held row would and _replays_without_shell is True. What else such a turn cannot do, every non-door trigger above with nobody on it: the real call route refuses it (403 call_not_available_in_this_turn, nothing dialed) with visitor_shell on and off, while every visitor door's own turn places the call for nobody; and running_turn_restricts is True while it runs with the switch on, False for a visitor door's own turn. Inert data, no Docker, no network."
+    },
+    {
+      "file": "unit/test_1669_renamed_folder_volumes.py",
+      "feature": "#1669",
+      "added": "2026-12-15",
+      "categories": [
+        "backend",
+        "unit",
+        "agents",
+        "lifecycle",
+        "docker"
+      ],
+      "description": "#1669: a renamed agent keeps its shared and public files. Renames in a real database and drives the real container rebuild over a fake Docker that keeps what each volume holds: the files are there after a rename, with and without the old container; an agent reading the shared folder still sees it and is not rebuilt on every start; an agent the bug already reached keeps its newer files, also through a second rename and a rename back, and the volume with the older ones is named in the log; a folder enabled after a rename gets a volume whose label matches its name; a never-renamed agent costs no extra Docker call; the volumes a rename left behind are named for whoever manages the agent, including one under a name in between found through the rename audit rows, and never one another agent holds."
     }
   ]
 }

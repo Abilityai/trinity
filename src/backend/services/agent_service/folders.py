@@ -12,8 +12,19 @@ from database import db
 from dependencies import agent_may_reach
 from services.docker_service import get_agent_container
 from services.docker_utils import container_reload
+from services.agent_service import folder_volumes  # #1669
 
 logger = logging.getLogger(__name__)
+
+
+async def _shared_volume(agent_name: str) -> str:
+    """The volume to show for an agent's shared folder. Display only, so an
+    unreadable Docker shows the plain name and never fails the read."""
+    try:
+        return await folder_volumes.folder_volume(agent_name, folder_volumes.SHARED, db_ops=db)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[#1669] shared volume of %s not resolved: %s", agent_name, type(e).__name__)
+        return db.get_shared_volume_name(agent_name)
 
 
 async def get_agent_folders_logic(
@@ -58,8 +69,6 @@ async def get_agent_folders_logic(
         available = db.get_available_shared_folders(agent_name)
         for source_agent in available:
             mount_path = db.get_shared_mount_path(source_agent)
-            source_volume = db.get_shared_volume_name(source_agent)
-
             # Check if this volume is actually mounted
             is_mounted = any(
                 m.get("Destination") == mount_path
@@ -89,8 +98,11 @@ async def get_agent_folders_logic(
         "agent_name": agent_name,
         "expose_enabled": expose_enabled,
         "consume_enabled": consume_enabled,
-        "exposed_volume": db.get_shared_volume_name(agent_name) if expose_enabled else None,
+        "exposed_volume": await _shared_volume(agent_name) if expose_enabled else None,
         "exposed_path": "/home/developer/shared-out",
+        # #1669: volumes a rename left behind, for whoever manages the agent.
+        "older_volumes": (await folder_volumes.left_behind_for(
+            current_user.username, agent_name, folder_volumes.SHARED, db_ops=db) if expose_enabled else []),
         "consumed_folders": consumed_folders,
         "restart_required": restart_required,
         "status": container.status
@@ -168,7 +180,7 @@ async def get_available_shared_folders_logic(
         source_container = get_agent_container(source_agent)
         available_folders.append({
             "source_agent": source_agent,
-            "volume_name": db.get_shared_volume_name(source_agent),
+            "volume_name": await _shared_volume(source_agent),
             "mount_path": db.get_shared_mount_path(source_agent),
             "source_status": source_container.status if source_container else "not_found"
         })
