@@ -156,6 +156,10 @@ def _load_settings_module():
         # #4257: the generic PUT blocks this key so a junk threshold cannot
         # silence the stall monitor; it imports the name at module level.
         QUEUE_STALL_ALERT_MINUTES_KEY="queue_stall_alert_minutes",
+        # The execution-timeout ceiling has its own admin route; the generic PUT
+        # refuses it (and the #506 / #4257 keys) through this table.
+        MAX_EXECUTION_TIMEOUT_KEY="max_execution_timeout_seconds",
+        RANGE_VALIDATED_SETTING_ROUTES={},
         MAX_PARALLEL_TASKS_CEILING_DEFAULT=10,
         MAX_PARALLEL_TASKS_CEILING_MIN=1,
         MAX_PARALLEL_TASKS_CEILING_MAX=32,

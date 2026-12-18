@@ -157,6 +157,10 @@ def _sig(route):
 # the guard worth keeping; the alternative (moving the pinned blob forward on
 # every merge) silently re-baselines whatever drifted in with it.
 _ADDED_SINCE_SPLIT = {
+    # Fleet-wide ceiling on per-agent execution timeouts (admin GET/PUT,
+    # range-validated, so the generic PUT refuses the key).
+    ("/api/settings/max-execution-timeout", ("GET",), "get_max_execution_timeout_setting"),
+    ("/api/settings/max-execution-timeout", ("PUT",), "update_max_execution_timeout_setting"),
     # trinity-enterprise#591 — template sources for agent-created agents (GET
     # admin; PUT admin + interactive, validated, so the generic PUT refuses it).
     ("/api/settings/agent-creation-allowlist", ("GET",), "get_agent_creation_allowlist"),
