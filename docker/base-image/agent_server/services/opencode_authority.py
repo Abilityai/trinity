@@ -15,8 +15,8 @@ Three pieces live here, all pure apart from the reads in ``check_sources``:
   OpenCode reads. It pins sharing off, the providers a turn may load, each
   provider's driver and endpoint, and the turn's own primary agent (a fresh
   random name each attempt) with the turn's denies on it, and switches
-  snapshots off on every turn. Rules on the agent
-  that runs a turn are evaluated after every config ``permission``, so a
+  snapshots and OpenCode's session-title call off on every turn. Rules on
+  the agent that runs a turn are evaluated after every config ``permission``, so a
   workspace agent definition or ``permission`` block cannot re-open a denied
   tool. The command a turn runs is pinned there too, with the platform's own
   template, so no workspace layer can replace it.
@@ -76,7 +76,10 @@ re-check each fact on the new version:
 * ``--agent <name>`` that resolves to nothing, or to a subagent, prints a line
   containing ``AGENT_FALLBACK_MARKER`` and runs the default agent instead;
 * the Anthropic and OpenAI SDKs read ``ANTHROPIC_BASE_URL`` /
-  ``OPENAI_BASE_URL`` when no ``baseURL`` option is set.
+  ``OPENAI_BASE_URL`` when no ``baseURL`` option is set;
+* a new session's first step asks the built-in ``title`` agent for a title
+  (``session/prompt.ts``), with a model call of its own, unless a config sets
+  that agent's ``disable``, which removes it (``agent/agent.ts``).
 """
 from __future__ import annotations
 
@@ -101,6 +104,15 @@ logger = logging.getLogger(__name__)
 
 #: The OpenCode version the facts above were read at.
 VERIFIED_OPENCODE_VERSION = "1.18.32"
+
+#: OpenCode's built-in agent that names a new session. On a session's first
+#: step it makes a model call of its own, on the provider's small model
+#: (``claude-haiku-4-5`` on Anthropic) or else the turn's model, and the turn
+#: reports neither its tokens nor its cost. The top layer disables it, so a
+#: turn makes only the model calls the owner chose; sessions keep OpenCode's
+#: default title (``New session - <time>``), which Trinity never reads
+#: (trinity-enterprise#1387).
+TITLE_AGENT = "title"
 
 #: Places the pinned OpenCode starts a program or loads code of its own accord
 #: (paths under ``packages/opencode/src`` or ``packages/core/src``), and what
@@ -430,7 +442,7 @@ def top_layer(
         "autoupdate": False,
         "enabled_providers": enabled_providers(model, providers, env),
         "provider": provider_pins(providers, env),
-        "agent": {turn_agent: agent},
+        "agent": {turn_agent: agent, TITLE_AGENT: {"disable": True}},
     }
     # No turn takes workspace snapshots (trinity-enterprise#1387). OpenCode
     # hashes and stores every untracked workspace file before the first model

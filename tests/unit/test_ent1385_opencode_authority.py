@@ -302,7 +302,10 @@ async def test_the_turn_runs_under_its_own_agent_with_the_top_layer(spawn):
     content = s.content()
     assert content["share"] == "disabled" and content["autoupdate"] is False
     assert content["enabled_providers"] == ["anthropic"]
-    assert content["agent"] == {agent: {"mode": "primary", "model": _MODEL}}
+    assert content["agent"] == {
+        agent: {"mode": "primary", "model": _MODEL},
+        "title": {"disable": True},
+    }
     assert s.last["env"]["OPENCODE_DISABLE_SHARE"] == "1"
     # No key ever rides the env document.
     assert "apiKey" not in s.last["env"]["OPENCODE_CONFIG_CONTENT"]
@@ -394,6 +397,29 @@ async def test_every_turn_hands_opencode_snapshots_off(spawn, monkeypatch):
     monkeypatch.setattr(opencode_runtime, "_is_read_only", lambda: False)
     await _run(runtime)
     assert s.content()["snapshot"] is False
+
+
+@pytest.mark.parametrize("read_only,mapped", [
+    (True, []), (False, ["bash"]), (False, []),
+])
+def test_no_turn_asks_for_a_session_title(read_only, mapped):
+    """OpenCode names a new session with an extra call to a model the owner did
+    not choose, whose cost no turn reports. The top layer switches its title
+    agent off (trinity-enterprise#1387)."""
+    document = auth.top_layer(turn_agent="trinity-x", model=_MODEL, provider_config={},
+                              deny_ids=auth.turn_deny_ids(read_only, mapped), commands={}, env={})
+    assert document["agent"]["title"] == {"disable": True}
+
+
+@pytest.mark.asyncio
+async def test_a_workspace_cannot_switch_the_session_title_call_back_on(spawn):
+    """The top layer merges after every workspace file, so its ``disable``
+    wins over a workspace title agent of any shape."""
+    runtime, s, _ = spawn
+    _write(s.home / "opencode.json", json.dumps(
+        {"agent": {"title": {"disable": False, "model": "anthropic/claude-opus-5"}}}))
+    await _run(runtime)
+    assert s.content()["agent"]["title"] == {"disable": True}
 
 
 @pytest.mark.asyncio

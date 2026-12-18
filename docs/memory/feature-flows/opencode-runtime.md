@@ -102,7 +102,10 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
   denied). No turn takes OpenCode snapshots (trinity-enterprise#1387: a
   snapshot hashed and copied every untracked workspace file before the first
   model call, so the silent window before a turn's first output grew with the
-  workspace). On a turn that denies a tool, OpenCode installs no package from
+  workspace), and none asks OpenCode for a session title: the top layer
+  disables OpenCode's `title` agent, whose call ran on a model the owner did
+  not choose and was missing from the turn's reported cost (FR-8e). On a turn
+  that denies a tool, OpenCode installs no package from
   git, and while the shell is denied its git calls get
   no transport; its file search runs the image's `/usr/bin/rg`. The programs
   OpenCode starts on its own are held only as far as they were checked
@@ -180,7 +183,7 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 - `tests/unit/test_lilu257_opencode_runtime.py` — parse, errors, stdin delivery, env-delivered controls
 - `tests/unit/test_lilu257_opencode_provider.py` — provider grammar, OpenRouter refusal
 - `tests/unit/test_ent1385_opencode_authority.py` — top layer, refusals, deny-turn settings, the program-start inventory
-- `tests/unit/test_ent1387_opencode_real_binary.py` — the pinned binary itself: a chat, a headless and a playbook turn with their reported tokens and cost, a model that never answers or stops half way (504 inside the budget), no snapshot store; skipped without the binary, failed instead with `TRINITY_REQUIRE_OPENCODE_BIN=1`
+- `tests/unit/test_ent1387_opencode_real_binary.py` — the pinned binary itself: a chat, a headless and a playbook turn with their reported tokens and cost, a model that never answers or stops half way (504 inside the budget), no snapshot store, no session-title call; skipped without the binary, failed instead with `TRINITY_REQUIRE_OPENCODE_BIN=1`
 - `tests/unit/test_lilu257_opencode_mcp_prompt.py` — MCP translation, platform prompt
 - `tests/unit/test_lilu257_opencode_backend_registration.py`, `test_lilu257_runtime_seam_hygiene.py`
 - `tests/unit/test_lilu659_opencode_part_and_images.py` — images capability
@@ -209,6 +212,5 @@ Frontend: `stores/runtimes.js` is the one reader of both routes. `components/set
 ## Out of scope / open
 
 - The base image with the pinned binary is not yet built and published; agents need a base-image rebuild + recreate.
-- Each new OpenCode session also makes a session-title call on the provider's small model (`claude-haiku-4-5` for Anthropic, measured on 1.18.32); its tokens and cost are not in the turn's reported cost.
 - CI does not install the binary yet, so the real-binary tests are skipped there (abilityai/trinity-enterprise#1387).
 - Output and logs pass the in-container credential sanitizer, but Claude Code's guardrail hooks (Bash deny-list, credential-file protection) do not run on OpenCode.

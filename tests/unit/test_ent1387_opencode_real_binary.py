@@ -14,6 +14,9 @@ subprocess cannot:
   state before the model is called (the silent window before the first
   output grew with the workspace's untracked files; measured at 2.3 s for an
   empty workspace and 34-99 s for 50,000 small untracked files).
+* a new session makes no model call beyond the turn's own (OpenCode named
+  each new session with a call of its own, on a model the owner did not
+  choose, outside the turn's reported cost).
 
 Skipped, with the reason, only when the binary is absent. With
 ``TRINITY_REQUIRE_OPENCODE_BIN=1`` (set where CI installs the binary) an absent
@@ -225,7 +228,8 @@ def runtime(monkeypatch, tmp_path, opencode_bin, model):
 
 
 def _turn_requests(requests: list) -> list:
-    """The turn's own model calls; OpenCode also asks for a session title."""
+    """The turn's own model calls, leaving out a session-title call (none is
+    made: test_a_new_session_makes_no_model_call_beyond_the_turn)."""
     return [r for r in requests if "title generator" not in json.dumps(r.get("messages", [])[:1])]
 
 
@@ -294,6 +298,31 @@ async def test_a_playbook_call_runs_the_skill_as_written(runtime, model):
     assert response == "pong"
     text = _user_text(_turn_requests(model[0].requests)[-1])
     assert "Reply with exactly the word: pong. Topic: weather" in text
+
+
+# -- only the model calls the owner chose --------------------------------------
+
+
+def _title_requests(requests: list) -> list:
+    return [r for r in requests if "title generator" in json.dumps(r.get("messages", []))]
+
+
+@pytest.mark.asyncio
+async def test_a_new_session_makes_no_model_call_beyond_the_turn(runtime, model):
+    """OpenCode names each new session with a call of its own, on the
+    provider's small model (``claude-haiku-4-5`` on Anthropic), whose tokens
+    and cost the turn does not report. A new chat session, a headless turn and
+    a playbook call each make exactly the one call the turn needs."""
+    rt, home, _root = runtime
+    skill = home / ".claude" / "skills" / "ping"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("Reply with exactly the word: pong.\n")
+    await rt.execute("Reply with ok", model="fake/m", continue_session=False)
+    await rt.execute_headless("Reply with ok", model="fake/m", timeout_seconds=90)
+    await rt.execute_headless("/ping", model="fake/m", timeout_seconds=90)
+    requests = model[0].requests
+    assert _title_requests(requests) == []
+    assert len(requests) == 3, [_user_text(r)[:60] for r in requests]
 
 
 # -- a turn that never reads healthy while doing nothing -----------------------
