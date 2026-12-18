@@ -1104,6 +1104,12 @@ def api_key_rung(agent_name: str) -> Optional[Rung]:
             runtime = (container.labels or {}).get("trinity.agent-runtime") or runtime
         if not is_claude_runtime(runtime):
             return None
+        # trinity-enterprise#1597: an agent on a managed model source is pinned
+        # to that source; the platform key as a per-turn override would be sent
+        # there. Never offered (False with no provider registered).
+        from services import model_source_provider
+        if model_source_provider.is_managed(agent_name, runtime):
+            return None
         try:
             if db.get_use_platform_api_key(agent_name) is False:
                 return None
@@ -1150,6 +1156,18 @@ async def advance_subscription_walk(
     skip-list depends on it) and stops without picking.
     """
     agent_name = walk.agent_name
+    # trinity-enterprise#1597: an agent on a managed model source is never
+    # walked — no refusal is recorded against a subscription or the platform
+    # key, and no rung is offered. False with no provider registered.
+    try:
+        from services import model_source_provider
+        managed = model_source_provider.is_managed(agent_name)
+    except Exception:  # noqa: BLE001 — a seam fault keeps today's walk
+        managed = False
+    if managed:
+        walk.active = None
+        walk.stop_reason = "managed"
+        return None
     if walk.assigned_subscription_id is None and walk.active is None:
         # A key-only / credential-less agent: there is no pool to walk and the
         # platform key is the very baseline that just refused. The pre-#3470
