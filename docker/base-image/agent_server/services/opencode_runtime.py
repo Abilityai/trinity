@@ -1059,6 +1059,9 @@ class _OpenCodeParseState:
     # Abilityai/lilu#654: one OpenCode `step_start` is one model call — the
     # unit `max_turns` caps — and the structured fields of an `error` event.
     step_count: int = 0
+    # Tool calls in the current step: a step that called a tool is followed by
+    # another, whatever its finish reason (see `_step_asks_for_another`).
+    step_tool_uses: int = 0
     error_name: Optional[str] = None
     error_status: Optional[int] = None
 
@@ -1258,10 +1261,12 @@ def _process_opencode_event(event: dict, state: _OpenCodeParseState) -> None:
 
     if event_type == "step_start":
         state.step_count += 1
+        state.step_tool_uses = 0
         state.step_texts.append([])
     elif event_type == "step_finish":
         _accumulate_usage(state, event)
     elif event_type == "tool_use":
+        state.step_tool_uses += 1
         _record_tool(state, event)
     elif event_type == "text":
         text = _event_text(event)
@@ -1289,6 +1294,26 @@ def _process_opencode_event(event: dict, state: _OpenCodeParseState) -> None:
         state.metadata.error_message = (
             message if isinstance(message, str) else json.dumps(message, default=str)
         )
+
+
+# Finish reasons after which the pinned OpenCode loop starts another step.
+_STEP_CONTINUES_REASONS = frozenset({"tool-calls", "unknown"})
+
+
+def _step_asks_for_another(event: dict, state: _OpenCodeParseState) -> bool:
+    """Whether OpenCode starts another step, so another model call, after the
+    ``step_finish`` ``event``. Mirrors the loop of the pinned 1.18.32
+    (``session/prompt.ts``): it stops only after a step that finished with a
+    reason other than ``tool-calls`` or ``unknown`` and called no tool.
+
+    This is what lets ``max_turns`` count model calls the way Claude Code's
+    ``--max-turns`` does: a step on the limit that asks for another ends the
+    turn there, before that call is made."""
+    part = event.get("part")
+    reason = part.get("reason") if isinstance(part, dict) else None
+    if state.step_tool_uses > 0:
+        return True
+    return not reason or reason in _STEP_CONTINUES_REASONS
 
 
 # Outcomes of `finalize_response`, so callers branch on a name rather than on
@@ -1796,8 +1821,10 @@ class OpenCodeRuntime(AgentRuntime):
         # watchdog below. An Event, not a flag, because the two live on
         # different threads.
         step_seen = threading.Event()
-        # Set by the reader when a `step_start` beyond `max_turns` arrives;
-        # acted on by the watchdog, which owns killing the group.
+        # Set by the stdout reader, which also ends the group, when the turn
+        # needs a model call beyond `max_turns`: the step on the limit asks for
+        # another, or a step beyond it starts. The watchdog, and the check
+        # after the output is read, turn it into the 422.
         turn_limit_hit = threading.Event()
         # Set when OpenCode says `--agent` did not resolve and it would run its
         # default agent, which carries none of this turn's denies
@@ -1828,8 +1855,31 @@ class OpenCodeRuntime(AgentRuntime):
                                     pub_err,
                                 )
                             _process_opencode_event(event, state)
-                            if max_turns is not None and state.step_count > max_turns:
+                            if (
+                                max_turns is not None
+                                and not turn_limit_hit.is_set()
+                                and (
+                                    state.step_count > max_turns
+                                    or (
+                                        event.get("type") == "step_finish"
+                                        and state.step_count >= max_turns
+                                        and _step_asks_for_another(event, state)
+                                    )
+                                )
+                            ):
                                 turn_limit_hit.set()
+                                # Ended here, as Claude Code's --max-turns
+                                # does: the step on the limit asked for another
+                                # model call, so the turn ends before it is
+                                # made. A step beyond the limit that starts
+                                # anyway (OpenCode's compaction of a long
+                                # conversation is a step) ends it too. The
+                                # watchdog looks only once a second, and a fast
+                                # model starts several steps in that second.
+                                _terminate_process_group(
+                                    process, graceful_timeout=0, pgid=process_pgid,
+                                    execution_tag=execution_id,
+                                )
                     except Exception as line_err:  # noqa: BLE001
                         logger.debug(
                             "[OpenCode] per-line processing error (continuing): %s",
@@ -1866,17 +1916,22 @@ class OpenCodeRuntime(AgentRuntime):
                     raise subprocess.TimeoutExpired(cmd, timeout_seconds)
                 if turn_limit_hit.is_set():
                     raise OpenCodeTurnLimitError(
-                        f"OpenCode started step {state.step_count} with "
-                        f"max_turns={max_turns}"
+                        f"OpenCode needed a model call beyond max_turns={max_turns}"
                     )
                 if step_seen.is_set() and max_turns is None:
                     # Progress proven — the ordinary turn timeout governs the
                     # rest, exactly as before.
                     return process.wait(timeout=remaining)
                 try:
-                    return process.wait(timeout=min(1.0, remaining))
+                    return_code = process.wait(timeout=min(1.0, remaining))
                 except subprocess.TimeoutExpired:
                     pass
+                else:
+                    if turn_limit_hit.is_set():
+                        raise OpenCodeTurnLimitError(
+                            f"OpenCode needed a model call beyond max_turns={max_turns}"
+                        )
+                    return return_code
                 if not step_seen.is_set() and (time.monotonic() - started) > stall_after:
                     raise OpenCodeStallError(
                         f"OpenCode produced no output within {stall_after}s "
@@ -1936,6 +1991,12 @@ class OpenCodeRuntime(AgentRuntime):
                 process, stdout_thread, stderr_thread, grace=5,
                 pgid=process_pgid, execution_tag=execution_id,
             )
+            if turn_limit_hit.is_set():
+                # The process exited before the reader had read the step that
+                # crossed the limit: the turn still ended over it.
+                raise OpenCodeTurnLimitError(
+                    f"OpenCode needed a model call beyond max_turns={max_turns}"
+                )
             stderr = "".join(stderr_lines)
             return (sanitize_text(stderr) if stderr else stderr), return_code
 
@@ -1974,8 +2035,8 @@ class OpenCodeRuntime(AgentRuntime):
                 raise HTTPException(
                     status_code=422,
                     detail=(
-                        f"Task exceeded turn limit: OpenCode reached max_turns="
-                        f"{max_turns} (step {state.step_count} started). "
+                        f"Task exceeded turn limit: OpenCode needed more than "
+                        f"max_turns={max_turns} model calls. "
                         f"{TURN_LIMIT_REMEDY}"  # trinity-enterprise#1512
                     ),
                 )
