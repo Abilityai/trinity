@@ -4380,12 +4380,16 @@ async def _reclaim_failed_creation_container(
 
 
 def _release_ephemeral_on_no_docker(handles: _RollbackHandles) -> None:
-    """The docker-unavailable else-branch cleanup (PRESERVED exactly): release
-    ONLY the ephemeral quota slot. The MCP key and git-config reservation are
+    """The docker-unavailable else-branch cleanup: release the ephemeral quota
+    slot and abandon a prepared model source (ent#1597). The MCP key and git-config reservation are
     deliberately NOT rolled back here (a pre-existing, preserved leak)."""
     # trinity-enterprise#69 (review M2): release the quota reservation on
     # the Docker-unavailable path too — otherwise repeated attempts during
     # an outage consume the owner's ghost quota for the counter TTL.
+    # trinity-enterprise#1597: a create prepared on the model source is
+    # abandoned here too, so the provider queues its key's revoke.
+    if handles.model_source_prepared:
+        model_source_provider.abandon_create(handles.agent_name)
     if handles.ephemeral_slot_reserved and handles.ephemeral_owner_id is not None:
         try:
             ephemeral_service.release_ephemeral_slot(handles.ephemeral_owner_id)

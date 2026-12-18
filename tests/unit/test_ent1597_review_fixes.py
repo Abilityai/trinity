@@ -220,7 +220,8 @@ def _wire_create(monkeypatch):
 
     async def _tr(*a, **k):
         return SimpleNamespace(template_data={}, github_template_path=None, github_repo_for_agent=None,
-                               github_pat_tier=None, github_pat_for_agent=None, declared_run_limits=None)
+                               github_pat_tier=None, github_pat_for_agent=None, declared_run_limits=None,
+                               git_instance_id=None, copy_snapshot=None)
 
     monkeypatch.setattr(mod, "_resolve_template", _tr)
 
@@ -339,3 +340,37 @@ def test_only_turning_the_platform_key_on_leaves_the_source(monkeypatch, value, 
     asyncio.run(ak.update_agent_api_key_setting_logic(
         "a1", {"use_platform_api_key": value}, SimpleNamespace(username="u"), MagicMock()))
     assert p.left == left
+
+
+# --- the Docker-unavailable answer abandons a prepared source ---------------------
+
+
+def test_docker_unavailable_abandons_a_prepared_source_once(monkeypatch):
+    """The env build succeeds on a prepared source, then Docker is not there: the
+    create answers 503 and the provider is told to abandon, exactly once."""
+    mod, seen = _wire_create(monkeypatch)
+
+    class _Preparing(_Provider):
+        def __init__(self):
+            super().__init__()
+            self.abandoned = []
+
+        async def prepare_create(self, agent_name, runtime, request):
+            return True
+
+        def abandon_create(self, agent_name):
+            self.abandoned.append(agent_name)
+
+    p = _Preparing()
+    msp.register_provider(p)
+    monkeypatch.setattr(mod, "_build_env_vars", lambda *a, **k: ({}, None))
+    monkeypatch.setattr(mod, "_reserve_ephemeral_slot", lambda *a, **k: (False, None))
+    monkeypatch.setattr(mod, "docker_client", None)
+    from models import AgentConfig
+
+    config = AgentConfig(name="scout", runtime="claude-code", model_source="managed")
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(mod.create_agent_internal(config, _person()))
+    assert e.value.status_code == 503 and "Docker not available" in e.value.detail
+    assert seen == ["staged", "mcp_key"]
+    assert p.abandoned == ["scout"]
