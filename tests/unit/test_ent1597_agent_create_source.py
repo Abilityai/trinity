@@ -312,3 +312,25 @@ def test_nothing_prepared_nothing_abandoned(monkeypatch):
     monkeypatch.setattr(mod.run_limits_policy, "merge_declared", _merge)
     with pytest.raises(_Boom):
         asyncio.run(mod.create_agent_internal(_config(), _person()))
+
+
+def _vouched_without_loopback_flag():
+    """The event-loopback JWT has ``mcp_scope`` None. ``is_event_loopback`` is the
+    first layer; this principal has only the vouched source agent, so it reaches
+    the second: the ``vouched_source_agent`` clause the gate shares with
+    ``assert_person``."""
+    return SimpleNamespace(username="owner", id=1, role="admin", agent_name=None,
+                           mcp_scope=None, vouched_source_agent="parent")
+
+
+@pytest.mark.parametrize("fields", _EXPLICIT)
+def test_a_vouched_source_agent_alone_is_refused(monkeypatch, fields):
+    mod, seen = _wire(monkeypatch)
+    provider = _Provider()
+    msp.register_provider(provider)
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(mod.create_agent_internal(_config(**fields), _vouched_without_loopback_flag()))
+    assert e.value.status_code == 403
+    assert e.value.detail["code"] == "model_source_needs_a_person"
+    assert provider.asked == [] and provider.mints == []
+    assert seen == []
