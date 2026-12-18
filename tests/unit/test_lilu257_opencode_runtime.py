@@ -1370,12 +1370,15 @@ class _FakeModel(BaseHTTPRequestHandler):
     # then answers.
     tool_steps = None
     status = None
+    delay = 0.0  # seconds before answering a request that offers tools (a slow model)
 
     def log_message(self, *a):
         pass
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if type(self).delay and body.get("tools"):
+            time.sleep(type(self).delay)
         if type(self).status:
             code, msg = type(self).status
             self.send_response(code)
@@ -1417,6 +1420,7 @@ def fake_model():
     _FakeModel.loop = False
     _FakeModel.tool_steps = None
     _FakeModel.status = None
+    _FakeModel.delay = 0.0
     _FakeModel.tool = ("write", {"filePath": "rw-probe.txt", "content": "x"})
     server = ThreadingHTTPServer(("127.0.0.1", 0), _FakeModel)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -1570,6 +1574,25 @@ async def test_real_binary_max_turns_counts_model_calls_as_claude_code_does(
         assert exc.value.status_code == 422
         await asyncio.sleep(1)
         assert len(_FakeModel.calls) == max_turns, len(_FakeModel.calls)
+
+
+@_needs_binary
+@pytest.mark.asyncio
+async def test_real_binary_slow_model_turns_finish_once_npm_cache_is_filled(monkeypatch, tmp_path, real_runtime):
+    """trinity-enterprise#1387: OpenCode installs its plugin with npm on every
+    turn. With the npm cache those installs fill shared across turns, a turn
+    whose model takes seconds per reply stopped emitting events and hung until
+    the turn timeout. The cache an agent's `.env` names is the shared one here."""
+    runtime, home = real_runtime
+    _read_only(monkeypatch, tmp_path, enabled=False)
+    monkeypatch.setattr(opencode_runtime, "_load_guardrails", lambda: {})
+    from agent_server.services import execution_env
+    monkeypatch.setitem(execution_env.INITIAL_ENV, "npm_config_cache", str(tmp_path / "shared-npm-cache"))
+    _FakeModel.delay = 2.0
+    for turn in range(4):
+        (home / "rw-probe.txt").unlink(missing_ok=True)
+        await runtime.execute_headless("create a file named rw-probe.txt", model="fake/m", timeout_seconds=60)
+        assert (home / "rw-probe.txt").exists(), f"turn {turn + 1} wrote nothing"
 
 
 @_needs_binary
