@@ -237,6 +237,14 @@ def _wire_create(monkeypatch):
     return mod, seen
 
 
+def _person():
+    """A signed-in session (``mcp_scope`` None): the create names the source, and
+    since 522712e7a only a person may (a principal with no ``mcp_scope`` fails
+    closed and is refused 403 before the provider is asked)."""
+    return SimpleNamespace(username="u", id=1, role="admin", mcp_scope=None,
+                           agent_name=None, vouched_source_agent=None)
+
+
 def _config():
     from models import AgentConfig
 
@@ -247,7 +255,7 @@ def test_a_refused_create_mints_and_stages_nothing(monkeypatch):
     mod, seen = _wire_create(monkeypatch)
     msp.register_provider(_Provider(refuse_create=_CreateRefusal(422, "made_up_refusal", SENTENCE)))
     with pytest.raises(HTTPException) as e:
-        asyncio.run(mod.create_agent_internal(_config(), SimpleNamespace(username="u", id=1, role="admin")))
+        asyncio.run(mod.create_agent_internal(_config(), _person()))
     assert e.value.status_code == 422 and e.value.detail["code"] == "made_up_refusal"
     assert e.value.detail["message"] == SENTENCE
     assert seen == []
@@ -260,7 +268,7 @@ def test_a_create_failure_of_another_class_is_unavailable_and_stages_nothing(mon
     mod, seen = _wire_create(monkeypatch)
     msp.register_provider(_Provider(refuse_create=_Refusal(422, "made_up_refusal", SENTENCE)))
     with pytest.raises(HTTPException) as e:
-        asyncio.run(mod.create_agent_internal(_config(), SimpleNamespace(username="u", id=1, role="admin")))
+        asyncio.run(mod.create_agent_internal(_config(), _person()))
     assert e.value.status_code == 503 and e.value.detail["code"] == "model_source_unavailable"
     assert SENTENCE not in str(e.value.detail)
     assert seen == []
@@ -280,7 +288,7 @@ def test_without_a_refusal_staging_and_the_key_come_as_before(monkeypatch, provi
 
     monkeypatch.setattr(mod, "_build_env_vars", _env)
     with pytest.raises(_Stop):
-        asyncio.run(mod.create_agent_internal(_config(), SimpleNamespace(username="u", id=1, role="admin")))
+        asyncio.run(mod.create_agent_internal(_config(), _person()))
     assert seen == ["staged", "mcp_key"]
 
 
