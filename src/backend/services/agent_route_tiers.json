@@ -741,6 +741,11 @@
   "path": "/api/agents/{agent_name}/avatar/regenerate",
   "tier": "owner"
  },
+ "avatar.py::upload_avatar": {
+  "method": "PUT",
+  "path": "/api/agents/{agent_name}/avatar",
+  "tier": "owner"
+ },
  "canvas.py::bulk_delete_canvases": {
   "method": "POST",
   "path": "/api/agents/{name}/canvas/bulk-delete",
