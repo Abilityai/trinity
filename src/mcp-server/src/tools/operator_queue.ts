@@ -361,9 +361,7 @@ export function createOperatorQueueTools(
       description:
         "List Operating Room (operator queue) items — alerts, questions, and " +
         "approval requests raised by agents for an operator to triage. Omit " +
-        "agent_name for a broad listing across every agent you can access; pass " +
-        "agent_name to scope to one agent (your own, or another you have " +
-        "permission for). Filters: status " +
+        "agent_name for every agent you can access, or pass it to scope to one. Filters: status " +
         "(pending/responded/acknowledged/expired/cancelled), type " +
         "(alert/question/approval), priority (critical/high/medium/low), since " +
         "(ISO 8601 timestamp). Read-only. Access control: agent-scoped keys see " +
@@ -384,7 +382,7 @@ export function createOperatorQueueTools(
         "whether an ask is already open, pass status=pending. A person's read also " +
         "carries approval_run on a pending ask: approver (answering with its option " +
         "runs the proposed action once as the answerer's own turn), limited (no answer " +
-        "does) or no_wake.",
+        "does) or no_wake; not_approvable, {text, options}: options you may not give, and why.",
       parameters: z.object({
         agent_name: z
           .string()
@@ -558,7 +556,10 @@ export function createOperatorQueueTools(
         "permission for. A person's read also carries approval_run on a pending " +
         "ask: approver (answering with its option runs the proposed action once, " +
         "with owner-level access, or for the primary or approver it went to with the " +
-        "access the agent has when they chat with it), limited (no answer does) or no_wake.",
+        "access the agent has when they chat with it), limited (no answer does) or no_wake; " +
+        "and not_approvable, {text, options}: the options you may not give on a pending " +
+        "platform request (such as a workflow run's starter approving a step that cannot be " +
+        "undone) and the sentence that says why; null otherwise, never on an agent key's read.",
       parameters: z.object({
         item_id: z.string().min(1).describe("Operator queue item id."),
       }),
@@ -914,7 +915,8 @@ export function createOperatorQueueTools(
         "When the item's approval_run is approver, answering with its option runs the " +
         "proposed action once, in a new turn recorded as yours: with owner-level access, " +
         "or for the primary or approver it went to with the access the agent has when " +
-        "they chat with it. Read its proposal first (get_operator_queue_item).",
+        "they chat with it. Read its proposal first (get_operator_queue_item). An option " +
+        "listed in the item's not_approvable is one you may not give: it is refused.",
       // The route refuses every principal but a person (reject_non_person_principal,
       // trinity-enterprise#611), so it is listed to user keys only
       // (abilityai/trinity-enterprise#719).

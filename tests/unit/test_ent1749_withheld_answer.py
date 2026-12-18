@@ -127,3 +127,30 @@ def test_the_workspace_card_carries_it_for_that_viewer_only(provider, monkeypatc
     theirs = inbox._project(_row(), viewer_email=OTHER, is_platform=True).model_dump()
     assert theirs["not_approvable"] is None
     assert TEXT not in repr(theirs) and STARTER not in repr(theirs)
+
+
+def test_an_account_with_no_email_is_named_by_its_username(monkeypatch):
+    """Validation warning: the family's answer path names a person by email,
+    else username (an account with no email, such as the admin, starts and
+    answers a run under its username). The operator row names the viewer the
+    same way, so such a starter is told before pressing, not refused after."""
+    from models import User
+    from routers import operator_queue as oq
+    seen = []
+
+    def fn(row, who):
+        seen.append(who)
+        return {"text": TEXT, "options": ["approve"]} if who == "admin" else None
+    monkeypatch.setattr(ask_service, "_withheld_answer_providers", {})
+    ask_service.register_withheld_answer_provider(PREFIX, fn)
+    monkeypatch.setattr(oq.skill_gate_service, "prefetch_cards", lambda *a, **k: None)
+    monkeypatch.setattr(oq.skill_gate_service, "card_view", lambda *a, **k: None)
+    monkeypatch.setattr(oq.approver_run_service, "card_notice", lambda *a, **k: None)
+    monkeypatch.setattr(oq.ask_service, "addressed_view", lambda *a, **k: None)
+    admin = User(id=1, username="Admin", email=None, role="admin", mcp_scope=None)
+    (row,) = oq._for_principal([_row()], admin)
+    assert row["not_approvable"] == {"text": TEXT, "options": ["approve"]}
+    # An account WITH an email is still named by it, never by its username.
+    (row,) = oq._for_principal([_row()], User(id=2, username="admin", email=OTHER, role="admin", mcp_scope=None))
+    assert row["not_approvable"] is None
+    assert seen == ["admin", OTHER]
