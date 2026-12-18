@@ -108,10 +108,15 @@ export function createEventTools(
         "TIP: subscribe to a source agent's backend-emitted 'agent.task.completed' / 'agent.task.failed' events " +
         "(#1578) to be woken with an automatic report-back task when its execution finishes — instead of polling " +
         "get_execution_result. Payload carries {execution_id, status, triggered_by, summary_or_error, duration_ms, " +
-        "cost, fan_out_id, loop_id}. You cannot self-subscribe to your own 'agent.task.*' events (self-wake loop).",
+        "cost, fan_out_id, loop_id}. You cannot self-subscribe to your own 'agent.task.*' events (self-wake loop). " +
+        "ATTENTION EVENTS (#4962): the backend also emits 'agent.ask.raised' {request_id, type, priority, channel} when an " +
+        "agent raises an ask, 'agent.alert.raised' {request_id, kind, priority} when the platform files an alert about an " +
+        "agent, and 'agent.notification.sent' {notification_id, notification_type, priority, category}. Payloads carry " +
+        "identifiers only: read the row with get_operator_queue_item or list_operator_queue. For any system-emitted type " +
+        "you may set source_agent to '*' to hear every agent you hold a permission to (checked per event, never your own).",
       parameters: z.object({
         source_agent: z.string()
-          .describe("Name of the agent to subscribe to events from"),
+          .describe("Name of the agent to subscribe to events from, or '*' (system-emitted event types only) for every agent you hold a permission to"),
         event_type: z.string()
           .describe("Event type to subscribe to (e.g., 'prediction.resolved')"),
         target_message: z.string()
