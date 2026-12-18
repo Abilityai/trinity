@@ -350,6 +350,17 @@ where they enter (`connector_service.resolve_exposed_playbooks` →
 `capabilities_state` (the card's `briefing_state`), so the rail's empty arm can tell
 "never answered" from "published nothing".
 
+**The reader's own reach (trinity-enterprise#1621):** `/page` also carries `works_in_full`
+for the person reading it. `agent_page.works_in_full` resolves a signed-in platform person by
+email and asks `turn_tier_service.seat_reach_view`, which reads the rating a turn of theirs
+would get (`_person_tier`): `true` while it is `(owner, seat, them)`, `false` while they are
+seated and held back only by the owner's `primary_reach` switch, `null` for everyone else
+(the owner, an admin, a person a provider rates owner, a seat that gives no reach, a portal
+token, a key that is not a person) and whenever the answer cannot be read. It fails toward
+silence, never toward a claim: `null` renders nothing, and without a seat provider it is
+always `null`. `PortalAgentReach.vue` shows it on the Info tab under **Your access**. It
+shows; the turn decides, so the block can be one page load behind the switch.
+
 **Briefing hint grid is bounded (#2101):** with no connector allow-list configured every
 `user_invocable` skill becomes a "Things you can ask" card, so the hint set is belted
 server-side (`_agent_briefing` ships ≤24 — one final slice at the return so it binds

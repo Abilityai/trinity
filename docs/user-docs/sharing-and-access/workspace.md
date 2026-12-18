@@ -184,6 +184,7 @@ Clicking an agent no longer opens a report about it. Its numbers sit in a band u
 | Section | Shows |
 |---------|-------|
 | Header | The agent's name and description, with health and availability as two separate facts |
+| **Your access** | For a person seated on the agent: that it works in full for you (commands, its own files, its secrets such as its `.env` file, and the tools its owner added), or that its owner has turned this off. Nothing for anyone else. It can be one page load behind a change to the owner's switch. Platform users only |
 | **Suggested for you** | What is waiting on you and what you could do next — see [Suggestions](#suggestions). Platform users only |
 | **Role** | Shown when the agent has a seat on record, a canon, or a role declared in its template — see [The role card](#the-role-card) |
 | **Your chats** | The full list, unread counts included — Main shows as **Current conversation**, archived chats in grey |
