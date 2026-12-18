@@ -14,7 +14,7 @@ Docker call. For a renamed one, in this order:
    whatever it is called.
 2. The volume under the current name, when there is one. An agent renamed before
    this fix has been writing to it since; the older files stay where they are
-   (`note_left_behind` says where).
+   (`left_behind` names the volumes, for the log and for the owner's page).
 3. The volume under the name the agent's volumes are pinned to, existing or not.
    A folder enabled after a rename is created there too, so a second rename
    cannot lose it, and no other agent can take that name (#1671).
@@ -35,6 +35,7 @@ logger = logging.getLogger(__name__)
 
 SHARED = "shared"
 PUBLIC = "public"
+_MAX_RENAMES = 20
 _MOUNTED_AT = {SHARED: "/home/developer/shared-out", PUBLIC: "/home/developer/public"}
 
 
@@ -96,13 +97,71 @@ async def folder_volume(agent_name: str, kind: str, *, db_ops: Any,
     return current if await _exists(current) else _named(base, kind)
 
 
-async def note_left_behind(agent_name: str, kind: str, volume_name: str, *, db_ops: Any) -> None:
-    """Name the volume an earlier rename left behind, so a person can recover
-    its files. Never raises."""
+def _earlier_names(agent_name: str, db_ops: Any) -> List[str]:
+    """The names this agent had between its first and its current one, newest
+    first, read from the rename audit trail. A name another agent holds now,
+    live or deleted, is left out: that agent's volume is not this one's. Best effort: the
+    trail can have been pruned."""
+    row = db_ops.get_name_holder(agent_name)
+    since = row.get("created_at") if isinstance(row, dict) else None
+    if not since:
+        return []
+    names: List[str] = []
+    name = agent_name
+    for _ in range(_MAX_RENAMES):
+        rows = db_ops.get_audit_entries(event_type="agent_lifecycle", target_type="agent",
+                                        target_id=name, start_time=since, limit=50)
+        old = next((row["details"].get("old_name") for row in (rows if isinstance(rows, list) else [])
+                    if row.get("event_action") == "rename" and isinstance(row.get("details"), dict)), None)
+        if not isinstance(old, str) or not old or old == agent_name or old in names:
+            break
+        names.append(old)
+        name = old
+    return [n for n in names if db_ops.get_name_holder(n) is None]
+
+
+async def left_behind(agent_name: str, kind: str, *, db_ops: Any,
+                      in_use: Optional[str] = None) -> List[str]:
+    """The volumes that still hold files of this agent's ``kind`` folder from
+    before a rename, other than the one it uses (``in_use``, resolved here when
+    not given). Empty for an agent that was never renamed, with no Docker call.
+    Nothing reads their contents: the names are for a person to recover from."""
+    base = await asyncio.to_thread(_pinned_base, agent_name, db_ops)
+    if base is None:
+        return []
+    if in_use is None:
+        in_use = await folder_volume(agent_name, kind, db_ops=db_ops)
     try:
-        base = await asyncio.to_thread(_pinned_base, agent_name, db_ops)
-        older = _named(base, kind) if base else volume_name
-        if older != volume_name and await _exists(older):
+        earlier = await asyncio.to_thread(_earlier_names, agent_name, db_ops)
+    except Exception as e:  # noqa: BLE001 — the trail is a hint; the pinned name still answers
+        logger.debug("[#1669] earlier names of %s not read: %s", agent_name, type(e).__name__)
+        earlier = []
+    found: List[str] = []
+    for name in dict.fromkeys([base, *reversed(earlier), agent_name]):
+        volume = _named(name, kind)
+        if volume != in_use and await _exists(volume):
+            found.append(volume)
+    return found
+
+
+async def left_behind_for(username: str, agent_name: str, kind: str, *, db_ops: Any) -> List[str]:
+    """`left_behind` for a page, and only for a caller who manages the agent:
+    the names are former names of it. An unreadable Docker shows no notice and
+    never fails the read."""
+    try:
+        if not await asyncio.to_thread(db_ops.can_user_share_agent, username, agent_name):
+            return []
+        return await left_behind(agent_name, kind, db_ops=db_ops)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[#1669] older %s volumes of %s not resolved: %s", kind, agent_name, type(e).__name__)
+        return []
+
+
+async def note_left_behind(agent_name: str, kind: str, volume_name: str, *, db_ops: Any) -> None:
+    """Name the volumes an earlier rename left behind, so a person can recover
+    their files. Never raises."""
+    try:
+        for older in await left_behind(agent_name, kind, db_ops=db_ops, in_use=volume_name):
             logger.warning(
                 "[#1669] %s keeps its %s folder in %s; files from before it was renamed "
                 "are still in %s", agent_name, kind, volume_name, older)

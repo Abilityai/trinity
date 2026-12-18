@@ -312,3 +312,97 @@ def test_the_folder_page_shows_the_real_volume_and_never_fails(world, monkeypatc
     assert asyncio.run(folders._shared_volume("b")) == "agent-a-shared"
     monkeypatch.setattr(folder_volumes, "folder_volume", AsyncMock(side_effect=RuntimeError("docker")))
     assert asyncio.run(folders._shared_volume("b")) == "agent-b-shared"
+
+
+# --------------------------------------------------------------------------- #
+# The owner is told where the older files are
+# --------------------------------------------------------------------------- #
+def _renamed_in_the_trail(old, new, at="2026-06-01T00:00:00Z"):
+    """The audit row `rename_agent_now` writes."""
+    import json
+    import uuid
+    from database import db
+    db.create_audit_entry({"event_id": str(uuid.uuid4()), "event_type": "agent_lifecycle",
+                           "event_action": "rename", "actor_type": "user", "timestamp": at, "source": "api",
+                           "target_type": "agent", "target_id": new,
+                           "details": json.dumps({"old_name": old, "new_name": new})})
+
+
+def _left(agent, kind="public"):
+    from database import db
+    from services.agent_service import folder_volumes
+    return asyncio.run(folder_volumes.left_behind(agent, kind, db_ops=db))
+
+
+def test_the_volume_with_the_older_files_is_named(world):
+    _already_hit(world)
+    assert _left("b") == ["agent-a-public"]
+
+
+def test_an_agent_that_lost_nothing_is_told_nothing(world):
+    world.agent("a", share=True)
+    world.rename("a", "b")
+    assert _left("b") == []
+    world.agent("plain", share=True)
+    assert _left("plain") == []
+    assert "agent-plain-public" not in world.docker.inspected
+
+
+def test_newer_files_left_under_a_middle_name_are_named(world):
+    """a -> b before the fix, b -> c, then the folder switched off and on: the
+    container mounts nothing, no volume has the current name, and the pinned
+    one is used. The files written as `b` are in a volume no row names."""
+    _already_hit(world)
+    _renamed_in_the_trail("a", "b")
+    world.rename("b", "c")
+    _renamed_in_the_trail("b", "c", at="2026-07-01T00:00:00Z")
+    world.docker.put("c", {"/home/developer": "agent-a-workspace"})
+    world.rebuild("c")
+    assert world.docker.source("c", PUBLIC) == "agent-a-public"
+    assert _left("c") == ["agent-b-public"]
+
+
+def test_a_middle_name_another_agent_took_is_not_named(world):
+    _already_hit(world)
+    _renamed_in_the_trail("a", "b")
+    world.rename("b", "c")
+    _renamed_in_the_trail("b", "c", at="2026-07-01T00:00:00Z")
+    world.docker.put("c", {"/home/developer": "agent-a-workspace"})
+    world.agent("b", share=True)
+    assert _left("c") == []
+
+
+def test_a_rename_of_an_earlier_agent_of_the_same_name_is_not_followed(world):
+    """The trail is read from this agent's creation on."""
+    _already_hit(world)
+    _renamed_in_the_trail("x", "a", at="2025-01-01T00:00:00Z")
+    world.docker.volumes["agent-x-public"] = {"labels": {}, "files": {"theirs.html"}}
+    _renamed_in_the_trail("a", "b")
+    assert _left("b") == ["agent-a-public"]
+
+
+@pytest.mark.parametrize("manages, told", [(True, ["agent-a-public"]), (False, [])])
+def test_the_sharing_page_tells_only_who_manages_the_agent(world, monkeypatch, manages, told):
+    from database import db
+    from services.agent_service import file_sharing
+    _already_hit(world)
+    page = MagicMock(wraps=db)
+    page.can_user_access_agent.return_value = True
+    page.can_user_share_agent.return_value = manages
+    page.get_file_sharing_enabled.return_value = True
+    page.get_public_mount_path.return_value = PUBLIC
+    monkeypatch.setattr(file_sharing, "db", page)
+    monkeypatch.setattr(file_sharing, "agent_may_reach", lambda *a, **k: True)
+    monkeypatch.setattr(file_sharing, "get_agent_container", lambda n: world.docker.containers[n])
+    out = asyncio.run(file_sharing.get_file_sharing_status_logic("b", SimpleNamespace(username="u")))
+    assert out["older_volumes"] == told
+
+
+def test_the_pages_show_no_notice_when_docker_cannot_be_read(world):
+    from services.agent_service import folder_volumes
+    _already_hit(world)
+    manager = MagicMock(wraps=__import__("database").db)
+    manager.can_user_share_agent.return_value = True
+    assert asyncio.run(folder_volumes.left_behind_for("u", "b", "public", db_ops=manager)) == ["agent-a-public"]
+    world.docker.down = True
+    assert asyncio.run(folder_volumes.left_behind_for("u", "b", "public", db_ops=manager)) == []

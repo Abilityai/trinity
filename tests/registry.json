@@ -11613,7 +11613,7 @@
         "lifecycle",
         "docker"
       ],
-      "description": "#1669: a renamed agent keeps its shared and public files. Renames in a real database and drives the real container rebuild over a fake Docker that keeps what each volume holds: the files are there after a rename, with and without the old container; an agent reading the shared folder still sees it and is not rebuilt on every start; an agent the bug already reached keeps its newer files, also through a second rename and a rename back, and the volume with the older ones is named in the log; a folder enabled after a rename gets a volume whose label matches its name; a never-renamed agent costs no extra Docker call."
+      "description": "#1669: a renamed agent keeps its shared and public files. Renames in a real database and drives the real container rebuild over a fake Docker that keeps what each volume holds: the files are there after a rename, with and without the old container; an agent reading the shared folder still sees it and is not rebuilt on every start; an agent the bug already reached keeps its newer files, also through a second rename and a rename back, and the volume with the older ones is named in the log; a folder enabled after a rename gets a volume whose label matches its name; a never-renamed agent costs no extra Docker call; the volumes a rename left behind are named for whoever manages the agent, including one under a name in between found through the rename audit rows, and never one another agent holds."
     }
   ]
 }

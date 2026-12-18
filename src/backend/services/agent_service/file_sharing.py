@@ -19,6 +19,7 @@ from database import db
 from dependencies import agent_may_reach
 from models import User
 from services.docker_service import get_agent_container
+from services.agent_service import folder_volumes  # #1669
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +86,9 @@ async def get_file_sharing_status_logic(agent_name: str, current_user: User) -> 
         "total_bytes": total_bytes,
         "quota_bytes": DEFAULT_QUOTA_BYTES,
         "status": container.status,
+        # #1669: volumes a rename left behind, for whoever manages the agent.
+        "older_volumes": (await folder_volumes.left_behind_for(
+            current_user.username, agent_name, folder_volumes.PUBLIC, db_ops=db) if enabled else []),
     }
 
 

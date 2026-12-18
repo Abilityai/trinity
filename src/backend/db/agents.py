@@ -280,6 +280,7 @@ class AgentOperations(
             func.coalesce(agent_ownership.c.is_system, 0).label("is_system"),
             func.coalesce(agent_ownership.c.is_ephemeral, 0).label("is_ephemeral"),
             agent_ownership.c.volume_base_name,
+            agent_ownership.c.created_at,
         ).select_from(
             agent_ownership.outerjoin(users, agent_ownership.c.owner_id == users.c.id)
         )
