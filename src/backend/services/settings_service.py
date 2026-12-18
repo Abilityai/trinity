@@ -1155,6 +1155,12 @@ def apply_opencode_provider_env(env_vars: dict, runtime) -> None:
     """
     if (runtime or '').strip().lower() != 'opencode':
         return
+    # trinity-enterprise#1350: an agent on the managed model source has one
+    # payer; the seam owns these names there (blanked / removed), so the
+    # instance provider is not written back over them.
+    from services import model_source_provider
+    if model_source_provider.has_leftover(env_vars):
+        return
     for key in OPENCODE_PROVIDER_ENV_KEYS:
         env_vars.pop(key, None)
     env_vars.update(get_opencode_provider_env())
