@@ -158,7 +158,7 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 | Provider auth failure | 503 |
 | Model refused by the provider | 400 |
 | Rate limit | 429 |
-| More steps than `max_turns` (the step that crosses it ends the process group at once) | 422 `Task exceeded turn limit:` |
+| The turn needs more model calls than `max_turns` (the step on the limit asks for another, or a step beyond it starts; the process group ends at once, before that call) | 422 `Task exceeded turn limit:` |
 | Timeout, or a silent turn after `OPENCODE_STALL_RETRIES` relaunches | 504 |
 | Pipe dropped | 502 |
 | Empty response (`reasoning_only`, `empty_response`), generic | 500 |
@@ -183,7 +183,7 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 - `tests/unit/test_lilu257_opencode_runtime.py` — parse, errors, stdin delivery, env-delivered controls
 - `tests/unit/test_lilu257_opencode_provider.py` — provider grammar, OpenRouter refusal
 - `tests/unit/test_ent1385_opencode_authority.py` — top layer, refusals, deny-turn settings, the program-start inventory
-- `tests/unit/test_ent1387_opencode_real_binary.py` — the pinned binary itself: a chat, a headless and a playbook turn with their reported tokens and cost, a model that never answers or stops half way (504 inside the budget), no snapshot store, no session-title call; skipped without the binary, failed instead with `TRINITY_REQUIRE_OPENCODE_BIN=1`
+- `tests/unit/test_ent1387_opencode_real_binary.py` — the pinned binary itself: a chat, a headless and a playbook turn with their reported tokens and cost, a model that never answers or stops half way (504 inside the budget), no snapshot store anywhere (with a control that finds one when snapshots are on), no session-title call; skipped without the binary, failed instead with `TRINITY_REQUIRE_OPENCODE_BIN=1`
 - `tests/unit/test_lilu257_opencode_mcp_prompt.py` — MCP translation, platform prompt
 - `tests/unit/test_lilu257_opencode_backend_registration.py`, `test_lilu257_runtime_seam_hygiene.py`
 - `tests/unit/test_lilu659_opencode_part_and_images.py` — images capability

@@ -621,8 +621,10 @@ the turn fails with `failed to add snapshot files … No space left on device`
 and `SQLiteError: database or disk is full`, the FR-8c signature. The FR-8a
 protocol (a cold state folder per run, `timeout 120`) on a workspace with
 100,000 small untracked files: 4 of 6 runs wrote zero bytes and exited 124 with
-the debug log ending at `message=initialized`, the line FR-8a's stalled runs
-ended on; uncapped, that run's first output came at 126 s. With snapshots off,
+the debug log ending at `message=initialized`, the line right after
+`message=init`, where FR-8a and FR-8c record their stalled runs as ending
+(whether those runs also logged `message=initialized` was not recorded);
+uncapped, that run's first output came at 126 s. With snapshots off,
 3 of 3 completed in 2.4–3.1 s. The watchdog's relaunch keeps the state folder,
 so it reuses part of the killed attempt's work and usually recovers (20 s
 window, 50,000 files: 2 of 2 recovered after one relaunch).
@@ -636,8 +638,19 @@ in the directory the stalled runs used, then repeat the 15 runs with
 `"snapshot": false`. Real-binary proof: `tests/unit/test_ent1387_opencode_real_binary.py`.
 The same tests showed `max_turns` was enforced only when the watchdog next
 looked, once a second, so a fast model started 11 model calls under
-`max_turns=3`; the step that crosses the limit now ends the process group
-itself.
+`max_turns=3`. `max_turns` now counts model calls as Claude Code's
+`--max-turns` does (measured on Claude Code 2.1.322 against a local fake
+model): `max_turns=N` allows N calls; an answer on call N completes; a call N
+that asks for a tool ends the turn as a 422 without call N+1. The stdout reader
+ends the process group on the step on the limit when OpenCode would start
+another (its finish reason is `tool-calls` or `unknown`, or it called a tool),
+and on any step that starts beyond the limit. A turn that needs more calls than
+the limit therefore fails even when its last call would have been the answer
+(three tool steps and an answer under `max_turns=3`: completed with 4 calls on
+the earlier code, a 422 with 3 calls now, as on Claude Code), and no answer is
+paid for and then thrown away. From the 1.18.32 source, not measured: a step
+OpenCode starts to compact a long conversation counts as a call (it is one); a
+sub-agent's steps run in a child session, are not printed, and do not count.
 
 **FR-8e — a turn makes only the model calls the owner chose
 (trinity-enterprise#1387).** On a new session's first step, OpenCode 1.18.32

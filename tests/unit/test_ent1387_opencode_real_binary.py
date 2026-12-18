@@ -381,17 +381,53 @@ def _git_workspace(home: Path, untracked: int) -> None:
         )
 
 
-@pytest.mark.asyncio
-async def test_a_turn_does_not_copy_the_workspace_into_opencode_state(runtime, model):
-    """OpenCode's own snapshots hash and store every untracked workspace file
-    before the first model call and after every step. Trinity never reads
-    them, and they made the silent window before a turn's first output grow
-    with the workspace. No snapshot store is written."""
-    rt, home, root = runtime
+def _git_stores(top: Path, *, besides: Path) -> list:
+    """Every git object store under ``top`` other than ``besides``: OpenCode's
+    snapshot store is one, wherever a release puts it."""
+    return sorted(
+        str(head.parent.relative_to(top))
+        for head in top.rglob("HEAD")
+        if (head.parent / "objects").is_dir() and head.parent != besides
+    )
+
+
+async def _turn_in_a_git_workspace(rt, home) -> None:
     _git_workspace(home, untracked=200)
     response, _log, _metadata, _sid = await rt.execute_headless(
         "Reply with ok", model="fake/m", timeout_seconds=90
     )
     assert response == "ok"
-    store = root / "data" / "opencode" / "snapshot"
-    assert not store.exists(), sorted(p.name for p in store.rglob("*"))[:5]
+
+
+@pytest.mark.asyncio
+async def test_a_turn_does_not_copy_the_workspace_into_opencode_state(
+    runtime, model, tmp_path
+):
+    """OpenCode's own snapshots hash and store every untracked workspace file
+    before the first model call and after every step. Trinity never reads
+    them, and they made the silent window before a turn's first output grow
+    with the workspace. No snapshot store is written anywhere: not in
+    OpenCode's state folder, nor anywhere else the turn could write."""
+    rt, home, _root = runtime
+    await _turn_in_a_git_workspace(rt, home)
+    assert _git_stores(tmp_path, besides=home / ".git") == []
+
+
+@pytest.mark.asyncio
+async def test_the_store_check_finds_a_snapshot_store_when_snapshots_are_on(
+    runtime, model, tmp_path, monkeypatch
+):
+    """The control for the test above: the same turn with snapshots on writes
+    a store, and the check finds it, so an empty result there is not a check
+    that looks in the wrong place."""
+    rt, home, _root = runtime
+    content = opencode_runtime.top_layer_content
+
+    def _snapshots_on(**kwargs):
+        layer = json.loads(content(**kwargs))
+        layer["snapshot"] = True
+        return json.dumps(layer)
+
+    monkeypatch.setattr(opencode_runtime, "top_layer_content", _snapshots_on)
+    await _turn_in_a_git_workspace(rt, home)
+    assert _git_stores(tmp_path, besides=home / ".git") != []
