@@ -402,7 +402,9 @@ session.
   answered the same way.
 - **A failed turn** keeps the route's status and headers (`X-Trinity-Error-Code`,
   `X-Trinity-Execution-Id`, `Retry-After`). Its body is the code, one fixed sentence, and the
-  retry hint when the turn gave one.
+  retry hint when the turn gave one. A refused turn (`turn_refused`: the visitor switch is
+  off on a runtime that cannot limit a turn) answers *This agent isn't taking conversations from connected apps right now. Please contact its owner.* instead (#5227);
+  a person signed in from an app gets the same answer.
 - **The request is an allow-list too** (`connector_service.CHAT_REQUEST_FIELDS`): the message
   and the wait the connector tools send with every call. `model`, `project_id` and `wake`
   are refused, and so is a field the request model gains later, until it is named.

@@ -43,6 +43,9 @@ if str(_UNIT) not in sys.path:
 
 from db_harness import db_backend, run as _hrun  # noqa: E402,F401 - `db_backend` backs `world`
 from test_ent751_gate_entries import FIN, OWNER, OWNER_EMAIL, world  # noqa: E402,F401 - `world` is a fixture
+# The chat route with its three service calls replaced (the connector answer's harness).
+from test_ent1681_connector_chat_answer import (  # noqa: E402,F401 - `chat_route` is a fixture
+    CONNECTOR, RUN, _chat, _principal as _route_principal, world as chat_route)
 
 import dependencies as dep  # noqa: E402
 import services.chat_execution_service as _CE  # noqa: E402
@@ -55,7 +58,7 @@ from models import ChatMessageRequest  # noqa: E402
 from services import connector_service, mcp_sign_in_gate, memory_subject  # noqa: E402
 from services import turn_tier_service as T  # noqa: E402
 from services.platform_audit_service import PlatformAuditService  # noqa: E402
-from utils.sign_in_token import new_sign_in_token  # noqa: E402
+from utils.sign_in_token import grant_ref, new_sign_in_token  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -418,3 +421,64 @@ def test_a_replayed_request_names_the_key_not_the_minting_user(w, monkeypatch, m
     rows = _audit_rows("idempotent_replay")
     assert len(rows) == 1, rows
     assert rows[0] == _the_key_as_actor(principal)
+
+
+# ---------------------------------------------------------------------------
+# 10. A refused turn says so, in words a caller can act on
+# ---------------------------------------------------------------------------
+
+#: What a connector key or a person signed in from an app is answered when the
+#: agent refuses the turn: the visitor switch is off on a runtime that cannot
+#: limit a turn (Gemini CLI, Codex, OpenCode), so it does not run at all.
+REFUSED_SENTENCE = ("This agent isn't taking conversations from connected apps right now. "
+                    "Please contact its owner.")
+FAILED_SENTENCE = "The run failed or did not finish in this call."
+SIGNED_IN = _route_principal(mcp_scope="oauth", mcp_key_id=grant_ref(SIGN_IN_GRANT),
+                             mcp_key_name="claude.ai")
+CALLERS = pytest.mark.parametrize("caller", [CONNECTOR, SIGNED_IN], ids=["connector-key", "sign-in"])
+
+
+def _route_error(chat_route, caller):
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as e:
+        _chat(chat_route, caller)
+    return e.value
+
+
+@CALLERS
+def test_a_refused_turn_answers_that_the_agent_is_not_taking_connected_apps(chat_route, caller):
+    """Status, headers and keys as before; only the sentence names the refusal."""
+    from services.chat_signals import ChatDispatchError
+    header = chat_route.router.ERROR_CODE_HEADER
+    chat_route.state["raises"] = ChatDispatchError(
+        403, {"error": "turn_refused", "message": "the agent's own words"},
+        headers={header: "turn_refused"})
+    err = _route_error(chat_route, caller)
+    assert err.status_code == 403
+    assert err.headers[header] == "turn_refused"
+    assert err.detail == {"error": "turn_refused", "message": REFUSED_SENTENCE}
+
+
+@CALLERS
+def test_a_replayed_refusal_answers_the_same_sentence(chat_route, caller):
+    from services import chat_execution_service
+    from services.chat_signals import ChatAdmissionReplay
+    snapshot = {chat_execution_service._STORED_ERROR_KEY: {
+        "status_code": 403, "detail": {"error": "turn_refused"}, "error_code": "turn_refused"}}
+    chat_route.state["admission"] = ChatAdmissionReplay(
+        execution_id=RUN, in_flight=False, snapshot=snapshot)
+    err = _route_error(chat_route, caller)
+    assert err.status_code == 403
+    assert err.headers["X-Idempotent-Replay"] == "true"
+    assert err.detail == {"error": "turn_refused", "message": REFUSED_SENTENCE}
+
+
+def test_every_other_failure_keeps_its_sentence(chat_route):
+    """The change is the refusal alone: a turn that fails for another reason
+    still answers the failure sentence."""
+    from services.chat_signals import ChatDispatchError
+    header = chat_route.router.ERROR_CODE_HEADER
+    chat_route.state["raises"] = ChatDispatchError(
+        504, {"error": "timeout"}, headers={header: "timeout"})
+    assert _route_error(chat_route, CONNECTOR).detail == {"error": "timeout", "message": FAILED_SENTENCE}
+
