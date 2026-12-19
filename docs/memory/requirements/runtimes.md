@@ -666,6 +666,20 @@ last. What it costs: OpenCode sessions keep OpenCode's default title
 a new chat session, a headless turn and a playbook call each make exactly one
 model call (three title calls before the change).
 
+**FR-8f — each turn has its own empty npm cache (trinity-enterprise#1387).**
+OpenCode installs its plugin package (`@opencode-ai/plugin` and its
+dependencies) with npm as every turn starts, and those installs fill the npm
+cache. With a filled cache, a turn whose model takes about a second or more per
+reply stops emitting events after its first step and runs until the turn
+timeout (pinned 1.18.32, a local fake model answering in 2 s; Linux arm64: 6 of
+6 such turns hung, and with an empty cache 4 of 4 finished; also reproduced on
+macOS). The runtime therefore sets `npm_config_cache` to `npm-cache` inside
+the turn's own config folder, which is removed with it, and drops any other
+`npm_config_cache` the agent's `.env` sets. Pre-installing the plugin tree does
+not prevent the hang. This silent mid-turn hang is not shown to be the
+`message=init` stall in FR-8a. Test:
+`test_real_binary_slow_model_turns_finish_once_npm_cache_is_filled`.
+
 **FR-8b — bounded retries, and a retried turn says so.** The retry count is
 `OPENCODE_STALL_RETRIES`, **default 2** (3 attempts), clamped to 0–5; a junk
 value falls back to the default and a negative one means "stop retrying". One

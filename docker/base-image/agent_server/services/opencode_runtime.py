@@ -1675,6 +1675,15 @@ class OpenCodeRuntime(AgentRuntime):
             instructions_path=instructions_path,
         )
         env["XDG_CONFIG_HOME"] = turn_dir
+        # trinity-enterprise#1387: OpenCode installs its plugin package with npm
+        # as every turn starts. Once that install has filled `~/.npm`, a turn
+        # whose model takes a second or more per reply stops emitting events and
+        # never ends (pinned 1.18.32, Linux and macOS). Each turn gets an empty
+        # npm cache inside its own config folder, removed with it, and no `.env`
+        # value can point it back at a filled one. npm reads these names in any case.
+        for name in [key for key in env if key.lower() == "npm_config_cache"]:
+            del env[name]
+        env["npm_config_cache"] = os.path.join(turn_dir, "npm-cache")
         # B1 (review of the first OpenCode PR): the per-turn global config is
         # the LOWEST-precedence layer — a workspace `opencode.json` or
         # `.opencode/opencode.json` merges over it. Two settings are therefore
