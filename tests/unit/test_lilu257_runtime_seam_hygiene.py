@@ -63,6 +63,14 @@ def plugins():
     return _load("_lilu257_plugins_reinstall", _AGENT_SERVER / "plugins_reinstall.py")
 
 
+@pytest.fixture(autouse=True)
+def _agent_home_off_the_real_one(plugins, monkeypatch, tmp_path):
+    """`reinstall` removes the OpenCode plugin-skill copies under `AGENT_HOME`
+    on every other runtime (abilityai/trinity-enterprise#1389); point it at a
+    temp folder so a run inside an agent never touches that agent's home."""
+    monkeypatch.setattr(plugins, "AGENT_HOME", tmp_path / "agent-home")
+
+
 # --------------------------------------------------------------------------
 # 1. the predicate
 # --------------------------------------------------------------------------
@@ -123,7 +131,10 @@ def _no_subprocess(monkeypatch, plugins):
     monkeypatch.setattr(plugins.subprocess, "run", _boom)
 
 
-@pytest.mark.parametrize("runtime", ["codex", "gemini-cli", "gemini", "opencode"])
+# OpenCode left this list with abilityai/trinity-enterprise#1389: the `claude`
+# CLI is in the universal image, so an OpenCode agent installs plugins and
+# gets their skills (tests/unit/test_ent1389_opencode_plugins.py).
+@pytest.mark.parametrize("runtime", ["codex", "gemini-cli", "gemini"])
 def test_reinstall_skips_non_claude_runtimes(plugins, monkeypatch, tmp_path, runtime):
     monkeypatch.setenv("AGENT_RUNTIME", runtime)
     monkeypatch.setattr(plugins, "STATE_FILE", tmp_path / "state.json", raising=False)
@@ -141,7 +152,7 @@ def test_reinstall_skips_non_claude_runtimes(plugins, monkeypatch, tmp_path, run
 def test_reinstall_skip_is_a_named_status_not_a_failure(plugins, monkeypatch, tmp_path):
     """'off because this runtime has no Claude plugins' and 'it broke' must
     not look alike — the #1929 withhold-with-a-reason contract."""
-    monkeypatch.setenv("AGENT_RUNTIME", "opencode")
+    monkeypatch.setenv("AGENT_RUNTIME", "codex")
     monkeypatch.setattr(plugins, "STATE_FILE", tmp_path / "state.json", raising=False)
     _no_subprocess(monkeypatch, plugins)
 

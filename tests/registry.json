@@ -1,6 +1,17 @@
 {
   "test_files": [
     {
+      "file": "unit/test_ent1389_opencode_plugins.py",
+      "feature": "abilityai/trinity-enterprise#1389",
+      "added": "2026-12-19",
+      "categories": [
+        "agents",
+        "docker",
+        "security"
+      ],
+      "description": "Plugins on OpenCode agents. plugins_reinstall now runs its reconcile on OpenCode (the claude CLI is in every image) and copies each declared or platform plugin's skills to ~/.agents/skills/.trinity-plugins/<plugin>/<skill>/, named <plugin>:<skill>, with YAML-only front matter and ${CLAUDE_PLUGIN_ROOT}/${CLAUDE_SKILL_DIR} filled in. Pinned: a Claude Code agent runs the same subprocesses and writes the same state keys as before and nothing under ~/.agents; Codex and Gemini still skip and drop the tree; with another real process holding the lock on ~/.agents, those runtimes return at once (nothing locked when there is nothing to remove, copies left in place when there are), an OpenCode start waits once for both renders, keeps the previous copies and writes and logs the reason, the lock is released on every exit path, a lock failure other than busy is recorded with its errno, the lock is never taken through a link, and the wait fits inside the orphan sweep's grace; both installed_plugins.json shapes (v1 object, v2 list with scope) and the single-cached-version fallback; the nested .gitignore checked with real git; atomic swap (a reader during the copy sees only the previous complete tree, with renameat2 exchange and with the two-rename fallback; a failed write keeps the previous tree and leaves no staging); a removed plugin's skills go away; commands/agents/hooks/MCP/LSP/output styles and by-name-only skills recorded as withheld; two real processes rendering at once take turns on a lock (the live tree keeps its .gitignore and every reported skill); the renameat2 exchange is the path taken on Linux; hostile input (hostile plugin refs refused by name with the exact reason, including refs with a valid install record, and refused again by the path check at construction with the name check off, nothing created outside ~/.agents; install path outside ~/.claude/plugins, with .., relative, a linked plugins folder, linked skill folders, files and SKILL.md pointing outside, a hostile front-matter name, linked ~/.agents or ~/.agents/skills, a linked live tree, YAML aliases, oversize and too-many bounds, a cap on files and folders created in all (.gitignore and plugin folders counted) and on all descriptions together, the platform plugin rendered first so a declared plugin cannot use up the shared bounds or take its name, a link planted where a plugin folder goes refused, <, > and & in a description escaped while the body is copied as written, a description cut after escaping and never inside an entity) reads and writes nothing outside the intended folders; opencode_authority.check_sources accepts the rendered tree. One real-binary case (pinned opencode, local fake model, no key) proves a rendered skill is listed in <available_skills> and loaded by its colon name through the skill tool, and that a crafted description adds no entry; skipped without the binary, failed with TRINITY_REQUIRE_OPENCODE_BIN=1."
+    },
+    {
       "file": "unit/test_ent1387_opencode_real_binary.py",
       "feature": "abilityai/trinity-enterprise#1387",
       "added": "2026-12-17",
