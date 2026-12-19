@@ -5552,7 +5552,8 @@ class ChangePasswordRequest(BaseModel):
     current_password: str = Field(..., max_length=1024)
     new_password: str = Field(..., max_length=1024)
     # Also revoke the MCP API keys this person minted (user / ops / ops_write /
-    # portal delegate scopes; never an agent's own key). Opt-in: keys drive integrations.
+    # portal delegate scopes; never an agent's own key) and end their sign-ins from
+    # apps (trinity-enterprise#1752). Opt-in: keys drive integrations.
     revoke_api_keys: bool = False
 
 
@@ -5569,6 +5570,8 @@ class ChangePasswordResponse(BaseModel):
     # (the cutoff does not reach keys — Settings → MCP Keys lists them).
     api_keys_revoked: int = 0
     api_keys_active: int = 0
+    # Sign-ins from apps ended by this change; null when they could not be ended.
+    apps_disconnected: Optional[int] = 0
 
 
 class UpdateMyEmailRequest(BaseModel):

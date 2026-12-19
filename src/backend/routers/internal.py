@@ -908,11 +908,22 @@ async def mcp_external_access():
     env opt-in → default off); the MCP server caches this verdict and refuses
     off-box `/mcp` requests while it is off. Agents are on-box and never asked
     about. Behind the router-level `verify_internal_secret`.
+
+    `sign_in` lists the addresses a person may sign in at
+    (trinity-enterprise#1752): the MCP server points a caller it answers 401 to
+    the metadata of the address they came in on. `[]` is "not offered", `null`
+    is "cannot say", and the two are never the same answer.
     """
-    from services import settings_service
+    from services import mcp_sign_in_gate, settings_service
 
     enabled, source = settings_service.is_mcp_external_access_enabled()
-    return {"enabled": enabled, "source": source}
+    try:
+        sign_in = [{"host": a.host, "resource": a.resource, "metadata_url": a.metadata_url}
+                   for a in mcp_sign_in_gate.offer()]
+    except Exception:  # noqa: BLE001: external access itself is known, so it is still answered
+        logger.exception("[mcp-external-access] the sign-in offer could not be read")
+        sign_in = None
+    return {"enabled": enabled, "source": source, "sign_in": sign_in}
 
 
 # ---------------------------------------------------------------------------

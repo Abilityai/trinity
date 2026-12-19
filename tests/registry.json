@@ -12199,6 +12199,130 @@
         "security"
       ],
       "description": "Retrieval memory's agent scope follows the turn's tier (`memory_service.turn_scope`): only a turn that may set up standing work (the owner, an admin, the owner's schedule, a same-owner agent call) is captured into, recalled from and searches the agent scope; a shared or seated person's Chat-tab / MCP turn and a run of a schedule they created use that person's own scope and never update an agent-scope fact; an agent call naming nobody, a turn whose stamped address and rating disagree (a colleague's schedule addressed to someone else included), and a rating failure use no memory. The agent search door answers a shared person's live turn from their scope and refuses it as ambiguous beside a live owner run; the MEM-001 door judges the named turn and its neighbours by the same rule. `memory_subject.resolve` is unchanged. Every reader asks the same question: the channel router, the seat path, the public link and the Workspace read through `recall_for_turn` exactly what the turn would be written into (the public link and the Workspace followed through the real recall to the prompt composer; the owner's Telegram/WhatsApp DM with a fresh link uses the agent scope, with a 30-day-old link or on Slack it uses none); an AST guard lists every place in `src/backend` and `src/scheduler` that names the store (any `MemoryFactOperations` method, the history log included, the by-scope readers under any alias, by string or as a bare name inside `memory_service`, the two tables by name or in raw SQL) and fails on one outside the reviewed set, with each shape it sees pinned. Claude Code's shared auto-memory follows the same line rated by the row itself (`memory_subject.shared_memory_turn`): on exactly when retrieval gives a schedule-backed row the agent scope, off for a Run now row carrying a shared person, a seated person's schedule, a visitor with the shell, a rating failure; the pull claim carries every column the rating reads, so a door-matched owner turn is on there as on the push wire. The owner's own turns (#4156's owner rows, as real rows) keep both on a default agent, quiet and beside any running turn. A self-task, fan-out or call into another agent the agent's key started uses neither only when a turn that holds the shell but may not set up standing work (a visitor's with `visitor_shell` on, a seated person's) ran on the key's agent during the row's run, also when the row finishes after that turn has ended; a reminder or loop the key set up keeps both whenever it fires. recall_for_turn's database reads (the memory switch, the scope, the facts) run in a thread, off the event loop (#4674), memory on and off. A workflow step, an approved action and a voice turn use no shared memory, and the rating line answers for each (an unconfirmed step and a seated decider's approval stay out of the agent scope even with the whose-memory table widened)."
+    },
+    {
+      "file": "unit/test_sign_in_token.py",
+      "feature": "abilityai/trinity-enterprise#1752",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "security",
+        "mcp"
+      ],
+      "description": "The text form of an MCP sign-in token and of a grant in a run row. Both languages read the same vectors (fixtures/sign-in-tokens.json; the TypeScript half is src/mcp-server/src/sign-in-token.test.ts): which strings are tokens, what kind and grant they name, that a damaged one is still recognised as a sign-in token but parses to nothing, and that a grant can never be a key id."
+    },
+    {
+      "file": "unit/test_ent1752_grant_in_run_row.py",
+      "feature": "abilityai/trinity-enterprise#1752",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "security"
+      ],
+      "description": "A run started over a sign-in carries the grant where a run started with an MCP key carries the key's id. Every reader that decides something is driven with a grant on a real database: the key table is never asked, the run is not a peer agent's, the skill gate sees a person by email and not a key, the retry scope and the receipt are the grant's own, the audit log files the row under the account with the grant in its details, a script run names the grant as a grant, and the chat, pushed and pulled prompts say where the person signed in. The places that copy the value keep it unchanged."
+    },
+    {
+      "file": "unit/test_ent1752_run_key_readers.py",
+      "feature": "abilityai/trinity-enterprise#1752",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "static-guard"
+      ],
+      "description": "Every place that reads a run's key column or the id of the credential that started one, by name in Python and in SQL text (backend and scheduler) and per file in TypeScript and Vue, is listed once as decides, copies, fenced or declares. A new reader fails until someone says what it does with a sign-in grant."
+    },
+    {
+      "file": "unit/test_ent1752_sign_in_gate.py",
+      "feature": "abilityai/trinity-enterprise#1752",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "security",
+        "mcp"
+      ],
+      "description": "A sign-in token at the real get_current_user, with a stand-in module. Opens the four connector routes as the account, with scope oauth. 401: no module, no or wrong internal secret, a damaged or refresh token, an unknown one, another grant, an address no longer offered, a suspended or deleted account. 503: the module or the offer cannot say. 403 with the fence's own code on any other route, method or path, for every role, and for a permission the core does not know. An agent whose connector is off reads like no such agent. The scope is in none of the lists that open an operator route, and an MCP key whose scope column says oauth is refused. Also /api/mcp/validate (terms that are due read as 401), the offer the MCP server reads (none and unknown are two answers), the addresses (configuration only, https except on this computer, one per host name), the one validator of the stored address."
+    },
+    {
+      "file": "unit/test_ent1752_sign_in_chat_limit.py",
+      "feature": "abilityai/trinity-enterprise#1752",
+      "added": "2026-12-18",
+      "categories": [
+        "unit",
+        "backend",
+        "security",
+        "mcp"
+      ],
+      "description": "A person signed in from an app is held to the Workspace chat door's limits on POST /api/agents/{name}/chat, through the real routes and the real door. 429 in the door's words with Retry-After and the code too_many_messages past the burst and past the hourly limit; a refused turn reaches no container, no admission and no run. The two doors (and the Workspace streaming door) are one budget on the door's own keys, per person and agent, whatever the account's role; the email is compared lower-case and an account without one has a key of its own. Not counted: the other three connector routes, a chat the fence or the access check refuses, a session, a user key, an agent key, a connector key, a key row named oauth."
+    },
+    {
+      "file": "unit/test_ent1752_sign_in_route_walk.py",
+      "feature": "abilityai/trinity-enterprise#1752",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "security"
+      ],
+      "description": "Imports the real app in a subprocess and asks every route that has the platform door with an administrator's sign-in token and a valid internal secret. Four routes open; every other one refuses with the fence's own code, so a refusal for another reason cannot pass. Three that also serve a stranger are pinned with the answer a stranger gets, and the seven that read a bearer themselves refuse the token."
+    },
+    {
+      "file": "unit/test_public_document_fetch.py",
+      "feature": "abilityai/trinity-enterprise#1752",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "security"
+      ],
+      "description": "services/public_document.fetch reads a small document at an address a stranger chose: public HTTPS on 443 only, every resolved address checked and the connection pinned to the checked one, the next address only when the first cannot be reached, no redirect, a byte limit on the wire and a time limit that includes the name lookup, and never the administrator's trusted-network list."
+    },
+    {
+      "file": "unit/test_sign_in_page_headers.py",
+      "feature": "abilityai/trinity-enterprise#1752",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "security",
+        "deployment"
+      ],
+      "description": "The headers middleware of main.py, run for real: a page that sets its own Referrer-Policy and Cross-Origin-Opener-Policy keeps them once, every other answer keeps the strict ones, and framing stays denied. nginx hands /oauth/ and /.well-known/oauth- to the backend without the server block's headers."
+    },
+    {
+      "file": "../src/mcp-server/src/sign-in-token.test.ts",
+      "feature": "abilityai/trinity-enterprise#1752",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "mcp-server",
+        "security"
+      ],
+      "description": "The TypeScript twin of utils/sign_in_token.py reads the same vectors (tests/fixtures/sign-in-tokens.json). Run with `cd src/mcp-server && npm test`."
+    },
+    {
+      "file": "../src/mcp-server/src/sign-in.test.ts",
+      "feature": "abilityai/trinity-enterprise#1752",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "mcp-server",
+        "security"
+      ],
+      "description": "A real FastMCP server over HTTP with a stand-in backend: the pointer to the sign-in on a 401 for an outside caller only and only where sign-in is offered, 401 against 503, a session that outlives a replaced token and no other person's, the internal secret sent for a sign-in token only and to the backend only, and index.ts started as it runs in the image. Run with `cd src/mcp-server && npm test`."
+    },
+    {
+      "file": "../src/frontend/tests/unit/executionSignedInFrom.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1752",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "frontend"
+      ],
+      "description": "The run page mounted: a run started over a sign-in says `Signed in from: <host>` and shows no key line and no id; a run started with an MCP key is as before."
     }
   ]
 }

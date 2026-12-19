@@ -24,6 +24,7 @@ from models import (
 from services import user_memory_guard
 from services.prompt_tier import PromptTier, resolve_prompt_tier
 from utils.helpers import iso_cutoff
+from utils.sign_in_token import is_sign_in_grant
 
 logger = logging.getLogger(__name__)
 
@@ -1004,6 +1005,8 @@ class ExecutionContext:
     source_user_email: Optional[str] = None
     source_agent_name: Optional[str] = None
     source_mcp_key_name: Optional[str] = None
+    # Never rendered: it tells an MCP key from a sign-in, whose name is the app's host.
+    source_mcp_key_id: Optional[str] = None
     model: Optional[str] = None
     timeout_seconds: Optional[int] = None
     attempt: Optional[int] = None
@@ -1077,7 +1080,8 @@ def _render_triggered_by(ctx: ExecutionContext) -> Optional[str]:
     if ctx.source_mcp_key_name:
         key = _sanitize_field(ctx.source_mcp_key_name)
         if key:
-            extras.append(f"mcp key: '{key}'")
+            signed_in = is_sign_in_grant(ctx.source_mcp_key_id)
+            extras.append(f"{'signed in from' if signed_in else 'mcp key'}: '{key}'")
     if ctx.source_user_email:
         email = _sanitize_field(ctx.source_user_email)
         if email:

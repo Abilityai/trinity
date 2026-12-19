@@ -4,7 +4,7 @@ import json
 import logging
 from dataclasses import asdict
 from datetime import datetime
-from typing import Optional, List, Dict, Tuple
+from typing import NamedTuple, Optional, List, Dict, Tuple
 
 from sqlalchemy import select, insert, update, and_, func, or_
 
@@ -45,6 +45,16 @@ def _short_error(error: Optional[str]) -> Optional[str]:
     if len(line) > _SHORT_ERROR_MAX:
         line = line[: _SHORT_ERROR_MAX - 1].rstrip() + "…"
     return line
+
+
+class ExecutionRequester(NamedTuple):
+    """Who a run is for (`get_execution_requester`). `source_mcp_key_id` is an
+    MCP key's id or a sign-in grant (`utils/sign_in_token.py`)."""
+    agent_name: str
+    status: str
+    source_agent_name: Optional[str]
+    source_mcp_key_id: Optional[str]
+
 
 # #378: Error-message marker written by cleanup_service._process_stale_slot_reclaims
 # when Phase 3 fails an execution. Used to scope the residual-race WARNING log
@@ -1005,11 +1015,10 @@ class ScheduleExecutionsMixin:
             row = conn.execute(stmt).first()
         return (row.agent_name, row.status) if row else None
 
-    def get_execution_requester(self, execution_id: str) -> Optional[tuple]:
-        """`(agent_name, status, source_agent_name, source_mcp_key_id)` of one
-        execution, or None — who a run is for, as the platform wrote it, for
-        the skill-gate hook's peer check (abilityai/trinity-enterprise#925).
-        Four columns, never the row's response or log."""
+    def get_execution_requester(self, execution_id: str) -> Optional[ExecutionRequester]:
+        """Who a run is for, as the platform wrote it, for the skill-gate
+        hook's peer check (abilityai/trinity-enterprise#925). Four columns,
+        never the row's response or log."""
         c = schedule_executions.c
         stmt = select(c.agent_name, c.status, c.source_agent_name, c.source_mcp_key_id).where(
             c.id == execution_id
@@ -1018,7 +1027,8 @@ class ScheduleExecutionsMixin:
             row = conn.execute(stmt).first()
         if not row:
             return None
-        return (row.agent_name, row.status, row.source_agent_name, row.source_mcp_key_id)
+        return ExecutionRequester(row.agent_name, row.status, row.source_agent_name,
+                                  row.source_mcp_key_id)
 
     def get_execution_failure_stamp(self, execution_id: str) -> Optional[tuple]:
         """`(status, error, completed_at)` of one execution, or None (#3245).
