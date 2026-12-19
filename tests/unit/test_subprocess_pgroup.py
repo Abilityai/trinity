@@ -217,6 +217,7 @@ class TestTerminateProcessGroup:
 
 
 @pytest.mark.unit
+@pytest.mark.usefixtures("no_orphan_sweep")  # #5297: drain_reader_threads runs the real sweep
 class TestDrainReaderThreads:
     """drain_reader_threads() unwinds readers stuck on pipe held by grandchild."""
 
@@ -258,11 +259,20 @@ class TestDrainReaderThreads:
             parent_rc = _wait_for_parent_exit(proc)
             assert parent_rc == 0
 
-            # Give the reader a moment to pick up heartbeat lines, so we
-            # know the pipe is still producing data (grandchild is alive).
-            time.sleep(0.3)
-            assert stderr_thread.is_alive(), \
-                "stderr reader should still be running — grandchild holds pipe open"
+            # Wait for the grandchild's own signal — its first heartbeat
+            # arriving on the pipe — rather than a fixed time, so we know it
+            # is alive and holding the write end before we judge the reader.
+            deadline = time.monotonic() + 5.0
+            while not lines and stderr_thread.is_alive() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert lines, (
+                "grandchild never wrote a heartbeat "
+                f"(reader alive={stderr_thread.is_alive()}) — it did not start or was killed"
+            )
+            assert stderr_thread.is_alive(), (
+                f"stderr reader should still be running — grandchild holds pipe open "
+                f"(it wrote {len(lines)} heartbeat(s), then the pipe reached EOF: killed from outside)"
+            )
 
             # Now drain. Helper must kill the grandchild + close the pipe,
             # so the reader thread exits.

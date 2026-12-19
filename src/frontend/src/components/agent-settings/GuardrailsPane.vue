@@ -36,6 +36,11 @@
           <span v-else-if="rules.state === 'failed'" class="text-[12.5px] text-gray-600 dark:text-gray-400">Couldn't load the rules.</span>
           <span v-else class="text-[12.5px] tabular-nums text-gray-700 dark:text-gray-300">{{ rulesSummary }}</span>
         </template>
+        <!-- trinity-enterprise#1512: Gemini CLI and Codex have no turn cap; the
+             read names the runtime so the summary never reads as enforced. -->
+        <template v-if="turnLimitNote" #hint>
+          <p class="mt-1 text-[12.5px] text-gray-600 dark:text-gray-400" data-testid="guardrails-turn-limit-note">{{ turnLimitNote }}</p>
+        </template>
         <template #action>
           <BaseButton variant="secondary" size="sm" :aria-expanded="String(rulesOpen)" @click="rulesOpen = !rulesOpen">
             {{ rulesOpen ? 'Close' : 'Manage rules' }}
@@ -72,6 +77,15 @@
         </template>
       </SettingRow>
     </SettingsSection>
+
+    <!-- trinity-enterprise#1637: commands that run in every conversation. Where
+         the owner can allow commands; absent elsewhere. -->
+    <AllowedCommandsSection
+      v-if="allowedCommandsEntitled && !isSystem"
+      :agent-name="agentName"
+      :runtime="runtime"
+      :notify="notify"
+    />
 
     <SettingsSection
       v-if="!isSystem"
@@ -147,6 +161,7 @@ import BaseButton from '../base/BaseButton.vue'
 import BaseBadge from '../base/BaseBadge.vue'
 import GuardrailsPanel from '../GuardrailsPanel.vue'
 import ToolAccessSection from './ToolAccessSection.vue'
+import AllowedCommandsSection from './AllowedCommandsSection.vue'
 import SelfChangePermissionsPanel from '../settings/SelfChangePermissionsPanel.vue'
 import CrossModelValidationPanel from '../CrossModelValidationPanel.vue'
 import ReliabilityPanel from '../ReliabilityPanel.vue'
@@ -171,10 +186,15 @@ const enterprise = useEnterpriseStore()
 const restartStore = useAgentRestartStore()
 
 const crossModelEntitled = computed(() => enterprise.isEntitled('cross_model_validation'))
+const allowedCommandsEntitled = computed(() => enterprise.isEntitled('allowed_commands'))
 
 // ---- guardrail rules summary ------------------------------------------------
 const rulesOpen = ref(false)
 const rules = reactive({ state: 'loading', data: null })
+// GET /guardrails `run_limits` (trinity-enterprise#1512): null on an enforcing runtime.
+const runLimits = ref(null)
+const turnLimitNote = computed(() =>
+  runLimits.value && runLimits.value.turn_limit_enforced === false ? runLimits.value.note || null : null)
 const rulesSummary = computed(() => {
   const g = rules.data || {}
   const chat = g.max_turns_chat ?? 'default'
@@ -186,6 +206,7 @@ async function loadRules() {
   try {
     const r = await agentsStore.getGuardrails(props.agentName)
     rules.data = r?.guardrails || {}
+    runLimits.value = r?.run_limits || null
     rules.state = 'loaded'
   } catch {
     if (!rules.data) rules.state = 'failed'

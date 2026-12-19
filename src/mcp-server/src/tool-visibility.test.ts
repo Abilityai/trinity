@@ -701,6 +701,7 @@ describe("ent#719 human-only tools are listed exactly to the keys their backend 
     revoke_agent_delegation: ["user"],
     respond_to_operator_queue: ["user"],
     set_agent_autonomy: ["user"],
+    set_agent_run_limits: ["user"],
     list_deleted_agents: ["user", "system"],
     recover_agent: ["user", "system"],
   };
@@ -736,6 +737,7 @@ describe("ent#719 human-only tools are listed exactly to the keys their backend 
     revoke_agent_delegation: { agent_name: "ghost" },
     respond_to_operator_queue: { item_id: "q-ghost", response: "approve" },
     set_agent_autonomy: { agent_name: "ghost", enabled: true },
+    set_agent_run_limits: { agent_name: "ghost", max_turns_task: 300 },
     list_deleted_agents: {},
     recover_agent: { name: "ghost" },
   };
@@ -798,9 +800,9 @@ describe("ent#719 human-only tools are listed exactly to the keys their backend 
       });
       assert.deepEqual(srv.requests, [], `a ${key} key's refused calls reached the backend: ${srv.requests.join(", ")}`);
     }
-    // 3 interactive tools for the user key; 17 for the agent key (with trinity-enterprise#1486's two admin
-    // recovery tools); 14 for the system key.
-    assert.equal(refused, 3 + 17 + 14);
+    // 3 interactive tools for the user key; 18 for the agent key (with trinity-enterprise#1486's two admin
+    // recovery tools and trinity-enterprise#1512's set_agent_run_limits); 15 for the system key.
+    assert.equal(refused, 3 + 18 + 15);
   });
 
   it("every policy row that names a human-only rule is listed as that rule says", () => {
@@ -819,8 +821,14 @@ describe("ent#719 human-only tools are listed exactly to the keys their backend 
     // kind (close_room `none`, respond_to_operator_queue `in-tool`,
     // revoke_agent_delegation `enforce`); the first test above pins those three.
     // Plus the five person-only project tools (trinity-enterprise#1322), and
-    // set_agent_autonomy (#4902).
-    assert.equal(rows, 16, "the rows naming a human-only rule are not the sixteen this guard expects");
+    // set_agent_autonomy (#4902), and set_agent_run_limits (trinity-enterprise#1512).
+    // Plus eight of the nine person's acts on a declared workflow (trinity-enterprise#1550; starting a run is
+    // also open to an agent a person named, so its row is in-tool, trinity-enterprise#1655),
+    // and retrying a stopped step (trinity-enterprise#1552), and approving or
+    // rejecting a step and setting a workflow's limits (trinity-enterprise#1553).
+    // Plus the three person-only reads behind the workflow form (trinity-enterprise#1655),
+    // and archiving and restoring a workflow (trinity-enterprise#1655).
+    assert.equal(rows, 34, "the rows naming a human-only rule are not the thirty-four this guard expects");
   });
 
   it("each description says who may call it and fits the 2,048-character cap, hidden tools included", async () => {
@@ -858,7 +866,7 @@ describe("ent#719 human-only tools are listed exactly to the keys their backend 
 
   it("fresh install: a user key on an instance with no agents lists its tools and gets a clean 404", async () => {
     const shown = Object.keys(EXPECTED).filter((tool) => EXPECTED[tool].includes("user") && !ADMIN_RULE.has(tool));
-    assert.equal(shown.length, 11);
+    assert.equal(shown.length, 12);
     // Three tools map the backend's 404 to their own answer instead of a tool
     // error; each answer still comes from the backend, never from the tool list.
     const OWN_404: Record<string, RegExp> = {
@@ -1060,6 +1068,70 @@ describe("trinity-enterprise#1322 project tools are listed to exactly the keys t
       assert.deepEqual(noScope.requests.filter((r) => r.startsWith("GET /api/enterprise/")), ["GET /api/enterprise/projects/prj_1"]);
     } finally {
       await noScope.stop();
+    }
+  });
+});
+
+describe("trinity-enterprise#1550 declared-workflow tools are listed to exactly the keys that can call them", () => {
+  /**
+   * Written out here, not derived from the code under test. Reads: a person's
+   * own user key or an agent's own key. A person's acts: a person's own user
+   * key only. Record-output: the step's own agent key only. No other scope is
+   * shown one: system, connector, delegate, ops and any future scope.
+   */
+  const READS = ["list_declared_workflows", "get_declared_workflow", "list_workflow_runs", "get_workflow_run",
+    "list_workflow_waiting", // trinity-enterprise#1553
+    "get_workflow_measures"]; // trinity-enterprise#1554
+  const PERSON = [
+    "declare_workflow", "save_workflow_version", "approve_workflow_station", "reject_workflow_station",
+    "withdraw_workflow_station", "pause_workflow", "resume_workflow", "cancel_workflow_run",
+    "retry_workflow_step", // trinity-enterprise#1552
+    "approve_workflow_step", "reject_workflow_step", "set_workflow_limits", // trinity-enterprise#1553
+    "get_workflow_catalog", "get_workflow_form", "check_workflow", // trinity-enterprise#1655
+    "archive_workflow", "restore_workflow", // trinity-enterprise#1655: archive, never delete
+  ];
+  const EXPECTED: Record<string, string[]> = {
+    ...Object.fromEntries(READS.map((t) => [t, ["agent", "user"]])),
+    ...Object.fromEntries(PERSON.map((t) => [t, ["user"]])),
+    record_workflow_step_output: ["agent"],
+    // trinity-enterprise#1655: a person, or an agent a person named as one that may start it (the backend decides)
+    start_workflow_run: ["agent", "user"],
+  };
+  const KEYS: Record<string, KeyRow> = {
+    user: { scope: "user" },
+    agent: { scope: "agent", agent_name: "alpha" },
+    system: { scope: "system", agent_name: "trinity-system" },
+    connector: { scope: "connector", agent_name: "alpha" },
+    portal_delegate: { scope: "portal_delegate" },
+    ops: { scope: "ops" },
+    some_future_tier: { scope: "some_future_tier" },
+  };
+
+  let srv: KeyedServer;
+  const listing: Record<string, string[]> = {};
+  before(async () => {
+    srv = await bootKeyedServer(KEYS);
+    for (const key of Object.keys(KEYS)) listing[key] = await listedTo(srv.url, key);
+  });
+  after(async () => {
+    await srv?.stop();
+  });
+
+  it("covers every registered declared-workflow tool, and each carries its own access check", async () => {
+    const { createDeclaredWorkflowTools } = await import("./tools/declared_workflows.js");
+    const tools = Object.values(createDeclaredWorkflowTools({ getBaseUrl: () => "http://x" } as any, true)) as Array<{
+      name: string; canAccess?: unknown;
+    }>;
+    assert.deepEqual(tools.map((t) => t.name).sort(), Object.keys(EXPECTED).sort(),
+      "a declared-workflow tool was added or removed: give it a row here and its own canAccess");
+    for (const t of tools) assert.equal(typeof t.canAccess, "function", `${t.name} has no canAccess of its own`);
+  });
+
+  it("each declared-workflow tool is listed to exactly its scopes, for every key scope", () => {
+    assert.ok(listing.user.length > 100, `only ${listing.user.length} tools for a user key`);
+    for (const [tool, scopes] of Object.entries(EXPECTED)) {
+      const shown = Object.keys(KEYS).filter((key) => listing[key].includes(tool)).sort();
+      assert.deepEqual(shown, [...scopes].sort(), `${tool} is listed to [${shown}], expected [${scopes}]`);
     }
   });
 });

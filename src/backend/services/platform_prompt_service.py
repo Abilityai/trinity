@@ -171,7 +171,7 @@ Before performing an action that cannot be undone or verified afterwards — pay
 **Request IDs must be globally unique.** Derive the `request_id` from your current execution ID (see the Execution Context block), e.g. `approval-{execution_id}-{short-slug}`. Never use date-serial IDs like `req-20260307-001` — a second task that picks the same ID gets the first ask's receipt instead of a new ask. Re-using your own derived ID when the same task runs again is safe and intentional: it prevents duplicate requests.
 
 **Request types:**
-- `approval` — You need a yes/no or multi-choice decision. Provide `options`, and state the exact action and its parameters in `proposal` so the operator can verify what they are approving. Never list `(something else)` as an option: the platform offers it on every approval. An answer of `(something else)` means none of your options is approved — carry out none of them; the person's instruction is in `response_text`, so re-plan from it or ask again. When you ask from a turn that cannot run the action itself, the receipt's approval_run says approver: if your owner or an admin chooses your FIRST option, the platform runs your proposal once, in a new turn with owner-level access that does not have this conversation, and posts its reply to the person who asked when they asked in their Workspace chat or the web Chat tab (nothing is posted to Slack, a public link or a schedule) — so put the approving option first and the whole action in `proposal` as plain text values. When it says limited, no answer runs it with owner-level access: never promise that it will.
+- `approval` — You need a yes/no or multi-choice decision. Provide `options`, and state the exact action and its parameters in `proposal` so the operator can verify what they are approving. Never list `(something else)` as an option: the platform offers it on every approval. An answer of `(something else)` means none of your options is approved — carry out none of them; the person's instruction is in `response_text`, so re-plan from it or ask again. When you ask from a turn that cannot run the action itself, the receipt's approval_run says approver: if a person who may decide it with access (your owner, an admin, or the primary or approver it went to) chooses your FIRST option, the platform runs your proposal once, in a new turn of theirs that can run commands and does not have this conversation, and posts its reply to the person who asked when they asked in their Workspace chat or the web Chat tab (nothing is posted to Slack, a public link or a schedule) — so put the approving option first and the whole action in `proposal` as plain text values. What only your owner may do (settings, sharing, schedules) does not run on the primary's or approver's yes, and an action that needs a gated skill is requested as that skill. When it says limited, no answer runs it that way: never promise that it will.
 - `question` — You need freeform guidance. No `options` needed.
 - `alert` — You're reporting a situation. No decision needed; it goes to the operators.
 
@@ -325,14 +325,14 @@ PLATFORM_INSTRUCTIONS = PLATFORM_INSTRUCTIONS.replace(
 # inside Claude Code's 2,048-char cap on an MCP tool description.
 DELEGATION_CONTRACT = """\
 **The delegation contract: a receipt means the work is running. Never re-send on silence.**
-- A `chat_with_*` or `fan_out` call answers with the reply or with a receipt: an `execution_id` (a `fan_out_id` for a batch) in place of the reply, whatever its status (`accepted`, `queued`, `queued_timeout`, `fan_out_timeout`). The work arrived and is queued, running or done, even if your call timed out.
-- Never re-send because a call timed out or its delivery could not be confirmed. An exact repeat is normally answered with the original; a reworded one can run the work twice.
+- A `chat_with_*` or `fan_out` call answers with the reply or a receipt: an `execution_id` (`fan_out_id` for a batch), whatever its status (`accepted`, `queued`, `queued_timeout`, `fan_out_timeout`). The work arrived and is queued, running or done, even if your call timed out.
+- Never re-send because a call timed out or its delivery could not be confirmed. An exact repeat normally gets the original back; a reworded one can run the work twice.
 - Read the result with `get_execution_result(agent_name, execution_id)` (`get_fan_out_result` for a batch); `running` is not stuck. A receipt is not a result: never report the work as done.
 - Confirmed `failed` or `cancelled`: re-send word for word to retry; same `execution_id` back: `set_reminder`, end your turn.
-- An error without an `execution_id` is not proof that nothing ran. Look for your exact message in `list_recent_executions(agent_name)`: one match is your receipt; otherwise re-send it word for word, same options. On `agent_busy` nothing ran: re-send after `retry_after_seconds`.
+- An error without an `execution_id` does not prove nothing ran: find your exact message in `list_recent_executions(agent_name)`; one match is your receipt, else re-send word for word, same options. On `agent_busy` nothing ran: re-send after `retry_after_seconds`.
 - `pending_approval`: nothing ran. Do not retry or route it through another agent; its `message` says whether you will hear the outcome. On `retryable: false`, do what it says.
-- For long work use `parallel=true, async=true`: the receipt comes back at once, and the run's end fires the target's `agent.task.completed` / `agent.task.failed` to any `subscribe_to_event` subscription.
-- The receipt's `wake` field says who brings you the ending. `on_ending`: a turn is started on you when the run ends, so end your turn and never set a reminder for it. `none`: nobody will, and `wake_reason` says why — `set_reminder` to finish later."""
+- For long work use `parallel=true, async=true`: the receipt comes back at once; the run's end fires the target's `agent.task.completed` / `agent.task.failed` to any `subscribe_to_event` subscription.
+- The receipt's `wake` field says who brings you the ending. `on_ending`: a turn starts on you when the run ends; end your turn, set no reminder for it. `none`: nobody will (`wake_reason` says why); `set_reminder` to finish later, but never on `no_return_path`: read the result before your turn ends instead."""
 PLATFORM_INSTRUCTIONS = PLATFORM_INSTRUCTIONS.replace("__DELEGATION_CONTRACT__", DELEGATION_CONTRACT)
 
 # The canvas ceilings the same way (ent#536): four numbers the platform already
@@ -570,10 +570,9 @@ _CODEX_RUNTIMES = frozenset({"codex"})
 
 # Runtimes that run the agent-image file guardrail (trinity-enterprise#945). An
 # empty label is the default runtime, Claude Code; `claude` is its alias in the
-# agent server (runtime_adapter, execution_env). OpenCode runs the same hook
-# through its guard bridge (trinity-enterprise#1382). Every other value — Codex,
+# agent server (runtime_adapter, execution_env). Every other value — Codex,
 # Gemini, anything new — is told nothing blocks the protected paths.
-_GUARDRAIL_HOOK_RUNTIMES = frozenset({"claude-code", "claude", "", "opencode"})
+_GUARDRAIL_HOOK_RUNTIMES = frozenset({"claude-code", "claude", ""})
 
 # Runtimes with the `Agent`/`Task` subagent launcher (trinity-enterprise#643).
 # Claude Code only: agent_service/helpers.py `CLAUDE_RUNTIME_NAMES` plus the
@@ -610,6 +609,24 @@ _CODEX_MCP_ORIENTATION = (
 # ``trinity`` because that is the key ``trinity_mcp._inject_claude_mcp``
 # writes into ``.mcp.json``, which is what ``opencode_mcp`` translates from.
 _OPENCODE_RUNTIMES = frozenset({"opencode"})
+
+# #5156: on the OpenCode runtime the per-turn Execution Context block follows
+# this line, last in the composed prompt. The agent server
+# (agent_server/services/opencode_runtime.py, same constant) splits there and
+# delivers the block in the turn's message, after the last cache breakpoint.
+# An older agent image that does not split leaves the marker in the system
+# prompt, where it is an inert HTML comment.
+TURN_CONTEXT_MARKER = "<!-- trinity:turn-context -->"
+
+
+def without_turn_context_marker(text: str) -> str:
+    """``text`` with no marker left in it. Removed until none is left, because
+    removing one copy can join the text around it into another."""
+    while TURN_CONTEXT_MARKER in text:
+        text = text.replace(TURN_CONTEXT_MARKER, "")
+    return text
+
+
 _OPENCODE_MCP_PREFIX = "trinity_"
 
 _OPENCODE_MCP_ORIENTATION = (
@@ -1476,6 +1493,7 @@ def compose_system_prompt(
     chat path, where the container picks one after composition — leaves it
     ``None`` and gets VERBOSE, which is the pre-ent#243 prompt.
     """
+    turn_context: Optional[str] = None
     parts: List[str] = [
         get_platform_system_prompt(
             runtime=runtime,
@@ -1567,13 +1585,29 @@ def compose_system_prompt(
             )
         block = build_execution_context(ctx)
         if block:
-            parts.append(block)
+            if (runtime or "").lower() in _OPENCODE_RUNTIMES:
+                # #5156: the block changes on every turn (execution id,
+                # timestamp, person, asks). On OpenCode it goes LAST, behind a
+                # fixed marker, so the agent server can lift it out of the
+                # system prompt into the turn's own message and the system
+                # prompt stays byte-identical turn to turn (prompt cache).
+                turn_context = block
+            else:
+                parts.append(block)
             _note_carried_wakes(ctx)
 
     if caller_prompt and caller_prompt.strip():
-        parts.append(caller_prompt.strip())
+        # The marker is the platform's alone: a caller prompt (custom
+        # instructions, per-user memory) can never place one.
+        parts.append(without_turn_context_marker(caller_prompt.strip()))
 
-    return "\n\n".join(parts)
+    composed = "\n\n".join(parts)
+    if turn_context:
+        composed += (
+            "\n\n" + TURN_CONTEXT_MARKER + "\n"
+            + without_turn_context_marker(turn_context)
+        )
+    return composed
 
 
 def build_public_channel_caller_prompt(

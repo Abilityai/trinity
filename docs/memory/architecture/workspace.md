@@ -765,6 +765,21 @@ next — turn-taking is mechanical: **you are woken iff you were @mentioned**.
   stamp only for a seated answerer; mention reach = the moderator rebuilt from its row);
   closed / departed / over budget / capped / lock-busy declines with one clause and the
   resume service runs today's wake. Normative text: `requirements/security.md` §26.9, §26.12.
+- **A held request's outcome** (trinity#4549): a gated request a room turn raised is
+  answered in that room. The gate posts one line per decision (`post_gate_line`, the
+  decider by seated identity only) and, at the approved run's terminal, its reply through
+  `post_message` under a `Waker(kind="gate")` as the agent's own message (or one line:
+  `gate_run_ending`), as its own task. The run itself stays a detached execution of the
+  approved card, framed for the room at approval time (`gate_run_framing`); no session,
+  attachment or newer delta rides along. Detail: `feature-flows/skill-gate.md`.
+- **An agent's gated request from its room turn** (trinity#4977): when an agent asked
+  another agent for a gated skill from a room turn, the outcome continues it in that
+  room through the same turn as the ask return (`return_gate_to_room`, sharing
+  `_room_return`'s declines) under a `Waker(kind="gate")` that names nobody, on a
+  room-safe outcome block; one line per decision, and one when the approved run ends,
+  names who asked (`post_agent_gate_line`, only for an agent seated there), so a
+  continuation turn that fails still leaves the ending in the room. An agent never
+  seated there is declined silently.
 - **Turn engine** (`service.py::post_message` → `_wake_agent`): mentions resolve against
   participants; each woken agent runs an **ordinary** `execute_task(triggered_by="room")`,
   so slots, the circuit breaker, cost and observability come for free, and its reply is
@@ -1785,7 +1800,9 @@ is the edition-agnostic surface it plugs into:
   (`ProjectMaterial.vue`, reusing `ReportRenderer`). An invited guest gets one
   narrow view (the server omits the log, tasks, decisions and members); the
   controls it cannot use are absent, not disabled. `ProjectImportModal.vue`
-  imports a folder project once. A contributor edits a task's title, objective
+  imports a folder project once, and names what the folder held that was not
+  brought over before it opens the project; a folder whose import brought no
+  task and no log entry is offered again (trinity#4904). A contributor edits a task's title, objective
   and definition of done as fields in the detail form's one Save / one dirty
   path, so the rendered objective and definition-of-done blocks render only
   when those fields are NOT offered (a reader, an archived project, or a task

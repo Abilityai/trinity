@@ -375,6 +375,17 @@ _RUNTIME_OVERRIDES: Dict[str, Optional[str]] = {}
 # spawn. ANTHROPIC_AUTH_TOKEN rides along: same precedence, same shadow class.
 SUBSCRIPTION_SHADOW_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 
+# trinity-enterprise#1597: a container on a managed model source. The backend
+# writes the marker into the container baseline, with the source's token as
+# `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_BASE_URL` pinned to the source. Any other
+# Anthropic credential reaching a spawn would travel to the source, so on such a
+# container the spawn env fails closed: `.env` cannot replace the token, and the
+# two other Claude credential names are removed from every spawn, last.
+MODEL_SOURCE_ENV = "TRINITY_MODEL_SOURCE"
+MODEL_SOURCE_MANAGED = "managed"
+MODEL_SOURCE_TOKEN_KEY = "ANTHROPIC_AUTH_TOKEN"
+MODEL_SOURCE_UNSET_KEYS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
+
 # Runtime names that mean "Claude Code" — mirrors the backend's
 # CLAUDE_RUNTIME_NAMES (src/backend/services/agent_service/helpers.py),
 # including its unset/empty→claude default. This module is deliberately
@@ -406,6 +417,16 @@ def runtime_family() -> Optional[str]:
     if runtime in _OPENCODE_RUNTIME_NAMES:
         return "opencode"
     return None
+
+
+def model_source_managed() -> bool:
+    """Is this container on a managed model source? Read from the container
+    baseline only, never `.env`: the file cannot switch the fence on or off."""
+    return (
+        INITIAL_ENV.get(MODEL_SOURCE_ENV) == MODEL_SOURCE_MANAGED
+        and runtime_family() == "claude"
+    )
+
 
 # Keys whose file-supplied value build_execution_env has already WARNed about
 # suppressing (names only). Per-key, actively invalidated: a key that stops
@@ -606,9 +627,16 @@ def build_execution_env(
     key over the token, and a mapping cannot express an absence.
     """
     env: Dict[str, str] = dict(INITIAL_ENV)
+    managed = model_source_managed()
 
     file_env = parse_env_file(env_file)
     for key, value in file_env.items():
+        if managed and (key == MODEL_SOURCE_TOKEN_KEY or key in MODEL_SOURCE_UNSET_KEYS):
+            logger.warning(
+                "ignoring %s from .env: this agent's model use goes through a "
+                "managed model source, which only the platform sets", key,
+            )
+            continue
         if is_routing_key(key):
             logger.warning(
                 "ignoring %s from .env: it decides where the runtime sends its "
@@ -666,6 +694,15 @@ def build_execution_env(
         env.update(extra)
     for key in drop:
         env.pop(key, None)
+    if managed:
+        # trinity-enterprise#1597: last, so no layer above can put another
+        # credential on the route the baseline pins to the source.
+        for key in MODEL_SOURCE_UNSET_KEYS:
+            env.pop(key, None)
+        if MODEL_SOURCE_TOKEN_KEY in INITIAL_ENV:
+            env[MODEL_SOURCE_TOKEN_KEY] = INITIAL_ENV[MODEL_SOURCE_TOKEN_KEY]
+        else:
+            env.pop(MODEL_SOURCE_TOKEN_KEY, None)
     return env
 
 
@@ -682,6 +719,20 @@ def build_execution_env(
 AUTH_OVERRIDE_HEADER = "X-Trinity-Auth-Override"
 
 
+_OVERRIDE_IGNORED_WARNED = False
+
+
+def _warn_override_ignored() -> None:
+    """Once per process, names only (trinity-enterprise#1597, D6a)."""
+    global _OVERRIDE_IGNORED_WARNED
+    if not _OVERRIDE_IGNORED_WARNED:
+        logger.warning(
+            "per-turn credential override ignored: this agent's model use goes "
+            "through a managed model source"
+        )
+        _OVERRIDE_IGNORED_WARNED = True
+
+
 def auth_override_env_layers(override) -> tuple:
     """``(extra, drop)`` for `build_execution_env` from a request's
     `auth_override`, or ``({}, ())`` when there is nothing to apply.
@@ -690,8 +741,14 @@ def auth_override_env_layers(override) -> tuple:
     it (`SUBSCRIPTION_SHADOW_KEYS` — the #2114 class, applied to one spawn).
     `api_key`: set the key, drop the OAuth token so the spawn's auth source is
     unambiguous in `/proc/<pid>/environ` even though the key would win anyway.
+
+    On a managed model source (trinity-enterprise#1597) nothing is applied: the
+    route is pinned to the source, so the credential would be sent there.
     """
     kind = getattr(override, "kind", lambda: None)() if override is not None else None
+    if kind and model_source_managed():
+        _warn_override_ignored()
+        return {}, ()
     secret = override.secret() if kind else None
     if kind == "oauth_token" and secret:
         return {"CLAUDE_CODE_OAUTH_TOKEN": secret}, tuple(SUBSCRIPTION_SHADOW_KEYS)

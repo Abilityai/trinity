@@ -485,6 +485,10 @@ async def get_auth_report(
     subscription_agents = []
     api_key_agents = []
     not_configured_agents = []
+    # trinity-enterprise#1597: a fourth bucket only when a managed model source
+    # provider is registered; without one the report is today's, key for key.
+    from services import model_source_provider
+    managed_agents = [] if model_source_provider.is_registered() else None
 
     # Get subscription info for all agents
     for agent in agents:
@@ -508,6 +512,10 @@ async def get_auth_report(
         if subscription:
             agent_info["subscription_name"] = subscription.name
             subscription_agents.append(agent_info)
+        elif managed_agents is not None and model_source_provider.is_managed(
+            agent_name, getattr(agent, "runtime", None)
+        ):
+            managed_agents.append(agent_info)
         elif has_api_key:
             api_key_agents.append(agent_info)
         else:
@@ -525,7 +533,7 @@ async def get_auth_report(
         for s in subscriptions
     ]
 
-    return {
+    report = {
         "timestamp": utc_now_iso(),
         "summary": {
             "total_agents": len(agents) - len([a for a in agents if db.get_agent_owner(a.name) and db.get_agent_owner(a.name).get("is_system")]),
@@ -541,3 +549,7 @@ async def get_auth_report(
         },
         "subscriptions": subscription_summary,
     }
+    if managed_agents is not None:
+        report["summary"]["using_managed"] = len(managed_agents)
+        report["by_auth_mode"]["managed"] = managed_agents
+    return report

@@ -47,6 +47,11 @@ HEARTBEAT_WATCH_INTERVAL_SECONDS = 5
 # TTL on the per-agent miss counter — long enough to survive a few cycles,
 # short enough to self-clean if the watch loop stops touching an agent.
 _MISS_COUNTER_TTL_SECONDS = 60
+# #5111: misses to let pass before asking Docker about an explained silence
+# again. The counter restarts this far below zero, so a stopped agent costs one
+# inspect a minute and not one per threshold (every worker counts, so N workers
+# reach it N times sooner).
+_EXPECTED_SILENCE_MISSES = 9
 
 _KEY_PREFIX = "agent:heartbeat:"
 
@@ -327,6 +332,18 @@ async def _emit_heartbeat_alert(
         )
 
 
+def _silence_is_expected(agent_name: str) -> bool:
+    """#5111: stopped by its owner, being recreated, or still booting
+    (`monitoring_service.heartbeat_silence_expected`). Lazy import, as for the
+    alert service; a failure is False and the alert goes out."""
+    try:
+        from services.monitoring_service import heartbeat_silence_expected
+        return heartbeat_silence_expected(agent_name) is True
+    except Exception:  # noqa: BLE001 — never kill the watch loop
+        logger.debug("heartbeat watch: no reason read for %s", agent_name, exc_info=True)
+        return False
+
+
 def process_watch_tick() -> List[Tuple[str, str]]:
     """One watch-loop iteration. Returns the ``(agent_name, kind)`` transitions to
     alert on — ``"degraded"`` on the alive→stale transition (at the miss
@@ -367,6 +384,16 @@ def process_watch_tick() -> List[Tuple[str, str]]:
             # Transition-only: emit the degraded signal exactly once, when the
             # counter first reaches the threshold.
             if misses == HEARTBEAT_MISS_THRESHOLD:
+                if _silence_is_expected(name):
+                    # #5111: no alert, and none owed when the beats return: a
+                    # count below the threshold announces no recovery. It is
+                    # asked again, so an agent that stays silent after its
+                    # start, or crashes there, is still reported.
+                    try:
+                        redis.setex(misses_key, _MISS_COUNTER_TTL_SECONDS, -_EXPECTED_SILENCE_MISSES)
+                    except Exception:  # noqa: BLE001
+                        logger.debug("heartbeat watch: reset failed for %s", name, exc_info=True)
+                    continue
                 transitions.append((name, "degraded"))
 
         elif state == "alive":

@@ -244,7 +244,7 @@ class TestSelect:
     def test_custom_validation_is_a_named_400(self, world):
         res = _put(world, {"profile": "custom", "custom": {"read_only": False, "disallowed_tools": [""]}})
         assert res.status_code == 400 and "custom.disallowed_tools" in res.json()["detail"]
-        assert _row()["guardrails"] == {}
+        assert _row()["guardrails"] == {"visitor_shell": False}  # a new agent's own (abilityai/trinity-enterprise#1624): nothing written
 
     def test_unknown_profile_is_a_named_400(self, world):
         res = _put(world, {"profile": "everything"})
@@ -314,7 +314,7 @@ class TestGates:
     def test_the_agent_on_itself_is_refused(self, world):
         world.as_(OWNER, agent_name=AGENT, mcp_scope="agent")
         assert _put(world, {"profile": "full"}).status_code == 403
-        assert _row()["guardrails"] == {}
+        assert _row()["guardrails"] == {"visitor_shell": False}  # a new agent's own (abilityai/trinity-enterprise#1624): nothing written
 
     def test_the_system_agent_is_refused(self, world):
         world.as_(ADMIN, role="admin")

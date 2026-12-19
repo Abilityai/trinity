@@ -39,7 +39,14 @@ Architecture: [agent-runtime.md](../architecture/agent-runtime.md#agent-runtimes
    (Abilityai/lilu#652).
 4. **Turn** (`opencode_runtime.py`). Per turn, `_prepare_turn_config` writes a
    0600 `opencode.json` under a per-turn `XDG_CONFIG_HOME`:
-   - the platform prompt in `instructions:` (there is no system-prompt flag);
+   - the platform prompt in `instructions:` (there is no system-prompt flag),
+     as the fixed path `/proc/self/fd/3`: a sealed memfd placed at fd 3 by a
+     no-shell wrapper (`python3 -I -S`), so the path and the bytes are the same
+     on every turn and the provider prompt cache can read them (#5156). The
+     per-turn Execution Context block is not in it: it opens the stdin message
+     inside `<trinity-turn-context>`. Off Linux the text is a file in the turn
+     dir, and a turn whose memfd cannot be sealed is refused (500, turn dir
+     removed);
    - `.mcp.json` translated onto the `mcp:` key (`opencode_mcp.py`);
    - the env-declared provider blocks (`opencode_provider.apply_provider_config`);
    - `.claude/commands/*` and `.claude/skills/*/SKILL.md` as `command.<name>`;
@@ -97,76 +104,21 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
   turn, naming the file and the fix, when an agent-writable source holds what no
   later layer can take back (a workspace setting outside the kept set, a plugin
   or custom tool, front matter that is not YAML or JSON, a signed-in account, a
-  resumed session that stores allow rules, and, on every turn, what OpenCode
-  would run or read with no tool call and so no hook: a command's shell line,
-  a file it names with `@` (from the worktree: the git repository's top
-  folder, or `/` outside one; a folder is only listed and runs), a colon in its name, a workspace `instructions`
-  entry other than `AGENTS.md` / `CLAUDE.md` / `CONTEXT.md`, a `{file:…}`
-  substitution). The top layer also pins the shell program (`TURN_SHELL`,
-  `/bin/bash`), so neither a workspace `shell` nor `$SHELL` picks the program
-  a checked command runs in. It reads the workspace, OpenCode's auth and database, never the
-  per-turn config folder, so the guard's own `plugin:` entry there is not a
-  refusal. On a turn that denies a tool, OpenCode takes no snapshots and
-  installs no package from git, and while the shell is denied its git calls get
-  no transport; its file search runs the image's `/usr/bin/rg`. The guard's
-  `"*": "deny"` on the same agent (below) is not one of those denies: it is
-  lifted on every turn whose guard loads. The programs OpenCode starts on its own are held only as far as
-  they were checked (`PROGRAM_STARTS`, read by hand from the pinned source and
-  not known to be complete). Refusals and kept settings are listed in
+  resumed session that stores allow rules, a command shell block while the shell
+  is denied, a file or web address read for the turn while reads or fetches are
+  denied). No turn takes OpenCode snapshots (trinity-enterprise#1387: a
+  snapshot hashed and copied every untracked workspace file before the first
+  model call, so the silent window before a turn's first output grew with the
+  workspace), and none asks OpenCode for a session title: the top layer
+  disables OpenCode's `title` agent, whose call ran on a model the owner did
+  not choose and was missing from the turn's reported cost (FR-8e). On a turn
+  that denies a tool, OpenCode installs no package from
+  git, and while the shell is denied its git calls get
+  no transport; its file search runs the image's `/usr/bin/rg`. The programs
+  OpenCode starts on its own are held only as far as they were checked
+  (`PROGRAM_STARTS`, read by hand from the pinned source and not known to be
+  complete). Refusals and kept settings are listed in
   `docs/user-docs/agents/agent-runtimes.md`.
-- **The guardrail hooks run through the guard bridge (trinity-enterprise#1382).**
-  The per-turn config's only `plugin:` entry is the root-owned
-  `/opt/trinity/opencode-guard/index.js` (a `plugin:` in the shared
-  `opencode.json` does not reach the turn, and one in a workspace config refuses
-  it). Its `tool.execute.before`/`after`
-  hooks and its messages transform pipe each call to
-  `/opt/trinity/hooks/opencode-bridge.py`, which maps OpenCode's tool ids and
-  argument names onto the Claude hook input and `exec`s the same root-owned
-  hook Claude Code runs: `bash-guardrail.py`, `file-guardrail.py` (`edit`,
-  `write`, every `apply_patch` target), `skill-gate.py` (`skill`) and
-  `output-scanner.py` (after a call, and on a failed call's error text). A tool
-  id the bridge has no row for is refused by name. Flow:
-  [agent-guardrails.md](agent-guardrails.md#opencode-guard-bridge-trinity-enterprise1382).
-  With any plugin configured, OpenCode installs `@opencode-ai/plugin` into the
-  config directory unless it is declared and locked there, so the image's
-  root-owned provider seed (`/opt/trinity/opencode`) carries it at the binary's
-  version, and each turn's config folder is copied from that seed, so a turn on
-  this image fetches nothing for it. An agent on an older image runs no bridge
-  until it is recreated on this one.
-- **No guard, no tools (liveness).** The turn agent's first rule is
-  `"*": "deny"` (`gate_turn_agent`, ahead of the turn's own denies), so a turn
-  starts with no tool offered. OpenCode 1.18.32 builds an agent's rules as its
-  defaults, then the config `permission` (the workspace's, with `tools` turned
-  into rules ahead of it), then the agent's own, and a tool is offered only when
-  the last rule that matches it is not a `*` deny
-  (`packages/opencode/src/agent/agent.ts`, `config/config.ts`,
-  `permission/index.ts`); so no workspace `permission` or `tools` allow gets
-  past the gate, which a config-level `"*"` did not hold (a workspace
-  `{"*": "allow", "bash": "allow"}` re-opened bash; measured). Only the
-  plugin's `config` hook lifts it: it reads the agent's name from
-  `TRINITY_TURN_AGENT` (set after `.env` is read, like the nonce), requires a
-  `trinity-` name whose agent carries the gate, needs every bridge file
-  root-owned and unwritable, and then deletes that one rule from that agent.
-  OpenCode runs plugin `config` hooks before anything reads the agents
-  (`project/bootstrap.ts`), and the change reaches the turn (measured). The
-  plugin touches no config `permission`, so an owner's own `"*": "deny"` in a
-  workspace config still holds, and the read-only and guardrail denies stay.
-  A plugin that does not find the agent or its gate lifts nothing and writes
-  `turn_agent_missing`. A broken
-  bridge refuses the turn before the spawn; after the child exits, a turn whose
-  plugin did not write this attempt's `loaded` marker
-  (`$XDG_CONFIG_HOME/trinity-guard-loaded`, matched against a fresh
-  `TRINITY_GUARD_NONCE` set after `.env` is read) ends with a 500 whose
-  `metadata.error_code` is `guardrails_not_loaded`, one `opencode_guard` event
-  and `/health` `not_loaded`, once the turn started (a `step_start`) or
-  OpenCode exited 0. A non-zero exit before the first step made no model
-  request, so no tool was offered: it is classified as OpenCode's own failure,
-  with its stderr in the detail and the log (a broken config file is one),
-  and `/health` keeps what the last turn showed. A 500 is redelivered
-  by no push, callback or pull path; the code rides in `metadata` because the
-  pull boundary rejects an `error_code` outside its taxonomy. A started turn
-  that the timeout or the turn limit ends keeps its 504 or 422, and a missing
-  marker is still recorded: the same event and `/health` `not_loaded`.
 - **B2 — the prompt never travels in argv.** The message is written to stdin and
   stdin closed (the #3838 class on dev); `--` is kept, so a >128 KiB message no
   longer makes `Popen` raise `E2BIG`. A failed handoff (`BrokenPipeError`, child
@@ -213,7 +165,7 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 | Provider auth failure | 503 |
 | Model refused by the provider | 400 |
 | Rate limit | 429 |
-| More steps than `max_turns` | 422 `Task exceeded turn limit:` |
+| The turn needs more model calls than `max_turns` (the step on the limit asks for another, or a step beyond it starts; the process group ends at once, before that call) | 422 `Task exceeded turn limit:` |
 | Timeout, or a silent turn after `OPENCODE_STALL_RETRIES` relaunches | 504 |
 | Pipe dropped | 502 |
 | Empty response (`reasoning_only`, `empty_response`), generic | 500 |
@@ -238,14 +190,34 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 - `tests/unit/test_lilu257_opencode_runtime.py` — parse, errors, stdin delivery, env-delivered controls
 - `tests/unit/test_lilu257_opencode_provider.py` — provider grammar, OpenRouter refusal
 - `tests/unit/test_ent1385_opencode_authority.py` — top layer, refusals, deny-turn settings, the program-start inventory
+- `tests/unit/test_ent1387_opencode_real_binary.py` — the pinned binary itself: a chat, a headless and a playbook turn with their reported tokens and cost, a model that never answers or stops half way (504 inside the budget), no snapshot store anywhere (with a control that finds one when snapshots are on), no session-title call; skipped without the binary, failed instead with `TRINITY_REQUIRE_OPENCODE_BIN=1`
 - `tests/unit/test_lilu257_opencode_mcp_prompt.py` — MCP translation, platform prompt
 - `tests/unit/test_lilu257_opencode_backend_registration.py`, `test_lilu257_runtime_seam_hygiene.py`
 - `tests/unit/test_lilu659_opencode_part_and_images.py` — images capability
 - `tests/unit/test_lilu652_opencode_platform_default.py` — `_default_model_for` and the settings resolution
 - `tests/unit/test_runtime_capabilities_matrix.py`, `test_2796_dispatch_model_validation.py`
 
+## Choosing OpenCode for a new agent (trinity-enterprise#1383)
+
+A template's `runtime:` block is no longer the only way in. `services/runtime_catalog.py` answers, for every create path, which runtime a create gets and whether this instance can run it.
+
+| Step | Where | What happens |
+|------|-------|--------------|
+| Request | `POST /api/agents` (`AgentConfig.runtime`, `runtime_model`), MCP `create_agent`, a system manifest member's `runtime` / `runtime_model` | The field is unset unless the caller chose |
+| Template | `crud._apply_template_runtime` | A declared `runtime.type` overrides the request and marks the config as template-declared |
+| Default | `crud._check_runtime` → `runtime_catalog.get_default_runtime()` | Still unset → the admin's `default_agent_runtime`, else `claude-code` |
+| Readiness | `runtime_catalog.require_ready` | OpenCode not declared by the template, and no platform key for the model's provider → `400 runtime_not_configured`, before anything is reserved |
+
+The catalog is read by `GET /api/agents/runtimes` (MCP `list_runtimes`) and by `GET /api/settings/opencode-provider` (`ready`, `reason`, `fix`, `effective_model`). The admin routes are `PUT /api/settings/agent-defaults/runtime`, `PUT /api/settings/opencode-provider/default-model` and `POST /api/settings/api-keys/openrouter/test`. `OPENCODE_IMAGE_DEFAULT_MODEL` copies the image's `DEFAULT_OPENCODE_MODEL`; a test holds the two equal.
+
+Frontend: `stores/runtimes.js` is the one reader of both routes. `components/settings/OpenCodeProviderPanel.vue` (Settings → Integrations) checks a key before it saves it and never shows a saved key back. `components/settings/DefaultRuntimePanel.vue` (Settings → Agents) sets the instance default. `CreateAgentModal.vue` offers the runtimes, names what the chosen one needs, and sends `runtime` only when the person picked one; the server's `runtime_not_configured` refusal is shown in the dialog.
+
+### From first-run setup (trinity-enterprise#1388)
+
+`onboarding/steps/OtherModelSource.vue` → `stores/runtimes.js::connectModelSource` → `PUT /api/settings/model-source` → `services/model_source_service.py`. The service checks the source (OpenRouter: the key endpoint, then the public model list; local: `GET {root}/v1/models`, no redirects, bounded read), then writes the key or address, the default model, and last the default runtime (`opencode`, only without Claude). `runtime_catalog.model_source()` is what the `model_source` feature flag and the step's "done" read.
+
 ## Out of scope / open
 
 - The base image with the pinned binary is not yet built and published; agents need a base-image rebuild + recreate.
-- A UI for the OpenCode settings (they are API-only).
-- The guardrail hooks run on OpenCode (above), and the agent's own OpenCode settings can no longer offer a tool past the guard's gate or re-allow a read-only or denied tool. What OpenCode runs or reads with no tool call is refused on every turn (a command's shell line, its `@` files, a colon-named command, workspace `instructions` and `{file:…}`; a `task` prompt's `@` file by the bridge) and the shell program is pinned; each is measured on 1.18.32 with the check off and as shipped (`tests/unit/test_ent1382_opencode_unhooked_paths.py`). `/health` `guardrail_controls` reports the bridge-carried controls as `hook` (read-only and denied tools as `config`). Stated limits: a workspace MCP server starts its own program, and the agent's `.env` sets where traces are exported. Not changed: the default instruction files and skill files are read as written, symbolic links included. A schedule's or skill's allowed tools and the chat-path turn cap read `not_enforced`.
+- CI does not install the binary yet, so the real-binary tests are skipped there (abilityai/trinity-enterprise#1387).
+- Output and logs pass the in-container credential sanitizer, but Claude Code's guardrail hooks (Bash deny-list, credential-file protection) do not run on OpenCode.

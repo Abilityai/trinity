@@ -131,8 +131,8 @@
           <div v-for="(value, key) in item.context" :key="key" class="flex gap-3 text-xs py-0.5">
             <span class="text-gray-400 dark:text-gray-400 font-mono min-w-[100px]">{{ key }}</span>
             <a
-              v-if="isUrl(String(value))"
-              :href="String(value)"
+              v-if="webLink(value)"
+              :href="webLink(value)"
               target="_blank"
               rel="noopener"
               class="text-blue-600 dark:text-blue-400 hover:underline font-mono"
@@ -267,6 +267,7 @@ import AskMarkdown from './AskMarkdown.vue'
 import { useOperatorQueueStore } from '../../stores/operatorQueue'
 import { useAgentsStore } from '../../stores/agents'
 import { agentNameTooltip } from '../../utils/agentName'
+import { webLink } from '../../utils/webLink'
 import {
   queueTypeLabel, queueResponseKind, queueSyncBadge, queueReaskBadges, queueSeenLine,
   SOMETHING_ELSE, SOMETHING_ELSE_LABEL, offeredChips, decidedByOptions, buildQueueResponse,
@@ -387,7 +388,4 @@ function timeAgo(isoString) {
   return `${diffDay}d ago`
 }
 
-function isUrl(str) {
-  return str.startsWith('http://') || str.startsWith('https://')
-}
 </script>

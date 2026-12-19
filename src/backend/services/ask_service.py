@@ -940,7 +940,11 @@ PROJECT_STEWARD_CHANGED = "project_steward_changed"
 # rule that raised it, or to the admin seat (`POST /api/operator-queue/{id}/
 # readdress`). The one reason that carries a person's actor on its audit row.
 ADMIN_READDRESSED = "admin_readdressed"
-PLATFORM_READDRESS_REASONS = (ASSIGNMENT_CHANGED, PROJECT_STEWARD_CHANGED, ADMIN_READDRESSED)
+# trinity-enterprise#1552: the person or role an edition module's own row family
+# names as its owner changed — the module moves its pending rows to who that
+# owner resolves to now (per row; the module is the one caller).
+OWNER_CHANGED = "owner_changed"
+PLATFORM_READDRESS_REASONS = (ASSIGNMENT_CHANGED, PROJECT_STEWARD_CHANGED, ADMIN_READDRESSED, OWNER_CHANGED)
 
 # trinity-enterprise#1096: who a platform-family row is re-addressed to, by the
 # rule that raised it — registered by the module that raises the family (the
