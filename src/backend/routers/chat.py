@@ -49,6 +49,7 @@ from services import dispatch_admission_service
 from services import chat_execution_service
 from services import chat_persistence_service
 from services import connector_service
+from services import mcp_sign_in_gate  # trinity-enterprise#1752
 from services.chat_signals import (
     ChatAdmissionReplay,
     ChatDispatchError,
@@ -232,6 +233,11 @@ async def chat_with_agent(
     x_source_agent = resolve_source_agent(
         current_user, x_source_agent, endpoint=f"/api/agents/{name}/chat"
     )
+    # trinity-enterprise#1752: a person signed in from an app is held to the
+    # limits of the Workspace chat door, on its keys, so the two doors are one
+    # budget. After the sign-in fence and the access check (the dependencies
+    # above), before any check that reads the request, any claim, slot or row.
+    mcp_sign_in_gate.count_chat_turn(current_user, name)
     # trinity-enterprise#1681: a connector key sends the message and the wait
     # the connector tools send, nothing else, and is answered the reply and the
     # run's identity, nothing else. Refused before any check that reads the

@@ -454,7 +454,10 @@ async def run_public_chat(link: dict, chat_request, client_ip: str):
         user_memory = db.get_or_create_public_user_memory(agent_name, verified_email)
         # trinity-enterprise#1022: the facts most relevant to this message, off
         # the event loop; [] when memory is off or anything fails.
-        retrieved = await memory_service.recall(agent_name, verified_email, chat_request.message)
+        retrieved = await memory_service.recall_for_turn(memory_service.pending_turn(
+            agent_name, "public", source_user_email=verified_email,
+            source_matched_user_id=source_matched_user_id,
+        ), chat_request.message)
         memory_system_prompt = format_user_memory_block(user_memory, retrieved=retrieved)
 
     # EXEC-024: Execute via TaskExecutionService (unified execution path)

@@ -98,7 +98,7 @@ from services.event_dispatch_service import (
     RESERVED_EVENT_TRIGGER_HEADER_VALUE,
     verify_internal_dispatch_secret,
 )
-from services import idempotency_service
+from services import connector_service, idempotency_service
 from services import channel_completion_report
 from services import caller_wake_service  # #4733: a /chat slot release drains a parked wake; #4538: call terms
 from services import dispatch_admission_service
@@ -410,6 +410,7 @@ def build_chat_payload(
             source_user_email=current_user.email or current_user.username,
             source_agent_name=x_source_agent,
             source_mcp_key_name=getattr(current_user, "mcp_key_name", None),
+            source_mcp_key_id=getattr(current_user, "mcp_key_id", None),
             model=model,
         )
         payload["system_prompt"] = compose_system_prompt(
@@ -1509,7 +1510,7 @@ async def arm_chat_report_back(*, name, execution_id, request, current_user) -> 
     """
     row = db.get_execution(execution_id)
     agent_principal = getattr(current_user, "agent_name", None)
-    if getattr(current_user, "connector_agent", None):
+    if connector_service.is_connector_principal(current_user):
         raise ChatDispatchError(403, "Connector keys cannot arm a report")
     # Existence and dispatcher are evaluated together and answered with ONE
     # 404 (the Invariant #8 self-uniform shape): a row that is missing, belongs
@@ -1945,7 +1946,7 @@ def _inherited_channel_context(
                 parent_id,
             )
             return _NO_INHERITED_CONTEXT
-        if getattr(current_user, "connector_agent", None):
+        if connector_service.is_connector_principal(current_user):
             logger.info(
                 "[ent#265] channel-context inheritance refused: connector keys "
                 "are consumption-only (parent execution %s)",
