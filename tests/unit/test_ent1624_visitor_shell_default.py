@@ -15,9 +15,10 @@ standing work (abilityai/trinity-enterprise#1624).
 * **Standing work.** A turn that is not the owner's (a visitor, a person the
   agent is shared with) cannot set up work that later runs as the owner:
   schedules, loops, reminders, events and event subscriptions, whatever the
-  switch says. With the switch on, work a visitor's turn leaves behind can
-  still do it after the turn ends: a known limit, pinned by
-  `test_known_limit_a_run_a_visitor_turn_starts_sets_up_standing_work_after_that_turn_ends`. The refusal carries a code: `standing_work_refused` for the turn
+  switch says. With the switch on, `#5224` keeps `/task` and `/chat` runs
+  started from a visitor's turn restricted after that turn ends, while a
+  background process left behind can still do it (abilityai/trinity-enterprise#1669).
+  The refusal carries a code: `standing_work_refused` for the turn
   itself, `standing_work_turn_running` when such a turn is running on the agent
   and the request does not name it. Owner-tier routes keep following the switch.
 
@@ -295,22 +296,13 @@ def _dispatch_app():
 
 
 @pytest.mark.parametrize("names_its_turn", [True, False], ids=["header", "no-header"])
-def test_known_limit_a_run_a_visitor_turn_starts_sets_up_standing_work_after_that_turn_ends(
+def test_a_run_a_visitor_turn_starts_sets_up_no_standing_work_after_that_turn_ends(
         client, world, names_its_turn):
-    """A KNOWN LIMIT, recorded here on purpose; not the behaviour anyone wants.
-
-    With the switch on, a visitor's turn can run commands, so it holds the
-    agent's key. With that key it can start a run on its own agent (a `curl`
-    to `/task`). Nothing on that run says a visitor asked for it, so the run
-    is rated as the owner's. While the visitor's turn is running the child is
-    refused standing work (`standing_work_turn_running`); once the visitor's
-    turn has ended, the child sets up a schedule. A process the visitor's
-    shell leaves running behind it reaches the same place (the header-less
-    201 in the test above). This is why the alert, the Guardrails panel and
-    the user docs say to leave the switch off unless visitors are trusted
-    with the agent. A credential bound to one turn would close it; if this
-    test starts failing because the child is refused, the limit is closed:
-    update those texts and turn this test around."""
+    """#5224: With `visitor_shell` on, a `/task` run started from a visitor's turn
+    with the agent's key (whether or not it sends `X-Trinity-Execution-Id`) carries
+    no user, rates as `(share, person, None)`, and stays refused `standing_work_refused`
+    both while the visitor's turn runs and after it ends. A leftover background
+    process without a turn-bound credential remains tracked in #1669."""
     visitor = _run(world.agent, "slack")
     headers = {"Authorization": f"Bearer {world.key}"}
     if names_its_turn:
@@ -319,17 +311,19 @@ def test_known_limit_a_run_a_visitor_turn_starts_sets_up_standing_work_after_tha
     assert resp.status_code == 200, resp.text
     child = resp.json()["execution_id"]
     assert db.get_execution(child).triggered_by == "manual"
-    assert turn_tier_service.turn_actor(db, world.agent, child)[0] == turn_tier_service.OWNER
+    assert turn_tier_service.turn_actor(db, world.agent, child) == (
+        turn_tier_service.SHARE, turn_tier_service.PERSON, None
+    )
     body = {"cron_expression": "0 9 * * 1", "message": "Weekly brief", "timezone": "UTC"}
 
     detail = _refusal(_send(client, world, "POST", f"/api/agents/{world.agent}/schedules",
                             turn=child, json=dict(body, name=f"left-{uuid.uuid4().hex[:6]}")))
-    assert detail["code"] == RUNNING
+    assert detail == {"code": REFUSED, "message": dep.STANDING_WORK_REFUSED}
 
     assert db.update_execution_status(visitor, "success")
-    resp = _send(client, world, "POST", f"/api/agents/{world.agent}/schedules",
-                 turn=child, json=dict(body, name=f"left-{uuid.uuid4().hex[:6]}"))
-    assert resp.status_code == 201, resp.text
+    detail = _refusal(_send(client, world, "POST", f"/api/agents/{world.agent}/schedules",
+                            turn=child, json=dict(body, name=f"left-{uuid.uuid4().hex[:6]}")))
+    assert detail == {"code": REFUSED, "message": dep.STANDING_WORK_REFUSED}
 
 
 @pytest.mark.parametrize("trigger", ["schedule", "reminder", "loop", "event"])

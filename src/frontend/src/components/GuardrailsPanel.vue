@@ -86,8 +86,8 @@
             Codex agent answers them. The shell reaches everything the agent can, so leave this
             off unless you trust those visitors with the agent. Off (the default for new
             agents): they get answers without running commands. A visitor's conversation cannot
-            set up schedules, loops, reminders, events or event subscriptions, but with the shell
-            a visitor can leave work behind that sets them up after the conversation ends. People
+            set up schedules, loops, reminders, events or event subscriptions (including runs it starts on the agent), but with the shell
+            a visitor can leave a background process behind that sets them up after the conversation ends. People
             you share the agent with never run commands{{ seatsAvailable ? ', except people seated on it (below)' : '' }}.
             Applies to the next message.
           </p>
