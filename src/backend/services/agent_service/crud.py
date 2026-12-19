@@ -14,7 +14,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional, Union
+from typing import Any, Optional, Union
 
 import yaml
 from fastapi import HTTPException, Request
@@ -2131,6 +2131,11 @@ async def _resolve_template(
                 tr.declared_schedules = _declared_schedules_for_snapshot(
                     tr.copy_snapshot
                 )
+                enforce_standing_work_for_declared_schedules(
+                    current_user,
+                    tr.declared_schedules,
+                    ephemeral=bool(config.ephemeral),
+                )
                 tr.declared_plugins = _declared_plugins_for_snapshot(
                     tr.copy_snapshot
                 )
@@ -2210,6 +2215,13 @@ async def _resolve_template(
                     )
             tr.declared_schedules = normalize_declared_schedules(
                 source_metadata.get("schedules")
+            )
+            # #5225: refuse standing-work schedules BEFORE `_apply_fork_to_own`
+            # triggers an external GitHub fork write.
+            enforce_standing_work_for_declared_schedules(
+                current_user,
+                tr.declared_schedules,
+                ephemeral=bool(config.ephemeral),
             )
             tr.declared_plugins = normalize_declared_plugins(
                 source_metadata.get("plugins")
@@ -2331,6 +2343,32 @@ async def _resolve_template(
             tr.declared_model = agent_model_seed.declared_model(tr.template_data)
             tr.declared_run_limits = _template_run_limits(tr.template_data)  # ent#1512
     return tr
+
+
+def enforce_standing_work_for_declared_schedules(
+    current_user: Any,
+    declared_schedules: Any,
+    *,
+    ephemeral: bool = False,
+) -> None:
+    """Refuse create/deploy in a standing-work-restricted turn when schedules are declared (#5225).
+
+    Durable create/deploy routes stay in ``OWNER_TIER_UNNAMED`` so a visitor's
+    turn with ``visitor_shell`` on can still create or deploy plain agents. An
+    agent or template declaring ``schedules:`` materializes standing work at
+    creation time and must be held to the standing-work fence (403
+    ``standing_work_refused`` or ``standing_work_turn_running``). Ephemeral agents
+    never materialize schedules and bypass this gate.
+    """
+    if ephemeral or not declared_schedules:
+        return
+    import dependencies as dep
+
+    if dep.restricted_agent_turn(current_user, standing_work=True):
+        raise HTTPException(
+            status_code=403,
+            detail=dep._turn_refusal_detail(current_user, "standing_work"),
+        )
 
 
 def _apply_memory_ceiling(config: AgentConfig, ceiling: str) -> None:
@@ -4648,6 +4686,11 @@ async def create_agent_internal(
     # FORK_* 4xx errors — stays OUTSIDE the docker try-block below, so those
     # errors are not flattened to a generic 500.
     tr = await _resolve_template(config, current_user, allow_unforked_pull_only=allow_unforked_pull_only)
+    enforce_standing_work_for_declared_schedules(
+        current_user,
+        tr.declared_schedules,
+        ephemeral=bool(config.ephemeral),
+    )
 
     # #1187: runtime is final here (request value, possibly overridden by the
     # template). Reject an unknown one now (clear 400) instead of letting the

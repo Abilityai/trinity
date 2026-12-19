@@ -2705,6 +2705,37 @@ async def deploy_manifest(
                 **({"list_unreadable": True} if bound_refused[0][3].list_unreadable else {}),
             })
 
+        # #5225: refuse before creating any member when the manifest (or a
+        # local member template) declares schedules during a turn that restricts
+        # standing work.
+        from dependencies import STANDING_WORK_REFUSED_CODE, STANDING_WORK_TURN_RUNNING_CODE
+        from services.agent_service import crud as _agent_crud
+        from services.template_schedules import normalize_declared_schedules
+
+        def _member_declares_schedules(cfg: Any, final: str) -> bool:
+            if getattr(cfg, "schedules", None):
+                return True
+            tmpl = getattr(cfg, "template", None) or ""
+            if tmpl.startswith("local:"):
+                try:
+                    template_data, _ = _agent_crud._resolve_local_template(
+                        AgentConfig(name=final, template=tmpl)
+                    )
+                except HTTPException:
+                    return False
+                if normalize_declared_schedules(template_data.get("schedules")):
+                    return True
+            return False
+
+        _agent_crud.enforce_standing_work_for_declared_schedules(
+            current_user,
+            any(
+                _member_declares_schedules(cfg, agent_names[short])
+                for short, cfg in manifest.agents.items()
+                if short in agent_names
+            ),
+        )
+
         # 5. Create all agents — best-effort by default (trinity-enterprise#125):
         # a per-agent failure is collected and the remaining agents still
         # deploy. `strict=True` restores abort-on-first-error, preserving the
@@ -2752,6 +2783,13 @@ async def deploy_manifest(
                 logger.info(f"Created agent '{final_name}' for system '{manifest.name}'")
 
             except Exception as e:
+                if (
+                    isinstance(e, HTTPException)
+                    and e.status_code == 403
+                    and isinstance(e.detail, dict)
+                    and e.detail.get("code") in (STANDING_WORK_REFUSED_CODE, STANDING_WORK_TURN_RUNNING_CODE)
+                ):
+                    raise
                 reason, status_code = _failure_reason(e)
                 logger.error(f"Failed to create agent '{final_name}': {reason}")
 
