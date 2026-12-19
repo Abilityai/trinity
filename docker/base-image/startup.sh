@@ -24,6 +24,38 @@ if [ -f /opt/trinity/hooks/write-routing-env.py ]; then
         echo "GUARDRAILS: ERROR — could not pin the routing env to this container's values; Claude Code keeps the image's empty pins (trinity-enterprise#1001)"
 fi
 
+# === PYTHONPATH: no "the folder I was started in" entry (trinity-enterprise#1637) ===
+# An empty entry (a leading, trailing or doubled colon) is the folder a program
+# is started in, ahead of the standard library, and the agent's home is written
+# to in turns that run no commands. The image's own value has none, but a
+# container is not always made from the image's defaults: a recreate builds the
+# new environment from the old container's, which carries the value of the
+# image it was born on. So it is put right here, before anything is started,
+# whatever made the container. After the routing pins above, which take the
+# container's values before anything here is exported; the two scripts before
+# this line do not import from the start folder (one runs under sudo, which
+# drops PYTHONPATH, one isolated). Only empty entries go: a value a template or an
+# owner set on purpose keeps every entry it names, in order.
+# >>> python-path-start-folder >>>
+if [ -n "${PYTHONPATH+set}" ]; then
+    _pp_kept=""
+    _pp_rest="${PYTHONPATH}:"
+    while [ -n "$_pp_rest" ]; do
+        _pp_entry="${_pp_rest%%:*}"
+        _pp_rest="${_pp_rest#*:}"
+        if [ -n "$_pp_entry" ]; then
+            _pp_kept="${_pp_kept:+${_pp_kept}:}${_pp_entry}"
+        fi
+    done
+    if [ -n "$_pp_kept" ]; then
+        export PYTHONPATH="$_pp_kept"
+    else
+        unset PYTHONPATH
+    fi
+    unset _pp_kept _pp_rest _pp_entry
+fi
+# <<< python-path-start-folder <<<
+
 # === Guardrails: assert the registration is where the agent cannot reach (ent#345) ===
 # The hooks are registered in root-owned /etc/claude-code/managed-settings.json,
 # outside the agent's HOME and outside the git-synced tree. This checks the two
@@ -825,7 +857,9 @@ fi
 # 0.142 then stopped every OTEL-enabled agent's server from starting. Installs
 # what is missing or too old; leaves a newer version a template brought alone.
 echo "Verifying agent-server dependencies..."
-python3 -m pip install --user --quiet -r /opt/trinity/agent-server-requirements.txt
+# From /app, as below: `python3 -m` looks in the start folder first, and here that
+# would be the agent's home (trinity-enterprise#1684).
+(cd /app && python3 -m pip install --user --quiet -r /opt/trinity/agent-server-requirements.txt)
 
 # Start SSH if enabled
 if [ "${ENABLE_SSH}" = "true" ]; then

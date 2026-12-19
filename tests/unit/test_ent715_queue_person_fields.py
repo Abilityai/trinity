@@ -1056,6 +1056,9 @@ _ROW_READERS = {
         "internal", "trinity-enterprise#1437: the gate ask's answer, read to decide whether the "
                     "approval runs as its approver's own turn (the response and the approver's "
                     "account id); nothing of the row reaches the run or any reader"),
+    (_GATE, "_card_requester"): (
+        "internal", "trinity-enterprise#1675: the label the gate card shows its decider as \"Requested "
+                    "by\", for that decider's own Inbox notice only; never an agent's"),
     (_GATE, "_decider_of"): (
         "internal", "who ended a gate ask, for the gate's own record; an agent's notice never names them"),
     (_GATE, "_pending_from_record"): ("internal", "a gate ask's deadline only"),

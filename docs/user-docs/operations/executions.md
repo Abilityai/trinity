@@ -102,6 +102,12 @@ Durations are always non-negative, and a run that ends through a recovery path (
 - Queue slots are released and activity is tracked.
 - A stopped run records *Execution terminated by user* as its error, including on an agent that takes work from the durable queue; any reply it had produced is kept as its response.
 
+### Runs Across a Restart
+
+- **A backend shutdown does not fail a turn the agent is already running.** The turn keeps running in the agent's container and its execution stays `running`. The outcome is recorded when the agent reports it, or when the platform asks the agent for it after the backend is back. A turn that had not reached the agent when the backend stopped is recorded as failed at once.
+- **A scheduler restart keeps following the scheduled runs that were in flight**, so their retries and validation still happen.
+- **A timed-out run keeps its evidence where the agent still has it.** When the platform's own wait for the agent runs out, it then asks the agent for the turn's record and fills in the transcript, tool calls, session, cost and context of the failed run. The status and the error stay as the timeout wrote them; the error ends with *(the agent had not answered; ended by the platform)*. This is best effort: an agent that cannot be reached leaves the row as it was.
+
 ### Work in the Workspace
 
 Platform users see their executions inside the [Workspace](../sharing-and-access/workspace.md) too, in the vocabulary of the chat rather than the ledger. An external client sees only the live card under their own message, never the Work tab.

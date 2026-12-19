@@ -83,8 +83,8 @@
               <dt class="flex-shrink-0 min-w-[120px] max-w-[200px] text-gray-500 dark:text-gray-400 font-mono text-xs truncate" :title="key">{{ key }}</dt>
               <dd class="text-gray-900 dark:text-white font-mono text-xs break-all">
                 <a
-                  v-if="isUrl(String(value))"
-                  :href="String(value)"
+                  v-if="webLink(value)"
+                  :href="webLink(value)"
                   target="_blank"
                   rel="noopener"
                   class="text-blue-600 dark:text-blue-400 hover:underline"
@@ -224,6 +224,7 @@ import { renderMarkdown } from '../../utils/markdown'
 import { useOperatorQueueStore } from '../../stores/operatorQueue'
 import { useAgentsStore } from '../../stores/agents'
 import { agentNameTooltip } from '../../utils/agentName'
+import { webLink } from '../../utils/webLink'
 import {
   queueResponseKind, queueTypeLabel, queueEnding, queueEndingText, queueSeenLine,
   SOMETHING_ELSE, SOMETHING_ELSE_LABEL, offeredChips, decidedByOptions, decisionLabel, buildQueueResponse,
@@ -343,7 +344,4 @@ function formatDate(isoString) {
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
 
-function isUrl(str) {
-  return str.startsWith('http://') || str.startsWith('https://')
-}
 </script>
