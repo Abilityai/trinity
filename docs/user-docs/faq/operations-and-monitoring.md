@@ -64,7 +64,7 @@ It's a single unified count: pending operator-queue items plus pending notificat
 
 ## How do I turn on fleet health monitoring?
 
-The periodic health-check loop is disabled by default. On the Health tab of the Operations page, a status badge shows "Monitoring Active" or "Monitoring Disabled" with an **Enable monitoring** / **Disable monitoring** button next to it (admin only); the same control exists at `POST /api/monitoring/enable` and `/disable`. The choice is persisted, so an enabled loop resumes automatically after a backend restart. The check interval (30 seconds by default) and other options are configured via `GET`/`PUT /api/monitoring/config`. See [Monitoring](../operations/monitoring.md).
+The periodic health-check loop is disabled by default. On the Health tab of the Operations page, a status badge shows "Monitoring Active" or "Monitoring Disabled" with an **Enable monitoring** / **Disable monitoring** button next to it (admin only); the same control exists at `POST /api/monitoring/enable` and `/disable`. The choice is saved and every backend worker follows it within one check interval, so it survives a restart or an update; new installs start with monitoring off. While it is off, `get_fleet_health` and `get_agent_health` say so and name where it is turned on. The check interval (30 seconds by default) and other options are configured via `GET`/`PUT /api/monitoring/config`. See [Monitoring](../operations/monitoring.md).
 
 ## Why is my agent shown as unhealthy?
 
@@ -72,7 +72,7 @@ Health aggregates three layers — Docker (container status, resource usage, OOM
 
 ## Why does the Health tab show some agents as unknown?
 
-Either Trinity has no health reading for the agent, or its reading is too old to trust. A reading older than three check intervals (90 seconds by default) reads `unknown`, and its issues say how old it is and what it last said, plus *monitoring is off* when the health-check loop is stopped. The summary cards always add up to the total number of agents. Turn on monitoring, or run **Check All**, to get fresh readings. See [Monitoring](../operations/monitoring.md#health-tab-operations-page).
+Either Trinity has no health reading for the agent, or its reading is too old to trust. While monitoring is on, a reading older than three check intervals (90 seconds by default) reads `unknown`, and its issues say how old it is and what it last said. While monitoring is off, a reading keeps its status and a note gives its age (not counted as an issue), because nothing refreshes it; an agent with no reading at all is still `unknown`. The summary cards always add up to the total number of agents. Turn on monitoring, or run **Check All**, to get fresh readings. See [Monitoring](../operations/monitoring.md#health-tab-operations-page).
 
 ## Why is my new GitHub-template agent unhealthy even though its container is running?
 

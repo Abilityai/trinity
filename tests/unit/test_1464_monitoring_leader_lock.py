@@ -158,6 +158,11 @@ def test_ttl_expiry_lets_sibling_take_over(monkeypatch):
 @pytest.mark.asyncio
 async def test_run_loop_runs_cycle_only_when_leader(monkeypatch):
     """The loop probes iff this worker holds the lease."""
+    # #4893: the loop follows the saved setting each cycle; saved ON here.
+    monkeypatch.setattr(
+        monitoring_service, "read_saved_config",
+        lambda: monitoring_service.MonitoringConfig(enabled=True, docker_check_interval=1),
+    )
     for leader, expected_calls in ((True, 1), (False, 0)):
         svc = _svc()
         svc.config.docker_check_interval = 1

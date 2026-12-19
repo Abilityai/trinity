@@ -30,7 +30,7 @@ def router(db_backend):  # noqa: F811
     stored = mod.DEFAULT_CONFIG.model_copy(
         update={"enabled": True, "stuck_execution_threshold": _THRESHOLD}
     )
-    db.set_setting(mod._MONITORING_CONFIG_KEY, json.dumps(stored.model_dump()))
+    db.set_setting(mod.monitoring_service.MONITORING_CONFIG_KEY, json.dumps(stored.model_dump()))
     assert _THRESHOLD != mod.DEFAULT_CONFIG.stuck_execution_threshold
     return mod
 
