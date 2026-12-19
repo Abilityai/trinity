@@ -475,7 +475,7 @@ class TestCreateWiring:
         assert exc.value.status_code == 503
         world.volumes.remove_error = None
         assert _claim(world, W.BOB).kind == "free"  # no row holds it any more...
-        monkeypatch.setattr(crud, "docker_client", object())
+        monkeypatch.setattr(crud.docker_service, "get_docker_client", lambda: object())
         monkeypatch.setattr(crud, "volume_get", world.volumes.volume_get)
         for who in (W.BOB, W.ALICE):
             with pytest.raises(HTTPException) as exc:
@@ -492,7 +492,7 @@ class TestCreateWiring:
         async def broken(_name):
             raise RuntimeError("daemon hiccup")
 
-        monkeypatch.setattr(crud, "docker_client", object())
+        monkeypatch.setattr(crud.docker_service, "get_docker_client", lambda: object())
         monkeypatch.setattr(crud, "volume_get", broken)
         with pytest.raises(HTTPException) as exc:
             _create(world, monkeypatch, W.ALICE)
@@ -568,7 +568,7 @@ class TestDryRuns:
         removal after the move): create answers 409, so the plan is blocked
         with the same text, never `create`."""
         world.volumes.add(f"agent-{NAME}-shared", platform="agent-shared", base=NAME)
-        monkeypatch.setattr(crud, "docker_client", object())
+        monkeypatch.setattr(crud.docker_service, "get_docker_client", lambda: object())
         monkeypatch.setattr(crud, "volume_get", world.volumes.volume_get)
         snap = world.snapshot(_manifest("api"))
         ((code, member, detail, remedy),) = _blockers(snap)
@@ -582,7 +582,7 @@ class TestDryRuns:
         async def broken(_name):
             raise RuntimeError("daemon hiccup")
 
-        monkeypatch.setattr(crud, "docker_client", object())
+        monkeypatch.setattr(crud.docker_service, "get_docker_client", lambda: object())
         monkeypatch.setattr(crud, "volume_get", broken)
         snap = world.snapshot(_manifest("api"))
         assert [b[0] for b in _blockers(snap)] == ["member_reads_unavailable"]

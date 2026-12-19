@@ -22,8 +22,8 @@ from fastapi import HTTPException, Request
 from models import AgentConfig, AgentCreateStatus, AgentStatus, User
 from db_models import ScheduleCreate
 from database import db
+from services import docker_service
 from services.docker_service import (
-    docker_client,
     get_agent_by_name,
     get_agent_container,
     get_next_available_port,
@@ -595,7 +595,7 @@ async def workspace_volume_exists(name: str) -> bool:
     `False` on NotFound, `True` when the volume exists, and RAISES on any
     other error (including no Docker client).
     """
-    if not docker_client:
+    if not docker_service.get_docker_client():
         raise RuntimeError("Docker is not available")
     try:
         await volume_get(f"agent-{name}-workspace")
@@ -618,7 +618,7 @@ async def side_volumes_present(name: str) -> list[str]:
     both by name (get-then-create), so a leftover one would hand a new agent
     another agent's files. RAISES when it cannot answer (no Docker client, or
     Docker cannot say): unknown is never "absent"."""
-    if not docker_client:
+    if not docker_service.get_docker_client():
         raise RuntimeError("Docker is not available")
     present = []
     for suffix in ("public", "shared"):
@@ -672,16 +672,25 @@ async def create_volume_refusal(name: str) -> Optional[CreateVolumeRefusal]:
 
 
 async def _guard_leftover_workspace_volume(
-    config: AgentConfig, adopt_existing_workspace: bool
+    config: AgentConfig,
+    adopt_existing_workspace: bool,
+    docker_available: Optional[bool] = None,
 ) -> None:
     """#1667: refuse a leftover workspace volume that NOTHING claims unless the
     caller explicitly declares an adopt. Raised BEFORE the docker try-block so
     the 409 isn't flattened to a generic 500 (nothing is built yet to roll
-    back). Ghosts are volume-less, so they never reach here."""
+    back). Ghosts are volume-less, so they never reach here.
+
+    #4406: create passes `docker_available` from the one client read it also
+    uses to decide whether to build the container. Two separate reads could
+    disagree while Docker reconnects: this check skipped on None, then the
+    build saw the client and silently adopted a leftover volume."""
+    if docker_available is None:
+        docker_available = bool(docker_service.get_docker_client())
     if (
         not config.ephemeral
         and not adopt_existing_workspace
-        and docker_client
+        and docker_available
     ):
         try:
             refusal = await create_volume_refusal(config.name)
@@ -696,7 +705,10 @@ async def _guard_leftover_workspace_volume(
             raise HTTPException(status_code=409, detail=refusal.detail)
 
 
-async def _guard_leftover_side_volumes(config: AgentConfig) -> None:
+async def _guard_leftover_side_volumes(
+    config: AgentConfig,
+    docker_available: Optional[bool] = None,
+) -> None:
     """#4889 (trinity-pm ruling): refuse a name while
     `agent-<name>-public` or `-shared` still exists — for EVERY caller and
     whatever the adopt flag, which only ever covers the workspace deploy-local
@@ -706,8 +718,13 @@ async def _guard_leftover_side_volumes(config: AgentConfig) -> None:
     removes the rest). The probe and the 409 text are `create_volume_refusal`'s
     (`side_volumes_present`), so apply's dry run refuses the same name. Fails
     CLOSED when Docker is reachable but cannot answer; no Docker client at all
-    builds nothing."""
-    if config.ephemeral or not docker_client:
+    builds nothing. #4406: create passes `docker_available` from its one
+    client read, as for `_guard_leftover_workspace_volume`."""
+    if config.ephemeral:
+        return
+    if docker_available is None:
+        docker_available = bool(docker_service.get_docker_client())
+    if not docker_available:
         return
     try:
         present = await side_volumes_present(config.name)
@@ -4305,9 +4322,10 @@ def _cleanup_copy_artifacts(handles: _RollbackHandles) -> None:
     user's retry; safe because ``copy_volume_name`` is set only after this
     attempt created+populated it."""
     snapshot_import.cleanup_staging(handles.copy_staging_dir)
-    if handles.copy_volume_name and docker_client:
+    client = docker_service.get_docker_client()
+    if handles.copy_volume_name and client:
         try:
-            docker_client.volumes.get(handles.copy_volume_name).remove(force=True)
+            client.volumes.get(handles.copy_volume_name).remove(force=True)
         except Exception as cleanup_exc:  # noqa: BLE001 — NotFound/in-use both fine
             logger.warning(
                 "Failed to remove pre-populated copy volume %s after creation "
@@ -4455,7 +4473,7 @@ async def _cleanup_bind_failed_container(agent_name: str, floor_ts: Optional[str
         )
         return False
     try:
-        target = docker_client.containers.get(f"agent-{agent_name}")
+        target = docker_service.get_docker_client().containers.get(f"agent-{agent_name}")
     except Exception as lookup_exc:  # noqa: BLE001
         status = getattr(getattr(lookup_exc, "response", None), "status_code", None)
         if status == 404:
@@ -4893,10 +4911,16 @@ async def create_agent_internal(
     # volume unless the caller (deploy-local #950) explicitly declares an adopt.
     # Raised HERE, before the docker try-block, so the 409 isn't flattened to a
     # generic 500 (nothing is built yet, so nothing to roll back).
+    # #4406: read the Docker client once per create. The guards and the
+    # container build below all go by this value, so a reconnect landing
+    # between them cannot skip a guard and still build.
+    docker_available = bool(docker_service.get_docker_client())
     # #4889: a reusable deleted name still has the deleted agent's volumes, so
     # its guard runs after they are moved to the archive (below).
     if not reuse_deleted_name:
-        await _guard_leftover_workspace_volume(config, adopt_existing_workspace)
+        await _guard_leftover_workspace_volume(
+            config, adopt_existing_workspace, docker_available=docker_available
+        )
 
     # #1560: reaching here means the name is free — but `is_agent_name_reserved`
     # only stops matching once the retention purge hard-deletes the row, and the
@@ -4932,8 +4956,10 @@ async def create_agent_internal(
     if reuse_deleted_name:
         from . import name_claims
         await name_claims.free_deleted_name(name_claim, current_user)
-        await _guard_leftover_workspace_volume(config, adopt_existing_workspace)
-    await _guard_leftover_side_volumes(config)
+        await _guard_leftover_workspace_volume(
+            config, adopt_existing_workspace, docker_available=docker_available
+        )
+    await _guard_leftover_side_volumes(config, docker_available=docker_available)
 
     # Resolve template (github incl. fork-to-own, or local). The whole github
     # phase — including the real fork-to-own GitHub write and its structured
@@ -5067,7 +5093,7 @@ async def create_agent_internal(
         model_source_prepared=model_source_prepared,
     )
 
-    if docker_client:
+    if docker_available:
         # ent#313: the except-path needs whatever handle we got. It stays None
         # when the failure happens inside container creation itself — the
         # reclaim re-derives it by name under provenance gates.
