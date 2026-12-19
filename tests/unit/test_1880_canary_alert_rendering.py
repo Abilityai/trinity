@@ -54,8 +54,11 @@ _OBSERVED_STATE = {
     "S-02": {
         "agent_name": "agent-a",
         "max_parallel_tasks": 3,
-        "slot_count": 5,
+        "live_processes": 5,
+        "chat_processes": 0,
+        "chat_allowance": 0,
         "overbooked_by": 2,
+        "is_pull_pilot": True,
     },
     "S-03": {
         "agent_name": "agent-a",
@@ -99,6 +102,13 @@ _OBSERVED_STATE = {
         "snapshot_time": _SNAP,
         "overdue_seconds": 432000,
         "misfire_grace_seconds": 300,
+    },
+    "E-09": {
+        "agent_name": "agent-a",
+        "execution_id": "exec-1",
+        "age_seconds": 1500,
+        "orphaned_for_seconds": 900,
+        "snapshot_time": _SNAP,
     },
     "G-03": {
         "agent_name": "agent-a",

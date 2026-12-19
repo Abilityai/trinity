@@ -2,7 +2,7 @@
 
 > **Purpose**: Catalog of system invariants that must hold across Trinity's orchestration layer, and the design approach for a continuous canary harness that verifies them on staging/dev.
 >
-> **Status**: Living catalog. Phases 1–5 of the canary harness are shipped (`src/backend/canary/`, 16 invariants evaluated live — see § Canary mapping); every other entry is a journey-level reference (`tests/journeys/catalog.yaml`, #2338) or open design. Each `**ID**` entry below is the single definition of that id (#2337): `tests/unit/_invariant_catalog.py` is how the validators read it, and a summary table is never a definition.
+> **Status**: Living catalog. Phases 1–5 of the canary harness are shipped (`src/backend/canary/`, the registered set evaluated live — see § Canary mapping); every other entry is a journey-level reference (`tests/journeys/catalog.yaml`, #2338) or open design. Each `**ID**` entry below is the single definition of that id (#2337): `tests/unit/_invariant_catalog.py` is how the validators read it, and a summary table is never a definition.
 
 ---
 
@@ -136,9 +136,9 @@ Signal: for each schedule in that population, `next_run_at < now() - 3600s` → 
 **E-08** Cancellation is sticky *(Tier A, 🔴)*
 Once `status='cancelled'`, no service writes a different terminal state (see `task_execution_service.py:498, 548`). Check: watchdog's `mark_execution_failed_by_watchdog` refuses to overwrite `cancelled`.
 
-**E-09** No stuck "completed-on-agent-but-not-reported" *(Tier B ≤ 5 min, 🔴)* — Issue #129 invariant (carried the id `E-06` until #2337; **unimplemented**).
-For every `status='running'` row with `started_at < now() - 60s`, the agent's `/api/executions/running` must report the `execution_id`. If not, watchdog must mark it failed within one cycle.
-Signal: cross-check DB × agent registry; violations older than one cycle are true orphans.
+**E-09** No stuck "completed-on-agent-but-not-reported" *(Tier B ≤ two watchdog cycles, 🔴)* — Issue #129 invariant (carried the id `E-06` until #2337). Registry id `E-09`; module `e09_running_not_on_agent.py`.
+For every push row (`lease_expires_at IS NULL`) with `status='running'` and `started_at < now() - 60s` on a running, reachable agent: the agent's `/api/executions/running` reports the `execution_id` (running ∪ pending ∪ recently completed), or a live backend dispatcher owns it (`agent_call_limiter.inflight_verdicts` = `alive`). Otherwise the cleanup watchdog fails the row on its next cycle. Leased pull rows belong to the lease reaper (E-01 covers an overdue lease). G-01's restart case is the same predicate after a boot.
+Signal: per agent, `{running, lease NULL, age ≥ 60s} − known(GET agent-<name>/api/executions/running) − {dispatcher alive}` → ∅ once a row has been in that set for 600 s (dwell tracked in `canary:e09_absent_since`).
 
 ---
 
@@ -149,7 +149,8 @@ For every agent A: `ZMEMBERS(agent:slots:A)` = `{row.id for row in schedule_exec
 Signal: symmetric diff of both sets. Drift here = the #219/#226/#378 class of bugs.
 
 **S-02** No overbooking *(Tier A, 🔴)*
-`ZCARD(agent:slots:A) ≤ agent_ownership.max_parallel_tasks` at all times. Violation ⇒ `acquire_slot` bypass.
+A running agent never runs more live processes than `agent_ownership.max_parallel_tasks`, counted on the agent so pushed and pulled turns are one budget (#4105: pushed turns beside a full pull pool held no slot). One allowance on push agents: a `/chat` turn admitted as `queued_in_memory` runs without a slot beside a full task load, serialized to one by the agent's chat lock (#3999). Pull pilots get no allowance.
+Signal: `len(GET agent-<name>/api/executions/running .executions) ≤ max_parallel_tasks + (1 if push agent and a live process is type chat else 0)`.
 
 **S-03** Slot TTL ≥ execution timeout *(Tier A, 🔴)* — TIMEOUT-001/#226.
 For every member of `agent:slots:A`, the companion `agent:slot:A:{eid}` HASH has `TTL ≥ timeout_seconds + SLOT_TTL_BUFFER(300)`.
@@ -272,7 +273,7 @@ Idle agent (no running executions) shows `agent-server` CPU < 5 %. (Was 83 % wit
 ## 7. Permissions, sharing, access control
 
 **P-01** Permission edge FK integrity *(Tier A, 🔴)*
-Every row in `agent_permissions` points to two existing agents. Dangling edges = cascade bug in delete.
+Every row in `agent_permissions` points to two existing agents. Dangling edges = cascade bug in delete. Guaranteed by construction, not by the canary: both columns are `CASCADE` refs in `db/agent_cleanup.py::AGENT_REFS`, the single list delete and rename both walk, held by `test_1819_rename_cascade_parity.py`.
 
 **P-02** MCP-layer enforcement matches DB *(Tier A, 🟡)*
 Agent A's MCP `list_agents` returns exactly `{A} ∪ {B : exists agent_permissions(A→B)}`. Agent A's `chat_with_agent(B)`, `fan_out(B)` and `run_agent_loop(B)` succeed iff edge exists or A is system; a loop-id read or stop is refused without naming the loop's agent once the edge is gone. Which tools carry the gate is declared per tool in `src/mcp-server/src/access.ts` (`TOOL_ACCESS_POLICY`, trinity-enterprise#628) — the first fence and the readable refusal. The backend holds the same line one hop down (trinity-enterprise#629): an agent key used raw against a REST route reaches itself, its edge targets and the agents it spawned — for owner-level routes only itself and its spawned agents (`dependencies.agent_may_reach`).
@@ -377,7 +378,7 @@ Every agent create/delete produces an `audit_log` row with matching `target_id` 
 
 ## 14. Global / cross-cutting
 
-**G-01** No resource leak on restart *(Tier B ≤ startup + 5 min, 🔴)*
+**G-01** No resource leak on restart *(Tier B ≤ startup + 5 min, 🔴)* — ✅ checked by E-09 (#5260): a row E-09 finds orphaned that started before the backend booted fires once the boot is `G01_DEADLINE_SECONDS` (360 s) old, without the dwell, with `predates_backend_boot: true`.
 After backend restart, cleanup-service startup sweep + `recover_orphaned_executions` leaves no `status='running'` executions without matching agent registry entries. (Violation = stuck-forever states across restart — a real-world class of bug.)
 
 **G-02** Cleanup cycle completes within SLA *(Tier A, 🟡)*
@@ -539,7 +540,7 @@ Signal: `SELECT count(*) FROM schedule_executions WHERE chain_depth > <inter_age
 
 ## Canary mapping — what the harness evaluates live
 
-`src/backend/canary/invariants/__init__.py` registers the live set (`INVARIANTS`), one module per id; `POST /api/canary/run-cycle` evaluates exactly those and answers `422` naming them for anything else. **Every other `**ID**` entry in this catalog is journey-only**: a reference a `tests/journeys/catalog.yaml` record may cite, asserted by that journey's harness, and not evaluated by the canary until a later phase registers it. The entries #2337 added (SK-, RD-, PLG-, IA-, E-09) are **unverified** — no harness has run their predicate yet.
+`src/backend/canary/invariants/__init__.py` registers the live set (`INVARIANTS`), one module per id; `POST /api/canary/run-cycle` evaluates exactly those and answers `422` naming them for anything else. **Every other `**ID**` entry in this catalog is journey-only**: a reference a `tests/journeys/catalog.yaml` record may cite, asserted by that journey's harness, and not evaluated by the canary until a later phase registers it. The entries #2337 added (SK-, RD-, PLG-, IA-) are **unverified** — no harness has run their predicate yet.
 
 The first column is the module, on purpose: a table whose first cell is an id is exactly the shape the pre-#2337 resolver read as a second definition site. `tests/unit/test_2337_invariant_namespace.py` asserts that the `registry id` column equals `INVARIANTS` and every module's `INVARIANT_ID`, that every `catalog id` resolves to a `**ID**` entry above, and that **no row's two ids differ** — the `E-06` collision this table replaced is why that last assertion exists.
 
@@ -554,6 +555,7 @@ The first column is the module, on purpose: a table whose first cell is an id is
 | `e04_queued_rows_have_metadata.py` | E-04 | E-04 | #1077 Phase 4 |
 | `e05_dispatched_rows_have_session.py` | E-05 | E-05 | #882 Phase 2 |
 | `e06_no_overdue_next_run.py` | E-06 | E-06 | #1472 |
+| `e09_running_not_on_agent.py` | E-09 | E-09 | agent-registry collector |
 | `g03_clock_sanity.py` | G-03 | G-03 | #1077 Phase 4 |
 | `g04_no_creds_in_backlog_metadata.py` | G-04 | G-04 | #1077 Phase 4 |
 | `h01_collector_blindness.py` | H-01 | H-01 | #1813 Phase 5 |
@@ -562,7 +564,7 @@ The first column is the module, on purpose: a table whose first cell is an id is
 | `rd04_git_measurement_blind.py` | RD-04 | RD-04 | #4000 |
 | `rd05_git_maintenance_behind.py` | RD-05 | RD-05 | #4000 |
 | `s01_slot_row_bijection.py` | S-01 | S-01 | #653 Phase 1 |
-| `s02_no_overbooking.py` | S-02 | S-02 | #882 Phase 2 |
+| `s02_no_overbooking.py` | S-02 | S-02 | #882 Phase 2; counts live agent processes since the agent-registry collector |
 | `s03_slot_ttl_floor.py` | S-03 | S-03 | #882 Phase 3 |
 
 ---
@@ -570,7 +572,7 @@ The first column is the module, on purpose: a table whose first cell is an id is
 ## Design notes
 
 - **Every Tier-A invariant is a single SQL/Redis query** — make the canary compute it continuously. Tier-B invariants run every SLA window.
-- **S-01, E-02, E-09, L-03, G-01 are the five "must never break" invariants** — these encode the fixes from #378/#403/#407/#129 and agent-delete cascades. Put them in a red-alert dashboard. (E-09 is the #129 orphan check, still unimplemented; it carried the id `E-06` until #2337, which now names the shipped `next_run_at` check — see § Canary mapping.)
+- **S-01, E-02, E-09, L-03, G-01 are the five "must never break" invariants** — these encode the fixes from #378/#403/#407/#129 and agent-delete cascades. Put them in a red-alert dashboard. (E-09 is the #129 orphan check; it carried the id `E-06` until #2337, which now names the `next_run_at` check — see § Canary mapping.)
 - **Invariants with Redis ↔ SQLite ↔ Docker triplets** (S-01, L-01, L-03, G-01) are the highest-leverage targets for chaos testing — they fail under partition/crash, not under ordinary load.
 - **Audit log** (AU-01/02) gives you retroactive reasoning when a live invariant fires — without it, a Tier-A violation has no forensic trail.
 - **Gaps to fill next**: chat-session cascade on user-delete (no such path today); soft-delete vs hard-delete of shared-with-me agents; per-subscription quota invariants (SUB-004 path); fan-out (`fan_out_id`) completion aggregation (the batch *bound* is IA-02; the join-completion half is open); **install/boot** — "a fresh install comes up alive" (J01, J02) has no state invariant beyond G-01's restart sweep and P-05's first-login role; the boot itself is asserted as a scenario by J01's harness until one exists; **inter-agent recursion depth across new roots** — depth is guarded on `chat_with_agent`, `fan_out`, `run_agent_loop`, `trigger_schedule`, session turns and agent-emitted events (#2806, #2973, IA-04), but a webhook token, an agent-created cron schedule or a self-reminder still starts a fresh depth-0 tree (#3116), and the per source→subscriber event-dispatch budget bounds how often one agent can wake another; A2A cross-instance chains are the peer's to bound.

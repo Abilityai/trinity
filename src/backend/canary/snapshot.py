@@ -374,6 +374,14 @@ class AgentSnapshot:
     # `pull_coordination_service.claim_next_task`). None when never written,
     # expired, unread (non-pilot) or unreadable (Redis down).
     last_worker_poll_at: Optional[float] = None
+    # E-09 / S-02: what the agent itself reports on `/api/executions/running`.
+    # `agent_known_ids` is the union the cleanup watchdog treats as proof of
+    # life (running + recently completed + pending; parsed by the watchdog's own
+    # `_extract_agent_known_ids`). `agent_process_types` holds one entry per
+    # LIVE process (`metadata.type`: "task" / "chat" / None). Both None when the
+    # container is not running or the agent could not be read this cycle.
+    agent_known_ids: Optional[Set[str]] = None
+    agent_process_types: Optional[List[Optional[str]]] = None
 
 
 @dataclass
@@ -482,6 +490,12 @@ class Snapshot:
     # where neither source had been consulted. Use `collector_ran()` rather
     # than inferring availability from `sources_unavailable` alone.
     collectors_ran: Set[str] = field(default_factory=set)
+    # E-09: backend dispatcher verdict ("alive" / "absent" / "unknown", from
+    # `agent_call_limiter.inflight_verdicts`, the watchdog's own source) for
+    # every non-leased running row its agent did not report.
+    dispatcher_verdicts: Dict[str, str] = field(default_factory=dict)
+    # G-01 (E-09's restart case): epoch seconds this backend process started.
+    backend_started_at: float = 0.0
 
     def collector_ran(self, name: str) -> bool:
         return name in self.collectors_ran
@@ -506,6 +520,12 @@ COLLECTOR_REDIS = "redis"
 # nothing to say about a read that raised, and an empty map must not read as a
 # clean fleet (#1813).
 COLLECTOR_GIT_STATS = "sqlite.git_stats"
+# E-09 / S-02: per-agent `/api/executions/running` reads.
+COLLECTOR_AGENT_REGISTRY = "agent_registry"
+# Set when the backend imports this module at startup; every worker starts
+# together, so it stands in for the backend's boot time (G-01).
+BACKEND_STARTED_AT = time.time()
+AGENT_REGISTRY_TIMEOUT_SECONDS = 5.0
 
 
 # ---------------------------------------------------------------------------
@@ -1394,6 +1414,67 @@ def _collect_redis_slot_state(known_agents: Set[str]) -> Dict[str, Dict[str, Any
     }
 
 
+def _fetch_agent_registry(agent_name: str) -> Dict[str, Any]:
+    """One agent's `/api/executions/running`, parsed the way the watchdog
+    parses it. Raises on any failure; the caller records it."""
+    import httpx
+    from services.agent_auth import build_agent_auth_headers
+    from services.cleanup_service import _extract_agent_known_ids
+
+    resp = httpx.get(
+        f"http://agent-{agent_name}:8000/api/executions/running",
+        headers=build_agent_auth_headers(agent_name),
+        timeout=AGENT_REGISTRY_TIMEOUT_SECONDS,
+    )
+    resp.raise_for_status()
+    payload = resp.json()
+    types = [
+        (ex.get("metadata") or {}).get("type")
+        for ex in (payload.get("executions") or [])
+        if isinstance(ex, dict)
+    ]
+    return {"known": set(_extract_agent_known_ids(payload)), "process_types": types}
+
+
+def _collect_agent_registries(names: Set[str]) -> Dict[str, Any]:
+    """`{"by_agent": {name: {"known", "process_types"}}, "unavailable": [...]}`.
+
+    Same fan-out the watchdog does every cycle: one GET per running agent.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    out: Dict[str, Any] = {"by_agent": {}, "unavailable": []}
+    if not names:
+        return out
+    ordered = sorted(names)
+    # ponytail: fixed pool of 8; a fleet in the hundreds with slow agents
+    # stretches the cycle to ~N/8 × timeout, raise it if that shows up.
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = {n: pool.submit(_fetch_agent_registry, n) for n in ordered}
+    for name, fut in futures.items():
+        try:
+            out["by_agent"][name] = fut.result()
+        except Exception as exc:
+            out["unavailable"].append(f"{COLLECTOR_AGENT_REGISTRY}[{name}]: {exc}")
+    return out
+
+
+def _collect_dispatcher_verdicts(execution_ids: List[str]) -> Dict[str, str]:
+    """Watchdog's own proof-of-life source for rows absent from the agent.
+    Runs in the canary's worker thread (no event loop there)."""
+    import asyncio
+
+    from services import agent_call_limiter
+
+    if not execution_ids:
+        return {}
+    raw = asyncio.run(agent_call_limiter.inflight_verdicts(execution_ids))
+    return {
+        eid: (raw.get(eid) if raw.get(eid) in ("alive", "absent", "unknown") else "unknown")
+        for eid in execution_ids
+    }
+
+
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
@@ -1427,7 +1508,7 @@ def collect_snapshot() -> Snapshot:
     nothing. Adding a collector that H-01 treats as evidence means adding it
     above the roster read, or accepting that it is unavailable on that arm.
     """
-    snap = Snapshot(snapshot_time=utc_now_iso())
+    snap = Snapshot(snapshot_time=utc_now_iso(), backend_started_at=BACKEND_STARTED_AT)
 
     # Docker FIRST, before the roster read (#1813). It has no dependency on
     # `agent_rows`, and the roster read below returns early on failure — the
@@ -1586,6 +1667,37 @@ def collect_snapshot() -> Snapshot:
                 last_worker_poll_at=last_poll,
             )
         )
+
+    # Agent registries (E-09, S-02). Running containers only: a stopped agent
+    # has no registry to ask, and its running rows are E-01's.
+    try:
+        reg = _collect_agent_registries(
+            snap.docker_agent_names & {a.name for a in snap.agents}
+        )
+        snap.sources_unavailable.extend(reg["unavailable"])
+        absent: List[str] = []
+        for agent in snap.agents:
+            entry = reg["by_agent"].get(agent.name)
+            if entry is None:
+                continue
+            agent.agent_known_ids = entry["known"]
+            agent.agent_process_types = entry["process_types"]
+            absent.extend(
+                eid for eid in agent.running_exec_ids
+                if eid not in entry["known"]
+                and agent.running_lease_expires_at.get(eid) is None
+            )
+        try:
+            snap.dispatcher_verdicts = _collect_dispatcher_verdicts(sorted(absent))
+        except Exception as exc:
+            logger.warning("canary snapshot: dispatcher verdicts failed: %s", exc)
+            snap.sources_unavailable.append(f"{COLLECTOR_AGENT_REGISTRY}.inflight: {exc}")
+            snap.dispatcher_verdicts = {eid: "unknown" for eid in absent}
+    except Exception as exc:
+        logger.exception("canary snapshot: agent registry collector raised")
+        snap.sources_unavailable.append(f"{COLLECTOR_AGENT_REGISTRY}: {exc}")
+    finally:
+        snap.collectors_ran.add(COLLECTOR_AGENT_REGISTRY)
 
     # SQLite: orphan refs across cross-cutting tables (L-03).
     try:

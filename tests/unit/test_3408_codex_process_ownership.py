@@ -281,6 +281,9 @@ def _assert_retained(harness):
     assert EXECUTION_ID not in registry.list_recently_completed_ids()
     # #3408 AC 3: an abandoned live child stays off the orphan sweep.
     assert harness.child.pid in registry.active_execution_pids()
+    # #5260: the canary's S-02 tells a /chat turn from a task by this tag.
+    running = {e["execution_id"]: e for e in registry.list_running()}
+    assert running[EXECUTION_ID]["metadata"]["type"] == harness.pool_kind
     if harness.queued:
         assert not harness.reader_started.is_set(), "control: the reader was still queued"
     else:
