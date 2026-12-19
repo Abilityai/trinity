@@ -447,7 +447,7 @@ def validate_manifest(manifest: SystemManifest) -> List[str]:
 
 **Example Refusal (`orchestrator-workers` without `orchestrator`, #4895)**:
 ```
-ValueError: "Permission preset 'orchestrator-workers' requires an agent named 'orchestrator' in 'agents'"
+ValueError: "Permission preset 'orchestrator-workers' requires an agent keyed 'orchestrator' in 'agents'"
 ```
 
 #### resolve_agent_names() (Lines 179-208)
@@ -549,8 +549,6 @@ def create_schedules(
 
     For each agent with schedules:
     - Create ScheduleCreate object from manifest data
-    - Validate cron expression and timezone via `validate_cron_expression` (#4895);
-      invalid entries are skipped with a warning so remaining valid schedules still create
     - Call db.create_schedule()
     - If enabled, add to scheduler_service
 
@@ -2012,7 +2010,7 @@ system lists under its own name, and `content-writer` alone does not make a `con
 | Invalid template prefix | `"Agent '{name}': template must start with 'github:' or 'local:'"` |
 | Both preset and explicit permissions | `"Cannot specify both preset and explicit permissions"` |
 | Wrong section / field type (#4895) | `"Field '{field}' must be ..."` (e.g. non-mapping `agents`, `permissions`, `system_view`) |
-| `orchestrator-workers` without `orchestrator` (#4895) | `"Permission preset 'orchestrator-workers' requires an agent named 'orchestrator' in 'agents'"` |
+| `orchestrator-workers` without `orchestrator` (#4895) | `"Permission preset 'orchestrator-workers' requires an agent keyed 'orchestrator' in 'agents'"` |
 | Invalid permission preset | `"Invalid permission preset '{preset}': must be one of [full-mesh, orchestrator-workers, none]"` |
 | Unknown agent in permissions | `"Unknown agent in permissions: {name}"` |
 | Missing schedule fields | `"Agent '{agent}' schedule {i}: missing '{field}'"` |
@@ -2814,7 +2812,7 @@ the moment an admin moved the fleet default.
 
 | Date | Changes |
 |------|---------|
-| 2026-12-04 | **#4895**: `parse_manifest` validates top-level and per-agent section types (wrong shapes such as `agents: [1, 2]` or non-mapping `permissions`/`system_view` return HTTP 400 naming the field and expected shape instead of HTTP 500 `AttributeError` or silent drop). `validate_manifest` refuses `permissions.preset: orchestrator-workers` with HTTP 400 when no `orchestrator` agent is declared (previously a warning beside `status: "valid"`). `resolve_schedule_previews` (dry run and `_assess_manifest`) validates cron expressions and timezones with `validate_cron_expression` so impossible crons or unknown timezones report `status: "invalid"` naming the offending schedule; `create_schedules` skips invalid entries with a warning so valid schedules still create. |
+| 2026-12-04 | **#4895**: `parse_manifest` validates top-level and per-agent section types (wrong shapes such as `agents: [1, 2]` or non-mapping `permissions`/`system_view` return HTTP 400 naming the field and expected shape instead of HTTP 500 `AttributeError` or silent drop). `validate_manifest` refuses `permissions.preset: orchestrator-workers` with HTTP 400 when no `orchestrator` agent is declared (previously a warning beside `status: "valid"`). `resolve_schedule_previews` (dry run and `_assess_manifest`) validates cron expressions and timezones with `validate_cron_expression` so impossible crons or unknown timezones report `status: "invalid"` naming the offending schedule. |
 | 2026-09-18 | **trinity-enterprise#454** (rendered-UI round): four defects that only a click-through could see, none of which any CI layer renders. The teardown preview **pre-ticked every member regardless of `evidence`** — an opt-OUT on a delete, in the healthy state the 503 refusal does not cover; the default moved to the store (`teardownDefaultSelection`, `prefix` excluded) where a node-environment vitest can execute it, and the per-member copy flipped to an opt-IN. The refusal banner named the **tag read** for a flag that covers two faults, false whenever the *ownership* read was the one that failed; it now states the shared consequence and quotes the server for the cause, with warning routing partitioned so no line is dropped or doubled. The "Also removed" tag line quoted **`(N tagged)`** from `member_count`, which is `len(members)` — wrong whenever any member is `prefix`, and quoted from the failed read itself in the refusal state; dropped. And the refusal advised *"try the preview again in a moment"* for a schema/permission fault that never clears. |
 | 2026-09-13 | **trinity-enterprise#454**: deploy gained its inverse. The verb is an entitlement-gated module (private tree); this repo gained the edition-agnostic half — `system_membership` / `SystemMembership` beside `system_member_names` (now a thin wrapper over the same body, so #2373's ONE predicate stays one and a destructive consumer can rank a tag-read failure as a *refusal* at its own call site instead of forking it), the `SYSTEM_VIEW_AUTO_DESCRIPTION` constant shared by the auto-view's writer and any reader that has to find it again, the license-blind `teardown_system` MCP tool, and the gated "Remove a deployed system" panel. `ManifestPreview`'s "there is no un-deploy" warning now tracks the capability rather than being retired on every edition. Membership is pinned as Hypothesis **properties** — #2373's fallback was wrong three times and each wrong rule passed the case test written for its predecessor. |
 | 2026-07-31 | **trinity-enterprise#126**: UI install surface (a stacked `#systems` section on the Library page — rebased onto ent#263, which renamed Templates -> Library and chose stacked sections over the `?tab=` strip this originally shipped; `components/systems/*` over the new `stores/systems.js`) + the read-only bundled-manifest catalog `GET /manifests` / `/manifests/{id}`. Dry-run gains `permission_edges` / `schedules_preview` / `system_view_requested` from **pure resolvers shared with the writers** (`configure_permissions` / `create_schedules` now loop over them), pinned by characterization tests captured green before the refactor. `_preflight_template` now validates **merged** resources through the create path's own `normalize_cpu` / `normalize_memory` — a shipped bundled manifest carried `cpu: 1.0`, previewed `valid`, and failed 100% of its agents (that manifest, a broken duplicate of the live seed, is deleted). `status` becomes five-valued (`invalid` added). `parse_manifest` warns on unrecognised top-level keys (coercing them with `str()` — YAML 1.1 renders bare `on`/`off`/`yes`/`no` as booleans, so a mixed-type key set made `sorted` raise and turned the hygiene check into the unnamed 500 it existed to prevent). Catalog `reason`s exit through `_failure_reason`; symlinked manifests are refused for catalog/read parity. Merged with trinity#1884 (landed on `dev` mid-review), which moves the manifest size cap into `parse_manifest` alongside its alias-budget and duplicate-key guards — so ent#126's request-model cap is dropped and `MANIFEST_MAX_BYTES` stays a single definition in `models.py` that both modules import. |

@@ -83,7 +83,7 @@ Two known limits of the preview, both deliberate:
 A manifest describes:
 
 - A list of agents with name, template, resources, and configuration.
-- **Permissions** -- either a `preset:` (`full-mesh`: everyone can call everyone; `orchestrator-workers`: only an agent named `orchestrator` can call the rest; `none`: isolated) or an `explicit:` map of each caller to the agents it may call. Setting both is an error.
+- **Permissions** -- either a `preset:` (`full-mesh`: everyone can call everyone; `orchestrator-workers`: only an agent keyed `orchestrator` can call the rest — requires an `orchestrator` member in `agents`, otherwise refused with 400; `none`: isolated) or an `explicit:` map of each caller to the agents it may call. Setting both is an error.
 - Shared folder configuration for inter-agent file access.
 - Schedule definitions for autonomous execution. A schedule's optional `model` is written on deploy and apply, compared on apply (a change is a `schedule_update` naming `model`), and exported, so an export re-applies with the same model.
 - Auto-start settings controlling which agents launch on deploy.
@@ -176,7 +176,7 @@ Members marked `deploy: false` are listed by name in `agents_declared_only[]`. A
 
 Two deploy options control this:
 
-- **`dry_run`** -- validate and preview only. Returns `status: "valid"` with the list of agents that *would* be created. Nothing is deployed.
+- **`dry_run`** -- validate and preview only. Checks manifest section types, `local:` templates, schedule cron expressions and timezones, and permission presets (`orchestrator-workers` requires an agent keyed `orchestrator`); returns `status: "valid"` with the list of agents that *would* be created, or `status: "invalid"` with `failed[]`. Nothing is deployed.
 - **`strict`** -- restore the legacy abort-on-first-failure behavior. The first agent that fails aborts the whole deploy (re-raising with that failure's original status code).
 
 **Redeploy caveat:** re-running a manifest with deploy after a `partial` failure does **not** converge -- it `_N`-suffixes the already-created agents (e.g. `my-system-worker_2`) instead of reusing them. Use **apply** (`apply_system`, `POST /api/systems/apply`) to bring a live system in line with its manifest instead; it creates only the members that are missing.

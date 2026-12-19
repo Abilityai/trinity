@@ -1051,21 +1051,6 @@ def create_schedules(
             # NOTE (ent#89 merge): the skip above is a DEPLOY-side check the
             # preview cannot make — see `resolve_schedule_previews`.
             schedule_create = _build_schedule_create(schedule_data)
-            from services.schedule_validation import (
-                ScheduleValidationError,
-                validate_cron_expression,
-            )
-            try:
-                validate_cron_expression(
-                    schedule_create.cron_expression,
-                    schedule_create.timezone or "UTC",
-                )
-            except ScheduleValidationError as e:
-                logger.warning(
-                    f"Skipping invalid schedule '{schedule_create.name}' for "
-                    f"{final_name}: {e}"
-                )
-                continue
 
             # Create schedule in database
             schedule = db.create_schedule(
@@ -4017,7 +4002,8 @@ def _schedule_entry_error(entry: dict, *, cron: Optional[str] = None,
     """(code, detail) when a row apply would create or update is invalid.
 
     The scheduler's own parser (#1472, #1823), so a row apply writes can
-    always be armed.
+    always be armed. Create mode's gap (#2992: a manifest cron is never
+    parsed) is left alone (AC6).
     """
     from services.schedule_validation import validate_cron_expression, validate_timezone
 

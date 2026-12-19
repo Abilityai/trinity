@@ -4,7 +4,7 @@ Covers all three acceptance criteria of abilityai/trinity#4895:
 
 1. An impossible cron expression (or invalid timezone) that `create_agent_schedule`
    would refuse makes `deploy_system` dry run report `status: "invalid"`, naming
-   the offending schedule (and `create_schedules` / `_assess_manifest` agree).
+   the offending schedule (and `_assess_manifest` agrees).
 2. A manifest whose `agents` or any other top-level section has the wrong type
    answers HTTP 400 naming the field and the expected shape — never HTTP 500
    (`AttributeError`) and never silently dropped.
@@ -117,47 +117,6 @@ def test_4895_valid_cron_still_previews_valid(client):
     assert body["failed"] == []
     assert len(body["schedules_preview"]) == 1
     assert body["schedules_preview"][0]["name"] == "morning-brief"
-
-
-def test_4895_create_schedules_skips_invalid_cron_and_creates_valid_schedule(
-    monkeypatch, caplog
-):
-    calls = []
-
-    class _FakeDb:
-        def list_agent_schedules(self, agent_name):
-            return []
-
-        def create_schedule(self, agent_name, username, schedule_data):
-            calls.append((agent_name, username, schedule_data))
-            return {"id": f"sched_{len(calls)}"}
-
-    monkeypatch.setattr(system_service, "db", _FakeDb())
-    with caplog.at_level("WARNING"):
-        count = system_service.create_schedules(
-            agent_names={"planner": "demo-planner"},
-            agents_config={
-                "planner": SystemAgentConfig(
-                    template="local:default",
-                    schedules=[
-                        {
-                            "name": "morning-brief",
-                            "cron": "99 99 * * *",
-                            "message": "Run",
-                        },
-                        {
-                            "name": "evening-summary",
-                            "cron": "0 18 * * *",
-                            "message": "Summarize",
-                        },
-                    ],
-                )
-            },
-            owner_username="admin",
-        )
-    assert count == 1
-    assert [c[2].name for c in calls] == ["evening-summary"]
-    assert any("morning-brief" in rec.message for rec in caplog.records)
 
 
 def test_4895_assess_manifest_marks_impossible_cron_invalid(monkeypatch):
