@@ -868,7 +868,7 @@ echo "Verifying agent-server dependencies..."
 # From /app, as below: `python3 -m` looks in the start folder first, and here that
 # would be the agent's home (trinity-enterprise#1684).
 AGENT_SERVER_CONSTRAINTS="${AGENT_TMPDIR}/agent-server-constraints.txt"
-python3 - /opt/trinity/agent-image-requirements.txt > "${AGENT_SERVER_CONSTRAINTS}" <<'PY' || : > "${AGENT_SERVER_CONSTRAINTS}"
+(cd /app && python3 - /opt/trinity/agent-image-requirements.txt) > "${AGENT_SERVER_CONSTRAINTS}" <<'PY' || : > "${AGENT_SERVER_CONSTRAINTS}"
 import sys
 from importlib import metadata
 
@@ -881,7 +881,7 @@ for line in open(sys.argv[1]):
     except metadata.PackageNotFoundError:
         print(spec)
 PY
-python3 -m pip install --user --quiet -r /opt/trinity/agent-server-requirements.txt -c "${AGENT_SERVER_CONSTRAINTS}"
+(cd /app && python3 -m pip install --user --quiet -r /opt/trinity/agent-server-requirements.txt -c "${AGENT_SERVER_CONSTRAINTS}")
 
 # Start SSH if enabled
 if [ "${ENABLE_SSH}" = "true" ]; then

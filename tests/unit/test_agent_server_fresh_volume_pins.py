@@ -63,7 +63,9 @@ def _run_repair(tmp_path: Path, *, image_pins: str | None) -> tuple[list[str], s
     )
     shim.chmod(0o755)
 
-    script = _repair_block().replace("/opt/trinity/", f"{opt}/")
+    app = tmp_path / "app"
+    app.mkdir()
+    script = _repair_block().replace("/opt/trinity/", f"{opt}/").replace("cd /app ", f"cd {app} ")
     tmpdir = tmp_path / "tmp"
     tmpdir.mkdir()
     env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "RECORD": str(record),
