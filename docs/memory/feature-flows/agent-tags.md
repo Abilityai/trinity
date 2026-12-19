@@ -1236,9 +1236,9 @@ const response = await axios.get(`/api/agents/${name}/tags`, {
    - Verify: Other users cannot edit/delete shared view
 
 8. **Persistence**
-   - Action: Select a view, refresh page
-   - Expected: Same view still selected after refresh
-   - Verify: localStorage contains `trinity-active-view`
+   - Action: Select a view, switch Timeline / Grid / List, then refresh page
+   - Expected: View stays selected across mode switches; after refresh the Dashboard opens on All Agents
+   - Verify: localStorage has no `trinity-active-view` key
 
 9. **Collapse persistence**
    - Action: Collapse sidebar, refresh page

@@ -2,10 +2,14 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import axios from 'axios'
 
+const LEGACY_ACTIVE_VIEW_KEY = 'trinity-active-view'
+
 export const useSystemViewsStore = defineStore('systemViews', () => {
   // State
   const views = ref([])
-  const activeViewId = ref(null) // Currently selected view (null = "All Agents")
+  // Currently selected view (null = "All Agents"). Session-only: the
+  // Dashboard opens on All Agents every time, in every mode.
+  const activeViewId = ref(null)
   const isLoading = ref(false)
   const error = ref(null)
 
@@ -92,26 +96,20 @@ export const useSystemViewsStore = defineStore('systemViews', () => {
   }
 
   function selectView(viewId) {
-    activeViewId.value = viewId
-    // Persist to localStorage
-    if (viewId) {
-      localStorage.setItem('trinity-active-view', viewId)
-    } else {
-      localStorage.removeItem('trinity-active-view')
-    }
+    activeViewId.value = viewId || null
   }
 
   function clearSelection() {
     activeViewId.value = null
-    localStorage.removeItem('trinity-active-view')
   }
 
-  // Initialize from localStorage
+  // Called when the Dashboard mounts: every visit starts on All Agents. A view
+  // picked during the visit stays picked while the user switches between
+  // Timeline, Grid and List (no remount); a deep link (?view=) selects after
+  // this runs. The key earlier builds wrote is removed so it cannot come back.
   function initialize() {
-    const savedViewId = localStorage.getItem('trinity-active-view')
-    if (savedViewId) {
-      activeViewId.value = savedViewId
-    }
+    activeViewId.value = null
+    localStorage.removeItem(LEGACY_ACTIVE_VIEW_KEY)
   }
 
   return {

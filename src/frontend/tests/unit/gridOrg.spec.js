@@ -169,7 +169,20 @@ function assertCollisionFree(map) {
 }
 
 describe('arrangeByDept', () => {
-  it('packs dense blocks, no duplicate cells, unassigned last, deterministic', () => {
+  it('puts the unassigned block first by default, at the origin', () => {
+    const fleet = [
+      agent('m1', ['dept-mkt']),
+      agent('m2', ['dept-mkt']),
+      agent('o1', ['dept-ops']),
+      agent('free1', []),
+    ]
+    const a = arrangeByDept(fleet)
+    assertCollisionFree(a)
+    expect(a.free1).toEqual({ c: 0, r: 0 })
+    expect(Math.min(a.m1.c, a.m2.c, a.o1.c)).toBeGreaterThan(a.free1.c)
+  })
+
+  it('packs dense blocks, no duplicate cells, unassigned last when asked, deterministic', () => {
     const fleet = [
       agent('m1', ['dept-mkt']),
       agent('m2', ['dept-mkt']),
@@ -177,8 +190,8 @@ describe('arrangeByDept', () => {
       agent('o1', ['dept-ops']),
       agent('free1', []),
     ]
-    const a = arrangeByDept(fleet)
-    const b = arrangeByDept(fleet)
+    const a = arrangeByDept(fleet, null, null, { unaffiliated: 'last' })
+    const b = arrangeByDept(fleet, null, null, { unaffiliated: 'last' })
     expect(a).toEqual(b)
     expect(Object.keys(a)).toHaveLength(5)
     assertCollisionFree(a)

@@ -962,7 +962,7 @@ Dashboard filters are now persisted to localStorage and restored on page reload.
 | Node Positions | `trinity-network-node-positions` | `{}` (empty object) | Dragged node positions |
 | Type-to-filter query | — **deliberately NOT persisted** (ent#261) | `''` | The `/` filter pill query is an ephemeral accelerator: no localStorage key, cleared on Dashboard unmount — a reload always starts unfiltered |
 
-**Note**: System View selection is persisted via `systemViewsStore.initialize()` and has its own localStorage key.
+**Note**: System View selection is NOT persisted. `systemViewsStore.initialize()` runs on every Dashboard mount, resets the selection to All Agents and removes the legacy `trinity-active-view` key. A view picked during a visit stays selected while switching Timeline / Grid / List; `?view=<id>` still selects a view on entry.
 
 ### Timeline consumes the `visibleAgents` seam (ent#261)
 
@@ -1030,7 +1030,7 @@ function clearQuickTags() {
 **Restore on Mount** (Lines 583-593):
 ```javascript
 onMounted(async () => {
-  systemViewsStore.initialize()  // Restores persisted system view selection
+  systemViewsStore.initialize()  // Resets to All Agents on every visit
   await systemViewsStore.fetchViews()
 
   // Apply persisted time range to network store
@@ -1063,7 +1063,7 @@ watch(activeFilterTags, (tags) => {
 This ensures:
 - Quick tags persist when user manually selects tags
 - Quick tags are cleared when user selects a System View
-- System View selection takes precedence over persisted quick tags on reload
+- A System View picked during a visit takes precedence over quick tags; on reload the Dashboard opens on All Agents
 
 ### Testing
 
@@ -1080,7 +1080,7 @@ This ensures:
 |------|--------|-----------------|
 | 1 | Select 2 tags from quick tag dropdown | Tags persisted to localStorage |
 | 2 | Select a System View from sidebar | Quick tags sync to view's tags |
-| 3 | Refresh the page | System View is restored, quick tags not persisted |
+| 3 | Refresh the page | Dashboard opens on All Agents, quick tags not persisted |
 | 4 | Check localStorage | `trinity-dashboard-quick-tags` key removed |
 
 ## Revision History
