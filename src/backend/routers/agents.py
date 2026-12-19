@@ -1,4 +1,4 @@
-# mcp: agents.ts (list_agents, get_agent, get_agent_info, create_agent, delete_agent, start_agent, stop_agent, deploy_local_agent); monitoring.ts and chat.ts cover the health/log/queue reads; the per-agent switches (label, mcp-exposed, circuit-breaker, operator-resume, voice-replies PUTs) are person-only grants, deliberately unexposed (Invariant #8); heartbeat and execution result are the agent runtime surface, not tools
+# mcp: agents.ts (list_agents, get_agent, get_agent_info, create_agent, list_runtimes, delete_agent, start_agent, stop_agent, deploy_local_agent); monitoring.ts and chat.ts cover the health/log/queue reads; the per-agent switches (label, mcp-exposed, circuit-breaker, operator-resume, voice-replies PUTs) are person-only grants, deliberately unexposed (Invariant #8); heartbeat and execution result are the agent runtime surface, not tools
 """
 Agent management routes for the Trinity backend.
 
@@ -51,6 +51,8 @@ from services import heartbeat_service
 from services import wake_policy
 from services import idempotency_service
 from services import template_source_policy
+from services import runtime_catalog
+from services import model_source_provider
 from services.platform_audit_service import (
     platform_audit_service,
     AuditEventType,
@@ -256,7 +258,7 @@ async def get_agents_execution_stats(
                     "success_count": 0,
                     "failed_count": 0,
                     "running_count": 0,
-                    "success_rate": 0,
+                    "success_rate": None,  # #5127: no finished run, no rate
                     "total_cost": 0,
                     "last_execution_at": None,
                     "schedules_total": agent_schedules["total"],
@@ -268,7 +270,7 @@ async def get_agents_execution_stats(
                         "success_count_7d": 0,
                         "failed_count_7d": 0,
                         "running_count_7d": 0,
-                        "success_rate_7d": 0,
+                        "success_rate_7d": None,
                         "total_cost_7d": 0,
                         "last_execution_at_7d": None
                     })
@@ -352,6 +354,7 @@ async def get_subscription_pressure(
     `/{agent_name}` (Invariant #4).
     """
     from services.agent_service.helpers import visible_agent_names
+    from services import model_source_provider
     from services.subscription_service import derive_auth_mode
     from services.subscription_headroom_service import pressure_states
 
@@ -377,7 +380,8 @@ async def get_subscription_pressure(
             source = "anthropic"
         rows.append(AgentSubscriptionPressure(
             agent_name=agent_name,
-            auth_mode=derive_auth_mode(bool(sid), m["use_platform_api_key"]),
+            auth_mode=derive_auth_mode(bool(sid), m["use_platform_api_key"],
+                                       managed=model_source_provider.is_managed(agent_name)),
             subscription_name=m["subscription_name"],
             failure_events_24h=int(state.get("failure_events_24h", 0)),
             auth_failures_24h=int(state.get("auth_failures_24h", 0)),
@@ -437,6 +441,17 @@ async def get_all_agent_slots(
         timestamp=utc_now_iso(),
         circuit_breakers=circuit_breakers,
     )
+
+
+@router.get("/runtimes")
+async def list_agent_runtimes(current_user: User = Depends(get_current_user)):
+    """The runtimes a new agent can be created on: what each needs, whether
+    this instance has it, and which one a create with none named gets
+    (trinity-enterprise#1383). No key is returned, masked or otherwise."""
+    return {
+        "default": await asyncio.to_thread(runtime_catalog.get_default_runtime),
+        "runtimes": await asyncio.to_thread(runtime_catalog.list_runtimes),
+    }
 
 
 @router.get("/permissions-edges")
@@ -1009,6 +1024,10 @@ async def start_agent_endpoint(agent_name: AuthorizedAgentByName, request: Reque
         }
     except HTTPException:
         raise
+    except model_source_provider.ModelSourceUnavailable as e:
+        # trinity-enterprise#1597 (ruling 4): the source refused this start —
+        # its code and sentence, never a 500. The sentence carries no key.
+        raise HTTPException(status_code=409, detail={"code": e.code, "message": str(e)}) from None
     except Exception as e:
         raise HTTPException(
             status_code=500,
@@ -2028,7 +2047,7 @@ async def agent_execution_result(
     # `terminal_from_callback_payload` (services/execution_envelope.py) since
     # #2944, because the cleanup watchdog now reads the same envelope shape off
     # an agent's retained terminal — one classification, two callers.
-    envelope = terminal_from_callback_payload(payload, execution_id)
+    envelope = terminal_from_callback_payload(payload, execution_id, agent_name)
 
     svc = get_task_execution_service()
     result = await svc.apply_result(

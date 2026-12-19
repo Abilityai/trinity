@@ -17,6 +17,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, DOMWrapper } from '@vue/test-utils'
 
 const createAgent = vi.fn()
+// trinity-enterprise#1383: the runtime picker reads its own store.
+vi.mock('../../src/stores/runtimes', () => ({ useRuntimesStore: () => ({ runtimes: [], defaultRuntime: '', loadError: null, byId: () => null, fetchRuntimes: async () => {} }) }))
 vi.mock('../../src/stores/agents', () => ({ useAgentsStore: () => ({ createAgent }) }))
 // #3164: the modal reads whether a personal GitHub token is saved (presence only).
 vi.mock('../../src/stores/auth', () => ({ useAuthStore: () => ({ fetchGithubPatStatus: async () => false }) }))

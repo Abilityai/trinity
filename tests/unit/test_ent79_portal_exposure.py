@@ -853,7 +853,7 @@ def test_portal_upload_over_inbox_quota_is_413(roster_db):
     running = types.SimpleNamespace(status="running")
     full = [{"filename": "big.bin", "size_bytes": service.MAX_INBOX_TOTAL_BYTES, "uploaded_at": None}]
     with patch("services.docker_service.get_agent_container", return_value=running), \
-         patch.object(service, "_read_inbox", new=AsyncMock(return_value=full)):
+         patch.object(service, "_read_inbox_or_none", new=AsyncMock(return_value=full)):
         with pytest.raises(service.ClientPortalError) as ei:
             _run(service.portal_upload_document("atlas", "bob@example.com", "one-more.txt", b"x"))
     assert ei.value.status_code == 413

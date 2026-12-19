@@ -1393,7 +1393,8 @@ export const useNetworkStore = defineStore('network', () => {
           schedulesTotal: stat.schedules_total || 0,
           schedulesEnabled: stat.schedules_enabled || 0,
           taskCount7d: stat.task_count_7d || 0,
-          successRate7d: stat.success_rate_7d || 0
+          // #5127: null = no finished run in the window, not 0%.
+          successRate7d: stat.success_rate_7d ?? null
         }
       })
       executionStats.value = newStats

@@ -10,6 +10,7 @@ Provides endpoints for agent health monitoring:
 - Manual health check triggers
 """
 
+import asyncio
 import json
 import logging
 from datetime import datetime, timezone
@@ -469,7 +470,8 @@ async def get_agent_health(
     if not aggregate_check:
         # No health data - trigger a check
         fresh = await perform_health_check(
-            agent_name, DEFAULT_CONFIG, store_results=True)
+            agent_name, await asyncio.to_thread(monitoring_service.read_saved_config),
+            store_results=True)
         # Both build paths get the block, or a caller whose agent has never
         # been checked would be told it has no metrics rather than that it has
         # not been checked.
@@ -617,7 +619,8 @@ async def trigger_health_check(
         )
 
     # Perform health check
-    result = await perform_health_check(agent_name, DEFAULT_CONFIG, store_results=True)
+    config = await asyncio.to_thread(monitoring_service.read_saved_config)
+    result = await perform_health_check(agent_name, config, store_results=True)
 
     # Broadcast status if changed
     previous_check = db.get_agent_health_history(agent_name, "aggregate", hours=1, limit=2)
@@ -782,7 +785,8 @@ async def trigger_fleet_health_check(
 
     # Run in background
     async def run_checks():
-        await perform_fleet_health_check(running_agents, DEFAULT_CONFIG, store_results=True)
+        config = await asyncio.to_thread(monitoring_service.read_saved_config)
+        await perform_fleet_health_check(running_agents, config, store_results=True)
 
     background_tasks.add_task(run_checks)
 

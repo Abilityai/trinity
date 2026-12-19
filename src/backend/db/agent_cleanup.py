@@ -336,9 +336,13 @@ AGENT_REFS: List[AgentRef] = [
 # from the OSS `db.tables.metadata`, which can't see a private enterprise table
 # (appending one there would KeyError and break agent deletion).
 EXTRA_AGENT_REFS: List[tuple] = []  # list[(table_name, agent_name_column)]
+# The subset a module registered ``keep=True``: re-keyed on rename, never
+# deleted by the purge cascade (a record that must stay readable after its
+# agent is gone; the module withdraws what those rows authorise itself).
+EXTRA_KEEP_ON_DELETE: List[tuple] = []
 
 
-def register_agent_owned_table(table: str, column: str = "agent_name") -> None:
+def register_agent_owned_table(table: str, column: str = "agent_name", *, keep: bool = False) -> None:
     """Idempotently register an entitled-module agent-scoped table so the OSS
     delete + rename paths sweep/re-key it with its agent.
 
@@ -358,6 +362,8 @@ def register_agent_owned_table(table: str, column: str = "agent_name") -> None:
     """
     if (table, column) not in EXTRA_AGENT_REFS:
         EXTRA_AGENT_REFS.append((table, column))
+    if keep and (table, column) not in EXTRA_KEEP_ON_DELETE:
+        EXTRA_KEEP_ON_DELETE.append((table, column))
 
 
 # Chained-via-link tables: these don't have an `agent_name` column but
@@ -493,7 +499,7 @@ def cascade_delete(conn, agent_name: str) -> Dict[str, int]:
     # statement for them. Table/column come from code (not user input); the
     # agent name is bound. Absent tables (OSS-only / partial installs) skipped.
     for table, column in EXTRA_AGENT_REFS:
-        if not _table_exists(conn, table):
+        if (table, column) in EXTRA_KEEP_ON_DELETE or not _table_exists(conn, table):
             continue
         result = conn.execute(
             sa_text(f"DELETE FROM {table} WHERE {column} = :name"),

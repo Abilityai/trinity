@@ -267,6 +267,7 @@ follow-up as the caller-less backend routes.
 |-------------|--------|
 | Lookup order | 1) DB field, 2) `voice-agent-system-prompt.md` in container, 3) auto-generate from template info, 4) generic fallback |
 | Implementation | `_get_voice_system_prompt()` in `routers/voice.py` |
+| Who sets level 1 | `PUT /api/agents/{name}/voice/prompt` is owner-only (`get_owned_agent`, as `voice/name`); `GET` stays accessor. Census row `voice.py::set_voice_prompt` = `owner` |
 
 ### VOICE-006: Conversation Summary for Context
 
