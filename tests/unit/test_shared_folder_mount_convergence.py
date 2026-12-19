@@ -1160,6 +1160,21 @@ def test_stopping_does_not_release_another_workers_lease(world, env):
     assert env.redis.store[env.S.LEADER_KEY] == "another-worker"
 
 
+def _calls_in(func_name):
+    tree = ast.parse((_BACKEND / "main.py").read_text(encoding="utf-8"))
+    phase = next(n for n in ast.walk(tree)
+                 if isinstance(n, ast.AsyncFunctionDef) and n.name == func_name)
+    return [ast.unparse(n.func) for n in ast.walk(phase) if isinstance(n, ast.Call)]
+
+
+def test_the_backend_starts_the_sweep_with_its_watch_loops_and_stops_it_on_shutdown():
+    """@source-text-pin: `main.py` is the composition root and cannot be
+    imported here. Without the start call every other test in this file stays
+    green while no share that ends is ever applied to a running agent."""
+    assert "_sf_sweep_boot.mount_sweep.start" in _calls_in("_schedule_watch_loops")
+    assert "_sf_sweep_stop.mount_sweep.stop" in _calls_in("_shutdown_loops_and_transports")
+
+
 def test_the_sweep_writes_no_setting(world, env):
     env.boxes[CONSUMER] = _box(rw=True)
     _tick(env, 0.0)
