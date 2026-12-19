@@ -589,6 +589,14 @@ def _context_used(metadata: Dict[str, Any], tokens: Optional[int]) -> Optional[i
 _SWITCH_FAILURE_KINDS = {"billing": "rate_limit", "auth": "auth"}
 
 
+def _is_resume_not_found(error_text: str) -> bool:
+    """True for the CLI's "session file is gone" answer (#5265). Lazy import:
+    session_turn_service pulls in the docker and database layers."""
+    from services.session_turn_service import is_resume_not_found
+
+    return is_resume_not_found(error_text)
+
+
 def _switch_failure_kind(
     error_code: Optional[str], error_text: str = ""
 ) -> Optional[str]:
@@ -622,6 +630,9 @@ def _switch_failure_kind(
     # trinity-enterprise#978: a worker older than it reports "could not check
     # whose turn this is" (a 503) as `auth`.
     if is_turn_check_unavailable(error_text):
+        return None
+    # #5265: a missing --resume session file is not a credential fault either.
+    if _is_resume_not_found(error_text):
         return None
     return _SWITCH_FAILURE_KINDS.get((error_code or "").strip().lower())
 
@@ -661,6 +672,11 @@ def _recode_credential_independent_auth(error_code: str, error_text: str) -> str
         return "agent_error"
     if is_turn_check_unavailable(error_text):
         return "turn_check_unavailable"
+    # #5265: the agent server answers a failed --resume 503 (non-zero exit, zero
+    # tokens), which the worker labels `auth`. The cold retry in
+    # session_turn_service handles it; no credential changes it.
+    if _is_resume_not_found(error_text):
+        return "agent_error"
     return error_code
 
 
