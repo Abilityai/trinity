@@ -25,6 +25,14 @@ permissions:
   contents: read
   packages: write
 
+# A release build restores and saves no Actions cache
+# (abilityai/trinity-enterprise#1125). A tag run can restore only its own tag's
+# scope (empty on a new tag) and the default branch's, so the gha layer cache
+# produced 0 cached layers on recent releases, and the only entries it could
+# import were ones something other than a release had written. Measured cost
+# of dropping it: about 0 on tag pushes, about 2 minutes on a dispatch build.
+cache-mode: none
+
 concurrency:
   group: publish-images-${{ github.ref }}
   cancel-in-progress: false
@@ -110,6 +118,10 @@ jobs:
       # (tailscale, pypa, appleboy, google-github-actions). A mutable tag on
       # an action that holds a registry-write token is a supply-chain hole.
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+        with:
+          # The default (true) restores a cached buildx binary from the Actions
+          # cache when a `version:` is set or the runner has no buildx (#1125).
+          cache-binary: false
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
@@ -255,8 +267,6 @@ jobs:
           platforms: linux/amd64
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.image }}
-          cache-to: type=gha,scope=${{ matrix.image }},mode=max
           build-args: ${{ steps.args.outputs.build_args }}
 
       # A container package first created by GITHUB_TOKEN is not reliably

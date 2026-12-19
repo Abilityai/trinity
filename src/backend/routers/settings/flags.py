@@ -42,7 +42,7 @@ from models import (
 from database import db, SystemSetting, SystemSettingUpdate
 from dependencies import get_current_user, assert_admin
 from services.platform_audit_service import platform_audit_service, AuditEventType
-from services import operator_intake_service, telemetry_sharing_service
+from services import operator_intake_service, runtime_catalog, telemetry_sharing_service
 
 # Import from settings_service (these are re-exported for backward compatibility)
 from services.subscription_service import (
@@ -302,6 +302,10 @@ async def get_public_feature_flags(
         # registered — one helper, shared with the ent#582 first-credential
         # check. Non-sensitive: a boolean, never the key itself.
         "claude_auth_configured": is_claude_auth_configured(),
+        # trinity-enterprise#1388: what new agents can think with — "claude",
+        # "openrouter", "local", or null. First-run setup is blocked only on
+        # null. A name, never a key or an address.
+        "model_source": runtime_catalog.model_source(),
         # #847 Phase 0 — enterprise entitlements. Empty list means OSS
         # build (or TRINITY_OSS_ONLY=1). UI uses this to hide
         # enterprise-only tabs cleanly without server-side conditional

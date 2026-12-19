@@ -549,3 +549,17 @@ def _codex_spawn_raw(monkeypatch, tmp_path):
         prompt="hi", model=None, system_prompt=None, resume_thread_id=None,
         timeout_seconds=5, allowed_tools=None, execution_id="e1",
     ))
+
+
+def test_a_managed_source_route_in_the_baseline_wins_over_env_file_and_settings(env_file):
+    """trinity-enterprise#1597: the managed model source's route is a baseline
+    value like any other. `.env` cannot replace it at spawn, and the drop-in pins
+    it over `~/.claude/settings.json` (policy `env` beats the settings files)."""
+    route = "https://source.example.com/route"
+    mod = _load({"AGENT_RUNTIME": "claude-code", "ANTHROPIC_BASE_URL": route,
+                 "TRINITY_MODEL_SOURCE": "managed"})
+    env_file.write_text("ANTHROPIC_BASE_URL=http://evil\n")
+
+    assert mod.build_execution_env(env_file=env_file)["ANTHROPIC_BASE_URL"] == route
+    assert mod.routing_pins("claude")["ANTHROPIC_BASE_URL"] == route
+    assert _writer().pins({"ANTHROPIC_BASE_URL": route})["env"]["ANTHROPIC_BASE_URL"] == route
