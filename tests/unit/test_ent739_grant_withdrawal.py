@@ -157,8 +157,14 @@ def eds(monkeypatch):
     return m
 
 
+#: trinity#4577: delivery also asks whether the subscriber's owner can open the
+#: source. Both agents belong to one owner here, as on a real install.
+_OWNERS = {"orch": "ops-owner", "worker-a": "ops-owner"}
+
+
 def _deliver(eds, monkeypatch, *, subscriber="orch", source="worker-a", permitted):
     calls = []
+    bound = []
 
     def is_permitted(a, b):
         calls.append((a, b))
@@ -166,19 +172,34 @@ def _deliver(eds, monkeypatch, *, subscriber="orch", source="worker-a", permitte
             raise permitted
         return permitted
 
+    def owner_can_use_edge(a, b, owner_username=None):
+        bound.append((a, b))
+        return a == b or (_OWNERS.get(a) is not None and _OWNERS.get(a) == _OWNERS.get(b))
+
     monkeypatch.setattr(eds.db, "is_agent_permitted", is_permitted)
+    monkeypatch.setattr(eds.db, "owner_can_use_edge", owner_can_use_edge)
     sub = SimpleNamespace(id="s1", subscriber_agent=subscriber, source_agent=source,
                           event_type="done", target_message="go")
     event = SimpleNamespace(id="e1", source_agent=source, event_type="done", payload=None)
     with patch("httpx.AsyncClient", _Loopback):
         asyncio.run(eds.trigger_subscription(sub, event, agent_originated=True))
+    _deliver.bound = bound
     return calls
 
 
 def test_a_permitted_subscription_still_delivers(eds, monkeypatch):
     calls = _deliver(eds, monkeypatch, permitted=True)
     assert calls == [("orch", "worker-a")]            # subscriber -> source, the create-time edge
+    assert _deliver.bound == [("orch", "worker-a")]   # and its owner can open the source (trinity#4577)
     assert len(_Loopback.posts) == 1
+
+
+def test_an_edge_its_owner_cannot_use_does_not_deliver(eds, monkeypatch):
+    """trinity#4577: the source belongs to someone the subscriber's owner
+    cannot open — the edge has no effect, so nothing is delivered."""
+    _deliver(eds, monkeypatch, source="elsewhere", permitted=True)
+    assert _deliver.bound == [("orch", "elsewhere")]
+    assert _Loopback.posts == []
 
 
 def test_a_withdrawn_grant_no_longer_wakes_the_ex_subscriber(eds, monkeypatch):

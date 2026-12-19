@@ -1043,6 +1043,22 @@ _DB_EXEMPT = {
     ("services/client_roster_service.py", "revoke_client"):
         "unshares a channel client as the owner; its only caller, POST /{agent_name}/clients/revoke, "
         "is require_person + OwnedAgentByName (trinity-enterprise#21)",
+    ("services/event_dispatch_service.py", "_subscription_still_permitted"):
+        "owner_can_use_edge takes two AGENT names and rates the subscriber's recorded OWNER, never "
+        "a requesting principal; it narrows delivery, it grants nothing (trinity#4577)",
+    ("services/metric_access_service.py", "can_read_agent_metrics"):
+        "owner_can_use_edge takes two AGENT names and rates the reader's recorded OWNER, never a "
+        "requesting principal; it narrows the metric grant, it grants nothing (trinity#4577)",
+    ("services/agent_service/permissions.py", "_refuse_unusable_target"):
+        "owner_can_use_edge takes two AGENT names and rates the source's recorded OWNER; its only "
+        "caller, add_agent_permission_logic, runs it after the can_user_share_agent + "
+        "agent_may_reach(manage=True) gate on a require_person route (trinity#4577)",
+    ("services/peer_skill_policy.py", "drift_report"):
+        "owner_can_use_edge takes two AGENT names and rates each caller's recorded OWNER, never a "
+        "requesting principal; it drops pairs a grant could not unblock from an admin-only report (trinity#4577)",
+    ("services/peer_skill_policy.py", "peer_sources"):
+        "owner_can_use_edge takes two AGENT names and rates each caller's recorded OWNER, never a "
+        "requesting principal; it narrows the inbound set, it grants nothing (trinity#4577)",
 }
 
 

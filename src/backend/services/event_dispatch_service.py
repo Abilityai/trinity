@@ -276,16 +276,21 @@ def _subscription_still_permitted(subscription) -> bool:
 
     Self-subscription needs no edge. Otherwise the subscriber must still hold the
     `agent_permissions` edge to the subscription's source — the subscription's
-    own `source_agent`, never the event's, which is a username for a human emit.
+    own `source_agent`, never the event's, which is a username for a human emit
+    — and the subscriber's owner must still be able to open that source
+    (trinity#4577: an edge the owner cannot use has no effect, so revoking a
+    share stops delivery the way it stops calls).
     Fails closed: an unreadable grant skips this delivery (the subscription is
-    kept, so a re-grant resumes it).
+    kept, so a re-grant or restored access resumes it).
     """
     subscriber = getattr(subscription, "subscriber_agent", None)
     source = getattr(subscription, "source_agent", None)
     if subscriber and subscriber == source:
         return True
     try:
-        permitted = bool(source) and db.is_agent_permitted(subscriber, source)
+        permitted = bool(source) and bool(db.is_agent_permitted(subscriber, source))
+        if permitted and not db.owner_can_use_edge(subscriber, source):
+            permitted = False
     except Exception as e:  # noqa: BLE001 — fail closed
         logger.warning("[ent#739] permission read failed for %s -> %s; delivery skipped: %s",
                        subscriber, source, e)

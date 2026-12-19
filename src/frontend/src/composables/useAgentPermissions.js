@@ -10,6 +10,11 @@ export function useAgentPermissions(agentRef, agentsStore) {
   const permissionsSaving = ref(false)
   const permissionsDirty = ref(false)
   const permissionsMessage = ref(null)
+  // trinity#4577: the names granted as of the last load or successful save. A
+  // row the agent's owner cannot open (`owner_has_access === false`) may be
+  // kept or removed but not newly granted — the backend refuses that — so
+  // whether it is "granted" decides whether its checkbox can be ticked.
+  const savedPermitted = ref(new Set())
 
   const permittedAgentsCount = computed(() =>
     availableAgents.value.filter(a => a.permitted).length
@@ -24,6 +29,7 @@ export function useAgentPermissions(agentRef, agentsStore) {
     try {
       const response = await agentsStore.getAgentPermissions(agentRef.value.name)
       availableAgents.value = response.available_agents || []
+      savedPermitted.value = new Set(availableAgents.value.filter(a => a.permitted).map(a => a.name))
       permissionsDirty.value = false
     } catch (err) {
       console.error('Failed to load permissions:', err)
@@ -48,6 +54,7 @@ export function useAgentPermissions(agentRef, agentsStore) {
 
     try {
       await agentsStore.setAgentPermissions(agentRef.value.name, permittedAgentNames)
+      savedPermitted.value = new Set(permittedAgentNames)
       permissionsDirty.value = false
       permissionsMessage.value = {
         type: 'success',
@@ -65,8 +72,17 @@ export function useAgentPermissions(agentRef, agentsStore) {
     }
   }
 
+  /** The agent's owner cannot open this target, so the edge has no effect. */
+  const ownerCannotUse = (a) => a.owner_has_access === false
+
+  /** Not granted, and the owner cannot open it: it cannot be granted. */
+  const cannotGrant = (a) => ownerCannotUse(a) && !savedPermitted.value.has(a.name)
+
+  /** Already granted, but the owner cannot open it. */
+  const grantedWithoutEffect = (a) => ownerCannotUse(a) && savedPermitted.value.has(a.name)
+
   const allowAllAgents = () => {
-    availableAgents.value.forEach(a => { a.permitted = true })
+    availableAgents.value.forEach(a => { if (!cannotGrant(a)) a.permitted = true })
     permissionsDirty.value = true
   }
 
@@ -90,6 +106,8 @@ export function useAgentPermissions(agentRef, agentsStore) {
     savePermissions,
     allowAllAgents,
     allowNoAgents,
-    markDirty
+    markDirty,
+    cannotGrant,
+    grantedWithoutEffect
   }
 }

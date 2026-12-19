@@ -11,8 +11,9 @@ and the engine is resolved via ``db/engine.py``. The public API of
 ``PermissionOperations`` is unchanged.
 """
 
+import logging
 from datetime import datetime
-from typing import Optional, List
+from typing import Iterable, Optional, List
 
 from sqlalchemy import select, insert, delete, and_
 from sqlalchemy.exc import IntegrityError
@@ -21,6 +22,8 @@ from .engine import get_engine
 from .tables import agent_permissions, agent_peer_skill_grants
 from db_models import AgentPermission
 from utils.helpers import utc_now_iso
+
+logger = logging.getLogger(__name__)
 
 
 class PermissionOperations:
@@ -132,6 +135,76 @@ class PermissionOperations:
         )
         with get_engine().connect() as conn:
             return conn.execute(stmt).first() is not None
+
+    # =========================================================================
+    # The owner bound on an edge (trinity#4577)
+    # =========================================================================
+    # An edge S -> T has an effect only while S's owner can open T: the
+    # backend's use gate and an agent key's fleet view have always bounded it
+    # that way (trinity-enterprise#629, #872). Every other reader of an edge —
+    # the MCP fence's `/reach`, shared folders, event subscriptions, metric
+    # eligibility, the peer-skill warning, the prompt's collaborators line, and
+    # the Permissions tab — asks here, so the edge means one thing everywhere.
+    # The row itself is never touched: restore the owner's access and it works.
+
+    def _recorded_owner(self, agent_name: str) -> Optional[str]:
+        row = self._agent_ops.get_agent_owner(agent_name)
+        return row.get("owner_username") if row else None
+
+    def owner_can_use_edge(self, source_agent: str, target_agent: str,
+                           owner_username: Optional[str] = None) -> bool:
+        """May an edge `source_agent` -> `target_agent` have an effect?
+
+        Itself: yes. A target with no live ownership row: no. Otherwise the
+        answer is `can_user_access_agent(owner, target)` — the gate's own
+        predicate — where `owner` is `owner_username` when given (the `/reach`
+        answer for an agent's own key passes the key's user, so it predicts the
+        gate for that key) and the source's recorded owner otherwise; a source
+        with no owner is no. Fails closed: any read error is no.
+        """
+        if not source_agent or not target_agent:
+            return False
+        if target_agent == source_agent:
+            return True
+        try:
+            if self._agent_ops.get_agent_owner(target_agent) is None:
+                return False
+            owner = owner_username or self._recorded_owner(source_agent)
+            if not owner:
+                return False
+            return bool(self._agent_ops.can_user_access_agent(owner, target_agent))
+        except Exception:
+            logger.warning("[#4577] owner bound %s -> %s could not be read; treating as unusable",
+                           source_agent, target_agent)
+            return False
+
+    def owner_usable_targets(self, source_agent: str, target_agents: Iterable[str],
+                             owner_username: Optional[str] = None) -> set:
+        """The batch form of `owner_can_use_edge`: which of `target_agents` an
+        edge from `source_agent` may use. A fixed number of queries however
+        many names (two owner reads, two user reads, one share read)."""
+        names = [n for n in dict.fromkeys(target_agents or []) if isinstance(n, str) and n]
+        usable = {source_agent} & set(names)
+        rest = [n for n in names if n != source_agent]
+        if not source_agent or not rest:
+            return usable
+        try:
+            owner = owner_username or self._recorded_owner(source_agent)
+            user = self._user_ops.get_user_by_username(owner) if owner else None
+            if not user:
+                return usable
+            owners = self._agent_ops.get_agent_owners(rest)
+            live = [n for n in rest if owners.get(n)]
+            if user.get("role") == "admin":
+                return usable | set(live)
+            owned = {n for n in live if owners[n].get("owner_username") == owner}
+            shared = self._agent_ops.agents_shared_with_user(
+                [n for n in live if n not in owned], owner)
+            return usable | owned | (set(shared) & set(live))
+        except Exception:
+            logger.warning("[#4577] owner bound for %s could not be read; treating its edges as unusable",
+                           source_agent)
+            return {source_agent} & set(names)
 
     def add_permission(self, source_agent: str, target_agent: str, created_by: str) -> Optional[AgentPermission]:
         """

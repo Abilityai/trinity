@@ -801,7 +801,7 @@ def test_a_spawned_subscriber_listens_only_through_its_own_edge(fleet):
     and C, which no agent holds an edge to, stays out of reach."""
     response = _call(fleet, _CREATE, D, fleet.agent, _subscription_body(B))
     assert response.status_code == 403, response.text
-    assert response.json()["detail"].startswith(f"Agent '{D}' does not have permission")
+    assert response.json()["detail"].startswith(f"Agent '{D}' can't subscribe to '{B}'")
     assert scalar("SELECT COUNT(*) FROM agent_event_subscriptions") == 0
 
     fleet.db.add_agent_permission(D, B, created_by=OWNER)
