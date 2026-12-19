@@ -118,6 +118,15 @@ def world(db_backend, monkeypatch, tmp_path):
 
     w.redis = fakeredis.FakeRedis()
     monkeypatch.setattr(name_claims, "_name_lock_client", lambda: w.redis, raising=False)
+    import redis_breaker_util
+
+    def _refresh(lock, *, retake_lapsed=False):  # the compare-and-expire script (no Lua here)
+        if lock.held and w.redis.get(lock._key) == lock.token.encode():
+            w.redis.expire(lock._key, lock._ttl)
+            return redis_breaker_util.LeaseState.OWNED
+        return redis_breaker_util.LeaseState.LOST
+
+    monkeypatch.setattr(redis_breaker_util.SingleFlightLock, "refresh_if_owned", _refresh)
     return w
 
 
@@ -430,6 +439,69 @@ class TestFreeDeletedName:
         archive = asyncio.run(name_claims.free_deleted_name(
             _claim(world, W.ALICE), world.user(W.ALICE)))
         assert db.get_agent_tags(f"{SYSTEM}-report") == [f"reports-to-{archive}"]
+
+
+class TestNameLockLease:
+    """#4919: the per-name lock is a short lease renewed while the holder runs;
+    a holder that lost it neither moves nor removes, and a dead holder's lease
+    clears in a bounded time."""
+
+    def _slow_copy(self, world, monkeypatch, seconds, during=None):
+        real_run = world.volumes.containers_run
+
+        async def slow_run(*a, **k):
+            await asyncio.sleep(seconds)
+            if during is not None:
+                during()
+            return await real_run(*a, **k)
+
+        monkeypatch.setattr(docker_utils, "containers_run", slow_run)
+
+    def test_a_copy_longer_than_the_ttl_keeps_the_name_locked(self, world, monkeypatch):
+        monkeypatch.setattr(name_claims, "_NAME_LOCK_TTL_S", 1)
+        monkeypatch.setattr(name_claims, "_NAME_LOCK_RENEW_S", 0.3, raising=False)
+        self._slow_copy(world, monkeypatch, 2.5)
+        _deleted(world)
+        refused = []
+
+        async def scenario():
+            first = asyncio.create_task(name_claims.free_deleted_name(
+                _claim(world, W.ALICE), world.user(W.ALICE)))
+            for _ in range(4):  # 0.5 s .. 2.0 s into a 2.5 s copy, TTL 1 s
+                await asyncio.sleep(0.5)
+                try:
+                    name_claims._acquire_name_lock(NAME)
+                except HTTPException as e:
+                    refused.append(e.status_code)
+            return await first
+
+        archive = asyncio.run(scenario())
+        assert refused == [409, 409, 409, 409]
+        assert archive and db.get_name_holder(NAME) is None
+
+    def test_a_holder_that_lost_the_lock_neither_moves_nor_removes(self, world, monkeypatch):
+        _deleted(world, volumes=("workspace", "public"))
+        key = f"agent:name_free:{NAME}"
+        self._slow_copy(world, monkeypatch, 0,
+                        during=lambda: world.redis.set(key, "another-request"))
+        before = dict(world.volumes.vols)
+        moved = []
+        real_move = db.move_deleted_agent_to
+        monkeypatch.setattr(db, "move_deleted_agent_to",
+                            lambda *a: moved.append(a) or real_move(*a))
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(name_claims.free_deleted_name(_claim(world, W.ALICE), world.user(W.ALICE)))
+        assert exc.value.status_code == 503 and "nothing was changed" in exc.value.detail
+        assert moved == []
+        assert world.volumes.vols.keys() == before.keys()  # originals kept, copies removed
+        assert db.get_name_holder(NAME)["deleted_at"] is not None
+        assert world.redis.get(key) == b"another-request"  # never released another's lease
+
+    def test_a_dead_holders_lock_expires_within_two_minutes(self, world):
+        assert name_claims._NAME_LOCK_TTL_S <= 120
+        assert name_claims._NAME_LOCK_RENEW_S <= name_claims._NAME_LOCK_TTL_S / 3
+        name_claims._acquire_name_lock(NAME)  # a worker that dies without releasing
+        assert 0 < world.redis.ttl(f"agent:name_free:{NAME}") <= 120
 
 
 # ===========================================================================
