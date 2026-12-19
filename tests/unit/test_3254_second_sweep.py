@@ -48,12 +48,8 @@ _BACKEND = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "
 if _BACKEND not in sys.path:
     sys.path.insert(0, _BACKEND)
 
-from db.migrations import (  # noqa: E402
-    MIGRATIONS,
-    _PLATFORM_ALERT_SWEEP_SELECT,
-    _migrate_platform_alert_subjects_resweep,
-    run_platform_alert_sweep,
-)
+from db.migration_helpers import _PLATFORM_ALERT_SWEEP_SELECT, run_platform_alert_sweep  # noqa: E402
+from db.migrations import MIGRATIONS, _migrate_platform_alert_subjects_resweep  # noqa: E402
 from db.schema import INDEXES, TABLES  # noqa: E402
 from services.platform_alerts import KINDS, derive_legacy_subject, plan_sweep  # noqa: E402
 

@@ -96,6 +96,18 @@ def world(db_backend, monkeypatch):
 
     monkeypatch.setattr(_GATE, "list_skill_gates", lambda agent: state["gates"] if agent == FIN else {})
     monkeypatch.setattr(_GATE, "read_skill_fingerprints", _read)
+    # #1512: the agents run, and every playbook here is a model playbook — its
+    # SKILL.md declares no `script:`, so the script resolver hands the call
+    # back to the model path. The real resolver runs against this answer.
+    import services.docker_service as _DOCKER
+    monkeypatch.setattr(_DOCKER, "agent_container_state", lambda name: "running")
+    skill_reads = []
+
+    async def _skill_md(container, command, timeout=60, **_kw):
+        skill_reads.append((container, command[-2]))
+        return {"exit_code": 0, "output": "---\nname: model-playbook\n---\nDo it.\n",
+                "timed_out": False}
+    monkeypatch.setattr(_DOCKER, "execute_command_in_container", _skill_md)
     return SimpleNamespace(owner_id=owner["id"], capacity=capacity, sync_dispatch=sync_dispatch,
                            async_dispatch=async_dispatch, audits=audits, state=state)
 

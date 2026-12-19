@@ -146,6 +146,11 @@ services:
       # operator is told to raise a lever that never reaches the container.
       - SKILLS_RECONCILE_MAX_REMOVALS=${SKILLS_RECONCILE_MAX_REMOVALS:-10}   # per-agent blast-radius cap
       - SKILLS_FLEET_INJECT_CONCURRENCY=${SKILLS_FLEET_INJECT_CONCURRENCY:-5}  # parallel agents per sweep
+      # Script playbooks (#1512): scripts run at once across the fleet. Resolved
+      # Settings row (script_runner_pool_size) -> this variable -> 8, read when the
+      # runner starts. Empty default like the ent#671 fallbacks: unset reaches the
+      # container unset and the code default answers.
+      - SCRIPT_RUNNER_POOL_SIZE=${SCRIPT_RUNNER_POOL_SIZE:-}  # 1-64; restart to apply
       # Public webhook trigger hardening (#1023, #1424) — 60s windows fixed in code.
       # Must reach the container or the .env lever is inert (the #1056/#1039 packaging class).
       - WEBHOOK_RATE_LIMIT=${WEBHOOK_RATE_LIMIT:-10}             # triggers per token per 60s
@@ -249,6 +254,8 @@ services:
       - SMTP_PASSWORD=${SMTP_PASSWORD:-}
       # SendGrid transport (EMAIL_PROVIDER=sendgrid) — read by src/backend/config.py (#771)
       - SENDGRID_API_KEY=${SENDGRID_API_KEY:-}
+      # Instance-wide ceiling on sign-in code emails per minute (trinity-enterprise#1265)
+      - VERIFICATION_EMAIL_MAX_PER_MINUTE=${VERIFICATION_EMAIL_MAX_PER_MINUTE:-60}
       # Log Retention & Archival Configuration
       # #1039: 5-day community retention floor (was 90). Enterprise `retention`
       # license unlocks longer windows; this env is the self-host escape hatch.
@@ -272,10 +279,8 @@ services:
       - SYNC_HEALTH_POLL_INTERVAL_SECONDS=${SYNC_HEALTH_POLL_INTERVAL_SECONDS:-60}  # seconds between fleet sync-health polls
       - TRINITY_DB_PATH=/data/trinity.db
       # #4175: unset resolves to the postgres service below. Set-but-empty selects
-      # SQLite, which the image refuses unless TRINITY_ALLOW_SQLITE=1.
+      # SQLite, which the image refuses.
       - DATABASE_URL=${DATABASE_URL-postgresql://${POSTGRES_USER:-trinity}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-trinity}}
-      # #4175: time-boxed. With DATABASE_URL= (empty), keeps this release on SQLite.
-      - TRINITY_ALLOW_SQLITE=${TRINITY_ALLOW_SQLITE:-}
       - DB_POOL_SIZE=${DB_POOL_SIZE:-10}
       - DB_MAX_OVERFLOW=${DB_MAX_OVERFLOW:-20}
       # #4671 / #4674: the event-loop probe (services/loop_health.py). A loop
@@ -721,8 +726,6 @@ services:
       - DATABASE_PATH=/data/trinity.db
       # #300/#4175: the same database the backend uses.
       - DATABASE_URL=${DATABASE_URL-postgresql://${POSTGRES_USER:-trinity}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-trinity}}
-      # #4175: time-boxed. With DATABASE_URL= (empty), keeps this release on SQLite.
-      - TRINITY_ALLOW_SQLITE=${TRINITY_ALLOW_SQLITE:-}
       # Scheduler uses the same `backend` ACL user (identical access patterns).
       - "REDIS_URL=redis://backend:${REDIS_BACKEND_PASSWORD:?REDIS_BACKEND_PASSWORD must be set in .env}@redis:6379"
       - HEALTH_PORT=8001

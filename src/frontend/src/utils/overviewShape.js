@@ -62,6 +62,26 @@ export function hasRuns(stats) {
   return (stats?.total_executions || 0) > 0
 }
 
+/**
+ * Has this agent ever run? `true`, `false`, or `null` while nothing can say.
+ *
+ * `lifetime` is the all-time execution count (`/api/executions/stats` with
+ * `hours: 0`), which counts every run for anyone who can open the agent. The
+ * recent list cannot answer this: on an agent the viewer does not own it holds
+ * the viewer's own runs, so it is empty on a busy agent they never ran (#5125).
+ *
+ * Yes as soon as ANY source shows a run. No only when the count ANSWERED zero:
+ * a body with no numeric `total`, or one counted over another window (the route
+ * falls back to 24 hours on a window it does not know and echoes the one it
+ * used), is not a zero. Unknown otherwise, and an unknown claims nothing.
+ */
+export function everRan({ lifetime = null, recent = [], stats = null } = {}) {
+  const total = Number.isFinite(lifetime?.total) ? lifetime.total : null
+  const live = (lifetime?.running_count || 0) + (lifetime?.queued_count || 0)
+  if ((recent || []).length > 0 || hasRuns(stats) || total > 0 || live > 0) return true
+  return total === 0 && lifetime.hours === 0 ? false : null
+}
+
 const f1 = (v) => Number(v.toFixed(1))
 
 /**
@@ -355,13 +375,16 @@ const ms = (iso) => {
  *   working  — an execution is in flight (title from the recent list when the
  *              running row is on it; "Working" alone when it is not)
  *   queued   — nothing running, work waiting
- *   first    — running, idle, and nothing has ever run in the window
+ *   first    — running, idle, and the agent has never run (`never`, from
+ *              `everRan`: an empty list or an empty window does not say so)
  *   idle     — running, idle
  *
  * `live` and `recent` may each be missing (their read failed or has not
  * landed); the state then rests on what is known and claims nothing more.
+ * `ownRunsOnly`: the list is the viewer's own runs (the agent is shared with
+ * them), so its newest row does not say when the AGENT last ran.
  */
-export function nowState({ agentStatus, recent = [], live = null, stats = null, schedules = [], now = Date.now() } = {}) {
+export function nowState({ agentStatus, recent = [], live = null, never = false, ownRunsOnly = false, schedules = [], now = Date.now() } = {}) {
   if (agentStatus !== 'running') {
     return { kind: 'stopped', title: 'Stopped', detail: 'Start it from the header to give it work.' }
   }
@@ -383,10 +406,10 @@ export function nowState({ agentStatus, recent = [], live = null, stats = null, 
   if ((live?.queued_count || 0) > 0) {
     return { kind: 'queued', title: `${plural(live.queued_count, 'task')} queued`, detail: 'Waiting for a free slot.' }
   }
-  if (stats && !hasRuns(stats) && recent.length === 0) {
+  if (never) {
     return { kind: 'first', title: 'Idle, waiting for its first run', detail: '' }
   }
-  const lastDone = recent.find((r) => r?.completed_at || r?.started_at)
+  const lastDone = ownRunsOnly ? null : recent.find((r) => r?.completed_at || r?.started_at)
   const at = ms(lastDone?.completed_at || lastDone?.started_at)
   return { kind: 'idle', title: 'Idle', detail: at != null ? `last ran ${agoLabel(now - at)}` : '' }
 }
