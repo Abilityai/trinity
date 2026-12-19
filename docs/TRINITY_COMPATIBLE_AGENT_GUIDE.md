@@ -785,6 +785,34 @@ shared_folders:
   expose: false                   # Expose /home/developer/shared-out
   consume: false                  # Mount shared folders from permitted agents
 
+# === FILES THE AGENT RUNS ===
+# Folders (or script files) whose code this agent's skills and commands run.
+# People the agent is shared with, and agent keys, can read them but cannot
+# change them; only the owner or an admin can.
+#
+# A top-level `scripts/` folder is always held. Trinity also looks for the
+# scripts your skills, commands, instruction files and MCP/hook configuration
+# run (`python3 tools/report.py` holds `tools/`) and holds the folders it
+# finds, but that reading is best effort and does not recognise every way a
+# command can be written. To make sure a folder is held, list it here. List in
+# particular what no text shows:
+#   - a project a build command runs (`npm run build`, `make`): the whole tree
+#   - a folder a script loads code or settings from, or another script it starts
+#
+# A folder is held with everything under it. A script file holds the folder it
+# is in. `.` holds the whole home (below the owner only uploads/ and .tmp/ stay
+# writable), and so does a script kept directly in the home: keep scripts in a
+# folder of their own, and write the folder out in your skills.
+#
+# Must be a plain list of paths inside the agent's home, as a block list or on
+# one line (`runs: [scripts/, sites/]`). `runs: []` declares none. Anything
+# else under this key, `runs:` with nothing after it included, is read as
+# "cannot tell", and the whole home is held until it is fixed. While the list
+# names any path, this file is held too: only the owner changes the list.
+runs:
+  - scripts/
+  - sites/
+
 # === CUSTOM METRICS ===
 # Agent-specific KPIs displayed in Trinity UI
 # See "Custom Metrics" section for complete documentation

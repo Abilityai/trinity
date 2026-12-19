@@ -300,7 +300,7 @@ class ScheduleExecutionsMixin:
             ).first()
         return dict(row._mapping) if row is not None else None
 
-    def get_running_turn_attribution(self, agent_name: str) -> List[Dict]:
+    def get_running_turn_attribution(self, agent_name: str, since: Optional[str] = None) -> List[Dict]:
         """Who each of `agent_name`'s RUNNING turns is for (trinity-enterprise#926).
 
         The columns `turn_tier_service` rates a turn by (its `LEDGER_COLUMNS`),
@@ -308,6 +308,9 @@ class ScheduleExecutionsMixin:
         delegated turn by the agent that dispatched it. Like the chain-depth
         read, only `running` counts: every row is inserted RUNNING, so a turn
         whose process could be making a request is always here.
+
+        With ``since`` (an ISO-Z instant), also every row that ended at or
+        after it: the turns that were running at some moment since then.
         """
         stmt = (
             select(
@@ -325,7 +328,10 @@ class ScheduleExecutionsMixin:
             )
             .where(and_(
                 schedule_executions.c.agent_name == agent_name,
-                schedule_executions.c.status == TaskExecutionStatus.RUNNING,
+                schedule_executions.c.status == TaskExecutionStatus.RUNNING if since is None else or_(
+                    schedule_executions.c.status == TaskExecutionStatus.RUNNING,
+                    schedule_executions.c.completed_at >= since,
+                ),
             ))
         )
         # No LIMIT: a row cut off here would be a share turn missed, which

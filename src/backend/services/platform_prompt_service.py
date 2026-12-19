@@ -697,6 +697,7 @@ def format_agent_memory_block(retrieved: Optional[Sequence[str]]) -> Optional[st
 
 def format_user_memory_block(
     memory_record: dict, *, retrieved: Optional[Sequence[str]] = None,
+    decisions_as_reference: bool = False,
 ) -> Optional[str]:
     """Format a user-memory record into a system-prompt block for injection.
 
@@ -720,6 +721,12 @@ def format_user_memory_block(
     caller composes through here, so no caller can inject them raw. A failure
     to render drops the memory for this turn; it is never injected raw (the
     public-link caller does not catch).
+
+    ``decisions_as_reference`` is for a run addressed to the seat
+    (`schedule_seat_memory`): the seat's decisions enter inside the envelope
+    as its remembered material, and only the autonomy dial's lines stay
+    standing text after it. Every other caller is the seat's own turn and
+    keeps the standing block.
     """
     if not isinstance(memory_record, dict):
         return None
@@ -728,24 +735,31 @@ def format_user_memory_block(
     # read-into-context path that makes a criterion reusable and `cites`
     # non-zero. Read here, keyed off the record's own seat, so no caller can
     # forget it; fail-open, bounded, no person emails.
-    decisions = _seat_decisions_block(memory_record)
+    # `standing` is what follows the envelope: the decisions block, or in a
+    # run addressed to the seat only the dial (the decisions go inside).
+    framed_decisions = ""
+    if decisions_as_reference:
+        framed_decisions, standing = _seat_decision_parts(memory_record) or ("", None)
+    else:
+        standing = _seat_decisions_block(memory_record)
     try:
         memory = user_memory_guard.envelope(
             memory_record.get("agent_notes") or "",
             memory_record.get("conversation_summary") or "",
             retrieved=retrieved or (),
+            **({"decisions": framed_decisions} if framed_decisions else {}),
         )
     except Exception:  # noqa: BLE001 — leave the memory out, never inject it raw
         logger.warning("[ent#419] memory envelope failed; memory left out of this turn", exc_info=True)
         memory = None
-    if not memory and not decisions:
+    if not memory and not standing:
         return None
 
     lines = [user_memory_guard.BLOCK_HEADING, ""]
     if memory:
         lines.extend([memory, ""])
-    if decisions:
-        lines.extend([decisions])
+    if standing:
+        lines.extend([standing])
     lines.append("---")
     return "\n".join(lines)
 
@@ -759,6 +773,22 @@ def _seat_decisions_block(memory_record: dict) -> Optional[str]:
         from database import db
         from services import seat_decision_service
         return seat_decision_service.prompt_block(db, agent_name, seat_email)
+    except Exception:  # noqa: BLE001 — a prompt never breaks on the decision record
+        logger.debug("[ent#638] decisions block skipped", exc_info=True)
+        return None
+
+
+def _seat_decision_parts(memory_record: dict) -> Optional[tuple]:
+    """`(decisions, dial)` for a run addressed to the seat, or None — the
+    halves of `_seat_decisions_block`, with its fail-open rule."""
+    agent_name = memory_record.get("agent_name")
+    seat_email = memory_record.get("user_email")
+    if not agent_name or not seat_email:
+        return None
+    try:
+        from database import db
+        from services import seat_decision_service
+        return seat_decision_service.prompt_parts(db, agent_name, seat_email)
     except Exception:  # noqa: BLE001 — a prompt never breaks on the decision record
         logger.debug("[ent#638] decisions block skipped", exc_info=True)
         return None
