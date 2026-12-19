@@ -728,7 +728,8 @@ RUN_UNREADABLE = "unreadable"
 RUN_DECLARATION = "declaration"
 RUN_LINKED = "linked"
 RUN_UNKNOWN_FOLDER = "unknown_folder"
-RUN_NOT_KNOWN = (RUN_OVER_LIMIT, RUN_UNREADABLE, RUN_DECLARATION, RUN_LINKED, RUN_UNKNOWN_FOLDER)
+RUN_GIT_CONFIG = "git_config"
+RUN_NOT_KNOWN = (RUN_OVER_LIMIT, RUN_UNREADABLE, RUN_DECLARATION, RUN_LINKED, RUN_UNKNOWN_FOLDER, RUN_GIT_CONFIG)
 RUN_CAUSES = (RUN_HOME_SCRIPT, RUN_HOME_DECLARED) + RUN_NOT_KNOWN
 _RUN_CAUSE_TEXT = {
     RUN_HOME_SCRIPT: "This agent runs a script that lies directly in its home folder, so every file there counts "
@@ -747,6 +748,10 @@ _RUN_CAUSE_TEXT = {
     RUN_UNKNOWN_FOLDER: "This agent's skills, commands or instructions run a script from a folder they do not "
                         "name, so Trinity cannot tell which files it runs and every file is held until its owner "
                         "writes the folder out.",
+    RUN_GIT_CONFIG: "Trinity cannot read this agent's git configuration (the repository's config, ~/.gitconfig, "
+                    "~/.config/git/config, a file they include, or the hooks folder) the way git reads it, or a "
+                    "program it names for git to run comes from a folder it does not write out, so every file is "
+                    "held until its owner fixes that.",
 }
 
 
@@ -2278,6 +2283,403 @@ def declared_runs(text: str, home: str = HOME):
     return paths, True
 
 
+# Git reads its configuration from the repository's `config` (and a linked
+# worktree's `config.worktree`) and these in the home, and from every file they
+# include (abilityai/trinity-enterprise#1770): `.config/git/config` is
+# `$XDG_CONFIG_HOME/git/config`, which `startup.sh` moves under `.tmp/opencode`
+# for an OpenCode agent. Each is the owner's by name; a file one includes, and
+# a folder or program any of them names for the platform's git calls to run,
+# is another file the agent runs.
+RUN_GIT_GLOBALS = (".gitconfig", ".config/git/config", ".tmp/opencode/config/git/config")
+RUN_GIT_INCLUDE_DEPTH = 10   # git follows includes this deep and refuses a deeper one
+RUN_GIT_CONFIGS_MAX = 32     # configuration files one scan reads, included ones counted
+RUN_GIT_HOOKS_MAX = 64       # entries of one hooks folder a scan lists
+RUN_GIT_HOOK_BYTES = 64 * 1024   # a hook read for the configuration file it names
+RUN_GIT_LINES_MAX = RUN_TEXT_LINES_MAX   # lines of git configuration one scan reads, every file counted
+RUN_GIT_PIECES_MAX = 256 * 1024          # pieces of quoted or escaped values one scan reads
+RUN_GIT_USERS_MAX = 32       # `~user/` names one scan looks up
+# Git's own reading of a configuration file (`config.c`): its white space
+# inside a line is space, tab and a carriage return not before a line end; a
+# line ends at `\n` only. Anything git refuses, the reader does not guess at.
+_RUN_GIT_SPACE = re.compile(r"[ \t\r]*")
+_RUN_GIT_BLANK = re.compile(r"[ \t]*")   # between a key and its `=`
+_RUN_GIT_NAME = re.compile(r"[A-Za-z0-9.-]*")
+_RUN_GIT_KEY = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
+_RUN_GIT_SUB = re.compile(r'((?:[^"\\]|\\.)*)"')
+_RUN_GIT_UNESCAPE = re.compile(r"\\(.)")
+_RUN_GIT_PIECE = re.compile(r'[^"\\#; \t\r]+|[ \t\r]+|.')
+_RUN_GIT_ESCAPES = {"n": "\n", "t": "\t", "b": "\b", "\\": "\\", '"': '"'}
+# Git up to 2.45 turns each white space character inside an unquoted value
+# into a space; later git keeps it. Both readings are held.
+_RUN_GIT_OLD_SPACE = str.maketrans("\t\r", "  ")
+_RUN_GIT_BOOLS = ("", "true", "false", "yes", "no", "on", "off", "1", "0")
+# `~user/...` as a shell, or git reading a path, expands it.
+_RUN_GIT_TILDE = re.compile(r"(?<![^\s;&|()=:'\"])~([A-Za-z0-9._-]+)(/[^\s;&|()'\"]*)?")
+# The pre-commit framework's own hook: the configuration file it reads.
+_RUN_PRE_COMMIT = re.compile(r"--config[= ]['\"]?([^\s)'\"]+)")   # on its `hook-impl` line
+
+
+def _run_git_end(rx: "re.Pattern[str]", line: str, pos: int) -> int:
+    """Where `rx` (one that matches nothing as well) stops matching from `pos`."""
+    match = rx.match(line, pos)
+    return match.end() if match else pos
+
+
+def _run_git_value(line: str, at: int, lines: list[str], count: list[int]) -> tuple[tuple[str, ...] | None, int]:
+    """(readings, next line) of the value that starts in `line` after its
+    `=`: quotes and escapes taken out, a comment cut, a line ending in `\\`
+    joined to the next, white space at either end dropped. The readings are
+    git's before and after 2.46, one when they agree. None for a value git
+    refuses (an escape it does not know, a quote left open) or past a limit."""
+    if '"' not in line and "\\" not in line:
+        cut = min([i for i in (line.find("#"), line.find(";")) if i >= 0] or [len(line)])
+        value = line[:cut].strip(" \t\r")
+        older = value.translate(_RUN_GIT_OLD_SPACE)
+        return ((value,) if older == value else (older, value)), at
+    old: list[str] = []
+    new: list[str] = []
+    space = ""
+    quoted, i, joined = False, 0, len(line)
+    while True:
+        if i >= len(line):
+            break
+        piece = _RUN_GIT_PIECE.match(line, i)
+        if piece is None:   # never: `.` takes any one character
+            return None, at
+        text, i = piece.group(), piece.end()
+        count[1] += 1
+        if count[1] > RUN_GIT_PIECES_MAX:
+            return None, at
+        first = text[0]
+        if first in " \t\r":
+            if quoted:
+                old.append(text)
+                new.append(text)
+            elif old:
+                space += text
+            continue
+        if first in "#;" and not quoted:
+            break
+        if space:
+            old.append(space.translate(_RUN_GIT_OLD_SPACE))
+            new.append(space)
+            space = ""
+        if first == "\\":
+            if i >= len(line):   # the value goes on on the next line
+                if at >= len(lines):
+                    break
+                line, i, at = lines[at], 0, at + 1
+                joined += len(line)
+                if joined > RUN_JOIN_MAX:
+                    return None, at
+                continue
+            escaped = _RUN_GIT_ESCAPES.get(line[i])
+            if escaped is None:
+                return None, at
+            i += 1
+            old.append(escaped)
+            new.append(escaped)
+        elif first == '"':
+            quoted = not quoted
+        else:
+            old.append(text)
+            new.append(text)
+    if quoted:
+        return None, at
+    older, value = "".join(old), "".join(new)
+    return ((value,) if older == value else (older, value)), at
+
+
+def _run_git_entries(text: str, count: list[int]) -> list[tuple[str, str | None, str, tuple[str, ...]]] | None:
+    """`(section, subsection, key, readings)` of one configuration file, the
+    section and key in lower case as git compares them, each reading cut at a
+    NUL as git uses it. None for a file git refuses, one the reader cannot read
+    as git does, or one past a limit: the scan's answer is then not known."""
+    text = text.removeprefix("\ufeff").replace("\r\n", "\n")
+    count[0] += text.count("\n")
+    if count[0] > RUN_GIT_LINES_MAX:
+        return None
+    lines = text.split("\n")
+    if max(map(len, lines)) > RUN_LINE_MAX:
+        return None
+    found: list[tuple[str, str | None, str, tuple[str, ...]]] = []
+    section, at = "", 0
+    sub: str | None = None
+    while at < len(lines):
+        line, pos = lines[at], 0
+        at += 1
+        while True:   # one line may hold several headers, then one key
+            pos = _run_git_end(_RUN_GIT_SPACE, line, pos)
+            if pos >= len(line) or line[pos] in "#;":
+                break
+            if line[pos] == "[":
+                start = pos + 1
+                pos = _run_git_end(_RUN_GIT_NAME, line, start)
+                name = line[start:pos]
+                if pos >= len(line):
+                    return None
+                base, dot, rest = name.lower().partition(".")
+                if line[pos] == "]":
+                    if not name:
+                        return None
+                    section, sub, pos = base, (rest if dot else None), pos + 1
+                    continue
+                if line[pos] not in " \t\r":
+                    return None
+                pos = _run_git_end(_RUN_GIT_SPACE, line, pos)
+                quoted = _RUN_GIT_SUB.match(line, pos + 1) if line[pos:pos + 1] == '"' else None
+                if quoted is None or line[quoted.end():quoted.end() + 1] != "]":
+                    return None
+                section = base
+                sub = (rest + "." if dot else "") + _RUN_GIT_UNESCAPE.sub(r"\1", quoted.group(1))
+                pos = quoted.end() + 1
+                continue
+            key = _RUN_GIT_KEY.match(line, pos)
+            if key is None:
+                return None
+            pos = _run_git_end(_RUN_GIT_BLANK, line, key.end())
+            readings: tuple[str, ...] = ("",)
+            if pos < len(line):
+                if line[pos] != "=":
+                    return None
+                value, at = _run_git_value(line[pos + 1:], at, lines, count)
+                if value is None:
+                    return None
+                readings = value
+            found.append((section, sub, key.group().lower(), tuple(dict.fromkeys(
+                each.split("\0", 1)[0] for each in readings))))
+            break
+    return found
+
+
+def _run_git_program(section: str, sub: str | None, key: str, value: str) -> str | None:
+    """The command line a platform git call can run for this setting, or None.
+    Those calls (status, add, commit, fetch, pull, push, merge, rebase, reset,
+    stash, clone, `credential fill`) run no alias, editor, pager, diff or
+    merge tool, and show no content diff: what only those run is not read."""
+    if section == "remote" and key in ("url", "pushurl") and value.startswith("ext::"):
+        return value[5:]
+    if section == "url" and (sub or "").startswith("ext::") and key in ("insteadof", "pushinsteadof"):
+        return (sub or "")[5:]
+    if section == "credential" and key == "helper":
+        if value.startswith("!"):
+            return value[1:]
+        first = value.split(None, 1)[0] if value.split() else ""
+        return value if "/" in first else None
+    if section == "core" and key == "fsmonitor":
+        return None if value.lower() in _RUN_GIT_BOOLS else value
+    if (section, key) in (("core", "sshcommand"), ("core", "askpass"), ("core", "gitproxy"),
+                          ("core", "alternaterefscommand"), ("gpg", "program"), ("gpg", "defaultkeycommand")):
+        return value
+    if sub is not None and (section, key) in (("filter", "clean"), ("filter", "smudge"), ("filter", "process"),
+                                              ("merge", "driver"), ("remote", "uploadpack"),
+                                              ("remote", "receivepack")):
+        return value
+    return None
+
+
+def _run_git_user(name: str, users: dict[str, str | None]) -> str | None:
+    """The home folder `~name` stands for, None for a user nobody knows; a
+    scan past `RUN_GIT_USERS_MAX` names answers "" (not known)."""
+    if name not in users:
+        if len(users) >= RUN_GIT_USERS_MAX:
+            return ""
+        try:
+            import pwd
+            users[name] = pwd.getpwnam(name).pw_dir.rstrip("/") or "/"
+        except (ImportError, KeyError):
+            users[name] = None
+    return users[name]
+
+
+def _run_git_path(value: str, base: str, root: str, users: dict[str, str | None]) -> str | None:
+    """A path git reads from a configuration value, as git opens it (not
+    normalised: the system follows a link before a `..`): `~/` is the home,
+    `~user/` that user's home, a relative path lies under `base`. None for a
+    value naming no path here; "" for one the reader cannot place."""
+    if not value or value.startswith("%("):
+        return None
+    if value.startswith("~"):
+        name, slash, rest = value[1:].partition("/")
+        home = _run_git_user(name, users) if name else root
+        if not home:
+            return ""
+        value = home + slash + rest
+    return value if value.startswith("/") else base + "/" + value
+
+
+def _run_git_local(url: str, root: str) -> str | None:
+    """The folder a remote URL names when it is a path on this machine (git
+    pushes there by running that repository's own receive hooks), or None."""
+    if url.startswith("file://"):
+        url = url[7:]
+    elif "://" in url or (":" in url and "/" not in url.split(":", 1)[0]):
+        return None   # a URL, or `host:path`
+    if not url:
+        return None
+    return posixpath.normpath(root + url[1:] if url.startswith("~/") else url if url.startswith("/")
+                              else root + "/" + url)
+
+
+def _run_git_hold(path: str, root: str, state: "_RunText", *, real: bool = True) -> None:
+    """Hold `path` as it is named and, with `real`, where it really leads."""
+    for each in {posixpath.normpath(path), os.path.realpath(path)} if real else {posixpath.normpath(path)}:
+        if each == root:
+            state.in_home = True
+        elif _under(each, root):
+            state.files.add(each[len(root) + 1:])
+
+
+def _run_git_tilde(program: str, root: str, users: dict[str, str | None]) -> str | None:
+    """`program` with each `~user/...` the shell expands written out (the
+    home's own as `~/...`). None when a name cannot be looked up."""
+    unknown = False
+
+    def expand(match: "re.Match[str]") -> str:
+        nonlocal unknown
+        home = _run_git_user(match.group(1), users)
+        if home == "":
+            unknown = True
+        if not home:
+            return match.group(0)
+        path = posixpath.normpath(home + (match.group(2) or ""))
+        return "~/" + path[len(root) + 1:] if _under(path, root) else "~" if path == root else path
+
+    program = _RUN_GIT_TILDE.sub(expand, program) if "~" in program else program
+    return None if unknown else program
+
+
+def _run_git(home: str, state: "_RunText", budget: int) -> str | None:
+    """Add what the agent's git configuration names to `state`
+    (abilityai/trinity-enterprise#1770), and answer `RUN_GIT_CONFIG` when it
+    cannot be worked out (every file is then held): every file a
+    configuration file includes (`include.path`, `includeIf.*.path`, whatever
+    its condition), the hooks folder (husky's whole folder for `.husky/_`),
+    each program a setting names for a platform git call to run (an
+    fsmonitor, a filter or merge driver, a signing program, a credential
+    helper, an ssh command, an `ext::` remote or rewrite), a remote that is a
+    path in the home (whole: a push there runs its receive hooks), `origin`
+    when no remote has that name (git then reads it as a path), the
+    configuration file the pre-commit framework's hook reads, and a repository
+    kept elsewhere by a `.git` file."""
+    error = _run_git_read(home, state, budget)
+    return RUN_GIT_CONFIG if error or state.over() else None
+
+
+def _run_git_read(home: str, state: "_RunText", budget: int) -> str | None:
+    root = home.rstrip("/")
+    users: dict[str, str | None] = {}
+    gitdir = common = root + "/.git"
+    if os.path.isfile(gitdir):
+        raw, error = _run_read(gitdir, 4096)
+        if error:
+            return str(error)
+        text = (raw or b"").decode("utf-8", "replace").strip()
+        if text.startswith("gitdir:"):
+            gitdir = common = _run_git_path(text[7:].strip(), root, root, users) or gitdir
+            _run_git_hold(gitdir, root, state)
+    raw, error = _run_read(gitdir + "/commondir", 4096)   # a linked worktree's shared repository
+    if error:
+        return str(error)
+    if raw:
+        common = _run_git_path(raw.decode("utf-8", "replace").strip(), gitdir, root, users) or common
+        _run_git_hold(common, root, state)
+    queue = [(common + "/config", 0), (gitdir + "/config.worktree", 0)] + [
+        (root + "/" + rel, 0) for rel in RUN_GIT_GLOBALS]
+    seen, hooks, count, origin = set(), [], 0, False
+    pieces = [0, 0]   # lines and value pieces read
+    repository = os.path.isfile(common + "/config")
+    while queue:
+        path, depth = queue.pop(0)
+        if state.over():
+            return state.error
+        if not _run_settles(path):
+            return RUN_LINKED
+        real = os.path.realpath(path)
+        if depth or real != path:
+            _run_git_hold(path, root, state)
+        if real in seen:
+            continue
+        seen.add(real)
+        raw, error = _run_read(real, max(0, min(RUN_CONFIG_MAX_BYTES, budget)))
+        if error:
+            return str(error)
+        if raw is None:
+            continue
+        count += 1
+        budget -= len(raw)
+        if count > RUN_GIT_CONFIGS_MAX or len(raw) > RUN_CONFIG_MAX_BYTES or budget < 0:
+            return RUN_OVER_LIMIT
+        entries = _run_git_entries(raw.decode("utf-8", "replace"), pieces)
+        if entries is None:
+            return RUN_OVER_LIMIT
+        for section, sub, key, readings in entries:
+            for value in readings:
+                if (section, sub, key) == ("remote", "origin", "url"):
+                    origin = True
+                if key == "path" and ((section, sub) == ("include", None) or (section == "includeif" and sub)):
+                    target = _run_git_path(value, posixpath.dirname(path), root, users)
+                    if target == "" or "\ufffd" in value:
+                        return RUN_UNREADABLE
+                    if target is None:
+                        continue
+                    if depth + 1 > RUN_GIT_INCLUDE_DEPTH:
+                        return RUN_OVER_LIMIT
+                    queue.append((target, depth + 1))
+                elif (section, key) == ("core", "hookspath"):
+                    folder = _run_git_path(value, root, root, users)
+                    if folder == "" or "\ufffd" in value:
+                        return RUN_UNREADABLE
+                    if folder and folder not in hooks:
+                        hooks.append(folder)
+                        _run_git_hold(posixpath.dirname(posixpath.normpath(folder))
+                                      if posixpath.basename(posixpath.normpath(folder)) == "_" else folder,
+                                      root, state)
+                elif ((section, key) in (("remote", "url"), ("remote", "pushurl")) and not value.startswith("ext::")) or (
+                        section == "url" and sub and key in ("insteadof", "pushinsteadof")
+                        and not sub.startswith("ext::")):
+                    local = _run_git_local(value if section == "remote" else sub or "", root)
+                    if local:
+                        _run_git_hold(local, root, state)   # its hooks and config with it
+                else:
+                    program = _run_git_program(section, sub, key, value)
+                    if program:
+                        program = _run_git_tilde(program, root, users) if "\ufffd" not in program else None
+                        if program is None:
+                            return RUN_UNREADABLE
+                        _run_names(program, state, config=True, code=True)
+                if state.over():
+                    return state.error
+    if repository and not origin:
+        _run_git_hold(root + "/origin", root, state)
+    for folder in hooks or [common + "/hooks"]:
+        try:
+            with os.scandir(folder) as listing:
+                names = []
+                for entry in listing:
+                    names.append(entry.name)
+                    if len(names) > RUN_GIT_HOOKS_MAX:
+                        return RUN_OVER_LIMIT
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return RUN_UNREADABLE
+        for name in sorted(names):
+            if name.endswith(".sample") or not os.path.isfile(folder + "/" + name):
+                continue
+            raw, error = _run_read(folder + "/" + name, max(0, min(RUN_GIT_HOOK_BYTES, budget)))
+            if error:
+                return str(error)
+            budget -= len(raw or b"")
+            if budget < 0:
+                return RUN_OVER_LIMIT   # the scan's bytes, hooks counted
+            for line in (raw or b"")[:RUN_GIT_HOOK_BYTES].decode("utf-8", "replace").split("\n"):
+                match = _RUN_PRE_COMMIT.search(line, line.find("hook-impl")) if "hook-impl" in line else None
+                if match:
+                    _run_git_hold(root + "/" + match.group(1), root, state, real=False)
+    return None
+
+
 def run_scan(home: str = HOME, *, max_files: int = RUN_SCAN_MAX_FILES, max_bytes: int = RUN_SCAN_MAX_BYTES) -> dict:
     """What the agent's own text, its program configuration and its template
     say it runs: `{entries, files, tails, names, top, declared, in_home,
@@ -2343,6 +2745,9 @@ def run_scan(home: str = HOME, *, max_files: int = RUN_SCAN_MAX_FILES, max_bytes
             return dict(answer, error=state.error)
         if depth < RUN_IMPORT_DEPTH:
             queue.extend((root + "/" + rel, False, depth + 1) for rel in state.imports)
+    error = _run_git(home, state, max_bytes - size)
+    if error or state.over():
+        return dict(answer, error=error or state.error)
     answer["entries"] = [{"program": program, "script": script} for program, script in sorted(
         state.entries, key=lambda entry: (entry[0] or "", entry[1] or ""))]
     answer["files"] = sorted(state.files)
