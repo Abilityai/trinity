@@ -70,6 +70,12 @@ os.environ.setdefault("GIT_AUTHOR_NAME", "Trinity Test")
 os.environ.setdefault("GIT_AUTHOR_EMAIL", "test@example.com")
 os.environ.setdefault("GIT_COMMITTER_NAME", "Trinity Test")
 os.environ.setdefault("GIT_COMMITTER_EMAIL", "test@example.com")
+# #4971: the template catalog reads a registry from raw.githubusercontent.com,
+# once per process, so whichever test first builds a catalog entry reached the
+# network. The product's own kill switch takes every catalog read to its
+# "registry off" floor; the registry's tests set their seams explicitly.
+# Forced, not defaulted: an inherited `=true` must not turn the fetch back on.
+os.environ["TEMPLATE_REGISTRY_ENABLED"] = "false"
 
 # database.py instantiates `db = DatabaseManager()` at import, which calls
 # init_database() and tries to mkdir(/data). On the host that path is
@@ -441,6 +447,137 @@ def _no_foreign_process_signals(request):
         )
 
 
+@pytest.fixture
+def no_orphan_sweep(monkeypatch):
+    """#5297: a test that drives a whole turn (claude_code, headless_executor,
+    gemini_runtime) reaches the real `kill_cgroup_orphans` when the turn ends.
+    Inside an agent container the sweep is live and targets every process the
+    session does not know, the sibling executions included. The signal guard
+    refuses those kills; this keeps such a test from attempting them at all,
+    by answering "not an agent container" on every loaded copy of the module
+    (the package and the flat import are two copies, #728 class)."""
+    # Patched through each bound function's own globals: a caller such as
+    # gemini_runtime may hold a function whose module copy has since been
+    # evicted from sys.modules, and only its __globals__ still reaches it.
+    seen = set()
+    for mod in list(sys.modules.values()):
+        fn = getattr(mod, "kill_cgroup_orphans", None)
+        g = getattr(fn, "__globals__", None)
+        if g is not None and id(g) not in seen and "is_agent_container" in g:
+            seen.add(id(g))
+            monkeypatch.setitem(g, "is_agent_container", lambda: False)
+    yield
+
+
+# ---------------------------------------------------------------------------
+# #4971: no unit test may reach the network. tests/network_guard.py refuses the
+# call inside the socket layer before any packet leaves (the code under test
+# sees an ordinary OSError) and records it; the hooks below fail the test that
+# made it, in setup, call or any fixture teardown, even when the code swallowed
+# the error. Installed at conftest import, so collection is covered too.
+# TRINITY_NETWORK_GUARD=off disables it.
+# ---------------------------------------------------------------------------
+_ng_spec = importlib.util.spec_from_file_location(
+    "network_guard", Path(__file__).resolve().parent.parent / "network_guard.py"
+)
+_network_guard = importlib.util.module_from_spec(_ng_spec)
+_ng_spec.loader.exec_module(_network_guard)
+sys.modules.setdefault("network_guard", _network_guard)  # one instance for the tests
+
+_NETWORK_GUARD_ACTIVE = _network_guard.install()
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_protocol(item, nextitem):
+    _network_guard.current = item.nodeid
+    try:
+        return (yield)
+    finally:
+        _network_guard.current = f"<after {item.nodeid}>"
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    """At the item's teardown report, after its last fixture teardown (module
+    and session fixtures included): anything refused since the previous report
+    turns it into an ERROR naming the guard."""
+    report = yield
+    if call.when == "teardown":
+        refused = _network_guard.consume_violations()
+        if refused:
+            report.outcome = "failed"
+            report.longrepr = f"{item.nodeid}: " + _network_guard.report(refused)
+    return report
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_make_collect_report(collector):
+    _network_guard.current = f"<collecting {collector.nodeid or 'the session'}>"
+    report = yield
+    refused = _network_guard.consume_violations()
+    if refused:
+        report.outcome = "failed"
+        report.longrepr = _network_guard.report(refused, "collection")
+    return report
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node, error):
+    """pytest-xdist, on the controller: a worker's session-end records (see
+    pytest_sessionfinish) arrive in its workeroutput; xdist ignores a worker's
+    exit status, so the controller reports them."""
+    refused = getattr(node, "workeroutput", None) or {}
+    for record in refused.get("network_guard_refused", ()):
+        with _network_guard._lock:
+            _network_guard.violations.append(f"[{getattr(getattr(node, 'gateway', None), 'id', 'worker')}] {record}")
+
+
+@pytest.hookimpl(tryfirst=True)  # before junitxml writes its file
+def pytest_sessionfinish(session, exitstatus):
+    """Records made after the last teardown report (a session-scoped hook, a
+    background thread outliving the last test). On an xdist worker they go to
+    the controller; elsewhere they become one ERROR entry, so the JUnit diff CI
+    runs sees them, and the exit status is failed."""
+    _network_guard.current = "<session end>"
+    refused = _network_guard.consume_violations()
+    if not refused:
+        return
+    workeroutput = getattr(session.config, "workeroutput", None)
+    if workeroutput is not None:
+        workeroutput["network_guard_refused"] = refused
+        return
+    text = _network_guard.report(refused, "session end")
+    sys.stderr.write("\n" + text + "\n")
+    session.config.hook.pytest_runtest_logreport(report=pytest.TestReport(
+        nodeid="network_guard.py::session_end", location=("network_guard.py", None, "session_end"),
+        keywords={}, outcome="failed", longrepr=text, when="teardown",
+    ))
+    session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+# ---------------------------------------------------------------------------
+# trinity-enterprise#1549: a run-context admitter is per test FILE. `import main`
+# runs the edition's register(), which hands the shared
+# services.dispatch_admission_service module the workflow runner's admitter; it
+# then refused every later file's agent-to-agent dispatch with run_lookup_failed
+# (test_3274_gate_replay, test_3526_held_chat_trace after
+# test_ent443_rooms_oss_core). Most such imports happen at COLLECTION time, which
+# for a whole run precedes every test, so the slot is cleared before a file's
+# first test as well as after its last. Production code is untouched.
+# ---------------------------------------------------------------------------
+def _clear_run_context_admitter() -> None:
+    dispatch = sys.modules.get("services.dispatch_admission_service")
+    if dispatch is not None:
+        dispatch.clear_run_context_admitter()
+
+
+def _clear_admitter_before_first_test(item) -> None:
+    module = item.getparent(pytest.Module)
+    if module is not None and not getattr(module, "_ent1549_admitter_cleared", False):
+        module._ent1549_admitter_cleared = True
+        _clear_run_context_admitter()
+
+
 # ---------------------------------------------------------------------------
 # #3390: no test may leave a package attribute and its sys.modules entry on two
 # different copies of one module (tests/module_split_guard.py has the why).
@@ -465,6 +602,7 @@ _SPLIT_GUARD = (
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_setup(item):
+    _clear_admitter_before_first_test(item)
     if _SPLIT_GUARD is not None:
         _SPLIT_GUARD.before_test()
     return (yield)
@@ -472,13 +610,19 @@ def pytest_runtest_setup(item):
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_teardown(item, nextitem):
-    if _SPLIT_GUARD is None:
-        return (yield)
     module = item.getparent(pytest.Module)
     last_in_module = nextitem is None or nextitem.getparent(pytest.Module) is not module
+    if _SPLIT_GUARD is None:
+        try:
+            return (yield)
+        finally:
+            if last_in_module:
+                _clear_run_context_admitter()
     try:
         result = yield
     finally:
+        if last_in_module:
+            _clear_run_context_admitter()
         _, unrepairable = _SPLIT_GUARD.after_test(last_in_module=last_in_module)
     if unrepairable:
         pytest.fail(

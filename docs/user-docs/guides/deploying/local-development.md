@@ -55,12 +55,12 @@ The only edit a local install needs is **`ADMIN_PASSWORD`**. Everything else bel
 | `SLACK_SIGNING_SECRET` | Required only if you configure the Slack channel adapter. |
 | `PUBLIC_CHAT_URL` | Public-facing URL for chat links and webhooks. Leave empty for local dev. |
 | `FRONTEND_URL` | Used for OAuth redirect callbacks. Leave empty for local dev. |
-| `TRINITY_DEFAULT_SYSTEM_MANIFEST` | Set to `disabled` to skip the starter fleet a fresh install seeds (see [First-Time Setup](../../getting-started/setup.md#your-starter-fleet)). |
+| `TRINITY_DEFAULT_SYSTEM_MANIFEST` | Empty by default: a fresh install comes with the Company Brain and a Chief of Staff and no example fleet. Set to `bundled` to also deploy the bundled three-agent example fleet, or to a file path to deploy your own manifest (see [First-Time Setup](../../getting-started/setup.md#your-starter-fleet)). |
 | `AAUTH_ENABLED` / `AAUTH_ISSUER` / `AAUTH_PROTOTYPE_ENABLED` / `AAUTH_PERSON_SERVER` / `AAUTH_RESOURCE_ALLOWLIST` | Forwarded by the dev compose, all off or empty by default. Only needed to test signed calls between two Trinity instances (AAuth); the issuer must be a public `https://` host, so a plain `localhost` stack cannot be a peer. An admin can set the same values at runtime in **Settings › Integrations**, and a saved value wins over `.env`. See [A2A Protocol → AAuth](../../integrations/a2a-protocol.md#aauth-agent-identity--trinity-to-trinity-without-a-shared-key). |
 
 ### Keys the dev compose does not forward
 
-Every key in `.env.example` is forwarded by `docker-compose.yml` **except** these, which only the production and hosted compose files read: `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `NOTION_CLIENT_ID`, `NOTION_CLIENT_SECRET`, `TUNNEL_TOKEN`, `TRINITY_DATA_PATH`, `HOST_TEMPLATES_PATH`. `TRINITY_IMAGE_TAG` and `ADMIN_PASSWORD_SOURCE` are read only by the hosted compose, `PRIVATE_NETWORK_CIDRS` only by `start.sh --provision` on a cloud instance, and the `VITE_*` keys are build arguments of the production frontend image (for the dev Vite server, set them in `src/frontend/.env` instead). Setting any of these in a dev `.env` does nothing. The complete key-by-key reference lives in [Single-Server Deployment → `.env` reference](single-server.md#env-reference).
+Every key in `.env.example` is forwarded by `docker-compose.yml` **except** these, which only the production and hosted compose files read: `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `NOTION_CLIENT_ID`, `NOTION_CLIENT_SECRET`, `TUNNEL_TOKEN`, `TRINITY_DATA_PATH`, `HOST_TEMPLATES_PATH`, `TRINITY_CLIENT_HEADER_BUFFER_SIZE`, `BACKEND_WORKERS`. `TRINITY_IMAGE_TAG` and `ADMIN_PASSWORD_SOURCE` are read only by the hosted compose, `PRIVATE_NETWORK_CIDRS` only by `start.sh --provision` on a cloud instance, and the `VITE_*` keys are build arguments of the production frontend image (for the dev Vite server, set them in `src/frontend/.env` instead). Setting any of these in a dev `.env` does nothing. The complete key-by-key reference lives in [Single-Server Deployment → `.env` reference](single-server.md#env-reference).
 
 ### Port conflict
 
@@ -72,7 +72,7 @@ The frontend binds port `80` by default. If another process already holds `:80`,
 ./scripts/deploy/build-base-image.sh
 ```
 
-This builds `trinity-agent-base:latest` — the Docker image every agent container inherits. It includes Python 3.13, Node.js 24, Go 1.23, and the three agent runtimes: Claude Code, Gemini CLI and OpenAI Codex. **The platform can start without this, but you cannot create any agents until the image exists.**
+This builds `trinity-agent-base:latest` — the Docker image every agent container inherits. It includes Python 3.13, Node.js 24, Go 1.23, and the four agent runtimes: Claude Code, Gemini CLI, OpenAI Codex and OpenCode. **The platform can start without this, but you cannot create any agents until the image exists.**
 
 The image is tagged both `trinity-agent-base:latest` and `trinity-agent-base:<VERSION>` (read from the `VERSION` file). First build takes 5–10 minutes.
 
@@ -126,7 +126,7 @@ Two one-shot containers (`trinity-logs-init`, `trinity-archives-init`) prepare t
 http://localhost
 ```
 
-Log in with username `admin` and the `ADMIN_PASSWORD` from `.env`. There is no setup screen: setting `ADMIN_PASSWORD` provisions the admin account at boot. The Dashboard then opens the first-run setup sequence — **Connect Claude** (a subscription token or API key) is its one required step; the rest can be skipped and picked up later from **Settings → General → Re-run setup**. See [First-Time Setup](../../getting-started/setup.md).
+Log in with username `admin` and the `ADMIN_PASSWORD` from `.env`. There is no setup screen: setting `ADMIN_PASSWORD` provisions the admin account at boot. The Dashboard then opens the first-run setup sequence — **Connect a model** (a Claude subscription token or API key, an OpenRouter key, or a local model) is its one required step; the rest can be skipped and picked up later from **Settings → General → Re-run setup**. See [First-Time Setup](../../getting-started/setup.md).
 
 | URL | Purpose |
 |---|---|

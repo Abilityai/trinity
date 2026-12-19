@@ -185,10 +185,10 @@ def test_existing_sqlite_install_is_refused(tmp_path: Path) -> None:
 
 
 @_BASH
-def test_pinned_sqlite_without_the_hatch_is_refused(tmp_path: Path) -> None:
+def test_pinned_sqlite_is_refused(tmp_path: Path) -> None:
     proc = _run(tmp_path, db_file=True, env_lines="DATABASE_URL=\n")
     assert proc.returncode != 0
-    assert "TRINITY_ALLOW_SQLITE" in proc.stderr
+    assert "TRINITY_ALLOW_SQLITE" not in proc.stderr
 
 
 @_BASH
@@ -206,20 +206,11 @@ def test_refusal_without_the_line_does_not_mention_removing_it(tmp_path: Path) -
 
 
 @_BASH
-def test_pinned_sqlite_with_the_hatch_stays(tmp_path: Path) -> None:
-    proc = _run(tmp_path, db_file=True, env_lines="DATABASE_URL=\nTRINITY_ALLOW_SQLITE=1\n")
-    assert proc.returncode == 0, proc.stderr
-    assert _env(tmp_path)["DATABASE_URL"] == ""
-    assert "docs/migrations/SQLITE_TO_POSTGRES.md" in proc.stdout
-
-
-@_BASH
-def test_hatch_alone_never_keeps_an_install_on_sqlite(tmp_path: Path) -> None:
-    """The hatch needs the empty pin as well: without it compose's default URL
-    points at PostgreSQL, where the backend refuses."""
-    proc = _run(tmp_path, db_file=True, env_lines="TRINITY_ALLOW_SQLITE=1\n")
+@pytest.mark.parametrize("env_lines", ["DATABASE_URL=\nTRINITY_ALLOW_SQLITE=1\n", "TRINITY_ALLOW_SQLITE=1\n"])
+def test_retired_hatch_keeps_no_install_on_sqlite(tmp_path: Path, env_lines: str) -> None:
+    proc = _run(tmp_path, db_file=True, env_lines=env_lines)
     assert proc.returncode != 0
-    assert "DATABASE_URL" not in _env(tmp_path)
+    assert "db.sqlite_to_postgres" in proc.stderr
 
 
 @_BASH

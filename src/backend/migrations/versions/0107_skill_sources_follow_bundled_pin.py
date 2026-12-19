@@ -25,7 +25,7 @@ depends_on = None
 
 
 def upgrade() -> None:
-    from db.migrations import SKILL_SOURCE_FOLLOW_BACKFILL_SQL
+    from db.migration_helpers import SKILL_SOURCE_FOLLOW_BACKFILL_SQL
 
     op.execute(
         "ALTER TABLE skill_sources ADD COLUMN IF NOT EXISTS "
