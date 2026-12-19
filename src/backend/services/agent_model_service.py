@@ -140,6 +140,13 @@ def resolve_default_model(agent_name: str, *, runtime: Optional[str] = None,
             raise
         logger.warning("[ent#1202] default_model read failed for %s: %s", agent_name, type(e).__name__)
         stored = None
+    # trinity-enterprise#1597: an agent on a managed model source runs at the
+    # level its provider answers for the stored default. None → as today.
+    from services import model_source_provider
+
+    managed = model_source_provider.managed_default_model(agent_name, runtime, stored)
+    if managed is not None:
+        return ResolvedModel(managed, SOURCE_AGENT, (stored or "").strip() or None if isinstance(stored, str) else None, None)
     resolved = choose(stored, runtime, settings.get_platform_default_model())
     resolved = _runnable_platform_default(agent_name, resolved, cli_version or _cli_version_of, settings)
     if resolved.refused_reason and (agent_name, resolved.stored) not in _warned:

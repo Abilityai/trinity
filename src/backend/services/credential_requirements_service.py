@@ -382,9 +382,10 @@ async def collect_agent_credential_facts(agent_name: str) -> Dict[str, Any]:
     # b64's charset is [A-Za-z0-9+/=] — shell-safe inside the double quotes, and
     # nothing caller-controlled is interpolated. `timeout` is coreutils, present
     # in the base image. `2>/dev/null` keeps stdout pure JSON (exec_run merges
-    # stderr into stdout) and stops interpreter noise reaching a parse.
+    # stderr into stdout) and stops interpreter noise reaching a parse. `-I`:
+    # import nothing from the agent's home (trinity-enterprise#1684).
     command = (
-        'bash -c "echo {b64} | base64 -d | timeout {t} python3 - 2>/dev/null"'
+        'bash -c "echo {b64} | base64 -d | timeout {t} python3 -I - 2>/dev/null"'
     ).format(b64=b64, t=_SCRIPT_TIMEOUT)
 
     try:

@@ -65,7 +65,7 @@ async def rename_agent_endpoint(
     - old_name: Previous agent name
     - new_name: New agent name
 
-    Note: The agent will be briefly stopped and restarted during rename.
+    Note: The agent is left stopped after rename and must be started again.
     """
     # trinity-enterprise#69 Part 2: rename is a human-only operation.
     reject_agent_principal(current_user)
@@ -98,7 +98,14 @@ async def rename_agent_endpoint(
         raise HTTPException(status_code=400, detail="Agent name too long (max 63 characters)")
 
     if sanitized_name == agent_name:
-        raise HTTPException(status_code=400, detail="New name is the same as current name")
+        if new_name != sanitized_name:
+            detail = (
+                f"New name '{new_name}' sanitizes to '{sanitized_name}', "
+                "which is the same as current name"
+            )
+        else:
+            detail = "New name is the same as current name"
+        raise HTTPException(status_code=400, detail=detail)
 
     # Check if new name is already taken
     existing = get_agent_container(sanitized_name)
@@ -172,6 +179,11 @@ async def rename_agent_endpoint(
         "message": f"Agent renamed from '{agent_name}' to '{sanitized_name}'",
         "old_name": agent_name,
         "new_name": sanitized_name,
+        "status": "stopped",
         "was_running": result.was_running,
-        "note": "Agent needs to be restarted to apply all changes" if result.was_running else None
+        "note": (
+            f"Agent is now stopped; call start_agent with name '{sanitized_name}' to start it again"
+            if result.was_running
+            else None
+        ),
     }

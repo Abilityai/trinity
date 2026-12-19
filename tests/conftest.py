@@ -25,6 +25,20 @@ Configuration:
   Refuses unless TRINITY_API_URL is localhost. Default OFF (#1558).
 """
 
+# abilityai/trinity-enterprise#1130: refuse the run before anything can reach a
+# database, when TEST_POSTGRES_URL, TRINITY_TEST_PG_URL or a PostgreSQL
+# DATABASE_URL names a database that is not marked for tests. Loaded by path, so
+# sys.path order cannot shadow the helper.
+import importlib.util as _importlib_util_1130
+from pathlib import Path as _Path1130
+
+_pg_target_spec_1130 = _importlib_util_1130.spec_from_file_location(
+    "_pg_test_target_session", _Path1130(__file__).resolve().parent / "pg_test_target.py"
+)
+_pg_target_1130 = _importlib_util_1130.module_from_spec(_pg_target_spec_1130)
+_pg_target_spec_1130.loader.exec_module(_pg_target_1130)
+_pg_target_1130.check_session_environment()
+
 # Skip test files that require backend context (can't be run from test suite)
 collect_ignore: list[str] = []  # test_archive_security relocated to tests/unit/ (#1895)
 

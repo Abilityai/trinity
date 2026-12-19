@@ -1,3 +1,4 @@
+# mcp: nevermined.ts (configure_nevermined → POST /config, get_nevermined_config → GET /config, toggle_nevermined → PUT /config/toggle, get_nevermined_payments → GET /payments); DELETE /config and the admin settlement-failures / retry-settlement routes are human-only, deliberately unexposed (Invariant #8)
 """
 Nevermined admin configuration router (NVM-001).
 
@@ -175,8 +176,8 @@ async def retry_settlement(
     doing nothing — a misleading stub. The workable path today is client-driven:
     the caller re-presents the same ``payment-signature`` to
     ``POST /api/paid/{agent}/chat``, which replays the completed work
-    (Idempotency-Key, #1018) and re-attempts settlement deterministically via the
-    ``payment:{agent_request_id}`` effect guard (#1084) — no re-charge, no re-run.
+    (Idempotency-Key, #1018) and re-drives the settlement only when the earlier
+    attempt's outcome makes a second charge impossible (#1408) — no re-run.
     """
     _check_sdk()
     assert_admin(current_user)
@@ -198,8 +199,8 @@ async def retry_settlement(
         detail=(
             "Server-side settlement retry is not supported: the payer access token "
             "is not stored. Ask the caller to re-present the same payment-signature to "
-            "POST /api/paid/{agent}/chat — it replays the completed work and re-attempts "
-            "settlement without re-charging. Durable server-side retry is tracked as a "
+            "POST /api/paid/{agent}/chat — it replays the completed work and re-drives "
+            "settlement only when that cannot charge twice. Durable server-side retry is tracked as a "
             "follow-up to #1018."
         ),
     )

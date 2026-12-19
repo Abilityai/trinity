@@ -171,10 +171,21 @@ def test_a_successful_boot_marks_itself_ready(tmp_path: Path) -> None:
 
     script = tmp_path / "vendor-data.sh"
     script.write_text(_VENDOR.read_text().replace("/etc/update-motd.d", str(motd)))
+    # The script installs curl and git when `command -v` cannot find them. A
+    # slim CI container has no curl, so the real apt-get ran (and failed as a
+    # non-root user). Both are present on the OS this script targets; stand
+    # them in here so the run does not depend on the machine's packages. With
+    # the tag given and the clone present neither is called, and each stub
+    # fails loudly if it ever is.
+    stubs = tmp_path / "stub-bin"
+    stubs.mkdir()
+    for tool in ("curl", "git"):
+        (stubs / tool).write_text(f"#!/bin/sh\necho 'unexpected {tool} call' >&2\nexit 97\n")
+        (stubs / tool).chmod(0o755)
     proc = subprocess.run(
         ["bash", str(script)], capture_output=True, text=True,
         env={
-            "PATH": "/usr/bin:/bin",
+            "PATH": f"{stubs}:/usr/bin:/bin",
             "TRINITY_STATE_DIR": str(state),
             "TRINITY_DIR": str(trinity),
             "TRINITY_LOG": str(tmp_path / "install.log"),

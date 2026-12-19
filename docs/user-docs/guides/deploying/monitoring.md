@@ -26,6 +26,7 @@ Run all six probes. All must pass:
 | Probe | Command | Expected |
 |---|---|---|
 | Backend | `curl -s http://localhost:8000/health` | `{"status":"healthy",...}` |
+| Backend dependencies | `curl -s http://localhost:8000/health/ready` | `{"status":"ready",...}`; `503` with `not_ready` names the check that failed (`database`, `redis`, `docker` or `schema`) |
 | Scheduler | `curl -s http://localhost:8001/health` | `{"status":"healthy","active_schedules":N}` |
 | Frontend | `curl -s -o /dev/null -w '%{http_code}' http://localhost` | `200` |
 | Redis | `docker exec trinity-redis redis-cli ping` | `PONG` |
@@ -62,7 +63,7 @@ docker exec trinity-vector wget -q -O - http://127.0.0.1:8686/health
 
 > The scheduler's port 8001 is not published to the host by any compose file, so run probe 2 from inside its container: `docker exec trinity-scheduler curl -sf http://localhost:8001/health`. `./scripts/deploy/verify-platform.sh` runs the same checks (plus the base-image and `.env` checks) and treats a failed scheduler probe as a warning for this reason. A `503` from the backend with a `migrations` block is a pending or failed schema migration, not a dead backend.
 
-On a hosted install, also check the bundled database (it has no host port; `verify-platform.sh` does not probe it):
+Also check the bundled PostgreSQL database, which every fresh install runs (it has no host port; `verify-platform.sh` does not probe it):
 
 ```bash
 docker exec trinity-postgres pg_isready -h 127.0.0.1 -U trinity -d trinity

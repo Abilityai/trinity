@@ -167,7 +167,7 @@ export function createNeverminedTools(
       name: "get_nevermined_payments",
       description:
         "Get payment history for an agent. " +
-        "Shows verify, settle, settle_failed, and reject events. " +
+        "Shows verify, settle, settle_failed, settle_unknown (the payer may or may not have been charged; reconcile in Nevermined), and reject events. " +
         "Requires owner or admin access.",
       parameters: z.object({
         agent_name: z.string().describe("Agent name to query"),
@@ -191,7 +191,9 @@ export function createNeverminedTools(
       description:
         "Read what this agent can still spend from its Nevermined card mandate " +
         "(remaining cents, expiry, purchases used) — live from Nevermined, " +
-        "'unknown' if Nevermined is unreachable. Agent keys: own agent only.",
+        "'unknown' if Nevermined is unreachable. Agent keys: own agent only. " +
+        "For an agent that is only shared with you the answer is funded yes/no " +
+        "(restricted: true), without the mandate or its numbers.",
       parameters: z.object({
         agent_name: z.string().describe(
           "Agent whose Nevermined spending to read. An agent-scoped key may only pass its own name.",

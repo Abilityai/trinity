@@ -592,12 +592,26 @@ Approving an access request inserts the email into `agent_sharing` so all future
 | `/login` with no arg | Telegram reply with usage instructions |
 | `/login {bad-email}` | Telegram reply: "That doesn't look like an email address." |
 | `/login {email}` over a rate cap (ent#1253) | Reply: "Too many sign-in code requests. Try again in 10 minutes." No code, no email, WARN log |
+| `/login {email}` (or the Slack email step) past the instance-wide email ceiling (ent#1265) | The usual "Sent a 6-digit code" reply; the code is minted but not emailed; WARN log with no address |
 | `/login {6-digit-code}` without pending | Telegram reply: "I don't have a pending login for you." |
 | `/login {wrong-code}` | Telegram reply: "❌ Invalid or expired code. Try again or request a new one." |
 | `decide` request not found / wrong agent | 404 |
 | `decide` user lookup fails | 403 |
 | `decide` DB update fails | 500 |
 | Channel `resolve_verified_email` raises | Treated as `None` (logged warning), gate continues with no email |
+
+---
+
+## The Turn Is Rated as the Matched Account (abilityai/trinity-enterprise#1625)
+
+The gate above decides whether a sender gets in. Right after it, `_run_agent_task` decides who the turn is for: `message_router._matched_account` returns an account only for a one-to-one conversation (`not is_group` and `is_dm` not `False`), when the adapter vouches for the address (`ChannelAdapter.email_identifies_sender`, default `False`), through `turn_tier_service.door_match` (active account, owner / admin / share by `email_has_agent_access`, or a seat through `register_person_match_provider`). The account goes to `execute_task(source_matched_user_id=…)` and onto the row; `turn_actor` then rates the row by `_person_tier`, so the owner and an admin are `owner` and a shared person is `(share, person, uid)`, never the visitor switch.
+
+| Channel | `email_identifies_sender` | Verified by |
+|---|---|---|
+| Telegram, WhatsApp | `True` for the chat link's address | `/login <code>`, the platform sign-in code; the link is written nowhere else. Matched only while the link's `verified_at` (put on the message by `resolve_verified_email` under `ChannelAdapter.CHAT_LINK_VERIFIED_AT_KEY`, handed to `door_match` as `link_verified_at`) is strictly under 30 days old and not before the account's `created_at` |
+| Slack | `False` (the base method): never matched, a DM included | not verified by the platform: the profile address is the Slack workspace's word, which a workspace admin or the workspace's provisioning can set. Stated limit; bringing it back would need an opt-in on the workspace connection |
+
+Any Slack message, a group (the email is the unlocker's), a sender with no account or no access, a chat link 30 days old or more (or with no readable `verified_at`, or older than the account): no match, a visitor as before. The router passes `link_verified_at` for every channel, so a channel whose adapter vouches for an address but puts no time on the message is never matched. A `door_match` lookup that raises lands in the step's `except` and the sender gets the failure line: the turn is refused, never guessed. Tests: `tests/unit/test_ent1625_door_match_tier.py` (the real router and the real adapters' identity code, per channel: owner, admin, shared, stranger, no-account share, seat, groups; a Slack DM from the owner, an admin or a shared person stays a visitor).
 
 ---
 

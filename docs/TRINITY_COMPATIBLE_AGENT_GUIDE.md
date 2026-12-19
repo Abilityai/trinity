@@ -785,6 +785,34 @@ shared_folders:
   expose: false                   # Expose /home/developer/shared-out
   consume: false                  # Mount shared folders from permitted agents
 
+# === FILES THE AGENT RUNS ===
+# Folders (or script files) whose code this agent's skills and commands run.
+# People the agent is shared with, and agent keys, can read them but cannot
+# change them; only the owner or an admin can.
+#
+# A top-level `scripts/` folder is always held. Trinity also looks for the
+# scripts your skills, commands, instruction files and MCP/hook configuration
+# run (`python3 tools/report.py` holds `tools/`) and holds the folders it
+# finds, but that reading is best effort and does not recognise every way a
+# command can be written. To make sure a folder is held, list it here. List in
+# particular what no text shows:
+#   - a project a build command runs (`npm run build`, `make`): the whole tree
+#   - a folder a script loads code or settings from, or another script it starts
+#
+# A folder is held with everything under it. A script file holds the folder it
+# is in. `.` holds the whole home (below the owner only uploads/ and .tmp/ stay
+# writable), and so does a script kept directly in the home: keep scripts in a
+# folder of their own, and write the folder out in your skills.
+#
+# Must be a plain list of paths inside the agent's home, as a block list or on
+# one line (`runs: [scripts/, sites/]`). `runs: []` declares none. Anything
+# else under this key, `runs:` with nothing after it included, is read as
+# "cannot tell", and the whole home is held until it is fixed. While the list
+# names any path, this file is held too: only the owner changes the list.
+runs:
+  - scripts/
+  - sites/
+
 # === CUSTOM METRICS ===
 # Agent-specific KPIs displayed in Trinity UI
 # See "Custom Metrics" section for complete documentation
@@ -1414,27 +1442,20 @@ Fix GitHub issue $ARGUMENTS following our coding standards.
 # Or: Migrate the $0 component from $1 to $2.
 ```
 
-#### Dynamic Context Injection
+#### Dynamic Context Injection (off on Trinity)
 
-The `!`command`` syntax runs shell commands before skill content is sent to Claude:
+In Claude Code, `` !`command` `` (and a fenced block that opens with ```` ```! ````) runs a shell command while the skill loads and puts its output in the skill's place. **Trinity turns this off** (trinity-enterprise#1492): those commands would run with no guardrail hook, so on a Trinity agent each one is replaced with `[shell command execution disabled by policy]`. Ask for the context as a step instead, so the command goes through the Bash tool and its guardrails:
 
 ```yaml
 ---
 name: pr-summary
 description: Summarize a pull request
-context: fork
-agent: Explore
 ---
-## Context
-- PR diff: !`gh pr diff`
-- Changed files: !`gh pr diff --name-only`
-
-Summarize this pull request...
+1. Run `gh pr diff` and `gh pr diff --name-only` to read the change.
+2. Summarize this pull request...
 ```
 
-Commands execute immediately; output replaces the placeholder. Claude only sees the final rendered content.
-
-> **On OpenCode agents** a skill run as a command (`/name`) is refused if its text, with its arguments put in, holds a `` !`…` `` line: OpenCode runs it before any guardrail check. Write `` ! `cmd` `` with a space when the line is an example, or have the skill tell the agent to run the command with its shell tool. A skill that names a file with `@` or has a colon in its name is refused on OpenCode for the same reason; have the skill tell the agent to read the file with its read tool. OpenCode looks the name up from the top folder of the agent's git repository, or from `/` when there is none; a folder is only listed, so `@dev` alone is not refused. Remaining limits on OpenCode: an MCP server set in the agent's workspace starts its own program, and the agent's `.env` can set where OpenCode exports telemetry traces.
+See [Agent Guardrails](user-docs/agents/agent-guardrails.md#6-shell-lines-in-skills-and-commands-are-off).
 
 #### Description Best Practices
 
@@ -2150,7 +2171,7 @@ widgets:
   # LINK - clickable link (NOT 'href'!)
   - type: link
     label: "Documentation"      # Required
-    url: "https://example.com"  # Required - MUST use 'url'
+    url: "https://example.com"  # Required - MUST use 'url'; an http(s) address, a Trinity path like /agents/name, or a mailto:/tel: address (anything else is stripped)
     external: true              # Optional: opens in new tab
     style: button               # Optional: 'button' or omit for text link
     color: blue                 # Optional

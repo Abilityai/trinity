@@ -186,9 +186,6 @@ def created_spec(monkeypatch):
     monkeypatch.setattr(sas, "get_next_available_port", lambda: 2222)
     monkeypatch.setattr(sas, "get_anthropic_api_key", lambda: "sk-ant-test")
     monkeypatch.setattr(sas, "clear_agent_breakers", lambda name: None)
-    monkeypatch.setattr(
-        sas.SystemAgentService, "_set_system_scope", lambda self, key_id: None
-    )
     # `_create_system_agent` reads the REAL template.yaml — no yaml stubbing —
     # through a CWD-RELATIVE fallback (`./config/agent-templates`, used whenever
     # /agent-configs/templates is absent, i.e. off-container). Pin the CWD to the

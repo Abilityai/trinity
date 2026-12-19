@@ -71,11 +71,10 @@ HOOKS = (
     "turn_tier_guard",
     "skill_gate",
     "output_scanner",
-    "opencode_guard",
 )
 #: What an unknown `kind` / `hook` / `runtime` is stored and reported as.
 OTHER = "other"
-RUNTIMES = ("claude-code", "codex", "gemini", "opencode")
+RUNTIMES = ("claude-code", "codex", "gemini")
 
 # ---------------------------------------------------------------------------
 # Caps
@@ -98,10 +97,9 @@ STATS_HOURS_DEFAULT = 24
 STATS_HOURS_MAX = 90 * 24
 #: The runtimes Trinity registers guardrail hooks on (plan §8). Every other
 #: runtime has no hook, so no event can come from it: `coverage = no_hooks`.
-#: The `agent_service.helpers.CLAUDE_RUNTIME_NAMES` names plus `opencode`, whose
-#: guard bridge runs the same hooks (trinity-enterprise#1382; a test compares
-#: them); not imported, because that package's import is heavy.
-HOOKED_RUNTIMES = frozenset({"claude-code", "claude", "opencode"})
+#: The same names as `agent_service.helpers.CLAUDE_RUNTIME_NAMES` (a test
+#: compares them); not imported, because that package's import is heavy.
+HOOKED_RUNTIMES = frozenset({"claude-code", "claude"})
 #: `coverage`, one per agent in a fleet read, worst news first in the UI.
 COVERAGE_STATES = ("no_hooks", "never", "stale", "reporting")
 

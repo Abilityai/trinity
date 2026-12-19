@@ -24,6 +24,38 @@ if [ -f /opt/trinity/hooks/write-routing-env.py ]; then
         echo "GUARDRAILS: ERROR — could not pin the routing env to this container's values; Claude Code keeps the image's empty pins (trinity-enterprise#1001)"
 fi
 
+# === PYTHONPATH: no "the folder I was started in" entry (trinity-enterprise#1637) ===
+# An empty entry (a leading, trailing or doubled colon) is the folder a program
+# is started in, ahead of the standard library, and the agent's home is written
+# to in turns that run no commands. The image's own value has none, but a
+# container is not always made from the image's defaults: a recreate builds the
+# new environment from the old container's, which carries the value of the
+# image it was born on. So it is put right here, before anything is started,
+# whatever made the container. After the routing pins above, which take the
+# container's values before anything here is exported; the two scripts before
+# this line do not import from the start folder (one runs under sudo, which
+# drops PYTHONPATH, one isolated). Only empty entries go: a value a template or an
+# owner set on purpose keeps every entry it names, in order.
+# >>> python-path-start-folder >>>
+if [ -n "${PYTHONPATH+set}" ]; then
+    _pp_kept=""
+    _pp_rest="${PYTHONPATH}:"
+    while [ -n "$_pp_rest" ]; do
+        _pp_entry="${_pp_rest%%:*}"
+        _pp_rest="${_pp_rest#*:}"
+        if [ -n "$_pp_entry" ]; then
+            _pp_kept="${_pp_kept:+${_pp_kept}:}${_pp_entry}"
+        fi
+    done
+    if [ -n "$_pp_kept" ]; then
+        export PYTHONPATH="$_pp_kept"
+    else
+        unset PYTHONPATH
+    fi
+    unset _pp_kept _pp_rest _pp_entry
+fi
+# <<< python-path-start-folder <<<
+
 # === Guardrails: assert the registration is where the agent cannot reach (ent#345) ===
 # The hooks are registered in root-owned /etc/claude-code/managed-settings.json,
 # outside the agent's HOME and outside the git-synced tree. This checks the two
@@ -816,25 +848,6 @@ OPENCODE_JSON
         done
     fi
 
-    # trinity-enterprise#1382: the guard bridge runs the guardrail hooks on
-    # OpenCode. Without it intact every turn is refused before it starts, so
-    # say so here, as the Claude registration check above does.
-    _guard_state="verified"
-    for _f in /opt/trinity/opencode-guard /opt/trinity/opencode-guard/index.js \
-              /opt/trinity/hooks/opencode-bridge.py /opt/trinity/hooks/lib.py \
-              /opt/trinity/hooks/bash-guardrail.py /opt/trinity/hooks/file-guardrail.py \
-              /opt/trinity/hooks/output-scanner.py /opt/trinity/hooks/skill-gate.py \
-              /opt/trinity/hooks/_skill_gate.py; do
-        if [ ! -e "$_f" ]; then _guard_state="MISSING ($_f)"; break; fi
-        if [ "$(stat -c %u "$_f" 2>/dev/null)" != "0" ]; then _guard_state="NOT ROOT-OWNED ($_f)"; break; fi
-        if [ -w "$_f" ]; then _guard_state="WRITABLE by the agent user ($_f)"; break; fi
-    done
-    if [ "$_guard_state" = "verified" ]; then
-        echo "GUARDRAILS: OpenCode guard bridge verified — root-owned, read-only"
-    else
-        echo "GUARDRAILS: ERROR — OpenCode guard bridge $_guard_state; every OpenCode turn will be refused (trinity-enterprise#1382). Rebuild the base image."
-    fi
-
 fi
 
 # Ensure core agent-server dependencies are installed correctly
@@ -852,6 +865,8 @@ fi
 # starlette). Installed packages are never constrained, so nothing a template
 # brought is downgraded unless it breaks a floor or cap.
 echo "Verifying agent-server dependencies..."
+# From /app, as below: `python3 -m` looks in the start folder first, and here that
+# would be the agent's home (trinity-enterprise#1684).
 AGENT_SERVER_CONSTRAINTS="${AGENT_TMPDIR}/agent-server-constraints.txt"
 python3 - /opt/trinity/agent-image-requirements.txt > "${AGENT_SERVER_CONSTRAINTS}" <<'PY' || : > "${AGENT_SERVER_CONSTRAINTS}"
 import sys

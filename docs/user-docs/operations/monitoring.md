@@ -13,10 +13,11 @@ Multi-layer health monitoring for the agent fleet with real-time alerts, automat
 | unhealthy | Significant problems |
 | critical | Immediate attention required |
 | unknown | Unable to determine status |
+| stopped | The agent was stopped on purpose. Not an incident: its only issue reads *Agent is stopped; start it with start_agent*. The fleet summary on the API counts these separately (`stopped`); the Health tab has no card for them. Stopping an agent raises no *crashed* and no *heartbeat lost* alert, and neither does the start that follows; a crash, an out-of-memory kill and a failed start still do |
 
 **Three Monitoring Layers:**
 
-1. **Docker layer** -- Container status, CPU/memory usage, restart count, OOM detection.
+1. **Docker layer** -- Container status, CPU/memory usage, restart count, OOM detection. CPU is recorded as a percent of the agent's own CPU limit, so 100 means the agent is at its cap however many cores the host has, and the CPU warning and critical thresholds compare against that number.
 2. **Network layer** -- Agent HTTP reachability with latency tracking.
 3. **Business layer** -- Runtime availability, context usage, error rates.
 
@@ -48,7 +49,7 @@ The card never treats silence as good news. It says "No guardrail events in the 
 | This agent isn't reporting guardrail events (older image) | No report has ever arrived. The agent runs an image older than the event forwarder. |
 | The system agent doesn't report guardrail events | The built-in system agent runs without a connection back to the platform's event store by design. Nothing to fix. |
 | Not reporting since *time* | The agent reported before and has been silent since (more than 15 minutes). |
-| Guardrail hooks run on the Claude Code and OpenCode runtimes only | A Codex or Gemini agent. It has no guardrail hooks, so it can never have an event. |
+| Guardrail hooks run on the Claude Code runtime only | A Codex or Gemini agent. It has no guardrail hooks, so it can never have an event. |
 
 The card also lists agents that had events, loudest first. Click a name to open that agent's **Settings › Guardrails**, where **Recent events** lists them.
 

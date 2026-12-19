@@ -342,6 +342,23 @@ export function createAgentTools(
             "which cuts the agent off from the repository for good. An agent key needs the " +
             "instructions.manage permission to set them on a durable agent."
           ),
+        runtime: z
+          .enum(["claude-code", "opencode", "codex", "gemini-cli"])
+          .optional()
+          .describe(
+            "The runtime the agent runs on. Omit it to get the instance default (Claude Code unless an admin " +
+            "changed it). A template that declares its own runtime wins over this. Call list_runtimes first: " +
+            "it says what each runtime needs and whether this instance has it. OpenCode with no provider " +
+            "configured is refused (400 runtime_not_configured) with the place to fix it; nothing is created " +
+            "and no other runtime is used in its place."
+          ),
+        runtime_model: z
+          .string()
+          .optional()
+          .describe(
+            "The model the agent's container is created with. For OpenCode a 'provider/model' id " +
+            "(e.g. 'openrouter/anthropic/claude-sonnet-5', 'ollama/qwen3.6:27b'). Omit it for the runtime's default."
+          ),
         source_branch: z
           .string()
           .optional()
@@ -426,6 +443,8 @@ export function createAgentTools(
           tools?: string[];
           mcp_servers?: string[];
           custom_instructions?: string;
+          runtime?: "claude-code" | "opencode" | "codex" | "gemini-cli";
+          runtime_model?: string;
           source_branch?: string;
           kind?: "agent" | "deployment";
           import_intent?: "copy" | "clone" | "fork";
@@ -446,6 +465,8 @@ export function createAgentTools(
           tools: args.tools,
           mcp_servers: args.mcp_servers,
           custom_instructions: args.custom_instructions,
+          runtime: args.runtime,
+          runtime_model: args.runtime_model,
           source_branch: args.source_branch,
           kind: args.kind,
           import_intent: args.import_intent,
@@ -507,7 +528,7 @@ export function createAgentTools(
         "Rename an agent in the Trinity platform. " +
         "Changes the agent name across all references (database, container, UI). " +
         "System agents cannot be renamed. " +
-        "The agent will be briefly stopped during the rename operation. " +
+        "If the agent is running, it is stopped during the rename and left stopped afterwards; call start_agent with the new name to start it again. " +
         HUMAN_ONLY_WHO_MAY_CALL.person,
       canAccess: humanOnlyToolAccess("person"),
       parameters: z.object({
@@ -686,6 +707,23 @@ export function createAgentTools(
         const apiClient = getClient(authContext);
         const result = await apiClient.stopAgent(name);
         return result.message;
+      },
+    },
+
+    // ========================================================================
+    // list_runtimes - What each runtime needs, before an agent is created
+    // ========================================================================
+    listRuntimes: {
+      name: "list_runtimes",
+      description:
+        "List the runtimes a new agent can be created on (Claude Code, OpenCode, Codex, Gemini CLI). " +
+        "Each entry says what the runtime needs, whether this instance has it (`available`, with `reason` and " +
+        "`fix` when it does not), and which one is the instance default. Call it before create_agent with a " +
+        "`runtime`. No key is returned.",
+      parameters: z.object({}),
+      execute: async (_params: unknown, context?: { session?: McpAuthContext }) => {
+        const apiClient = getClient(context?.session);
+        return JSON.stringify(await apiClient.listRuntimes(), null, 2);
       },
     },
 
@@ -1001,6 +1039,7 @@ export function createAgentTools(
             "(files carry sha256, symlinks carry link_target, dirs omitted; the manifest never lists itself). " +
             "2. Create the archive with the SAME excludes: `COPYFILE_DISABLE=1 tar -czf agent.tar.gz --exclude='.git' --exclude='node_modules' --exclude='__pycache__' --exclude='.venv' -C /path/to agent-dir` " +
             "(COPYFILE_DISABLE=1 prevents macOS '._*' AppleDouble pollution; such members are skipped server-side with a warning). " +
+            "Hard links are refused (400 INVALID_ARCHIVE): if two names in the directory are the same file, add --hard-dereference with GNU tar; with a tar that has no such option (e.g. macOS bsdtar), replace the second name with a copy of the file first. " +
             "3. Base64 encode: `base64 -i agent.tar.gz` (macOS) or `base64 agent.tar.gz` (Linux). " +
             "4. Pass the base64 string here. " +
             "Exclude .git, node_modules, __pycache__, and .venv from the archive."

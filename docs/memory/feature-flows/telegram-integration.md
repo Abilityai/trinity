@@ -740,7 +740,12 @@ user sends "/login 123456"
     v
 handle_command:
     email = _PENDING_LOGINS[(binding_id, user_id)]
+    check_login_rate_limit_account_only(email)   ← the address's sign-in budget, shared
+        with the web sign-in (abilityai/trinity-enterprise#1625); spent →
+        "Too many attempts. Try again in a few minutes." even for the right code
     db.verify_login_code(email, "123456") → OK
+        (a wrong code, or one the login policy refuses, is charged to that budget;
+        record_login_attempt_account_only(email, success=True) clears it)
     db.set_telegram_verified_email(binding_id, user_id, email)
     _PENDING_LOGINS.pop(...)
     reply: "✅ Verified as user@example.com"
@@ -833,7 +838,8 @@ ChannelMessageRouter.handle_message()
     |     |- Size validation (TOCTOU)
     |     |- Magic-byte MIME validation (if available)
     |     |- sanitize_filename: NFKC + basename + safe-char regex +
-    |     |    200-char truncation + collision dedup (-1, -2, …)
+    |     |    200-char truncation + collision dedup (-1, -2, …) +
+    |     |    path policy (some names -> <stem>-upload.<ext>)
     |     |- container_put_archive → /home/developer/uploads/{session}/{name}
     |     |- Audit log (includes uploader and dest_path)
     |     |- Inject "[File uploaded by {uploader}]: {name} ({size}) saved to {path}"
@@ -867,12 +873,15 @@ the Slack pattern).
    fullwidth `．．／`) cannot survive `os.path.basename`.
 2. **`os.path.basename`** — strips any leading directory components.
 3. **Safe-char regex** — replaces anything outside `\w.\-()` with `_`.
-4. **Empty/dot-only fallback** — defaults to `file_{file_id}`.
+4. **Empty/dot-only fallback** — defaults to `file_{file_id}`, the id reduced to the same safe characters.
 5. **200-char truncation** — preserves the extension when possible
    (`stem[:keep].ext`) so file type stays detectable.
 6. **Collision dedup** — appends `-1`, `-2`, … before the extension when
    the sanitized name is already in the per-message set. Each
    `_handle_file_uploads` call gets a fresh `used_names` set.
+7. **Path policy** — `upload_name` asks `file_path_policy.decide(SHARE, WRITE, …)` about the
+   final name in the session folder; some names are saved as `<stem>-upload.<ext>`, and when
+   no name is allowed the file is not saved and the agent is told.
 
 **Chat injection format** (every channel, not just Telegram):
 - Successful file: `[File uploaded by {uploader}]: {filename} ({size}) saved to {dest_path}`
@@ -1122,6 +1131,9 @@ rendering). Telegram-side surface added here:
   replied (the no-double-post rule).
 - The proactive group-send endpoint is deliberately NOT gated on this flag
   (follow-up: coherence gate with ent#223's Slack shape).
+
+## Turn Tier of a Verified Sender (abilityai/trinity-enterprise#1625)
+A DM whose chat link holds a `/login`-verified address that matches an account with access to the agent is rated as that account (the owner or an admin `owner`, a shared person `(share, person, uid)`); a group message never is, the unlocking one included. Only while the link's `verified_at` is strictly under 30 days old (`config.CHAT_LINK_MATCH_MAX_AGE_DAYS`) and not before the account's `created_at`: `resolve_verified_email` reads the address and `verified_at` from one row (`db.get_telegram_chat_link`) and puts the time on the message for `door_match`; an older link, a missing or unreadable time, or an account created after the code is a visitor until a fresh `/login <code>` rewrites `verified_at`. Stated limit: an account that existed before the link and later binds its address (an email change with a code, setup binding the admin's address) is bounded only by the 30 days. `/login <code>` is charged to the address's sign-in budget (5 wrong codes in 15 minutes, the web sign-in's bucket, so wrong guesses here also lock that address's web sign-in for the window). See [Unified Channel Access Control](unified-channel-access-control.md#the-turn-is-rated-as-the-matched-account-abilityaitrinity-enterprise1625).
 
 ## Related Flows
 - [channel-completion-report.md](channel-completion-report.md) — Delegated/background terminals report into the originating chat (ent#224/ent#265)
