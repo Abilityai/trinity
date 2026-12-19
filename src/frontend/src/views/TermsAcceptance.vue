@@ -14,31 +14,34 @@
       so a gate that keeps refusing cannot turn into a redirect loop.
 -->
 <template>
-  <div class="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-start justify-center px-4 py-12">
+  <div class="min-h-screen bg-gray-50 dark:bg-gray-900 flex items-start justify-center px-4 py-12 relative">
+    <div class="absolute top-4 right-4 z-20">
+      <LocaleSwitch />
+    </div>
     <BaseCard flush class="w-full max-w-2xl">
       <div class="px-6 py-5">
-        <h1 class="text-2xl font-bold text-gray-900 dark:text-gray-100" data-testid="terms-title">{{ terms.title || 'Terms of use' }}</h1>
+        <h1 class="text-2xl font-bold text-gray-900 dark:text-gray-100" data-testid="terms-title">{{ terms.title || t('terms.defaultTitle') }}</h1>
 
         <!-- The invitation that opened this account is no longer live. -->
         <div v-if="closedMessage" class="mt-4" data-testid="terms-closed">
           <p class="text-sm text-gray-900 dark:text-gray-100">{{ closedMessage }}</p>
           <p class="mt-1 text-sm text-gray-600 dark:text-gray-300">
-            Ask the person who invited you to send a new invitation, then sign in again.
+            {{ t('terms.askNewInvite') }}
           </p>
         </div>
 
         <LoadFailed
           v-else-if="view.state === 'failed'"
           dense
-          title="Couldn't load the terms"
-          message="The terms could not be read, so they cannot be accepted yet. Try again, or sign out."
+          :title="t('terms.loadFailedTitle')"
+          :message="t('terms.loadFailedMessage')"
           :detail="errorDetail(store.error)"
           :retrying="store.loading"
           @retry="store.load()"
         />
 
         <div v-else-if="view.state === 'loading'" class="mt-4" aria-busy="true" data-testid="terms-loading">
-          <span class="sr-only">Loading the terms…</span>
+          <span class="sr-only">{{ t('terms.loadingSr') }}</span>
           <div class="h-4 w-32 rounded bg-gray-200 dark:bg-gray-750 animate-pulse motion-reduce:animate-none" aria-hidden="true"></div>
           <div class="mt-4 h-64 rounded-md bg-gray-100 dark:bg-gray-750 animate-pulse motion-reduce:animate-none" aria-hidden="true"></div>
         </div>
@@ -46,11 +49,11 @@
         <div v-else-if="alreadyClear" class="mt-4" data-testid="terms-clear">
           <p class="text-sm text-gray-600 dark:text-gray-300">
             {{ terms.accepted && terms.version
-              ? `You have accepted version ${terms.version}.`
-              : 'There are no terms to accept right now.' }}
+              ? t('terms.acceptedVersion', { version: terms.version })
+              : t('terms.nothingToAccept') }}
           </p>
           <div class="mt-4">
-            <BaseButton data-testid="terms-continue" @click="leave">Continue</BaseButton>
+            <BaseButton data-testid="terms-continue" @click="leave">{{ t('common.continue') }}</BaseButton>
           </div>
         </div>
 
@@ -59,7 +62,7 @@
                members (role=user) see the terms text without it. The version
                still records in the acceptance row on submit. -->
           <p v-if="!isUserRole" class="mt-1 text-sm text-gray-600 dark:text-gray-300 tabular-nums" data-testid="terms-version">
-            Version {{ terms.version }}
+            {{ t('terms.versionLabel', { version: terms.version }) }}
           </p>
           <p
             v-if="staleNotice"
@@ -67,7 +70,7 @@
             role="status"
             data-testid="terms-stale"
           >
-            The terms changed while you were reading. This is version {{ terms.version }} — please read it before accepting.
+            {{ t('terms.staleNotice', { version: terms.version }) }}
           </p>
           <div
             class="mt-4 max-h-[50vh] overflow-y-auto rounded-md border border-gray-200 dark:border-gray-750 p-4 prose prose-sm dark:prose-invert max-w-none"
@@ -83,7 +86,7 @@
               class="mt-0.5 h-4 w-4 text-action-primary-600 focus:ring-action-primary-500 border-gray-300 dark:border-gray-600 rounded"
               data-testid="terms-agree"
             />
-            <span>I have read these terms and accept them.</span>
+            <span>{{ t('terms.agreeLabel') }}</span>
           </label>
 
           <div class="mt-4">
@@ -95,19 +98,19 @@
               data-testid="terms-accept"
               :disabled="!agreed"
               :loading="accepting"
-              loading-label="Accepting…"
+              :loading-label="t('terms.accepting')"
               @click="onAccept"
-            >Accept and continue</BaseButton>
+            >{{ t('terms.acceptAndContinue') }}</BaseButton>
           </div>
         </template>
 
         <!-- The plain refusal path, on every branch: leave without accepting. -->
         <div class="mt-6 border-t border-gray-200 dark:border-gray-750 pt-4 flex items-center justify-between gap-4">
           <p class="text-xs text-gray-600 dark:text-gray-300">
-            {{ closedMessage ? '' : 'If you do not accept, you are signed out and nothing else changes. You can come back any time: sign in again and accept the terms.' }}
+            {{ closedMessage ? '' : t('terms.declineHint') }}
           </p>
           <BaseButton variant="ghost" size="sm" data-testid="terms-decline" @click="signOut">
-            {{ closedMessage || view.state !== 'ready' || alreadyClear ? 'Sign out' : 'Decline and sign out' }}
+            {{ closedMessage || view.state !== 'ready' || alreadyClear ? t('common.signOut') : t('terms.declineAndSignOut') }}
           </BaseButton>
         </div>
       </div>
@@ -122,12 +125,15 @@ import BaseCard from '../components/base/BaseCard.vue'
 import BaseButton from '../components/base/BaseButton.vue'
 import InlineError from '../components/InlineError.vue'
 import LoadFailed from '../components/LoadFailed.vue'
+import LocaleSwitch from '../components/LocaleSwitch.vue'
+import { useI18n } from '@/i18n'
 import { useAuthStore } from '../stores/auth'
 import { useTermsStore } from '../stores/terms'
 import { viewState } from '../utils/loadingState'
 import { renderMarkdown } from '../utils/markdown'
 import { afterTermsLocation, closedInviteMessage } from '../utils/termsGate'
 
+const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
@@ -182,7 +188,7 @@ async function onAccept() {
     } else if (closedInviteMessage(code)) {
       closedCode.value = code
     } else {
-      acceptError.value = 'Your acceptance was not recorded. Try again; if it keeps failing, sign out and back in.'
+      acceptError.value = t('terms.acceptFailed')
       acceptErrorDetail.value = errorDetail(e)
     }
   } finally {

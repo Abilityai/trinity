@@ -195,6 +195,8 @@ export async function readQueueSnapshot(get, {
   }
 }
 
+import { t } from '../i18n'
+
 // --------------------------------------------------------------------- copy
 
 const n = (value) => Number(value).toLocaleString()
@@ -202,8 +204,10 @@ const n = (value) => Number(value).toLocaleString()
 /** The Operations subtitle's queue part: "3 pending responses", "812 pending responses (500 shown)". */
 export function pendingResponsesPhrase({ count, shown, complete = true, exact = true }) {
   const head = exact ? n(count) : `${n(shown)}+`
-  const noun = exact && count === 1 ? 'response' : 'responses'
-  return complete ? `${head} pending ${noun}` : `${head} pending ${noun} (${n(shown)} shown)`
+  const plural = exact && count === 1 ? 1 : 2
+  return complete
+    ? t('operations.pendingResponses', { head }, plural)
+    : t('operations.pendingResponsesPartial', { head, shown: n(shown) }, plural)
 }
 
 /**
@@ -213,15 +217,17 @@ export function pendingResponsesPhrase({ count, shown, complete = true, exact = 
  * fetched total until the refetch lands.
  */
 export function resolvedPhrase({ total, shown }) {
-  if (!Number.isFinite(total)) return shown > 0 ? `Latest ${n(shown)} resolved` : null
+  if (!Number.isFinite(total)) return shown > 0 ? t('operations.latestResolved', { shown: n(shown) }) : null
   const all = Math.max(total, shown)
   if (all === 0) return null
-  return shown < all ? `${n(all)} resolved · latest ${n(shown)} shown` : `${n(all)} resolved`
+  return shown < all
+    ? t('operations.resolvedCountWindow', { total: n(all), shown: n(shown) })
+    : t('operations.resolvedCount', { count: n(all) })
 }
 
 /** `/m`'s note under a partial pending list. */
 export function pendingPartialLine({ shown, total }) {
   return Number.isFinite(total)
-    ? `Showing ${n(shown)} of ${n(total)} pending`
-    : `Showing the first ${n(shown)} pending — the total could not be read`
+    ? t('operations.pendingPartialOfTotal', { shown: n(shown), total: n(total) })
+    : t('operations.pendingPartialUnknown', { shown: n(shown) })
 }

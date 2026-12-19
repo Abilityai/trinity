@@ -33,6 +33,7 @@
     "uplot": "^1.6.32",
     "vue": "^3.5.44",
     "vue-chartjs": "^5.3.4",
+    "vue-i18n": "^11.5.2",
     "vue-router": "^5.4.0"
   },
   "devDependencies": {

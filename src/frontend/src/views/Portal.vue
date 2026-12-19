@@ -7,11 +7,14 @@
          the /login push: the exact confusion ent#357 removed. Same footprint
          as the sign-in card (contract #4). -->
     <div v-if="signingOut" class="flex-1 flex items-center justify-center px-4" aria-live="polite">
-      <p class="text-sm text-gray-500 dark:text-gray-400">Signing out…</p>
+      <p class="text-sm text-gray-500 dark:text-gray-400">{{ t('portal.signingOut') }}</p>
     </div>
 
     <!-- ============================ SIGN-IN ============================ -->
-    <div v-else-if="!store.isClientSignedIn" class="flex-1 flex items-center justify-center px-4">
+    <div v-else-if="!store.isClientSignedIn" class="flex-1 flex items-center justify-center px-4 relative">
+      <div class="fixed top-4 right-4 z-10">
+        <LocaleSwitch />
+      </div>
       <div class="w-full max-w-sm">
         <!-- ent#556: the same mark and wording as the signed-in shell, from the
              same component. Deliberately INERT here: the reader is signed out
@@ -31,7 +34,7 @@
           class="mb-5 rounded-md border border-status-warning-200 dark:border-status-warning-500/30 bg-status-warning-50 dark:bg-status-warning-500/10 px-3 py-2"
         >
           <p class="text-sm text-status-warning-800 dark:text-status-warning-300">
-            Your session timed out. Sign in again to pick up where you left off.
+            {{ t('portal.sessionExpired') }}
           </p>
         </div>
 
@@ -45,57 +48,57 @@
           class="mb-5 rounded-md border border-gray-200 dark:border-gray-700 px-3 py-3"
         >
           <p class="text-sm text-gray-600 dark:text-gray-300">
-            You're signed in to Trinity as <span class="font-medium">{{ operatorEmail }}</span> in this browser.
+            {{ t('portal.signedInAs', { email: operatorEmail }) }}
           </p>
           <button
             type="button"
             class="mt-2 text-sm font-medium text-action-primary-600 hover:text-action-primary-700 underline"
             @click="continueAsOperator"
-          >Continue as {{ operatorEmail }}</button>
+          >{{ t('portal.continueAs', { email: operatorEmail }) }}</button>
         </div>
 
         <template v-if="step === 'email'">
-          <h1 class="text-xl font-semibold mb-1">Sign in to your agents</h1>
+          <h1 class="text-xl font-semibold mb-1">{{ t('portal.signInTitle') }}</h1>
           <p class="text-sm text-gray-500 dark:text-gray-400 mb-6">
-            Enter the email an operator shared agents with — we'll send a 6-digit code.
+            {{ t('portal.signInSubtitle') }}
           </p>
           <form @submit.prevent="onRequest" class="space-y-3">
             <input
               v-model="email"
               type="email"
               required
-              placeholder="you@example.com"
+              :placeholder="t('portal.emailPlaceholder')"
               class="w-full rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 px-3.5 py-2.5 text-sm focus:ring-2 focus:ring-action-primary-500/40 focus:border-action-primary-500 focus:outline-none"
             />
             <button
               type="submit"
               :disabled="busy || !email"
               class="w-full rounded-xl bg-action-primary-600 hover:bg-action-primary-700 text-white text-sm font-medium px-4 py-2.5 disabled:opacity-50"
-            >{{ busy ? 'Sending…' : 'Send code' }}</button>
+            >{{ busy ? t('portal.sending') : t('portal.sendCode') }}</button>
           </form>
         </template>
 
         <template v-else>
-          <h1 class="text-xl font-semibold mb-1">Enter your code</h1>
+          <h1 class="text-xl font-semibold mb-1">{{ t('portal.enterCodeTitle') }}</h1>
           <p class="text-sm text-gray-500 dark:text-gray-400 mb-6">
-            If <span class="font-medium text-gray-700 dark:text-gray-300">{{ email }}</span> has access, a 6-digit code is on its way.
+            {{ t('portal.enterCodePrefix') }} <span class="font-medium text-gray-700 dark:text-gray-300">{{ email }}</span> {{ t('portal.enterCodeSuffix') }}
           </p>
           <PortalCodeInput ref="codeInput" v-model="code" @complete="onVerify" />
           <div class="mt-3 flex items-center justify-between text-xs">
-            <button class="text-gray-400 hover:text-gray-600" @click="backToEmail">← different email</button>
+            <button class="text-gray-400 hover:text-gray-600" @click="backToEmail">{{ t('portal.differentEmail') }}</button>
             <button
               :disabled="resendIn > 0 || busy"
               class="text-action-primary-600 dark:text-action-primary-400 hover:underline disabled:opacity-50 disabled:no-underline"
               @click="onResend"
-            >{{ resendIn > 0 ? `Resend in ${resendIn}s` : 'Resend code' }}</button>
+            >{{ resendIn > 0 ? t('portal.resendIn', { seconds: resendIn }) : t('portal.resendCode') }}</button>
           </div>
-          <p class="mt-2 text-xs text-gray-400">Codes expire after a few minutes.</p>
+          <p class="mt-2 text-xs text-gray-400">{{ t('portal.codesExpire') }}</p>
           <button
             type="button"
             :disabled="busy || code.length < 6"
             class="mt-4 w-full rounded-xl bg-action-primary-600 hover:bg-action-primary-700 text-white text-sm font-medium px-4 py-2.5 disabled:opacity-50"
             @click="onVerify"
-          >{{ busy ? 'Verifying…' : 'Verify & continue' }}</button>
+          >{{ busy ? t('portal.verifying') : t('portal.verifyAndContinue') }}</button>
         </template>
 
         <p v-if="error" class="mt-3 text-sm text-status-danger-600 dark:text-status-danger-400">{{ error }}</p>
@@ -106,12 +109,12 @@
              on both steps. Not while a platform session is held: the
              "Continue as" card above is the way back then. -->
         <p v-if="!authStore.isAuthenticated" :class="[HELP_CLASS, 'mt-6 text-center']">
-          Have a Trinity account?
+          {{ t('portal.haveAccount') }}
           <router-link
             :to="platformLoginLocation"
             data-testid="workspace-platform-login"
             class="font-medium text-action-primary-600 dark:text-action-primary-400 hover:underline"
-          >Sign in</router-link>
+          >{{ t('portal.signIn') }}</router-link>
         </p>
       </div>
     </div>
@@ -149,18 +152,16 @@
         <div class="mb-6">
           <PortalBrand mark-size="h-7 w-7" text-size="text-lg" />
         </div>
-        <h1 class="text-lg font-semibold">Add an email to use the Workspace</h1>
+        <h1 class="text-lg font-semibold">{{ t('portal.noEmailTitle') }}</h1>
         <p class="mt-2 text-sm">
-          Your Trinity account has no email address, and the Workspace finds your agents —
-          the ones you own and the ones shared with you — by email.
-          Add one under Settings → General (Admin sign-in email), then reload this page.
+          {{ t('portal.noEmailBody') }}
         </p>
         <div class="mt-5 flex gap-2">
           <BaseButton data-testid="workspace-add-email" @click="router.push({ path: '/settings', query: { tab: 'general' } })">
-            Open Settings
+            {{ t('portal.openSettings') }}
           </BaseButton>
           <BaseButton variant="secondary" data-testid="workspace-no-email-reload" @click="store.fetchRoster()">
-            Reload
+            {{ t('portal.reload') }}
           </BaseButton>
         </div>
       </div>
@@ -1039,6 +1040,9 @@ import { useColumnResize, RAIL_COLLAPSED } from '@/composables/useColumnResize'
 import { useContainerWidth } from '@/composables/useContainerWidth'
 import PortalSkeleton from '@/components/portal/PortalSkeleton.vue'
 import PortalThemeSwitch from '@/components/portal/PortalThemeSwitch.vue'
+import LocaleSwitch from '@/components/LocaleSwitch.vue'
+import { useI18n } from '@/i18n'
+const { t } = useI18n()
 import PortalKeyList from '@/components/portal/PortalKeyList.vue'
 import PortalRail from '@/components/portal/PortalRail.vue'
 import PortalRailPlaceholder from '@/components/portal/PortalRailPlaceholder.vue'

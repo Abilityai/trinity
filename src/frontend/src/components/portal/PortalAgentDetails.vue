@@ -93,9 +93,9 @@
             <span
               v-if="c.is_main"
               class="shrink-0 text-[10px] font-semibold uppercase tracking-wide text-action-primary-600 dark:text-action-primary-400"
-            >{{ MAIN_TAB_LABEL }}</span>
+            >{{ t('workspace.chat.main') }}</span>
             <span class="flex-1 min-w-0 truncate" :class="{ 'text-gray-400': c.archived_at }">
-              {{ c.is_main ? 'Current conversation' : chatTitle(c) }}
+              {{ c.is_main ? t('workspace.chat.current') : chatTitle(c) }}
             </span>
             <span
               v-if="c.unread"
@@ -230,6 +230,7 @@
  * Opens into the rail's place from the band's "Agent details" control.
  */
 import { ref, computed, toRef, watch, onMounted } from 'vue'
+import { useI18n } from '@/i18n'
 import { useClientPortalStore } from '@/stores/clientPortal'
 import InlineError from '@/components/InlineError.vue'
 import LoadFailed from '@/components/LoadFailed.vue'
@@ -244,11 +245,12 @@ import PortalAgentAutonomy from './PortalAgentAutonomy.vue'
 import PortalAsksWaitingLine from './PortalAsksWaitingLine.vue'
 import { agentDisplayName } from '@/utils/agentName'
 import { capCount } from '@/utils/tabTitle'
-import { availabilityChip, viewerIsMemberTier, assistantStarting, threadTitle, MAIN_TAB_LABEL, asksHomeRoute, capabilitySection } from './portalUtils'
+import { availabilityChip, viewerIsMemberTier, assistantStarting, threadTitle, asksHomeRoute, capabilitySection } from './portalUtils'
 import { usePortalProgressStore } from '@/stores/portalProgress'
 import { useRouter } from 'vue-router'
 import { usePortalAgentPage } from '@/composables/usePortalAgentPage'
 
+const { t } = useI18n()
 const props = defineProps({
   agentName: { type: String, required: true },
   agent: { type: Object, default: null },

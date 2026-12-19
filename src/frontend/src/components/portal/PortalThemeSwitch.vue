@@ -6,7 +6,9 @@
     needs a platform session — an external client with no stored preference
     gets it too. Below `sm` the label folds away and the trigger is icon-only.
   -->
-  <div ref="root" class="relative shrink-0">
+  <div class="inline-flex items-center gap-1 shrink-0">
+    <LocaleSwitch />
+    <div ref="root" class="relative shrink-0">
     <button
       ref="trigger"
       type="button"
@@ -28,23 +30,27 @@
     <div
       v-if="open"
       role="dialog"
-      aria-label="Choose theme"
+      :aria-label="t('theme.choose')"
       data-testid="portal-theme-menu"
       class="absolute right-0 top-full mt-1 z-50 w-56 rounded-lg p-2 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-750 shadow-lg"
     >
-      <p class="px-1 pb-1.5 text-[11px] font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">Theme</p>
-      <ThemeChoice :theme="themeStore.theme" aria-label="Theme" @select="choose" />
+      <p class="px-1 pb-1.5 text-[11px] font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">{{ t('theme.label') }}</p>
+      <ThemeChoice :theme="themeStore.theme" :aria-label="t('theme.label')" @select="choose" />
+    </div>
     </div>
   </div>
 </template>
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useI18n } from '@/i18n'
 import { useThemeStore } from '@/stores/theme'
 import { themeSwitchAriaLabel, themeSwitchIcon, themeSwitchLabel } from '@/utils/themeSwitch'
+import LocaleSwitch from '@/components/LocaleSwitch.vue'
 import ThemeChoice from '@/components/base/ThemeChoice.vue'
 import ThemeIcon from '@/components/base/ThemeIcon.vue'
 
+const { t } = useI18n()
 const themeStore = useThemeStore()
 
 const open = ref(false)

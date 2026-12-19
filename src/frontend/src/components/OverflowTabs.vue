@@ -53,6 +53,7 @@ export const FIXED_TAB_WIDTH = 'w-48'
  * More per frame until the row genuinely fits. A row that fits is left alone.
  */
 import { ref, computed, onMounted, onUnmounted, onActivated, watch, nextTick, h } from 'vue'
+import { t } from '@/i18n'
 import DraftMark from './base/DraftMark.vue'
 // #1925 — the fit arithmetic moved to a pure module so NavBar's priority+ link
 // row packs by the SAME rule instead of a second copy, and so the rule is
@@ -201,8 +202,8 @@ const CloseWrap = (p, { slots }) => {
     h('button', {
       type: 'button',
       class: [CLOSE_BTN, p.tab.closeDisabled ? CLOSE_INERT : CLOSE_LIVE],
-      'aria-label': p.tab.closeLabel || 'Close',
-      title: p.tab.closeTitle || p.tab.closeLabel || 'Close',
+      'aria-label': p.tab.closeLabel || t('common.close'),
+      title: p.tab.closeTitle || p.tab.closeLabel || t('common.close'),
       disabled: !!p.tab.closeDisabled,
       'data-tab-close': p.tab.id,
       onClick: (e) => { e.stopPropagation(); if (!p.tab.closeDisabled) p.onClose?.(p.tab.id) },
@@ -235,8 +236,12 @@ function onTabKeydown(e, i) {
 
 const tabPad = computed(() => (props.dense ? 'px-3 py-2 text-xs' : 'px-4 py-3 text-sm'))
 const morePad = computed(() => (props.dense ? 'px-3 py-2 text-xs' : 'px-4 py-3 text-sm'))
-const moreText = computed(() => props.moreLabel(overflowTabs.value.length))
-const moreMeasureText = computed(() => props.moreLabel(props.tabs.length))
+const resolveMoreLabel = (count) => {
+  const raw = props.moreLabel(count)
+  return raw === 'More' ? t('common.more') : raw
+}
+const moreText = computed(() => resolveMoreLabel(overflowTabs.value.length))
+const moreMeasureText = computed(() => resolveMoreLabel(props.tabs.length))
 
 const inlineTabs = computed(() => props.tabs.slice(0, inlineCount.value))
 const overflowTabs = computed(() => props.tabs.slice(inlineCount.value))

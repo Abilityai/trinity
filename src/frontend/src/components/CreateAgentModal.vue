@@ -21,8 +21,8 @@
          swaps to the post-create validation step, inside the same panel. -->
     <form v-if="!postCreate" class="flex flex-col h-full min-h-0" @submit.prevent="createAgent">
       <div class="flex items-center justify-between h-14 px-5 shrink-0 border-b border-gray-200 dark:border-gray-750">
-        <h3 id="create-agent-title" class="text-lg font-semibold text-gray-900 dark:text-gray-100">New agent</h3>
-        <BaseButton variant="ghost" size="sm" type="button" aria-label="Close" @click="$emit('close')">
+        <h3 id="create-agent-title" class="text-lg font-semibold text-gray-900 dark:text-gray-100">{{ t('createAgent.title') }}</h3>
+        <BaseButton variant="ghost" size="sm" type="button" :aria-label="t('common.close')" @click="$emit('close')">
           <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
         </BaseButton>
       </div>
@@ -35,14 +35,14 @@
               id="template-search"
               v-model="search"
               type="search"
-              placeholder="Search templates"
-              aria-label="Search templates"
+              :placeholder="t('createAgent.searchPlaceholder')"
+              :aria-label="t('createAgent.searchPlaceholder')"
               autocomplete="off"
             />
           </div>
 
           <div class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable] px-2 pb-3" data-testid="source-list">
-            <p :class="OVERLINE_CLASS">Start</p>
+            <p :class="OVERLINE_CLASS">{{ t('createAgent.start') }}</p>
             <button
               v-for="opt in startOptions"
               :key="opt.id"
@@ -58,14 +58,14 @@
 
             <!-- Loading → failed → empty → ready share the list's footprint. -->
             <div v-if="listState.state === 'loading'" aria-busy="true" class="px-2 pt-4 space-y-3">
-              <span class="sr-only">Loading templates</span>
+              <span class="sr-only">{{ t('createAgent.loadingTemplates') }}</span>
               <div v-for="n in 4" :key="n" class="h-7 rounded-md bg-gray-200 dark:bg-gray-750 animate-pulse motion-reduce:animate-none" />
             </div>
             <LoadFailed
               v-else-if="listState.state === 'failed'"
               dense
-              title="Templates didn't load"
-              message="Blank and GitHub repository still work."
+              :title="t('createAgent.templatesLoadFailedTitle')"
+              :message="t('createAgent.templatesLoadFailedMessage')"
               :detail="templatesError"
               @retry="fetchTemplates"
             />
@@ -89,7 +89,7 @@
                 </button>
               </template>
               <p v-if="search && !matchCount" class="px-2 pt-4 text-sm text-gray-600 dark:text-gray-400">
-                No templates match “{{ search }}”.
+                {{ t('createAgent.noTemplatesMatch', { query: search }) }}
               </p>
             </template>
           </div>
@@ -260,6 +260,8 @@
 </template>
 
 <script setup>
+import { useI18n } from '../i18n'
+const { t } = useI18n()
 import { ref, reactive, onMounted, computed, watch, nextTick, h } from 'vue'
 import { useAgentsStore } from '../stores/agents'
 import { useRuntimesStore } from '../stores/runtimes'

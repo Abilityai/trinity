@@ -235,6 +235,7 @@
 
 <script setup>
 import { onBeforeUnmount, ref, watch } from 'vue'
+import { useI18n } from '@/i18n'
 import BaseBadge from '@/components/base/BaseBadge.vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 import { relativeTime } from './portalUtils'
@@ -278,7 +279,8 @@ let zone = ''
 try { zone = Intl.DateTimeFormat().resolvedOptions().timeZone || '' } catch { zone = '' }
 const absolute = (iso) => (iso ? `${formatLocalDateTime(iso)}${zone ? ` (${zone})` : ''}` : undefined)
 
-const threadTitle = (it) => (it.is_main ? 'Main' : (it.title || 'Chat')) + (it.archived ? ' · archived' : '')
+const { t } = useI18n()
+const threadTitle = (it) => (it.is_main ? t('workspace.chat.main') : (it.title || t('workspace.sidebar.chat'))) + (it.archived ? t('workspace.chat.archivedSuffix') : '')
 const outcomeOf = (it) => (it.type === 'thread' ? it.latest?.outcome || null : null)
 
 // Ink by ground (#2201): tertiary ink is for surface, not chrome — a selected

@@ -15,6 +15,8 @@
  * `tests/unit/navLinks.spec.js`.
  */
 
+import { t } from '@/i18n'
+
 /**
  * @param {object}  o
  * @param {string}  o.path              current `route.path`
@@ -27,19 +29,19 @@ export function buildNavLinks({ path = '/', hasAnyEnterprise = false, opsCount =
   const links = [
     {
       id: 'dashboard',
-      label: 'Dashboard',
+      label: t('nav.dashboard'),
       to: '/',
       // trinity-enterprise#260 — the Agents entry is gone (the page is now the
       // Dashboard's List mode), so Dashboard inherits the agent-detail
       // highlight and /agents/:name lights this up.
       active: path === '/' || path.startsWith('/agents'),
     },
-    { id: 'library', label: 'Library', to: '/library', active: path.startsWith('/library') },
+    { id: 'library', label: t('nav.library'), to: '/library', active: path.startsWith('/library') },
     {
       // #1109 — one Operations entry replaces the former Health / Ops /
       // Executions links, carrying one unified badge.
       id: 'operations',
-      label: 'Operations',
+      label: t('nav.operations'),
       to: '/operations',
       active: path === '/operations',
       badge: opsCount > 0 ? (opsCount > 99 ? '99+' : String(opsCount)) : null,
@@ -47,13 +49,13 @@ export function buildNavLinks({ path = '/', hasAnyEnterprise = false, opsCount =
     },
     // Settings is visible to ALL authenticated users (#302) — a non-admin sees
     // only the MCP Keys tab inside it.
-    { id: 'settings', label: 'Settings', to: '/settings', active: path === '/settings' },
+    { id: 'settings', label: t('nav.settings'), to: '/settings', active: path === '/settings' },
     {
       // ent#456 — a new tab, because the Workspace is a place you go and stay.
       // `target` is enough: Vue Router's guardEvent declines to intercept a
       // _blank click, so the link still resolves its href.
       id: 'workspace',
-      label: 'Workspace',
+      label: t('nav.workspace'),
       to: '/workspace',
       target: '_blank',
       rel: 'noopener',
@@ -65,7 +67,7 @@ export function buildNavLinks({ path = '/', hasAnyEnterprise = false, opsCount =
     // builds have an empty feature list, so this link is absent entirely.
     links.push({
       id: 'enterprise',
-      label: 'Enterprise',
+      label: t('nav.enterprise'),
       to: '/enterprise',
       active: path.startsWith('/enterprise'),
       pill: 'PRO',
@@ -76,7 +78,7 @@ export function buildNavLinks({ path = '/', hasAnyEnterprise = false, opsCount =
 
 /** The counted overflow trigger label — the design contract's "N more". */
 export function moreLabel(hiddenCount) {
-  return hiddenCount > 0 ? `${hiddenCount} more` : 'More'
+  return hiddenCount > 0 ? t('common.moreCount', { count: hiddenCount }) : t('common.more')
 }
 
 /**

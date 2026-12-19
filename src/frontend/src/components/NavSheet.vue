@@ -44,11 +44,11 @@
     @close="open = false"
   >
     <div class="flex items-center justify-between px-4 pt-3 pb-1">
-      <h2 id="nav-sheet-title" class="text-base font-semibold text-gray-900 dark:text-white">Navigation</h2>
+      <h2 id="nav-sheet-title" class="text-base font-semibold text-gray-900 dark:text-white">{{ t('nav.navigation') }}</h2>
       <button
         type="button"
         class="-mr-2 inline-flex h-11 w-11 items-center justify-center rounded-lg text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-action-primary-500"
-        aria-label="Close navigation"
+        :aria-label="t('nav.closeNavigation')"
         @click="open = false"
       >
         <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -59,7 +59,7 @@
     <!-- The bottom inset clears the home indicator when the page runs
          edge-to-edge (a standalone PWA, `viewport-fit=cover`); in a normal
          browser tab it is 0 and only the 8px remains. -->
-    <nav aria-label="Pages" class="px-2 pb-[calc(env(safe-area-inset-bottom,0px)+0.5rem)]">
+    <nav :aria-label="t('nav.pages')" class="px-2 pb-[calc(env(safe-area-inset-bottom,0px)+0.5rem)]">
       <router-link
         v-for="link in links"
         :key="link.id"
@@ -82,7 +82,7 @@
             v-if="link.target === '_blank'"
             class="h-4 w-4 text-gray-400 dark:text-gray-500"
             fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"
-            aria-label="opens in a new tab" role="img"
+            :aria-label="t('common.opensInNewTab')" role="img"
           >
             <path stroke-linecap="round" stroke-linejoin="round" d="M14 5h5v5M19 5l-8 8M10 5H6a1 1 0 00-1 1v12a1 1 0 001 1h12a1 1 0 001-1v-4" />
           </svg>
@@ -106,7 +106,10 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import BaseModal from './base/BaseModal.vue'
+import { useI18n } from '@/i18n'
 import { menuBadge } from '../utils/navLinks'
+
+const { t } = useI18n()
 
 const props = defineProps({
   // `buildNavLinks(...)` output — the row's own link set.
@@ -116,7 +119,7 @@ const props = defineProps({
 const open = ref(false)
 const badge = computed(() => menuBadge(props.links))
 const triggerLabel = computed(() =>
-  badge.value ? `Open navigation, ${badge.value.text} pending in Operations` : 'Open navigation'
+  badge.value ? t('nav.openNavigationWithCount', { count: badge.value.text }) : t('nav.openNavigation')
 )
 
 // Any navigation closes the sheet, including Back.

@@ -27,7 +27,7 @@
     >
       <!-- Page Header -->
       <div class="mb-6">
-        <h1 class="text-2xl font-bold text-gray-900 dark:text-white">Operations</h1>
+        <h1 class="text-2xl font-bold text-gray-900 dark:text-white">{{ t('operations.title') }}</h1>
         <p class="mt-1 text-sm text-gray-500 dark:text-gray-400" data-testid="ops-subtitle">
           {{ subtitle }}
         </p>
@@ -69,7 +69,7 @@
             class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-status-urgent-700 dark:text-status-urgent-300 hover:text-status-urgent-800 dark:hover:text-status-urgent-200 rounded-md hover:bg-status-urgent-50 dark:hover:bg-status-urgent-900/20 transition-colors disabled:opacity-50 whitespace-nowrap"
             data-testid="ops-cancel-closed"
           >
-            Cancel {{ closedByFilerIds.length }} closed by {{ closedByFilerIds.length === 1 ? 'the agent' : 'agents' }}
+            {{ t('operations.cancelClosedButton', { count: closedByFilerIds.length }) }}
           </button>
           <!-- Clear All (#1017) — hidden when the active tab has nothing to clear -->
           <button
@@ -82,14 +82,14 @@
             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
             </svg>
-            Clear All
+            {{ t('common.clearAll') }}
           </button>
           <button
             v-if="isOperatorTab"
             @click="refresh"
             :disabled="operatorQueueStore.loading"
             class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300 rounded-md hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors disabled:opacity-50"
-            title="Refresh"
+            :title="t('common.refresh')"
           >
             <svg
               class="w-3.5 h-3.5"
@@ -98,7 +98,7 @@
             >
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
             </svg>
-            Refresh
+            {{ t('common.refresh') }}
           </button>
         </div>
       </div>
@@ -112,7 +112,7 @@
         <InlineError
           v-if="queueRefreshFailed"
           class="mb-3"
-          message="Couldn't refresh the queue — showing the last items that loaded."
+          :message="t('operations.staleRefreshMessage')"
           :detail="staleQueueError"
           retryable
           @retry="operatorQueueStore.fetchItems"
@@ -122,7 +122,7 @@
         <!-- #3451: the region wraps the whole state chain, so a poll that keeps
              the feed keeps this node and the operator's place in it. The inset
              leaves room for an expanded card's ring and shadow. -->
-        <BoundedRegion label="Items that need a response" data-testid="ops-list-region" class="-mx-1 px-1 py-1">
+        <BoundedRegion :label="t('operations.needsResponseRegion')" data-testid="ops-list-region" class="-mx-1 px-1 py-1">
           <!-- Loading state (#1926) — before the first poll returns we do NOT
                know the queue is empty; claiming "All caught up" is optimistic
                success (principle 15). -->
@@ -143,14 +143,14 @@
                 <div class="h-3 w-2/3 rounded bg-gray-100 dark:bg-gray-800/60"></div>
               </div>
             </div>
-            <span class="sr-only">Checking the queue…</span>
+            <span class="sr-only">{{ t('operations.checkingQueueSr') }}</span>
           </div>
 
           <!-- Failed state (#1926) -->
           <LoadFailed
             v-else-if="queueLoadFailed"
-            title="Couldn't load the queue"
-            message="We can't tell whether your agents need you. Check your connection and try again."
+            :title="t('operations.queueLoadFailedTitle')"
+            :message="t('operations.queueLoadFailedMessage')"
             :detail="operatorQueueStore.error"
             :retrying="operatorQueueStore.loading"
             @retry="operatorQueueStore.fetchItems"
@@ -163,8 +163,8 @@
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
               </svg>
             </div>
-            <h3 class="text-lg font-medium text-gray-900 dark:text-white">All caught up</h3>
-            <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">Your agents are working independently. Nice.</p>
+            <h3 class="text-lg font-medium text-gray-900 dark:text-white">{{ t('operations.allCaughtUpTitle') }}</h3>
+            <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ t('operations.allCaughtUpMessage') }}</p>
           </div>
 
           <!-- Card feed -->
@@ -200,22 +200,22 @@
 
       <!-- Resolved Items Tab (narrow card feed) -->
       <div v-if="activeTab === 'resolved'" class="max-w-3xl mx-auto w-full grow basis-0 flex flex-col">
-        <BoundedRegion label="Resolved items" data-testid="ops-list-region" class="-mx-1 px-1 py-1">
+        <BoundedRegion :label="t('operations.resolvedRegion')" data-testid="ops-list-region" class="-mx-1 px-1 py-1">
           <div v-if="queueFirstLoad" class="text-center py-16" aria-busy="true">
-            <p class="text-sm text-gray-500 dark:text-gray-400">Loading resolved items…</p>
+            <p class="text-sm text-gray-500 dark:text-gray-400">{{ t('operations.loadingResolved') }}</p>
           </div>
 
           <LoadFailed
             v-else-if="queueLoadFailed"
-            title="Couldn't load resolved items"
-            message="The queue didn't load. Check your connection and try again."
+            :title="t('operations.resolvedLoadFailedTitle')"
+            :message="t('operations.resolvedLoadFailedMessage')"
             :detail="operatorQueueStore.error"
             :retrying="operatorQueueStore.loading"
             @retry="operatorQueueStore.fetchItems"
           />
 
           <div v-else-if="operatorQueueStore.resolvedItems.length === 0" class="text-center py-16">
-            <p class="text-sm text-gray-500 dark:text-gray-400">No resolved items yet</p>
+            <p class="text-sm text-gray-500 dark:text-gray-400">{{ t('operations.noResolvedYet') }}</p>
           </div>
 
           <div v-else class="space-y-2">
@@ -234,7 +234,7 @@
       :visible="showClearConfirm"
       :title="clearConfirmTitle"
       :message="clearConfirmMessage"
-      confirm-text="Clear All"
+      :confirm-text="t('common.clearAll')"
       variant="danger"
       @confirm="confirmClearAll"
       @cancel="showClearConfirm = false"
@@ -247,6 +247,7 @@
 import OverflowTabs from '../components/OverflowTabs.vue'
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from '../i18n'
 import NavBar from '../components/NavBar.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import QueueCard from '../components/operator/QueueCard.vue'
@@ -266,6 +267,7 @@ import { pendingResponsesPhrase, resolvedPhrase } from '../utils/operatorQueueRe
 
 const route = useRoute()
 const router = useRouter()
+const { t } = useI18n()
 const operatorQueueStore = useOperatorQueueStore()
 const notificationsStore = useNotificationsStore()
 const agentsStore = useAgentsStore()
@@ -327,10 +329,10 @@ const isBoundedTab = computed(() => BOUNDED_TABS.includes(activeTab.value))
 
 const subtitle = computed(() => {
   if (activeTab.value === 'health') {
-    return 'Fleet-wide health status and alerts'
+    return t('operations.subtitleHealth')
   }
   if (activeTab.value === 'executions') {
-    return 'All task runs across your fleet'
+    return t('operations.subtitleExecutions')
   }
   // #3302: the Resolved list is a window; its subtitle states the total
   // (design-system principle 28).
@@ -347,7 +349,7 @@ const subtitle = computed(() => {
   const total = queueCount + notifCount
 
   if (total === 0) {
-    return 'All clear — your agents are working independently'
+    return t('operations.subtitleAllClear')
   }
 
   const parts = []
@@ -359,7 +361,7 @@ const subtitle = computed(() => {
       exact: operatorQueueStore.pendingCountExact,
     }))
   }
-  if (notifCount > 0) parts.push(`${notifCount} ${notifCount === 1 ? 'notification' : 'notifications'}`)
+  if (notifCount > 0) parts.push(t('operations.notificationCount', { count: notifCount }))
   return parts.join(', ')
 })
 
@@ -369,12 +371,12 @@ const subtitle = computed(() => {
 // Badges are the live pending counts; OverflowTabs measures them, so a count
 // appearing does not make the strip overflow one tab too late.
 const visibleTabs = computed(() => [
-  { id: 'needs-response', label: 'Needs Response', badge: operatorQueueStore.pendingCount || undefined },
-  { id: 'notifications', label: 'Notifications', badge: notificationsStore.pendingCount || undefined },
-  ...(isAdmin.value ? [{ id: 'health', label: 'Health' }] : []),
-  { id: 'executions', label: 'Executions' },
-  { id: 'reports', label: 'Reports' },
-  { id: 'resolved', label: 'Resolved' },
+  { id: 'needs-response', label: t('operations.tabs.needsResponse'), badge: operatorQueueStore.pendingCount || undefined },
+  { id: 'notifications', label: t('operations.tabs.notifications'), badge: notificationsStore.pendingCount || undefined },
+  ...(isAdmin.value ? [{ id: 'health', label: t('operations.tabs.health') }] : []),
+  { id: 'executions', label: t('operations.tabs.executions') },
+  { id: 'reports', label: t('operations.tabs.reports') },
+  { id: 'resolved', label: t('operations.tabs.resolved') },
 ])
 
 function switchTab(tab) {
@@ -401,8 +403,8 @@ const honestyCounts = computed(() => {
   const u = operatorQueueStore.undeliveredCount
   const c = operatorQueueStore.closedByFilerCount
   const parts = []
-  if (u > 0) parts.push(`${u} ${u === 1 ? 'item' : 'items'} whose answer or cancellation did not reach the agent`)
-  if (c > 0) parts.push(`${c} ${c === 1 ? 'item' : 'items'} closed by the agent, still shown here`)
+  if (u > 0) parts.push(t('operations.undeliveredItems', { count: u }))
+  if (c > 0) parts.push(t('operations.closedByAgentItems', { count: c }))
   return parts.join(' · ')
 })
 function askCancelClosed() {
@@ -426,28 +428,28 @@ const clearableCount = computed(() => {
 })
 
 const clearConfirmTitle = computed(() => {
-  if (clearMode.value === 'closed') return 'Cancel the items the agents closed?'
-  if (activeTab.value === 'needs-response') return 'Cancel all pending items?'
-  if (activeTab.value === 'notifications') return 'Dismiss all notifications?'
-  return 'Clear resolved items?'
+  if (clearMode.value === 'closed') return t('operations.confirmClosedTitle')
+  if (activeTab.value === 'needs-response') return t('operations.confirmPendingTitle')
+  if (activeTab.value === 'notifications') return t('operations.confirmNotificationsTitle')
+  return t('operations.confirmResolvedTitle')
 })
 
 const clearConfirmMessage = computed(() => {
   if (clearMode.value === 'closed') {
     const k = closedByFilerIds.value.length
-    return `This cancels ${k} pending ${k === 1 ? 'item' : 'items'} whose agent already closed ${k === 1 ? 'it' : 'them'} on its side. Nothing is sent to the agents; the items move to Resolved as cancelled. This affects all operators of these agents.`
+    return t('operations.confirmClosedMessage', { count: k })
   }
   const n = clearableCount.value
   if (activeTab.value === 'needs-response') {
     // trinity-enterprise#611: only what the platform actually delivers — the
     // file flip reaches an agent's queue file while it runs (and when it next
     // starts), and only agents set to wake on their asks' endings get a turn.
-    return `This cancels ${n} pending ${n === 1 ? 'item' : 'items'} shown here. Each agent's queue file is marked cancelled — it reads that on its next turn — and running agents set to wake when their asks end are woken now, one turn per agent, billed to you. This affects all operators of these agents.`
+    return t('operations.confirmPendingMessage', { count: n })
   }
   if (activeTab.value === 'notifications') {
-    return 'This dismisses every non-dismissed notification from your accessible agents — including any not shown by the current filters — for all operators of these agents.'
+    return t('operations.confirmNotificationsMessage')
   }
-  return `This permanently deletes ${n === 1 ? 'this resolved item' : 'the resolved items'} for all operators of these agents. Items still awaiting agent confirmation are kept.`
+  return t('operations.confirmResolvedMessage', { count: n })
 })
 
 async function confirmClearAll() {

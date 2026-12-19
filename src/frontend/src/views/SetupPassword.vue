@@ -5,6 +5,9 @@
   <div class="setup-root">
     <div class="aurora" aria-hidden="true"></div>
     <div class="grid-fade" aria-hidden="true"></div>
+    <div class="absolute top-4 right-4 z-20">
+      <LocaleSwitch tone="dark" />
+    </div>
 
     <div class="stage">
       <!-- LEFT: welcome + orbiting fleet constellation -->
@@ -19,29 +22,27 @@
           <div class="orbit o3"><span class="node green n-left"></span><span class="node indigo n-right"></span></div>
         </div>
 
-        <div class="eyebrow">Trinity · First-time setup</div>
-        <h1>Welcome to <span class="grad">Trinity</span></h1>
-        <p class="lede">The operating system for the AI-native company — open source, self-hosted, that you own. Let's create your admin account.</p>
+        <div class="eyebrow">{{ t('setup.eyebrow') }}</div>
+        <h1>{{ t('setup.welcomePrefix') }} <span class="grad">Trinity</span></h1>
+        <p class="lede">{{ t('setup.lede') }}</p>
         <div class="props">
-          <span><i></i> Governed</span>
-          <span><i></i> Auditable</span>
-          <span><i></i> Your infrastructure</span>
+          <span><i></i> {{ t('setup.propGoverned') }}</span>
+          <span><i></i> {{ t('setup.propAuditable') }}</span>
+          <span><i></i> {{ t('setup.propInfrastructure') }}</span>
         </div>
       </section>
 
       <!-- RIGHT: setup form -->
       <section class="formwrap">
         <div class="card">
-          <h2>Create your admin account</h2>
-          <p class="sub">{{ linkMode
-            ? 'Choose a password to finish setting up your instance.'
-            : 'This sets up the owner of this Trinity instance.' }}</p>
+          <h2>{{ t('setup.cardTitle') }}</h2>
+          <p class="sub">{{ linkMode ? t('setup.cardSubLink') : t('setup.cardSubDefault') }}</p>
 
           <!-- trinity-enterprise#1312: a setup link that cannot be used names
                the next step instead of showing a form that would be refused. -->
           <div v-if="linkProblem" class="linkproblem" data-testid="setup-link-problem" role="alert">
             <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/></svg>
-            <span>{{ LINK_PROBLEM_TEXT[linkProblem] }}</span>
+            <span>{{ linkProblemText }}</span>
           </div>
 
           <form v-else @submit.prevent="handleSubmit" novalidate>
@@ -50,8 +51,8 @@
                  code instead (trinity-enterprise#1312). -->
             <div v-if="claimRequired && !linkMode" class="field">
               <div class="labrow">
-                <label for="instanceId">EC2 instance ID <span class="req">*</span></label>
-                <span v-if="claimCode.trim() && !claimValid" class="match bad">Format: i-0abc123…</span>
+                <label for="instanceId">{{ t('setup.instanceIdLabel') }} <span class="req">*</span></label>
+                <span v-if="claimCode.trim() && !claimValid" class="match bad">{{ t('setup.instanceIdFormat') }}</span>
               </div>
               <div class="ipt">
                 <input
@@ -67,14 +68,14 @@
                 />
               </div>
               <p class="hint">
-                EC2 console → Instances → Instance ID.
-                <a :href="EC2_INSTANCES_URL" target="_blank" rel="noopener noreferrer">Open EC2</a>
+                {{ t('setup.instanceIdHint') }}
+                <a :href="EC2_INSTANCES_URL" target="_blank" rel="noopener noreferrer">{{ t('setup.openEc2') }}</a>
               </p>
             </div>
 
             <!-- Admin email (required; optional on an instance-ID claim, #3004) -->
             <div class="field">
-              <label for="adminEmail">Admin email <span v-if="claimRequired && !linkMode" class="opt">(optional)</span><span v-else class="req">*</span></label>
+              <label for="adminEmail">{{ t('setup.adminEmailLabel') }} <span v-if="claimRequired && !linkMode" class="opt">{{ t('common.optional') }}</span><span v-else class="req">*</span></label>
               <div class="ipt">
                 <input
                   type="email"
@@ -83,20 +84,20 @@
                   :disabled="loading"
                   :readonly="emailLocked"
                   :aria-readonly="emailLocked ? 'true' : undefined"
-                  placeholder="you@company.com"
+                  :placeholder="t('setup.adminEmailPlaceholder')"
                   autocomplete="email"
                   :required="!claimRequired || linkMode"
                 />
               </div>
               <p class="hint">{{ claimRequired && !linkMode
-                ? "Leave blank to sign in as admin."
-                : "You'll sign in with this email and your password." }}</p>
+                ? t('setup.adminEmailHintOptional')
+                : t('setup.adminEmailHintDefault') }}</p>
             </div>
 
             <!-- Password -->
             <div class="field">
               <div class="labrow">
-                <label for="password">Password <span class="req">*</span></label>
+                <label for="password">{{ t('setup.passwordLabel') }} <span class="req">*</span></label>
                 <b v-if="password" class="strength" :style="{ color: strengthColor }">{{ passwordStrengthText }}</b>
               </div>
               <div class="ipt">
@@ -105,7 +106,7 @@
                   id="password"
                   v-model="password"
                   :disabled="loading"
-                  placeholder="Enter password (12+ characters)"
+                  :placeholder="t('setup.passwordPlaceholder')"
                   autocomplete="new-password"
                   required
                   minlength="12"
@@ -118,7 +119,7 @@
 
               <div class="meter"><i :style="{ width: `${passwordStrength * 20}%`, background: strengthColor }"></i></div>
                 <div class="reqs">
-                  <div v-for="req in passwordRequirements" :key="req.label" :class="{ met: req.met }">
+                  <div v-for="req in passwordRequirements" :key="req.key" :class="{ met: req.met }">
                     <svg v-if="req.met" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
                     <svg v-else fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-width="2"/></svg>
                     {{ req.label }}
@@ -129,11 +130,11 @@
             <!-- Confirm password -->
             <div class="field">
               <div class="labrow">
-                <label for="confirmPassword">Confirm password <span class="req">*</span></label>
+                <label for="confirmPassword">{{ t('setup.confirmPasswordLabel') }} <span class="req">*</span></label>
                 <span v-if="password && confirmPassword" class="match" :class="{ bad: !passwordsMatch }">
                 <svg v-if="passwordsMatch" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
                 <svg v-else fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
-                {{ passwordsMatch ? 'Passwords match' : 'Passwords do not match' }}
+                {{ passwordsMatch ? t('setup.passwordsMatch') : t('setup.passwordsDoNotMatch') }}
                 </span>
               </div>
               <div class="ipt">
@@ -142,7 +143,7 @@
                   id="confirmPassword"
                   v-model="confirmPassword"
                   :disabled="loading"
-                  placeholder="Confirm your password"
+                  :placeholder="t('setup.confirmPasswordPlaceholder')"
                   autocomplete="new-password"
                   required
                   minlength="12"
@@ -158,17 +159,17 @@
 
             <!-- Company / organization (optional) -->
             <div class="field">
-              <label for="company">Company / organization <span class="opt">(optional)</span></label>
+              <label for="company">{{ t('setup.companyLabel') }} <span class="opt">{{ t('common.optional') }}</span></label>
               <div class="ipt">
-                <input type="text" id="company" v-model="company" :disabled="loading" placeholder="Acme Inc." autocomplete="organization" />
+                <input type="text" id="company" v-model="company" :disabled="loading" :placeholder="t('setup.companyPlaceholder')" autocomplete="organization" />
               </div>
             </div>
 
             <!-- Updates opt-in -->
             <div class="checkrow">
               <input id="consentUpdates" type="checkbox" v-model="consentUpdates" :disabled="loading || (claimRequired && !email.trim())" />
-              <label for="consentUpdates">Occasionally email me important security &amp; product updates.
-                <small>Sends your email{{ company ? ' + company' : '' }} to ability.ai — nothing else. Skippable; disable via env on air-gapped installs.</small>
+              <label for="consentUpdates">{{ t('setup.updatesLabel') }}
+                <small>{{ company ? t('setup.updatesHintWithCompany') : t('setup.updatesHint') }}</small>
               </label>
             </div>
 
@@ -176,26 +177,26 @@
                  instance on an emailed setup link only. None offered (404) →
                  nothing here. -->
             <div v-if="termsState === 'unavailable'" class="terms-unavailable" data-testid="registration-terms-unavailable" role="alert">
-              <span>The terms could not be loaded.</span>
-              <button type="button" class="terms-retry" @click="loadTerms">Retry</button>
+              <span>{{ t('setup.termsUnavailable') }}</span>
+              <button type="button" class="terms-retry" @click="loadTerms">{{ t('common.retry') }}</button>
             </div>
             <div v-else-if="termsState === 'ready'" class="terms" data-testid="registration-terms">
-              <h3 class="terms-title">{{ terms.title || 'Terms' }}</h3>
+              <h3 class="terms-title">{{ terms.title || t('setup.termsDefaultTitle') }}</h3>
               <!-- eslint-disable-next-line vue/no-v-html -- sanitized by renderMarkdown (DOMPurify, H-005) -->
-              <div v-if="termsHtml" class="terms-text" data-testid="registration-terms-text" tabindex="0" role="region" :aria-label="terms.title || 'Terms'" v-html="termsHtml"></div>
-              <a v-if="termsLink" class="terms-link" :href="termsLink" target="_blank" rel="noopener noreferrer">Read the full terms</a>
+              <div v-if="termsHtml" class="terms-text" data-testid="registration-terms-text" tabindex="0" role="region" :aria-label="terms.title || t('setup.termsDefaultTitle')" v-html="termsHtml"></div>
+              <a v-if="termsLink" class="terms-link" :href="termsLink" target="_blank" rel="noopener noreferrer">{{ t('setup.readFullTerms') }}</a>
               <p v-if="termsNotice" class="terms-notice" role="status">{{ termsNotice }}</p>
               <div class="checkrow">
                 <input id="acceptRegistrationTerms" type="checkbox" v-model="termsAccepted" :disabled="loading" required />
-                <label for="acceptRegistrationTerms">I have read and accept the {{ terms.title || 'terms' }}.</label>
+                <label for="acceptRegistrationTerms">{{ t('setup.acceptTermsLabel', { title: terms.title || t('setup.termsDefaultTitleLower') }) }}</label>
               </div>
             </div>
 
             <!-- trinity-enterprise#1510: the tick sits under the terms, out of sight on a small screen; say what the button waits for. -->
-            <p v-if="waitsForTick" id="setup-submit-waits-for" class="terms-notice" data-testid="setup-submit-waits-for">To continue, tick “I have read and accept the {{ terms.title || 'terms' }}.” under the terms above.</p>
+            <p v-if="waitsForTick" id="setup-submit-waits-for" class="terms-notice" data-testid="setup-submit-waits-for">{{ t('setup.waitsForTick', { title: terms.title || t('setup.termsDefaultTitleLower') }) }}</p>
             <button class="cta" type="submit" :disabled="!isValid || loading" :aria-describedby="waitsForTick ? 'setup-submit-waits-for' : undefined">
               <svg v-if="loading" class="spin" fill="none" viewBox="0 0 24 24"><circle class="o25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="o75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
-              {{ loading ? 'Creating account…' : 'Create admin account & continue →' }}
+              {{ loading ? t('setup.creatingAccount') : t('setup.createAndContinue') }}
             </button>
 
             <!-- Error: takes the note's one-line slot, so nothing above moves -->
@@ -205,9 +206,9 @@
             </div>
             <div v-else class="secnote">
               <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
-              Available only until your admin account is created.
+              {{ t('setup.availableUntilCreated') }}
             </div>
-            <p class="footnote">Prefer the classic login? Sign in as <code>admin</code> with this password anytime.</p>
+            <p class="footnote">{{ t('setup.classicLoginPrefix') }} <code>admin</code> {{ t('setup.classicLoginSuffix') }}</p>
           </form>
         </div>
       </section>
@@ -223,8 +224,11 @@ import { clearSetupCache, getSetupClaimRequired } from '../router'
 import { useAuthStore } from '../stores/auth'
 import { readSetupLink, LINK_CLAIM_RE, SETUP_LINK_FLAG } from '../utils/setupLink'
 import TrinityMark from '../components/TrinityMark.vue'
+import LocaleSwitch from '../components/LocaleSwitch.vue'
+import { useI18n } from '@/i18n'
 import { renderMarkdown } from '../utils/markdown'
 
+const { t } = useI18n()
 const router = useRouter()
 const route = useRoute()
 const authStore = useAuthStore()
@@ -256,18 +260,19 @@ const linkProblem = computed(() => {
   if (!link.present) return 'reopen'
   return LINK_CLAIM_RE.test(link.claim) ? null : 'incomplete'
 })
-const LINK_PROBLEM_TEXT = {
-  refused: "This setup link isn't valid any more. Open the latest link from your email, or ask for a new one.",
-  incomplete: 'This setup link is incomplete. Open the latest link from your email, or ask for a new one.',
-  reopen: 'To finish setting up, open the link from your email again.',
+const LINK_PROBLEM_KEYS = {
+  refused: 'setup.linkRefused',
+  incomplete: 'setup.linkIncomplete',
+  reopen: 'setup.linkReopen',
 }
+const linkProblemText = computed(() => (linkProblem.value ? t(LINK_PROBLEM_KEYS[linkProblem.value]) : ''))
 onMounted(async () => {
   if (claimMode.value !== undefined) return
   try {
     const { data } = await axios.get('/api/setup/status')
     claimMode.value = data?.claim_required ?? null
   } catch {
-    error.value = 'Could not reach this server to load setup. Check your connection and reload the page.'
+    error.value = t('setup.loadError')
   }
 })
 const EC2_INSTANCES_URL = 'https://console.aws.amazon.com/ec2/home#Instances:'
@@ -299,11 +304,11 @@ const passwordsMatch = computed(() => password.value === confirmPassword.value)
 const passwordRequirements = computed(() => {
   const p = password.value
   return [
-    { label: '12+ characters', met: p.length >= 12 },
-    { label: 'Uppercase', met: /[A-Z]/.test(p) },
-    { label: 'Lowercase', met: /[a-z]/.test(p) },
-    { label: 'Number', met: /[0-9]/.test(p) },
-    { label: 'Symbol', met: /[^A-Za-z0-9]/.test(p) },
+    { key: 'length', label: t('setup.reqLength'), met: p.length >= 12 },
+    { key: 'upper', label: t('setup.reqUpper'), met: /[A-Z]/.test(p) },
+    { key: 'lower', label: t('setup.reqLower'), met: /[a-z]/.test(p) },
+    { key: 'number', label: t('setup.reqNumber'), met: /[0-9]/.test(p) },
+    { key: 'symbol', label: t('setup.reqSymbol'), met: /[^A-Za-z0-9]/.test(p) },
   ]
 })
 
@@ -314,9 +319,16 @@ const passwordStrength = computed(() => passwordRequirements.value.filter(r => r
 // label names it.
 const passwordStrengthText = computed(() => {
   const unmet = passwordRequirements.value.filter(r => !r.met)
-  if (unmet.length === 1) return `Needs ${unmet[0].label}`
-  const texts = ['Very Weak', 'Weak', 'Fair', 'Good', 'Good', 'Excellent']
-  return texts[passwordStrength.value] || 'Very Weak'
+  if (unmet.length === 1) return t('setup.needsRequirement', { requirement: unmet[0].label })
+  const keys = [
+    'setup.strengthVeryWeak',
+    'setup.strengthWeak',
+    'setup.strengthFair',
+    'setup.strengthGood',
+    'setup.strengthGood',
+    'setup.strengthExcellent',
+  ]
+  return t(keys[passwordStrength.value] || 'setup.strengthVeryWeak')
 })
 
 const strengthColor = computed(() => {
@@ -412,10 +424,10 @@ async function handleSubmit() {
     const code = e.response?.data?.detail?.code
     if (code === 'registration_terms_changed') {
       await loadTerms()
-      termsNotice.value = 'The terms have changed since you opened this page. Please read and accept the current version.'
+      termsNotice.value = t('setup.termsChangedNotice')
     } else if (code === 'registration_terms_required') {
       termsAccepted.value = false
-      error.value = 'Please accept the terms to continue.'
+      error.value = t('setup.termsRequiredError')
     } else if (code === 'registration_terms_unavailable') {
       terms.value = null
       termsAccepted.value = false
@@ -426,14 +438,14 @@ async function handleSubmit() {
       if (linkMode.value) linkRefused.value = true
       else error.value = CLAIM_MISMATCH
     } else if (e.response?.status === 403 && linkMode.value) {
-      error.value = 'This instance is already set up.'
+      error.value = t('setup.alreadySetUp')
       router.push({ path: '/login', query: { notice: 'setup-complete' } })
     } else if (e.response?.status === 403) {
       // Setup already completed — endpoint self-disabled. Send them to login.
-      error.value = 'Setup has already been completed.'
+      error.value = t('setup.alreadyCompleted')
       setTimeout(() => router.push('/login'), 2000)
     } else {
-      error.value = e.response?.data?.detail || 'Failed to create the admin account. Please try again.'
+      error.value = e.response?.data?.detail || t('setup.createFailed')
     }
   } finally {
     loading.value = false

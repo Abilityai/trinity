@@ -28,6 +28,8 @@
 // trinity-enterprise#887/#888/#890/#891 (trinity#966): the tabs whose
 // configuration moved into the Settings home alias to `settings`; the pane
 // each one lands on is `LEGACY_TAB_SECTIONS` in `utils/agentSettings.js`.
+import { t } from '../i18n'
+
 export const TAB_ALIASES = Object.freeze({
   guardrails: 'settings',
   playbooks: 'skills',
@@ -48,9 +50,9 @@ export function buildTabs({
 
   // Primary tabs - most frequently used. Overview leads (#1107).
   const tabs = [
-    { id: 'overview', label: 'Overview' },
-    { id: 'tasks', label: 'Tasks' },
-    { id: 'chat', label: 'Chat' }
+    { id: 'overview', label: t('agentTabs.overview') },
+    { id: 'tasks', label: t('agentTabs.tasks') },
+    { id: 'chat', label: t('agentTabs.chat') }
   ]
 
   // #1112 collapsed the Session tab into the Chat tab above; ent#358 retired
@@ -70,51 +72,51 @@ export function buildTabs({
   // Dashboard tab is where metrics are declared from the UI — hiding it until
   // one exists would hide the only door to the first one.
   if (hasDashboardFlag || hasDeclaredMetrics || (canShare && !isSystem)) {
-    tabs.push({ id: 'dashboard', label: 'Dashboard' })
+    tabs.push({ id: 'dashboard', label: t('agentTabs.dashboard') })
   }
 
   // Brain Orb tab (#58) — platform flag AND per-agent capability. Selecting it
   // navigates to the dedicated /agents/:name/brain route (handled by a watcher).
   if (brainOrbVisible) {
-    tabs.push({ id: 'brain', label: 'Brain' })
+    tabs.push({ id: 'brain', label: t('agentTabs.brain') })
   }
 
   tabs.push(
-    { id: 'reports', label: 'Reports' },  // #918 agent-published reports
+    { id: 'reports', label: t('agentTabs.reports') },  // #918 agent-published reports
     // ent#438 — the canvas is Reports' living sibling: same agent output,
     // one surface kept current instead of a record that accumulates. Next
     // to it deliberately, so the choice is visible where it is made.
-    { id: 'canvas', label: 'Canvas' },
-    { id: 'schedules', label: 'Schedules' },
-    { id: 'loops', label: 'Loops' },
+    { id: 'canvas', label: t('agentTabs.canvas') },
+    { id: 'schedules', label: t('agentTabs.schedules') },
+    { id: 'loops', label: t('agentTabs.loops') },
     // trinity-enterprise#754: ONE Skills tab — the agent's own skills and the
     // library's, with Run and Requires approval — in the slot the Playbooks
     // tab held, visible to everyone with access (the system agent included).
     // The management controls inside it are role-gated, not the tab.
-    { id: 'skills', label: 'Skills' },
+    { id: 'skills', label: t('agentTabs.skills') },
     // trinity-enterprise#888: Credentials is a section of Settings › Storage.
-    { id: 'nevermined', label: 'Payments' }
+    { id: 'nevermined', label: t('agentTabs.payments') }
   )
 
   // Access control tabs - hide for system agent (system agent has full access).
   // trinity-enterprise#891: the Access tab is Settings › People now.
   if (canShare && !isSystem) {
-    tabs.push({ id: 'permissions', label: 'Permissions' })
+    tabs.push({ id: 'permissions', label: t('agentTabs.permissions') })
   }
 
   // A2A tab (trinity-enterprise#158) — owner-only, non-system, and only when the
   // enterprise A2A module is entitled (never a blank tab in OSS/unentitled).
   if (a2aVisible && canShare && !isSystem) {
-    tabs.push({ id: 'a2a', label: 'A2A' })
+    tabs.push({ id: 'a2a', label: t('agentTabs.a2a') })
   }
 
   // Git and Files tabs together
   if (gitSync) {
-    tabs.push({ id: 'git', label: 'Git' })
+    tabs.push({ id: 'git', label: t('agentTabs.git') })
   }
   // DEPRECATED: Terminal tab hidden for all users (candidate for removal)
   // tabs.push({ id: 'terminal', label: 'Terminal' })
-  tabs.push({ id: 'files', label: 'Files' })
+  tabs.push({ id: 'files', label: t('agentTabs.files') })
 
   // Settings — the one configuration home, last on the strip
   // (trinity-enterprise#887, trinity#966). Owner-only, as the Settings tab has
@@ -122,7 +124,7 @@ export function buildTabs({
   // decided by `settingsSections()` in `utils/agentSettings.js` (General and
   // Guardrails). Folders (→ Storage) and Info (→ General) are panes now.
   if (canShare) {
-    tabs.push({ id: 'settings', label: 'Settings' })
+    tabs.push({ id: 'settings', label: t('agentTabs.settings') })
   }
 
   return tabs
