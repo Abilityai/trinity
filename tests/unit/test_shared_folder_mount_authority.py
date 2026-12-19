@@ -613,6 +613,23 @@ def test_the_read_only_answer_comes_before_the_image_check(files_rules, verb):
 
 
 @pytest.mark.parametrize("verb", _VERBS)
+@pytest.mark.parametrize("tier", ["owner", "share", "key"])
+def test_a_change_inside_a_read_only_folder_gets_the_read_only_answer_before_the_agents_own_rules(
+    files_rules, verb, tier
+):
+    """Nobody can change a file there, whoever asks, so the answer says so and
+    leaves no audit row, like the running check. The agent server's own rules
+    (here: a folder the agent runs scripts from) are not reached."""
+    files_rules.tier = tier
+    files_rules.mounts = {IN_PATH: False}
+    files_rules.agent_answer = _Answer({"detail": {"code": "run_folder", "message": "no"}}, status_code=403)
+    status, detail = _answer_of(files_rules, verb, f"shared-in/{SOURCE}/tools/run.py")
+    assert (status, detail["code"]) == (409, "read_only_folder")
+    assert detail["message"] == files_rules.files._READ_ONLY_MESSAGE
+    assert files_rules.calls == [] and files_rules.audit == []
+
+
+@pytest.mark.parametrize("verb", _VERBS)
 @pytest.mark.parametrize("tier", ["owner", "share"])
 def test_the_agent_servers_own_refusals_still_pass_on_beside_a_read_only_folder(files_rules, verb, tier):
     files_rules.tier = tier
