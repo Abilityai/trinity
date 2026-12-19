@@ -28,10 +28,19 @@ from typing import NamedTuple, Optional
 from services.execution_envelope import TaskExecutionErrorCode
 
 
-def chat_trigger(x_source_agent: Optional[str], x_via_mcp: Optional[str]) -> str:
+def chat_trigger(
+    x_source_agent: Optional[str], x_via_mcp: Optional[str], *, connector_key: bool = False,
+) -> str:
     """``triggered_by`` of a ``POST /chat`` turn (#96, #3127): ``agent`` for
     agent-to-agent, ``mcp`` for a user's MCP call, ``chat`` otherwise. Admission
-    (pull routing) and the execution row read the same value."""
+    (pull routing), the skill gate and the execution row read the same value.
+
+    A connector key's turn is always ``mcp`` (#5227), with or without
+    ``X-Via-MCP``: its row names nobody, and ``mcp`` with nobody on it is a
+    visitor's turn, so the owner's visitor switch decides the shell for every
+    caller of the key."""
+    if connector_key:
+        return "mcp"
     if x_source_agent:
         return "agent"
     if x_via_mcp:

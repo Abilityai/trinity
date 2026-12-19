@@ -9,17 +9,19 @@ the request sends, and is rated as a visitor's: the shell follows the owner's
 `visitor_shell` switch, standing work is refused, the agent is not told the
 minting user is the caller, the gate's frozen request, the queued item and the
 `chat_started` audit row name no person, and each turn starts a fresh
-conversation instead of resuming the agent's chat.
+conversation.
 
-The owner's own session and own user-scoped key are unchanged: their turn
-records them, is rated as them, and continues the conversation.
+The owner's own session, own user-scoped key and own sign-in from an app are
+unchanged: their turn records them, is rated as them, and is not made a fresh
+conversation.
 
 Real database; the real `get_current_user` builds every principal from a real
 minted key or a real session token; the real `/chat` admission and row setup
 (`admit_chat_request`, `prepare_chat_execution`, `build_chat_payload`), the
 real turn-tier route and the real standing-work fence. The gate-entry harness
 (`test_ent751_gate_entries.world`) stubs the skill-gate map, the capacity
-manager and the agent dispatch.
+manager and the agent dispatch; the sign-in case stands in for the sign-in
+module only (`mcp_sign_in_gate.register_provider`).
 """
 from __future__ import annotations
 
@@ -50,13 +52,17 @@ from database import db  # noqa: E402
 from db_models import McpApiKeyCreate, UserCreate  # noqa: E402
 from dependencies import create_access_token, get_current_user  # noqa: E402
 from models import ChatMessageRequest  # noqa: E402
-from services import memory_subject  # noqa: E402
+from services import connector_service, mcp_sign_in_gate, memory_subject  # noqa: E402
 from services import turn_tier_service as T  # noqa: E402
 from services.platform_audit_service import PlatformAuditService  # noqa: E402
+from utils.sign_in_token import new_sign_in_token  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
 ADMIN, ADMIN_EMAIL = "c5227-admin", "admin-5227@example.com"
+SIGN_IN_SECRET = "c5227-internal-secret"
+SIGN_IN_GRANT = "5227" * 8
+SIGN_IN_ADDRESS = "https://trinity.example.com/mcp"
 TURN = "X-Trinity-Execution-Id"
 VISITOR = ("share", "visitor", None)
 HEADERS = pytest.mark.parametrize("via", ["true", None], ids=["mcp-header", "no-header"])
@@ -70,6 +76,8 @@ SWITCH = pytest.mark.parametrize("visitor_shell", [True, False], ids=["visitor_s
 
 @pytest.fixture
 def w(world, monkeypatch):
+    # The sign-in case: the MCP server's secret, which a sign-in token needs.
+    monkeypatch.setenv("INTERNAL_API_SECRET", SIGN_IN_SECRET)
     # The harness's owner is a Workspace-only account; the agent's own key would
     # meet the operator floor before the standing-work fence. An operator owner.
     _hrun("UPDATE users SET role = 'creator' WHERE username = :u", u=OWNER)
@@ -78,7 +86,8 @@ def w(world, monkeypatch):
     ids = {"owner": world.owner_id, "admin": db.get_user_by_username(ADMIN)["id"]}
     emails = {"owner": OWNER_EMAIL, "admin": ADMIN_EMAIL}
     agent_key = db.create_agent_mcp_api_key(FIN, OWNER).api_key
-    return SimpleNamespace(world=world, ids=ids, emails=emails, agent_key=agent_key)
+    yield SimpleNamespace(world=world, ids=ids, emails=emails, agent_key=agent_key)
+    mcp_sign_in_gate.clear_provider()
 
 
 _seen = []
@@ -92,10 +101,10 @@ def _chat_route(name: str, current_user=Depends(get_current_user)):
     return {}
 
 
-def _principal(token):
+def _principal(token, headers=None):
     _seen.clear()
     resp = TestClient(_auth_app).post(f"/api/agents/{FIN}/chat",
-                                      headers={"Authorization": f"Bearer {token}"})
+                                      headers={"Authorization": f"Bearer {token}", **(headers or {})})
     assert resp.status_code == 200, resp.text
     return _seen[-1]
 
@@ -116,6 +125,36 @@ def _owners_user_key(w):
     key = db.create_mcp_api_key(OWNER, McpApiKeyCreate(name="mine-5227")).api_key
     principal = _principal(key)
     assert principal.mcp_scope == "user"
+    return principal
+
+
+class _SignInModule:
+    """A stand-in for the sign-in module: the owner signed in from an app."""
+
+    def __init__(self, user_id):
+        self.signed_in = mcp_sign_in_gate.SignIn(
+            user_id=user_id, grant_id=SIGN_IN_GRANT, client_host="claude.ai",
+            resource=SIGN_IN_ADDRESS, permissions=frozenset({"agents:use"}))
+
+    def offer(self):
+        return [mcp_sign_in_gate.Address(SIGN_IN_ADDRESS)]
+
+    def resolve(self, _token):
+        return self.signed_in
+
+    def end_for_user(self, _user_id):
+        return 0
+
+
+def _owners_sign_in(w):
+    """The principal of the owner signed in from an app (trinity-enterprise#1752):
+    it uses the connector's four routes like a connector key, but it is a person."""
+    db.upsert_connector_config(FIN, enabled=True)
+    mcp_sign_in_gate.register_provider(_SignInModule(w.ids["owner"]))
+    principal = _principal(new_sign_in_token("access", SIGN_IN_GRANT),
+                           headers={"X-Internal-Secret": SIGN_IN_SECRET})
+    assert principal.mcp_scope == "oauth" and not principal.connector_agent
+    assert connector_service.is_connector_principal(principal)
     return principal
 
 
@@ -232,11 +271,13 @@ def test_while_it_runs_no_key_call_sets_up_a_schedule(w, schedules_client):
 # 5. The owner's own session and own key are unchanged (acceptance 3)
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("who", [_owners_session, _owners_user_key], ids=["session", "user-key"])
+@pytest.mark.parametrize("who", [_owners_session, _owners_user_key, _owners_sign_in],
+                         ids=["session", "user-key", "sign-in"])
 @HEADERS
 def test_the_owners_own_key_and_session_are_unchanged(w, who, via):
-    """Their turn records them, is rated as them, keeps the shell, and continues
-    the conversation: it is not isolated and its chat session is theirs."""
+    """Their turn records them, is rated as them and keeps the shell; it is not
+    made a fresh conversation and its chat session is theirs. A sign-in from an
+    app is told apart from a connector key although both use the same routes."""
     principal = who(w)
     ctx = _prepare(principal, via=via)
     row = db.get_execution(ctx.task_execution_id)
@@ -307,9 +348,10 @@ def test_the_gate_reads_the_key_and_freezes_nobody(w, monkeypatch, minter, via):
 # ---------------------------------------------------------------------------
 
 def test_a_connector_key_turn_keeps_no_shared_auto_memory(w):
-    run = _prepare(_connector(w)).task_execution_id
-    assert memory_subject.keeps_shared_auto_memory(
-        db.get_execution(run), OWNER_EMAIL, w.ids["owner"]) is False
+    """Neither Claude's auto-memory nor the agent's shared retrieval memory."""
+    row = db.get_execution(_prepare(_connector(w)).task_execution_id)
+    assert memory_subject.keeps_shared_auto_memory(row, OWNER_EMAIL, w.ids["owner"]) is False
+    assert memory_subject.shared_memory_turn(row) == (False, None)
 
 
 # ---------------------------------------------------------------------------
@@ -318,7 +360,7 @@ def test_a_connector_key_turn_keeps_no_shared_auto_memory(w):
 
 @HEADERS
 def test_a_connector_key_turn_starts_a_fresh_conversation(w, via):
-    """Not the agent's chat conversation, which holds the owner's own turns."""
+    """The turn is isolated, so it continues no earlier conversation."""
     principal = _connector(w)
     ctx = _prepare(principal, via=via)
     assert ctx.isolated_session is True

@@ -220,7 +220,9 @@ async def prepare_chat_execution(
     # Create execution record for ALL chat calls (user, MCP, and agent-to-agent)
     # This ensures every execution appears in the Tasks tab for unified tracking (#96)
     task_execution_id = None
-    triggered_by = chat_trigger(x_source_agent, x_via_mcp)
+    # #5227: a connector key's turn names nobody and is always `mcp`.
+    connector_key = turn_tier_service.is_connector_key(current_user)
+    triggered_by = chat_trigger(x_source_agent, x_via_mcp, connector_key=connector_key)
     # Look up subscription for this agent (best-effort, for usage tracking SUB-004)
     # We fetch this early so it can be passed to the execution record too
     try:
@@ -260,7 +262,11 @@ async def prepare_chat_execution(
 
     # trinity-enterprise#752: the self-approval is recorded on THIS row — the
     # id `build_chat_payload` sends. Such a turn also runs in its own session.
-    isolated_session = bool(gate is not None and not gate.ungated and gate.self_approved_by)
+    # #5227: so does every turn through a connector key. Its holder is a
+    # visitor, and the chat session below is the minting user's: resuming it
+    # would hand the key's holder that person's conversation with the agent.
+    isolated_session = connector_key or bool(
+        gate is not None and not gate.ungated and gate.self_approved_by)
     if gate is not None:
         await skill_gate_service.record_self_approval(
             name, gate, execution_id=task_execution_id, current_user=current_user,
@@ -407,7 +413,10 @@ def build_chat_payload(
             agent_name=name,
             mode="chat",
             triggered_by=triggered_by,
-            source_user_email=current_user.email or current_user.username,
+            # #5227: a connector key's holder is not the person who minted the
+            # key, so the agent is told the key's name and no user.
+            source_user_email=(None if turn_tier_service.is_connector_key(current_user)
+                               else current_user.email or current_user.username),
             source_agent_name=x_source_agent,
             source_mcp_key_name=getattr(current_user, "mcp_key_name", None),
             source_mcp_key_id=getattr(current_user, "mcp_key_id", None),
