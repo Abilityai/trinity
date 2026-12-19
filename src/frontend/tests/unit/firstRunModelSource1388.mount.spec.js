@@ -197,7 +197,11 @@ describe('"Finish later" warns about idle agents only with no source', () => {
   }
 
   it('warns when nothing is connected', async () => {
-    expect(await consequence(null)).toContain('Your agents stay idle until you connect a model')
+    const message = await consequence(null)
+    expect(message).toContain('Your agents stay idle until you connect a model')
+    // An OpenRouter key or a local address saved there does not finish setup.
+    expect(message).not.toContain('Settings → Integrations')
+    expect(message).toContain('Settings → General → Re-run setup')
   })
   it('does not when OpenRouter is', async () => {
     const message = await consequence('openrouter')

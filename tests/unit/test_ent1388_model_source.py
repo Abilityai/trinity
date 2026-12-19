@@ -274,13 +274,44 @@ def test_nothing_listening_is_named(client, local):
 
 
 @pytest.mark.parametrize("address", [
-    "", "ollama:11434", "ftp://host", "http://", "http://host:notaport", "http://[::1",
-    "http://user:pw@host:11434", "http://host:11434/?a=b", "http://host/#x", "http://ho st",
+    "", "ollama:11434", "ftp://host", "http://", "http://host:notaport", "http://[::1", "http://ho st",
+    # On the working server's own address, so only the rule under test refuses
+    # them: a host that does not resolve is refused whatever else is wrong.
+    "http://user:pw@{host}", "http://{host}/?a=b", "http://{host}/#x", "http://{host}?a=b", "ftp://{host}",
 ])
 def test_an_address_that_is_not_one_is_refused(client, local, address):
+    local.serve("m")
+    address = address.format(host=local.url.removeprefix("http://"))
     message = _refused(client.put(ROUTE, json={"source": "local", "base_url": address, "model": "m"}), "base_url")
     assert "pw" not in message
     assert local.paths == []
+    assert _nothing_saved()
+
+
+def test_the_same_server_without_the_extras_is_accepted(client, local):
+    """The control for the cases above: the server they point at does work."""
+    local.serve("m")
+    assert client.put(ROUTE, json={"source": "local", "base_url": local.url, "model": "m"}).status_code == 200
+
+
+@pytest.mark.parametrize("runtimes, count", [
+    ({"a": "opencode", "b": "claude-code", "c": "opencode"}, 2), ({"a": "claude-code"}, 0), ({}, 0), (None, None),
+])
+def test_the_answer_counts_the_agents_already_on_opencode(client, openrouter, monkeypatch, runtimes, count):
+    """The saved default model reaches them on their next turn; the key or
+    address only on a restart. The person who saved has to be told how many."""
+    monkeypatch.setattr(mss.docker_service, "agent_container_runtimes", lambda: runtimes)
+    resp = client.put(ROUTE, json={"source": "openrouter", "api_key": KEY, "model": "qwen/qwen3-coder"})
+    assert resp.status_code == 200
+    assert resp.json()["opencode_agents"] == count
+
+
+def test_an_unreadable_docker_does_not_fail_the_save(client, openrouter, monkeypatch):
+    def _down():
+        raise RuntimeError("docker")
+    monkeypatch.setattr(mss.docker_service, "agent_container_runtimes", _down)
+    resp = client.put(ROUTE, json={"source": "openrouter", "api_key": KEY, "model": "qwen/qwen3-coder"})
+    assert resp.status_code == 200 and resp.json()["opencode_agents"] is None
 
 
 @pytest.mark.parametrize("model", ["", "   ", "two words", "/lead", "ollama/"])
