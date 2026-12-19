@@ -1137,6 +1137,19 @@
       "description": "#4051: each unit-test process, every xdist worker included, defaults TRINITY_DB_PATH / TRINITY_RETAINED_RESULTS_DIR / TRINITY_CHAT_SESSION_FILE to its own pid, not the xdist controller's (bites under CI's -n auto)."
     },
     {
+      "file": "unit/test_ent1629_primary_answer_fence.py",
+      "feature": "trinity-enterprise#1629",
+      "added": "2026-12-14",
+      "categories": [
+        "unit",
+        "operator-queue",
+        "asks",
+        "role-addressing",
+        "security"
+      ],
+      "description": "trinity-enterprise#1629: an agent's approval to primary whose audience a seat provider chose (the seated primary, or the owner with an email standing in for an unfilled one) carries a platform-only decider stamp, and ask_service.may_end fences its answer to the raise-time resolved_to. Through the real Operations route (JWT and user key) and the Workspace sink layer: the primary answers; a shared person, the approver, a collaborator, an admin and the owner are refused 403 not_addressee naming the primary, writing nothing; questions, alerts, rows with no provider or no answer, an owner without an email and forged agent stamps stay open; cancel is not narrowed; seat changes and an admin's re-address by rule re-stamp; an emptied stamped snapshot strands closed; a primary who cannot open the agent still holds the fence (raise, seat change and an admin's re-address), and the row can still be cancelled or withdrawn; the admin's re-address body names the new stamp, null when the row fell open."
+    },
+    {
       "file": "unit/test_ent1053_approver_answer_fence.py",
       "feature": "trinity-enterprise#1053",
       "added": "2026-11-02",
@@ -1160,7 +1173,7 @@
         "role-addressing",
         "security"
       ],
-      "description": "trinity-enterprise#1042: an answer to an ask addressed to a canon role (role:<id>) is fenced in ask_service.may_end to the raise-time resolved_to snapshot, so every door inherits it. The real Operations route refuses a shared person outside the seat and an admin without the seat with 403 not_addressee and a remedy naming the role's label, never a person, writing nothing. An admin may still cancel, cancel and bulk-cancel are not narrowed, the primary and viewer kinds are unchanged (approver is fenced by ent#1053), an empty or unreadable snapshot fails closed, and all three catch sites word the refusal by role."
+      "description": "trinity-enterprise#1042: an answer to an ask addressed to a canon role (role:<id>) is fenced in ask_service.may_end to the raise-time resolved_to snapshot, so every door inherits it. The real Operations route refuses a shared person outside the seat and an admin without the seat with 403 not_addressee and a remedy naming the role's label, never a person, writing nothing. An admin may still cancel, cancel and bulk-cancel are not narrowed, the viewer kind, a question to primary and a primary approval no seat provider addressed are unchanged (approver is fenced by ent#1053, a seated primary approval by ent#1629), an empty or unreadable snapshot fails closed, and all three catch sites word the refusal by role."
     },
     {
       "file": "unit/test_ent1030_export_access.py",
