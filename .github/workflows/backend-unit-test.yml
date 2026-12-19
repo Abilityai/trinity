@@ -65,7 +65,23 @@ jobs:
         with:
           python-version: '3.13'
       - name: Run sys.modules lint
-        run: python tests/lint_sys_modules.py
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        # #4971: the patch.dict(sys.modules, ...) baseline only shrinks across commits, so it is also compared with
+        # the one at the base revision (one checkout cannot see a use and its entry raised together). No base
+        # (workflow_dispatch, a new branch), a base that cannot be fetched, or a base without the file skips that
+        # one comparison with a printed notice; every other check still runs.
+        run: |
+          if [ "$EVENT" = workflow_dispatch ] || [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = 0000000000000000000000000000000000000000 ]; then
+            echo "NOTICE: no base revision for this $EVENT run; the patch.dict baseline comparison is skipped."
+            python tests/lint_sys_modules.py
+          elif git fetch --no-tags --depth=1 origin "$BASE_SHA"; then
+            python tests/lint_sys_modules.py --base-ref "$BASE_SHA"
+          else
+            echo "NOTICE: could not fetch $BASE_SHA; the patch.dict baseline comparison is skipped."
+            python tests/lint_sys_modules.py
+          fi
       # Issue #1895: keep self-contained tests OUT of the tests/ root (the per-PR
       # unit job only collects tests/unit/) and keep async unit tests explicitly
       # marked (strict pytest-asyncio). Stdlib-only AST check; same unconditional

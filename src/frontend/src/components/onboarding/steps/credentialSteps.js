@@ -31,6 +31,66 @@ export const CLAUDE_TABS = [
   { id: 'api_key', label: 'API key' },
 ]
 
+// trinity-enterprise#1388: the other ways to finish the required step. Both run
+// on the OpenCode runtime. Claude stays first and is what the step opens on.
+export const MODEL_SOURCE_TABS = [
+  ...CLAUDE_TABS,
+  { id: 'openrouter', label: 'OpenRouter' },
+  { id: 'local', label: 'Local model' },
+]
+
+export const MODEL_SOURCE_COPY = {
+  openrouter: {
+    provider: 'OpenRouter',
+    help: 'One key for many models, paid through your OpenRouter account.',
+    defaultModel: 'anthropic/claude-sonnet-5',
+    modelHelp: 'The model new agents run. Use its id from openrouter.ai/models.',
+    providerUrl: 'https://openrouter.ai/keys',
+    providerLabel: 'Create a key',
+  },
+  local: {
+    provider: 'the model server',
+    help: 'Ollama, or any server with an OpenAI-compatible API that needs no key.',
+    defaultModel: '',
+    modelHelp: 'A model that server already has, for example qwen3.6:27b.',
+    providerUrl: 'https://docs.ollama.com/faq',
+    providerLabel: 'Let Ollama accept other machines',
+  },
+}
+
+const SOURCE_NAMES = { openrouter: 'OpenRouter', local: 'a local model' }
+
+/** The line for an instance that already runs on a source other than Claude. */
+export function modelSourceConnected(source) {
+  const name = SOURCE_NAMES[source]
+  return name
+    ? `New agents run on ${name}, with the OpenCode runtime. Continue, or connect another source below.`
+    : ''
+}
+
+/** What a validated save did. `saved` is the PUT /api/settings/model-source answer. */
+export function modelSourceSavedText(saved) {
+  const model = saved?.model ? ` with ${saved.model}` : ''
+  if (saved?.default_runtime !== 'opencode') {
+    return (
+      'Saved. New agents keep running on Claude Code; pick OpenCode when you create an agent to use this ' +
+      'model, or change the default in Settings → Agents.'
+    )
+  }
+  const seeded = saved.model_source === 'claude'
+    ? ''
+    : ' Agents that came with this install run on Claude Code and stay idle unless you also connect Claude.'
+  return `Saved. New agents run on OpenCode${model}.${seeded}`
+}
+
+/** `{field, message}` from a refused save; field '' when it belongs to no input. */
+export function modelSourceRefusal(error) {
+  const detail = error?.response?.data?.detail
+  if (detail?.code !== 'model_source_refused') return null
+  const field = ['api_key', 'base_url', 'model'].includes(detail.field) ? detail.field : ''
+  return { field, message: detail.message || 'That source did not work.' }
+}
+
 export const CLAUDE_TAB_COPY = {
   subscription: {
     label: 'Subscription token',
@@ -145,7 +205,7 @@ export const KEY_PROVIDERS = {
     enables:
       'Sends the one-time codes for email sign-in — for you and for anyone you share an agent with.',
     skipConsequence:
-      'Without it, nobody can sign in with an email code: only the admin password works, and codes are written to the server log instead of sent.',
+      'Without it, nobody can sign in with an email code: only the admin password works. No email is sent, and the code is not in the backend log.',
     providerUrl: 'https://resend.com/api-keys',
     providerLabel: 'Create a key',
     docsUrl: `${DOCS_PAGE}#email-provider-resend`,

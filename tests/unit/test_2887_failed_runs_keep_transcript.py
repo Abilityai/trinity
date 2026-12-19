@@ -124,7 +124,9 @@ class TestTurnLimitBody:
 
         assert detail["message"] == (
             "Task exceeded turn limit: Reached maximum number of turns (3). "
-            "Consider increasing max_turns_task in guardrails or breaking into smaller subtasks."
+            "The task used every turn it is allowed and stopped before it finished. To let "
+            "it finish, raise \"Max turns (task)\" in the agent's Settings › Guardrails, or "
+            "split the work into smaller tasks."  # trinity-enterprise#1512
         )
 
     def test_the_per_task_wording_keeps_its_prefix(self):

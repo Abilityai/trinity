@@ -28,7 +28,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import Any, Optional
+from typing import Any, Callable, List, Optional
 
 from database import db
 from utils.credential_sanitizer import sanitize_text
@@ -442,6 +442,50 @@ def _is_reserved_event_triggered(execution) -> bool:
     )
 
 
+# ---------------------------------------------------------------------------
+# Terminal listeners (an edition slot; inert in an OSS build)
+# ---------------------------------------------------------------------------
+#
+# An edition module that advances work when one of its executions ends
+# registers an in-process listener here. It is called from
+# ``emit_task_terminal_event`` — the one point every CAS-won terminal already
+# reaches — BEFORE the recursion-break and the subscription gate, so it fires
+# whether or not anyone subscribed. Each listener is called with
+# ``(agent_name, execution_id, terminal_status)`` and may be sync or async; a
+# listener that raises is logged and skipped (fail-open: the terminal is
+# already written). A listener must be idempotent: a terminal may be reported
+# more than once across restarts, and a backstop sweep is the owner's job.
+
+TerminalListener = Callable[[str, str, str], Any]
+
+_terminal_listeners: List[TerminalListener] = []
+
+
+def register_terminal_listener(listener: TerminalListener) -> None:
+    """Add a terminal listener (a re-registration of the same callable is a no-op)."""
+    if listener not in _terminal_listeners:
+        _terminal_listeners.append(listener)
+        logger.info("[event_dispatch] terminal listener registered")
+
+
+def clear_terminal_listeners() -> None:
+    """Drop every listener — used by tests to restore the OSS no-op path."""
+    _terminal_listeners.clear()
+
+
+async def _notify_terminal_listeners(agent_name: str, execution_id: str,
+                                     terminal_status: str) -> None:
+    status_value = terminal_status.value if hasattr(terminal_status, "value") else str(terminal_status)
+    for listener in list(_terminal_listeners):
+        try:
+            result = listener(agent_name, execution_id, status_value)
+            if asyncio.iscoroutine(result):
+                await result
+        except Exception:  # noqa: BLE001 — fail open: the terminal is already written
+            logger.warning("[event_dispatch] terminal listener failed for %s", execution_id,
+                           exc_info=True)
+
+
 async def emit_task_terminal_event(
     agent_name: str,
     execution_id: Optional[str],
@@ -472,6 +516,8 @@ async def emit_task_terminal_event(
     try:
         if not execution_id:
             return
+
+        await _notify_terminal_listeners(agent_name, execution_id, terminal_status)
 
         event_type = _event_type_for_status(terminal_status)
 

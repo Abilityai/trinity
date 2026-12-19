@@ -1,6 +1,7 @@
 """`SystemApplyResponse.summary` and each member's `unobserved` (trinity-enterprise#1030 CP6).
 
-One count per config group — `skills`, `grants`, `gates`, `roles` — and one
+One count per config group — `skills`, `grants`, `gates`, `roles`,
+`run_limits` (trinity-enterprise#1512) — and one
 for `members`, each `{write, report, unobserved}`:
 
 * `write` — a change apply makes (or, on a dry run, would make). On a real
@@ -27,6 +28,7 @@ GROUP_FIELDS: Dict[str, tuple] = {
     "grants": ("grants",),
     "gates": ("gates",),
     "roles": ("seat", "person_seats"),
+    "run_limits": ("run_limits",),  # trinity-enterprise#1512
 }
 UNOBSERVED_SUFFIX = "_unobserved"
 
@@ -47,9 +49,11 @@ def member_unobserved(mp) -> List[str]:
 def write_keys(change) -> List[Any]:
     """The keys a `write` change's ops write — what the executor records in
     `landed`: each skill / set / capability of a list, a gate's skill, a seat's
-    role."""
+    role, each run limit's field."""
     desired = change.desired
     if isinstance(desired, dict):
+        if change.field == "run_limits":  # trinity-enterprise#1512: {field: value}
+            return list(desired)
         return [desired.get("skill")]
     if isinstance(desired, (list, tuple)):
         return list(desired)

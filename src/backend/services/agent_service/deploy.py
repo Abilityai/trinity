@@ -924,7 +924,8 @@ def _validate_tar_member(member: tarfile.TarInfo, base_dir: Path) -> tuple[bool,
     Checks:
     - Destination path stays within base_dir
     - No absolute paths
-    - Symlinks/hardlinks only point within base_dir
+    - Symlinks only point within base_dir
+    - No hard-link members
     - No special file types (devices, FIFOs)
     
     Args:
@@ -988,6 +989,19 @@ def _validate_tar_member(member: tarfile.TarInfo, base_dir: Path) -> tuple[bool,
         # Verify hardlink target stays within base_dir
         if not _is_path_within(base_dir, link_target):
             return False, f"Hardlink escapes extraction directory: {member_name} -> {linkname}"
+
+        # Refuse every remaining hard-link member.
+        # The two checks above read the link name before anything is on disk.
+        # Extraction creates the link as a second name for whatever file that
+        # name reaches by then, so a check of the name alone cannot say which
+        # file it will be. The checks on the finished tree run after
+        # extraction has created the link, which is too late, and they treat
+        # a hard link as an ordinary file. This has to stay a pre-extraction
+        # refusal.
+        return False, (
+            f"Hard link not allowed: {member_name} -> {linkname} "
+            f"(replace the link with a copy of the file)"
+        )
     
     return True, ""
 
@@ -1182,7 +1196,7 @@ async def deploy_local_agent_logic(
             with tarfile.open(fileobj=BytesIO(archive_bytes), mode='r:gz') as tar:
                 # Security: Safe extraction with full validation
                 # - Validates paths stay within temp_dir
-                # - Blocks symlinks/hardlinks pointing outside
+                # - Blocks symlinks pointing outside, and every hard-link member
                 # - Rejects device files and FIFOs
                 appledouble_skipped = _safe_extract_tar(tar, temp_dir, MAX_FILES)
         except tarfile.TarError as e:

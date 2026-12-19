@@ -127,6 +127,12 @@ _BACKEND_ONLY_KEYS = (
     "collaboration_activity_id",
     "is_self_task",
     "self_task_activity_id",
+    # #1512: an approved gated run's frozen form. The backend reads it in
+    # `task_execution_service.execute_task` step 1c (`script_playbook_service.
+    # dispatch`) to refuse a script/model form mismatch BEFORE admission — so
+    # before any turn reaches a runtime or is queued for a pull worker. The push
+    # drain re-enters `execute_task` and hands it back; no agent ever sees it.
+    "expected_form",
 )
 
 # Keys only a pull pilot's row carries a value for (#3114): `execute_task`

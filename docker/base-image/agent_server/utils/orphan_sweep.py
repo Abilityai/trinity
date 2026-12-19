@@ -103,6 +103,14 @@ logger = logging.getLogger(__name__)
 _CGROUP_PROCS_PATH = Path("/sys/fs/cgroup/cgroup.procs")
 
 
+# The positive fact the sweep requires before it reads the cgroup at all
+# (#2845 follow-up): the agent base image writes this root-owned file
+# (docker/base-image/Dockerfile) and nothing else does. A host, a CI runner and
+# a CI job container never have it, so the sweep cannot reach their processes
+# however their cgroup looks.
+_AGENT_CONTAINER_MARKER = Path("/opt/trinity/agent-container")
+
+
 # Cap the per-sweep log volume. A truly broken container could have
 # dozens of orphans; we log each one's identity up to this cap then a
 # count-only summary. Matches the same pattern in the legacy
@@ -147,6 +155,24 @@ def read_cgroup_procs(path: Path = _CGROUP_PROCS_PATH) -> Optional[list[int]]:
     return pids
 
 
+def is_agent_container() -> bool:
+    """True only inside a Trinity agent container.
+
+    Read from the marker file the agent base image writes, never inferred
+    from the cgroup: a CI job that runs in a container sees its own
+    container's root cgroup, PID 1 (the job shell) included, so
+    `cgroup_is_container_root` passes there and the sweep would SIGKILL the
+    job's sibling processes — pytest-xdist workers, which share the session
+    cgroup, so the unit suite's signal guard allows the kill too. That is what
+    happened on a containerised runner: thousands of tests never ran, and
+    none of them reported a failure.
+    """
+    try:
+        return _AGENT_CONTAINER_MARKER.is_file()
+    except OSError:
+        return False
+
+
 def cgroup_is_container_root(cgroup_pids: Iterable[int]) -> bool:
     """True only when the `cgroup.procs` just read is a CONTAINER's root.
 
@@ -177,7 +203,9 @@ def kill_cgroup_orphans(
     dry_run: bool = False,
 ) -> int:
     """Single-pass cleanup. SIGKILLs everything in the container cgroup
-    that isn't on the allowlist.
+    that isn't on the allowlist. Refuses (returns 0) outside a Trinity
+    agent container (:func:`is_agent_container`) and where the root
+    `cgroup.procs` is not a container root (:func:`cgroup_is_container_root`).
 
     Args:
         extra_pids: PIDs to preserve along with their descendants.
@@ -198,6 +226,16 @@ def kill_cgroup_orphans(
     environments.
     """
     sweep_pid = sweep_pid if sweep_pid is not None else os.getpid()
+
+    if not is_agent_container():
+        # Checked before the cgroup is read: outside an agent container the
+        # refusal must not depend on what that file happens to say.
+        logger.warning(
+            "[OrphanSweep] %s is absent — not a Trinity agent container "
+            "(host, CI runner or CI job container?); refusing to sweep",
+            _AGENT_CONTAINER_MARKER,
+        )
+        return 0
 
     cgroup_pids = read_cgroup_procs()
     if cgroup_pids is None:

@@ -398,6 +398,10 @@ _EXEMPT = {
         "trinity-enterprise#1437: re-checks that the PERSON who asked (the owner of "
         "the web Chat tab thread, read from that thread) can still open the agent "
         "before the platform posts its run's reply there; no requesting principal",
+    ("services/mcp_sign_in_gate.py", "enforce_routes"):
+        "trinity-enterprise#1752: runs only for a PERSON signed in from an app "
+        "(`mcp_scope` `oauth`, resolved from the sign-in and not from a key), never "
+        "an agent's key",
     ("services/turn_tier_service.py", "_user_tier"):
         "ent#926: rates the PERSON who started a turn (from the execution row), "
         "never the requesting principal, so no agent-key reach is involved",
@@ -419,6 +423,13 @@ _EXEMPT = {
         "ent#1148: asks whether the PERSON a delegated turn is for can open the callee "
         "(from the execution row), never the requesting principal; the clamp then rates "
         "the calling agent's OWNER through _user_tier",
+    ("services/turn_tier_service.py", "_opens_agent"):
+        "trinity-enterprise#1318: asks whether the PERSON a turn is for (from the "
+        "execution row) can open the agent, so a seat without access gives nothing; "
+        "never the requesting principal",
+    ("services/turn_tier_service.py", "can_user_access_agent"):
+        "trinity-enterprise#1318: RunTierLookups' memo of the same question for a "
+        "schedule's CREATOR, passed through to the database's rule; no principal",
     ("dependencies.py", "_acting_person_may_open"):
         "ent#1148: asks whether the PERSON an agent key is acting for can open the route's "
         "agent; the key's own reach was already narrowed by the route's dependency",

@@ -405,7 +405,7 @@ The extraction uses comprehensive security validation:
 - Rejects device files (chr, blk) and FIFOs
 - Validates symlink targets stay within base_dir (each hop of a chain is
   itself a member and refused individually; refusals name path + target)
-- Validates hardlink targets stay within base_dir
+- Rejects every hard-link member, wherever its link name points (refusals name path + link name)
 
 **Safe Extraction** (`_safe_extract_tar()`):
 - Skips macOS AppleDouble `._*` members (returned count → warning, #2060)
@@ -494,7 +494,8 @@ All cap rejections carry `observed` + `limit` (#2060).
 1. **Path Traversal Prevention**: Archive paths validated via `_validate_tar_member()`:
    - No `..` in paths
    - No absolute paths
-   - Symlinks/hardlinks validated to stay within extraction dir
+   - Symlinks validated to stay within extraction dir
+   - Hard-link members rejected
    - Device files and FIFOs rejected
 
 2. **Temp Cleanup**: Temp directory always cleaned up in finally block (lines 430-436)

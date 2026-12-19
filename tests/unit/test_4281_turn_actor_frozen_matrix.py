@@ -10,7 +10,10 @@ pins, for every row and for both settings of the owner's `visitor_shell` switch:
 * `shell_allowed`, `restricts_standing_work` and `turn_person`.
 
 It is a characterization test: it passed against the unmodified
-`turn_tier_service.py` before #4281, and stays green after it. What
+`turn_tier_service.py` before #4281, and stays green after it. One ruling has
+moved it since: a row with nobody on it is a visitor only when it came in
+through a door visitors arrive by (`VISITOR_TRIGGERS`); any other such row is a
+shared person with nobody behind it (the `nobody/` rows). What
 makes it a guard is that every lookup comes from one table of users and one
 ownership map (`_turn_tier_world.World`), so a refactor that reads the tier
 through a different lookup, leaks the creator on an owner row, or swaps a share
@@ -38,12 +41,15 @@ from _turn_tier_world import (  # noqa: E402
 pytestmark = pytest.mark.unit
 
 OWNER_ROW = ("owner", None, None)
+NOBODY_ROW = ("share", "person", None)
 VS = "follows visitor_shell"
 
 
-def _run(agent=AGENT, *, uid=None, sid=None, trigger="schedule", channel=None, email=None):
+def _run(agent=AGENT, *, uid=None, sid=None, trigger="schedule", channel=None, email=None,
+         matched=None):
     return SimpleNamespace(id="e1", agent_name=agent, source_user_id=uid, schedule_id=sid,
-                           triggered_by=trigger, source_channel=channel, source_user_email=email)
+                           triggered_by=trigger, source_channel=channel, source_user_email=email,
+                           source_matched_user_id=matched)
 
 
 def _portal(email, trigger="public"):
@@ -73,6 +79,16 @@ MATRIX = [
     ("portal/not-an-email", _portal("olga"), ("share", "person", None), False, None),
     ("public-link/owner-email-typed", _run(trigger="public", email="olga@example.com"),
      ("share", "visitor", None), VS, None),
+    # -- a door that matched its verified address (abilityai/trinity-enterprise#1625) -------------
+    ("door/telegram-owner", _run(trigger="telegram", channel="telegram", email="olga@example.com",
+                                 matched=OWNER_ID), OWNER_ROW, True, OWNER_ID),
+    ("door/public-admin", _run(trigger="public", email="ada@example.com", matched=ADMIN_ID),
+     OWNER_ROW, True, ADMIN_ID),
+    ("door/mcp-share", _run(trigger="mcp", email="mate@example.com", matched=MATE_ID),
+     ("share", "person", MATE_ID), False, MATE_ID),
+    ("door/slack-account-gone", _run(trigger="slack", channel="slack", matched=DANGLING_ID),
+     ("share", "person", None), False, None),
+    ("door/not-a-door-trigger", _run(trigger="agent", matched=OWNER_ID), NOBODY_ROW, False, None),
     # -- no user, no schedule: the trigger label ----------------------------------------
     *[(f"trigger/{t}", _run(trigger=t), OWNER_ROW, True, None)
       for t in ("schedule", "system", "reminder", "loop", "validation", "webhook", "manual", "event",
@@ -82,8 +98,14 @@ MATRIX = [
     ("trigger/__manual__-visitor", _run(sid="__manual__", trigger="slack"), ("share", "visitor", None),
      VS, None),
     *[(f"visitor/{t}", _run(trigger=t), ("share", "visitor", None), VS, None)
-      for t in ("slack", "public", "agent", "self_task", "mcp", "")],
-    ("visitor/none-trigger", _run(trigger=None), ("share", "visitor", None), VS, None),
+      for t in ("slack", "telegram", "whatsapp", "public", "mcp", "paid", "a2a")],
+    ("visitor/upper-case-door-label", _run(trigger="PUBLIC"), ("share", "visitor", None), VS, None),
+    # -- no user, no schedule, no visitor's door: nobody behind it -----------------------
+    *[(f"nobody/{t}", _run(trigger=t), NOBODY_ROW, False, None)
+      for t in ("agent", "self_task", "fan_out", "chat", "session", "room", "voice", "voip",
+                "retry", "approved_action", "caller_wake", "operator_response",
+                "operator_ending", "skill_gate", "", "not-a-trigger")],
+    ("nobody/none-trigger", _run(trigger=None), NOBODY_ROW, False, None),
     ("visitor/upper-case-owner-label", _run(trigger="SCHEDULE"), OWNER_ROW, True, None),
     # -- a schedule-backed turn: the schedule's creator ---------------------------------
     *[(f"schedule/owner-creator/{t}", _run(sid="s-owner", trigger=t), OWNER_ROW, True, OWNER_ID)
@@ -130,7 +152,9 @@ def test_the_rating_matrix_is_frozen(execution, triple, shell, person, visitor_s
     assert t.turn_tier(db, agent, "e1") == triple[0]
     assert t.turn_actor(db, agent, execution=execution) == triple
     assert t.shell_allowed(db, agent, tier, kind) is expected_shell
-    assert t.restricts_standing_work(db, agent, tier, kind) is (tier != "owner" and not expected_shell)
+    assert t.restricts_owner_tier(db, agent, tier, kind) is (tier != "owner" and not expected_shell)
+    # abilityai/trinity-enterprise#1624: standing work does not follow the switch.
+    assert t.restricts_standing_work(db, agent, tier, kind) is (tier != "owner")
     assert t.turn_person(db, agent, execution) == person
 
 
@@ -140,6 +164,7 @@ def test_a_missing_execution_is_unknown_and_restricted():
     assert t.turn_actor(db, AGENT, "e-missing") == ("unknown", None, None)
     assert t.turn_actor(db, AGENT, None) == ("unknown", None, None)
     assert t.shell_allowed(db, AGENT, "unknown", None) is False
+    assert t.restricts_owner_tier(db, AGENT, "unknown", None) is True
     assert t.restricts_standing_work(db, AGENT, "unknown", None) is True
 
 
@@ -157,3 +182,11 @@ def test_the_matrix_covers_every_owner_configured_trigger():
     from services import turn_tier_service as t
     pinned = {row[0].split("/", 1)[1] for row in MATRIX if row[0].startswith("trigger/")}
     assert set(t.OWNER_CONFIGURED_TRIGGERS) <= pinned
+
+
+def test_the_matrix_covers_every_visitor_door_and_every_continuation():
+    from services import turn_tier_service as t
+    visitors = {row[0].split("/", 1)[1] for row in MATRIX if row[0].startswith("visitor/")}
+    nobody = {row[0].split("/", 1)[1] for row in MATRIX if row[0].startswith("nobody/")}
+    assert set(t.VISITOR_TRIGGERS) <= visitors
+    assert set(t.CONTINUATION_TRIGGERS) <= nobody
