@@ -420,6 +420,7 @@ _IMAGE_NAMES_THAT_ARE_NOT_ITS_OWN_CREDENTIAL = {
     "ENV_OPENROUTER_API_KEY": "a Python constant whose value is the name OPENROUTER_API_KEY",
     "MODEL_SOURCE_TOKEN_KEY": "a Python constant whose value is the name ANTHROPIC_AUTH_TOKEN",
     "CONFIG_KEY": "a Python constant naming a JSON key",
+    "RUN_KEY": "a Python constant naming the `runs` key of template.yaml",
     "CC_KEY": "a shell variable of the image build",
     "SECRET_KEY": "a backend secret; never in an agent, named only so an MCP config cannot use it",
     "INTERNAL_API_SECRET": "a backend secret; never in an agent, named only so an MCP config cannot use it",
