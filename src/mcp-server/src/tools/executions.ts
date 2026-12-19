@@ -307,7 +307,11 @@ export function createExecutionTools(
           outcome = typeof res?.status === "string" ? res.status : undefined;
         } catch (e) {
           if (!(e instanceof ApiError)) throw e;
-          if (e.status === 404) {
+          // #5129: the backend refused (e.g. an agent key with only a "may call" edge).
+          // The read-back would still admit such a caller and show the run live, so
+          // answer the refusal itself rather than "nothing here to end".
+          const refused = e.status === 404 && e.refusalReason === "not_yours";
+          if (e.status === 404 && !refused) {
             // The agent no longer knows the run: either it already finished (readable,
             // terminal) or it is not a run this caller may end. Read back to tell them apart.
             const row = await readBack();
@@ -330,6 +334,8 @@ export function createExecutionTools(
                 message: `Run ${execution_id} on '${agent_name}' had already finished (${row.status}); nothing was ended.`,
               }, "already_finished");
             }
+          }
+          if (e.status === 404) {
             return toolFailed(context, {
               ended: false, reason: "not_found", agent_name, execution_id,
               message:

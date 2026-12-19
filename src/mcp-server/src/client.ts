@@ -110,6 +110,11 @@ export class ApiError extends Error {
    * `already_running` 409 names the run in flight in `X-Execution-Id`.
    */
   readonly executionId?: string;
+  /**
+   * #5129: a uniform 404 that is a refusal (the caller may not act on the run),
+   * not an unknown id. The terminate route marks it in `X-Refusal-Reason`.
+   */
+  readonly refusalReason?: string;
 
   constructor(status: number, body: string, headers?: Headers) {
     super(`API error (${status}): ${body}`);
@@ -119,6 +124,7 @@ export class ApiError extends Error {
     this.conflictType = headers?.get("X-Conflict-Type") ?? undefined;
     this.conflictClass = headers?.get("X-Conflict-Class") ?? undefined;
     this.executionId = headers?.get("X-Execution-Id") || undefined;
+    this.refusalReason = headers?.get("X-Refusal-Reason") || undefined;
   }
 }
 
