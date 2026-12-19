@@ -14,6 +14,26 @@
 - **Run tier**: what tier a schedule's runs get, and why, is shown on every schedule read: `requirements/auth.md` §2.12.1 (#4281)
 - **Flow**: `docs/memory/feature-flows/scheduling.md`
 
+#### 10.1.1 The agent's owner stops a schedule someone else created (abilityai/trinity-enterprise#1627)
+- **Status**: ✅ Implemented (2026-12-17). Open source, no entitlement gate: schedules and sharing are core.
+- **Why**: the owner could already switch such a schedule off, but with no record and nobody told; deleting it needed a take-over; its webhook kept starting runs while it was off; and its creator could still edit, switch on and delete it after losing access to the agent.
+- **Who may do what**:
+  - **Disable / enable** (`POST …/disable`, `…/enable`): the agent's owner tier, as before (the owner, an admin, an agent key at its owner's tier). The creator switches their own schedule through `PUT {enabled}`. The creator may switch a schedule on again after the owner switched it off (no hold).
+  - **Delete**: the creator, the agent's owner, or an admin. The owner's right is a person's (a JWT or their own `user` key) and is bound to the creator read in the same statement, so a take-over between the read and the write refuses the delete.
+  - **Edit**: still the creator or an admin. The owner's edit is refused 403 `schedule_edit_creator_only`, whose message offers a take-over only when `can_take_over` would be true.
+  - **An agent's key** edits or deletes only a schedule its own owner created; any other is refused 403 `schedule_created_by_another_person`, on an admin-owned agent too. The system key keeps today's rule. Disable and enable are unchanged.
+  - **The creator** edits, switches and deletes only while they have access to the agent: `PUT` and `DELETE` answer the uniform 404 otherwise, like the read.
+- **The webhook**: switching off a schedule someone else created also turns its webhook off (`webhook_enabled = 0`; the token, the URL and the signing secret are kept), so a call answers 403; a new URL made for it meanwhile stays off too. Switching it on again, by anyone (the fleet resume included), turns it back on. The creator switching their own schedule off leaves the webhook alone (webhook-only schedules rely on it).
+- **The record**: every enable, disable and delete that changed the schedule writes an audit row, `configuration/schedule_enabled | schedule_disabled | schedule_deleted`, target the agent, with the schedule id and name, the creator's id, and the key used (`mcp_key_id`, `mcp_scope`); `schedule_disabled` also says whether the webhook was stopped. Never the prompt, never an address. A switch to the state it already has, or a second delete, writes nothing.
+- **The creator is told** when someone else disables or deletes their schedule (not when it is switched on, not for their own change):
+  - an agent notification (category `schedule`), which everyone with access to the agent sees, polled, not broadcast;
+  - a mail to the creator's own account address, only when this install's own mail provider can send (never relayed), and not to a suspended account;
+  - both name who acted by role only ("The agent's owner", "An admin", "The agent"), never a username, and carry the schedule name bounded (control characters removed, at most 120 characters); the mail subject is fixed;
+  - at most 5 per schedule per hour, so switching it off and on cannot flood anyone;
+  - both run after the response is sent; neither can fail or delay the action.
+- **Stated limits**: the creator can switch it on again, or create the same schedule again, while they have access; a run already started, queued or waiting for an approval still runs; the admin pause-all, resume-all and emergency stop tell nobody, and resume-all switches these schedules on too; after a person is removed from the agent, their schedules keep running until someone stops them; in a shared person's turn the agent's key may still disable any schedule (a deliberate rule, now recorded); restoring a deleted schedule is admin-only, through the API.
+- **Tests**: `tests/unit/test_ent1627_owner_stops_schedule.py`; `src/frontend/tests/unit/scheduleStop1627.mount.spec.js`
+
 ### 10.2 Autonomy Mode
 - **Status**: ✅ Implemented (2026-01-01); gate semantics corrected 2026-08-03 (#1945)
 - **Description**: Master gate for agent autonomous operation
@@ -542,7 +562,7 @@
 - **Description**: Extends RELIABILITY-006 past the trigger boundary to the **sink**. Trigger-boundary dedup stops a re-POSTed `/chat`/webhook from creating a *second execution*, but it does not reach an agent's individual outbound tool calls — so a re-delivered turn (the at-least-once semantics pull-mode / work-stealing will introduce, Epic #1045/#1081) re-emits the same side effect (re-sends a message, places a second call, re-mints a share, double-charges a payment). The same `services/idempotency_service.py` adds a per-sink guard enforced at the action, per resolved action identity. **No schema/migration change** — reuses the `idempotency_keys` table and the 24h TTL (already exceeds the lease window).
 - **Key Features**:
   - New `effect_guard(effect_type, identifying_args, *, execution_id, agent_name, dedup_label, payment_request_id)` async context manager over the existing `begin`/`complete`/`fail` lifecycle.
-  - Two scopes: `effect:{execution_id}` for messages/voip/share_file (after `resolve_and_validate_execution` confirms the execution belongs to the agent — generalizes MEM-001); `payment:{agent_request_id}` for Nevermined settles (a Nevermined observability id, **not** a provider exactly-once token — the local guard enforces at-most-once per id; residual at-least-once retry tracked by #1408).
+  - Two scopes: `effect:{execution_id}` for messages/voip/share_file (after `resolve_and_validate_execution` confirms the execution belongs to the agent — generalizes MEM-001); `payment:{agent_request_id}` for Nevermined settles (a Nevermined observability id, **not** a provider exactly-once token — the local guard enforces at-most-once per id; the cross-id settle rules are #1408, `security.md` §20.12).
   - Key = `{effect_type}:sha256(execution_id ∥ effect_type ∥ resolved_identifying_args ∥ dedup_label)` over **resolved, immutable** identity only (recipient/channel/account/filename) — **never** the LLM-generated body (non-deterministic across a re-run → would defeat dedup). `dedup_label` lets an agent intentionally repeat an effect to the same target in one turn.
   - `in_flight ≠ completed`: a completed replay returns the stored sanitized snapshot (no re-emit); an in-flight replay raises `EffectInProgressError` → router **409** (never a silent skip-and-succeed).
   - Wired sinks: `proactive_message_service.send_message`, `voip_service.place_outbound_call`, `agent_shared_files_service.create_share`, `nevermined_payment_service.settle_payment_once`. MCP `execution_id` + `dedup_label` params on `send_message`/`call_user`/`share_file` (Invariant #13); **fail-open when absent** (safe today — pull-mode re-delivery is OFF).
@@ -1022,6 +1042,9 @@ schedules:
   fixed known-good list; cron field validity is timezone-independent).
 - **Flow**: `docs/memory/feature-flows/scheduling.md` (§ Client-side cron validation)
 
+### 10.18 A schedule can run a script playbook (#1512)
+- **Status**: ✅ Implemented (#1512). A schedule whose message is `/name [args]` for a playbook that declares `script:` runs that script with no model (requirements `skills.md` §21.8). A schedule gains no new field. Such a run is never retried by `max_retries` (the next tick is the retry), its row carries `script_run`, and it is capped at 120 s or the agent's execution timeout, whichever is lower.
+
 ---
 
 ## 34. Agent-Defined Pipelines (#919)
@@ -1038,7 +1061,10 @@ schedules:
   owns all of that via existing primitives (schedules CRUD, events,
   operator queue, pre-check hook, `dashboard.yaml`). Trinity's only
   contribution is making the agent's pipeline state uniformly
-  discoverable.
+  discoverable. This binds the open-source core and agent-owned
+  pipelines: the core runs no central engine. An edition module may add
+  declared, platform-run workflows through the documented provider slots
+  (CLAUDE.md rule 8); it never reads or drives an agent-owned pipeline.
 - **File convention** (the canonical contract):
   - `~/.trinity/pipelines/<pipeline_id>.yaml` — pipeline definition
     (DAG, stages, transitions, preconditions, retry/escalation policy)

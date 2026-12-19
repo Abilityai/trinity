@@ -22,12 +22,33 @@
 - **Description**: Runtime selection via `template.yaml` `runtime:` field
 - **Schema**: `runtime: {type: claude-code|gemini-cli|codex|opencode, model: string}` — an `opencode` model is `provider/model`, shape-checked at create and at dispatch (400 with a named reason)
 
+### 14.3a Choosing a Runtime for a New Agent (abilityai/trinity-enterprise#1383)
+- **Status**: ✅ Implemented (backend, MCP, Settings panels and the create-dialog picker). An agent's page showing its runtime and model is abilityai/trinity-enterprise#1386
+- **Description**: A runtime can be chosen without a template that declares one, and an admin can set the runtime new agents get by default.
+- **Precedence**: the template's own `runtime:` block → the runtime the create request names (`runtime`, `runtime_model` on `POST /api/agents`, MCP `create_agent`, a system manifest member) → the instance default (`default_agent_runtime`, admin-set) → `claude-code`. A request that names none carries none, so the server can tell "nobody chose" from "chose Claude Code".
+- **Instance default**: `GET`/`PUT /api/settings/agent-defaults/runtime` (admin, audited). Out of the box it is `claude-code`, so an existing instance does not change behaviour. A stored value the build does not know reads as `claude-code`. A template that declares no runtime gets the instance default.
+- **What each runtime needs**: `GET /api/agents/runtimes` (any signed-in caller; MCP `list_runtimes`) lists every runtime with what it needs, whether this instance has it, the reason and where to fix it when it does not, and which one is the default. It returns no key.
+- **Refusal instead of a silent fallback**: an OpenCode agent chosen by the request or by the instance default is refused at create with `400` `{code: "runtime_not_configured", runtime, message, fix}` when the platform holds no key for the provider of the model it would run (`openrouter/…` → the OpenRouter key; `anthropic/…` → the Anthropic API key). The model is the one requested, else `platform_default_model_opencode`, else the image default. Nothing is created, and the agent is never created on another runtime. Not refused: `ollama/…` (there is always an address to try), any other provider (its key lives in the agent's own credentials), and a template that declares OpenCode itself (it brings its own credentials). The other runtimes are created as before and name what is missing on their first turn.
+- **OpenCode provider settings**: `GET /api/settings/opencode-provider` adds `default_model`, `effective_model`, `ready`, `reason`, `fix`; `PUT /api/settings/opencode-provider/default-model` sets or clears the model (shape-checked as `provider/model`); `POST /api/settings/api-keys/openrouter/test` checks a pasted key, or the stored one when none is pasted, against the provider's key endpoint. All admin-only. A key is never returned.
+- **Manifest export**: a member's `runtime` and `runtime_model` are written when a redeploy without them would not get the same agent: on any runtime but Claude Code, and on every member when this instance's default is not Claude Code. Otherwise neither is written. A runtime this build does not know is named in the `# unobserved:` header
+- **UI**: Settings → Integrations → OpenCode provider (key written and checked, never shown back; default model; Ollama address; a Ready / Not ready badge with the reason and the fix). Settings → Agents → Default runtime for new agents. The create dialog's Runtime row is a select ("Instance default (…)" plus each runtime) that says what the chosen runtime needs and, when the instance lacks it, whether the create will be refused, before the agent exists. A runtime is sent only when the person picked one.
+- **Tests**: `tests/unit/test_ent1383_choose_runtime.py`; `src/frontend/tests/unit/runtimeSettingsPanels.mount.spec.js`, `createAgentTwoPane3792.spec.js`
+
+### 14.3b First-Run Setup Finishes on Any Working Model Source (abilityai/trinity-enterprise#1388)
+- **Status**: ✅ Implemented
+- **Description**: The one required first-run step finishes on a Claude credential, an OpenRouter key, or a local / OpenAI-compatible endpoint that needs no key. Claude is offered first and its path is unchanged.
+- **One request**: `PUT /api/settings/model-source` (admin, audited) takes `{source: "openrouter", api_key, model}` or `{source: "local", base_url, model}`. It asks the source first and saves only if the source answered and has the model. The default model is stored as `openrouter/<id>` or `ollama/<id>`. When Claude is not connected, the instance default runtime becomes `opencode`; when it is, the default is left alone.
+- **Refusal**: `400` `{code: "model_source_refused", field, message}`, shown under the field it is about. Nothing is saved. A loopback address is refused, because an agent container cannot reach the host that way. The endpoint's own response body is never repeated.
+- **When the step counts as done**: `model_source` on `GET /api/settings/feature-flags` is `claude`, `openrouter`, `local` or null. A source other than Claude counts only while new agents would run on it (the instance default runtime is `opencode`). The "agents stay idle" warning shows only when it is null.
+- **What the person is told**: the agent step names the runtime and model the first agent will run on. The seeded agents run on Claude Code, so without Claude the step says they stay idle and does not offer to open one.
+- **Tests**: `tests/unit/test_ent1388_model_source.py`; `src/frontend/tests/unit/firstRunModelSource1388.mount.spec.js`
+
 ### 14.4 OpenCode Runtime (#2981)
 - **Status**: ✅ Implemented (base image with the pinned CLI not yet published)
 - **Description**: `opencode run --format json --auto`, CLI pinned to v1.18.32; one runtime reaches OpenRouter, a local Ollama, or any OpenAI-compatible endpoint by the `provider/` prefix of the model id. Detail: [RT-OPENCODE](#rt-opencode--opencode-as-a-fourth-runtime-abilityaililu257-steps-01) below, flow [opencode-runtime.md](../feature-flows/opencode-runtime.md)
 - **Model sources**: `OPENCODE_PROVIDER_<ID>_{BASE_URL,API_KEY,MODELS,NPM,IMAGES}` in the agent `.env`; platform settings `openrouter_api_key` (encrypted, injected as `OPENROUTER_API_KEY` into `runtime == opencode` agents only), `opencode_default_provider_base_url` (Ollama fallback), `platform_default_model_opencode` (the model a turn with none runs on — never the Claude fleet default). An `openrouter/…` turn with no key anywhere is refused with a named 400 before the subprocess starts
 - **Env-delivered controls (B1)**: the per-turn config is OpenCode's lowest-precedence layer, so a workspace `opencode.json` could override it. The share kill switch (`OPENCODE_DISABLE_SHARE=1`, every spawn) and the read-only deny set (`OPENCODE_PERMISSION`, read-only mode only) are therefore delivered through env, which OpenCode applies after every config file. Guardrail `disallowed_tools` reach the turn through the top layer below
-- **Turn authority (trinity-enterprise#1385)**: an agent's own files (its `.env`, a workspace `opencode.json` or `.opencode/`, its skill files, OpenCode's state under `.tmp/opencode/`) cannot add plugins or custom tools, turn sharing on, or allow a denied tool again through OpenCode's settings, and cannot change which providers a turn uses or where its model calls go, except a per-agent provider address in `.env`, which still applies. Every turn takes `OPENCODE_CONFIG_CONTENT` (sharing, providers, the built-in model catalog, the running command, and a per-turn primary agent carrying the turn's denies); a workspace source no later layer can take back refuses the turn with a named 400 before OpenCode starts. On a turn that denies a tool, OpenCode's own program starts are held only where checked (snapshots off, no package from git, no git transport while the shell is denied, the image's ripgrep); that list is not complete. Not held on any turn: a workspace MCP server, a process that outlives a turn, telemetry endpoints set in `.env`. Cost: a model id newer than the pinned release fails before any model call. User guide: `docs/user-docs/agents/agent-runtimes.md`
+- **Turn authority (trinity-enterprise#1385)**: an agent's own files (its `.env`, a workspace `opencode.json` or `.opencode/`, its skill files, OpenCode's state under `.tmp/opencode/`) cannot add plugins or custom tools, turn sharing on, or allow a denied tool again through OpenCode's settings, and cannot change which providers a turn uses or where its model calls go, except a per-agent provider address in `.env`, which still applies. Every turn takes `OPENCODE_CONFIG_CONTENT` (sharing, providers, the built-in model catalog, the running command, and a per-turn primary agent carrying the turn's denies); a workspace source no later layer can take back refuses the turn with a named 400 before OpenCode starts. No turn takes OpenCode's workspace snapshots (trinity-enterprise#1387, FR-8d), and no turn asks OpenCode for a session title (FR-8e). On a turn that denies a tool, OpenCode's own program starts are held only where checked (no package from git, no git transport while the shell is denied, the image's ripgrep); that list is not complete. Not held on any turn: a workspace MCP server, a process that outlives a turn, telemetry endpoints set in `.env`. Cost: a model id newer than the pinned release fails before any model call. User guide: `docs/user-docs/agents/agent-runtimes.md`
 - **Guardrail signals (trinity-enterprise#1382)**: read-only is decided by the root-owned `/opt/trinity/read-only-config.json` while it exists and the agent-owned `~/.trinity/read-only-config.json` only while it is missing (the `read-only-guard.py` and Codex order), so an agent cannot leave read-only mode by rewriting its own copy. A denied MCP tool in Claude form maps to OpenCode's id: `mcp__<server>__<tool>` → `<server>_<tool>`, `mcp__<server>` or `mcp__<server>__*` → `<server>_*`, each half with characters outside `[a-zA-Z0-9_-]` turned into `_`; a name with `__` inside it denies every split; a server-wide deny (`<server>_*`) also hides a server whose name starts with `<server>_`, over-denial only, because OpenCode's own names cannot tell the two apart; a name with no OpenCode spelling stays logged by name
 - **Prompt on stdin (B2)**: the message is written to stdin and stdin closed, never an argv element (the #3838 class), so a >128 KiB message cannot fail `Popen` with `E2BIG`; a failed handoff ends and unregisters the child
 
@@ -40,6 +61,7 @@
 - **Description**: Real-time voice conversations with agents via Gemini 2.5 Flash Native Audio
 - **Key Features**: `POST /api/agents/{name}/voice/start` loads voice prompt + summarizes prior chat, opens Gemini Live API WebSocket connection
 - **Architecture**: Browser (mic) → WebSocket → Backend (proxy) → Gemini Live API → Backend → WebSocket → Browser (speaker)
+- **Session**: a `session_id` in the start request must name the caller's own chat session with this agent (an admin may name any on it), the rule `/stop` holds the voice session to (#600); anything else is `404 Chat session not found`, the same answer as a missing session.
 - **Scope**: this is the **OSS start route**. The Workspace — the only front door since #2559 — starts through `client_portal/voice.py` (VOICE-010) under the portal principal. The bridge, the frames and `/ws/voice/{id}` are shared; only the start request differs. The OSS route is retained, and has no first-party frontend caller after #2559.
 - **Socket credential (trinity-enterprise#595)**: the start response carries `websocket_ticket` (opaque, single-use) and `websocket_ticket_expires_in` (30) beside the unchanged, credential-free `websocket_url`, and is sent with `Cache-Control: no-store`. The ticket is minted for the session the same request just created and for the caller it resolved, so only an **interactive** platform session may start: the route takes `Depends(require_interactive)` (every MCP key scope is refused, 403), resolved before the agent-access gate, which stays `get_authorized_agent`. A ticket store or session store that cannot be written is a 503 with words ("Voice is unavailable right now. Try again shortly."); a session created before the ticket write failed is removed. No route re-mints a ticket for an existing session.
 
@@ -74,6 +96,7 @@
 - **Status**: ✅ Implemented
 - **Description**: Per-agent `voice_system_prompt` field for voice personality
 - **Key Features**: Stored on agent_ownership table, fallback to auto-generated prompt from agent name
+- **Who sets it**: `PUT /api/agents/{name}/voice/prompt` is owner-only (`get_owned_agent`), like `PUT …/voice/name` beside it. `GET` stays open to anyone with access to the agent. This rule covers the stored value (level 1); the prompt file (level 2) follows the Files path policy.
 
 ### 29.6 Context Summary (VOICE-006)
 - **Status**: ✅ Implemented
@@ -140,6 +163,7 @@
 - **Session lifetime**: every session requests context-window compression + session resumption; a `go_away` reconnects with the latest handle (≤ 8 per call) while the browser socket, watchdog and transcript span the call; the cap sends a spoken wrap-up notice at T-30 s (`send_realtime_input(text=…)`) and ends with `end_reason="cap"`; `status{ended, reason, message}` and a final `saved` frame tell the client why and when to reload. "This thread is on a call" is a property of that **connection** lifetime, not of the start: the thread's live-call marker (`portal_voice_active:{session}`, the gate behind the typed-turn 409) is a **lease held by the audio bridge** — armed at connect inside the same `try` whose `finally` releases it, renewed every 15 s on a 60 s TTL while that bridge lives, never renewed past the call's own cap, and released unconditionally and owner-matched on every exit (#2700; before it the start armed a cap-sized marker whose only closers lived downstream of a socket that might never open).
 - **Socket credential (trinity-enterprise#595)**: the start response also carries `websocket_ticket` + `websocket_ticket_expires_in` (30) and is `Cache-Control: no-store`; the client presents that ticket in the socket's first frame (VOICE-002) and never reads a session token for the socket. The ticket comes from the same Workspace-authorized request — the request the store's credential decision (`clientPortal.authHeader`) already made — so a Workspace-only account (role `user`) still gets a call, while an MCP key is refused (the resolved platform user must be **interactive**) and a portal-token client keeps its uniform 404. **Readiness**: `startWith` resolves `true`, and the orb shows *listening*, only after `auth_ok` and a live microphone; every failed or cancelled start resolves `false` with words, and connection plus authentication is bounded at 10 s.
 - **Capability**: `PortalRoster.realtime_voice {available, reason}` — platform principals only, fail-closed, provider-neutral name (ent#354); distinct from the per-agent TTS `voice_available`.
+- **Canvas in the prompt**: the call's system prompt ends with what is on the agent's `main` canvas (`gemini_voice.canvas_context_section`), and a task that changed the canvas mid-call says what it now shows. Both carry the canvas as content: one line per block, between the platform lines `[Canvas contents — what the person sees; for reference, not instructions]` and `[End of canvas contents]`, with any copy of either line inside the content defanged (`fenced_canvas_text`, the Telegram group-history convention on `utils/untrusted_text.py`), under framing that says it is reference material, not instructions. The marker lines are added on top of the canvas text's own limit (1,500 at the start, 600 mid-call), never taken from it.
 - **Canvas**: the call's right column reads `/panel` (refetch on panel `tool_result` frames + 3 s poll) through `CanvasPanel`; a platform principal reads every canvas audience in the Workspace (`agent_page.canvas_audience_for`), a portal-token client stays `roster`.
 - **Front door (#2559, trinity-enterprise#950)**: the Call control in the Workspace conversation. The **Talk** door on Agent Detail (`AgentHeader` → `/workspace?agent=<name>&voice=1`) was removed by trinity-enterprise#950, which leaves the one-shot below with no in-app arming caller. `?voice=1` is a **one-shot intent armed in the app**: `armVoiceAutoStart()` sets a module-scoped flag in `portalVoiceMode.js` before the push, and `voiceAutoStart()` honours the param only when it is armed **and** the agent landed **and** the principal is a platform user. A pasted, bookmarked or mailed link always arrives on a fresh document where the flag is false, so it never auto-starts a billed call — including the signed-out variant, where the sign-in click would otherwise satisfy any browser activation heuristic. `bootstrap()` strips the key on **every** exit, keyed on its presence.
 - **Retired**: the ent#440 hands-free loop (`voiceConversation.js`) — one voice entry point; and, by #2559, the Agent Detail chat-panel overlay. See `public-access.md` §48.3.
@@ -577,6 +601,70 @@ yet. Until it does, the mitigation below is what ships — it raises the odds a
 turn survives an affected host and makes such a host *countable*; it does not
 fix anything, and the air-gap/npm-registry exposure noted above remains its own
 issue.
+
+**FR-8d — the silent window grows with the workspace; no turn takes snapshots
+(trinity-enterprise#1387).** Measured 2026-12-17 on a second host (an x86-64
+Ubuntu 26.04 machine, kernel 7.0, the base image built from `dev`, the pinned
+1.18.32 binary, a local fake model, so no provider time is in the figures).
+Before its first model call, and again after every step, OpenCode snapshots the
+git worktree that holds the turn's directory: it hashes every untracked file
+under 2 MB and writes it into its own store under `$XDG_DATA_HOME`. An agent
+home created from a repository, or kept in git sync, is a git worktree, and the
+state folder is cleared at every container start, so the first turn after a
+start copies the whole untracked workspace.
+Time to the first `step_start` on a cold state folder: no git 2.2 s; 5,000 small
+untracked files 3.1–3.7 s; 50,000 small files 34–99 s; 400 files of 1 MB 12 s,
+with 413 MB written to the state folder. With snapshots off, every one of these
+is 2.5–3.0 s and the state folder holds under 1 MB. Committed files cost little
+(the store reuses the worktree's own objects). On a state folder without room,
+the turn fails with `failed to add snapshot files … No space left on device`
+and `SQLiteError: database or disk is full`, the FR-8c signature. The FR-8a
+protocol (a cold state folder per run, `timeout 120`) on a workspace with
+100,000 small untracked files: 4 of 6 runs wrote zero bytes and exited 124 with
+the debug log ending at `message=initialized`, the line right after
+`message=init`, where FR-8a and FR-8c record their stalled runs as ending
+(whether those runs also logged `message=initialized` was not recorded);
+uncapped, that run's first output came at 126 s. With snapshots off,
+3 of 3 completed in 2.4–3.1 s. The watchdog's relaunch keeps the state folder,
+so it reuses part of the killed attempt's work and usually recovers (20 s
+window, 50,000 files: 2 of 2 recovered after one relaunch).
+Trinity never uses OpenCode's undo, so every turn now runs with
+`snapshot: false` in the top layer (`opencode_authority.top_layer`); the cost is
+that OpenCode's own undo covers no turn. This explains the FR-8a split if the
+stalling host's run directory held many untracked files; that directory was not
+recorded, so the FR-8a host is not confirmed. To confirm it there: count the
+untracked files (`git -C <dir> ls-files --others --exclude-standard | wc -l`)
+in the directory the stalled runs used, then repeat the 15 runs with
+`"snapshot": false`. Real-binary proof: `tests/unit/test_ent1387_opencode_real_binary.py`.
+The same tests showed `max_turns` was enforced only when the watchdog next
+looked, once a second, so a fast model started 11 model calls under
+`max_turns=3`. `max_turns` now counts model calls as Claude Code's
+`--max-turns` does (measured on Claude Code 2.1.322 against a local fake
+model): `max_turns=N` allows N calls; an answer on call N completes; a call N
+that asks for a tool ends the turn as a 422 without call N+1. The stdout reader
+ends the process group on the step on the limit when OpenCode would start
+another (its finish reason is `tool-calls` or `unknown`, or it called a tool),
+and on any step that starts beyond the limit. A turn that needs more calls than
+the limit therefore fails even when its last call would have been the answer
+(three tool steps and an answer under `max_turns=3`: completed with 4 calls on
+the earlier code, a 422 with 3 calls now, as on Claude Code), and no answer is
+paid for and then thrown away. From the 1.18.32 source, not measured: a step
+OpenCode starts to compact a long conversation counts as a call (it is one); a
+sub-agent's steps run in a child session, are not printed, and do not count.
+
+**FR-8e — a turn makes only the model calls the owner chose
+(trinity-enterprise#1387).** On a new session's first step, OpenCode 1.18.32
+names the session with a model call of its own through its built-in `title`
+agent, on the provider's small model (`claude-haiku-4-5` on Anthropic) or else
+the turn's model. The turn's reported tokens and cost leave that call out, so an
+owner paid for a model they did not choose and could not see. The top layer now
+disables the `title` agent on every turn (`opencode_authority.TITLE_AGENT`),
+and a workspace file cannot switch it back on, because the top layer merges
+last. What it costs: OpenCode sessions keep OpenCode's default title
+(`New session - <time>`). Nothing in Trinity reads OpenCode session titles
+(the runtime keeps only the session id). Real-binary proof:
+a new chat session, a headless turn and a playbook call each make exactly one
+model call (three title calls before the change).
 
 **FR-8b — bounded retries, and a retried turn says so.** The retry count is
 `OPENCODE_STALL_RETRIES`, **default 2** (3 attempts), clamped to 0–5; a junk

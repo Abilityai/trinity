@@ -1,0 +1,9 @@
+{
+  "_about": "Files that check a path by its text and then touch the filesystem with no link-aware step, each with the reason that is safe. See tests/unit/test_ent1363_path_check_ratchet.py. Entries leave when the file stops matching.",
+  "files": {
+    "docker/base-image/agent_server/routers/skills.py": "relative_to is used only to shorten a path for display. The files read are the agent's own skill files under a fixed directory in its home; no request supplies a path.",
+    "docker/base-image/agent_server/services/pull_worker.py": "The directory is inside the agent's own home volume and is written only by this process, as the same user the agent runs as; the file name is an execution id limited to letters, digits, '-' and '_'.",
+    "docker/base-image/agent_server/services/result_callback.py": "The directory is inside the agent's own home volume and is written only by this process, as the same user the agent runs as; the file name is an execution id limited to letters, digits, '-' and '_'.",
+    "docker/base-image/agent_server/services/retained_results.py": "The directory is inside the agent's own home volume and is written only by this process, as the same user the agent runs as; the file name is an execution id limited to letters, digits, '-' and '_'."
+  }
+}

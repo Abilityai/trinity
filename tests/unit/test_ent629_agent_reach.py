@@ -419,6 +419,13 @@ _EXEMPT = {
         "ent#1148: asks whether the PERSON a delegated turn is for can open the callee "
         "(from the execution row), never the requesting principal; the clamp then rates "
         "the calling agent's OWNER through _user_tier",
+    ("services/turn_tier_service.py", "_opens_agent"):
+        "trinity-enterprise#1318: asks whether the PERSON a turn is for (from the "
+        "execution row) can open the agent, so a seat without access gives nothing; "
+        "never the requesting principal",
+    ("services/turn_tier_service.py", "can_user_access_agent"):
+        "trinity-enterprise#1318: RunTierLookups' memo of the same question for a "
+        "schedule's CREATOR, passed through to the database's rule; no principal",
     ("dependencies.py", "_acting_person_may_open"):
         "ent#1148: asks whether the PERSON an agent key is acting for can open the route's "
         "agent; the key's own reach was already narrowed by the route's dependency",

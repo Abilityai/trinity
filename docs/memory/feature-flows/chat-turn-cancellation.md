@@ -37,21 +37,24 @@ so its successor takes its place rather than the AC being quietly dropped.
 | Public link | the link token | new `POST /api/public/executions/{token}/{id}/terminate` |
 | Workspace | portal session token (or a platform JWT) | new `POST /api/enterprise/client-portal/agents/{name}/executions/{id}/terminate` |
 
-**The public link scopes per LINK, and per TRIGGER.** Its token is the
-credential — the same one that was required to start the turn — and the route
-sits beside `status` and `stream`, which are scoped identically. There is
-deliberately no per-visitor gate: a public link has no per-visitor identity to
-check against (`source_user_email` is populated only when the visitor verified
-an email).
+**The public link scopes per LINK, per TRIGGER and, on an email link, per
+VISITOR.** Its token is the credential — the same one that was required to start
+the turn — and the route sits beside `status` and `stream`. All three run one
+function, `routers/public.py::_visitor_execution` (trinity-enterprise#1436):
 
-The "anyone holding the link can already read the stream, so stopping one is the
-same authority" argument was the original reasoning and it does NOT carry
-(review finding): reading is passive and cancelling destroys work, and the two
-are not the same power just because the same credential opens both. So the route
-additionally requires `triggered_by == "public"` — a link-holder can stop turns
-that came from a public link, and cannot reach a scheduled run, an operator's
-chat, or a Workspace turn on the same agent. Two links on one agent can still
-cross-cancel; that residual is named and accepted.
+- It answers only for a turn a public link started (`triggered_by == "public"`
+  and no `source_channel`), so a link-holder can stop turns that came from a
+  public link and cannot reach a scheduled run, an operator's chat, or a
+  Workspace turn on the same agent.
+- On a link whose agent requires an email it takes the visitor's session
+  (`session_token`, a bare 401 decided before the execution is read) and the
+  turn must be the caller's own. An open link has no per-visitor identity to
+  check against (`source_user_email` is populated only when the visitor
+  verified an email), so there the scope is the link.
+- Every refusal that depends on the execution id is one 404.
+
+Two links on one agent can still cross-cancel; that residual is named and
+accepted.
 
 **The Workspace scopes per CALLER**, behind the same three gates as its stream
 route and using the *same function*, not a second copy of the predicate:

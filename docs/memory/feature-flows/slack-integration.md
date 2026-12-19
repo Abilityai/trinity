@@ -762,6 +762,8 @@ The existing `slack_user_verifications` + `slack_pending_verifications` tables (
 
 The #311 gate — for **workspace-connected agents** routed via the channel adapter (SLACK-002) — does not use these tables. It reads directly from the Slack API on each message. The tables remain in place for the legacy public-link path; no new per-message persistence is added.
 
+**Turn tier (abilityai/trinity-enterprise#1625).** A Slack sender is never rated as the account its address names: every Slack turn, a DM included, stays a visitor. The address `users.info` returns lets a sender in through the gate above, but it is the Slack workspace's word, not a code the platform sent: a workspace admin or the workspace's provisioning can set a member's address to the owner's or a platform admin's. `SlackAdapter` keeps the base `ChannelAdapter.email_identifies_sender` (`False`), so the message router never asks `door_match` for a Slack turn. Bringing Slack back would need an opt-in on the workspace connection (stated limit). See [Unified Channel Access Control](unified-channel-access-control.md#the-turn-is-rated-as-the-matched-account-abilityaitrinity-enterprise1625).
+
 ### See also
 
 - **[Unified Channel Access Control](unified-channel-access-control.md)** — canonical reference for policy columns, `access_requests` table, the router gate, `AccessPolicyMixin`, and approval UI.
