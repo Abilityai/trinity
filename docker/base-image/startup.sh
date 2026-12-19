@@ -891,41 +891,6 @@ if [ -f "/home/developer/.trinity/setup.sh" ]; then
         mv -f /home/developer/.trinity/setup-status.json.tmp /home/developer/.trinity/setup-status.json 2>/dev/null || true
     fi
     unset _setup_started _setup_rc
-
-    # #4886: a setup hook can replace the server with a process Bash cannot
-    # wait on. Stop that replacement before starting a new supervised child.
-    if [ -n "$AGENT_SERVER_PID" ] && ! kill -0 "$AGENT_SERVER_PID" 2>/dev/null; then
-        is_agent_server() {
-            local -a args
-            mapfile -d '' -t args 2>/dev/null < "/proc/$1/cmdline" &&
-                [ "${#args[@]}" -eq 2 ] &&
-                [ "${args[0]}" = python3 ] && [ "${args[1]}" = /app/agent-server.py ]
-        }
-
-        replacements=()
-        for proc in /proc/[0-9]*; do
-            if is_agent_server "${proc##*/}"; then
-                replacements+=("${proc##*/}")
-            fi
-        done
-
-        if [ "${#replacements[@]}" -eq 1 ]; then
-            replacement_pid=${replacements[0]}
-            echo "Warning: setup.sh replaced the agent server (pid $replacement_pid); restoring startup supervision"
-            if is_agent_server "$replacement_pid" && kill -TERM "$replacement_pid" 2>/dev/null; then
-                for ((attempt = 0; attempt < 50; attempt++)); do
-                    is_agent_server "$replacement_pid" || break
-                    sleep 0.1
-                done
-                if is_agent_server "$replacement_pid"; then
-                    echo "Warning: replacement agent server did not stop; startup will exit"
-                else
-                    python3 /app/agent-server.py &
-                    AGENT_SERVER_PID=$!
-                fi
-            fi
-        fi
-    fi
 else
     # #4002: no hook, no run — drop a stale status so the report does not show an old one.
     rm -f /home/developer/.trinity/setup-status.json 2>/dev/null || true
@@ -1027,12 +992,77 @@ mkdir -p /home/developer/content/{videos,audio,images,exports}
 # above. A clean exit is still reported as 1: the server is not meant to stop
 # while the container runs.
 if [ -n "${AGENT_SERVER_PID}" ]; then
+    _is_agent_server() {
+        local -a args
+        local arg
+        mapfile -d '' -t args 2>/dev/null < "/proc/$1/cmdline" || return 1
+        [ "${#args[@]}" -ge 2 ] || return 1
+        case "${args[0]##*/}" in
+            python|python[0-9]*) ;;
+            *) return 1 ;;
+        esac
+        for arg in "${args[@]:1}"; do
+            case "$arg" in
+                -c|-m) return 1 ;;
+                -*) continue ;;
+                /app/agent-server.py) return 0 ;;
+                *) return 1 ;;
+            esac
+        done
+        return 1
+    }
+
+    _find_agent_server_replacements() {
+        local proc pid
+        _replacements=()
+        for proc in /proc/[0-9]*; do
+            pid="${proc##*/}"
+            if [ "$pid" != "${AGENT_SERVER_PID}" ] && _is_agent_server "$pid"; then
+                _replacements+=("$pid")
+            fi
+        done
+    }
+
+    _agent_server_is_child=1
+    _grace_steps=${AGENT_SERVER_REPLACEMENT_GRACE_TENTHS:-50}
     echo "Agent ready. The container runs for as long as the agent server (pid ${AGENT_SERVER_PID})."
-    wait "${AGENT_SERVER_PID}"
-    _agent_server_rc=$?
-    echo "ERROR: agent server exited (code ${_agent_server_rc}); ending the container so its restart policy applies (#4412)"
-    [ "${_agent_server_rc}" -eq 0 ] && _agent_server_rc=1
-    exit "${_agent_server_rc}"
+    while true; do
+        if [ "$_agent_server_is_child" = 1 ]; then
+            wait "${AGENT_SERVER_PID}"
+            _agent_server_rc=$?
+        else
+            while _is_agent_server "${AGENT_SERVER_PID}"; do
+                sleep 0.2
+            done
+            _agent_server_rc=1
+        fi
+
+        # #4886: a setup hook (synchronously or from a backgrounded job) may
+        # replace the agent server. Wait briefly for a replacement to appear
+        # (e.g. `pkill ...; sleep 1; nohup ... &`) and adopt it so its
+        # environment is preserved and startup continues supervising it.
+        _replacements=()
+        for ((_attempt = 0; _attempt <= _grace_steps; _attempt++)); do
+            _find_agent_server_replacements
+            [ "${#_replacements[@]}" -ge 1 ] && break
+            [ "$_attempt" -lt "$_grace_steps" ] && sleep 0.1
+        done
+
+        if [ "${#_replacements[@]}" -eq 1 ]; then
+            AGENT_SERVER_PID="${_replacements[0]}"
+            _agent_server_is_child=0
+            echo "Warning: agent server was replaced (pid ${AGENT_SERVER_PID}); adopting replacement for supervision"
+            continue
+        fi
+
+        if [ "${#_replacements[@]}" -gt 1 ]; then
+            echo "Warning: found ${#_replacements[@]} replacement agent server processes; refusing to guess which to supervise"
+        fi
+
+        echo "ERROR: agent server exited (code ${_agent_server_rc}); ending the container so its restart policy applies (#4412)"
+        [ "${_agent_server_rc}" -eq 0 ] && _agent_server_rc=1
+        exit "${_agent_server_rc}"
+    done
 fi
 
 # No agent server was started (ENABLE_AGENT_UI is not "true"): nothing to wait on.
