@@ -754,6 +754,29 @@ export function proposalRows(proposal) {
 }
 
 /**
+ * trinity-enterprise#1749 — the answers THIS viewer may not give on a pending
+ * request, and the sentence they read instead (e.g. a workflow run's starter
+ * may not approve a step that cannot be undone). The platform works it out per
+ * viewer (`not_approvable` on the person's row and the Workspace card), so
+ * nobody else receives it; every surface shows the text and drops the withheld
+ * options. Presentation only — the platform still refuses those answers.
+ * Returns `{ text, options }` or null.
+ */
+export function notApprovable(item) {
+  const n = item?.not_approvable
+  if (!n || typeof n !== 'object' || item.status !== 'pending') return null
+  if (typeof n.text !== 'string' || !n.text.trim()) return null
+  const options = Array.isArray(n.options) ? n.options.filter((o) => typeof o === 'string' && o) : []
+  return options.length ? { text: n.text, options } : null
+}
+
+/** The chips this viewer may press: `offeredChips` less what `notApprovable` withholds. */
+export function answerableChips(item) {
+  const withheld = notApprovable(item)?.options || []
+  return offeredChips(item).filter((o) => !withheld.includes(o))
+}
+
+/**
  * trinity-enterprise#1437 — what an answer to a pending ask will do, said on
  * the card BEFORE answering. The platform computes it per viewer
  * (`approval_run`, person rows only): `approver` — choosing the named option
