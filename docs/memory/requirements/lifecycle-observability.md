@@ -148,8 +148,8 @@
   immediately. That firing query also retains the Phase 1a
   `agent_ownership` join (`ao.deleted_at IS NULL`), so a schedule is
   skipped if **either** it or its agent is soft-deleted.
-- **Idempotency**: `delete_schedule()` on an already-soft-deleted row is
-  a no-op success (no double-soft-delete, no error).
+- **Idempotency**: `delete_schedule_with_outcome()` on an already-soft-deleted
+  row is a no-op (`unchanged`: no double-soft-delete, no error).
 - **Retention purge**: the Cleanup Service hard-purges `agent_schedules`
   rows past `schedule_soft_delete_retention_days` (default **30** —
   shorter than the 180-day agent window because schedules are

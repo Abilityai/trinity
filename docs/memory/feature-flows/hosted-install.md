@@ -160,7 +160,7 @@ Runs on the **operator's** machine, fetched from a release tag, and ends with an
 ```
 checks (before any prompt): doctl installed + signed in; a snap doctl needs $HOME
 prompts: region · name  (no admin password: ADMIN_PASSWORD_SOURCE=browser, admin created at /setup, #3799)
-         · confirm the monthly cost  (no Claude credential: the onboarding overlay's Connect Claude step, ent#582)
+         · confirm the monthly cost  (no Claude credential: the onboarding overlay's Connect a model step, ent#582)
 user-data (temp file, removed on exit; no secret in it):
     clone the pinned tag → /opt/trinity
     start.sh --provision --cloud digitalocean --hosted --unattended

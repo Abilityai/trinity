@@ -15,6 +15,7 @@ from ..models import ChatRequest, ModelRequest, ParallelTaskRequest
 from ..state import agent_state
 from ..runtime_names import normalize_runtime
 from ..services.claude_code import get_execution_lock
+from ..services import execution_env
 from ..services.execution_env import AUTH_OVERRIDE_HEADER, auto_memory_spawn_kwargs
 from ..services.runtime_adapter import get_runtime
 from ..services.process_registry import get_process_registry, PENDING_CHAT_TIMEOUT_SECONDS
@@ -34,6 +35,10 @@ def _accept_auth_override(request, runtime):
         return None
     if not getattr(runtime, "supports_auth_override", False):
         logger.info("[#3470] auth_override ignored: runtime does not take a Claude credential")
+        return None
+    if execution_env.model_source_managed():
+        # trinity-enterprise#1597 (D6a): not applied, so not reported as honoured.
+        logger.info("[#3470] auth_override ignored: the agent is on a managed model source")
         return None
     add_credential_value(override.secret())
     return override

@@ -15,6 +15,7 @@ import { useRoomsStore } from '../stores/rooms'
 import { useSkillsStore } from '../stores/skills'
 import { useClientPortalStore } from '../stores/clientPortal'
 import { usePortalProgressStore } from '../stores/portalProgress'
+import { useWorkflowsStore } from '../stores/workflows'
 import { useAuthStore } from '../stores/auth'
 import { isWorkspaceOnlyRole } from './workspaceOnly'
 import { socketActionFor } from './socketSession'
@@ -80,6 +81,7 @@ export function useWebSocket() {
   const skillsStore = useSkillsStore()
   const clientPortalStore = useClientPortalStore()
   const portalProgressStore = usePortalProgressStore()
+  const workflowsStore = useWorkflowsStore()
   const authStore = useAuthStore()
 
   const connect = async () => {
@@ -234,6 +236,10 @@ export function useWebSocket() {
         if (target) target.display_label = data.data.display_label
         break
       }
+      case 'workflow_changed':
+        // A thin trigger (ids only, #918): the workflow screens re-read through their own route.
+        if (operatorStores) workflowsStore.onWorkflowChanged(data.data)
+        break
       case 'agent_notification':
         if (!operatorStores) break
         // Real-time notification from an agent

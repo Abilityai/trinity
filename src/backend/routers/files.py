@@ -131,15 +131,32 @@ _MIME_ALIASES = {
     "image/x-png": "image/png",
 }
 
+#: JavaScript media types (the WHATWG MIME Sniffing standard's list). A share
+#: link hands over a file to save, so these go out as the generic binary type.
+#: Only the served `Content-Type` changes: the stored `mime_type` stays what
+#: magic detected, and the Workspace preview picks its renderer from that.
+_JAVASCRIPT_TYPES = frozenset({
+    "application/ecmascript", "application/javascript",
+    "application/x-ecmascript", "application/x-javascript",
+    "text/ecmascript", "text/javascript",
+    "text/javascript1.0", "text/javascript1.1", "text/javascript1.2",
+    "text/javascript1.3", "text/javascript1.4", "text/javascript1.5",
+    "text/jscript", "text/livescript",
+    "text/x-ecmascript", "text/x-javascript",
+})
+
 
 def normalize_mime(mime_type: Optional[str]) -> str:
     """Map a legacy/unregistered MIME to its registered name.
 
     Case- and parameter-insensitive: magic can return `audio/x-wav; charset=binary`.
+    A JavaScript type is served as `application/octet-stream` (`_JAVASCRIPT_TYPES`).
     """
     if not mime_type:
         return "application/octet-stream"
     base = mime_type.split(";", 1)[0].strip().lower()
+    if base in _JAVASCRIPT_TYPES:
+        return "application/octet-stream"
     return _MIME_ALIASES.get(base, base or "application/octet-stream")
 
 

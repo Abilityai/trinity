@@ -33,7 +33,8 @@ from dependencies import AuthorizedAgent, get_current_user
 from models import CreateSessionRequest, SessionMessageRequest, User
 from services import dispatch_admission_service
 from services.docker_service import get_agent_container, get_agent_runtime
-from services.model_catalog import InvalidModelError, validate_dispatch_model
+from services import model_source_provider  # ent#1597
+from services.model_catalog import InvalidModelError
 from services.session_cleanup_service import get_session_cleanup_service
 from services.session_turn_service import (
     InflightSentinel,
@@ -300,8 +301,8 @@ async def send_session_message(
     # covers both call sites.
     # Abilityai/lilu#652: runtime-aware — an OpenCode agent takes `provider/model`.
     try:
-        body.model = validate_dispatch_model(
-            body.model, runtime=get_agent_runtime(name)
+        body.model = model_source_provider.validate_dispatch(
+            name, body.model, get_agent_runtime(name)
         )
     except InvalidModelError as e:
         raise HTTPException(status_code=422, detail=str(e))

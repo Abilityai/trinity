@@ -32,7 +32,7 @@ _INDEXES = ("uq_operator_queue_pending_subject", "idx_operator_queue_agent_subje
 
 
 def upgrade() -> None:
-    from db.migrations import PLATFORM_ALERT_INDEX_DDL, run_platform_alert_sweep
+    from db.migration_helpers import PLATFORM_ALERT_INDEX_DDL, run_platform_alert_sweep
 
     for column in _COLUMNS:
         op.execute(f"ALTER TABLE operator_queue ADD COLUMN IF NOT EXISTS {column} TEXT")

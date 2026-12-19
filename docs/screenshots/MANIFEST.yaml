@@ -46,14 +46,16 @@ screenshots:
   - file: dashboard-grid.png
     title: Dashboard — Grid view
     route: /?view=grid
-    shows: The fleet as a canvas of agent tiles — live status, activity sparkline, success
-      rate, cost, and inline Run/Auto toggles per agent.
+    shows: The fleet as a canvas — four fleet info tiles on top (summary, recent failures,
+      executions, subscription pressure), then agent tiles with live status, activity
+      sparkline, success rate, cost and inline Run/Auto toggles, two of them in a
+      department zone joined by a reporting line.
     sources:
       - src/frontend/src/views/Dashboard.vue
       - src/frontend/src/components/FleetGrid.vue
       - src/frontend/src/components/AgentTile.vue
-    captured_at: 2026-08-09
-    captured_commit: ef3b0ebfb7a2f6a2f9b982556b495f6ed29a298b
+    captured_at: 2026-12-14
+    captured_commit: 8b1a8653ed7cbfb5081d482432092fdfb95a3247
 
   - file: dashboard-timeline.png
     title: Dashboard — Timeline view
@@ -79,14 +81,15 @@ screenshots:
   - file: agent-overview.png
     title: Agent Detail — Overview tab
     route: /agents/{name}?tab=overview
-    shows: The About lead, needs-attention banner, and activity trend charts (executions
-      by type, success rate, duration) with the full tab strip visible.
+    shows: The agent header (status, runtime, cost line, repository) with the full tab
+      strip, the Now and Next run line, the Activity chart with what started the runs,
+      and the Recent work list.
     sources:
       - src/frontend/src/views/AgentDetail.vue
       - src/frontend/src/components/OverviewPanel.vue
       - src/frontend/src/components/AgentHeader.vue
-    captured_at: 2026-08-09
-    captured_commit: ef3b0ebfb7a2f6a2f9b982556b495f6ed29a298b
+    captured_at: 2026-12-14
+    captured_commit: 8b1a8653ed7cbfb5081d482432092fdfb95a3247
 
   - file: agent-chat.png
     title: Agent Detail — Chat tab
@@ -170,13 +173,13 @@ screenshots:
   - file: agent-sharing-access.png
     title: Agent Detail — Sharing / access control
     route: /agents/{name}?tab=settings&section=channels
-    shows: Identity Proof (require verified email, open access) and the Team Sharing
-      allow-list.
+    shows: Settings › Channels with the Who can chat block — the Restricted / Open access
+      policy switch, the heads-up shown while no one is approved, and Pending requests.
     sources:
       - src/frontend/src/components/agent-settings/channels/WhoCanChat.vue
       - src/frontend/src/components/AccessPanel.vue
-    captured_at: 2026-06-01
-    captured_commit: unknown
+    captured_at: 2026-12-14
+    captured_commit: 8b1a8653ed7cbfb5081d482432092fdfb95a3247
 
   - file: agent-sharing-slack-bot.png
     title: Agent Detail — Slack bot binding

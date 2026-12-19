@@ -70,6 +70,7 @@ class DelegationError(Exception):
         *,
         headers: Optional[Dict[str, str]] = None,
         extra: Optional[Dict[str, Any]] = None,
+        refusal: Optional[str] = None,
     ):
         super().__init__(code)
         self.status_code = status_code
@@ -77,6 +78,9 @@ class DelegationError(Exception):
         self.message = message
         self.headers = headers
         self.extra = extra or {}
+        #: Why a bind was refused, for the audit record only. Never part of
+        #: ``detail()``: the caller is told no more than ``code`` / ``message``.
+        self.refusal = refusal
 
     def detail(self) -> Dict[str, Any]:
         return {"code": self.code, "message": self.message, **self.extra}
@@ -276,6 +280,79 @@ def _configured_organization() -> Dict[str, Any]:
     return {**org, **secrets}
 
 
+# ---------------------------------------------------------------------------
+# Enrollment record — the server's own note of who asked to fund which agent
+# ---------------------------------------------------------------------------
+
+#: How long after a widget session was minted its bind is still accepted.
+ENROLLMENT_TTL_SECONDS = 60 * 60
+_ENROLLMENT_KEY_PREFIX = "nvm_enrollment:"
+
+
+def _enrollment_store():
+    """The shared store (Redis) the enrollment records live in, or None when it
+    is unavailable; a seam tests replace. Shared because the mint and the bind
+    can land on different workers."""
+    from routers.auth import get_redis_client
+
+    return get_redis_client()
+
+
+def _enrollment_key(agent_name: str, person: str) -> str:
+    return f"{_ENROLLMENT_KEY_PREFIX}{agent_name}:{person}"
+
+
+def _enrollment_unavailable() -> DelegationError:
+    return DelegationError(
+        503,
+        "enrollment_unavailable",
+        "Trinity could not record this Nevermined card step, so nothing was started or "
+        "changed. Try again shortly.",
+        headers={"Retry-After": "5"},
+    )
+
+
+def record_enrollment(agent_name: str, person: str) -> None:
+    """Note that `person` was handed a widget session for `agent_name`. The bind
+    is accepted only against this record, so a failure to write it fails the
+    mint (closed) rather than handing out a session that can never bind."""
+    store = _enrollment_store()
+    if store is None:
+        raise _enrollment_unavailable()
+    try:
+        store.setex(_enrollment_key(agent_name, person), ENROLLMENT_TTL_SECONDS, utc_now_iso())
+    except Exception:
+        # Fixed words only: the exception text can carry the store URL.
+        logger.warning("Nevermined enrollment record for %s: store write failed", agent_name)
+        raise _enrollment_unavailable() from None
+
+
+def has_enrollment(agent_name: str, person: str) -> bool:
+    """Whether `person` holds an unexpired, unused enrollment for `agent_name`.
+    Raises `enrollment_unavailable` when the store cannot answer — a bind never
+    proceeds on a guess."""
+    store = _enrollment_store()
+    if store is None:
+        raise _enrollment_unavailable()
+    try:
+        return bool(store.get(_enrollment_key(agent_name, person)))
+    except Exception:
+        logger.warning("Nevermined enrollment check for %s: store read failed", agent_name)
+        raise _enrollment_unavailable() from None
+
+
+def clear_enrollment(agent_name: str, person: str) -> None:
+    """Spend the enrollment once its bind landed. Best effort: the record
+    expires on its own, and the bound id can never be bound again anyway."""
+    store = _enrollment_store()
+    if store is None:
+        return
+    try:
+        store.delete(_enrollment_key(agent_name, person))
+    except Exception:
+        logger.warning("Nevermined enrollment clear for %s: store write failed", agent_name)
+
+
 async def mint_widget_session(email: Optional[str], *, agent_name: str, actor: str) -> Dict[str, Any]:
     """Mint a Nevermined widget session for the signed-in person.
 
@@ -329,6 +406,8 @@ async def mint_widget_session(email: Optional[str], *, agent_name: str, actor: s
         raise _rejected(status, "Nevermined answered the widget session request with an unreadable body.") from None
     if not isinstance(session, dict):
         raise _rejected(status, "Nevermined answered the widget session request with an unexpected body.")
+    # Recorded before the session leaves the server: the bind checks it.
+    await asyncio.to_thread(record_enrollment, agent_name, actor)
     return {"session": session, "environment": environment, "org_id": org["org_id"]}
 
 
@@ -501,19 +580,42 @@ def delegation_state(agent_name: str, *, configured: bool, row: Optional[Dict[st
         "agent_name": agent_name,
         "configured": configured,
         "funded": row is not None,
+        "restricted": False,
         "delegation": _delegation_block(row) if row else None,
         "live": live if row else None,
         "history": db.list_agent_delegation_history(agent_name) if configured else [],
     }
 
 
-async def read_delegation(agent_name: str) -> Dict[str, Any]:
-    """GET: the agent's binding and what Nevermined says it can still spend."""
+def restricted_state(agent_name: str, *, configured: bool, funded: bool) -> Dict[str, Any]:
+    """The same shape for a reader below owner tier: whether the agent is
+    funded, and nothing else — no mandate id (current or past), no payment
+    method, no enroller, no numbers."""
+    return {
+        "agent_name": agent_name,
+        "configured": configured,
+        "funded": funded,
+        "restricted": True,
+        "delegation": None,
+        "live": None,
+        "history": [],
+    }
+
+
+async def read_delegation(agent_name: str, *, full: bool) -> Dict[str, Any]:
+    """GET: the agent's binding and what Nevermined says it can still spend.
+
+    `full` is the caller's tier, decided by the route and required here so a
+    new caller cannot get the detailed body by leaving it out. Without it the
+    answer is `restricted_state` and Nevermined is not asked at all."""
     org = db.get_nevermined_organization()
     secrets = db.get_nevermined_organization_secrets() if org else None
-    if not org or not secrets:
+    configured = bool(org and secrets)
+    row = db.get_active_agent_delegation(agent_name) if configured else None
+    if not full:
+        return restricted_state(agent_name, configured=configured, funded=row is not None)
+    if not configured:
         return delegation_state(agent_name, configured=False, row=None, live=None)
-    row = db.get_active_agent_delegation(agent_name)
     live = None
     if row:
         live = await fetch_live({**org, **secrets}, row["delegation_id"], agent_name=agent_name)
@@ -641,6 +743,27 @@ def _refuse_foreign_agent_key(env_text: str, org_agent_key: str) -> None:
             )
 
 
+def _not_found(refusal: Optional[str] = None) -> DelegationError:
+    """The answer for an id Nevermined does not know AND for an id this caller
+    may not bind: one code, one message, so a refusal says nothing about
+    whether the id exists. `refusal` reaches the audit record only."""
+    return DelegationError(
+        422, "delegation_not_found",
+        "Nevermined knows no delegation with that id. Finish the card step in the "
+        "Nevermined widget, then bind the id it returns.",
+        refusal=refusal,
+    )
+
+
+def _enrollment_required() -> DelegationError:
+    return DelegationError(
+        409, "enrollment_required",
+        "This agent has no Nevermined card step in progress for you, or it ran out of time. "
+        "Start the card step from this agent's Nevermined panel, then bind.",
+        refusal="no_enrollment",
+    )
+
+
 def _active_binding_error(row: Dict[str, Any]) -> DelegationError:
     return DelegationError(
         409,
@@ -668,11 +791,7 @@ async def _verify_upstream(org: Dict[str, Any], delegation_id: str, *, agent_nam
     status = response.status_code
     logger.info("Nevermined delegation verify for %s by %s: upstream_status=%s", agent_name, actor, status)
     if status == 404:
-        raise DelegationError(
-            422, "delegation_not_found",
-            "Nevermined knows no delegation with that id. Finish the card step in the "
-            "Nevermined widget, then bind the id it returns.",
-        )
+        raise _not_found()
     if status in (401, 403):
         raise _rejected(
             status,
@@ -708,10 +827,18 @@ async def bind_delegation(
     created_by: str,
 ) -> Dict[str, Any]:
     """Bind a Nevermined delegation to the agent. Order (plan addendum + R9):
-    active row → 409 · agent running → 409 · ONE upstream verify · `.env` read ·
-    a hand-set NVM_API_KEY → 409 agent_key_present · row insert · re-read +
-    inject · compensate (delete the inserted row) on inject failure. The org
-    check and the rate limit ran in the router."""
+    active row → 409 · no enrollment for this person and agent → 409 · id on
+    record for another agent → 422 · agent running → 409 · ONE upstream verify ·
+    `.env` read · a hand-set NVM_API_KEY → 409 agent_key_present · row insert ·
+    id on record for another agent (again, the race fence) → 422 · re-read +
+    inject · compensate (delete the inserted row) on inject failure · spend the
+    enrollment. The org check and the rate limit ran in the router.
+
+    Nevermined's delegation record names no owner, so "exists and is active
+    upstream" proves nothing about whose mandate an id is. The two local checks
+    are the authority: the server itself handed THIS person a widget session
+    for THIS agent (`record_enrollment`), and no other agent has ever held the
+    id. Both run before Nevermined is asked anything."""
     org = require_organization()
     validate_delegation_id(delegation_id)
     if payment_method_id is not None:
@@ -720,6 +847,10 @@ async def bind_delegation(
     current = db.get_active_agent_delegation(agent_name)
     if current:
         raise _active_binding_error(current)
+    if not await asyncio.to_thread(has_enrollment, agent_name, actor):
+        raise _enrollment_required()
+    if await asyncio.to_thread(db.agent_delegation_bound_elsewhere, delegation_id, agent_name):
+        raise _not_found(refusal="bound_elsewhere")
     if not _agent_running(agent_name):
         raise DelegationError(
             409, "agent_not_running",
@@ -753,6 +884,11 @@ async def bind_delegation(
                     "Another bind for this agent landed first. Read the agent's Nevermined "
                     "mandate again before retrying.",
                 ) from None
+            # Two binds of one id to two agents can both pass the check above;
+            # each sees the other's row here and backs out, so neither keeps it.
+            if await asyncio.to_thread(db.agent_delegation_bound_elsewhere, delegation_id, agent_name):
+                await asyncio.to_thread(db.delete_agent_delegation_row, row["id"])
+                raise _not_found(refusal="bound_elsewhere")
             try:
                 # Re-read right before the write so the read-modify-write window
                 # is as small as the PAT path's (M4; no agent-side lock, D8).
@@ -780,6 +916,7 @@ async def bind_delegation(
         "Nevermined delegation bound to %s by %s (environment=%s, agent_key_written=%s)",
         agent_name, actor, org["environment"], "yes" if api_key_injected else "no",
     )
+    await asyncio.to_thread(clear_enrollment, agent_name, actor)
     state = delegation_state(agent_name, configured=True, row=row, live=live)
     state["effective"] = "next_execution"
     state["api_key_injected"] = bool(api_key_injected)
