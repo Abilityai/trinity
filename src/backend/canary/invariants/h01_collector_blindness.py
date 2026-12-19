@@ -32,10 +32,10 @@ collector. Intermittent AND mislabeled.
 
 The roster read (`_collect_known_agents` → `snapshot.known_agents`) is the
 load-bearing one: it gates the entire per-agent loop, so when it comes back
-empty S-01/S-02/S-03/E-01/E-04/E-05/B-01/B-02/G-04 all go vacuously green.
+empty S-01/S-02/S-03/E-01/E-05/B-01/B-02 all go vacuously green.
 H-01 is scoped to that read alone and deliberately NOT to "any SQL collector
 reads zero rows": on a live-but-quiet fleet `terminal_exec_statuses`,
-`terminal_rows`, `enabled_schedules` and `orphan_refs` are ALL legitimately
+`enabled_schedules` and `orphan_refs` are ALL legitimately
 empty (verified), so a general rule would false-alarm on every idle install and
 break the issue's own AC #3.
 

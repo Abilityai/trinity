@@ -186,7 +186,7 @@ class ScheduleQueueMixin:
             # queued for hours was indistinguishable afterwards from one
             # claimed on the first poll. Readers all filter on
             # `status='queued'` first (`expire_stale_queued`,
-            # `claim_next_queued`, canary E-04), so a `running` row carrying a
+            # `claim_next_queued`, canary B-02), so a `running` row carrying a
             # `queued_at` is never mistaken for a queued one; never write a
             # reader that treats `queued_at IS NOT NULL` as "is queued".
         }

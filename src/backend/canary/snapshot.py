@@ -53,12 +53,12 @@ the `get_engine()`/DATABASE_URL seam (`db/engine.py` + `db/tables.py`), so the
 harness reads the live configured backend — SQLite OR PostgreSQL — not a stale
 `/data/trinity.db`. B-01's queued Side B was the first read migrated (#1450);
 #1540 finished the job for the remaining collectors (`_collect_known_agents`,
-`_collect_executions`, `_collect_terminal_executions`, `_collect_terminal_rows`,
+`_collect_executions`, `_collect_terminal_executions`,
 `_collect_enabled_schedules`, `_collect_orphan_refs`). Before #1540 those raw
 `db.connection.get_db_connection()` reads deliberately ignored a non-SQLite
 DATABASE_URL, so on PostgreSQL `_collect_known_agents` returned zero rows → the
-whole per-agent loop never ran → S-01/E-05/B-02/E-04/G-04/B-01 (and the
-fleet-wide E-02/E-03/G-03/E-06/L-03 reads) went vacuously green. The collector
+whole per-agent loop never ran → S-01/E-05/B-02/B-01 (and the
+fleet-wide E-02/E-06/L-03 reads) went vacuously green. The collector
 no longer imports `db.connection`. The `sources_unavailable` labels below keep
 their historical `sqlite.*` prefixes on purpose: several invariants skip on that
 exact string prefix (see the note at `collect_snapshot`), so the labels are an
@@ -91,34 +91,6 @@ TERMINAL_EXECUTION_STATUSES = (
     TaskExecutionStatus.SKIPPED.value,
 )
 _TERMINAL_SQL_LIST = ", ".join(f"'{s}'" for s in TERMINAL_EXECUTION_STATUSES)
-
-
-# E-03 / G-03 (#1077) terminal subset — success/failed/cancelled ONLY, and
-# deliberately NOT reusing `TERMINAL_EXECUTION_STATUSES` / `_TERMINAL_SQL_LIST`
-# above, which include `skipped`. A `skipped` execution (an empty-stdout
-# pre-check, #454) legitimately has no `completed_at`/`duration_ms`, so pulling
-# it into the terminal-row set would make E-03 (completed_at populated) fire on
-# a perfectly healthy row.
-_E03_TERMINAL_STATUSES = (
-    TaskExecutionStatus.SUCCESS.value,
-    TaskExecutionStatus.FAILED.value,
-    TaskExecutionStatus.CANCELLED.value,
-)
-
-# Head-room past the per-agent execution timeout when sizing the terminal-row
-# window (see `_collect_terminal_rows`). Matches `SLOT_TTL_BUFFER` in
-# services/slot_service.py and the E-01 invariant's buffer — hard-coded so the
-# canary stays insulated from runtime config drift.
-TERMINAL_WINDOW_BUFFER_SECONDS = 300
-
-# Cap on terminal rows pulled per cycle. `schedule_executions` has no
-# (status, started_at) index and retains terminal rows 90 days, so an unbounded
-# window scan is a full scan every 5 min. E-03/G-03 are a leading-edge
-# regression tripwire — a live malformed-row bug fires continuously on fresh
-# rows — not a backfill audit, so bounding the scan is an accepted coverage
-# tradeoff (logged via a `sampled` flag when hit). Mirrors the analytics
-# 5000-row cap.
-_TERMINAL_ROWS_CAP = 5000
 
 
 # Tables whose `agent_name` column references `agent_ownership.agent_name`.
@@ -301,16 +273,11 @@ class AgentSnapshot:
     # completed) → B-01 skips this agent rather than comparing against a
     # different backend's row set.
     queued_ids_via_engine: Optional[Set[str]] = None
-    # E-04 / G-04 input (#1077): per-queued-execution metadata
-    # `{eid: {"queued_at": ..., "backlog_metadata": ...}}`, scoped STRICTLY to
-    # `status='queued'` rows in `_collect_executions` — never terminal rows, so
-    # #1449 (deferred; NULLs `backlog_metadata` on terminal rows) cannot make
-    # E-04 false-fire. Populated only when the `queued_at` + `backlog_metadata`
-    # columns both exist (BACKLOG-001); on an older/minimal DDL the map is left
-    # empty for that agent so E-04/G-04 skip its queued eids (older-image
-    # fail-open). An eid in `queued_exec_ids` but ABSENT from this map means the
-    # metadata columns weren't observable — E-04/G-04 skip it; a PRESENT entry
-    # with a NULL value is a real E-04 violation.
+    # B-02 / B-08 input: per-queued-execution `{eid: {"queued_at": ...,
+    # "conversation_key": ...}}`, scoped to `status='queued'` rows in
+    # `_collect_executions`. Populated only when the `queued_at` column exists
+    # (BACKLOG-001); an eid in `queued_exec_ids` but ABSENT from this map means
+    # the column wasn't observable, and B-02 skips it.
     queued_meta: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     # Per-slot Redis TTL on the companion `agent:slot:{name}:{eid}` HASH.
     # Value semantics from `redis.ttl()`: positive int = seconds until
@@ -457,13 +424,6 @@ class Snapshot:
     # never advanced — the "Next: Nd ago" bug, #1472). Empty means the read was
     # skipped (recorded in sources_unavailable).
     enabled_schedules: List[Dict[str, Any]] = field(default_factory=list)
-    # E-03 / G-03 input (#1077): recent terminal execution rows
-    # ({id, agent_name, status, started_at, completed_at, duration_ms}),
-    # windowed on `started_at` (NOT `completed_at` — E-03 must see rows whose
-    # `completed_at` is NULL). Scoped to success/failed/cancelled (never
-    # `skipped`). Empty when the collection was skipped (older/minimal DDL
-    # missing `completed_at`/`duration_ms`, recorded in `sources_unavailable`).
-    terminal_rows: List[Dict[str, Any]] = field(default_factory=list)
     # RD-04 / RD-05 input (#4000): per live git-bound agent, its stored git
     # health ({git_dir_bytes, pack_count, loose_objects, maintenance_failures,
     # git_stats_at, last_sync_at}; every value NULL when the poller never wrote
@@ -520,7 +480,7 @@ def _collect_known_agents() -> List[Dict[str, Any]]:
     sees the live configured backend (SQLite OR PostgreSQL). This is the
     load-bearing un-blinding read: on PostgreSQL the old raw-sqlite path returned
     zero rows → `snap.agents` empty → the entire per-agent loop
-    (S-01/E-05/B-02/E-04/G-04 and B-01) went vacuously green.
+    (S-01/E-05/B-02 and B-01) went vacuously green.
     """
     from sqlalchemy import func, select
     from db.engine import get_engine
@@ -530,8 +490,7 @@ def _collect_known_agents() -> List[Dict[str, Any]]:
     # NULL column never flows through as `int(None)` downstream (948/955).
     # Intentional default note: execution_timeout_seconds coalesces to 900 (the
     # collector's historical fallback, snapshot.py) — deliberately NOT the newer
-    # schema default 3600 (#665). This value sizes the E-01 window and the
-    # terminal-row `max_timeout`; preserving 900 keeps a faithful read-repoint
+    # schema default 3600 (#665). This value sizes the E-01 window; preserving 900 keeps a faithful read-repoint
     # (unifying to 3600 would change when E-01 fires — a separate behavior
     # change, out of scope for #1540). Post-#665 the column is effectively always
     # populated, so the fallback is near-dead — it only matters for a NULL-timeout
@@ -563,14 +522,10 @@ def _collect_executions(agent_name: str) -> Dict[str, Any]:
     The column has been on `schedule_executions` since #106; rows predating
     that migration return NULL and are tolerated by the E-05 grace window.
 
-    Also captures `queued_at` + `backlog_metadata` for **queued** rows (E-04 /
-    G-04, #1077) in the same query, keyed by execution_id in `queued_meta`.
-    Both columns are PRAGMA-guarded (added by BACKLOG-001): when either is
-    absent (older/minimal DDL) `queued_meta` is left empty so E-04/G-04 skip
-    those eids (older-image fail-open) rather than firing on a column that never
-    existed. The metadata is read STRICTLY off queued rows — never terminal ones
-    — so #1449 (deferred; NULLs `backlog_metadata` on terminal rows) can't make
-    E-04 false-fire.
+    Also captures `queued_at` for **queued** rows in the same query, keyed by
+    execution_id in `queued_meta`. The column is guarded (added by BACKLOG-001):
+    when it is absent (older/minimal DDL) `queued_meta` is left empty so B-02
+    skips those eids rather than reading a column that never existed.
     """
     from sqlalchemy import inspect, select
     from db.engine import get_engine
@@ -598,10 +553,7 @@ def _collect_executions(agent_name: str) -> Dict[str, Any]:
         # like `claude_session_id` so minimal test DDLs (or a pre-migration DB)
         # that lack the column still collect — absent ⇒ every row is non-leased.
         has_lease_col = "lease_expires_at" in cols
-        # E-04/G-04 (#1077): both queued-metadata columns must exist to observe
-        # queued metadata at all. Guard on BOTH (they land together in
-        # BACKLOG-001) so a partial DDL degrades to older-image fail-open.
-        has_queued_meta = "queued_at" in cols and "backlog_metadata" in cols
+        has_queued_meta = "queued_at" in cols
         has_conv_col = "conversation_key" in cols
         select_cols = [c.id, c.status, c.started_at]
         if has_conv_col:
@@ -611,7 +563,7 @@ def _collect_executions(agent_name: str) -> Dict[str, Any]:
         if has_lease_col:
             select_cols.append(c.lease_expires_at)
         if has_queued_meta:
-            select_cols += [c.queued_at, c.backlog_metadata]
+            select_cols.append(c.queued_at)
         stmt = select(*select_cols).where(
             c.agent_name == agent_name,
             c.status.in_(("running", "queued")),
@@ -634,12 +586,8 @@ def _collect_executions(agent_name: str) -> Dict[str, Any]:
             elif row["status"] == "queued":
                 out["queued"].add(row["id"])
                 if has_queued_meta:
-                    # A NULL value here IS a violation (real E-04 case); leaving
-                    # the eid out of the map only happens when the columns are
-                    # absent (older image → skipped above).
                     out["queued_meta"][row["id"]] = {
                         "queued_at": row["queued_at"],
-                        "backlog_metadata": row["backlog_metadata"],
                         "conversation_key": row["conversation_key"] if has_conv_col else None,
                     }
     return out
@@ -978,89 +926,6 @@ def _collect_terminal_executions(window_minutes: int = 30) -> Dict[str, str]:
     )
     with get_engine().connect() as conn:
         return {row["id"]: row["status"] for row in conn.execute(stmt).mappings()}
-
-
-def _collect_terminal_rows(window_seconds: int) -> Dict[str, Any]:
-    """Recent terminal rows for E-03 (`completed_at` populated) + G-03
-    (`started_at <= completed_at`), windowed on `started_at`.
-
-    Window on `started_at`, NOT `completed_at`: E-03 must be able to see a
-    terminal row whose `completed_at` is NULL — the very bug it guards — and a
-    `completed_at` window would filter those out. Scoped to
-    success/failed/cancelled via the LOCAL `_E03_TERMINAL_STATUSES` list; the
-    module-level `_TERMINAL_SQL_LIST` also includes `skipped`, which
-    legitimately has no `completed_at`/`duration_ms` and would false-fire E-03.
-
-    Column-absent vs value-NULL: if `completed_at` or `duration_ms` is missing
-    from a minimal/older DDL, the whole collection is skipped (reported via the
-    returned `unavailable`) so E-03/G-03 skip the cycle — defaulting an *absent*
-    column to None would make E-03 fire on every row. A NULL *value* is a real
-    violation; an absent *column* is a source gap.
-
-    Bounded `ORDER BY started_at DESC LIMIT _TERMINAL_ROWS_CAP`: see the
-    constant's rationale (no index, 90-day retention, tripwire-not-audit).
-
-    Returns ``{"rows": List[Dict], "unavailable": Optional[str],
-    "sampled": bool}``.
-    """
-    from sqlalchemy import inspect, select
-    from db.engine import get_engine
-    from db.tables import schedule_executions
-
-    # `iso_cutoff` is minute-granular (keyword-only `minutes`); round the
-    # second-granular window UP so it never shrinks below the requested span
-    # (a slightly larger window can never miss a just-completed terminal row).
-    # Invariant #16: Python-computed ISO-Z cutoff, bound as a param by Core.
-    cutoff_minutes = (int(window_seconds) + 59) // 60
-    cutoff = iso_cutoff(minutes=cutoff_minutes)
-    c = schedule_executions.c
-    with get_engine().connect() as conn:
-        # Reflect LIVE columns (SQLite PRAGMA / PG information_schema): a
-        # minimal/older DDL missing completed_at/duration_ms skips the whole
-        # collection (source gap) rather than defaulting an absent column to
-        # None and false-firing E-03 on every row.
-        cols = {col["name"] for col in inspect(conn).get_columns("schedule_executions")}
-        missing = [name for name in ("completed_at", "duration_ms") if name not in cols]
-        if missing:
-            return {
-                "rows": [],
-                "unavailable": (
-                    "schedule_executions missing column(s): " + ", ".join(missing)
-                ),
-                "sampled": False,
-            }
-        # Fetch one past the cap so we can flag when the window was truncated
-        # without a second COUNT query.
-        stmt = (
-            select(
-                c.id, c.agent_name, c.status, c.started_at, c.completed_at, c.duration_ms
-            )
-            .where(c.status.in_(_E03_TERMINAL_STATUSES), c.started_at > cutoff)
-            .order_by(c.started_at.desc())
-            .limit(_TERMINAL_ROWS_CAP + 1)
-        )
-        fetched = list(conn.execute(stmt).mappings())
-        sampled = len(fetched) > _TERMINAL_ROWS_CAP
-        rows = [
-            {
-                "id": r["id"],
-                "agent_name": r["agent_name"],
-                "status": r["status"],
-                "started_at": r["started_at"],
-                "completed_at": r["completed_at"],
-                "duration_ms": r["duration_ms"],
-            }
-            for r in fetched[:_TERMINAL_ROWS_CAP]
-        ]
-        if sampled:
-            logger.warning(
-                "canary terminal-row collector hit the %d-row cap "
-                "(window=%ds); E-03/G-03 coverage is leading-edge only "
-                "this cycle",
-                _TERMINAL_ROWS_CAP,
-                window_seconds,
-            )
-        return {"rows": rows, "unavailable": None, "sampled": sampled}
 
 
 def _collect_enabled_schedules() -> List[Dict[str, Any]]:
@@ -1616,25 +1481,6 @@ def collect_snapshot() -> Snapshot:
         snap.sources_unavailable.append(f"{COLLECTOR_GIT_STATS}: {exc}")
     finally:
         snap.collectors_ran.add(COLLECTOR_GIT_STATS)
-
-    # SQLite: recent terminal rows for E-03 (completed_at populated) + G-03
-    # (started_at <= completed_at). Window off the MAX per-agent execution
-    # timeout so a just-completed max-timeout task (per-agent cap 60–7200s,
-    # #922) whose started_at is up to its timeout ago is still in-window;
-    # default 900s when no agents exist. Principled, not a hardcoded 120min.
-    max_timeout = max(
-        (int(r["execution_timeout_seconds"]) for r in agent_rows), default=900
-    )
-    try:
-        terminal = _collect_terminal_rows(max_timeout + TERMINAL_WINDOW_BUFFER_SECONDS)
-        snap.terminal_rows = terminal["rows"]
-        if terminal["unavailable"]:
-            snap.sources_unavailable.append(
-                f"sqlite.terminal_rows: {terminal['unavailable']}"
-            )
-    except Exception as exc:
-        logger.exception("canary snapshot: terminal-row read failed")
-        snap.sources_unavailable.append(f"sqlite.terminal_rows: {exc}")
 
     # Redis: drain-tick heartbeat for B-02. Reuses the slot_service Redis
     # client (same one used by `_collect_redis_slot_state` above). On

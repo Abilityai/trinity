@@ -734,9 +734,8 @@
     zero time — that *is* a measurement).
   - Invariant #16 applies: `src/scheduler` cannot import `utils/helpers.py`, so the helper is a
     **vendored behavioural mirror** in `src/scheduler/utils.py`, parity-tested — not an import.
-- **NULL is already a blessed value on terminal rows**: canary **E-03**
-  (`canary/invariants/e03_completed_rows_populated.py`) deliberately omits a `duration_ms IS NOT
-  NULL` clause because the bulk queue-terminators already leave it NULL. The column is already
+- **NULL is already a blessed value on terminal rows**: the bulk queue-terminators leave
+  `duration_ms` NULL, and catalog invariant **E-03** asserts `completed_at` only. The column is already
   nullable — **no schema change, so Invariant #9's dual-track migration is not engaged** (no SQLite
   `MIGRATIONS` entry, no Alembic revision, no `schema.py` / `tables.py` edit).
 - **The column is deliberately NOT widened.** `execution_timeout_seconds` is hard-bounded to

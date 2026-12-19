@@ -703,32 +703,6 @@ async def test_channel_turn_is_keyed_by_its_chat_session(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# G-04 does not scan base64 image data
-# ---------------------------------------------------------------------------
-
-
-def _g04(meta: dict):
-    from canary.invariants import g04_no_creds_in_backlog_metadata as g04
-
-    agent = SimpleNamespace(name=AGENT, queued_exec_ids=["e1"],
-                            queued_meta={"e1": {"backlog_metadata": json.dumps(meta)}})
-    return g04.check(SimpleNamespace(agents=[agent], snapshot_time="t"))
-
-
-def test_g04_ignores_images_but_still_scans_the_rest():
-    assert _g04({"message": "hi", "images": _IMG}) == []
-    hits = _g04({"system_prompt": "key AIzaSyExample", "images": _IMG})
-    assert [v.observed_state["matched_pattern"] for v in hits] == ["google_api_key"]
-    # Only each image's encoded bytes are skipped.
-    for images, pattern in (
-        ([{"media_type": "image/png", "data": "x", "note": "ghp_Abcdefgh"}], "github_pat"),
-        (["xoxb-Abc123"], "slack_bot_token"),
-    ):
-        hits = _g04({"message": "hi", "images": images})
-        assert [v.observed_state["matched_pattern"] for v in hits] == [pattern]
-
-
-# ---------------------------------------------------------------------------
 # Live-stream proxy
 # ---------------------------------------------------------------------------
 

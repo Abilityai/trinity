@@ -139,7 +139,7 @@ class BacklogService:
             # here. It used to arrive as the unvalidated `X-MCP-Key-Id` /
             # `X-MCP-Key-Name` headers, and `_spawn_drain` never read either key
             # back — so the blob durably recorded a forgeable value that nothing
-            # consumed, while G-04 scanned it and #1449 scrubbed it. Provenance
+            # consumed, while #1449 scrubbed it. Provenance
             # now comes from the validated bearer on `User` at the one place it
             # is persisted (`create_task_execution`).
             "triggered_by": triggered_by,

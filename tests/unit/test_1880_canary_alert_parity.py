@@ -334,36 +334,3 @@ def test_runbooks_are_substantive():
             f"(A one-line stub silences the parity gate while leaving the "
             f"alert as useless as having no entry at all.)"
         )
-
-
-def test_g04_runbook_never_sends_anyone_to_the_raw_blob():
-    """#1880 AC3 — G-04's runbook must not instruct reading `backlog_metadata`.
-
-    The invariant reports the matched pattern NAME only, on purpose: the blob
-    may hold a live credential and violations persist to `canary_violations`.
-    A runbook saying "check the metadata" would undo that by instruction —
-    moving the secret from a DB column into a Slack channel, then into
-    whatever the responder pastes it in to.
-    """
-    tree = ast.parse(_ALERTS_SRC.read_text(encoding="utf-8"))
-    runbook = _dict_items(tree, "_INVARIANT_RUNBOOKS").get("G-04", "")
-    assert runbook, "G-04 has no runbook"
-    lowered = runbook.lower()
-    for phrase in (
-        "read the backlog_metadata",
-        "inspect the backlog_metadata",
-        "read `backlog_metadata`",
-        "inspect `backlog_metadata`",
-        "dump the metadata",
-        "paste the metadata",
-    ):
-        assert phrase not in lowered, (
-            f"G-04 runbook contains {phrase!r}. The check deliberately "
-            f"reports only the pattern name; the runbook must not route "
-            f"around that."
-        )
-    assert "rotate" in lowered, (
-        "G-04 runbook must lead with containment — rotating the matched "
-        "credential comes before any triage, because the value is stored "
-        "plaintext and outlives the alert."
-    )
