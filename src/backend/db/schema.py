@@ -324,6 +324,14 @@ TABLES = {
             -- operator_ending, skill_gate) is rated as that turn; a delegated
             -- callee row records the caller's turn. NULL = none.
             continues_execution_id TEXT,
+            -- #1512: the record of a script playbook run (JSON object:
+            -- playbook, script, exit code, commit, ...). NULL = a model run.
+            script_run TEXT,
+            -- abilityai/trinity-enterprise#1625: the account a channel DM, a public-link
+            -- session or a keyless MCP caller verified and matched at
+            -- dispatch, written only by those doors. The row is rated as that
+            -- account; NULL = no match (a visitor, as before).
+            source_matched_user_id INTEGER,
             FOREIGN KEY (schedule_id) REFERENCES agent_schedules(id)
         )
     """,
@@ -1350,6 +1358,7 @@ TABLES = {
             -- FK clause: _PG_TABLE_SUBS strips the clause only when it follows
             -- the comma directly, so a comment there breaks PostgreSQL.
             pull_sync_enabled INTEGER DEFAULT 0,
+            via_token_provider INTEGER DEFAULT 0,
             FOREIGN KEY (agent_name) REFERENCES agent_ownership(agent_name)
         )
     """,

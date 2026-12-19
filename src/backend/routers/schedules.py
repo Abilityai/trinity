@@ -9,7 +9,7 @@ defined BEFORE dynamic routes like /{name}/schedules to avoid FastAPI matching
 "scheduler" as an agent name.
 """
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 from typing import List, Optional
 from datetime import datetime
@@ -38,6 +38,7 @@ from dependencies import (
     agent_may_reach,
     agent_principal_name,
     capability_fence,
+    is_fleet_admin,
     is_person_principal,
     person_or_capability_admits,
     require_person,
@@ -47,6 +48,7 @@ from dependencies import (
     VIEWER_OWNER,
     VIEWER_SHARE,
     row_is_acting_turns,
+    row_is_persons_earlier_run,
     row_is_viewers,
     viewer_row_scope,
     get_current_user,
@@ -62,6 +64,7 @@ from database import db, Schedule, ScheduleCreate, ScheduleExecution
 from services import (
     dispatch_admission_service,
     schedule_fire_state,
+    schedule_stop_notice,
     schedule_take_over_service,
     schedule_tier_alerts,
     skill_gate_map_service,
@@ -289,6 +292,88 @@ def _is_person(current_user) -> bool:
     """`assert_person`'s rule, as a predicate: a JWT or the person's own `user`
     key, never an agent, system or connector key or the event loopback."""
     return is_person_principal(current_user) and not getattr(current_user, "vouched_source_agent", None)
+
+
+# ---- trinity-enterprise#1627: stopping a schedule someone else created -----------------
+
+_KEY_CANNOT_CHANGE = {
+    "code": "schedule_created_by_another_person",
+    "message": ("Another person created this schedule, so an agent's key can't edit or delete it. "
+                "The agent's owner can delete it."),
+}
+_EDIT_CREATOR_ONLY = "Only the person who created this schedule can edit it. You can disable or delete it"
+
+
+def _refuse_key_change_of_another_persons_schedule(schedule, current_user) -> None:
+    """403 when an agent's (or a connector's) key edits or deletes a schedule
+    its own owner did not create. The key carries its owner's username, and on
+    an admin-owned agent its owner's admin role, so without this it could
+    rewrite or delete any person's schedule there. A schedule with no recorded
+    creator is the owner's. The system key keeps the rule it had."""
+    if _is_person(current_user) or getattr(current_user, "mcp_scope", None) == "system":
+        return
+    creator = getattr(schedule, "owner_id", None)
+    if creator is None or creator == getattr(current_user, "id", None):
+        return
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=dict(_KEY_CANNOT_CHANGE))
+
+
+def _edit_refused(view: "_ScheduleView", agent_name: str, schedule) -> HTTPException:
+    """The refusal of an edit the db would not make. The agent's owner tier is
+    told why, and what it can do instead (a take-over only when one is
+    possible); anyone else gets the plain refusal."""
+    if view.tier != VIEWER_OWNER:
+        return HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                             detail="Cannot update schedule - access denied")
+    offer = view.can_take_over(schedule, view.run_tier_fields(schedule, agent_name))
+    return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail={
+        "code": "schedule_edit_creator_only",
+        "message": _EDIT_CREATOR_ONLY + (", or take it over to edit it." if offer else "."),
+    })
+
+
+def _actor_person_id(current_user) -> Optional[int]:
+    """Who switched or deleted it, as a person: the person an agent key acts
+    for in their turn, else the caller (an agent key resolves to its owner)."""
+    acting = acting_turn_user_id(current_user)
+    if isinstance(acting, int) and acting > 0:
+        return acting
+    return getattr(current_user, "id", None)
+
+
+async def _record_change(action: str, *, agent_name: str, schedule_id: str,
+                         schedule_name: Optional[str], outcome: dict, current_user: User,
+                         request: Request, background_tasks: BackgroundTasks) -> None:
+    """A switch or delete that changed the schedule: its audit row, and, when
+    someone other than its creator switched it off or deleted it, the creator's
+    notice, which runs after the response (`schedule_stop_notice`)."""
+    creator = outcome.get("creator_id")
+    details = {"schedule_id": schedule_id, "schedule_name": schedule_name, "creator_id": creator}
+    if action == schedule_stop_notice.DISABLED:
+        details["webhook_stopped"] = bool(outcome.get("webhook_stopped"))
+    await platform_audit_service.log(
+        event_type=AuditEventType.CONFIGURATION,
+        event_action=f"schedule_{action}",
+        source="api",
+        actor_user=current_user,
+        actor_ip=request.client.host if request.client else None,
+        mcp_key_id=getattr(current_user, "mcp_key_id", None),
+        mcp_key_name=getattr(current_user, "mcp_key_name", None),
+        mcp_scope=getattr(current_user, "mcp_scope", None),
+        target_type="agent",
+        target_id=agent_name,
+        endpoint=request.scope["path"],   # the routed path, never the Host-rebuilt URL (#3102)
+        request_id=getattr(request.state, "request_id", None),
+        details=details,
+    )
+    if (action in (schedule_stop_notice.DISABLED, schedule_stop_notice.DELETED)
+            and creator is not None and creator != _actor_person_id(current_user)):
+        background_tasks.add_task(
+            schedule_stop_notice.tell_creator, agent_name=agent_name, schedule_id=schedule_id,
+            schedule_name=schedule_name, creator_id=creator, action=action,
+            actor_is_person=_is_person(current_user),
+            actor_username=getattr(current_user, "username", None),
+            actor_is_admin=is_fleet_admin(current_user))
 
 
 def _schedule_response(schedule, agent_name: str, current_user: User,
@@ -649,12 +734,17 @@ async def get_schedule(
 
 @router.put("/{name}/schedules/{schedule_id}", response_model=ScheduleResponse, dependencies=[Depends(capability_fence("schedules.manage", own_agent_exempt=True))])
 async def update_schedule(
-    name: str,
+    # ent#1627: access first (uniform 404), so a person who lost access to the
+    # agent can no longer change the schedules they created on it.
+    name: AuthorizedAgent,
     schedule_id: str,
     updates: ScheduleUpdateRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user)
 ):
-    """Update a schedule."""
+    """Update a schedule. The creator or an admin; switching it on or off goes
+    through the same write as `.../enable` and `.../disable` (ent#1627)."""
     schedule = db.get_schedule(schedule_id)
     if not schedule or schedule.agent_name != name:
         raise HTTPException(
@@ -662,6 +752,7 @@ async def update_schedule(
             detail="Schedule not found"
         )
     _refuse_agent_third_party(current_user, getattr(schedule, "deliver_to_workspace_email", None))
+    _refuse_key_change_of_another_persons_schedule(schedule, current_user)
 
     # #1472: validate cron + timezone with the scheduler's parser (see
     # create_schedule). Cron-field validity is timezone-independent, so a cron
@@ -720,6 +811,11 @@ async def update_schedule(
     # Keyed on `exclude_unset` so an untouched field is not re-checked, and a
     # nulling PUT (stop delivering) is always allowed.
     update_dict = updates.model_dump(exclude_unset=True)
+    # ent#1627: a switch is taken out of the edit and made by `switch_schedule`,
+    # the one write every switch goes through (the record, the webhook, the notice).
+    switch_to = update_dict.pop("enabled", None)
+    if switch_to is not None and bool(switch_to) == bool(schedule.enabled):
+        switch_to = None
     if update_dict.get("deliver_to_workspace_email"):
         _refuse_agent_third_party(current_user, update_dict["deliver_to_workspace_email"])
         _enforce_delivery_target_authority(
@@ -740,15 +836,31 @@ async def update_schedule(
         )
 
     view = _ScheduleView(name, current_user)
-    if update_dict.get("enabled") is True and not schedule.enabled:
+    if switch_to is True:
         await _refuse_if_it_could_never_run(name, schedule, view)
 
+    # With no field left to change, this is the creator-or-admin check alone.
     updated_schedule = db.update_schedule(schedule_id, current_user.username, update_dict)
     if not updated_schedule:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Cannot update schedule - access denied"
-        )
+        raise _edit_refused(view, name, schedule)
+
+    if switch_to is not None:
+        outcome = await asyncio.to_thread(
+            db.switch_schedule, schedule_id, bool(switch_to),
+            actor_id=_actor_person_id(current_user),
+            # #4281: the creator's switch lands only while they are the creator.
+            creator_pin=None if is_fleet_admin(current_user) else current_user.id)
+        if outcome["outcome"] == "gone":
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Schedule not found")
+        if outcome["outcome"] == "refused":
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                                detail="Cannot update schedule - access denied")
+        if outcome["outcome"] == "changed":
+            await _record_change(
+                "enabled" if switch_to else schedule_stop_notice.DISABLED, agent_name=name,
+                schedule_id=schedule_id, schedule_name=schedule.name, outcome=outcome,
+                current_user=current_user, request=request, background_tasks=background_tasks)
+        updated_schedule = await asyncio.to_thread(db.get_schedule, schedule_id) or updated_schedule
 
     # Dedicated scheduler syncs from database automatically
     # It will detect the update on next sync cycle
@@ -760,11 +872,15 @@ async def update_schedule(
 
 @router.delete("/{name}/schedules/{schedule_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(capability_fence("schedules.manage", own_agent_exempt=True))])
 async def delete_schedule(
-    name: str,
+    # ent#1627: access first (uniform 404), as on update.
+    name: AuthorizedAgent,
     schedule_id: str,
+    request: Request,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user)
 ):
-    """Delete a schedule."""
+    """Delete a schedule: its creator, the agent's owner (a person) or an admin
+    (ent#1627: the owner no longer needs a take-over first)."""
     schedule = db.get_schedule(schedule_id)
     if not schedule or schedule.agent_name != name:
         raise HTTPException(
@@ -772,16 +888,25 @@ async def delete_schedule(
             detail="Schedule not found"
         )
     _refuse_agent_third_party(current_user, getattr(schedule, "deliver_to_workspace_email", None))
+    _refuse_key_change_of_another_persons_schedule(schedule, current_user)
 
     # Dedicated scheduler syncs from database automatically
     # It will detect the deletion on next sync cycle
 
-    if not db.delete_schedule(schedule_id, current_user.username):
+    outcome = await asyncio.to_thread(
+        db.delete_schedule_with_outcome, schedule_id, current_user.username,
+        as_agent_owner=_is_person(current_user))
+    if outcome["outcome"] == "refused":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Cannot delete schedule - access denied"
         )
     schedule_tier_alerts.sync_for(name, schedule)  # #4281
+    if outcome["outcome"] == "changed":
+        await _record_change(
+            schedule_stop_notice.DELETED, agent_name=name, schedule_id=schedule_id,
+            schedule_name=schedule.name, outcome=outcome, current_user=current_user,
+            request=request, background_tasks=background_tasks)
 
 
 # Schedule Control Endpoints
@@ -794,6 +919,8 @@ async def enable_schedule(
     # and rejected every request with 422 before the handler ran (#2094).
     name: OwnedAgent,
     schedule_id: str,
+    request: Request,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
 ):
     """Enable a schedule. The body also says what tier its runs get (#4281)."""
@@ -808,9 +935,18 @@ async def enable_schedule(
     if not schedule.enabled:
         await _refuse_if_it_could_never_run(name, schedule, view)
 
-    # Update database - dedicated scheduler syncs automatically
-    db.set_schedule_enabled(schedule_id, True)
+    # Update database - dedicated scheduler syncs automatically. ent#1627: a
+    # kept webhook is switched back on with it, and a change is recorded.
+    outcome = await asyncio.to_thread(
+        db.switch_schedule, schedule_id, True, actor_id=_actor_person_id(current_user))
+    if outcome["outcome"] == "gone":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Schedule not found")
     schedule_tier_alerts.sync_for(name, schedule)  # #4281
+    if outcome["outcome"] == "changed":
+        await _record_change(
+            "enabled", agent_name=name, schedule_id=schedule_id, schedule_name=schedule.name,
+            outcome=outcome, current_user=current_user, request=request,
+            background_tasks=background_tasks)
 
     # #4902: the answer says whether it will now fire, read off the event loop.
     fresh = await asyncio.to_thread(db.get_schedule, schedule_id) or schedule
@@ -829,9 +965,14 @@ async def disable_schedule(
     # and rejected every request with 422 before the handler ran (#2094).
     name: OwnedAgent,
     schedule_id: str,
+    request: Request,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
 ):
-    """Disable a schedule. The body also says what tier its runs get (#4281)."""
+    """Disable a schedule. The body also says what tier its runs get (#4281).
+
+    ent#1627: switching off a schedule someone else created stops its webhook
+    too, records who did it, and tells its creator."""
     schedule = db.get_schedule(schedule_id)
     if not schedule or schedule.agent_name != name:
         raise HTTPException(
@@ -841,8 +982,16 @@ async def disable_schedule(
     _refuse_agent_third_party(current_user, getattr(schedule, "deliver_to_workspace_email", None))
 
     # Update database - dedicated scheduler syncs automatically
-    db.set_schedule_enabled(schedule_id, False)
+    outcome = await asyncio.to_thread(
+        db.switch_schedule, schedule_id, False, actor_id=_actor_person_id(current_user))
+    if outcome["outcome"] == "gone":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Schedule not found")
     schedule_tier_alerts.sync_for(name, schedule)  # #4281
+    if outcome["outcome"] == "changed":
+        await _record_change(
+            schedule_stop_notice.DISABLED, agent_name=name, schedule_id=schedule_id,
+            schedule_name=schedule.name, outcome=outcome, current_user=current_user,
+            request=request, background_tasks=background_tasks)
 
     view = _ScheduleView(name, current_user)
     return {"status": "disabled", "schedule_id": schedule_id, "schedule_name": schedule.name,
@@ -903,14 +1052,29 @@ _RUNS_AS_SHARED_PERSON = {
 }
 
 
+# trinity-enterprise#1318: the same per-run take-over, of a schedule a seated
+# person created. Its runs work in full for that person and stay held to them;
+# a key's manual run would be the owner's own. No take-over is offered: that
+# route answers a schedule whose runs are restricted, and these are not.
+_RUNS_AS_SEATED_PERSON = {
+    "code": "schedule_runs_as_seated_person",
+    "message": ("This schedule's runs have the access of the person who created it, who is seated "
+                "on the agent and is not its owner or an admin. A key cannot run it now with the "
+                "owner's access; a person at the agent's owner tier can."),
+}
+
+
 def _refuse_key_run_of_a_shared_persons_schedule(name: str, schedule, current_user) -> None:
     """409 when a non-person (an agent, system or connector key) asks to run
-    a schedule rated as a shared person's. A rating that cannot be computed
-    raises: a key is not given owner tier on a guess."""
+    a schedule rated as a shared person's, or as a seated person's. A rating
+    that cannot be computed raises: a key is not given owner tier on a guess."""
     if _is_person(current_user):
         return
-    if turn_tier_service.schedule_run_tier(db, name, schedule).tier != turn_tier_service.OWNER:
+    rated = turn_tier_service.schedule_run_tier(db, name, schedule)
+    if rated.tier != turn_tier_service.OWNER:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=dict(_RUNS_AS_SHARED_PERSON))
+    if rated.kind == turn_tier_service.SEAT:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=dict(_RUNS_AS_SEATED_PERSON))
 
 
 def _scheduler_conflict_body(response) -> dict:
@@ -1261,13 +1425,17 @@ async def generate_webhook(
     webhook_url = _build_webhook_url(request, token)
     logger.info(f"Webhook token generated for schedule {schedule_id} by {current_user.username}")
 
+    # trinity-enterprise#1627: a new URL for a webhook stopped by the owner's
+    # disable stays off, so the answer reads the flag the write left.
+    stored = await asyncio.to_thread(db.get_webhook_status, schedule_id)
+
     # ent#77: rotating the token clears any prior signing secret (revoke path in
     # db resets auth), so a freshly-minted token always reports auth off — the
     # caller re-enables signing via POST .../webhook/secret.
     return WebhookStatusResponse(
         schedule_id=schedule_id,
         has_token=True,
-        webhook_enabled=True,
+        webhook_enabled=bool(stored and stored["webhook_enabled"]),
         webhook_url=webhook_url,
         auth_enabled=False,
         has_secret=False,
@@ -1487,6 +1655,24 @@ async def get_agent_executions(
     return executions
 
 
+# #4818: what the detail read answers when the only
+# grant is a later turn of the person reading a run the agent dispatched for
+# them (`row_is_persons_earlier_run`). An allowlist, never "everything but the
+# log": a field added to the model later stays out until it is named here. The
+# model's required `message` comes back empty (it is the submitted message).
+# Everything else keeps its default: no transcript, tool calls, source
+# identities, session, retry, validation or fan-out ids, cost, context or model.
+LATER_TURN_RESULT_FIELDS = (
+    "id", "schedule_id", "agent_name", "status", "started_at", "completed_at",
+    "duration_ms", "response", "error", "triggered_by",
+)
+
+
+def _later_turn_result(execution) -> ExecutionResponse:
+    row = execution.model_dump()
+    return ExecutionResponse(message="", **{field: row[field] for field in LATER_TURN_RESULT_FIELDS})
+
+
 @router.get("/{name}/executions/{execution_id}", response_model=ExecutionResponse)
 async def get_execution(
     name: AuthorizedAgent,
@@ -1503,18 +1689,30 @@ async def get_execution(
     # the row, for the same reason as the scope.
     reach = acting_turn_reach(current_user, scope)
     execution = db.get_execution(execution_id)
-    if (
-        not execution
-        or execution.agent_name != name
+    in_full = bool(
+        execution
+        and execution.agent_name == name
+        and (row_is_viewers(scope, execution.source_user_id)
+             or row_is_acting_turns(reach, execution))
+    )
+    # #4818: a later turn of the person reads the RESULT of a run the agent
+    # dispatched for them, on this read only. A compare against the reach
+    # decided above: no lookup after the row.
+    result_only = bool(
+        not in_full
+        and execution
+        and execution.agent_name == name
+        and row_is_persons_earlier_run(reach, execution)
+    )
+    if not (in_full or result_only):
         # ent#875: a row that is not the share holder's answers the same 404 as
         # an id that does not exist, so it cannot be told apart from one.
-        or not (row_is_viewers(scope, execution.source_user_id)
-                or row_is_acting_turns(reach, execution))
-    ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Execution not found"
         )
+    if result_only:
+        return _later_turn_result(execution)
 
     # trinity-enterprise#754: "ran without approval", as on the list.
     self_approved, by_viewer = skill_gate_map_service.self_approved_flags(

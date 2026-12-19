@@ -388,14 +388,24 @@ CONFIG_WRITES = {
         read=lambda: (db.get_guardrails_config(AGENT).get("tool_access") or {}).get("profile"),
         expected_after="workspace_only",
     ),
+    # trinity-enterprise#1512: the run limits alone, on the guardrails gate
+    # (grantable on a sibling, person-only on itself).
+    "run-limits": _ConfigWrite(
+        "run-limits",
+        seed=lambda: db.set_guardrails_config(AGENT, {"max_turns_chat": 250}),
+        body={"max_turns_chat": 300},
+        read=lambda: db.get_guardrails_config(AGENT).get("max_turns_chat"),
+        expected_after=300,
+    ),
 }
 
 WRITE_IDS = sorted(CONFIG_WRITES)
 # trinity-enterprise#164: these five are `agents.manage`-grantable — an agent
 # holding the grant may change them; one without it gets the NAMED refusal.
-GRANTABLE = {"read-only", "resources", "timeout", "public-channel-model", "guardrails", "tool-access"}
+GRANTABLE = {"read-only", "resources", "timeout", "public-channel-model", "guardrails", "tool-access",
+             "run-limits"}
 # #3236 review: grantable on a sibling, person-only on the holder itself.
-SELF_PERSON_ONLY = {"read-only", "guardrails", "tool-access"}
+SELF_PERSON_ONLY = {"read-only", "guardrails", "tool-access", "run-limits"}
 
 
 def _is_capability_refusal(res) -> bool:

@@ -251,7 +251,7 @@ notification + cooldown infrastructure (no new alert plumbing):
 
 | Method | Severity | Cooldown | Fires when |
 |--------|----------|----------|-----------|
-| `alert_heartbeat_lost(agent_name, missed_beats)` | `high` | `degraded_cooldown` (30 min) | alive→stale transition, after the 3-miss guard |
+| `alert_heartbeat_lost(agent_name, missed_beats)` | `high` | `degraded_cooldown` (30 min) | alive→stale transition, after the 3-miss guard, unless the silence is expected (below) |
 | `alert_heartbeat_recovered(agent_name)` | `normal` | none (rare, always worth surfacing) | beats resume after a prior downgrade |
 
 Notification `category="health"`; condition keys `heartbeat_lost` /
@@ -259,6 +259,17 @@ Notification `category="health"`; condition keys `heartbeat_lost` /
 WebSocket path, so the operator UI receives them like any other monitoring
 alert. `_emit_heartbeat_alert()` in the service swallows every exception — an
 alert failure must never kill the watch loop.
+
+**Expected silence (#5111).** At the third miss the watch asks
+`monitoring_service.heartbeat_silence_expected()` before it reports a loss: one
+inspect, no stats. The answer is yes for an agent its owner stopped (the rule
+health uses, `_is_deliberate_stop`), one being recreated (the `agent_starting`
+marker), and one started less than five minutes ago with no Docker restarts. No
+alert is written then, so none is owed when the beats return: the miss counter
+goes back to `-_EXPECTED_SILENCE_MISSES`, and recovery is announced only from
+the threshold up. The question is asked again about once a minute, so an agent
+that crashes after its start, or never beats, is still reported. A Docker that
+cannot be read keeps the alert.
 
 ### Cleanup wiring
 

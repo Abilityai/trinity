@@ -23,7 +23,7 @@ depends_on = None
 
 
 def upgrade() -> None:
-    from db.migrations import SUPERSEDE_QUEUE_FLOOD_BACKLOG_SQL
+    from db.migration_helpers import SUPERSEDE_QUEUE_FLOOD_BACKLOG_SQL
     from utils.helpers import utc_now_iso
 
     op.get_bind().execute(

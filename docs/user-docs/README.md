@@ -1,12 +1,12 @@
 # Trinity User Documentation
 
-> Auto-generated from source code. Run `/generate-user-docs` to update. Last sync: 2026-10-06.
+> Auto-generated from source code. Run `/generate-user-docs` to update. Last sync: 2026-12-14.
 
 Trinity is the operating system for the AI-native company — open source, self-hosted, that you own. It deploys, orchestrates, and governs fleets of AI agents on your own hardware, and it is model-agnostic: each agent runs on Claude Code, Gemini CLI or OpenAI Codex.
 
 ## What's New
 
-- [Release highlights](whats-new/README.md) — user-facing changes per release, newest first ([v1.0.0](whats-new/v1.0.0.md) latest; [v0.9.0](whats-new/v0.9.0.md) illustrated)
+- [Release highlights](whats-new/README.md) — user-facing changes per release, newest first ([v1.1.0](whats-new/v1.1.0.md) latest; [v0.9.0](whats-new/v0.9.0.md) illustrated)
 
 ## FAQ
 
@@ -45,7 +45,7 @@ Trinity is the operating system for the AI-native company — open source, self-
 ## Agents
 
 - [Creating Agents](agents/creating-agents.md) — Templates, GitHub repos, from scratch
-- [Agent Runtimes](agents/agent-runtimes.md) — Claude Code, OpenAI Codex, Gemini CLI: auth, cost reporting, session resume, which safety controls apply
+- [Agent Runtimes](agents/agent-runtimes.md) — Claude Code, OpenAI Codex, Gemini CLI, OpenCode: auth, cost reporting, session resume, which safety controls apply
 - [Managing Agents](agents/managing-agents.md) — Start/stop, rename, delete, health
 - [Agent Data & Portability](agents/agent-data.md) — Runtime data paths, export/import across instances
 - [Agent Chat](agents/agent-chat.md) — The stateless per-turn chat on the agent page, streaming, history
@@ -113,7 +113,7 @@ Trinity is the operating system for the AI-native company — open source, self-
 - [Slack Integration](integrations/slack-integration.md) — Multi-agent channels, DMs, thread routing
 - [Telegram Integration](integrations/telegram-integration.md) — Bot setup, group chats, privacy mode, trigger modes
 - [WhatsApp Integration](integrations/whatsapp-integration.md) — Twilio binding, sandbox setup, email verification
-- [MCP Server](integrations/mcp-server.md) — 176 MCP tools, API keys, inline email sign-in, dedicated per-agent tools
+- [MCP Server](integrations/mcp-server.md) — 199 MCP tools, API keys, inline email sign-in, dedicated per-agent tools
 - [A2A Protocol](integrations/a2a-protocol.md) — A2A `0.3.0` in both directions: inbound tasking, outbound calls to external agents, x402 payments
 - [Nevermined Payments](integrations/nevermined-payments.md) — x402 payment monetization
 

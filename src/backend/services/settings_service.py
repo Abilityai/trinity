@@ -37,6 +37,7 @@ _PLATFORM_MODEL_CACHE_TTL = 60.0
 # let the agent's own `get_default_model()` decide" — a hardcoded local-model
 # id here would be wrong on every install that does not run that model.
 PLATFORM_DEFAULT_MODEL_OPENCODE_KEY = "platform_default_model_opencode"
+OPENCODE_BASE_URL_SETTING = "opencode_default_provider_base_url"
 
 # #894: current-gen models an agent owner may select as a per-agent override for
 # public-facing channels. Derived from the single source of truth,
@@ -347,7 +348,7 @@ class SettingsService:
         Not a credential (a URL), so a plain setting.
         """
         return (
-            self.get_setting('opencode_default_provider_base_url')
+            self.get_setting(OPENCODE_BASE_URL_SETTING)
             or os.getenv('OPENCODE_DEFAULT_PROVIDER_BASE_URL', '')
         ).strip()
 
@@ -780,6 +781,18 @@ class SettingsService:
         Everything is inside the guard, imports included: this feeds
         `/api/settings/feature-flags`, where a raise zeroes every flag.
         """
+        # trinity-enterprise#1537: an instance that answers somewhere else now (a
+        # private one, only on its owner's tailnet) is described by that address,
+        # so the guide never advises about an address that is closed. What the
+        # registered resolver last knew, without asking; never raises.
+        try:
+            from services import instance_address
+
+            answering = instance_address.known_address()
+        except Exception:
+            answering = None
+        if answering:
+            return classify_advertised_url(answering)
         configured = ""
         try:
             configured = (self.get_public_chat_url() or "").strip()

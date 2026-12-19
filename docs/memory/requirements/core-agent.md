@@ -791,12 +791,13 @@
     with the operator's JWT.
   - The public link gets `POST /api/public/executions/{token}/{id}/terminate` —
     the token is the credential, exactly as for the `status` and `stream` routes
-    it sits beside, and scoping is per LINK because a public link has no
-    per-visitor identity to check against. Anyone holding the link can already
-    watch a turn's stream — but reading is passive and cancelling destroys work, so
-    that is NOT the same authority (review finding). The route additionally
-    requires `triggered_by == "public"`, so a link-holder cannot reach a
-    scheduled run, an operator's chat, or a Workspace turn on the same agent.
+    it sits beside, and all three share one set of requirements
+    (`_visitor_execution`, trinity-enterprise#1436). Only a turn a public link
+    started (`triggered_by == "public"`, no `source_channel`), so a link-holder
+    cannot reach a scheduled run, an operator's chat, or a Workspace turn on the
+    same agent. On a link whose agent requires an email, the visitor's session
+    and only the visitor's own turn; an open link has no per-visitor identity to
+    check against, so there the scope is the link.
   - The Workspace gets `POST /api/enterprise/client-portal/agents/{name}/executions/{id}/terminate`
     behind the **same three gates as its stream route**, using the same
     `execution_belongs_to_caller` function rather than a second copy of the
@@ -2101,6 +2102,33 @@ bounding the table. OSS-core (Workspace rule above). Flow:
   execution row by `services/memory_subject.resolve` — the agent never names
   the person; the agent scope is an explicit trigger allowlist, and anonymous
   public, group-channel, voice, paid, room and judge runs are skipped.
+- **Who uses the agent scope**: only a turn that may set up standing work
+  (`turn_tier_service.restricts_standing_work` is false: owner tier and not a
+  seat — the owner, an admin, a schedule the owner created, a same-owner
+  agent-to-agent call, a delegated call). Every other turn uses the scope of
+  the person it is rated as (a shared person's Chat-tab or MCP turn, a run of a
+  schedule they created), or no memory at all when it names no one or its
+  signals disagree (the stamped address and the rating name different people,
+  as in a run of a colleague's schedule addressed to someone else, or the
+  rating fails). One rule decides writing and reading: capture and
+  reconcile, every recall into a turn's prompt (the channel router, the public
+  link, the Workspace, a seat run, a headless run), the live-turn check and the
+  agent's search door, so nothing such a turn says reaches the owner's turns
+  and nothing the owner's turns established reaches it. Claude Code's shared
+  auto-memory follows the same line, rated by the row itself (a Run now is
+  rated as the person who pressed it). A row the agent's own key
+  started directly (a self-task, a fan-out, a call into another agent) that is
+  rated as the owner's own uses neither when a turn that holds the shell but
+  may not set up standing work ran on the key's agent during the row's run
+  (a visitor's turn with `visitor_shell` on, or a seated person's), also when
+  the row finishes after that turn has ended; on a default agent the owner's
+  turns and the work they set up keep the agent scope at all times, and a
+  reminder or loop the agent set up keeps it whenever it fires (a delegated call
+  keeps the callee's agent scope). The owner's own channel DM uses the agent scope only
+  when its door matched the owner: a Telegram or WhatsApp DM while the chat
+  link's `/login` is under 30 days old (after that, no retrieval memory until
+  the owner sends `/login` again); a Slack DM never. A run the owner addresses
+  to a person recalls that person's own memory (by design).
 - **Capture**: one seam — `event_dispatch_service.spawn_task_terminal_event`
   (every CAS-won terminal). Credentials are redacted before extraction and
   before storage; every fact passes `user_memory_guard.prepare_summary`.
@@ -2220,6 +2248,11 @@ bounding the table. OSS-core (Workspace rule above). Flow:
   - **Only positive evidence stands a wake down.** A call that declares neither field wakes as before, so a plain REST sync caller keeps its wake until it sends `wake: false` or `caller_wait_ms`. Terms that are missing, unreadable, half-written or carry a deadline that does not parse also wake.
   - **Where it sits.** After the policy read and before the caller's hold, the park and the slot check: a declined ending is never parked and delivered later, and it still drains a wake parked for a free slot of the callee. Audited as `caller_wake_dispatch` with `status: "skipped_declined"` and `reason: "caller_declined" | "answered_inline"` (plus `wait_until` and the instant it was read), one row in place of the wake's own; a declined dispatch also carries `wake: "declined"` in its collaboration activity. `wake` is not part of the MCP idempotency key (a delivery option, the #3296 rule), so a re-send that only changes it replays the first call and its receipt.
   - **Limits.** A run that ends inside the 10 s margin can produce both the inline answer and a wake. "Answered inline" is read from timing, not from delivery: when the caller's turn is terminated, or the MCP server or the backend restarts, while a sync call is held open and the run ends inside the wait, there is no reply and no wake (the result stays readable with `get_execution_result`). A caller subscribed to the callee's `agent.task.*` events still gets that turn. The answer wake (`operator_response`) is untouched. Loop iterations, `trigger_agent_schedule` and the approved run of a gated request take no opt-out and wake as before. The terms live 24 h, so a declined run that waits longer in a queue wakes. A terms write that fails wakes (fail-open). The MCP server's own `queued_timeout` receipt carries no wake field. `MCP_CHAT_TIMEOUT_MS` raised above the calling client's own gateway timeout makes "answered inline" false for a run ending in the gap.
+- **A turn with no return path is not woken (#4818)**: a wake's reply reaches a person only through an agent chat thread (#4537), and a delegated run reports back itself only into the Workspace, Slack and Telegram. Nothing reaches a public-link visitor, a paid (x402) caller or an outside A2A caller after their turn ends, so a wake for a delegation from such a turn wrote its reply where nobody reads it, while the receipt promised it (`on_ending`).
+  - **Which turns.** The turn the call came from — the link the callee row records (`continues_execution_id`, already the root of a continuation chain, so a wake or an answered ask of a visitor's turn counts as the visitor's) — is the caller's own and has the trigger `public`, `paid` or `a2a`. A `public` turn stamped `source_channel` `portal` (the Workspace, whose delegated runs report into the person's thread) keeps its wake; Slack, Telegram and room turns have their own triggers and keep theirs. The Workspace's feedback-filing turn (`public`, no channel, nobody reads its output) counts as no return path. A call without the turn header (`X-Trinity-Execution-Id`) records no link and keeps the old receipt.
+  - **What the caller is told.** The `accepted` and `queued` receipts for such a call, and the snapshots a replay answers with, carry `wake_on_ending: {"effective": false, "source": "conversation"}`, which the MCP server prints as `wake: "none"`, `wake_reason: "no_return_path"`. The sync long-poll's and the pulled `/chat`'s `queued_timeout` receipts are stored with the verdict, but the caller's first answer there is the 504 (or a `queued_timeout` receipt the MCP server writes itself, which carries no wake verdict and so promises nothing); the verdict reaches the caller when a replay of the same call answers with the stored receipt. Answered after the caller's own `wake: false` (which still reads `caller_declined`) and before the owner's switch: with the switch off the agent is still told to read the result in its turn, not to set a reminder whose turn cannot reach the visitor either. The delegation contract keys the rule on the receipt: `set_reminder` to finish later, but never on `no_return_path`: read the result before the turn ends instead. It is not keyed on the Public Link Access Mode header, because Slack, Telegram and WhatsApp DM turns start with that header too, and Slack and Telegram report a delegated run back into the channel.
+  - **The wake.** The verdict is read once per dispatch and kept in the call terms (`{..., "no_return_path": true}`); the ending is audited `caller_wake_dispatch` with `status: "skipped_no_return_path"`, `reason: "no_return_path"` (apart from `skipped_declined`, which counts a caller's own choice), at the same place as a decline: after the policy read, before the hold.
+  - **Limits (best-effort, one direction).** A terms write that fails, terms purged after 24 h, unreadable terms and a link that cannot be read all wake as before: the receipt can say `none` while the ending still runs a wake whose reply reaches nobody (the old behaviour), and it can never say `on_ending` for a wake that is stood down. A delegated run that outlives the visitor's turn (900 s on a public link) is not delivered to the visitor. The approved run of a gated request dispatches outside this seam and keeps its wake.
 - **Named residuals** (the guarantee holds for a call made with an agent-scoped credential while the calling agent has a running execution): **(a)** a non-agent credential held by an agent (a hand-pasted user-scoped key, detected by #1854) resolves to the human owner and counts as a root; **(b)** agent-key calls with no running row (a web-terminal session, a spawned background process, an orphan after its row went terminal) count as depth 1, or max+1 over any other running rows. An exact parent link needs a platform-injected execution id (#2392).
 - **New roots closed (#2973)**: four agent-initiated paths inherit the caller's depth instead of starting at 0, each refused at the max with the same 403 contract (mapped by an app-level exception handler, `error_handlers.inter_agent_depth_exceeded`):
   - **Loops** — `POST /api/agents/{name}/loops` computes the depth at start and persists it on `agent_loops.chain_depth`; every iteration row carries it, because later iterations run after the starter's turn has ended.
@@ -3785,7 +3818,8 @@ to localStorage in the clear.
   player), no primary with a seat, no seat lookup or a lookup error all read as "not a
   companion", so the brief fires; each decision is logged with its reason. The template is
   no longer read, so an agent cannot take itself out of scope by editing its own files —
-  the seat is admin-written. A companion template with no assigned primary therefore sends
+  the seat is written by the agent's owner or an admin in a signed-in session, never by the agent
+  (abilityai/trinity-enterprise#1626). A companion template with no assigned primary therefore sends
   its brief until its primary is assigned.
   - **Rollout (ruled 2026-09-24, amended from option 1 at plan review)**: a one-time,
     database-only seed on both migration tracks stamps `ready` (`changed_by =

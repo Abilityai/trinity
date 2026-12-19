@@ -88,7 +88,7 @@ def call(client, world, who, method, path="", **kw):
 
 
 def create(client, world, who, **extra):
-    resp = call(client, world, who, "POST", json={**BODY, "name": f"brief-{uuid.uuid4().hex[:4]}", **extra})
+    resp = call(client, world, who, "POST", json={**BODY, "name": f"brief-{uuid.uuid4().hex}", **extra})
     assert resp.status_code == 201, resp.text
     return resp.json()["id"]
 

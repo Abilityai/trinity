@@ -102,6 +102,12 @@ CLI_FACTS_TO_REAUDIT = (
     "key). With managedSourcesBehavior \"merge\" they run, unless the payload sets "
     "disableAllHooks. agent_server/services/managed_hooks.py reads that cache "
     "(trinity-enterprise#1176).",
+    "A skill or command body's `!`cmd`` lines and ```! blocks run while it loads, through the "
+    "permission check only: no PreToolUse or PostToolUse hook fires, for a typed /name and a "
+    "Skill call alike. disableSkillShellExecution true (read from policy first, then the merged "
+    "settings; only true counts) replaces them with a placeholder for user, project, plugin and "
+    "synced skills and commands, not bundled or built-in ones; the drop-in 55-skill-shell.json "
+    "and --settings both carry it (trinity-enterprise#1492, tests/unit/test_ent1492_skill_shell_off.py).",
 )
 
 MARKER = "/opt/trinity/skill-gates-active"

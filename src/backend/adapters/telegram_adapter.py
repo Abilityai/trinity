@@ -403,14 +403,28 @@ class TelegramAdapter(ChannelAdapter):
     async def resolve_verified_email(
         self, message: NormalizedMessage
     ) -> Optional[str]:
-        """Look up the verified email bound to this Telegram user, if any."""
+        """Look up the verified email bound to this Telegram user, if any.
+
+        abilityai/trinity-enterprise#1625: the link's `verified_at`, read in the
+        same row, goes on the message for `door_match`'s age rule."""
+        message.metadata.pop(self.CHAT_LINK_VERIFIED_AT_KEY, None)
         agent_name = message.metadata.get("agent_name")
         if not agent_name:
             return None
         binding = db.get_telegram_binding(agent_name)
         if not binding:
             return None
-        return db.get_telegram_verified_email(binding["id"], message.sender_id)
+        link = db.get_telegram_chat_link(binding["id"], message.sender_id)
+        if not link or not link.get("verified_email"):
+            return None
+        message.metadata[self.CHAT_LINK_VERIFIED_AT_KEY] = link.get("verified_at")
+        return link["verified_email"]
+
+    def email_identifies_sender(self, message: NormalizedMessage, email: Optional[str]) -> bool:
+        """abilityai/trinity-enterprise#1625: the chat link's address is written only by
+        `/login <code>`, the platform's own sign-in code to that mailbox. Only
+        in a private chat with the bot."""
+        return bool(email) and message.metadata.get("chat_type") == "private"
 
     def requester_identity(self, message: NormalizedMessage) -> dict:
         """trinity-enterprise#737: the Telegram user id, @username and the
@@ -1012,12 +1026,27 @@ class TelegramAdapter(ChannelAdapter):
                     "I don't have a pending login for you. Send "
                     "<code>/login your@email.com</code> first."
                 )
+            # abilityai/trinity-enterprise#1625: a redeemed code can match the
+            # owner's or an admin's account, so every attempt is charged to the
+            # address's sign-in budget, the one the web sign-in and keyless MCP
+            # charge. Per address only: a sender id is not a network address.
+            from fastapi import HTTPException
+            from routers.auth import (
+                check_login_rate_limit_account_only, record_login_attempt_account_only,
+            )
+            try:
+                check_login_rate_limit_account_only(pending_email)
+            except HTTPException:
+                return "Too many attempts. Try again in a few minutes."
             # ent#849: refused before redeeming, worded like a wrong code.
             if not login_policy_gate.email_code_allowed_for(pending_email):
+                record_login_attempt_account_only(pending_email, success=False)
                 return "❌ Invalid or expired code. Try again or request a new one."
             result = db.verify_login_code(pending_email, arg)
             if not result:
+                record_login_attempt_account_only(pending_email, success=False)
                 return "❌ Invalid or expired code. Try again or request a new one."
+            record_login_attempt_account_only(pending_email, success=True)
             # ent#720: a suspended account is refused here as on the web — the
             # verified email is NOT recorded, so the open-access shortcut below
             # and the per-message gate never see it.

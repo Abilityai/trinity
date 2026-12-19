@@ -39,7 +39,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Optional
@@ -85,8 +84,12 @@ class _NotSent(Exception):
         self.code, self.message, self.status_code = code, message, status_code
 
 
-def _run_url(agent_name: str, execution_id: str) -> str:
-    base = (os.getenv("FRONTEND_URL") or "").rstrip("/")
+async def _run_url(agent_name: str, execution_id: str) -> str:
+    # ent#1537: the address the instance answers at (a private one answers on its
+    # owner's tailnet), not FRONTEND_URL read directly.
+    from services import instance_address
+
+    base = await instance_address.link_base_url()
     if not base or not execution_id:
         return ""
     return f"{base}/agents/{agent_name}/executions/{execution_id}"
@@ -113,7 +116,7 @@ async def send_run(*, to: str, agent_name: str, title: str, execution_id: str,
     with the reason when it did not go."""
     from services.email_service import EmailRefused, email_service
 
-    url = _run_url(agent_name, execution_id)
+    url = await _run_url(agent_name, execution_id)
     head = head or (f"Your agent {agent_name} finished its run \"{title}\"." if succeeded
                     else f"Your agent {agent_name} did not finish its run \"{title}\".")
     send = email_service.send_html(

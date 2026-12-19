@@ -7,7 +7,7 @@ from sqlalchemy import text
 
 from ..engine import get_engine
 from utils.helpers import iso_cutoff
-from ._common import _norm_ts
+from ._common import FAILED_STATUS_SQL, _norm_ts, finished_success_rate
 from .analytics import _BUCKET_ORDER, _bucket_for_trigger
 
 
@@ -84,15 +84,17 @@ class ScheduleStatsMixin:
 
         Returns:
             Dict with execution stats: task_count, success_count, failed_count,
-            running_count, success_rate, total_cost, avg_duration_ms, last_execution_at
+            running_count, success_rate, total_cost, avg_duration_ms, last_execution_at.
+            `success_rate` is a percentage over finished runs, None when none
+            has finished (`finished_success_rate`, #5127).
         """
         with get_engine().connect() as conn:
             row = conn.execute(
-                text("""
+                text(f"""
                 SELECT
                     COUNT(*) as task_count,
                     SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) as success_count,
-                    SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) as failed_count,
+                    SUM(CASE WHEN status IN {FAILED_STATUS_SQL} THEN 1 ELSE 0 END) as failed_count,
                     SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END) as running_count,
                     SUM(COALESCE(cost, 0)) as total_cost,
                     AVG(duration_ms) as avg_duration_ms,
@@ -109,7 +111,7 @@ class ScheduleStatsMixin:
                     "success_count": 0,
                     "failed_count": 0,
                     "running_count": 0,
-                    "success_rate": 0,
+                    "success_rate": None,
                     "total_cost": 0,
                     "avg_duration_ms": None,
                     "last_execution_at": None
@@ -117,14 +119,14 @@ class ScheduleStatsMixin:
 
             task_count = row["task_count"]
             success_count = row["success_count"] or 0
-            success_rate = round((success_count / task_count * 100), 1) if task_count > 0 else 0
+            failed_count = row["failed_count"] or 0
 
             return {
                 "task_count": task_count,
                 "success_count": success_count,
-                "failed_count": row["failed_count"] or 0,
+                "failed_count": failed_count,
                 "running_count": row["running_count"] or 0,
-                "success_rate": success_rate,
+                "success_rate": finished_success_rate(success_count, failed_count, percent=True),
                 "total_cost": round(row["total_cost"] or 0, 4),
                 "avg_duration_ms": int(row["avg_duration_ms"]) if row["avg_duration_ms"] else None,
                 "last_execution_at": row["last_execution_at"]
@@ -139,16 +141,17 @@ class ScheduleStatsMixin:
             hours: Time window in hours (default: 24)
 
         Returns:
-            List of dicts with agent execution stats
+            List of dicts with agent execution stats. `success_rate` as in
+            `get_agent_execution_stats`.
         """
         with get_engine().connect() as conn:
             rows = conn.execute(
-                text("""
+                text(f"""
                 SELECT
                     agent_name,
                     COUNT(*) as task_count,
                     SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) as success_count,
-                    SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) as failed_count,
+                    SUM(CASE WHEN status IN {FAILED_STATUS_SQL} THEN 1 ELSE 0 END) as failed_count,
                     SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END) as running_count,
                     SUM(COALESCE(cost, 0)) as total_cost,
                     MAX(started_at) as last_execution_at
@@ -163,7 +166,6 @@ class ScheduleStatsMixin:
             for row in rows:
                 task_count = row["task_count"]
                 success_count = row["success_count"]
-                success_rate = round((success_count / task_count * 100), 1) if task_count > 0 else 0
 
                 results.append({
                     "name": row["agent_name"],
@@ -171,7 +173,8 @@ class ScheduleStatsMixin:
                     "success_count": success_count,
                     "failed_count": row["failed_count"],
                     "running_count": row["running_count"],
-                    "success_rate": success_rate,
+                    "success_rate": finished_success_rate(
+                        success_count, row["failed_count"], percent=True),
                     "total_cost": round(row["total_cost"], 4) if row["total_cost"] else 0,
                     "last_execution_at": row["last_execution_at"]
                 })
@@ -185,23 +188,24 @@ class ScheduleStatsMixin:
 
         Returns:
             List of dicts with agent execution stats for both 24h and 7d windows.
+            Each window's `success_rate` as in `get_agent_execution_stats`.
         """
         cutoff_24h = iso_cutoff(24)
         cutoff_7d = iso_cutoff(168)
         with get_engine().connect() as conn:
             rows = conn.execute(
-                text("""
+                text(f"""
                 SELECT
                     agent_name,
                     SUM(CASE WHEN started_at > :c24 THEN 1 ELSE 0 END) as task_count_24h,
                     SUM(CASE WHEN started_at > :c24 AND status = 'success' THEN 1 ELSE 0 END) as success_count_24h,
-                    SUM(CASE WHEN started_at > :c24 AND status = 'failed' THEN 1 ELSE 0 END) as failed_count_24h,
+                    SUM(CASE WHEN started_at > :c24 AND status IN {FAILED_STATUS_SQL} THEN 1 ELSE 0 END) as failed_count_24h,
                     SUM(CASE WHEN started_at > :c24 AND status = 'running' THEN 1 ELSE 0 END) as running_count_24h,
                     SUM(CASE WHEN started_at > :c24 THEN COALESCE(cost, 0) ELSE 0 END) as total_cost_24h,
                     MAX(CASE WHEN started_at > :c24 THEN started_at ELSE NULL END) as last_execution_at_24h,
                     COUNT(*) as task_count_7d,
                     SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) as success_count_7d,
-                    SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) as failed_count_7d,
+                    SUM(CASE WHEN status IN {FAILED_STATUS_SQL} THEN 1 ELSE 0 END) as failed_count_7d,
                     SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END) as running_count_7d,
                     SUM(COALESCE(cost, 0)) as total_cost_7d,
                     MAX(started_at) as last_execution_at_7d
@@ -216,26 +220,28 @@ class ScheduleStatsMixin:
             for row in rows:
                 task_count_24h = row["task_count_24h"] or 0
                 success_count_24h = row["success_count_24h"] or 0
-                success_rate_24h = round((success_count_24h / task_count_24h * 100), 1) if task_count_24h > 0 else 0
+                failed_count_24h = row["failed_count_24h"] or 0
 
                 task_count_7d = row["task_count_7d"] or 0
                 success_count_7d = row["success_count_7d"] or 0
-                success_rate_7d = round((success_count_7d / task_count_7d * 100), 1) if task_count_7d > 0 else 0
+                failed_count_7d = row["failed_count_7d"] or 0
 
                 results.append({
                     "name": row["agent_name"],
                     "task_count_24h": task_count_24h,
                     "success_count": success_count_24h,
-                    "failed_count": row["failed_count_24h"] or 0,
+                    "failed_count": failed_count_24h,
                     "running_count": row["running_count_24h"] or 0,
-                    "success_rate": success_rate_24h,
+                    "success_rate": finished_success_rate(
+                        success_count_24h, failed_count_24h, percent=True),
                     "total_cost": round(row["total_cost_24h"] or 0, 4),
                     "last_execution_at": row["last_execution_at_24h"],
                     "task_count_7d": task_count_7d,
                     "success_count_7d": success_count_7d,
-                    "failed_count_7d": row["failed_count_7d"] or 0,
+                    "failed_count_7d": failed_count_7d,
                     "running_count_7d": row["running_count_7d"] or 0,
-                    "success_rate_7d": success_rate_7d,
+                    "success_rate_7d": finished_success_rate(
+                        success_count_7d, failed_count_7d, percent=True),
                     "total_cost_7d": round(row["total_cost_7d"] or 0, 4),
                     "last_execution_at_7d": row["last_execution_at_7d"]
                 })
@@ -527,7 +533,7 @@ class ScheduleStatsMixin:
                 SELECT
                     SUM(CASE WHEN {time_cond} THEN 1 ELSE 0 END) AS total,
                     SUM(CASE WHEN {time_cond} AND se.status = 'success' THEN 1 ELSE 0 END) AS success_count,
-                    SUM(CASE WHEN {time_cond} AND se.status IN ('failed', 'error') THEN 1 ELSE 0 END) AS failed_count,
+                    SUM(CASE WHEN {time_cond} AND se.status IN {FAILED_STATUS_SQL} THEN 1 ELSE 0 END) AS failed_count,
                     SUM(CASE WHEN {time_cond} THEN COALESCE(se.cost, 0) ELSE 0 END) AS total_cost,
                     SUM(CASE WHEN se.status = 'running' THEN 1 ELSE 0 END) AS running_count,
                     SUM(CASE WHEN se.status = 'queued' THEN 1 ELSE 0 END) AS queued_count,
@@ -552,8 +558,9 @@ class ScheduleStatsMixin:
             success_count = row["success_count"] or 0
             failed_count = row["failed_count"] or 0
             total_cost = row["total_cost"] or 0.0
-            terminal = success_count + failed_count
-            success_rate = round(success_count / terminal * 100, 1) if terminal > 0 else 0.0
+            # The shared rule (#5127). This route's contract is a number, so a
+            # window with no finished run stays 0.0 here.
+            success_rate = finished_success_rate(success_count, failed_count, percent=True) or 0.0
 
             return {
                 "total": total,

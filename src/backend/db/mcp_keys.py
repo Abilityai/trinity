@@ -22,6 +22,7 @@ from .engine import get_engine
 from .tables import mcp_api_keys, users, agent_ownership
 from db_models import McpApiKey, McpApiKeyCreate, McpApiKeyWithSecret
 from utils.helpers import utc_now_iso, iso_cutoff
+from utils.sign_in_token import is_sign_in_grant
 
 # #4259: a just-minted agent key has no ownership row yet (crud mints it before
 # the container, registers the owner after). Keys younger than this are never
@@ -196,7 +197,10 @@ class McpKeyOperations:
             api_key=api_key
         )
 
-    def create_agent_mcp_api_key(self, agent_name: str, owner_username: str, description: Optional[str] = None) -> Optional[McpApiKeyWithSecret]:
+    def create_agent_mcp_api_key(
+        self, agent_name: str, owner_username: str, description: Optional[str] = None,
+        scope: str = "agent",
+    ) -> Optional[McpApiKeyWithSecret]:
         """
         Create an agent-scoped MCP API key for agent-to-agent collaboration.
 
@@ -204,6 +208,9 @@ class McpKeyOperations:
             agent_name: Name of the agent that will use this key
             owner_username: Username of the agent owner
             description: Optional description
+            scope: ``"agent"``, or ``"system"`` for ``trinity-system`` only
+                (#4239). Written in the same INSERT, so the orchestrator never
+                holds a briefly agent-scoped key between a mint and a scope flip.
 
         Returns:
             McpApiKeyWithSecret with the full API key (only returned once)
@@ -229,7 +236,7 @@ class McpKeyOperations:
                     created_at=now,
                     user_id=user["id"],
                     agent_name=agent_name,
-                    scope="agent",
+                    scope=scope,
                     # #1854: set explicitly, exactly as `create_mcp_api_key`
                     # does and for the same reason — `schema.py` declares
                     # `is_active INTEGER DEFAULT 1` but `db/tables.py` (the
@@ -286,7 +293,11 @@ class McpKeyOperations:
         """The agent an AGENT-scoped key belongs to, else None (a user, system,
         connector or portal key; an unknown id). Active or not: a key rotated
         or deactivated after it made a request still names who made it
-        (abilityai/trinity-enterprise#925 — the peer a run is for)."""
+        (abilityai/trinity-enterprise#925 — the peer a run is for). Never an
+        agent for a sign-in grant, which is not a key's id
+        (`utils/sign_in_token.py`)."""
+        if is_sign_in_grant(key_id):
+            return None
         stmt = select(mcp_api_keys.c.agent_name).where(
             mcp_api_keys.c.id == key_id,
             mcp_api_keys.c.scope == "agent",
@@ -309,7 +320,7 @@ class McpKeyOperations:
         with get_engine().connect() as conn:
             return {row[0] for row in conn.execute(stmt)}
 
-    def list_active_agent_key_ids(self, agent_name: str) -> List[str]:
+    def list_active_agent_key_ids(self, agent_name: str, scope: str = "agent") -> List[str]:
         """Ids of the agent's ACTIVE ``scope='agent'`` keys (#1854).
 
         Captured BEFORE a rotation mint so the delete step can name exactly the
@@ -317,12 +328,13 @@ class McpKeyOperations:
         helpers (`set_agent_keys_active`, `_deactivate_agent_keys_in_txn`) span
         ``('agent','connector')`` and reusing either here would sweep the
         owner's MCP **connector** key into a rotation it has nothing to do with.
+        ``scope="system"`` serves the system agent's key re-bake (#4239).
         """
         stmt = (
             select(mcp_api_keys.c.id)
             .where(
                 mcp_api_keys.c.agent_name == agent_name,
-                mcp_api_keys.c.scope == "agent",
+                mcp_api_keys.c.scope == scope,
                 mcp_api_keys.c.is_active == 1,
             )
             .order_by(mcp_api_keys.c.created_at.desc())
@@ -331,7 +343,7 @@ class McpKeyOperations:
             return [row[0] for row in conn.execute(stmt)]
 
     def delete_superseded_agent_keys(
-        self, agent_name: str, keep_id: str, key_ids
+        self, agent_name: str, keep_id: str, key_ids, scope: str = "agent"
     ) -> int:
         """DELETE the named superseded ``scope='agent'`` rows for `agent_name` (#1854).
 
@@ -351,6 +363,8 @@ class McpKeyOperations:
         * **``scope='agent'`` only**, and ``keep_id`` is excluded belt-and-braces
           so a caller that mis-captured the new id still cannot brick the agent.
 
+        ``scope="system"`` serves the system agent's key re-bake (#4239).
+
         Returns the number of rows removed.
         """
         ids = [k for k in set(key_ids or ()) if k and k != keep_id]
@@ -358,7 +372,7 @@ class McpKeyOperations:
             return 0
         stmt = delete(mcp_api_keys).where(
             mcp_api_keys.c.agent_name == agent_name,
-            mcp_api_keys.c.scope == "agent",
+            mcp_api_keys.c.scope == scope,
             mcp_api_keys.c.id.in_(ids),
             mcp_api_keys.c.id != keep_id,
         )

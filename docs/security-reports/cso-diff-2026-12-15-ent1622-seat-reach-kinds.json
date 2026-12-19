@@ -1,0 +1,178 @@
+{
+  "version": "1.2.3",
+  "date": "2026-12-15",
+  "mode": "daily",
+  "scope": "diff",
+  "branch": "feature/1622-seat-reach-kinds",
+  "merge_base": "6d4907c4b",
+  "issue": "abilityai/trinity-enterprise#1622",
+  "counts_as_full_run": false,
+  "docker_available": true,
+  "docker_note": "no image was built in this run; the diff changes no image",
+  "phases_run": [
+    0,
+    1,
+    2,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14
+  ],
+  "phases_skipped_no_overlap": [
+    3,
+    4
+  ],
+  "stack_cve_quicklist": [
+    {
+      "component": "Starlette",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Vite",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Vitest",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "axios",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Redis image",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Claude Code in the base image",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "runc / Docker host",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Node CLIs in the base image",
+      "verdict": "no overlap with the diff"
+    }
+  ],
+  "attack_surface": {
+    "endpoints_added": 0,
+    "mcp_tools_added": 0,
+    "websocket_channels_added": 0,
+    "agent_context_ingress_added": 0,
+    "behaviour_change": "an agent's key acting in a seated person's turn keeps its reads by id while another platform person's turn runs on the agent; an optional module's seat provider answers for more seats"
+  },
+  "accepted_by_ruling": [
+    "people an optional module already seats gain the reach of abilityai/trinity-enterprise#1318 at upgrade, for every seat the module now counts; the owner's per-agent switch turns it off and only a signed-in session can change it",
+    "while another person's turn runs, a seated turn keeps the reads by id it has alone: its own row, the runs it started, and on the detail read the result of a run dispatched for its person earlier",
+    "while two seated people's turns overlap, one can read by id what the other's turn opens",
+    "recorded, true since abilityai/trinity-enterprise#1318: a seated turn can raise an ask in another running turn, and the owner's or an admin's answer then continues it as that turn"
+  ],
+  "findings": [
+    {
+      "id": 1,
+      "severity": "MEDIUM",
+      "confidence": 9,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "state": "fixed on branch",
+      "category": "fail-open-on-a-failed-lookup",
+      "owasp_2025": "A10",
+      "asi": "ASI03",
+      "llm": null,
+      "phase": 9,
+      "file": "src/backend/dependencies.py",
+      "title": "a failed read of the turn's own person dropped a visitor's running turn from the count",
+      "exploit": "a seated person's Workspace turn and a visitor's turn with the shell run on one agent; at a moment when the account lookup for the seated turn's person fails while its rating has succeeded, a request with the agent's key and the seated turn's id reads that turn and the runs it started",
+      "fix": "the seated arm requires the turn's own person to be the one it is rated for; a test fails each single lookup in turn beside a visitor's turn"
+    },
+    {
+      "id": 2,
+      "severity": "LOW",
+      "confidence": 9,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "state": "fixed on branch",
+      "category": "reach-wider-than-its-description",
+      "owasp_2025": "A01",
+      "asi": null,
+      "llm": null,
+      "phase": 9,
+      "file": "src/backend/dependencies.py",
+      "title": "in an overlap the reach also answers the result of a run dispatched for the person earlier; docs and one test said otherwise",
+      "exploit": "none beyond the ruling: the read is the one the turn has when it runs alone",
+      "fix": "kept open by decision, named in the docstring and docs, pinned on both sides at the function and through the route"
+    },
+    {
+      "id": 3,
+      "severity": "HIGH",
+      "confidence": 8,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "state": "removed from the branch",
+      "category": "identity-moves-through-an-answer",
+      "owasp_2025": "A01",
+      "asi": "ASI03",
+      "llm": null,
+      "phase": 7,
+      "file": "src/backend/services/turn_tier_service.py",
+      "title": "a draft change let a seated person's answer continue a seated colleague's turn, which acts as the colleague",
+      "exploit": "a seated person's turn raises an ask naming a colleague's running turn, the same person answers it, and the wake runs alone rated as the colleague: it reads the colleague's rows and its calls carry the colleague",
+      "fix": "the change is not on the branch (the function is byte-identical to dev); tests pin today's answer for a seated answerer",
+      "note": "the reads half was shown by the draft's own test; the calls half was read, not executed"
+    }
+  ],
+  "hypotheses": [],
+  "coverage_gaps": [
+    "no image was built: the diff changes no image",
+    "the calls half of finding 3 was read, not executed; the change it concerns is not on the branch",
+    "The audit host's own failures (guards that import the assembled app against a stale virtualenv, hook tests that need Linux `/proc`, pin-parity tests, timing tests) are the same on the untouched copy of `dev`; the pull request's CI regression diff is the authority for them.",
+    "The order-dependent Alembic failure named under Verification was not bisected."
+  ],
+  "supply_chain_summary": {
+    "scanner": "none (no dependency, lockfile, image base or workflow change in the diff)"
+  },
+  "checks": {
+    "new_and_changed_tests": "89 new cases in three files (`tests/unit/test_ent1318_seat_reach.py`, `test_4173_turn_reads_own_runs.py`, `test_ent1225_continuation_tier.py`: 693 cases, all passing), two new cases in a mounted frontend spec (`guardrailsSeatReach.mount.spec.js`) and one more assertion in `peerSkillGrants.spec.js`, and the optional module's own tests for its half.",
+    "full_unit_run": "47,285 passed, 141 failed, 101 errors, 150 skipped, 8 expected failures. No failing id is in a file the diff touches. The 242 failing ids sit in 33 files; those files were then run on an untouched copy of `dev` with the same private pin and on the branch, and the failing sets are identical (241 ids each, none only on the branch). Three ids of the full run pass in both of those runs: they depend on test order (two in `test_4175_sqlite_to_postgres.py`, one in `test_ent873_signin_client_ip.py`). After the branch took the latest `dev` (no conflict): the pinned guards and the related suites, 347 files, were run twice on the branch with CI's flags and once on an untouched copy of the new `dev`. 15,598 passed on the branch. The failing sets match the copy's, except that each branch run had one different Alembic test red with `alembic.op` unset (`test_ent962_person_memory_owner_view.py` in the first run, `test_3010_autosync_toggle.py` in the second). Neither repeated, both pass alone, and the diff touches no migration code: an order-dependent failure of the parallel run. The copy has two more reds of its own because it is not a git checkout.",
+    "mutations": {
+      "overlap_line": {
+        "old check restored": 15,
+        "exempt for every held turn": 11,
+        "no-person turn counted as a person": 13,
+        "person check removed": 2
+      },
+      "draft continuation line put back": 6
+    },
+    "sync_on_loop": "holds",
+    "frontend_unit": "9,621 passed; four files fail on the audit host only, none touched by the diff"
+  },
+  "filter_stats": {
+    "candidates": 6,
+    "reported": 3,
+    "dropped": 3,
+    "dropped_reasons": [
+      "accepted by ruling: the seat-to-seat read by id",
+      "accepted by ruling: seats gain reach at upgrade",
+      "not in the diff: how the Workspace chat door rates an email"
+    ]
+  },
+  "totals": {
+    "critical": 0,
+    "high": 1,
+    "medium": 1,
+    "low": 1,
+    "open": 0,
+    "fixed_on_branch": 2,
+    "removed_from_branch": 1
+  },
+  "verifier": "findings 1 to 3: independent fresh-context read given the two functions and the invariants, not the producer's conclusion; each confirmed against the cited lines, finding 1 reproduced by a failing test before the fix",
+  "trend": "Diff run: no trend."
+}

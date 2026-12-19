@@ -30,6 +30,7 @@ from services.agent_auth import derive_agent_token, merge_auth_headers
 from services.settings_service import get_anthropic_api_key, get_github_pat, get_agent_full_capabilities, settings_service
 from utils.helpers import sanitize_agent_name
 from services import tool_access_profiles
+from services import model_source_provider  # trinity-enterprise#1597
 
 logger = logging.getLogger(__name__)
 
@@ -746,9 +747,15 @@ def check_api_key_env_matches(container, agent_name: str) -> bool:
     has_api_key = "ANTHROPIC_API_KEY" in env_dict and env_dict["ANTHROPIC_API_KEY"]
     has_oauth_token = "CLAUDE_CODE_OAUTH_TOKEN" in env_dict and env_dict["CLAUDE_CODE_OAUTH_TOKEN"]
 
+    # trinity-enterprise#1597: names the managed model source wrote are drift
+    # on any branch but its own; the recreate removes them.
+    leftover = model_source_provider.has_leftover(env_dict)
+
     # Subscription takes priority — if assigned, must have token and NOT have API key
     subscription_id = db.get_agent_subscription_id(agent_name)
     if subscription_id is not None:
+        if leftover:
+            return False
         if has_api_key:
             return False
         if not has_oauth_token:
@@ -758,6 +765,21 @@ def check_api_key_env_matches(container, agent_name: str) -> bool:
         if expected_token and env_dict.get("CLAUDE_CODE_OAUTH_TOKEN") != expected_token:
             return False
         return True
+
+    # The managed model source (inert with no provider; the env is built for
+    # Claude Code runtimes only, whichever runtimes the provider offers): exactly the env it asks for, no OAuth token, an empty API key.
+    # Without this branch the empty key + use_platform_api_key would read as
+    # drift and recreate the agent on every start.
+    runtime = (
+        env_dict.get("AGENT_RUNTIME")
+        or (container.attrs.get("Config", {}).get("Labels") or {}).get("trinity.agent-runtime")
+        or "claude-code"
+    )
+    managed = model_source_provider.agent_env(agent_name, runtime)
+    if managed is not None:
+        return model_source_provider.env_matches(env_dict, managed)
+    if leftover:
+        return False
 
     use_platform_key = db.get_use_platform_api_key(agent_name)
     if use_platform_key:
@@ -791,15 +813,32 @@ def check_guardrails_env_matches(container, agent_name: str) -> bool:
     # trinity-enterprise#341: `tool_access` records the owner's profile choice;
     # what it enforces is already in `disallowed_tools` and the read-only layer
     # (live), so a change to the record alone must not recreate the container.
-    live = {"visitor_shell", "tool_access"}
-    desired = {k: v for k, v in (db.get_guardrails_config(agent_name) or {}).items() if k not in live}
+    # trinity-enterprise#1512: `run_limits_declared` records what a template or
+    # manifest wrote; the limits themselves are the keys beside it.
+    # trinity-enterprise#1318: `primary_reach` is read live per turn too.
+    live = {"visitor_shell", "tool_access", "run_limits_declared", "primary_reach"}
+    # trinity-enterprise#1597: compared with what the build writes — the stored
+    # list plus a managed source's denied tools — so those are never drift.
+    labels = container.attrs.get("Config", {}).get("Labels") or {}
+    stored_config = model_source_provider.container_guardrails(
+        agent_name, env_dict.get("AGENT_RUNTIME") or labels.get("trinity.agent-runtime"),
+        db.get_guardrails_config(agent_name)) or {}
+    desired = {k: v for k, v in stored_config.items() if k not in live}
 
     if not desired and not current:
         return True
     try:
         running = _json.loads(current or "{}")
+        # trinity-enterprise#1637: the allowed commands are compared on their
+        # own. A save writes them into the running container, so a list the
+        # container was not created with is drift only when that write did not
+        # happen in THIS container (a save while stopped, a write that failed).
+        from services import command_allow_list_service as allow_list
+        if not allow_list.container_holds(stored_config, running, container):
+            return False
+        desired.pop(allow_list.acl.CONFIG_KEY, None)
         if isinstance(running, dict):
-            running = {k: v for k, v in running.items() if k not in live}
+            running = {k: v for k, v in running.items() if k not in live and k != allow_list.acl.CONFIG_KEY}
         return running == desired
     except (_json.JSONDecodeError, ValueError):
         return False
@@ -905,15 +944,16 @@ def check_agent_mcp_key_matches(container, agent_name: str) -> bool:
 
     The env plaintext is hashed and discarded. It is NEVER logged.
 
-    Exemptions, both structural:
-      * ``trinity-system`` — its key is ``scope='system'``, so
-        ``get_agent_mcp_api_key`` (scope='agent' only) can never match it and
-        this would demand a recreate on every single start; worse, the recreate
-        would mint a ``scope='agent'`` replacement, an irreversible privilege
-        downgrade of the platform orchestrator (#1816).
-      * ephemeral ghosts — volume-less by design ("ghosts never recreate"), so a
-        recreate silently destroys the workspace mid-budget, including
-        ``~/.trinity/pending-results/`` (trinity-enterprise#69, #1083).
+    ``trinity-system`` (#4239) is checked against its own ``scope='system'``
+    row bound to its name, never against ``scope='agent'``. Its repair is
+    ``agent_mcp_key_service.rebake_system_agent_key``, which mints a system-
+    scoped key; the generic heal refuses it (an agent-scoped replacement is an
+    irreversible privilege downgrade, #1816). A running system agent is never
+    recreated, so a ``False`` here repairs on its next cold start only.
+
+    Exemption, structural: ephemeral ghosts — volume-less by design ("ghosts
+    never recreate"), so a recreate silently destroys the workspace mid-budget,
+    including ``~/.trinity/pending-results/`` (trinity-enterprise#69, #1083).
 
     Loop safety: a successful mint satisfies this predicate on the next
     evaluation (the recreate bakes the value this function hashes), so it
@@ -926,14 +966,14 @@ def check_agent_mcp_key_matches(container, agent_name: str) -> bool:
     fleet into a container recreate, so an exception reads as "no drift".
     """
     try:
-        if is_system_agent_name(agent_name):
-            return True
-        try:
-            eph = db.get_agent_ephemeral_info(agent_name)
-        except Exception:
-            return True
-        if isinstance(eph, dict) and eph.get("is_ephemeral"):
-            return True
+        system = is_system_agent_name(agent_name)
+        if not system:
+            try:
+                eph = db.get_agent_ephemeral_info(agent_name)
+            except Exception:
+                return True
+            if isinstance(eph, dict) and eph.get("is_ephemeral"):
+                return True
 
         env_list = container.attrs.get("Config", {}).get("Env", [])
         env_dict = {e.split("=", 1)[0]: e.split("=", 1)[1] for e in env_list if "=" in e}
@@ -948,7 +988,7 @@ def check_agent_mcp_key_matches(container, agent_name: str) -> bool:
         return bool(
             row
             and row.get("is_active")
-            and row.get("scope") == "agent"
+            and row.get("scope") == ("system" if system else "agent")
             and row.get("agent_name") == agent_name
         )
     except Exception as e:  # noqa: BLE001 — never churn the fleet on an error
@@ -987,6 +1027,7 @@ def check_github_pat_env_matches(
     """
     from routers.git import get_github_pat_for_agent
     from services.github_token_provider import BROKER_ENV, wants_broker
+    from services.agent_service.lifecycle import _app_working_branch
 
     env_list = container.attrs.get("Config", {}).get("Env", [])
     env_dict = {e.split("=", 1)[0]: e.split("=", 1)[1] for e in env_list if "=" in e}
@@ -1004,6 +1045,9 @@ def check_github_pat_env_matches(
             carried_flag=carried_flag,
             would_bake_pat=bool(container_pat),
             has_own_pat=bool(db.get_agent_github_pat(agent_name)),
+            # trinity-enterprise#1279: the same input the env writer passes.
+            no_pat_configured=not get_github_pat_for_agent(agent_name)
+            or _app_working_branch(db.get_git_config(agent_name)),
         )
         if want != carried_flag:
             return False

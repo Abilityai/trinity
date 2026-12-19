@@ -153,4 +153,11 @@ describe("deploy_local_agent", () => {
     assert.ok(/trinity deploy/.test(desc), "directs large agents at the CLI");
     assert.ok(/token-bound/.test(desc), "states the honest token ceiling");
   });
+
+  it("tells the caller how to pack a hard-linked file (#4942)", () => {
+    const tools = makeTools([]);
+    const archiveDesc = tools.deployLocalAgent.parameters.shape.archive.description ?? "";
+    assert.ok(archiveDesc.includes("--hard-dereference"), "names the GNU tar option");
+    assert.ok(/copy of the file/.test(archiveDesc), "names the fallback for a tar without it");
+  });
 });
