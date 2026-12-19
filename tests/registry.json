@@ -10696,6 +10696,18 @@
       "description": "Use-time git token for agent containers: wants_broker truth table; tri-state coverage including a slow provider; the recreate matcher asks for a recreate only when the mode changes; the token route serves the calling agent's own broker-mode container, refuses a person and another agent's key, and never returns a PAT; the real credential helper script against a local HTTP server uses the route first, continues on 204 only, and gives no credential on 503/403/500/unreachable; the gh wrapper fetches per call; startup.sh treats the flag as credentialed with no network call and ignores a stale .env PAT; PAT rotation skips broker containers; AST pin that coverage reaches both env writers and the matcher. Mutation: 12 mutations, each turns a named test red."
     },
     {
+      "file": "unit/test_ent1279_backend_app_mode.py",
+      "feature": "trinity-enterprise#1279",
+      "added": "2026-11-25",
+      "categories": [
+        "unit",
+        "backend",
+        "security",
+        "github"
+      ],
+      "description": "GitHub App mode for backend GitHub call sites: wants_broker puts a covered repo in broker mode on an install with no PAT; env writer and recreate matcher converge in one start for a create-baked app agent, the /git/initialize row shape, and both decoverage cases (pull-only gets the platform PAT back, working branch does not); a create read through the app never walks the PAT ladder and a failed mint is a 503 with no PAT fallback; the app working-branch rule (Contents write, not shared, push probe ok, not catalog) with named pull-only reasons that never name other agents; an installation token is never baked; the token route mints read-only for a pull-only agent; fork/bind and /git/initialize name the PAT requirement when an app is configured; skills-library clones use a read-only app token for covered github.com repos only and fail the source on a failed mint; the blocking bridge refuses a running loop and is bounded. End-to-end create cases live in test_1484 (ent#1279 section). Rebuild-from-nothing keeps app-created working-branch rows (via_token_provider) off the platform PAT, and every other row keeps its PAT; a platform PAT rotation skips app-created working branches (skipped_app_working_branch) and fails closed when the row cannot be read; an explicit working branch on a shared repo through the app is a named 400; a fork never consults the provider; an unconfigured provider is never named in messages. Only app-created working-branch rows lose the platform PAT leaving broker mode, and they return to broker mode when the repo is covered again, on an install with a platform PAT too; a provider that reports no repository selection gives the create the PAT ladder's answer. Mutation: each guard has a named test that turns red without it."
+    },
+    {
       "file": "unit/test_4891_stopped_agent_work.py",
       "feature": "#4891",
       "added": "2026-12-03",
@@ -11580,6 +11592,152 @@
       "description": "abilityai/trinity#5111: an agent stopped through the stop route's own helper writes no health alert row, from the health check or the heartbeat watch, and the start after it writes none either. A crash, an OOM kill, a failed start, a crash loop, a silent running agent, a crash right after a start and an unreadable Docker still alert. Real SQLite or PostgreSQL rows; only Docker, Redis and the HTTP health layers are doubles."
     },
     {
+      "file": "unit/test_ent1579_run_folder_scan.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-16",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: command_allow_list.run_scan / run_dirs and file_path_policy run_dirs. How an agent's own text names a script (an interpreter or shell followed by a path, a ./ ~/ or $HOME/ path with a script suffix, after a cd, with a placeholder) and what each holds; text that names none holds nothing; the runs: list of template.yaml in both list forms, a declared script file, a declared home, and the template itself while it declares any path; a script directly in the home holds the home but uploads and the temp folder; more text than the limits, unreadable text and a declaration that is not a plain list of paths (the key with no value, ~ or null included) hold every file; a run folder is owner tier to change for a share holder and a key and open to read; with no run folders every verdict is what it was."
+    },
+    {
+      "file": "unit/test_ent1579_run_folders_files.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-16",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: the Files routes and the folders an agent runs scripts from. The SHIPPED agent server refuses a share- or key-tier PUT, mkdir and DELETE in a folder a skill names or the template declares (by name and through a link), refuses a write to a file with a second name, refuses a share- or key-tier change to a template that declares run folders and a delete of a folder with a .claude folder below it, leaves the owner, the platform's own writers and every other path as before, holds every file when the folders cannot be worked out and says why, and lists the folders. The backend marks those nodes for the Files tab, audits the agent server's refusal, and refuses a share holder's and a key's write on an image from before the rule."
+    },
+    {
+      "file": "unit/test_ent1579_run_folders_hook.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-16",
+      "categories": [
+        "agent",
+        "unit",
+        "security",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: turn-tier-guard.py driven like Claude Code does over a temp home with no allowed commands. A shared turn's Write, Edit, MultiEdit or NotebookEdit into a folder the agent runs scripts from asks the platform and is refused with the owner-only text; the owner's turn goes on; a path outside every run folder costs no lookup; reading stays open; a declared folder is held; a file with a second name is not written; when the folders cannot be worked out every file is held and the refusal says why."
+    },
+    {
+      "file": "unit/test_ent1579_run_folder_inputs.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: which way the run-folder scan leans on each input it cannot be sure of. A script directly in the home makes the home a run folder; more forms of naming a script; a runs: declaration in a form the reader does not take, links that never settle, text over the limits or unreadable hold every file; a script in a folder the text does not fix is held by its name; the cause comes with every such answer; the program configuration and imports are read; the cost of one scan is bounded."
+    },
+    {
+      "file": "unit/test_ent1579_loaded_config_paths.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: files a runtime loads as instructions or program configuration are owner tier below the owner, in all three copies of the path policy: a .claude folder at any depth (the folder itself as well as the files in it), the .agents/skills folder, the voice session's fallback prompt file at the top, OpenCode's configuration and .opencode folder; the Files tab marks them."
+    },
+    {
+      "file": "unit/test_ent1579_run_folder_bounds.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: a run folder the agent's text names only in part. A placeholder or a cd to one before the folder holds every folder that ends the same way; no folder fixed holds the script's name anywhere and the folder of each such file; a cd up to a placeholder holds that folder; a glob alone is read at the top; a variable the text assigns is read as each value; a script word with nothing fixed holds every file. Each case checks what a share holder can no longer write and what stays open. The policy's pattern reading part by part; the agent server's refusals, its look inside a folder before a delete, its list; the hook beside a held name; more lines that may run something than one scan reads holds every file, while that many are read and prose does not count."
+    },
+    {
+      "file": "unit/test_ent1579_scripts_and_run_folders.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: the scripts folder (held by name, and where a scripts link leads) and the other folders an agent runs, applied together at both doors. Over a temp home with and without a skill that runs a script elsewhere: the agent server and the turn guard refuse a share- or key-tier write to a file whose other name lies in the scripts folder, where a scripts link leads (inside the home or outside it) or in another held folder, and, with neither a list of allowed commands nor a scripts folder in the way, write a file whose names all lie in open folders; a key's write is judged by a share holder's table for the other name; with no scripts folder and no list, a second name in a place held by name on every agent (a runner's cache, a nested .claude folder, a shell startup file) is refused too; while a list exists (both doors) or a scripts folder exists (turn guard), every file with a second name is refused, as before; a path the allowed commands hold keeps their reason when a run folder holds it too; where a scripts link leads is held before that folder exists; a refusal in the scripts folder and one in another run folder each name their own reason (both rule run_folder, the turn guard's code owner_only_run_folder); the Files list marks where a scripts link leads."
+    },
+    {
+      "file": "unit/test_ent1579_run_slots.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: the reading of the agent's text, checked at the places a run's script stands in the test matrix: the word after an interpreter past its options and their values, code after -c and eval, exec and source, a command's name in a shell block or a program's configuration, and what $(...) runs. Whatever the shell fills in there is read by what it leaves fixed, a default as its value, and a word with nothing fixed holds every file; checked at each place in the matrix. Text that is not a command line holds nothing. The platform's own seeded settings hold nothing. A top-level scripts folder and the npx and uvx caches are owner tier. A bare script name is held wherever it lies. One scan's words and time are bounded. A named run folder's refusal in a shared turn says why. With no allowed commands and no scripts folder, a file with a second name is refused only when that name is held. A folder delete looks inside up to its bound."
+    },
+    {
+      "file": "unit/test_ent1579_run_commands.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: a command named in the places these tests list holds its folder: a path written as the command's name in a shell-labelled code block (alone, after assignments, after the starters listed in the file, after ;, &&, ||, |, then, do, quoted, after a prompt, on a continued line, in a function, in $(...) and backquotes), the last command of a subshell while a case pattern stays a pattern, the command and args of a hook or an MCP server in skill, agent and command frontmatter, and a skill's !`...` line. A program run from an environment's bin holds that environment. OpenCode's state folder under the temp folder is owner tier; the rest of the temp folder stays open. The top of the home is listed a bounded number of entries. Checked at the agent server and the turn-tier hook."
+    },
+    {
+      "file": "unit/test_ent1579_run_scan_work.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: the run-folder scan's reading is bounded in size, counted not timed: no reading step takes in more than one line (64 KiB), one scan reads at most 4 MiB, every re-reading counted, and looks at its clock as it goes; a shell line too long for the quick look for a command is read whole, and that look's work between two looks at the clock is bounded; a Windows line end counts as one line; a name held anywhere is matched in time bounded by the lengths, with the answers it had before; a longer line, too many lines, an over-long frontmatter or configuration file hold every file; folders are listed entry by entry up to their bound; the folders above the paths a scan holds are counted before any is listed, and past their bound every file is held; peak allocation on 8 MB of text, and on the deepest paths a text can name, stays small under a 1 GiB limit. The file-tool guard stops its own work at its deadline and holds a shared call while an owner's goes on."
+    },
+    {
+      "file": "../src/frontend/tests/unit/filesPanelRunHold.spec.js",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-17",
+      "categories": [
+        "frontend",
+        "unit",
+        "security",
+        "files"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: the Files tab tells a person below the owner why files are held. Below the owner tier, a held file's note gives the share sentence and then the list answer's run_hold reason; with no reason in the answer the note is the share sentence alone; a file that is not held shows no reason; a file held by an allowed command keeps that sentence alone."
+    },
+    {
       "file": "unit/test_ent1597_model_source_seam.py",
       "feature": "abilityai/trinity-enterprise#1597",
       "added": "2026-12-17",
@@ -11981,6 +12139,29 @@
         "security"
       ],
       "description": "Who a turn whose row names nobody is for. The rule, over the spec'd _turn_tier_world fake with visitor_shell on and off: a row that matched no account is a visitor only when it came in through a door visitors arrive by (VISITOR_TRIGGERS: slack, telegram, whatsapp, public, keyless mcp, paid, a2a; a typed public-link address, a Workspace feedback filing with no portal stamp and an upper-case label included), with the shell exactly when the switch is on; every other trigger written with nobody on it (agent, self_task, fan_out, chat, session, room, voice, voip, retry, approved_action, the four continuation triggers with no link, '', None and an unknown label) is a shared person with nobody behind it: no shell, owner tier and standing work restricted, whatever the switch says; a door column on a non-door trigger counts for nothing; the visitor doors overlap neither the owner-configured nor the continuation triggers and include every DOOR_TRIGGERS entry; every channel adapter's channel_type is a visitor door, so a new channel asks for the decision. The producers, on a real database: /task's own trigger derivation and row creation from an agent key acting in a turn rated a shared person with no account (an email-only Workspace client, a run of a schedule that cannot be read, a door match whose account was suspended since), as a self-task and as a call to a sibling: the child is a shared person with nobody behind it, no shell; a child that inherits the Workspace thread is the same; rows stamped as /chat, fan-out, the Session tab and voice stamp them are the same; a public-link visitor's own turn keeps the shell and the task it sends does not; the skill gate's real hold of such a /task, replayed through _replay_actor, rates as the un-held row would and _replays_without_shell is True. What else such a turn cannot do, every non-door trigger above with nobody on it: the real call route refuses it (403 call_not_available_in_this_turn, nothing dialed) with visitor_shell on and off, while every visitor door's own turn places the call for nobody; and running_turn_restricts is True while it runs with the switch on, False for a visitor door's own turn. Inert data, no Docker, no network."
+    },
+    {
+      "file": "unit/test_ent1627_owner_stops_schedule.py",
+      "feature": "abilityai/trinity-enterprise#1627",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "schedules",
+        "security"
+      ],
+      "description": "The agent's owner stops a schedule someone else created, without a take-over, over the real schedule routes on a real database: the owner (signed in or with their user key) and an admin delete it; another share holder and an agent key may not (the key's refusal is named, on an admin-owned agent too), while the key still edits and deletes its owner's own; a creator who lost access is a 404 on PUT and DELETE; the owner's edit is refused with or without the take-over offer; a disable by someone else stops the webhook (token kept, the real webhook route refuses it) and an enable, by the owner or by the creator's PUT, restores it; each change is one audit row with the key id and scope and no prompt; the creator is told in-app and by mail (own provider only, not when suspended, at most five an hour), never about their own change or an enable, and a failing mail or notification never fails the action; a hostile name stays bounded and out of the subject."
+    },
+    {
+      "file": "../src/frontend/tests/unit/scheduleStop1627.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1627",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "frontend",
+        "schedules"
+      ],
+      "description": "Mounted Schedules tab: disabling or deleting a schedule another person created asks first and names its creator (\"another person\" when the read names nobody); enabling and the owner's own schedules do not ask; a share holder switches their own schedule through the update route; the Edit form sends enabled only when it changed; the webhook panel says the webhook is off while the schedule is."
     }
   ]
 }

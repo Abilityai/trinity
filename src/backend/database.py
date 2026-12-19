@@ -1983,8 +1983,9 @@ class DatabaseManager:
     def update_schedule(self, schedule_id: str, username: str, updates: dict):
         return self._schedule_ops.update_schedule(schedule_id, username, updates)
 
-    def delete_schedule(self, schedule_id: str, username: str):
-        return self._schedule_ops.delete_schedule(schedule_id, username)
+    def delete_schedule_with_outcome(self, schedule_id: str, username: str, *, as_agent_owner: bool = False):
+        return self._schedule_ops.delete_schedule_with_outcome(
+            schedule_id, username, as_agent_owner=as_agent_owner)
 
     def purge_schedule(self, schedule_id: str):
         return self._schedule_ops.purge_schedule(schedule_id)
@@ -2034,6 +2035,10 @@ class DatabaseManager:
 
     def set_schedule_enabled(self, schedule_id: str, enabled: bool):
         return self._schedule_ops.set_schedule_enabled(schedule_id, enabled)
+
+    def switch_schedule(self, schedule_id: str, enabled: bool, *, actor_id=None, creator_pin=None):
+        return self._schedule_ops.switch_schedule(
+            schedule_id, enabled, actor_id=actor_id, creator_pin=creator_pin)
 
     def update_schedule_run_times(self, schedule_id: str, last_run_at=None, next_run_at=None):
         return self._schedule_ops.update_schedule_run_times(schedule_id, last_run_at, next_run_at)
@@ -2276,11 +2281,13 @@ class DatabaseManager:
         instance_id: str,
         sync_paths=None,
         source_branch: str = "main",
-        source_mode: bool = False
+        source_mode: bool = False,
+        via_token_provider: bool = False,
     ):
         return self._schedule_ops.create_git_config(
             agent_name, github_repo, working_branch, instance_id, sync_paths,
-            source_branch=source_branch, source_mode=source_mode
+            source_branch=source_branch, source_mode=source_mode,
+            via_token_provider=via_token_provider,
         )
 
     def get_git_config(self, agent_name: str):
