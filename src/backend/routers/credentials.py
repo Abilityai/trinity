@@ -97,6 +97,8 @@ async def get_agent_credentials_status(
     # the owner-only route below instead of being stripped from the diagnostic.
     if isinstance(payload, dict):
         payload.pop("env_drift", None)
+        # trinity-enterprise#1385: travels with the drift, to the owner route.
+        payload.pop("refused_names_truncated", None)
     return payload
 
 
@@ -143,10 +145,19 @@ async def get_agent_env_drift(
         logger.warning(f"Env drift for agent {agent_name} could not reach agent server", exc_info=True)
         raise HTTPException(status_code=503, detail=f"Failed to connect to agent ({e.__class__.__name__} — details in backend logs)")
 
-    return {
+    body = {
         "agent_name": agent_name,
         "env_drift": (payload or {}).get("env_drift", []),
     }
+    # trinity-enterprise#1385: on OpenCode each row also says whether a run
+    # environment left the name out (`refused_for_spawn`, `last_refused_at`),
+    # and this says whether the agent's list of such names stopped at its cap.
+    # Absent when the agent sends none (another runtime, an older image). Always
+    # a boolean here, and only the agent's own `false` reads as complete: any
+    # other value it sends reads as `true`, never as a complete list.
+    if isinstance(payload, dict) and "refused_names_truncated" in payload:
+        body["refused_names_truncated"] = payload["refused_names_truncated"] is not False
+    return body
 
 
 # ============================================================================
