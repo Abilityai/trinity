@@ -49,7 +49,7 @@
  * "add custom tile" feature appends to, so its shape wants to be stable.
  */
 
-import { COORD_LIMIT } from './gridLayout'
+import { COORD_LIMIT, centredStart } from './gridLayout'
 
 export const WIDGET_PREFIX = 'widget:'
 
@@ -143,50 +143,74 @@ export function enabledWidgetKeys(isAdmin, prefs = {}) {
 }
 
 /**
- * Default placement band for info tiles: the rows directly ABOVE the agent
- * block, filled left-to-right.
+ * Default placement for info tiles: the row directly ABOVE the agent block,
+ * centred over the block's columns, filled left-to-right in catalog order;
+ * what does not fit spills into the row above that.
  *
- * Seeding above rather than into the agent area is what makes epic #94's
- * "default-on tiles appear without moving any saved agent position" true by
- * construction — `defaultLayout` starts agents at r=0 and grows downward, so
- * negative rows are unclaimed on every existing install.
+ * Above rather than into the agent area is what makes epic #94's "default-on
+ * tiles appear without moving any saved agent position" true by construction:
+ * every seeded row is above the topmost agent, so no agent cell is ever
+ * claimed. Directly above and centred, rather than a fixed band starting three
+ * rows up at column 0, is what keeps the board one compact block: the old band
+ * left two empty rows between the tiles and the fleet and pinned the tiles to
+ * the left edge of a fleet narrower or wider than them, and fit-view then
+ * centred a box that was mostly empty.
  *
  * `isBlocked(c, r)` lets the caller veto a cell. The org overlay (#305) is the
- * reason it exists: rows -3..-1 are empty of TILES, but a department whose
- * members were dragged upward has a zone hull that reaches into them, and a
- * widget seeded inside that frame would read as a member of a department it
- * has nothing to do with. Optional — without it the band is used as-is.
+ * reason it exists: a department whose members were dragged upward has a zone
+ * hull that reaches above the fleet, and a widget seeded inside that frame
+ * would read as a member of a department it has nothing to do with. Optional.
  */
-export function seedWidgetCells(layout, keys, isBlocked = null, band = [-3, -1]) {
+export function seedWidgetCells(layout, keys, isBlocked = null) {
   const out = {}
   if (!keys || keys.length === 0) return out
   const occupied = new Set()
-  for (const p of Object.values(layout || {})) {
-    if (p && Number.isInteger(p.c) && Number.isInteger(p.r)) occupied.add(`${p.c},${p.r}`)
+  let minC = Infinity
+  let maxC = -Infinity
+  let minR = Infinity
+  for (const [k, p] of Object.entries(layout || {})) {
+    if (!p || !Number.isInteger(p.c) || !Number.isInteger(p.r)) continue
+    occupied.add(`${p.c},${p.r}`)
+    if (isWidgetKey(k)) continue
+    minC = Math.min(minC, p.c)
+    maxC = Math.max(maxC, p.c)
+    minR = Math.min(minR, p.r)
   }
-  const [rTop, rBottom] = band
-  let c = 0
-  let r = rTop
-  for (const key of keys) {
-    // Walk the band left-to-right, row by row, skipping taken/vetoed cells.
-    let guard = 0
-    while (guard++ < COORD_LIMIT * 4) {
-      const taken = occupied.has(`${c},${r}`)
-      const vetoed = isBlocked ? isBlocked(c, r) : false
-      if (!taken && !vetoed) break
-      c++
-      if (c > COORD_LIMIT) {
-        c = 0
-        r = r < rBottom ? r + 1 : rTop - 1 // spill upward, never into the agents
-      }
+  const hasFleet = minR !== Infinity
+  const centre = hasFleet ? (minC + maxC) / 2 : 0
+  // How far either side of the centred run a row may look for a free cell
+  // before giving up on it and moving a row up: wide enough to step around a
+  // vetoed frame, narrow enough that a tile never lands far off to one side.
+  const reach = keys.length + (hasFleet ? maxC - minC + 1 : 0) + 2
+  const free = (c, r) =>
+    Math.abs(c) <= COORD_LIMIT &&
+    !occupied.has(`${c},${r}`) &&
+    !(isBlocked && isBlocked(c, r))
+
+  let pending = [...keys]
+  for (let r = hasFleet ? minR - 1 : -1; pending.length && r >= -COORD_LIMIT; r--) {
+    // Free cells of this row, nearest the centre first (ties left), then the
+    // chosen ones read left-to-right so catalog order survives.
+    const start = centredStart(centre, pending.length)
+    const mid = start + (pending.length - 1) / 2
+    const cells = []
+    for (let c = Math.floor(mid - reach); c <= Math.ceil(mid + reach); c++) {
+      if (free(c, r)) cells.push(c)
     }
-    out[key] = { c, r }
-    occupied.add(`${c},${r}`)
-    c++
-    if (c > COORD_LIMIT) {
-      c = 0
-      r = r < rBottom ? r + 1 : rTop - 1
-    }
+    cells.sort((a, b) => Math.abs(a - mid) - Math.abs(b - mid) || a - b)
+    const chosen = cells.slice(0, pending.length).sort((a, b) => a - b)
+    chosen.forEach((c, i) => {
+      out[pending[i]] = { c, r }
+      occupied.add(`${c},${r}`)
+    })
+    pending = pending.slice(chosen.length)
+  }
+  // Unreachable in practice (a full lattice above the fleet); never drop a tile.
+  for (const key of pending) {
+    let c = 0
+    while (occupied.has(`${c},${-COORD_LIMIT}`) && c < COORD_LIMIT) c++
+    out[key] = { c, r: -COORD_LIMIT }
+    occupied.add(`${c},${-COORD_LIMIT}`)
   }
   return out
 }

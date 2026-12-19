@@ -20,7 +20,7 @@
  *  keep in sync with ORG_TAG_PREFIXES in src/backend/db/tags.py.)
  */
 
-import { CELL_W, CELL_H, GAP_X, GAP_Y, cellXY, nearestFreeCell } from './gridLayout'
+import { CELL_W, CELL_H, GAP_X, GAP_Y, COORD_LIMIT, cellXY, centredStart, nearestFreeCell } from './gridLayout'
 import { isWidgetKey } from './gridWidgets'
 
 /**
@@ -41,6 +41,61 @@ function nonAgentEntries(layout, agents) {
     if (!agentNames.has(k) && isWidgetKey(k)) out[k] = { c: p.c, r: p.r }
   }
   return out
+}
+
+/**
+ * Where an arranged block of agent cells goes, given the info tiles that keep
+ * their cells. `cells` are `[name, c, r]` relative to the block's own origin
+ * (top-left at 0,0); `fixed` is the info-tile map. Returns the `{c, r}` to add
+ * to every cell.
+ *
+ * With no info tiles the block stays at the origin, so a fleet without tiles
+ * lays out exactly as it always has. With tiles, the block goes DIRECTLY
+ * under them and centred on them (ties left): the board reads as one
+ * composition (tiles over fleet) that fit-view can centre in the viewport,
+ * rather than tiles pinned to the left edge three rows up and a narrow fleet
+ * under their first column. If a tile sits where the block would go (a
+ * hand-moved tile) the nearest free offset is used: rows downward, columns
+ * nearest the centre first. The block always lands inside the cells the
+ * loader accepts (|c|, |r| <= COORD_LIMIT), so a reload never moves it.
+ */
+export function blockOrigin(cells, fixed) {
+  const tiles = Object.values(fixed || {})
+  if (!tiles.length || !cells.length) return { c: 0, r: 0 }
+  const taken = new Set(tiles.map((p) => `${p.c},${p.r}`))
+  let w = 0
+  let h = 0
+  for (const [, c, r] of cells) {
+    w = Math.max(w, c + 1)
+    h = Math.max(h, r + 1)
+  }
+  const tMinC = Math.min(...tiles.map((p) => p.c))
+  const tMaxC = Math.max(...tiles.map((p) => p.c))
+  const tMaxR = Math.max(...tiles.map((p) => p.r))
+  const prefC = centredStart((tMinC + tMaxC) / 2, w)
+  const fits = (oc, or_) =>
+    oc >= -COORD_LIMIT &&
+    or_ >= -COORD_LIMIT &&
+    oc + w - 1 <= COORD_LIMIT &&
+    or_ + h - 1 <= COORD_LIMIT &&
+    cells.every(([, c, r]) => !taken.has(`${c + oc},${r + or_}`))
+  // Column offsets nearest the preferred one first (ties left), clamped to
+  // the lattice so a wide block slides inward instead of being refused.
+  const lo = -COORD_LIMIT
+  const hi = COORD_LIMIT - w + 1
+  const cols = []
+  for (let oc = lo; oc <= hi; oc++) cols.push(oc)
+  cols.sort((a, b) => Math.abs(a - prefC) - Math.abs(b - prefC) || a - b)
+  for (let or_ = tMaxR + 1; or_ + h - 1 <= COORD_LIMIT; or_++) {
+    for (const oc of cols) if (fits(oc, or_)) return { c: oc, r: or_ }
+  }
+  // No room under the tiles (they sit near the bottom of the lattice): scan
+  // the whole lattice top-down. Columns are never more than COORD_LIMIT + 1
+  // wide, so some offset exists unless the tiles fill every candidate row.
+  for (let or_ = -COORD_LIMIT; or_ + h - 1 <= COORD_LIMIT; or_++) {
+    for (const oc of cols) if (fits(oc, or_)) return { c: oc, r: or_ }
+  }
+  return { c: 0, r: 0 }
 }
 
 export const DEPT_PREFIX = 'dept-'
@@ -468,12 +523,12 @@ export function arrangeByDept(agents, meta, layout = null) {
     return y[1].length - x[1].length || x[0].localeCompare(y[0])
   })
   const MAX_COLS = 8
-  // Seed with the info tiles so their positions survive the arrange and the
-  // department blocks flow around them (ent#325 AC). With no widgets on the
-  // board `nearestFreeCell` returns every requested cell unchanged, so the
-  // department layout is byte-identical to the pre-ent#325 behaviour — pinned
-  // by a test, because that equivalence is the whole reason this is safe.
-  const out = nonAgentEntries(layout, agents)
+  // The blocks are packed on an empty lattice, then moved as one rigid block
+  // under the info tiles (`blockOrigin`), so the tiles keep their cells
+  // (ent#325 AC) and the departments sit centred beneath them. With no info
+  // tiles the offset is zero and the layout is byte-identical to the
+  // pre-ent#325 packing — pinned by a test.
+  const cells = []
   let blockC = 0
   let blockR = 0
   let bandRows = 0
@@ -486,11 +541,14 @@ export function arrangeByDept(agents, meta, layout = null) {
       bandRows = 0
     }
     names.forEach((n, i) => {
-      out[n] = nearestFreeCell(out, blockC + (i % cols), blockR + Math.floor(i / cols))
+      cells.push([n, blockC + (i % cols), blockR + Math.floor(i / cols)])
     })
     blockC += cols
     bandRows = Math.max(bandRows, rows)
   }
+  const out = nonAgentEntries(layout, agents)
+  const o = blockOrigin(cells, out)
+  for (const [n, c, r] of cells) out[n] = { c: c + o.c, r: r + o.r }
   return out
 }
 
