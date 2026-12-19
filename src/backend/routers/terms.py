@@ -43,7 +43,7 @@ from dependencies import (
     workspace_route,
 )
 from models import TermsAccept, TermsAcceptance, TermsAccepted, TermsCurrent, TermsUpdate, User
-from services import terms_gate, terms_service
+from services import terms_service
 from services.terms_service import PortalPerson, TermsError
 
 logger = logging.getLogger(__name__)
@@ -104,39 +104,10 @@ async def accept_terms(body: TermsAccept, request: Request, background: Backgrou
     if getattr(current_user, "vouched_source_agent", None):
         from dependencies import HUMAN_ONLY_DETAIL
         raise HTTPException(status_code=403, detail=dict(HUMAN_ONLY_DETAIL))
-    # W2: the door the person came through must still be open — a provider
-    # naming a closed invitation refuses here with the same code the gate
-    # would, so the OSS route is not a way around the module's door.
-    terms_gate.assert_door_open(current_user)
     try:
-        out = await terms_service.accept(
-            current_user, body.version,
-            actor_ip=request.client.host if request.client else None,
-            request_id=getattr(request.state, "request_id", None),
-            endpoint=request.scope["path"],
-            door=terms_gate.provider_door(current_user),
-        )
+        return await terms_service.accept_in_request(current_user, body.version, request, background)
     except TermsError as e:
         _raise(e)
-    if out["created"]:
-        # trinity-enterprise#1111 (T1): the INLINE consumers first, awaited
-        # here, before the response — for work the person is about to look for
-        # (a share that has to be on their roster when the Workspace re-reads
-        # it at the redirect, which it does once, right after this call).
-        # Bounded by `TERMS_INLINE_HOOK_BUDGET_S` and never a cancellation: a
-        # consumer past the ceiling finishes in the background and this answers
-        # anyway. Never raises. A hook that put something in front of the
-        # person may name where it is (trinity-enterprise#1170); the door only
-        # checks it is a same-origin path.
-        landing = await terms_service.run_inline_acceptance_hooks(
-            out["user_id"], out["email"], out["version"], out["accepted_at"])
-        if landing:
-            out = {**out, "landing": landing}
-        # After the response, inside this request: the consumers (an invite
-        # door, a member's agent) never hold the acceptance up, once per new row.
-        background.add_task(terms_service.run_acceptance_hooks, out["user_id"], out["email"],
-                            out["version"], out["accepted_at"])
-    return out
 
 
 @router.get("/acceptances", response_model=list[TermsAcceptance])

@@ -289,18 +289,21 @@ def parse_manifest(yaml_str: str) -> SystemManifest:
         if not isinstance(credentials, list):
             credentials = None  # the legacy map form: unknown, warned, dropped (above)
         if credentials is not None:
-            # trinity-enterprise#1109: names only, each one a variable a
-            # credential ask may fill (so a value pasted here is refused by
-            # shape, and a reserved name by policy).
+            # trinity-enterprise#1109: names only, each one a variable the
+            # platform can set in an agent (so a value pasted here is refused
+            # by shape, and a name the platform writes by policy). The list is
+            # read, never written from: a name the owner sets rather than a
+            # credential ask is listed like any other.
             from services import credential_ask_policy
             for position, entry in enumerate(credentials, start=1):
                 problem = credential_ask_policy.credential_name_problem(entry)
                 if problem is not None:
                     # Named by POSITION, never echoed: a value pasted where a
                     # name belongs would otherwise come back in the error.
+                    words = credential_ask_policy.fill_refusal_message(problem)
                     raise ValueError(
                         f"Agent '{agent_name}' credentials: entry {position} is not a variable "
-                        f"name the platform can set ({problem})")
+                        f"name the platform can set ({problem}): {words[0].lower()}{words[1:]}")
 
         # trinity-enterprise#1512: refused by name (field and bounds), the
         # same bounds the guardrails route enforces.

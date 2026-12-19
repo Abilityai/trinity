@@ -565,6 +565,40 @@ class TestServiceResult:
         assert row.status == "failed"
         assert "auth" in (row.error or "")
 
+    def test_model_source_refusal_is_stored_in_the_providers_words(self, seed_agent, enqueue):
+        """abilityai/trinity-enterprise#1597: the pull terminal writer stores a
+        managed model source's refusal under its tag in the provider's words —
+        the worker's own sentence never reaches the row."""
+        seed_agent("alpha")
+        enqueue("alpha")
+        eid, token = self._claim()
+        import services.model_source_provider as msp
+        from services import pull_coordination_service as pcs
+        from database import db
+
+        class _Words:
+            def is_managed(self, agent_name):
+                return agent_name == "alpha"
+
+            def describe_refusal(self, agent_name, refusal):
+                return f"Plain words for {refusal.get('source_code')}."
+
+        worker_text = ("Model source refused the call (429, caller_busy): "
+                       "Calls are coming too fast.")
+        msp.register_provider(_Words())
+        try:
+            outcome = pcs.apply_task_result(
+                eid, token, status="failed", content=worker_text,
+                error_code="model_source_refused",
+            )
+        finally:
+            msp.clear_provider()
+        assert outcome.kind == "applied"
+        row = db.get_execution(eid)
+        assert row.status == "failed"
+        assert row.error == "[model_source_refused] Plain words for caller_busy."
+        assert "Calls are coming too fast" not in row.error
+
 
 class TestClaimTurnLimit:
     """#2846: the turn limit a claim hands the worker never exceeds the agent's

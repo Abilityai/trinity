@@ -14,7 +14,8 @@ minted from a session opened with a leaked password would outlive the change.
 The person can revoke the keys they created in the same request (opt-in: those
 keys often drive real integrations), and is told how many still work if not.
 Only person-minted scopes count; an agent's own key, the system key and a
-connector key are never touched here.
+connector key are never touched here. Sign-ins from apps outlive it the same way
+(`services/mcp_sign_in_gate.py`), so the same choice ends them too.
 
 Wrong current passwords are capped per account in their OWN bucket, not the
 login one: sharing it would let anyone holding a stolen session lock the real
@@ -36,7 +37,7 @@ from dependencies import (
     verify_password,
 )
 from redis_breaker_util import get_breaker_redis
-from services import live_connections
+from services import live_connections, mcp_sign_in_gate
 from utils.admin_identity import admin_username, is_usable_password_hash
 from utils.password_validation import validate_password_strength
 
@@ -71,6 +72,8 @@ class PasswordChangeResult:
     admin_env_stale: bool
     revoked_key_ids: List[str] = field(default_factory=list)
     active_key_count: int = 0
+    #: None when they should have ended and could not be.
+    apps_disconnected: Optional[int] = 0
 
 
 def _reserve_attempt(username: str) -> bool:
@@ -135,6 +138,18 @@ def _settle_person_keys(username: str, revoke: bool):
     return revoked, len(keys) - len(revoked)
 
 
+def _disconnect_apps(user_id: int, revoke: bool) -> Optional[int]:
+    """End the person's sign-ins from apps when asked. The password has changed by
+    now, so a fault is reported (None), not raised."""
+    if not revoke:
+        return 0
+    try:
+        return mcp_sign_in_gate.end_for_user(user_id)
+    except Exception:  # noqa: BLE001
+        logger.exception("[auth] the app sign-ins of user %s could not be ended", user_id)
+        return None
+
+
 def change_own_password(username: str, current: str, new: str, token_mode: Optional[str],
                         revoke_keys: bool = False) -> PasswordChangeResult:
     """Verify `current`, store `new`, sign every other session out.
@@ -178,6 +193,7 @@ def change_own_password(username: str, current: str, new: str, token_mode: Optio
     )
     signed_out = revoke_user_sessions(username, keep_jti=jwt.decode(fresh, options={"verify_signature": False}).get("jti"))
     revoked, still_active = _settle_person_keys(username, revoke_keys)
+    apps_disconnected = _disconnect_apps(user["id"], revoke_keys)
     # abilityai/trinity-enterprise#863: the account's open connections were
     # authorized under the old password; re-check them now, on every worker
     # (after the keys above, so a revoked key's stream reads as ended).
@@ -190,4 +206,5 @@ def change_own_password(username: str, current: str, new: str, token_mode: Optio
         admin_env_stale=username == admin_username() and os.getenv("ADMIN_PASSWORD", "") not in ("", new),
         revoked_key_ids=revoked,
         active_key_count=still_active,
+        apps_disconnected=apps_disconnected,
     )

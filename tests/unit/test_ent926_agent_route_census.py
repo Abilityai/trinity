@@ -77,7 +77,8 @@ RESOURCE_PREDICATE = re.compile(r"\b(_assert_can_manage_webhook|_can_manage_webh
 # ...or leaves it to the DB writer it calls. Then calling the writer proves
 # nothing by itself (every handler does its job): the WRITER's body is read for
 # the creator check (`shows_creator_check`).
-RESOURCE_WRITERS = frozenset({"update_schedule", "delete_schedule", "set_allow_proactive"})
+# ent#1627: the schedule delete route calls `delete_schedule_with_outcome`.
+RESOURCE_WRITERS = frozenset({"update_schedule", "delete_schedule_with_outcome", "set_allow_proactive"})
 # Anything that resolves a signed-in principal: a public route shows none.
 USER_AUTH_GATE = re.compile(
     r"\b(get_current_user\w*|CurrentUser|get_optional_user|get_user_or_anonymous|"

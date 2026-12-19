@@ -23,6 +23,7 @@ from fastapi import HTTPException
 
 from database import db
 from services import tool_access_profiles as tap
+from services import model_source_provider  # trinity-enterprise#1597
 from services.docker_service import get_agent_container
 from services.platform_audit_service import platform_audit_service, AuditEventType
 
@@ -82,7 +83,11 @@ def _view(agent_name: str, container, cfg: dict, read_only: bool) -> dict:
         "profile_label": tap.label(resolved["profile"]),
         "runtime": runtime,
         "profiles": tap.catalog(runtime, resolved),
-        "restart_required": _restart_required(container, cfg),
+        # trinity-enterprise#1597: the running list is compared with the one
+        # the build writes (a managed source's denied tools added), so a
+        # container on the source reads applied.
+        "restart_required": _restart_required(
+            container, model_source_provider.container_guardrails(agent_name, runtime, cfg) or {}),
     }
 
 
