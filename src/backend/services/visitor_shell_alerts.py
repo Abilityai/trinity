@@ -50,9 +50,9 @@ QUESTION = (
     "commands\" is on. A shell reaches everything the agent can, including its platform key. "
     "New agents now start with this off; this agent kept the setting it had. A visitor's "
     "conversation cannot set up schedules, loops, reminders, events or event subscriptions. "
-    "But a visitor who can run commands can leave work behind (a process, or a run it starts "
-    "on this agent) that sets them up after the conversation ends. Unless you trust these "
-    "visitors with the agent, turn it off under Settings › Guardrails."
+    "But a visitor who can run commands can leave a background process behind "
+    "that sets them up after the conversation ends (runs started on the agent stay blocked). "
+    "Unless you trust these visitors with the agent, turn it off under Settings › Guardrails."
 )
 
 _KEEP = (platform_alerts.OBSERVED_FAILED, platform_alerts.OBSERVED_REFUSED_UNREGISTERED)

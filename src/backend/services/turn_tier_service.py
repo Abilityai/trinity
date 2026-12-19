@@ -32,8 +32,10 @@ setting cannot be read, trinity-enterprise#978). A shared person's turn never
 gets it (ruling 2026-10-19). A visitor's turn cannot set up standing work
 (work that later runs as the owner), whatever the switch says
 (`restricts_standing_work`). With the switch on, though, a visitor can run
-commands, and so can leave work behind (a process, or a run it starts on the
-agent) that sets up standing work after the turn has ended.
+commands, and so a background process left running behind it can set up
+standing work after the turn has ended (tracked in
+abilityai/trinity-enterprise#1669). A `/task` or `/chat` run started from the
+visitor's turn carries no user and stays restricted.
 
 A schedule run carries no `source_user_id`: the person behind it is the
 schedule's creator (`agent_schedules.owner_id`). A share holder may create a
@@ -1603,7 +1605,9 @@ def _rate(db, agent_name: str, execution, hops: int) -> Tuple[str, Optional[str]
                 return SHARE, PERSON, None
             return _person_tier(db, person, agent_name)
         trigger = (_field(execution, "triggered_by") or "").lower()
-        if trigger in OWNER_CONFIGURED_TRIGGERS:
+        if trigger in OWNER_CONFIGURED_TRIGGERS and not (
+            trigger == "manual" and _field(execution, "source_mcp_key_id")
+        ):
             return OWNER, None, None
         if trigger == RUN_STEP_TRIGGER and _run_step_confirmed(db, agent_name, execution):
             return OWNER, None, None
@@ -1730,9 +1734,10 @@ def restricts_standing_work(db, agent_name: str, tier: str, kind: Optional[str])
     (schedules, loops, reminders, events, event subscriptions)? Every turn that
     is not the owner's, whatever `visitor_shell` says
     (abilityai/trinity-enterprise#1624). This judges the turn only: with the
-    switch on, a visitor's turn can run commands, and work it leaves behind (a
-    process, or a run it starts on the agent, rated as the owner's) can still
-    set up standing work after the turn has ended. Where the platform matches
+    switch on, a visitor's turn can run commands, so a background process it
+    leaves behind can still set up standing work after the turn has ended
+    (abilityai/trinity-enterprise#1669); runs it starts on the agent via `/task`
+    or `/chat` stay restricted (#5224). Where the platform matches
     a visitor to an account, the turn is rated as that account before this is
     asked. A seated person's turn too, though it is owner tier and has the
     shell (trinity-enterprise#1318, merge-train ruling 2026-11-21): a schedule
@@ -1884,26 +1889,49 @@ def is_connector_key(principal) -> bool:
     return (isinstance(bound, str) and bool(bound)) or getattr(principal, "mcp_scope", None) == "connector"
 
 
+def _resolved_origin_person(db, principal) -> Tuple[bool, Optional[int]]:
+    """`(clamped, user_id)` for a turn a principal dispatches (#5224, #5227).
+
+    A connector key carries no user (#5227): its turn is not the minting
+    user's. When an agent-scoped key dispatches without naming a restricted turn
+    (no `X-Trinity-Execution-Id`, `manual`, or an owner-tier turn id), inspect
+    the running-turn ledger (`running_share_people`) so a visitor or
+    shared-person turn cannot elevate a dispatched run to owner by omitting or
+    spoofing the header. Fails closed to `None` when concurrent restricted
+    turns disagree or the ledger cannot be read."""
+    if is_connector_key(principal):
+        return True, None
+    acting = acting_turn(db, principal)
+    if acting is not None and not _is_the_owners_own(acting):
+        return True, acting[2]
+    agent = getattr(principal, "agent_name", None)
+    if getattr(principal, "mcp_scope", None) == "agent" and isinstance(agent, str) and agent:
+        try:
+            people = running_share_people(db, agent)
+        except Exception:  # noqa: BLE001 - fail closed: an unreadable ledger clamps to nobody
+            return True, None
+        if people:
+            if len(people) == 1:
+                (person,) = people
+                if isinstance(person, int) and not isinstance(person, bool) and person > 0:
+                    return True, person
+            return True, None
+    return False, getattr(principal, "id", None)
+
+
 def turn_origin_user_id(db, principal) -> Optional[int]:
     """The `source_user_id` a turn this caller dispatches carries.
 
     An agent's key resolves to the agent's OWNER, so a turn it dispatches while
     acting for a shared person (a self-task, a call to another agent, a fan-out)
     would run as the owner. It carries that person instead, or no user for a
-    visitor or a person with no account, so the child turn is no higher than its
-    parent (ruling 2026-10-19): a row that names nobody and did not come in
-    through a visitor's door is a shared person with nobody behind it.
-
-    A connector key carries no user (#5227). The key is one shared secret that
-    proves no one's identity, so its turn is not the minting user's: the row
-    names nobody, its trigger is `mcp` (`chat_signals.chat_trigger`), and `_rate`
-    answers a visitor."""
-    if is_connector_key(principal):
-        return None
-    acting = acting_turn(db, principal)
-    if acting is None or _is_the_owners_own(acting):
-        return getattr(principal, "id", None)
-    return acting[2]
+    visitor or a person with no account (including headerless or owner-labeled
+    calls while a restricted turn is running on the agent, or a connector key
+    #5227), so the child turn is no higher than its parent (ruling 2026-10-19;
+    #5224): a row that names nobody and did not come in through a visitor's door
+    is a shared person with nobody behind it."""
+    _, person = _resolved_origin_person(db, principal)
+    return person
 
 
 def _is_the_owners_own(acting: Tuple[str, Optional[str], Optional[int]]) -> bool:
@@ -1950,13 +1978,13 @@ def turn_origin_execution_id(db, principal) -> Optional[str]:
 def turn_origin_email(db, principal, default: Optional[str]) -> Optional[str]:
     """The `source_user_email` matching `turn_origin_user_id`: none for a
     connector key (#5227)."""
-    if is_connector_key(principal):
-        return None
-    acting = acting_turn(db, principal)
-    if acting is None or _is_the_owners_own(acting):
+    clamped, person = _resolved_origin_person(db, principal)
+    if not clamped:
         return default
-    person = acting[2]
     if not person:
         return None
-    user = db.get_user_by_id(person) or {}
+    try:
+        user = db.get_user_by_id(person) or {}
+    except Exception:  # noqa: BLE001
+        return None
     return user.get("email") or user.get("username")
