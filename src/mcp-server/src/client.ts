@@ -3517,6 +3517,8 @@ export class TrinityClient {
       event_type: string;
       target_message: string;
       enabled: boolean;
+      // trinity#4986: present only for a caller who may manage the subscriber.
+      permission_block_reason?: string | null;
     }>;
   }> {
     return this.request(
