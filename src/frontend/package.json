@@ -53,6 +53,7 @@
     "@rollup/rollup-linux-arm64-musl": "^4.67.3"
   },
   "overrides": {
-    "dompurify": "^3.4.17"
+    "dompurify": "^3.4.17",
+    "minimatch": "^11.0.10"
   }
 }
