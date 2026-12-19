@@ -12335,6 +12335,27 @@
         "frontend"
       ],
       "description": "The run page mounted: a run started over a sign-in says `Signed in from: <host>` and shows no key line and no id; a run started with an MCP key is as before."
+    },
+    {
+      "file": "unit/test_ent1837_chat_conversation.py",
+      "feature": "abilityai/trinity-enterprise#1837",
+      "added": "2026-12-19",
+      "categories": [
+        "unit",
+        "security"
+      ],
+      "description": "Whose conversation a `/chat` turn continues, through the real route handler, admission, row setup, payload and finalizer on a real database, against a stand-in agent that keeps conversations by id: a shared person cannot read the owner's turn and the owner's next turn does not continue theirs; the owner's path sends no new field; a person continues their own conversation and two people who are not the owner do not read each other; a turn an agent hands over for someone other than the owner is fresh on each call and stores nothing, also from another owner's agent on a cron run; the pull pilot no longer resumes the key owner's conversation for such a turn; an unreadable row is fresh; the owner's clear ends a person's conversation; an id that also sits on another person's row is never sent (an old Gemini CLI image); and `/task` with a resume id is refused unless every row that carries the id is the caller's."
+    },
+    {
+      "file": "unit/test_ent1837_agent_conversation.py",
+      "feature": "abilityai/trinity-enterprise#1837",
+      "added": "2026-12-19",
+      "categories": [
+        "unit",
+        "agent-server",
+        "security"
+      ],
+      "description": "The agent's half, through its real `/api/chat` handler and the real runtimes: on Claude Code (the fake `claude` of test_2958) and Gemini CLI (the captured Popen of test_2971) an isolated turn continues only the conversation id it is given, never reads or moves the agent's own, and retries cold once when the given one is gone; an id without `isolated_session` is ignored by the route and by the runtime; a value that is not an id is not resumed; Codex and OpenCode run such a turn fresh and move nothing; and the answer's `session` numbers are the turn's own."
     }
   ]
 }
