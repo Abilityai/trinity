@@ -82,7 +82,7 @@ Trinity pins `gemini-cli` in the base image, and the image build checks that the
 
 Gemini CLI sends Google usage statistics by default. Trinity turns them off: it writes `privacy.usageStatisticsEnabled: false` to the agent's `~/.gemini/settings.json` at startup and again before every turn, keeping the rest of the file. An agent's own setting cannot turn them back on. The settings file holds the agent's Trinity MCP key, so it is never committed by Git sync, like `.mcp.json`.
 
-A chat turn resumes only the agent's own chat session, never the newest session on disk, so a scheduled or headless run never leaks into the chat. Changing the model or resetting the chat history starts a fresh session. If the saved session is gone, the turn retries once from a fresh session.
+A chat turn resumes only the conversation it belongs to, never the newest session on disk, so a scheduled or headless run never leaks into the chat: the agent's own chat session for a turn that serves the owner, and for another person their own conversation (see [Chat API → Whose conversation a turn continues](../api-reference/chat-api.md#whose-conversation-a-turn-continues)). Changing the model or resetting the chat history starts the agent's own session fresh. If a saved conversation is gone, the turn retries once from a fresh one.
 
 ### How failures are reported
 
