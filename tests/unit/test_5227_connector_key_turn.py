@@ -381,18 +381,40 @@ def test_the_queued_item_names_nobody(w):
     assert (kwargs.get("source_user_id"), kwargs.get("source_user_email")) == (None, None)
 
 
+def _audit_rows(action):
+    from db.engine import get_engine
+    from sqlalchemy import text
+    with get_engine().connect() as conn:
+        return [dict(r._mapping) for r in conn.execute(text(
+            "SELECT actor_type, actor_id, actor_email, mcp_key_id, mcp_key_name, mcp_scope "
+            "FROM audit_log WHERE event_action = :a"), {"a": action})]
+
+
+def _the_key_as_actor(principal):
+    return {"actor_type": "mcp_client", "actor_id": principal.mcp_key_id,
+            "actor_email": None, "mcp_key_id": principal.mcp_key_id,
+            "mcp_key_name": f"connector-{FIN}-key", "mcp_scope": "connector"}
+
+
 @MINTERS
 def test_the_audit_row_names_the_key_not_the_minting_user(w, monkeypatch, minter):
     monkeypatch.setattr(_DISPATCH, "platform_audit_service", PlatformAuditService())
     principal = _connector(w, minter)
     _admit(principal)
-    from db.engine import get_engine
-    from sqlalchemy import text
-    with get_engine().connect() as conn:
-        rows = [dict(r._mapping) for r in conn.execute(text(
-            "SELECT actor_type, actor_id, actor_email, mcp_key_id, mcp_key_name, mcp_scope "
-            "FROM audit_log WHERE event_action = 'chat_started'"))]
+    rows = _audit_rows("chat_started")
     assert len(rows) == 1, rows
-    assert rows[0] == {"actor_type": "mcp_client", "actor_id": principal.mcp_key_id,
-                       "actor_email": None, "mcp_key_id": principal.mcp_key_id,
-                       "mcp_key_name": f"connector-{FIN}-key", "mcp_scope": "connector"}
+    assert rows[0] == _the_key_as_actor(principal)
+
+
+@MINTERS
+def test_a_replayed_request_names_the_key_not_the_minting_user(w, monkeypatch, minter):
+    """The same Idempotency-Key again, while the first request holds it: the
+    `idempotent_replay` row names the key, as `chat_started` does."""
+    monkeypatch.setattr(_DISPATCH, "platform_audit_service", PlatformAuditService())
+    principal = _connector(w, minter)
+    _admit(principal, idem="replay-5227")
+    replay = _admit(principal, idem="replay-5227")
+    assert isinstance(replay, _DISPATCH.ChatAdmissionReplay), replay
+    rows = _audit_rows("idempotent_replay")
+    assert len(rows) == 1, rows
+    assert rows[0] == _the_key_as_actor(principal)

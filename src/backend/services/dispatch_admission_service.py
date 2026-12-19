@@ -290,6 +290,7 @@ async def _audit_idempotent_replay(
     current_user, idempotency_key, idem,
 ):
     """Emit the idempotent-replay audit row (shared by /chat and /task)."""
+    connector_key = turn_tier_service.is_connector_key(current_user)
     # #2323 — attribution comes from the presented credential on `current_user`,
     # never from `X-MCP-Key-Id`/`X-MCP-Key-Name`. Those arrived as plain
     # `Header(None)` on routes gated by `get_current_user` alone and were
@@ -305,7 +306,9 @@ async def _audit_idempotent_replay(
         event_type=AuditEventType.EXECUTION,
         event_action="idempotent_replay",
         source="mcp" if x_via_mcp else "api",
-        actor_user=current_user if not x_source_agent else None,
+        # #5227: a connector key's replay is nobody's, as its `chat_started` row
+        # is: the key is the actor (`mcp_client`, the key's id), no email.
+        actor_user=current_user if not (x_source_agent or connector_key) else None,
         actor_agent_name=x_source_agent,
         # ent#614: `x_source_agent` arrives RESOLVED by the router
         # (`dependencies.resolve_source_agent`) — an agent key naming itself or
@@ -313,7 +316,7 @@ async def _audit_idempotent_replay(
         # agent branch is now reachable only by an actual agent. On that branch
         # the resolver yields no email, so the key OWNER is carried explicitly:
         # the join back to the human that an agent row otherwise lacks.
-        actor_email=getattr(current_user, "email", None),
+        actor_email=None if connector_key else getattr(current_user, "email", None),
         mcp_key_id=getattr(current_user, "mcp_key_id", None),
         mcp_key_name=getattr(current_user, "mcp_key_name", None),
         mcp_scope=getattr(current_user, "mcp_scope", None),
