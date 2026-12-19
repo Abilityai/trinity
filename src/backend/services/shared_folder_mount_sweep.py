@@ -34,7 +34,10 @@ Rebuilding someone else's running agent is done carefully:
   sweep off the agent for as long as it acts on the container
   (`async with hold_for_person_action(...)`), and waits for a rebuild already
   under way. The sweep leaves a held agent alone; if a hold begins during a
-  rebuild, the rebuilt agent is left stopped for the person.
+  rebuild, the rebuilt agent is left stopped for the person. After the start,
+  a hold Redis cannot read is read again for up to `HOLD_REREAD_SECONDS`, so a
+  short outage does not stop a healthy agent; only one that outlasts it leaves
+  the agent stopped (audited with ``hold: unreadable``).
 - **Decided again under the claim**, and the start refuses an agent that is no
   longer running instead of building or starting one (`only_if_running`).
 - **Recorded only when it happened.** After the start the container is read
@@ -104,6 +107,11 @@ HOLD_SECONDS = 300
 # ... and waits at most this long for a rebuild already under way.
 PERSON_WAIT_SECONDS = 120
 PERSON_POLL_SECONDS = 0.5
+# After a start, how long a hold Redis cannot read is read again before the
+# rebuilt agent is left stopped. Shorter than the claim has left once its
+# keep-alive ends (CLAIM_TTL_SECONDS - KEEPALIVE_SECONDS), so it is still held.
+HOLD_REREAD_SECONDS = 30
+HOLD_REREAD_POLL_SECONDS = 1.0
 
 _AUDITED = ("rebuilt", "failed", "not_applied", "gave_up", "left_stopped")
 # Looked at again on the next tick, with no backoff.
@@ -284,16 +292,34 @@ def _take_claim(agent_name: str) -> Optional[SingleFlightLock]:
         return None
 
 
-def _held_for_person(agent_name: str) -> bool:
-    """True while a person's stop, delete or rename holds the agent. Unreadable
-    reads as held (fails closed)."""
+def _hold_state(agent_name: str) -> bool | None:
+    """True while a person's stop, delete or rename holds the agent, False when
+    none does, None when Redis cannot say."""
     try:
         r = _redis()
         if r is None:
-            return True
+            return None
         return bool(r.exists(HOLD_KEY_PREFIX + agent_name))
     except Exception:  # noqa: BLE001
-        return True
+        return None
+
+
+def _held_for_person(agent_name: str) -> bool:
+    """True while a person's stop, delete or rename holds the agent. Unreadable
+    reads as held (fails closed)."""
+    return _hold_state(agent_name) is not False
+
+
+async def _hold_after_start(agent_name: str) -> bool | None:
+    """`_hold_state` once the rebuilt agent has started. An answer Redis cannot
+    give is asked for again until `HOLD_REREAD_SECONDS` have passed, so a short
+    outage does not stop a healthy agent; None when it never answered."""
+    deadline = time.monotonic() + HOLD_REREAD_SECONDS
+    while True:
+        state = await asyncio.to_thread(_hold_state, agent_name)
+        if state is not None or time.monotonic() >= deadline:
+            return state
+        await asyncio.sleep(HOLD_REREAD_POLL_SECONDS)
 
 
 # ---------------------------------------------------------------------------
@@ -423,7 +449,7 @@ def _running_consumers(states: Dict[str, str], mounting: Optional[Set[str]] = No
     return found
 
 
-async def _audit(agent_name: str, outcome: str, sources: List[str]) -> None:
+async def _audit(agent_name: str, outcome: str, sources: List[str], **extra: str) -> None:
     try:
         await platform_audit_service.log(
             event_type=AuditEventType.AGENT_LIFECYCLE,
@@ -431,7 +457,7 @@ async def _audit(agent_name: str, outcome: str, sources: List[str]) -> None:
             source="system",
             target_type="agent",
             target_id=agent_name,
-            details={"outcome": outcome, "sources": sources},
+            details={"outcome": outcome, "sources": sources, **extra},
         )
     except Exception:  # noqa: BLE001 — the audit sink never fails the sweep
         logger.debug("[shared-folders] audit write failed for %s", agent_name, exc_info=True)
@@ -451,6 +477,8 @@ class SharedFolderMountSweep:
         self._attempts: Dict[str, int] = {}
         self._gave_up: Set[str] = set()
         self._waiting: Set[str] = set()
+        # Left stopped because the hold could not be read after the start.
+        self._hold_unread: set[str] = set()
         self._task: Optional[asyncio.Task] = None
         self._worker_id = f"{os.getpid()}:{uuid.uuid4().hex[:8]}"
 
@@ -535,10 +563,14 @@ class SharedFolderMountSweep:
                     keep_alive.cancel()
             if ran is False:
                 return "not_running", sources, True
-            if await asyncio.to_thread(_held_for_person, agent_name):
+            held = await _hold_after_start(agent_name)
+            if held is not False:
                 # A person began a stop, delete or rename while it was being
-                # rebuilt: leave it stopped for them.
+                # rebuilt (or Redis could not say so in time): leave it
+                # stopped for them.
                 await _stop(agent_name)
+                if held is None:
+                    self._hold_unread.add(agent_name)
                 return "left_stopped", sources, True
             return ("rebuilt" if await _applied(agent_name) else "not_applied"), sources, True
         except Exception as e:  # noqa: BLE001 — one agent must not stop the pass
@@ -592,7 +624,9 @@ class SharedFolderMountSweep:
                     logger.error("[shared-folders] %s still mounts %s after %d rebuilds; left "
                                  "for its next start", name, sources, MAX_ATTEMPTS)
             if outcome in _AUDITED:
-                await _audit(name, outcome, sources)
+                extra = {"hold": "unreadable"} if outcome == "left_stopped" and name in self._hold_unread else {}
+                self._hold_unread.discard(name)
+                await _audit(name, outcome, sources, **extra)
 
             if outcome == "busy" and name not in self._waiting:
                 self._waiting.add(name)

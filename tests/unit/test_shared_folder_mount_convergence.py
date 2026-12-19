@@ -729,6 +729,73 @@ def test_a_person_arriving_during_a_rebuild_waits_for_it_then_acts(world, env, m
     assert _outcomes(env) == ["left_stopped"]
 
 
+def _hold_unreadable_after_the_start(env, monkeypatch, reads_lost, person_went_ahead=False):
+    """Redis stops answering for the hold right after the rebuilt container
+    starts, and answers again after ``reads_lost`` reads (None: never). With
+    ``person_went_ahead``, a person's hold was recorded during the rebuild."""
+    lost = {"reads": 0}
+    real_exists = env.redis.exists
+
+    async def _start(name):
+        env.started.append(name)
+        env.boxes[name] = _box(rw=False, path=None)
+        if person_went_ahead:
+            env.redis.sadd(_hold_key(name), "a-person-who-went-ahead")
+        env.redis.fail_on.add(env.S.HOLD_KEY_PREFIX)
+
+    def _exists(key):
+        if str(key).startswith(env.S.HOLD_KEY_PREFIX) and env.S.HOLD_KEY_PREFIX in env.redis.fail_on:
+            lost["reads"] += 1
+            if reads_lost is not None and lost["reads"] > reads_lost:
+                env.redis.fail_on.discard(env.S.HOLD_KEY_PREFIX)
+        return real_exists(key)
+
+    monkeypatch.setattr(env.S, "_start", _start)
+    monkeypatch.setattr(env.redis, "exists", _exists)
+    monkeypatch.setattr(env.S, "HOLD_REREAD_POLL_SECONDS", 0.001)
+    return lost
+
+
+def test_a_redis_blip_right_after_the_rebuild_does_not_stop_a_healthy_agent(world, env, monkeypatch):
+    env.boxes[CONSUMER] = _box(rw=True)
+    _end_share(world)
+    lost = _hold_unreadable_after_the_start(env, monkeypatch, reads_lost=2)
+    assert _tick(env, 0.0)[CONSUMER] == "rebuilt"
+    assert lost["reads"] == 3
+    assert env.stopped == []
+    assert env.boxes[CONSUMER].status == "running"
+    assert _outcomes(env) == ["rebuilt"]
+
+
+def test_a_hold_read_once_redis_answers_again_still_leaves_the_agent_stopped(world, env, monkeypatch):
+    env.boxes[CONSUMER] = _box(rw=True)
+    _end_share(world)
+    _hold_unreadable_after_the_start(env, monkeypatch, reads_lost=2, person_went_ahead=True)
+    assert _tick(env, 0.0)[CONSUMER] == "left_stopped"
+    assert env.stopped == [CONSUMER]
+
+
+def test_a_hold_that_stays_unreadable_after_the_rebuild_leaves_the_agent_stopped(world, env, monkeypatch):
+    env.boxes[CONSUMER] = _box(rw=True)
+    _end_share(world)
+    monkeypatch.setattr(env.S, "HOLD_REREAD_SECONDS", 0.05)
+    lost = _hold_unreadable_after_the_start(env, monkeypatch, reads_lost=None)
+    # Bounded: a re-read that never gives up fails here instead of hanging.
+    out = asyncio.run(asyncio.wait_for(env.sweep.tick(now=0.0), timeout=5))
+    assert out[CONSUMER] == "left_stopped"
+    assert lost["reads"] > 1
+    assert env.stopped == [CONSUMER]
+    assert env.audits[-1]["details"] == {"outcome": "left_stopped", "sources": [SOURCE],
+                                         "hold": "unreadable"}
+
+
+def test_the_hold_is_read_again_only_while_the_claim_still_stands():
+    """The claim is not renewed after the start, so the time spent reading the
+    hold again must end before the claim can lapse and let a second worker in."""
+    from services import shared_folder_mount_sweep as S
+    assert S.HOLD_REREAD_SECONDS < S.CLAIM_TTL_SECONDS - S.KEEPALIVE_SECONDS
+
+
 async def _act(S, name=CONSUMER, inside=None):
     """A person's action on ``name``: the hold around ``inside``."""
     async with S.hold_for_person_action(name):
