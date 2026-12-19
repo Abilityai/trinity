@@ -534,7 +534,12 @@ def files_rules(monkeypatch):
     monkeypatch.setattr(files, "_audit_mutation", _audit)
     monkeypatch.setattr(files, "agent_http_request", _agent)
     monkeypatch.setattr(files, "execute_command_in_container", _probe)
-    for cache in ("_READ_POLICY_PROBE_CACHE", "_WRITE_POLICY_PROBE_CACHE"):
+    # Every image probe the Files routes keep, so a verdict cached by one case
+    # (an unverified image) never answers for the next. Found by name rather
+    # than listed, so a probe added later is reset as well.
+    caches = [n for n in vars(files) if n.endswith("_PROBE_CACHE")]
+    assert {"_READ_POLICY_PROBE_CACHE", "_WRITE_POLICY_PROBE_CACHE"} <= set(caches)
+    for cache in caches:
         monkeypatch.setattr(files, cache, {})
     return state
 
