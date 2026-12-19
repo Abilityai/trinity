@@ -369,13 +369,29 @@ POST /api/agents/{agent}/chat   (connector key)     routers/chat.py  chat_with_a
   │  request: message + caller_wait_ms            refused_chat_fields → 422
   │           any other field set                  connector_field_not_allowed
   ▼           (before the project check, the claim, the slot and the row)
-the turn runs as for every caller
+the turn runs as a visitor's (#5227)
   ▼
 answer:   a reply            → connector_service.chat_answer   ConnectorChatAnswer
           a replay           → the same function, over the stored snapshot
           a run still going  → status queued_timeout + the run id
           a failed turn      → connector_service.chat_error_detail: code + one sentence
 ```
+
+**Turn tier (#5227):** the key is one shared secret, so the turn is nobody's.
+`turn_tier_service.is_connector_key` (the principal's `connector_agent`, or scope `connector`;
+not `is_connector_principal`, which also answers yes for a person signed in from an app) makes
+`turn_origin_user_id` and `turn_origin_email` answer nobody, and `chat_signals.chat_trigger`
+answers `mcp` with or without `X-Via-MCP`. The row therefore carries the key
+(`source_mcp_key_id`, `source_mcp_key_name`), the trigger `mcp` and no person, and
+`turn_actor` rates it `(share, visitor, None)`: the shell follows `visitor_shell`, standing
+work is refused (`standing_work_refused`), and owner-only files stay closed. The same rule
+reaches the skill gate (its trigger, its requester text and the held request), the agent's
+prompt (the key's name, no `user:`), the queued capacity item and the `chat_started` audit
+row (`mcp_client`, the key's id, no email). The turn runs with `isolated_session`, so each
+`ask` starts a fresh conversation; Codex and Gemini CLI ignore that flag (a stated limit).
+The result read of Part C decides by the key on the row and is unchanged. Rows written before
+the upgrade keep the minting user; the transcript is still stored in the minting user's chat
+session.
 
 - **The answer is built from named fields**: `run_id`, `agent`, `status`, `response`, `started_at`, `completed_at`, `message`
   (`models.ConnectorChatAnswer`). Nothing is copied from the turn's answer by default, so a
