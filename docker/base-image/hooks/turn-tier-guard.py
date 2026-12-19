@@ -56,10 +56,20 @@ revision is the platform's: a copy that is missing, older or unreadable runs
 nothing. A line that tries to be an allowed command and breaks a rule is told
 the fix. While a list exists, the folders it runs from are owner tier for the
 file tools here (the same locks the Files API applies).
+
+A share covers the agent's files except the ones it runs
+(trinity-enterprise#1579). The folders its own skills, commands and
+instructions run scripts from, and the ones its template declares under
+`runs:`, are owner tier for the file tools here, list or no list
+(`command_allow_list.run_hold`, the rule the Files API applies). When a script
+lies directly in the home, the home is one: a shared turn then writes only to
+`uploads/` and the temp folder. When the folders cannot be worked out, it
+writes no file, and the refusal says why.
 """
 import json
 import os
 import re
+import signal
 import stat
 import sys
 
@@ -155,6 +165,10 @@ HIDDEN_PATH_OWNER_ONLY = (
     "While the owner allows commands for everyone, only the owner changes hidden files at the top "
     "of the home. Ask the agent's owner."
 )
+# trinity-enterprise#1579: another folder the agent runs things from (its
+# skills, instructions or configuration name it, or its template lists it).
+RUN_FILES_OWNER_ONLY = OWNER_ONLY.rstrip() + (
+    " The agent runs what is in that folder (its skills, instructions or configuration name it).")
 ALLOWED_COMMANDS_FOLLOW = (
     " The owner allows these commands in every turn: {listed}. Run one of them alone, by its "
     "path, with plain arguments."
@@ -379,6 +393,21 @@ def hard_linked(path: str) -> bool:
     return stat.S_ISREG(st.st_mode) and st.st_nlink > 1
 
 
+def second_name_held(policy, acl, path: str, runs: dict) -> bool:
+    """Is another name of the file at `path` one a shared turn may not write,
+    as the table and the run folders `runs` (if any) hold the home, or could
+    its other names not all be found? Asked only with no `scripts` folder and
+    no list, which refuse every such file."""
+    others = acl.run_second_names(path, HOME)
+    if others is None:
+        return True
+    for other in others:
+        ran = {"run_dirs": acl.run_dirs_at(other, runs["run_dirs"])} if runs else {}
+        if not policy.decide(policy.SHARE, policy.WRITE, other, HOME, **ran).allowed:
+            return True
+    return False
+
+
 def ask_tier(container_env: dict, agent: str, run: str) -> str:
     """The platform's answer for this turn: owner | share | unknown | unreachable."""
     return ask_turn(container_env, agent, run)[0]
@@ -525,6 +554,74 @@ def held_commands():
     return acl, held
 
 
+# The guard has to answer within its registered timeout, so its own work on
+# the agent's files stops here and a call it has not cleared by then is held
+# like any path in a home held whole. The platform question that follows has
+# its own network timeouts.
+GUARD_LOCAL_SECONDS = 12
+
+
+class OutOfTime(BaseException):
+    """The guard's local decision ran past `GUARD_LOCAL_SECONDS`. Not an
+    `Exception`, so no handler on the way swallows it into an answer."""
+
+
+_DEADLINE = {"armed": False}
+
+
+def _out_of_time(signum, frame) -> None:
+    if _DEADLINE["armed"]:
+        _DEADLINE["armed"] = False
+        raise OutOfTime()
+
+
+def within_deadline(work, fallback):
+    """`work()`, or `fallback()` once `GUARD_LOCAL_SECONDS` have passed."""
+    previous = signal.signal(signal.SIGALRM, _out_of_time)
+    _DEADLINE["armed"] = True
+    signal.setitimer(signal.ITIMER_REAL, GUARD_LOCAL_SECONDS)
+    try:
+        try:
+            found = work()
+            _DEADLINE["armed"] = False
+            return found
+        except OutOfTime:
+            return fallback()
+    finally:
+        _DEADLINE["armed"] = False
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, signal.SIG_DFL if previous is None else previous)
+
+
+def run_folders() -> tuple:
+    """(folders, cause): the folders the agent runs scripts from, as its files
+    really lie, and why the home itself is among them when it is
+    (trinity-enterprise#1579). When they cannot be worked out every file is
+    held, and the log says why."""
+    import command_allow_list as acl
+    error = None
+    try:
+        folders, cause = acl.run_hold(HOME, resolve=True)
+    except Exception as e:  # noqa: BLE001 - not known is held, never open
+        folders, cause, error = acl.run_every_file(os.path.realpath(HOME)), acl.RUN_UNREADABLE, type(e).__name__
+    if cause in acl.RUN_NOT_KNOWN:
+        log_event("run_folders_unknown", error=error or cause)
+    return folders, cause
+
+
+def run_cause_for(policy, verb: str, path: str, folders: tuple, cause) -> str:
+    """The cause to tell, when it is the home's being held that refuses
+    `path` and not a folder the agent's text or template names."""
+    import command_allow_list as acl
+    if not cause:
+        return ""
+    homes = {HOME.rstrip("/"), os.path.realpath(HOME)}
+    named = [folder for folder in folders if folder.rstrip("/") not in homes]
+    if cause in acl.RUN_NOT_KNOWN or policy.decide(policy.SHARE, verb, path, HOME, run_dirs=named).allowed:
+        return cause
+    return ""
+
+
 def entry_line(entry: dict) -> str:
     """An entry as the agent would type it."""
     words = [entry.get("program") or "", entry.get("script") or ""] + list(entry.get("options") or [])
@@ -660,37 +757,66 @@ def main() -> None:
     # trinity-enterprise#1637: while the owner allows commands for every turn,
     # the folders they run from are owner tier to change. Reads are untouched,
     # so only a write looks the list up.
-    locks, lock_dirs = {}, ()
-    # trinity-enterprise#1579: the agent's `scripts` folder, and the folder a
-    # link of that name leads to; while one exists, a file with a second name
-    # is not written either (the other name may be in it).
-    runs, runs_exist = None, False
-    if tool in WRITE_TOOLS:
-        acl, held = held_commands()
-        if held["entries"]:
-            lock_dirs = acl.lock_dirs(held["entries"], HOME, resolve=True)
-            locks = {"owner_dirs": lock_dirs, "lock_hidden": True}
-        runs = policy.run_folder_targets(HOME, os.path.realpath)
-        runs_exist = any(os.path.lexists(os.path.join(HOME, name)) for name in policy.RUN_FOLDERS)
+    # trinity-enterprise#1579: so are the agent's `scripts` folder and the
+    # folder a link of that name leads to, and the other folders the agent runs
+    # scripts from, with or without a list. While a list or a `scripts` folder
+    # exists, a file with a second name is not written; otherwise, not when
+    # that name is held.
+    local = {"runs": {}, "run_cause": None, "acl": None, "scripts": ()}
 
-    refused = []
-    for verb, path in [(verb, path) for verb, raw in pairs for path in spellings(raw, data.get("cwd"))]:
-        decision = policy.decide(policy.SHARE, verb, path, HOME, **locks)
-        in_runs = runs is not None and policy.in_run_folder(path, HOME, verb=verb, linked=runs)
-        if not decision.allowed:
-            rule = decision.code
-            if locks and policy.decide(policy.SHARE, verb, path, HOME).allowed:
-                # Held by the allowed commands alone: name which of their locks.
-                rule = policy.lock_rule(verb, path, HOME, **locks) or COMMAND_LOCK
-            elif in_runs and rule == policy.OWNER_TIER:
-                rule = RUN_FOLDER
-            refused.append((verb, path, rule))
-        elif in_runs:
-            refused.append((verb, path, RUN_FOLDER))
-        elif (locks or runs_exist) and hard_linked(path):
-            # A second name for a file in a locked folder (package caches link
-            # into environments): writing it here would change it there.
-            refused.append((verb, path, HARD_LINKED))
+    def decide() -> list:
+        locks, lock_dirs, runs, acl, scripts, scripts_exist = {}, (), {}, None, (), False
+        if tool in WRITE_TOOLS:
+            acl, held = held_commands()
+            local["acl"] = acl
+            if held["entries"]:
+                lock_dirs = acl.lock_dirs(held["entries"], HOME, resolve=True)
+                locks = {"owner_dirs": lock_dirs, "lock_hidden": True}
+            scripts = local["scripts"] = policy.run_folder_targets(HOME, os.path.realpath)
+            scripts_exist = any(os.path.lexists(os.path.join(HOME, name)) for name in policy.RUN_FOLDERS)
+            folders, local["run_cause"] = run_folders()
+            if folders:
+                runs = local["runs"] = {"run_dirs": folders}
+
+        refused = []
+        for verb, path in [(verb, path) for verb, raw in pairs for path in spellings(raw, data.get("cwd"))]:
+            # With the folder of any file there whose name a run folder holds.
+            ran = {"run_dirs": acl.run_dirs_at(path, runs["run_dirs"])} if runs else {}
+            decision = policy.decide(policy.SHARE, verb, path, HOME, **ran, **locks)
+            in_scripts = tool in WRITE_TOOLS and policy.in_run_folder(path, HOME, verb=verb, linked=scripts)
+            if not decision.allowed:
+                rule = decision.code
+                bare = policy.decide(policy.SHARE, verb, path, HOME).allowed
+                if locks and bare and not policy.decide(policy.SHARE, verb, path, HOME, **locks).allowed:
+                    # Held by the allowed commands (a run folder may hold it
+                    # too): name which of their locks.
+                    rule = policy.lock_rule(verb, path, HOME, **locks) or COMMAND_LOCK
+                elif (ran and bare) or (in_scripts and rule == policy.OWNER_TIER):
+                    rule = RUN_FOLDER   # held because the agent runs it
+                refused.append((verb, path, rule))
+            elif in_scripts:
+                refused.append((verb, path, RUN_FOLDER))
+            elif tool in WRITE_TOOLS and hard_linked(path) and (
+                    locks or scripts_exist or second_name_held(policy, acl, path, runs)):
+                # A second name for a file in a locked folder (package caches link
+                # into environments): writing it here would change it there.
+                # While a list or a `scripts` folder exists, every such file;
+                # otherwise one whose other name is held, by name or as a run folder.
+                refused.append((verb, path, HARD_LINKED))
+        return refused
+
+    def held_whole() -> list:
+        # Out of time: every path of this call is held, as in a home whose
+        # folders could not be worked out.
+        import command_allow_list as acl
+        local["acl"] = acl
+        log_event("run_folders_unknown", error="deadline")
+        local["runs"] = {"run_dirs": acl.run_every_file(os.path.realpath(HOME))}
+        local["run_cause"] = acl.RUN_OVER_LIMIT
+        return [(verb, raw, RUN_FOLDER) for verb, raw in pairs] or [("read", HOME, RUN_FOLDER)]
+
+    refused = within_deadline(decide, held_whole)
+    runs, run_cause, acl, scripts = local["runs"], local["run_cause"], local["acl"], local["scripts"]
     if tool in SEARCH_TOOLS and not refused:
         searched = search_refusal(policy, tool, tool_input)
         if searched:
@@ -713,7 +839,15 @@ def main() -> None:
         deny_for_schedule(schedule, "search" if search else "path",
                           tool=tool, verb=verb, path=path, tier=tier, rule=code, turn_kind=kind)
     if code == RUN_FOLDER:
-        deny(RUN_FOLDER_OWNER_ONLY, tool=tool, verb=verb, path=path, tier=tier, rule=code,
+        if policy.in_run_folder(path, HOME, verb=verb, linked=scripts):
+            deny(RUN_FOLDER_OWNER_ONLY, tool=tool, verb=verb, path=path, tier=tier, rule=code,
+                 code="owner_only_run_folder")
+        held = acl.run_dirs_at(path, runs["run_dirs"]) if runs else ()
+        cause = run_cause_for(policy, verb, path, held, run_cause)
+        if cause:
+            deny(OWNER_ONLY.rstrip() + " " + acl.run_cause_text(cause), tool=tool, verb=verb, path=path, tier=tier,
+                 rule=code, cause=cause, code="owner_only_run_folder")
+        deny(RUN_FILES_OWNER_ONLY, tool=tool, verb=verb, path=path, tier=tier, rule=code,
              code="owner_only_run_folder")
     if code == COMMAND_LOCK:
         deny(COMMAND_FOLDER_OWNER_ONLY, tool=tool, verb=verb, path=path, tier=tier, rule=code,

@@ -236,6 +236,68 @@ describe('sending the value', () => {
     })
   }
 
+  it('a name the platform will not set: the words stay, Send stays off, and the card says to dismiss it', async () => {
+    const words = 'This ask names no environment variable the platform can set. The agent’s owner sets this variable.'
+    http.post.mockRejectedValueOnce(refusal(422, { code: 'invalid_credential_name', message: words, reason: 'reserved' }))
+    const w = mountAsks()
+    await field(w).setValue(SECRET)
+    await tid(w, 'portal-credential-form-c1').trigger('submit')
+    await flushPromises()
+    const err = tid(w, 'portal-credential-error-c1')
+    expect(err.text()).toContain(words)
+    expect(err.text()).toMatch(/sending again won.t change that/i)
+    expect(err.text()).not.toMatch(/try again/i)
+    // No retry is invited: the field and Send are off, and the caption names
+    // the way out on the card itself.
+    expect(field(w).attributes('disabled')).toBeDefined()
+    expect(tid(w, 'portal-credential-send-c1').attributes('disabled')).toBeDefined()
+    expect(tid(w, 'portal-credential-caption-c1').text()).toMatch(/Dismiss/)
+    expect(tid(w, 'portal-ask-dismiss-c1').exists()).toBe(true)
+    // A value that reaches the field anyway (it is off) neither clears the
+    // words nor turns Send back on, and a submit posts nothing.
+    // (test-utils will not type into a disabled input, so the event is sent directly)
+    field(w).element.value = 'again'
+    field(w).element.dispatchEvent(new Event('input'))
+    await flushPromises()
+    expect(tid(w, 'portal-credential-error-c1').text()).toContain(words)
+    expect(tid(w, 'portal-credential-send-c1').attributes('disabled')).toBeDefined()
+    await tid(w, 'portal-credential-form-c1').trigger('submit')
+    await flushPromises()
+    // Dismissing the message does not bring the field back.
+    await tid(w, 'portal-credential-error-c1').find('button[aria-label^="Dismiss error"]').trigger('click')
+    expect(tid(w, 'portal-credential-send-c1').attributes('disabled')).toBeDefined()
+    expect(tid(w, 'portal-credential-caption-c1').text()).toMatch(/Dismiss/)
+    expect(http.post).toHaveBeenCalledTimes(1)
+    expect(leaked()).toBe(false)
+  })
+
+  it('a name the Trinity it goes to will not store: the field turns off and the card says to dismiss it', async () => {
+    const words = 'The Trinity at member.example.com will not store this variable for the agent there (HTTP 422), so nothing was stored. Dismiss this ask to tell the agent.'
+    http.post.mockRejectedValueOnce(refusal(422, { code: 'destination_name_refused', message: words, status: 422 }))
+    const w = mountAsks()
+    await field(w).setValue(SECRET)
+    await tid(w, 'portal-credential-form-c1').trigger('submit')
+    await flushPromises()
+    const err = tid(w, 'portal-credential-error-c1')
+    expect(err.text()).toContain(words)
+    expect(err.text()).not.toMatch(/try again|send it again/i)
+    expect(field(w).attributes('disabled')).toBeDefined()
+    expect(tid(w, 'portal-credential-send-c1').attributes('disabled')).toBeDefined()
+    expect(tid(w, 'portal-credential-caption-c1').text()).toMatch(/Dismiss/)
+    expect(leaked()).toBe(false)
+  })
+
+  it('a runtime the platform could not read is a plain retry, said in words', async () => {
+    http.post.mockRejectedValueOnce(refusal(409, { code: 'runtime_unreadable', message: 'x' }))
+    const w = mountAsks()
+    await field(w).setValue(SECRET)
+    await tid(w, 'portal-credential-form-c1').trigger('submit')
+    await flushPromises()
+    expect(tid(w, 'portal-credential-error-c1').text()).toMatch(/nothing was stored.*try again/i)
+    await field(w).setValue('again')
+    expect(tid(w, 'portal-credential-send-c1').attributes('disabled')).toBeUndefined()
+  })
+
   it('a refusal the person fixes by typing again: the error goes when they type', async () => {
     http.post.mockRejectedValueOnce(refusal(409, { code: 'agent_not_running', message: 'x' }))
     const w = mountAsks()

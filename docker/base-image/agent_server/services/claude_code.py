@@ -46,6 +46,9 @@ from .error_classifier import (
     _model_rejection_detail,
     _model_rejection_message,
     _stream_error_reason,
+    model_source_refusal,
+    model_source_refusal_detail,
+    model_source_retry_refusal,
 )
 from . import chat_session_marker
 from . import jsonl_recovery as _jsonl_recovery
@@ -314,6 +317,8 @@ async def _execute_claude_code_once(
         # Mutable single-element box so the reader thread and the main thread
         # share the same state without locking.
         parse_fail_state: Dict[str, object] = {"count": 0, "first_sample": None}
+        # trinity-enterprise#1597: a refusal the stdout reader stopped the run on.
+        source_refusal: Dict[str, object] = {}
         metadata = ExecutionMetadata()
         # #1521: seed the fallback context window from the model catalog BEFORE
         # the stream runs. The stream parser overwrites this from the runtime's
@@ -467,6 +472,14 @@ async def _execute_claude_code_once(
                                 logger.warning(
                                     f"publish_log_entry failed (continuing): {pub_err}"
                                 )
+                            # trinity-enterprise#1597: stop on the first 401
+                            # retry on a managed model source.
+                            retry_refusal = model_source_retry_refusal(raw_msg)
+                            if retry_refusal is not None:
+                                logger.warning("[Chat] Model source refused the key; stopping the run")
+                                source_refusal["refusal"] = retry_refusal
+                                _terminate_process_group(process, graceful_timeout=2, pgid=process_pgid, execution_tag=execution_id)
+                                break
                         sanitized_line = sanitize_subprocess_line(line)
                         process_stream_line(sanitized_line, execution_log, metadata, tool_start_times, response_parts,
                                             execution_id=execution_id)
@@ -595,6 +608,17 @@ async def _execute_claude_code_once(
                             f"post_tokens={ev.post_tokens} "
                             f"duration_ms={ev.duration_ms}"
                         )
+
+            # trinity-enterprise#1597: a managed model source's refusal outranks
+            # every branch below. Mirrors headless_executor._finalize_headless_result.
+            if source_refusal or return_code != 0 or metadata.error_type:
+                refusal = source_refusal.get("refusal") or model_source_refusal(metadata, stderr_output)
+                if refusal is not None:
+                    logger.error(
+                        f"[Chat] Model source refused the call: "
+                        f"status={refusal.get('source_status')} code={refusal.get('source_code')}"
+                    )
+                    raise HTTPException(status_code=400, detail=model_source_refusal_detail(refusal))
 
             # Check for rate limit detected during stream parsing (takes priority)
             if metadata.error_type == "rate_limit":

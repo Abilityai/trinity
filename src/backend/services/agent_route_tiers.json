@@ -1434,7 +1434,7 @@
  "schedules.py::delete_schedule": {
   "method": "DELETE",
   "path": "/api/agents/{name}/schedules/{schedule_id}",
-  "reason": "the schedule's creator or admin (db.delete_schedule)",
+  "reason": "the schedule's creator, the agent's owner (a person) or admin (db.delete_schedule_with_outcome)",
   "tier": "resource"
  },
  "schedules.py::disable_schedule": {

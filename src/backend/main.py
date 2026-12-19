@@ -1405,6 +1405,13 @@ from error_handlers import human_only_refused as _human_only_refused
 
 app.add_exception_handler(_HumanOnlyRefused, _human_only_refused)
 
+# trinity-enterprise#1597: a container start the model source refuses is a 409
+# with the provider's code and sentence on every route that builds a container.
+from services.model_source_provider import ModelSourceUnavailable as _ModelSourceUnavailable
+from error_handlers import model_source_unavailable as _model_source_unavailable
+
+app.add_exception_handler(_ModelSourceUnavailable, _model_source_unavailable)
+
 # Add CORS middleware
 app.add_middleware(
     CORSMiddleware,
@@ -1448,7 +1455,9 @@ async def add_security_headers(request: Request, call_next):
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
-    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    # A default, as the resource policy below: the pages of the MCP sign-in send
+    # no referrer and leave the window that opened them alone.
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=()"
     # ent#461: the DEFAULT, never a clobber. This middleware runs after every
     # route, so a plain assignment silently overwrote a header a route had
@@ -1458,7 +1467,7 @@ async def add_security_headers(request: Request, call_next):
     # those clients embedding or previewing it. Every other route keeps the
     # strict default, because absence still resolves to it.
     response.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
-    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
 
     # HSTS only when we know the wire is HTTPS — checking both the
     # direct scheme and the X-Forwarded-Proto header set by upstream

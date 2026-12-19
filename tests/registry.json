@@ -1,6 +1,27 @@
 {
   "test_files": [
     {
+      "file": "unit/test_credential_ask_secret_names.py",
+      "feature": "credential ask names",
+      "added": "2026-12-16",
+      "categories": [
+        "security",
+        "backend",
+        "unit"
+      ],
+      "description": "A credential ask may name only a secret, and never a name the platform, the agent's runtime or a program the platform runs for the agent reads to choose its account, identity or endpoint. credential_ask_policy accepts a name ending in _API_KEY, _KEY, _TOKEN, _SECRET, _PASSWORD, _PASSPHRASE, _PAT or _CREDENTIAL (any case) and refuses any other with not_a_credential_name, whose words say the owner sets such a variable directly; the OpenCode runtime's documented non-secret .env settings are the one named exception and lend their endings to no other name; the names the platform injects at creation are reserved, in parity with template_service; every name in the namespace of a runtime CLI or npm, gh's token names and the MCP client's secrets are reserved on every runtime, and a runtime's own model key and the namespaces of the services its built-in tools sign in to (OpenCode's web search: EXA_, PARALLEL_) on that runtime (runtime_family mirrors execution_env, parity-tested), while ordinary third-party secrets stay askable on every runtime. Three scans fail when a source of such names grows one the policy does not reserve: the image's own code, what the backend writes into an agent's environment, and an inventory tied to the versions the image pins. The agent image (execution_env, loaded by file path) refuses GIT_CONFIG_PARAMETERS, SHELLOPTS, PS4, PERL5OPT and PERL5DB from .env, and the backend reserves the same names. credential_name_problem, the owner's own fill rule (the assistant panel's credential card and a system manifest's credentials: list), still takes every name it took before (GITHUB_TOKEN, OPENAI_API_KEY, DATABASE_URL, ...) and refuses the platform-written names and the ones the agent does not read; the ask rule is never looser."
+    },
+    {
+      "file": "unit/test_ent1387_opencode_real_binary.py",
+      "feature": "abilityai/trinity-enterprise#1387",
+      "added": "2026-12-17",
+      "categories": [
+        "agents",
+        "docker"
+      ],
+      "description": "OpenCode turns on the pinned binary itself, through the runtime's own _execute_opencode, against a local fake model (127.0.0.1, no key, no cost). A chat turn resumes its own session; a headless (scheduled) turn and a /name playbook call complete and report the tokens and cost OpenCode counted; a model that never answers ends as a 504 with the STALL-RETRY marker after one relaunch, well inside the turn budget; a model that stops half way ends as a 504 at the turn budget, never a success; a turn in a git workspace writes no git object store anywhere under its folders, and a control with snapshots on shows the check finds one (a snapshot hashed and copied every untracked workspace file before the first model call: 34-99 s for 50,000 small files on a cold state folder); a new chat session, a headless turn and a playbook call each make exactly one model call, with no session-title call of OpenCode's own on a model the owner did not choose. The binary must be the version the base image pins. Skipped with the reason when no binary is installed; with TRINITY_REQUIRE_OPENCODE_BIN=1 an absent binary fails instead, so a CI job meant to run these cannot pass by skipping them."
+    },
+    {
       "file": "unit/test_ent1383_choose_runtime.py",
       "feature": "abilityai/trinity-enterprise#1383",
       "added": "2026-12-04",
@@ -758,7 +779,7 @@
         "workspace",
         "rooms"
       ],
-      "description": "The edition-agnostic half of a room holding more than one person, over a real SQLite built from the platform DDL: a person seated mid-conversation reads from their join point (visible_from_seq, incremental reads too) until a backscroll grant moves the floor to 0; seat_person refuses an agent; a person who left gets the uniform 404 on read and post and the room drops out of their list, the roster keeps who left and the room says so, and they can be seated again; a moderator cannot strand other people; an agent cannot leave; a non-member gets the 404; the payload names the reader (you) and offers seating (can_seat_people) only to a platform moderator of an open room on an entitled install, never to a collaborator or an outside-client moderator; the turn prompt names two or more people present and the collaborator's limits, a departed person is not counted, and a seated colleague keeps the room internal; an @mention of a seated person becomes a tag, never a wake, and a mention that cannot be tagged never fails the message."
+      "description": "The edition-agnostic half of a room holding more than one person, over a real SQLite built from the platform DDL: a person seated mid-conversation reads from their join point (visible_from_seq, incremental reads too) until a backscroll grant moves the floor to 0; seat_person refuses an agent; a person who left gets the uniform 404 on read and post and the room drops out of their list, the roster keeps who left and the room says so, and they can be seated again; a moderator cannot strand other people; an agent cannot leave; a non-member gets the 404; the payload names the reader (you) and offers seating (can_seat_people) only to a platform moderator of an open room on an entitled install, never to a collaborator or an outside-client moderator; the turn prompt names two or more people present and the collaborator's limits, a departed person is not counted, and a seated colleague keeps the room internal; on a real wake every line of a post reads as its sender's (further lines carry the transcript margin); an @mention of a seated person becomes a tag, never a wake, and a mention that cannot be tagged never fails the message."
     },
     {
       "file": "../src/frontend/tests/unit/portalRoomPeople.mount.spec.js",
@@ -10060,7 +10081,7 @@
         "agents",
         "docker"
       ],
-      "description": "Agent-side OpenCode runtime (Abilityai/lilu#257 step 1), mirroring the Codex suite over the pure pieces of opencode_runtime.py; the subprocess is stubbed and `opencode` is never spawned. Load-bearing cases: an EMPTY FINAL TEXT IS A FAILED TURN (#520) — live on qwen3.6:27b via Ollama, which answers in a non-standard `reasoning` field with `content: \"\"` while reporting success, so exit 0 is not proof of a completed turn; the reasoning is never promoted into the response (a scratchpad is not an answer, and promoting it launders a failed turn into a plausible success), while a tool-only turn stays a success at \"(Task completed)\" for Codex parity. No cost double-count: `tokens.reasoning` ⊂ `tokens.output` and `tokens.cache.read` ⊂ `tokens.input`, both recorded separately and added to nothing; cost is NATIVE so a static check asserts no pricing table or `calculate_*` exists at all (#2207). Final text is the LAST step's text, not every text emitted. Error mapping: auth 503, rate 429, generic 500 (NOT 503 — that is the backend's AUTH signal and the dispatch breaker counts AUTH only), pipe drop 502, timeout 504, with anchored auth patterns so an incidental 401 in tool output is not read as the agent's credential failing. Factory resolves `opencode` case-insensitively (#1187 casing trap) and still RAISES on an unknown value. `provider/model` shape validated with a named 400 at the runtime boundary. Per-turn XDG_CONFIG_HOME carries the system prompt via `instructions:` (there is no system-prompt flag on `opencode run`, verified against the real --help), turn configs do not collide under parallel /api/task, cleanup unlinks rather than recursing into the symlinked provider tree, and a traversal-shaped execution_id cannot escape the turn root."
+      "description": "Agent-side OpenCode runtime (Abilityai/lilu#257 step 1), mirroring the Codex suite over the pure pieces of opencode_runtime.py; the subprocess is stubbed and `opencode` is never spawned. Load-bearing cases: an EMPTY FINAL TEXT IS A FAILED TURN (#520) — live on qwen3.6:27b via Ollama, which answers in a non-standard `reasoning` field with `content: \"\"` while reporting success, so exit 0 is not proof of a completed turn; the reasoning is never promoted into the response (a scratchpad is not an answer, and promoting it launders a failed turn into a plausible success), while a tool-only turn stays a success at \"(Task completed)\" for Codex parity. No cost double-count: `tokens.reasoning` ⊂ `tokens.output` and `tokens.cache.read` ⊂ `tokens.input`, both recorded separately and added to nothing; cost is NATIVE so a static check asserts no pricing table or `calculate_*` exists at all (#2207). Final text is the LAST step's text, not every text emitted. Error mapping: auth 503, rate 429, generic 500 (NOT 503 — that is the backend's AUTH signal and the dispatch breaker counts AUTH only), pipe drop 502, timeout 504, with anchored auth patterns so an incidental 401 in tool output is not read as the agent's credential failing. Factory resolves `opencode` case-insensitively (#1187 casing trap) and still RAISES on an unknown value. `provider/model` shape validated with a named 400 at the runtime boundary. Per-turn XDG_CONFIG_HOME carries the system prompt via `instructions:` (there is no system-prompt flag on `opencode run`, verified against the real --help), turn configs do not collide under parallel /api/task, cleanup unlinks rather than recursing into the symlinked provider tree, and a traversal-shaped execution_id cannot escape the turn root. max_turns counts model calls as Claude Code's --max-turns does (abilityai/trinity-enterprise#1387): an answer on the last allowed step completes; a step on the limit that asks for another (finish reason tool-calls or unknown, or a tool called) ends the turn as a 422 before the next call, as does any step that starts beyond the limit, including when the process has already exited before its output was read; the decision mirrors the pinned OpenCode loop per finish reason. Its real_binary tests run the pinned binary against a local fake model (exactly N model calls under max_turns=N in each boundary case) and, like test_ent1387_opencode_real_binary.py, fail instead of skipping when TRINITY_REQUIRE_OPENCODE_BIN=1 and no binary is installed."
     },
     {
       "file": "unit/test_lilu257_runtime_seam_hygiene.py",
@@ -10673,6 +10694,18 @@
         "github"
       ],
       "description": "Use-time git token for agent containers: wants_broker truth table; tri-state coverage including a slow provider; the recreate matcher asks for a recreate only when the mode changes; the token route serves the calling agent's own broker-mode container, refuses a person and another agent's key, and never returns a PAT; the real credential helper script against a local HTTP server uses the route first, continues on 204 only, and gives no credential on 503/403/500/unreachable; the gh wrapper fetches per call; startup.sh treats the flag as credentialed with no network call and ignores a stale .env PAT; PAT rotation skips broker containers; AST pin that coverage reaches both env writers and the matcher. Mutation: 12 mutations, each turns a named test red."
+    },
+    {
+      "file": "unit/test_ent1279_backend_app_mode.py",
+      "feature": "trinity-enterprise#1279",
+      "added": "2026-11-25",
+      "categories": [
+        "unit",
+        "backend",
+        "security",
+        "github"
+      ],
+      "description": "GitHub App mode for backend GitHub call sites: wants_broker puts a covered repo in broker mode on an install with no PAT; env writer and recreate matcher converge in one start for a create-baked app agent, the /git/initialize row shape, and both decoverage cases (pull-only gets the platform PAT back, working branch does not); a create read through the app never walks the PAT ladder and a failed mint is a 503 with no PAT fallback; the app working-branch rule (Contents write, not shared, push probe ok, not catalog) with named pull-only reasons that never name other agents; an installation token is never baked; the token route mints read-only for a pull-only agent; fork/bind and /git/initialize name the PAT requirement when an app is configured; skills-library clones use a read-only app token for covered github.com repos only and fail the source on a failed mint; the blocking bridge refuses a running loop and is bounded. End-to-end create cases live in test_1484 (ent#1279 section). Rebuild-from-nothing keeps app-created working-branch rows (via_token_provider) off the platform PAT, and every other row keeps its PAT; a platform PAT rotation skips app-created working branches (skipped_app_working_branch) and fails closed when the row cannot be read; an explicit working branch on a shared repo through the app is a named 400; a fork never consults the provider; an unconfigured provider is never named in messages. Only app-created working-branch rows lose the platform PAT leaving broker mode, and they return to broker mode when the repo is covered again, on an install with a platform PAT too; a provider that reports no repository selection gives the create the PAT ladder's answer. Mutation: each guard has a named test that turns red without it."
     },
     {
       "file": "unit/test_4891_stopped_agent_work.py",
@@ -11559,6 +11592,416 @@
       "description": "abilityai/trinity#5111: an agent stopped through the stop route's own helper writes no health alert row, from the health check or the heartbeat watch, and the start after it writes none either. A crash, an OOM kill, a failed start, a crash loop, a silent running agent, a crash right after a start and an unreadable Docker still alert. Real SQLite or PostgreSQL rows; only Docker, Redis and the HTTP health layers are doubles."
     },
     {
+      "file": "unit/test_ent1579_run_folder_scan.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-16",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: command_allow_list.run_scan / run_dirs and file_path_policy run_dirs. How an agent's own text names a script (an interpreter or shell followed by a path, a ./ ~/ or $HOME/ path with a script suffix, after a cd, with a placeholder) and what each holds; text that names none holds nothing; the runs: list of template.yaml in both list forms, a declared script file, a declared home, and the template itself while it declares any path; a script directly in the home holds the home but uploads and the temp folder; more text than the limits, unreadable text and a declaration that is not a plain list of paths (the key with no value, ~ or null included) hold every file; a run folder is owner tier to change for a share holder and a key and open to read; with no run folders every verdict is what it was."
+    },
+    {
+      "file": "unit/test_ent1579_run_folders_files.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-16",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: the Files routes and the folders an agent runs scripts from. The SHIPPED agent server refuses a share- or key-tier PUT, mkdir and DELETE in a folder a skill names or the template declares (by name and through a link), refuses a write to a file with a second name, refuses a share- or key-tier change to a template that declares run folders and a delete of a folder with a .claude folder below it, leaves the owner, the platform's own writers and every other path as before, holds every file when the folders cannot be worked out and says why, and lists the folders. The backend marks those nodes for the Files tab, audits the agent server's refusal, and refuses a share holder's and a key's write on an image from before the rule."
+    },
+    {
+      "file": "unit/test_ent1579_run_folders_hook.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-16",
+      "categories": [
+        "agent",
+        "unit",
+        "security",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: turn-tier-guard.py driven like Claude Code does over a temp home with no allowed commands. A shared turn's Write, Edit, MultiEdit or NotebookEdit into a folder the agent runs scripts from asks the platform and is refused with the owner-only text; the owner's turn goes on; a path outside every run folder costs no lookup; reading stays open; a declared folder is held; a file with a second name is not written; when the folders cannot be worked out every file is held and the refusal says why."
+    },
+    {
+      "file": "unit/test_ent1579_run_folder_inputs.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: which way the run-folder scan leans on each input it cannot be sure of. A script directly in the home makes the home a run folder; more forms of naming a script; a runs: declaration in a form the reader does not take, links that never settle, text over the limits or unreadable hold every file; a script in a folder the text does not fix is held by its name; the cause comes with every such answer; the program configuration and imports are read; the cost of one scan is bounded."
+    },
+    {
+      "file": "unit/test_ent1579_loaded_config_paths.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: files a runtime loads as instructions or program configuration are owner tier below the owner, in all three copies of the path policy: a .claude folder at any depth (the folder itself as well as the files in it), the .agents/skills folder, the voice session's fallback prompt file at the top, OpenCode's configuration and .opencode folder; the Files tab marks them."
+    },
+    {
+      "file": "unit/test_ent1579_run_folder_bounds.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: a run folder the agent's text names only in part. A placeholder or a cd to one before the folder holds every folder that ends the same way; no folder fixed holds the script's name anywhere and the folder of each such file; a cd up to a placeholder holds that folder; a glob alone is read at the top; a variable the text assigns is read as each value; a script word with nothing fixed holds every file. Each case checks what a share holder can no longer write and what stays open. The policy's pattern reading part by part; the agent server's refusals, its look inside a folder before a delete, its list; the hook beside a held name; more lines that may run something than one scan reads holds every file, while that many are read and prose does not count."
+    },
+    {
+      "file": "unit/test_ent1579_scripts_and_run_folders.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: the scripts folder (held by name, and where a scripts link leads) and the other folders an agent runs, applied together at both doors. Over a temp home with and without a skill that runs a script elsewhere: the agent server and the turn guard refuse a share- or key-tier write to a file whose other name lies in the scripts folder, where a scripts link leads (inside the home or outside it) or in another held folder, and, with neither a list of allowed commands nor a scripts folder in the way, write a file whose names all lie in open folders; a key's write is judged by a share holder's table for the other name; with no scripts folder and no list, a second name in a place held by name on every agent (a runner's cache, a nested .claude folder, a shell startup file) is refused too; while a list exists (both doors) or a scripts folder exists (turn guard), every file with a second name is refused, as before; a path the allowed commands hold keeps their reason when a run folder holds it too; where a scripts link leads is held before that folder exists; a refusal in the scripts folder and one in another run folder each name their own reason (both rule run_folder, the turn guard's code owner_only_run_folder); the Files list marks where a scripts link leads."
+    },
+    {
+      "file": "unit/test_ent1579_run_slots.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: the reading of the agent's text, checked at the places a run's script stands in the test matrix: the word after an interpreter past its options and their values, code after -c and eval, exec and source, a command's name in a shell block or a program's configuration, and what $(...) runs. Whatever the shell fills in there is read by what it leaves fixed, a default as its value, and a word with nothing fixed holds every file; checked at each place in the matrix. Text that is not a command line holds nothing. The platform's own seeded settings hold nothing. A top-level scripts folder and the npx and uvx caches are owner tier. A bare script name is held wherever it lies. One scan's words and time are bounded. A named run folder's refusal in a shared turn says why. With no allowed commands and no scripts folder, a file with a second name is refused only when that name is held. A folder delete looks inside up to its bound."
+    },
+    {
+      "file": "unit/test_ent1579_run_commands.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: a command named in the places these tests list holds its folder: a path written as the command's name in a shell-labelled code block (alone, after assignments, after the starters listed in the file, after ;, &&, ||, |, then, do, quoted, after a prompt, on a continued line, in a function, in $(...) and backquotes), the last command of a subshell while a case pattern stays a pattern, the command and args of a hook or an MCP server in skill, agent and command frontmatter, and a skill's !`...` line. A program run from an environment's bin holds that environment. OpenCode's state folder under the temp folder is owner tier; the rest of the temp folder stays open. The top of the home is listed a bounded number of entries. Checked at the agent server and the turn-tier hook."
+    },
+    {
+      "file": "unit/test_ent1579_run_scan_work.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: the run-folder scan's reading is bounded in size, counted not timed: no reading step takes in more than one line (64 KiB), one scan reads at most 4 MiB, every re-reading counted, and looks at its clock as it goes; a shell line too long for the quick look for a command is read whole, and that look's work between two looks at the clock is bounded; a Windows line end counts as one line; a name held anywhere is matched in time bounded by the lengths, with the answers it had before; a longer line, too many lines, an over-long frontmatter or configuration file hold every file; folders are listed entry by entry up to their bound; the folders above the paths a scan holds are counted before any is listed, and past their bound every file is held; peak allocation on 8 MB of text, and on the deepest paths a text can name, stays small under a 1 GiB limit. The file-tool guard stops its own work at its deadline and holds a shared call while an owner's goes on."
+    },
+    {
+      "file": "../src/frontend/tests/unit/filesPanelRunHold.spec.js",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-17",
+      "categories": [
+        "frontend",
+        "unit",
+        "security",
+        "files"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: the Files tab tells a person below the owner why files are held. Below the owner tier, a held file's note gives the share sentence and then the list answer's run_hold reason; with no reason in the answer the note is the share sentence alone; a file that is not held shows no reason; a file held by an allowed command keeps that sentence alone."
+    },
+    {
+      "file": "unit/test_ent1597_model_source_seam.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "unit",
+        "agent-lifecycle",
+        "credentials"
+      ],
+      "description": "abilityai/trinity-enterprise#1597: the managed model source seam on the container auth env. With no provider the create, recreate and rebuild env and the drift matcher are today's, written out literally; with one, its env is applied at all three sites, a subscription still wins, non-Claude runtimes and the system agent never consult it, a provider failure stops the start, the names it wrote are removed when the agent leaves (with or without a provider), and the matcher converges in one recreate."
+    },
+    {
+      "file": "unit/test_ent1597_execution_env_managed.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "agent-server",
+        "unit",
+        "credentials"
+      ],
+      "description": "abilityai/trinity-enterprise#1597 checkpoint 3: on a container whose baseline marks a managed model source, .env cannot replace the source token, ANTHROPIC_API_KEY and CLAUDE_CODE_OAUTH_TOKEN never reach a spawn, the per-turn credential override is ignored and not reported as honoured, and .env cannot switch the marker on; extra secret prefixes from the baseline are redacted; execute_task sends a saved pin through _model_for_turn."
+    },
+    {
+      "file": "unit/test_ent1597_model_source_refusal.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "agent-server",
+        "unit",
+        "error-classification"
+      ],
+      "description": "abilityai/trinity-enterprise#1597 checkpoint 4: on a container whose baseline marks a managed model source, a printed refusal ending in a bracketed code from the baseline's code set is answered 400 model_source_refused in both executors, before the rate-limit, auth, model and zero-token branches; the stderr abort does not fire on it; a 401 retry event stops the run at once; an empty exit is not called unauthenticated. Without the marker each case keeps today's status."
+    },
+    {
+      "file": "unit/test_ent1597_switch_classification.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "unit",
+        "error-classification",
+        "subscriptions"
+      ],
+      "description": "abilityai/trinity-enterprise#1597 checkpoint 5: a managed model source's refusal is never auth on the backend or the scheduler copy; classify_switch_failure answers None; the task, chat, callback and pull paths code it model_source_refused and store it tagged in the provider's words at once (T-9); the platform key is never offered to a managed agent and its walk records nothing; the fleet auth report gains a managed bucket only with a provider; a provider's secret prefixes reach the backend sanitizer."
+    },
+    {
+      "file": "unit/test_ent1597_public_terms.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "public-repo",
+        "guard"
+      ],
+      "description": "abilityai/trinity-enterprise#1597: no private product term (held as SHA-256 digests) appears in any tracked file outside the private submodules."
+    },
+    {
+      "file": "unit/test_ent1597_prepare_create.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "agent-lifecycle"
+      ],
+      "description": "abilityai/trinity-enterprise#1597 (E5): the create path asks the model source provider before it builds the env; inert with no provider (golden), a named refusal stops the create, a prepared create is abandoned on failure."
+    },
+    {
+      "file": "unit/test_ent1597_auth_status.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend"
+      ],
+      "description": "abilityai/trinity-enterprise#1597: every 'is this agent authenticated' surface reads an agent on a managed model source as authenticated, and an unregistered seam leaves each surface as before."
+    },
+    {
+      "file": "unit/test_ent1597_model_resolution.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend"
+      ],
+      "description": "abilityai/trinity-enterprise#1597: the model a turn runs on goes through the managed model source's resolver first for a Claude Code agent; inert with no provider."
+    },
+    {
+      "file": "unit/test_ent1597_create_fields.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "agent-lifecycle"
+      ],
+      "description": "abilityai/trinity-enterprise#1597: a create request can name a managed model source and its level (generic fields, length-capped)."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_ent1597_keys.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "ent#1597: private module tests (keys)."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_ent1597_lifecycle.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "ent#1597: private module tests (key lifecycle)."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_ent1597_env_words.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "ent#1597: private module tests (container env)."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_ent1597_fleet_switcher.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "ent#1597: private module tests (credential switcher)."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_ent1597_seam_absent.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-18",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "ent#1597: private module tests (public seam absent)."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_ent1597_router.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise",
+        "api"
+      ],
+      "description": "ent#1597: private module tests (routes)."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_ent1597_usage_speaks.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "ent#1597: private module tests (usage read)."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_ent1597_web_tools.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "ent#1597: private module tests (tool policy)."
+    },
+    {
+      "file": "unit/test_ent1597_review_fixes.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "agent-lifecycle"
+      ]
+    },
+    {
+      "file": "unit/test_ent1597_container_start_refusal.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "agent-lifecycle"
+      ],
+      "description": "abilityai/trinity-enterprise#1597: a container start the managed model source refuses answers 409 with the provider's code and sentence on every route that builds a container (app-level handler, registration pinned); a recreate of an agent holding a key row asks the provider on any runtime."
+    },
+    {
+      "file": "unit/test_ent1597_scheduled_refusal.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "execution"
+      ],
+      "description": "abilityai/trinity-enterprise#1597: a scheduled task whose stored pin or stored default the managed model source refuses ends failed in the provider's words through the real execute_task, with nothing sent to the agent."
+    },
+    {
+      "file": "unit/test_ent1597_agent_create_source.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "agent-lifecycle"
+      ],
+      "description": "abilityai/trinity-enterprise#1597: an agent principal naming the model source or level on a create (ghost included) is refused with a coded 403 before the provider is asked; a person's create is unchanged; the instance default still reaches an agent-made create."
+    },
+    {
+      "file": "unit/test_ent1597_output_scanner_prefixes.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "agent-runtime",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1597: the tool-output scanner redacts values starting with a prefix named in TRINITY_EXTRA_SECRET_PREFIXES (carried into the root-owned runtime config at boot, the response sanitizer's rule); an empty or missing list changes nothing."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_ent1597_runtime_offer.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "ent#1597: private module tests (runtimes offered)."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_ent1597_review_fixes.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "ent#1597: private module tests (review fixes)."
+    },
+    {
       "file": "unit/test_ent1685_shared_file_types.py",
       "feature": "abilityai/trinity-enterprise#1685",
       "added": "2026-12-16",
@@ -11601,6 +12044,17 @@
         "unit"
       ],
       "description": "The Vite dev server sends the production Content-Security-Policy. Resolves vite.config.js the way vite does, registers the real trinity-security-headers middleware, runs it for the requests a page load makes (the SPA HTML, /login, the Vite client, the app entry, a component, a public file) and reads the header it set: script-src equals the one in security-headers.conf ('self' only, no 'unsafe-' source) on every response, and every directive matches the production policy. No listener is started."
+    },
+    {
+      "file": "unit/test_5156_opencode_prompt_cache.py",
+      "feature": "abilityai/trinity#5156",
+      "added": "2026-12-17",
+      "categories": [
+        "agent-runtime",
+        "opencode",
+        "unit"
+      ],
+      "description": "OpenCode turns keep a byte-stable system prompt for the provider prompt cache. Drives the real composer and execute_headless with a stub Popen and reads the instruction bytes from the descriptor the child is handed: two turns with different execution ids, people and times give identical bytes at the same /proc/self/fd/3 path; a changed caller prompt changes them; parallel turns each read their own sealed memfd; a resumed session still gets its own Execution Context block in the message; a --command turn keeps the block in the instructions and its message as written; only what follows the last marker is the block, and the instructions carry no marker; the block's tags are neutralised in the block and in the caller's message (any case, spacing or attributes); a caller prompt or a field in the block cannot place a marker even nested, nor can the two fallback compositions; the descriptor wrapper is spawned for real with shell and interpreter start-up settings in its environment and runs none of them, passes the environment on exactly and leaves the instructions at fd 3 only; sealing works without the fcntl seal constants and the descriptor is close-on-exec; the parent keeps no copy; a turn whose instructions cannot be sealed is refused with a named 500 on the task, chat and isolated-chat paths, its turn dir removed and nothing spawned; off Linux the instructions are a file in the turn dir. Linux-only tests skip elsewhere with the reason stated; Claude/Codex/Gemini composition unchanged."
     },
     {
       "file": "unit/test_dashboard_link_widget_address.py",
@@ -11685,6 +12139,190 @@
         "security"
       ],
       "description": "Who a turn whose row names nobody is for. The rule, over the spec'd _turn_tier_world fake with visitor_shell on and off: a row that matched no account is a visitor only when it came in through a door visitors arrive by (VISITOR_TRIGGERS: slack, telegram, whatsapp, public, keyless mcp, paid, a2a; a typed public-link address, a Workspace feedback filing with no portal stamp and an upper-case label included), with the shell exactly when the switch is on; every other trigger written with nobody on it (agent, self_task, fan_out, chat, session, room, voice, voip, retry, approved_action, the four continuation triggers with no link, '', None and an unknown label) is a shared person with nobody behind it: no shell, owner tier and standing work restricted, whatever the switch says; a door column on a non-door trigger counts for nothing; the visitor doors overlap neither the owner-configured nor the continuation triggers and include every DOOR_TRIGGERS entry; every channel adapter's channel_type is a visitor door, so a new channel asks for the decision. The producers, on a real database: /task's own trigger derivation and row creation from an agent key acting in a turn rated a shared person with no account (an email-only Workspace client, a run of a schedule that cannot be read, a door match whose account was suspended since), as a self-task and as a call to a sibling: the child is a shared person with nobody behind it, no shell; a child that inherits the Workspace thread is the same; rows stamped as /chat, fan-out, the Session tab and voice stamp them are the same; a public-link visitor's own turn keeps the shell and the task it sends does not; the skill gate's real hold of such a /task, replayed through _replay_actor, rates as the un-held row would and _replays_without_shell is True. What else such a turn cannot do, every non-door trigger above with nobody on it: the real call route refuses it (403 call_not_available_in_this_turn, nothing dialed) with visitor_shell on and off, while every visitor door's own turn places the call for nobody; and running_turn_restricts is True while it runs with the switch on, False for a visitor door's own turn. Inert data, no Docker, no network."
+    },
+    {
+      "file": "unit/test_ent1627_owner_stops_schedule.py",
+      "feature": "abilityai/trinity-enterprise#1627",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "schedules",
+        "security"
+      ],
+      "description": "The agent's owner stops a schedule someone else created, without a take-over, over the real schedule routes on a real database: the owner (signed in or with their user key) and an admin delete it; another share holder and an agent key may not (the key's refusal is named, on an admin-owned agent too), while the key still edits and deletes its owner's own; a creator who lost access is a 404 on PUT and DELETE; the owner's edit is refused with or without the take-over offer; a disable by someone else stops the webhook (token kept, the real webhook route refuses it) and an enable, by the owner or by the creator's PUT, restores it; each change is one audit row with the key id and scope and no prompt; the creator is told in-app and by mail (own provider only, not when suspended, at most five an hour), never about their own change or an enable, and a failing mail or notification never fails the action; a hostile name stays bounded and out of the subject."
+    },
+    {
+      "file": "../src/frontend/tests/unit/scheduleStop1627.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1627",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "frontend",
+        "schedules"
+      ],
+      "description": "Mounted Schedules tab: disabling or deleting a schedule another person created asks first and names its creator (\"another person\" when the read names nobody); enabling and the owner's own schedules do not ask; a share holder switches their own schedule through the update route; the Edit form sends enabled only when it changed; the webhook panel says the webhook is off while the schedule is."
+    },
+    {
+      "file": "unit/test_room_transcript_sender_lines.py",
+      "feature": "abilityai/trinity-enterprise#1765",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "unit",
+        "workspace",
+        "rooms",
+        "security"
+      ],
+      "description": "One sender per post in a room's agent transcript (`shared_sessions.service._format_delta`): a post's further lines, on every break `str.splitlines()` honours, start with `TRANSCRIPT_CONTINUATION`, for a platform person, a Workspace client and an agent sender alike, so no line of one post begins as another sender's; a multi-line post keeps every line; single-line posts render byte-identically; the gate card (`_format_card`) is unchanged (no double prefix); the room's name and topic stay on the turn prompt's first line; the two posts a wake always shows stay within the transcript budget when their further lines push them past it (a post past its share keeps its first and last lines around one continuation line naming how many are left out; a post that fits is whole); an AST census over the platform tree pins the modules that read a room's posts (the room service and the mention page)."
+    },
+    {
+      "file": "unit/test_seat_run_decisions_framing.py",
+      "feature": "abilityai/trinity-enterprise#1765",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "unit",
+        "workspace",
+        "security"
+      ],
+      "description": "A run addressed to a seat (ent#637, `schedule_seat_memory.build_seat_caller_prompt`) carries the seat's decisions inside the memory envelope behind the margin, under the platform's own section heading, also when there are no notes; an envelope failure carries no decision text; the autonomy dial's lines stay standing text; the seat's own turn keeps the standing decisions block; a whole-block copy-back of the seat run's block through the MEM-001 write door stores only the notes (with no dial lines in the block); a margined line of the notes that repeats the decisions section's heading stays the notes'; an AST census over the platform tree pins where the decisions text is composed and classifies every caller of `format_user_memory_block` as the person's own turn (standing block) or a run addressed to them (framed, by the literal `decisions_as_reference=True`)."
+    },
+    {
+      "file": "unit/test_memory_scope_follows_turn_tier.py",
+      "feature": "MEM-002",
+      "added": "2026-12-16",
+      "categories": [
+        "backend",
+        "memory",
+        "unit",
+        "security"
+      ],
+      "description": "Retrieval memory's agent scope follows the turn's tier (`memory_service.turn_scope`): only a turn that may set up standing work (the owner, an admin, the owner's schedule, a same-owner agent call) is captured into, recalled from and searches the agent scope; a shared or seated person's Chat-tab / MCP turn and a run of a schedule they created use that person's own scope and never update an agent-scope fact; an agent call naming nobody, a turn whose stamped address and rating disagree (a colleague's schedule addressed to someone else included), and a rating failure use no memory. The agent search door answers a shared person's live turn from their scope and refuses it as ambiguous beside a live owner run; the MEM-001 door judges the named turn and its neighbours by the same rule. `memory_subject.resolve` is unchanged. Every reader asks the same question: the channel router, the seat path, the public link and the Workspace read through `recall_for_turn` exactly what the turn would be written into (the public link and the Workspace followed through the real recall to the prompt composer; the owner's Telegram/WhatsApp DM with a fresh link uses the agent scope, with a 30-day-old link or on Slack it uses none); an AST guard lists every place in `src/backend` and `src/scheduler` that names the store (any `MemoryFactOperations` method, the history log included, the by-scope readers under any alias, by string or as a bare name inside `memory_service`, the two tables by name or in raw SQL) and fails on one outside the reviewed set, with each shape it sees pinned. Claude Code's shared auto-memory follows the same line rated by the row itself (`memory_subject.shared_memory_turn`): on exactly when retrieval gives a schedule-backed row the agent scope, off for a Run now row carrying a shared person, a seated person's schedule, a visitor with the shell, a rating failure; the pull claim carries every column the rating reads, so a door-matched owner turn is on there as on the push wire. The owner's own turns (#4156's owner rows, as real rows) keep both on a default agent, quiet and beside any running turn. A self-task, fan-out or call into another agent the agent's key started uses neither only when a turn that holds the shell but may not set up standing work (a visitor's with `visitor_shell` on, a seated person's) ran on the key's agent during the row's run, also when the row finishes after that turn has ended; a reminder or loop the key set up keeps both whenever it fires. recall_for_turn's database reads (the memory switch, the scope, the facts) run in a thread, off the event loop (#4674), memory on and off. A workflow step, an approved action and a voice turn use no shared memory, and the rating line answers for each (an unconfirmed step and a seated decider's approval stay out of the agent scope even with the whose-memory table widened)."
+    },
+    {
+      "file": "unit/test_sign_in_token.py",
+      "feature": "abilityai/trinity-enterprise#1752",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "security",
+        "mcp"
+      ],
+      "description": "The text form of an MCP sign-in token and of a grant in a run row. Both languages read the same vectors (fixtures/sign-in-tokens.json; the TypeScript half is src/mcp-server/src/sign-in-token.test.ts): which strings are tokens, what kind and grant they name, that a damaged one is still recognised as a sign-in token but parses to nothing, and that a grant can never be a key id."
+    },
+    {
+      "file": "unit/test_ent1752_grant_in_run_row.py",
+      "feature": "abilityai/trinity-enterprise#1752",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "security"
+      ],
+      "description": "A run started over a sign-in carries the grant where a run started with an MCP key carries the key's id. Every reader that decides something is driven with a grant on a real database: the key table is never asked, the run is not a peer agent's, the skill gate sees a person by email and not a key, the retry scope and the receipt are the grant's own, the audit log files the row under the account with the grant in its details, a script run names the grant as a grant, and the chat, pushed and pulled prompts say where the person signed in. The places that copy the value keep it unchanged."
+    },
+    {
+      "file": "unit/test_ent1752_run_key_readers.py",
+      "feature": "abilityai/trinity-enterprise#1752",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "static-guard"
+      ],
+      "description": "Every place that reads a run's key column or the id of the credential that started one, by name in Python and in SQL text (backend and scheduler) and per file in TypeScript and Vue, is listed once as decides, copies, fenced or declares. A new reader fails until someone says what it does with a sign-in grant."
+    },
+    {
+      "file": "unit/test_ent1752_sign_in_gate.py",
+      "feature": "abilityai/trinity-enterprise#1752",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "security",
+        "mcp"
+      ],
+      "description": "A sign-in token at the real get_current_user, with a stand-in module. Opens the four connector routes as the account, with scope oauth. 401: no module, no or wrong internal secret, a damaged or refresh token, an unknown one, another grant, an address no longer offered, a suspended or deleted account. 503: the module or the offer cannot say. 403 with the fence's own code on any other route, method or path, for every role, and for a permission the core does not know. An agent whose connector is off reads like no such agent. The scope is in none of the lists that open an operator route, and an MCP key whose scope column says oauth is refused. Also /api/mcp/validate (terms that are due read as 401), the offer the MCP server reads (none and unknown are two answers), the addresses (configuration only, https except on this computer, one per host name), the one validator of the stored address."
+    },
+    {
+      "file": "unit/test_ent1752_sign_in_chat_limit.py",
+      "feature": "abilityai/trinity-enterprise#1752",
+      "added": "2026-12-18",
+      "categories": [
+        "unit",
+        "backend",
+        "security",
+        "mcp"
+      ],
+      "description": "A person signed in from an app is held to the Workspace chat door's limits on POST /api/agents/{name}/chat, through the real routes and the real door. 429 in the door's words with Retry-After and the code too_many_messages past the burst and past the hourly limit; a refused turn reaches no container, no admission and no run. The two doors (and the Workspace streaming door) are one budget on the door's own keys, per person and agent, whatever the account's role; the email is compared lower-case and an account without one has a key of its own. Not counted: the other three connector routes, a chat the fence or the access check refuses, a session, a user key, an agent key, a connector key, a key row named oauth."
+    },
+    {
+      "file": "unit/test_ent1752_sign_in_route_walk.py",
+      "feature": "abilityai/trinity-enterprise#1752",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "security"
+      ],
+      "description": "Imports the real app in a subprocess and asks every route that has the platform door with an administrator's sign-in token and a valid internal secret. Four routes open; every other one refuses with the fence's own code, so a refusal for another reason cannot pass. Three that also serve a stranger are pinned with the answer a stranger gets, and the seven that read a bearer themselves refuse the token."
+    },
+    {
+      "file": "unit/test_public_document_fetch.py",
+      "feature": "abilityai/trinity-enterprise#1752",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "security"
+      ],
+      "description": "services/public_document.fetch reads a small document at an address a stranger chose: public HTTPS on 443 only, every resolved address checked and the connection pinned to the checked one, the next address only when the first cannot be reached, no redirect, a byte limit on the wire and a time limit that includes the name lookup, and never the administrator's trusted-network list."
+    },
+    {
+      "file": "unit/test_sign_in_page_headers.py",
+      "feature": "abilityai/trinity-enterprise#1752",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "security",
+        "deployment"
+      ],
+      "description": "The headers middleware of main.py, run for real: a page that sets its own Referrer-Policy and Cross-Origin-Opener-Policy keeps them once, every other answer keeps the strict ones, and framing stays denied. nginx hands /oauth/ and /.well-known/oauth- to the backend without the server block's headers."
+    },
+    {
+      "file": "../src/mcp-server/src/sign-in-token.test.ts",
+      "feature": "abilityai/trinity-enterprise#1752",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "mcp-server",
+        "security"
+      ],
+      "description": "The TypeScript twin of utils/sign_in_token.py reads the same vectors (tests/fixtures/sign-in-tokens.json). Run with `cd src/mcp-server && npm test`."
+    },
+    {
+      "file": "../src/mcp-server/src/sign-in.test.ts",
+      "feature": "abilityai/trinity-enterprise#1752",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "mcp-server",
+        "security"
+      ],
+      "description": "A real FastMCP server over HTTP with a stand-in backend: the pointer to the sign-in on a 401 for an outside caller only and only where sign-in is offered, 401 against 503, a session that outlives a replaced token and no other person's, the internal secret sent for a sign-in token only and to the backend only, and index.ts started as it runs in the image. Run with `cd src/mcp-server && npm test`."
+    },
+    {
+      "file": "../src/frontend/tests/unit/executionSignedInFrom.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1752",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "frontend"
+      ],
+      "description": "The run page mounted: a run started over a sign-in says `Signed in from: <host>` and shows no key line and no id; a run started with an MCP key is as before."
     },
     {
       "file": "unit/test_5226_public_link_suspended_account.py",

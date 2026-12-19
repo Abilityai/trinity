@@ -222,7 +222,7 @@ def channel(world, monkeypatch):
     monkeypatch.setattr(mr, "build_public_channel_caller_prompt", lambda *a, **k: None)
     monkeypatch.setattr(mr, "build_voice_capability_prompt", lambda *a, **k: None)
     monkeypatch.setattr(mr, "format_user_memory_block", lambda *a, **k: None)
-    monkeypatch.setattr(mr.memory_service, "recall", AsyncMock(return_value=[]))
+    monkeypatch.setattr(mr.memory_service, "recall_for_turn", AsyncMock(return_value=[]))
 
     async def _resolve(self, adapter, message, channel):
         return AGENT, "bot-token"
@@ -460,7 +460,7 @@ def public(world, monkeypatch):
     monkeypatch.setattr(pub.login_policy_gate, "email_code_allowed", lambda: True)
     monkeypatch.setattr(pub.login_policy_gate, "email_code_allowed_for", lambda email: True)
     monkeypatch.setattr(pcs, "get_agent_container", lambda name: SimpleNamespace(status="running"))
-    monkeypatch.setattr(pcs.memory_service, "recall", AsyncMock(return_value=[]))
+    monkeypatch.setattr(pcs.memory_service, "recall_for_turn", AsyncMock(return_value=[]))
     background = []
 
     async def _background(**kwargs):
@@ -1391,6 +1391,8 @@ _ALLOWED = {
     ("db/schedules/executions.py", "_row_to_schedule_execution"),
     ("db/schedules/executions.py", "get_running_turn_attribution"),
     ("db/schedules/executions.py", "get_turn_attribution"),
+    # the pull claim reads it back, so the claimed row rates as the pushed one
+    ("db/schedules/queue.py", "claim_next_queued"),
     # the rating
     ("services/turn_tier_service.py", "<module>"),
     ("services/turn_tier_service.py", "_door_person"),

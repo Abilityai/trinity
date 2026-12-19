@@ -55,6 +55,8 @@ from services import event_dispatch_service
 from services import execution_attribution  # ent#1105
 from services import channel_completion_report
 from services import peer_skill_policy, skill_gate_service
+from services import model_source_provider  # ent#1597
+from services.model_catalog import InvalidModelError  # ent#1597
 from services import script_playbook_service  # #1512
 from services.skill_gate_errors import SkillApprovalRequired, SkillGateError
 from services.platform_audit_service import AuditEventType, platform_audit_service
@@ -87,6 +89,7 @@ from services.platform_prompt_service import (
     compose_system_prompt,
     get_platform_system_prompt,
     is_execution_context_enabled,
+    without_turn_context_marker,
 )
 from db.write_params import ExecutionResult, TaskExecutionFields
 from db.skill_gate_requests import APPROVED_RUN_STATES
@@ -212,6 +215,20 @@ def _default_model_for(agent_name: str) -> Optional[str]:
     ).model
 
 
+def _model_for_turn(agent_name: str, model: Optional[str]) -> Optional[str]:
+    """A named model for one turn, through the managed model source seam
+    (trinity-enterprise#1597). Unchanged with no provider or off the source;
+    on it, a saved pin naming a model runs at the agent's level. Interactive
+    requests were already checked at the router, so a level passes unchanged."""
+    from services import model_source_provider
+
+    if not model_source_provider.is_managed(agent_name):
+        # No provider, or the agent is off the source: today's path, which
+        # reads no runtime for an explicit model.
+        return model
+    return model_source_provider.stored_pin_model(agent_name, _resolve_agent_runtime(agent_name), model)
+
+
 def _resolve_agent_runtime(agent_name: str) -> str:
     """Best-effort resolve an agent's runtime for the platform prompt (#1187).
 
@@ -245,6 +262,7 @@ from .execution_classification import (  # noqa: F401
     _salvage_attempt_cost,
     classify_switch_failure,
     detect_unresolved_slash_command,
+    is_model_source_refusal_response,
     is_turn_check_unavailable_response,
     is_turn_refusal,
 )
@@ -1906,8 +1924,40 @@ class TaskExecutionService:
         # #831: Resolve null model → platform default so a Claude Code agent
         # always receives a concrete model string. Avoids the stale "sonnet"
         # hardcode in base-image.
-        if model is None:
-            model = _default_model_for(agent_name)
+        try:
+            model, _stamp_default = (
+                (_default_model_for(agent_name), True) if model is None
+                else (_model_for_turn(agent_name, model), False)
+            )
+        except (InvalidModelError, model_source_provider.ModelSourceUnavailable) as e:
+            # trinity-enterprise#1597: the managed model source refused the
+            # stored pin or the stored default of this run (a schedule, loop or
+            # reminder). The run ends failed in the provider's words, before any
+            # agent call — never raised out of the dispatch, never another model.
+            error_msg = model_source_provider.refusal_row_text(agent_name, str(e))
+            # #1804: the shared terminal writer — CAS, close the paired
+            # activity (a producer's pre-created row may carry one), emit the
+            # terminal event and the channel report on a win.
+            await _write_terminal_and_gate(
+                execution_id,
+                None,
+                status=TaskExecutionStatus.FAILED,
+                error=error_msg,
+                agent_name=agent_name,
+            )
+            if slot_acquired:
+                await capacity.release(agent_name, execution_id or "")
+            # #2638: every return carries the turn's switch. None can have
+            # happened yet (no dispatch), so this state is empty by construction.
+            _now = datetime.utcnow()
+            return _with_switch(TaskExecutionResult(
+                execution_id=execution_id or "",
+                status=TaskExecutionStatus.FAILED,
+                response="",
+                error=model_source_provider.refusal_sentence(error_msg),
+                error_code=TaskExecutionErrorCode.MODEL_SOURCE_REFUSED,
+            ), _AttemptState(start_time=_now, turn_started_at=_now))
+        if _stamp_default:
             # ent#1202: a row created elsewhere (the scheduler's reminder,
             # schedule and loop rows) was stamped before this resolution, so
             # record what the turn actually runs on. Fills a blank only.
@@ -2171,6 +2221,7 @@ class TaskExecutionService:
                 source_user_email=source_user_email,
                 source_agent_name=source_agent_name,
                 source_mcp_key_name=source_mcp_key_name,
+                source_mcp_key_id=source_mcp_key_id,
                 model=model,
                 timeout_seconds=timeout_seconds,
                 attempt=attempt,
@@ -2663,6 +2714,7 @@ class TaskExecutionService:
         source_user_email: Optional[str],
         source_agent_name: Optional[str],
         source_mcp_key_name: Optional[str],
+        source_mcp_key_id: Optional[str] = None,
         model: Optional[str],
         timeout_seconds: Optional[int],
         attempt: Optional[int],
@@ -2685,6 +2737,7 @@ class TaskExecutionService:
                 source_user_email=source_user_email,
                 source_agent_name=source_agent_name,
                 source_mcp_key_name=source_mcp_key_name,
+                source_mcp_key_id=source_mcp_key_id,
                 model=model,
                 timeout_seconds=timeout_seconds,
                 attempt=attempt,
@@ -2709,8 +2762,10 @@ class TaskExecutionService:
             platform_prompt = get_platform_system_prompt(
                 runtime=agent_runtime, model=model
             )
+            # #5156: the turn-context marker is the platform's alone, here too.
             effective_system_prompt = (
-                platform_prompt + "\n\n" + system_prompt if system_prompt else platform_prompt
+                platform_prompt + "\n\n" + without_turn_context_marker(system_prompt)
+                if system_prompt else platform_prompt
             )
 
         return effective_system_prompt
@@ -3447,6 +3502,7 @@ class TaskExecutionService:
         # through every subscription. No subscription can fix it — never switch.
         from services.failure_classifier import (
             is_model_rejection,
+            is_model_source_refusal,
             is_prompt_too_long,
             is_turn_limit,
         )
@@ -3464,8 +3520,19 @@ class TaskExecutionService:
         # turn it is (typed 502, or an older image's 503 that would read as
         # auth below). No credential changes that either.
         turn_unchecked = is_turn_check_unavailable_response(getattr(e, "response", None))
+        # trinity-enterprise#1597: a managed model source refused the call. Its
+        # sentence may carry any auth word and a 403/429/503 status rides in it;
+        # no subscription or key changes it. Stored tagged, in the provider's
+        # words, at once for every code (ruling T-9).
+        source_refused = (
+            is_model_source_refusal_response(getattr(e, "response", None))
+            or is_model_source_refusal(error_msg)
+        )
+        if source_refused:
+            error_msg = model_source_provider.refusal_row_text(agent_name, error_msg)
         if (
             not state.subscription_switch_attempted
+            and not source_refused
             and not model_rejected
             and not credential_independent
             and not turn_refused
@@ -3494,7 +3561,10 @@ class TaskExecutionService:
         # Issue #285: Detect auth failures (HTTP 503 from agent server)
         # Return structured error code so callers can handle appropriately
         error_code = None
-        if model_rejected:
+        if source_refused:
+            logger.warning(f"[TaskExecService] Model source refused the call on {agent_name}: {error_msg[:200]}")
+            error_code = TaskExecutionErrorCode.MODEL_SOURCE_REFUSED
+        elif model_rejected:
             logger.warning(f"[TaskExecService] Model rejected on {agent_name}: {error_msg[:200]}")
             error_code = TaskExecutionErrorCode.MODEL_UNSUPPORTED
         elif turn_refused:
