@@ -1569,6 +1569,7 @@ class OpenCodeRuntime(AgentRuntime):
         concurrent_reader: bool = False,
         max_turns: Optional[int] = None,
         images: Optional[List[Dict]] = None,
+        extra_env: Optional[Dict[str, str]] = None,
     ) -> Tuple[str, List[ExecutionLogEntry], ExecutionMetadata, List[Dict], Optional[str]]:
         execution_id = execution_id or str(uuid.uuid4())
         model = validate_provider_model(model)
@@ -1582,6 +1583,9 @@ class OpenCodeRuntime(AgentRuntime):
         # guards and the provider block read the same layers the child gets —
         # container baseline (platform settings) < `.env`. XDG_CONFIG_HOME is set once the turn dir exists.
         env = build_execution_env({
+            # Set after `.env`; the names below still win over it. Only the
+            # start check passes it (its stand-in provider, `opencode_start_check`).
+            **(extra_env or {}),
             EXECUTION_TAG_NAME: execution_id,
             # Per-turn config carries this turn's `instructions:`; the other
             # three stay on the shared root so the model cache and the session

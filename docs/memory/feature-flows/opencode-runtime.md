@@ -62,6 +62,45 @@ Architecture: [agent-runtime.md](../architecture/agent-runtime.md#agent-runtimes
    Session tab resumes via `resume_session_id`, and the #1083 async 202 path is
    open (`async_dispatch=True`).
 
+## Container-start check (trinity-enterprise#1387)
+
+1. **Start.** `main.py` calls `opencode_start_check.schedule_start_check(app)`;
+   on OpenCode (and only when `runtime_available`) the startup handler sets
+   `runtime_start_check: checking` and starts a task that waits out the orphan
+   sweep's boot grace (`orphan_sweeper._startup_delay_seconds()`, 90 s) and
+   then calls `run_check()`. The wait is there because the turn's cleanup
+   sweeps the container (`utils/orphan_sweep`) while `startup.sh` may still be
+   running boot steps.
+2. **Stand-in.** `run_check` serves an OpenAI-compatible endpoint on
+   `127.0.0.1:<free port>` (`_StandIn`) that streams one word chosen for this
+   check, behind a key chosen for this check, and declares it as provider
+   `trinity_start_check` (model `reply`) through `_execute_opencode(...,
+   extra_env=...)`. Those names are set after the agent's `.env`, and the
+   turn's own fixed names still win over them.
+3. **Turn.** `_execute_opencode` runs as for any turn: the agent's workspace,
+   state folder, `.mcp.json`, guardrails and read-only mode, the authority
+   checks, platform instructions through the sealed descriptor and an
+   Execution Context block, the pinned binary, the stall watchdog. The stall
+   window is the one a real turn on this agent gets
+   (`check_window_seconds()`: `OPENCODE_STALL_TIMEOUT_SEC`, 300 s, never more
+   than the agent's turn timeout), plus `AFTER_FIRST_OUTPUT_SEC` (60 s) to
+   finish, never more than the turn timeout.
+4. **Verdict.** `ok` when the response is the stand-in's random word;
+   `stalled` on `OpenCodeStallError` or a 504; `refused` on a provider,
+   model-shape or instructions refusal before OpenCode starts; `failed`
+   otherwise (a stand-in that cannot start included). Logged as
+   `[OpenCode] start check: …`. One sample on the state folder `startup.sh`
+   has just cleared; what it does not exercise is listed in
+   [runtimes.md FR-8g](../requirements/runtimes.md).
+5. **Health.** `/health` → `runtime_start_check` (OpenCode only).
+   `monitoring_service.check_business_health` reads it into
+   `BusinessHealthCheck.runtime_start_check`, and `aggregate_health` returns
+   `unhealthy` with the fixed reason in `RUNTIME_START_CHECK_ISSUES` for
+   `stalled`, `failed` and `refused`. The reason is the agent's health issue in
+   `GET /api/monitoring/agents/{name}` (anyone who can see the agent), on the
+   admin-only Health tab and in status-change alerts; the agent Overview shows
+   the verdict only.
+
 ## Model sources
 
 | Prefix | Configured by | Notes |

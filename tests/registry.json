@@ -11,6 +11,17 @@
       "description": "OpenCode turns on the pinned binary itself, through the runtime's own _execute_opencode, against a local fake model (127.0.0.1, no key, no cost). A chat turn resumes its own session; a headless (scheduled) turn and a /name playbook call complete and report the tokens and cost OpenCode counted; a model that never answers ends as a 504 with the STALL-RETRY marker after one relaunch, well inside the turn budget; a model that stops half way ends as a 504 at the turn budget, never a success; a turn in a git workspace writes no git object store anywhere under its folders, and a control with snapshots on shows the check finds one (a snapshot hashed and copied every untracked workspace file before the first model call: 34-99 s for 50,000 small files on a cold state folder); a new chat session, a headless turn and a playbook call each make exactly one model call, with no session-title call of OpenCode's own on a model the owner did not choose. The binary must be the version the base image pins. Skipped with the reason when no binary is installed; with TRINITY_REQUIRE_OPENCODE_BIN=1 an absent binary fails instead, so a CI job meant to run these cannot pass by skipping them."
     },
     {
+      "file": "unit/test_ent1387_opencode_start_check.py",
+      "feature": "abilityai/trinity-enterprise#1387",
+      "added": "2026-12-19",
+      "categories": [
+        "agent-server",
+        "reliability",
+        "unit"
+      ],
+      "description": "One sample at container start of whether an OpenCode agent can run a turn. After the agent server starts and the orphan sweep's boot grace has passed (a controlled clock in the tests), it runs one turn through the runtime's own turn path (_execute_opencode: workspace, state folder, settings, MCP servers, guardrails, platform instructions through the sealed descriptor and an Execution Context block), with the model pointed at a stand-in the check serves on 127.0.0.1 behind a key chosen for the check, so no model provider is called. The turn may stay silent exactly as long as a real turn on the agent may (OPENCODE_STALL_TIMEOUT_SEC, capped by the agent's turn timeout). /health reads runtime_start_check (OpenCode only; other runtimes' payloads unchanged): checking, not_run, ok only when the stand-in's random word comes back (an answer the stand-in did not give, even after asking it, is failed), stalled when the turn wrote nothing within the window or ran out of time (504), failed on any other error (a stand-in that cannot start included), refused when the turn was refused before OpenCode started (a provider declared with no address, instructions that cannot be sealed). The stand-in's address and key are set after the agent's .env. The backend reads only a string reading and marks stalled, failed and refused unhealthy with one fixed reason each; any other reading leaves health alone. The turn-path tests run small programs in place of the binary, with the guardrail bridge as a real container has it where the runtime checks one; one test runs the same check on the pinned binary and, like test_ent1387_opencode_real_binary.py, fails instead of skipping when TRINITY_REQUIRE_OPENCODE_BIN=1 and no binary is installed."
+    },
+    {
       "file": "unit/test_ent1383_choose_runtime.py",
       "feature": "abilityai/trinity-enterprise#1383",
       "added": "2026-12-04",

@@ -1231,6 +1231,10 @@ class BusinessHealthCheck(BaseModel):
     # #1439: identity-clone status from /health ("ok"|"failed"). None when the
     # agent image predates #1439 (older images omit the key) — treated as healthy.
     clone_status: Optional[str] = None
+    # trinity-enterprise#1387: OpenCode's container-start check from /health
+    # ("ok"|"checking"|"not_run"|"stalled"|"failed"|"refused"). None on other
+    # runtimes and older images, treated as healthy.
+    runtime_start_check: Optional[str] = None
     # #1020: richer /health signal. None when the agent image predates #1020
     # (older agents omit these keys). `consecutive_failures` is the signal the
     # dispatch circuit breaker (#526) consumes; `last_task_at` powers liveness.
