@@ -953,7 +953,7 @@ async def provide_credential(item_id: str, email: str, is_platform: bool, value:
         await credential_sink.set_env_value(
             agent, name, value, actor_email=email, ask_id=item_id,
             actor_ip=actor_ip, endpoint=endpoint, request_id=request_id,
-            destination=destination)
+            destination=destination, ask_rule=True)
     except credential_sink.CredentialSinkError as e:
         raise AskError(e.status_code, e.code, e.message, dict(e.data))
 

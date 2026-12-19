@@ -27,6 +27,13 @@
  *    bearer-equivalent) are never signed and never revived: their ids pass
  *    through untouched and keep the strict 404.
  *
+ *  - A person's sign-in (trinity-enterprise#1752) is bound by its GRANT, which
+ *    the token names in its readable part: the token is replaced every hour and
+ *    the session goes on. The secret part is checked behind this module, on
+ *    every request. The 401 of an outside caller carries the pointer to the
+ *    sign-in page from here, because this is the one place every 401 passes:
+ *    the library's own, `authenticate`'s, and the one a revival relays.
+ *
  * Fail-closed: no secret, or the listener cannot be captured (a library
  * upgrade moved `http.createServer`), means a warning and today's behaviour.
  * `session-front.guard.test.ts` fails the build when the capture point moves.
@@ -39,7 +46,8 @@ import {
   randomBytes,
   timingSafeEqual,
 } from "node:crypto";
-import { classifyPeer, REASON_UNREACHABLE, refusalFor, type ExternalAccessSource, type PeerClass, type Verdict } from "./external-access.js";
+import { classifyPeer, REASON_UNREACHABLE, refusalFor, type ExternalAccessSource, type PeerClass, type SignInSource, type Verdict } from "./external-access.js";
+import { BACKEND_SILENT, parseSignInToken } from "./sign-in-token.js";
 
 type Listener = (req: IncomingMessage, res: ServerResponse) => void;
 
@@ -56,6 +64,8 @@ export const PEER_CLASS_HEADER = "x-trinity-peer-class";
  */
 export const HEALTH_PATH = "/health";
 const STREAM_PATH = "/mcp";
+/** The paths that open a session: the stream, and the legacy SSE transport. */
+const SESSION_PATHS: ReadonlySet<string> = new Set([STREAM_PATH, "/sse"]);
 const ID_PREFIX = "t1";
 const RAND_BYTES = 16;
 const TAG_BYTES = 16;
@@ -88,7 +98,11 @@ export function bearerKey(header: string | string[] | undefined): string | undef
   return h.substring(7);
 }
 
-const keyFingerprint = (key: string): Buffer => createHash("sha256").update(key).digest();
+/** What a session is bound to: the key, or the grant of a sign-in token. A header cannot hold the NUL. */
+const keyFingerprint = (key: string): Buffer => {
+  const token = parseSignInToken(key);
+  return createHash("sha256").update(token?.kind === "access" ? `grant\0${token.grantId}` : key).digest();
+};
 
 /** Strict base64url: the decoded bytes must re-encode to the exact input. */
 function decodeExact(part: string, bytes: number): Buffer | undefined {
@@ -223,6 +237,8 @@ export interface SessionFrontOptions {
   externalAccess: ExternalAccessSource;
   /** ent#1101 — the peer rule (default: `classifyPeer` over the socket address); injected by tests. */
   classifyPeer?: (req: IncomingMessage) => PeerClass;
+  /** trinity-enterprise#1752 — where a person signs in; absent when this server asks for no credential at all. */
+  signIn?: SignInSource;
 }
 
 export interface SessionFront {
@@ -445,14 +461,14 @@ export async function startWithSessionFront(
       const fresh = opts.externalAccess.cached();
       if (fresh) {
         if (fresh.kind !== "on") return refuse(req, res, fresh);
-        return afterGate(req, res);
+        return outside(req, res);
       }
       req.pause();
       opts.externalAccess.verdict().then(
         (verdict) => {
           if (verdict.kind !== "on") return refuse(req, res, verdict);
           req.resume();
-          afterGate(req, res);
+          outside(req, res);
         },
         (error) => {
           console.error("[ent#1101] external-access verdict failed:", error);
@@ -461,7 +477,43 @@ export async function startWithSessionFront(
       );
       return;
     }
+    if (peer === "off-box") return outside(req, res);
     afterGate(req, res);
+  }
+
+  /**
+   * An outside caller past the gate: every 401 points at the sign-in of the
+   * address it came in on, and where there is one a caller with no credential
+   * gets that answer here, before the keyless tier (#848) would open a session
+   * that never learns about it. The agent network is never pointed anywhere.
+   */
+  function outside(req: IncomingMessage, res: ServerResponse): void {
+    const pointer = opts.signIn?.signInAt(req.headers.host);
+    if (!pointer) return afterGate(req, res);
+    const keyless = bearerKey(req.headers.authorization) === undefined;
+    if (pointer !== "unknown") pointOn401(res, `Bearer ${keyless ? "" : 'error="invalid_token", '}resource_metadata="${pointer}"`);
+    const opensSession = SESSION_PATHS.has(parsedPath(req.url) ?? "") && (req.method === "POST" || req.method === "GET");
+    if (!keyless || !opensSession) return afterGate(req, res);
+    req.resume();
+    req.on("data", () => {});
+    const [status, message] = pointer === "unknown" ? [503, BACKEND_SILENT] : [401, "Missing or invalid Authorization header"];
+    if (status === 503) res.setHeader("Retry-After", "5");
+    res.setHeader("Content-Type", "application/json");
+    res.writeHead(status as number).end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32000, message }, id: null }));
+  }
+
+  function pointOn401(res: ServerResponse, challenge: string): void {
+    const writeHead = res.writeHead;
+    (res as any).writeHead = function (status: number, ...rest: any[]) {
+      if (status === 401) {
+        for (const o of rest) {
+          if (!o || typeof o !== "object" || Array.isArray(o)) continue;
+          for (const k of Object.keys(o)) if (k.toLowerCase() === "www-authenticate") delete o[k];
+        }
+        res.setHeader("WWW-Authenticate", challenge);
+      }
+      return (writeHead as any).call(this, status, ...rest);
+    };
   }
 
   function refuse(req: IncomingMessage, res: ServerResponse, verdict: Verdict): void {

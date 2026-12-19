@@ -201,7 +201,8 @@ requires access and sign-in creates the account, so every keyless caller is matc
 shared caller has no shell. A failing lookup answers `502` before the row exists and
 dispatches nothing. The request body cannot name the
 account (`McpInlineChatRequest` has no such field; the email is the MCP session's,
-bound at `verify_login`). OAuth sign-in is not part of this.
+bound at `verify_login`). A person signed in to the MCP server itself (requirements
+`mcp.md` §7.9) does not come through here: the backend knows that caller as an account.
 
 ## Part C — a run longer than the tool call (trinity-enterprise#1412)
 

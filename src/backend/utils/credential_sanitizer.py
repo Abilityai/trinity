@@ -28,6 +28,9 @@ SECRET_VALUE_PATTERNS = [
     # second branch is the older alnum form, any length. FIRST in the list, so an
     # `sk-` that happens to sit in a key's random body cannot cut the key short.
     r'trinity_mcp_(?:[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])|[a-zA-Z0-9]{16,})',
+    # A token or a code of the MCP sign-in (trinity-enterprise#1752,
+    # `utils/sign_in_token.py`): the same secret part after the connection's id.
+    r'trinity_si[tc]_(?:[ar]_)?[0-9a-f]{32}_[A-Za-z0-9_-]{43}',
     # One rule for the whole `sk-` family (#2208). Three prefix-specific patterns
     # meant every NEW variant shipped unredacted until someone noticed: the
     # generic `sk-[a-zA-Z0-9]{20,}` stops at the first hyphen, so an OpenAI
@@ -595,6 +598,7 @@ _GUARD_SHAPES = {
     r'xoxa-[a-zA-Z0-9\-]+': "slack",
     r'AKIA[A-Z0-9]{16}': "aws",
     r'trinity_mcp_(?:[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])|[a-zA-Z0-9]{16,})': "trinity_mcp",
+    r'trinity_si[tc]_(?:[ar]_)?[0-9a-f]{32}_[A-Za-z0-9_-]{43}': "trinity_mcp",
     r'ops_eyJ[A-Za-z0-9_-]{40,}': "ops",
     r'dop_v1_[a-f0-9]{20,}': "dop",
     r'AIza[0-9A-Za-z_-]{35}': "google",
