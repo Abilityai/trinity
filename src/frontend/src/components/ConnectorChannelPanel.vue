@@ -6,6 +6,11 @@
       The agent's skills become tools they can run; the agent keeps all credentials server-side.
       Only a scoped, revocable key reaches the client.
     </p>
+    <p :class="[HELP_CLASS, '-mt-2 mb-4']" data-testid="connector-key-visitor-note">
+      Whoever uses this key is a visitor: answers, and commands only while
+      <strong>Channel and public visitors may run commands</strong> is on in Guardrails.
+      It never acts as you. To use your own access, connect as yourself.
+    </p>
 
     <!-- Loading -->
     <div v-if="loading" class="flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400">
@@ -154,6 +159,7 @@ import { ref, onMounted, onUnmounted, watch } from 'vue'
 import api from '../api'
 import { copyToClipboard } from '../utils/clipboard'
 import ExposedToolsPanel from './ExposedToolsPanel.vue'
+import { HELP_CLASS } from './base/fieldClasses'
 
 const props = defineProps({
   agentName: { type: String, required: true },
