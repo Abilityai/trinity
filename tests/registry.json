@@ -9612,7 +9612,7 @@
         "security",
         "unit"
       ],
-      "description": "#4281: the frozen rating matrix of turn_actor over a spec'd fake built from one table of users and one ownership map (_turn_tier_world.World): a user id, the Workspace branch, every owner-configured trigger plus __manual__ and '', schedule-backed runs (live, soft-deleted, read raises, another agent's, no recorded creator), creator admin/owner/share/dangling, and an agent whose owner user row is gone. Each row x visitor_shell on/off asserts the full triple (no person id on an owner row), shell_allowed, restricts_standing_work and turn_person. Characterization: green at the base (35041e532) and after; mutants leaking the creator on an owner row (14 cases), swapping PERSON->VISITOR (8 and 18 cases) and reading the tier through get_agent_owner (4 cases) each turn it red. Since abilityai/trinity-enterprise#1735 a row with nobody on it is a visitor only on a visitor door (every VISITOR_TRIGGERS entry and an upper-case label are visitor/ rows) and a shared person with nobody behind it on any other trigger (the nobody/ rows: every continuation trigger, the agent-sent triggers, '', None and an unknown label), and a coverage test holds both lists to the service's sets."
+      "description": "#4281: the frozen rating matrix of turn_actor over a spec'd fake built from one table of users and one ownership map (_turn_tier_world.World): a user id, the Workspace branch, every owner-configured trigger plus __manual__ and '', schedule-backed runs (live, soft-deleted, read raises, another agent's, no recorded creator), creator admin/owner/share/dangling, and an agent whose owner user row is gone. Each row x visitor_shell on/off asserts the full triple (no person id on an owner row), shell_allowed, restricts_standing_work and turn_person. Characterization: green at the base (35041e532) and after; mutants leaking the creator on an owner row (14 cases), swapping PERSON->VISITOR (8 and 18 cases) and reading the tier through get_agent_owner (4 cases) each turn it red. Since abilityai/trinity-enterprise#1735 a row with nobody on it is a visitor only on a visitor door (every VISITOR_TRIGGERS entry and an upper-case label are visitor/ rows) and a shared person with nobody behind it on any other trigger (the nobody/ rows: every continuation trigger, the agent-sent triggers, '', None and an unknown label), and a coverage test holds both lists to the service's sets. A person on a schedule's row (abilityai/trinity-enterprise#1762): the owner's Run now of a shared person's schedule is the owner's, a share holder's Run now of their own schedule is theirs, and a retry is rated by its schedule whoever is copied onto it."
     },
     {
       "file": "unit/test_4281_schedule_run_tier.py",
@@ -9697,6 +9697,16 @@
         "unit"
       ],
       "description": "#4281, MOUNTED SchedulesPanel: badge, server reason and creator name on a shared_person row; none on null; a share holder sees 'you created this' and no Take over; a failed refresh keeps the badge; the create dialog notice below owner tier and a named save refusal shown as its message; Take over only on can_take_over; the review shows full prompt, tools, model, validation, delivery and webhook state; the POST echoes exactly the reviewed version (not a refetch), clears another person's delivery by default, keeps with the address, leaves the owner's own delivery alone; 409 changed_since_review shows the current version and the next confirm sends it; 409 run_in_progress in the dialog; webhook read failure said; initial focus not on Take over; Run-now confirm; restricted-run badge in the history and the sentence in the detail modal."
+    },
+    {
+      "file": "../src/frontend/tests/unit/scheduleRunNowKeyboardReach.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1762",
+      "added": "2026-12-17",
+      "categories": [
+        "frontend",
+        "unit"
+      ],
+      "description": "abilityai/trinity-enterprise#1762, MOUNTED ScheduleRunNowDialog in the real BaseModal: the review opens with focus on Cancel (also when reopened); Tab and Shift+Tab cycle Run, the scrolling body and the prompt (a region named by its Prompt heading) and never leave the dialog; with the changed notice up focus rests on Cancel, the run button is disabled and the cycle is body, prompt, the notice's two controls, Cancel; when the notice arrives the footer holding the focused Cancel is scrolled into view, and a notice moves nothing while focus is in the prompt. How much fits at a given window size is measured in a real browser, not here."
     },
     {
       "file": "../src/frontend/tests/unit/restrictedRunMarker4281.mount.spec.js",
@@ -11579,6 +11589,41 @@
         "unit"
       ],
       "description": "abilityai/trinity#5111: an agent stopped through the stop route's own helper writes no health alert row, from the health check or the heartbeat watch, and the start after it writes none either. A crash, an OOM kill, a failed start, a crash loop, a silent running agent, a crash right after a start and an unreadable Docker still alert. Real SQLite or PostgreSQL rows; only Docker, Redis and the HTTP health layers are doubles."
+    },
+    {
+      "file": "unit/test_schedule_run_now_version.py",
+      "feature": "abilityai/trinity-enterprise#1762",
+      "added": "2026-12-16",
+      "categories": [
+        "backend",
+        "scheduler",
+        "security",
+        "unit"
+      ],
+      "description": "Run now carries the caller's access only for the version they reviewed. Scheduler half (real aiohttp handler and real SchedulerService on SQLite, dispatch recorded): expected_updated_at at another instant is 409 schedule_changed_since_review with no row and nothing dispatched; the same instant as Z, +00:00, +02:00 or naive runs the reviewed text; one microsecond off is another version; an unreadable value is 400 invalid_expected_updated_at; an edit between the start and the dispatch fails the pre-created row and sends nothing; no version runs as before; reviewed_by_user_id becomes the row's person only once a version is confirmed (the answer then says reviewed_version), never without a version or on another version. Backend half (real schedules router, get_current_user, JWTs and keys on SQLite, scheduler hop recorded): an owner, admin or the owner's user key with no version on a shared person's schedule is forwarded with no source_user_id (email kept) and the real turn_actor rates that run as the creator, run_access schedule; with the reviewed updated_at the instant is forwarded with the caller in reviewed_by_user_id (no source_user_id), the real scheduler handler on a copy of the stored schedule records the caller as the run's person and the real turn_actor rates it the caller's, run_access caller; a scheduler that does not answer reviewed_version leaves that run the schedule's own (no person through ExecutionOrigin.from_payload), run_access schedule; the owner's Run now of an admin's schedule (same rating, no review) carries the owner and the stored updated_at, so after the creator loses admin a later edit gets 409 or fails the row and nothing runs; an agent key's version lifts nothing; the owner's own schedule is unchanged with or without a version; the scheduler's coded 409 is relayed; an unreadable version is 422; schedule reads carry run_now_lifts (true for the owner tier on a shared person's schedule, false on the owner's own and for a share holder). The decision compares the whole rating: on a provider member's or seated person's schedule (owner tier, but theirs) the owner's read says run_now_lifts and an unreviewed Run now is the schedule's own; an agent key that sends the version still runs the schedule's own run; a caller rating that cannot be computed counts as lifting on the read and on the trigger. The schedule's history lists such an unreviewed run (and its retry) for the creator without who started it (source_user_email, source_agent_name, source_mcp_key_id, source_mcp_key_name cleared on rows not the share holder's own), while the owner and an admin still read them, and the creator's own runs keep their own attribution."
+    },
+    {
+      "file": "unit/test_schedule_run_now_validation.py",
+      "feature": "abilityai/trinity-enterprise#1762",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "security",
+        "unit"
+      ],
+      "description": "A schedule run that had the access of the person who started it (a reviewed Run now by the owner or an admin on a shared person's or provider member's schedule) is not validated: through the real ValidationService.validate_execution and the real rater on SQLite, no validation turn is dispatched, no referee is asked, no validation row is linked, and the row records business_status not_validated_caller_access; a rating or row read that fails gives the same, and so does a schedule that cannot be read. Cron, webhook and unreviewed Run now runs, the creator's own Run now, a retry carrying the owner, and Run nows on owner- or admin-created schedules are validated as before. The check's row read, rating and status write run in a thread, off the event loop (#4674)."
+    },
+    {
+      "file": "unit/test_schedule_retry_rating.py",
+      "feature": "abilityai/trinity-enterprise#1762",
+      "added": "2026-12-16",
+      "categories": [
+        "backend",
+        "scheduler",
+        "security",
+        "unit"
+      ],
+      "description": "A schedule's retry (triggered_by retry) is rated by the schedule's creator rule, never by the person copied onto the row from the run it retries: over the spec'd _turn_tier_world, turn_actor, turn_person, run_schedule, schedule_backed_run_tier and turn_schedule_detail agree for shared, owner, admin, no-creator and unreadable schedules; the Run now row itself keeps its person; a retry row with no schedule is rated by its person; is_own_turn takes a retry as its schedule creator's own turn, whoever started the first attempt. Through the real scheduler, _maybe_schedule_retry and _recover_pending_retries into _execute_retry create a row that still names the owner as attribution and that the real turn_actor rates as the creator, after the schedule's prompt changed."
     },
     {
       "file": "unit/test_ent1597_model_source_seam.py",
