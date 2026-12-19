@@ -8,16 +8,17 @@ provider registered it is inert, and every caller behaves exactly as before.
 Which runtimes may use the source is the provider's rule, not this module's:
 ``prepare_create`` asks the provider for any runtime, so its refusal reaches a
 create on any runtime. The container env is built and checked here for the
-Claude Code runtimes only; a provider that offers another runtime needs that
-runtime's env path here as well.
+runtimes this module has an env path for: Claude Code and OpenCode
+(trinity-enterprise#1350). The provider still decides which of them it offers;
+an env path here only means the seam can carry the runtime.
 
 Protocol (all sync and DB-only: nothing here may touch the network, because
 ``agent_env`` runs on the agent start path):
 
     provider.agent_env(agent_name, runtime) -> Optional[dict[str, str]]
-        The container env that points this agent's Claude Code at the source,
-        or None when the agent is not on it. ``ANTHROPIC_API_KEY`` and
-        ``CLAUDE_CODE_OAUTH_TOKEN`` are owned by the seam, not the provider.
+        The container env that points this agent's runtime at the source,
+        or None when the agent is not on it. The other payers' names
+        (``_BLANKED`` / ``_DROPPED``) are owned by the seam, not the provider.
 
     provider.is_managed(agent_name) -> bool
 
@@ -50,6 +51,11 @@ Protocol (all sync and DB-only: nothing here may touch the network, because
         an exception carrying ``status_code``, ``code`` and ``message`` to
         refuse the create before any container exists.
 
+    provider.would_manage(agent_name, runtime, request) -> bool
+        Sync and DB-only: would a create of this agent start it on the
+        source? The same predicate as ``prepare_create``; asked before the
+        create checks a runtime's own provider, which the source replaces.
+
     provider.abandon_create(agent_name) -> None
         A create the provider prepared failed: undo it (DB only).
 
@@ -80,12 +86,23 @@ MARKER_VALUE = "managed"
 # cleaned without asking a provider (which may no longer be registered).
 NAMES_ENV = "TRINITY_MODEL_SOURCE_ENV"
 
-# Owned by the seam: on the source there is no Anthropic key and no OAuth token.
-_SEAM_OWNED = frozenset({"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", MARKER_ENV, NAMES_ENV})
+# Owned by the seam, per runtime (trinity-enterprise#1350): on the source the
+# other payers' keys are written empty (``_BLANKED``) and the other payers'
+# names that are not keys are removed (``_DROPPED``). One payer, fail closed.
+_BLANKED = {
+    "claude-code": ("ANTHROPIC_API_KEY",),
+    "opencode": ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"),
+}
+# Removed for any runtime: no runtime writes another's name, so a pop is a no-op there.
+_DROPPED = ("CLAUDE_CODE_OAUTH_TOKEN", "OPENCODE_DEFAULT_PROVIDER_BASE_URL")
+_SEAM_OWNED = frozenset(
+    {MARKER_ENV, NAMES_ENV, *_DROPPED, *(n for names in _BLANKED.values() for n in names)})
 
 # Kept equal to `agent_service.helpers.CLAUDE_RUNTIME_NAMES` by a parity test;
 # not imported, so this module stays a leaf.
 _CLAUDE_RUNTIMES = frozenset({"claude-code", "claude"})
+# The runtimes this module builds a source env for (an env path, not an offer).
+_ENV_RUNTIMES = _CLAUDE_RUNTIMES | {"opencode"}
 _SYSTEM_AGENT = "trinity-system"
 
 
@@ -152,10 +169,15 @@ def is_registered() -> bool:
     return _provider is not None
 
 
+def _family(runtime: Optional[str]) -> str:
+    value = (runtime or "claude-code").strip().lower() or "claude-code"
+    return "claude-code" if value in _CLAUDE_RUNTIMES else value
+
+
 def _eligible(agent_name: str, runtime: Optional[str]) -> bool:
     return (
         _provider is not None
-        and (runtime or "claude-code").lower() in _CLAUDE_RUNTIMES
+        and _family(runtime) in _ENV_RUNTIMES
         and agent_name != _SYSTEM_AGENT
     )
 
@@ -190,7 +212,8 @@ def agent_env(agent_name: str, runtime: Optional[str]) -> Optional[Dict[str, str
         raise ModelSourceUnavailable(
             f"The model source cannot start agent {agent_name} on its runtime")
     own = {str(k): str(v) for k, v in env.items() if k not in _SEAM_OWNED}
-    own["ANTHROPIC_API_KEY"] = ""
+    for name in _BLANKED[_family(runtime)]:
+        own[name] = ""
     own[MARKER_ENV] = MARKER_VALUE
     own[NAMES_ENV] = ",".join(sorted(k for k in own if k not in _SEAM_OWNED))
     return own
@@ -206,7 +229,7 @@ def is_managed(agent_name: str, runtime: Optional[str] = None) -> bool:
 
 def denied_tools(agent_name: str, runtime: Optional[str]) -> list:
     """The tools the source denies this agent, or [] (no provider, a provider
-    without the hook, an agent not on the source, a non-Claude runtime or the
+    without the hook, an agent not on the source, a runtime with no env path or the
     system agent). Raises :class:`ModelSourceUnavailable` when the provider fails."""
     if not _eligible(agent_name, runtime):
         return []
@@ -244,29 +267,57 @@ def has_leftover(env: Dict[str, str]) -> bool:
 
 
 def clear_env(env_vars: Dict[str, str]) -> None:
-    """Remove what the seam wrote for the source. A no-op when it wrote nothing."""
+    """Remove what the seam wrote for the source. A no-op when it wrote nothing.
+    The empty payer keys it wrote go too (trinity-enterprise#1350); a payer key
+    with a value is never removed here."""
+    leftover = has_leftover(env_vars)
     names = env_vars.pop(NAMES_ENV, None)
     env_vars.pop(MARKER_ENV, None)
     for name in (names or "").split(","):
         if name and name not in _SEAM_OWNED:
             env_vars.pop(name, None)
+    if leftover:
+        for name in {n for names in _BLANKED.values() for n in names}:
+            if env_vars.get(name) == "":
+                env_vars.pop(name)
 
 
 def apply_env(env_vars: Dict[str, str], managed: Dict[str, str]) -> None:
     """Point a container env at the source: drop what an earlier application
     left, drop the OAuth token, then write ``managed`` (from :func:`agent_env`)."""
     clear_env(env_vars)
-    env_vars.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+    for name in _DROPPED:
+        env_vars.pop(name, None)
     env_vars.update(managed)
 
 
 def env_matches(env: Dict[str, str], managed: Dict[str, str]) -> bool:
     """Does a running container's env already carry exactly ``managed``?"""
-    if env.get("CLAUDE_CODE_OAUTH_TOKEN"):
+    if any(env.get(name) for name in _DROPPED):
         return False
     # ``managed`` carries NAMES_ENV, so a name an earlier application wrote and
     # this one no longer writes is drift too.
     return all(env.get(k) == v for k, v in managed.items())
+
+
+def would_manage(agent_name: str, runtime: Optional[str], request) -> bool:
+    """Would a create of this agent start it on the source (trinity-enterprise#1350)?
+    Sync and DB-only; the provider's own predicate, the one its
+    ``prepare_create`` decides by. False with no provider, a provider without
+    the hook, the system agent, a runtime the seam has no env path for, or a
+    provider that fails (the create then goes on as today, and its own
+    ``prepare_create`` call states any refusal)."""
+    if not _eligible(agent_name, runtime):
+        return False
+    hook = getattr(_provider, "would_manage", None)
+    if hook is None:
+        return False
+    try:
+        return bool(hook(agent_name, runtime or "claude-code", request))
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[model_source_provider] would_manage failed for %s: %s",
+                       agent_name, type(e).__name__)
+        return False
 
 
 async def prepare_create(agent_name: str, runtime: Optional[str], request) -> bool:

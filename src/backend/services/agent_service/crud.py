@@ -2067,8 +2067,11 @@ def _check_runtime(config: AgentConfig) -> None:
     # trinity-enterprise#1383: neither the template nor the request named a
     # runtime, so the instance default decides (Claude Code until an admin
     # changes it). Written onto the config, so every later reader sees one value.
+    # A ghost never takes a registered provider's derived default
+    # (ent#1350): it gets the stored row or Claude Code, as before.
     if not config.runtime:
-        config.runtime = runtime_catalog.get_default_runtime()
+        config.runtime = runtime_catalog.get_default_runtime(
+            derived=not getattr(config, "ephemeral", None))
     validate_runtime(config.runtime)
     config.runtime = config.runtime.lower()
     validate_runtime_model(config.runtime, config.runtime_model)
@@ -2077,7 +2080,11 @@ def _check_runtime(config: AgentConfig) -> None:
     # here, before any reservation, and is never created on Claude Code instead.
     # Absent reads as "not the template's", the stricter side: the check runs.
     if not getattr(config, "_runtime_from_template", False):
-        runtime_catalog.require_ready(config.runtime, config.runtime_model)
+        # trinity-enterprise#1350: a create the managed model source will pay
+        # for has its provider; asked for OpenCode only (inert with no provider).
+        managed = config.runtime == "opencode" and model_source_provider.would_manage(
+            config.name, config.runtime, config)
+        runtime_catalog.require_ready(config.runtime, config.runtime_model, managed=managed)
 
 
 def _resolve_local_template_dir(raw_name: str) -> Path:
