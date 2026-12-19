@@ -54,29 +54,22 @@ def _services_module(name: str):
     return sys.modules[f"services.{name}"]
 
 
+from db_harness import db_backend  # noqa: E402,F401
+
+
 def _run(coro):
     return asyncio.run(coro)
 
 
 # ---------------------------------------------------------------------------
-# A real sqlite roster (the ent#357 fixture shape — no mocks over the queries)
+# A real roster on the harness database (the ent#357 fixture shape — no mocks
+# over the queries)
 # ---------------------------------------------------------------------------
 
 @pytest.fixture()
-def roster_db(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-2196.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
+def roster_db(db_backend):
     from db.engine import get_engine
-    from db.tables import (
-        metadata as oss_metadata, agent_ownership, agent_sharing, system_settings, users,
-    )
-    oss_metadata.create_all(
-        get_engine(), tables=[users, agent_ownership, agent_sharing, system_settings]
-    )
+    from db.tables import agent_ownership, agent_sharing, users
 
     with get_engine().begin() as conn:
         now = "2026-08-14T00:00:00Z"

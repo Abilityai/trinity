@@ -29,13 +29,14 @@ wrong:
     to Main, which is what makes an ask (ent#364/#429) and a brief (ent#498)
     land there without either caller knowing about Main at all.
 
-Runs the db-layer tests against a throwaway sqlite carrying the real tables and
-the real partial index, so the invariant under test is the schema's own rather
-than a mock of it.
+Runs the db-layer tests against a fresh PostgreSQL schema carrying the real
+tables and the real partial index, so the invariant under test is the schema's
+own.
 """
 from __future__ import annotations
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
@@ -46,31 +47,10 @@ NOW = "2026-09-07T10:00:00Z"
 
 
 @pytest.fixture()
-def portal_db(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-main-chat.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
-    from sqlalchemy import text
+def portal_db(db_backend):
+    """A fresh PostgreSQL schema: the real tables and the real partial index."""
     from db.engine import get_engine
-    from db.tables import (
-        metadata as oss_metadata,
-        enterprise_portal_messages,
-        enterprise_portal_sessions,
-    )
-    engine = get_engine()
-    oss_metadata.create_all(engine, tables=[
-        enterprise_portal_messages,
-        enterprise_portal_sessions,
-    ])
-    # `tables.py` carries the COLUMNS; the partial unique index lives in the
-    # index list in `schema.py`, and it is the whole point of this feature — so
-    # it is created here from the same DDL rather than left out of the harness.
-    with engine.begin() as conn:
-        conn.execute(text(_main_index_ddl()))
-    yield engine
+    yield get_engine()
 
 
 def _main_index_ddl() -> str:
@@ -87,7 +67,7 @@ def _main_index_ddl() -> str:
 
 
 # ---------------------------------------------------------------------------
-# Schema — both tracks, and the predicate that makes Reset repeatable
+# Schema — the declared DDL, the Alembic revision, and the predicate that makes Reset repeatable
 # ---------------------------------------------------------------------------
 
 def test_columns_and_index_are_declared_in_schema():
@@ -102,12 +82,8 @@ def test_columns_and_index_are_declared_in_schema():
     assert "WHERE is_main = 1" in idx
 
 
-def test_both_migration_tracks_carry_the_change():
-    """Invariant #3 — a schema change lands on SQLite AND PostgreSQL."""
-    from db import migrations
-    names = [name for name, _ in migrations.MIGRATIONS]
-    assert "portal_session_main_chat" in names
-
+def test_the_alembic_revision_carries_the_change():
+    """Invariant #3 — the schema change has its Alembic revision."""
     from pathlib import Path
     rev = Path(__file__).resolve().parents[2] / (
         "src/backend/migrations/versions/0055_portal_session_main_chat.py"

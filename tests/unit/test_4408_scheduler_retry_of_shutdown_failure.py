@@ -15,13 +15,13 @@ retried while the agent works.
 from __future__ import annotations
 
 import asyncio
-import sqlite3
 import sys
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from db_harness import db_backend, run as _hrun  # noqa: F401
 
 _SRC = str(Path(__file__).resolve().parent.parent.parent / "src")
 if _SRC not in sys.path:
@@ -40,53 +40,19 @@ SHUTDOWN_CANCEL_ERROR = "Execution cancelled (backend shutdown)"
 
 
 @pytest.fixture
-def db(tmp_path) -> SchedulerDatabase:
-    path = str(tmp_path / "scheduler.db")
-    conn = sqlite3.connect(path)
-    conn.executescript(
-        """
-        CREATE TABLE agent_schedules (
-            id TEXT PRIMARY KEY, agent_name TEXT NOT NULL, name TEXT NOT NULL,
-            cron_expression TEXT NOT NULL, message TEXT NOT NULL,
-            enabled INTEGER DEFAULT 1, timezone TEXT DEFAULT 'UTC',
-            description TEXT, owner_id INTEGER, created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL, last_run_at TEXT, next_run_at TEXT,
-            model TEXT, timeout_seconds INTEGER, max_retries INTEGER DEFAULT 0,
-            retry_delay_seconds INTEGER DEFAULT 60, deleted_at TEXT
-        );
-        CREATE TABLE schedule_executions (
-            id TEXT PRIMARY KEY, schedule_id TEXT, agent_name TEXT NOT NULL,
-            status TEXT NOT NULL, started_at TEXT NOT NULL, completed_at TEXT,
-            duration_ms INTEGER, message TEXT NOT NULL, response TEXT, error TEXT,
-            triggered_by TEXT NOT NULL, context_used INTEGER, context_max INTEGER,
-            cost REAL, tool_calls TEXT, execution_log TEXT, claude_session_id TEXT,
-            source_user_id INTEGER, source_user_email TEXT, source_agent_name TEXT,
-            source_mcp_key_id TEXT, source_mcp_key_name TEXT, model_used TEXT,
-            skip_reason TEXT, attempt_number INTEGER DEFAULT 1,
-            retry_of_execution_id TEXT, retry_scheduled_at TEXT, claim_token TEXT,
-            chain_depth INTEGER, subscription_id TEXT
-        );
-        CREATE TABLE agent_ownership (
-            agent_name TEXT PRIMARY KEY, owner_id INTEGER NOT NULL,
-            autonomy_enabled INTEGER DEFAULT 0, created_at TEXT, deleted_at TEXT,
-            subscription_id TEXT
-        );
-        """
-    )
+def db(db_backend) -> SchedulerDatabase:
     now = datetime.utcnow().isoformat()
-    conn.execute(
+    _hrun(
         "INSERT INTO agent_ownership (agent_name, owner_id, autonomy_enabled, created_at) "
-        "VALUES ('test-agent', 1, 1, ?)", (now,),
+        "VALUES ('test-agent', 1, 1, :n)", n=now,
     )
-    conn.execute(
+    _hrun(
         "INSERT INTO agent_schedules (id, agent_name, name, cron_expression, message, "
-        "created_at, updated_at, max_retries) "
-        "VALUES ('schedule-1', 'test-agent', 'Morning', '0 9 * * *', 'Run', ?, ?, 2)",
-        (now, now),
+        "owner_id, created_at, updated_at, max_retries) "
+        "VALUES ('schedule-1', 'test-agent', 'Morning', '0 9 * * *', 'Run', 1, :n, :n, 2)",
+        n=now,
     )
-    conn.commit()
-    conn.close()
-    return SchedulerDatabase(database_path=path)
+    return SchedulerDatabase()
 
 
 def _service(db: SchedulerDatabase) -> SchedulerService:

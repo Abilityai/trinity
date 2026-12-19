@@ -33,24 +33,15 @@ import types
 
 import pytest
 
+from db_harness import db_backend  # noqa: F401
 from models import CANVAS_MAX_PER_AGENT, User
 
 
 @pytest.fixture()
-def canvas_db(tmp_path, monkeypatch):
-    """Fresh sqlite carrying the tables the canvas layer reads."""
-    db_file = tmp_path / "trinity-canvas-553.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
+def canvas_db(db_backend):
+    """A fresh harness database with one user and one agent."""
     from db.engine import get_engine
-    from db.tables import (
-        metadata as m, agent_canvases, agent_ownership, users, schedule_executions,
-    )
-    m.create_all(get_engine(),
-                 tables=[agent_canvases, agent_ownership, users, schedule_executions])
+    from db.tables import agent_ownership, users
 
     from sqlalchemy import insert
     with get_engine().begin() as conn:
@@ -59,7 +50,7 @@ def canvas_db(tmp_path, monkeypatch):
                                           created_at="t", updated_at="t"))
         conn.execute(insert(agent_ownership).values(
             agent_name="agent-a", owner_id=1, created_at="t"))
-    yield str(db_file)
+    yield db_backend
 
 
 def _set_cap(monkeypatch, value):
@@ -555,14 +546,10 @@ def test_bulk_delete_is_declared_above_the_parameterized_canvas_routes():
         assert src.index(bulk) < src.index(param), f"{path.name}: bulk-delete declared too late"
 
 
-def test_the_pinned_column_ships_on_both_migration_tracks():
-    """Invariant #9 — a schema change lands on SQLite AND PostgreSQL."""
+def test_the_pinned_column_ships_as_an_alembic_revision():
+    """Existing PostgreSQL databases gain the column through Alembic."""
     import pathlib
     backend = pathlib.Path(__file__).resolve().parents[2] / "src" / "backend"
-    sqlite_src = (backend / "db" / "migrations.py").read_text()
-    assert "agent_canvases_pinned" in sqlite_src
-    assert "ADD COLUMN pinned" in sqlite_src
-
     alembic = backend / "migrations" / "versions" / "0059_agent_canvases_pinned.py"
     assert alembic.exists(), "no Alembic revision for the pinned column"
     assert "IF NOT EXISTS pinned" in alembic.read_text()

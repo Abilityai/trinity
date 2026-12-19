@@ -22,6 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 _BACKEND_STR = str(Path(__file__).resolve().parent.parent.parent / "src" / "backend")
 while _BACKEND_STR in sys.path:
@@ -42,15 +43,9 @@ def _connector_key(key_id="key-1", agent=AGENT):
 
 
 @pytest.fixture()
-def receipt_db(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-1412.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
+def receipt_db(db_backend):
     from db.engine import get_engine
-    from db.tables import metadata, enterprise_connectors, idempotency_keys
-    metadata.create_all(get_engine(), tables=[enterprise_connectors, idempotency_keys])
+    from db.tables import enterprise_connectors
     from sqlalchemy import insert
     with get_engine().begin() as conn:
         conn.execute(insert(enterprise_connectors).values(

@@ -13,8 +13,8 @@ builder (`_list_conditions`), before `LIMIT`. The page, `total`, the flags and
 
 Harness: the ent#715 one — the real router in a small FastAPI app with
 `get_current_user` overridden on the dependency the routes captured — over a
-fresh SQLite file per test built by `init_schema` (the #3059 fixture), so a
-broad read sees only this test's rows. Small explicit limits, never the default.
+fresh test database per test (`db_backend`), so a broad read sees only this
+test's rows. Small explicit limits, never the default.
 
 Related flow: docs/memory/feature-flows/operating-room.md
 """
@@ -36,6 +36,8 @@ _BACKEND = os.path.abspath(
 if _BACKEND not in sys.path:
     sys.path.insert(0, _BACKEND)
 
+from db_harness import db_backend, run, scalar  # noqa: E402,F401
+
 pytestmark = pytest.mark.unit
 
 # Test-local literal, never imported from the service: importing the code's own
@@ -49,20 +51,8 @@ PERSON_PRINCIPALS = [
 
 
 @pytest.fixture()
-def qdb(tmp_path, monkeypatch):
-    """A fresh SQLite file per test: a broad read sees only this test's rows."""
-    db_file = tmp_path / "ent815.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-    import db.connection as conn_mod
-
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-    import sqlite3
-    from db.schema import init_schema
-
-    raw = sqlite3.connect(db_file)
-    init_schema(raw.cursor(), raw)
-    raw.commit()
-    raw.close()
+def qdb(db_backend):  # noqa: F811
+    """A fresh test database per test: a broad read sees only this test's rows."""
     from database import db
 
     return db
@@ -295,21 +285,18 @@ def test_b8_agent_route_excludes_about_a_person_in_sql(qdb, names):
     assert null_rid in got
 
 
-@pytest.mark.parametrize("dialect", ["postgresql", "sqlite"])
-def test_b11_exclusion_compiles_on_both_dialects(dialect):
-    """B11 (dialect parity; CI has no PostgreSQL pytest): the exclusion is the
-    portable `lower(replace(replace(ltrim(coalesce(...)))))` shape on both
-    dialects — the trim set and the two code-point rewrites are plain
-    functions, no dialect branch."""
+def test_b11_exclusion_compiles_to_the_portable_shape():
+    """B11: the exclusion is the portable
+    `lower(replace(replace(ltrim(coalesce(...)))))` shape — the trim set and the
+    two code-point rewrites are plain functions, no dialect branch."""
     from sqlalchemy import and_
-    from sqlalchemy.dialects import postgresql, sqlite
+    from sqlalchemy.dialects import postgresql
     from db.operator_queue import OperatorQueueOperations
 
     conds = OperatorQueueOperations()._list_conditions(
         exclude_request_id_prefixes=("gate-", "workspace-problem-")
     )
-    d = postgresql.dialect() if dialect == "postgresql" else sqlite.dialect()
-    sql = str(and_(*conds).compile(dialect=d))
+    sql = str(and_(*conds).compile(dialect=postgresql.dialect()))
     assert sql.count(
         "lower(replace(replace(ltrim(coalesce(operator_queue.request_id") == 2, sql
 
@@ -407,51 +394,26 @@ def test_b16_total_is_exact_for_legacy_about_a_person_ids(qdb, names, principal)
     assert person["total"] == 1 + len(legacy)
 
 
-def _glibc_lower(value):
-    """PostgreSQL's `lower` on a UTF-8, non-Turkic database: glibc `towlower`,
-    a simple per-character mapping. U+0130 becomes a bare `i` (Python gives
-    `i` + U+0307); any other character takes its one-character Python
-    `.lower()`, and a character whose `.lower()` is longer stays as it is."""
-    if value is None:
-        return None
-    out = []
-    for ch in str(value):
-        if ch == "\u0130":
-            out.append("i")
-            continue
-        low = ch.lower()
-        out.append(low if len(low) == 1 else ch)
-    return "".join(out)
-
-
 @pytest.fixture()
 def sql_lower(request, qdb):
-    """`sqlite`: SQLite's built-in, ASCII-only `lower` (what CI runs).
-    `glibc`: every connection the route's engine opens gets `lower` replaced
-    by `_glibc_lower`, so the PostgreSQL behaviour the U+0130 rewrite exists
-    for runs here too. The listener is removed and the engine disposed
-    afterwards, so no other test inherits it under pytest-randomly."""
-    if request.param == "sqlite":
-        yield request.param
-        return
-    from sqlalchemy import event
-    from db.engine import get_engine
+    """`native`: the test database's own `lower`, whose U+0130 mapping depends
+    on the server's locale.
+    `glibc`: an unqualified `lower` resolves to a `public.lower` that maps
+    U+0130 to a bare `i` (PostgreSQL on a UTF-8, non-Turkic glibc locale), so the
+    behaviour the U+0130 rewrite exists for runs whatever the server's locale.
+    Both live in this test's own database, which the next test replaces."""
+    if request.param == "glibc":
+        from db.engine import get_engine
 
-    engine = get_engine()
-
-    def _install(dbapi_conn, _record):
-        dbapi_conn.create_function("lower", 1, _glibc_lower, deterministic=True)
-
-    event.listen(engine, "connect", _install)
-    engine.dispose()
-    try:
-        yield request.param
-    finally:
-        event.remove(engine, "connect", _install)
-        engine.dispose()
+        run("CREATE FUNCTION public.lower(text) RETURNS text LANGUAGE sql IMMUTABLE "
+            "AS $fn$ SELECT pg_catalog.lower(replace($1, '\u0130', 'i')) $fn$")
+        name = scalar("SELECT current_database()")
+        run(f'ALTER DATABASE "{name}" SET search_path = public, pg_catalog')
+        get_engine().dispose()
+    yield request.param
 
 
-@pytest.mark.parametrize("sql_lower", ["sqlite", "glibc"], indirect=True)
+@pytest.mark.parametrize("sql_lower", ["native", "glibc"], indirect=True)
 @pytest.mark.parametrize("principal", MACHINE_KEYS)
 def test_b17_a_dotted_capital_i_is_not_an_about_a_person_match(
         qdb, names, principal, sql_lower):
@@ -459,7 +421,7 @@ def test_b17_a_dotted_capital_i_is_not_an_about_a_person_match(
     so `portal-\u0130nbox-collision-…` is NOT about a person and a machine
     receives it. PostgreSQL's glibc `lower` gives a bare `i`, which would match
     — the SQL rewrites U+0130 to Python's two code points first, so the row is
-    kept on both. SQLite's own `lower` is ASCII-only and keeps it with or
+    kept on both. A server whose `lower` leaves U+0130 alone keeps it with or
     without the rewrite, so the `glibc` case is the one that can go red."""
     me = names("me")
     kept = _seed(qdb, me, rid="portal-\u0130nbox-collision-x")

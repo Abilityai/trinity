@@ -20,6 +20,7 @@ Pinned here:
 from __future__ import annotations
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 from pydantic import ValidationError
 
 from unit.test_ent387_room_budget_defaults import _mk_room, _row, allow_all, rooms_db  # noqa: F401

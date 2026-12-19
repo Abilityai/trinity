@@ -3,8 +3,7 @@
 Covers the portal base-URL resolver (explicit override wins; else falls back to
 the OSS ``public_chat_url``; default = public behavior), exposure-mode
 read/normalize, and the setter's validation (mode whitelist, absolute-URL check,
-clear-to-fallback). Runs against a throwaway sqlite seeded with the OSS
-``system_settings`` table. The entitlement gate lives at the router, so this
+clear-to-fallback). Runs against a fresh PostgreSQL schema (``db_backend``). The entitlement gate lives at the router, so this
 needs no entitlement wiring.
 
 PATCHING RULE (ent#356) — see ``_services_module`` below for the measurements.
@@ -27,6 +26,7 @@ suite reproduces it; every small selection passes.
 from __future__ import annotations
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 
 def _services_module(name: str):
@@ -87,19 +87,10 @@ def _pin_container_state(monkeypatch):
 
 
 @pytest.fixture()
-def portal_db(tmp_path, monkeypatch):
-    """Fresh sqlite with the OSS system_settings table."""
-    db_file = tmp_path / "trinity-portal.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
+def portal_db(db_backend, monkeypatch):
+    """Fresh PostgreSQL schema; no PUBLIC_CHAT_URL in the environment."""
     monkeypatch.delenv("PUBLIC_CHAT_URL", raising=False)
-
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
-    from db.engine import get_engine
-    from db.tables import metadata as oss_metadata, system_settings
-    oss_metadata.create_all(get_engine(), tables=[system_settings])
-    yield str(db_file)
+    yield db_backend
 
 
 def _set(key, value):
@@ -172,31 +163,10 @@ def test_unconfigured_resolves_empty(portal_db):
 # ---------------------------------------------------------------------------
 
 @pytest.fixture()
-def roster_db(tmp_path, monkeypatch):
-    """Fresh sqlite with agent_sharing + agent_ownership + users, seeded."""
-    db_file = tmp_path / "trinity-roster.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
+def roster_db(db_backend):
+    """Fresh PostgreSQL schema, seeded with users, agent_ownership and agent_sharing."""
     from db.engine import get_engine
-    from db.tables import metadata as m, agent_sharing, agent_ownership, users, system_settings
-    # ent#356: `system_settings` too. `get_roster` does a function-local
-    # `from services import tts_service` for its voice check, which reads
-    # settings — under the enterprise conftest that table already existed.
-    m.create_all(get_engine(), tables=[agent_sharing, agent_ownership, users, system_settings])
-
-    # #150: the portal-chat path persists every turn through a session (#78), so
-    # the private enterprise_portal_{sessions,messages} tables must exist for any
-    # test that reaches portal_chat — register_enterprise() creates them in prod
-    # via this same init. (history_db layers seeds on top; this makes the tables
-    # unconditionally present, matching production.)
-    from conftest import ensure_schema_tables
-    # #2582: `portal_documents` now filters the caller's dismissals, so the
-    # table it reads has to exist here too.
-    ensure_schema_tables("enterprise_portal_sessions", "enterprise_portal_messages",
-                         "enterprise_client_blocks", "portal_file_dismissals")
+    from db.tables import agent_sharing, agent_ownership, users
 
     from sqlalchemy import insert
     with get_engine().begin() as conn:
@@ -222,7 +192,7 @@ def roster_db(tmp_path, monkeypatch):
         conn.execute(insert(agent_sharing).values(
             agent_name="atlas", shared_with_email="carol@example.com", shared_by_id=1,
             created_at="t"))
-    yield str(db_file)
+    yield db_backend
 
 
 def test_roster_filters_deleted_and_system(roster_db):
@@ -605,25 +575,12 @@ def test_agent_briefing_returns_through_the_belt():
 # ---------------------------------------------------------------------------
 
 @pytest.fixture()
-def signin_db(tmp_path, monkeypatch):
-    """Roster tables + email_login_codes, seeded with a share to bob."""
-    db_file = tmp_path / "trinity-signin.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
+def signin_db(db_backend, monkeypatch):
+    """Fresh PostgreSQL schema, seeded with a share to bob."""
     monkeypatch.setenv("SECRET_KEY", "test-secret-key-for-portal-session")
 
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
     from db.engine import get_engine
-    from db.tables import metadata as m, agent_sharing, agent_ownership, users, email_login_codes
-    m.create_all(get_engine(), tables=[agent_sharing, agent_ownership, users, email_login_codes])
-    # ent#281: sign-in consults the block table, so the module's own schema must
-    # exist here exactly as it does in production (`register()` creates it).
-    from conftest import ensure_schema_tables
-    # #2582: `portal_documents` now filters the caller's dismissals, so the
-    # table it reads has to exist here too.
-    ensure_schema_tables("enterprise_portal_sessions", "enterprise_portal_messages",
-                         "enterprise_client_blocks", "portal_file_dismissals")
+    from db.tables import agent_sharing, agent_ownership
 
     from sqlalchemy import insert
     with get_engine().begin() as conn:
@@ -631,7 +588,7 @@ def signin_db(tmp_path, monkeypatch):
             agent_name="atlas", owner_id=1, created_at="t", is_system=0, deleted_at=None))
         conn.execute(insert(agent_sharing).values(
             agent_name="atlas", shared_with_email="bob@example.com", shared_by_id=1, created_at="t"))
-    yield str(db_file)
+    yield db_backend
 
 
 def test_portal_token_roundtrip_and_fence(signin_db):
@@ -963,12 +920,7 @@ def test_image_media_type():
 
 @pytest.fixture()
 def history_db(roster_db):
-    """roster_db + the private enterprise_portal_messages table."""
-    from conftest import ensure_schema_tables
-    # #2582: `portal_documents` now filters the caller's dismissals, so the
-    # table it reads has to exist here too.
-    ensure_schema_tables("enterprise_portal_sessions", "enterprise_portal_messages",
-                         "enterprise_client_blocks", "portal_file_dismissals")
+    """roster_db; the portal session and message tables are part of the full schema."""
     yield roster_db
 
 
@@ -1221,11 +1173,8 @@ def test_a_failed_turn_still_titles_the_thread(history_db):
 
 @pytest.fixture()
 def memory_db(history_db):
-    """history_db + the OSS public_user_memory tables (MEM-001 read path, and
-    the write history the one agent-notes writer records into)."""
-    from db.engine import get_engine
-    from db.tables import metadata as m, public_user_memory, public_user_memory_writes
-    m.create_all(get_engine(), tables=[public_user_memory, public_user_memory_writes])
+    """history_db; the public_user_memory tables (MEM-001 read path, and the
+    write history the one agent-notes writer records into) are part of the full schema."""
     yield history_db
 
 

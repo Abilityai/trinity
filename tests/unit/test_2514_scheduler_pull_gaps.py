@@ -13,15 +13,14 @@
 2. The dispatch breaker on the pull path. An open breaker must refuse the turn
    BEFORE the persistent-queue branch, so nothing is enqueued.
 
-The scheduler half drives the REAL `SchedulerDatabase` over a SQLite file
-built from the backend's own `schedule_executions` DDL, so the CAS columns are
-the real ones.
+The scheduler half drives the REAL `SchedulerDatabase` over the harness
+PostgreSQL database with the backend's own schema, so the CAS columns are the
+real ones.
 """
 from __future__ import annotations
 
 import asyncio
 import os
-import sqlite3
 import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -38,6 +37,8 @@ if str(_REPO) not in sys.path:
 os.environ.setdefault("REDIS_URL", "redis://test:test@redis:6379")
 os.environ.setdefault("REDIS_PASSWORD", "test")
 os.environ.setdefault("REDIS_BACKEND_PASSWORD", "test")
+
+from db_harness import db_backend, run  # noqa: E402,F401
 
 pytestmark = pytest.mark.unit
 
@@ -58,32 +59,30 @@ def _await(coro):
 # ---------------------------------------------------------------------------
 
 
-def _make_db(tmp_path, *, status, claim_token=None):
-    from db.schema import TABLES
+def _make_db(*, status, claim_token=None):
+    """Seed the one execution row; `db_backend` already points DATABASE_URL at
+    a fresh harness database, which `SchedulerDatabase` reads."""
     import src.scheduler.database as scheduler_database
 
-    path = tmp_path / "trinity.db"
-    conn = sqlite3.connect(path)
-    conn.execute(TABLES["schedule_executions"])
-    conn.execute(
+    run(
         "INSERT INTO schedule_executions (id, schedule_id, agent_name, status, "
         "started_at, message, triggered_by, claim_token) "
-        "VALUES (?, 'sched-1', ?, ?, '2026-10-02T10:00:00Z', 'm', 'schedule', ?)",
-        (EXEC_ID, PILOT, status, claim_token),
+        "VALUES (:id, 'sched-1', :a, :st, '2026-10-02T10:00:00Z', 'm', 'schedule', :ct)",
+        id=EXEC_ID, a=PILOT, st=status, ct=claim_token,
     )
-    conn.commit()
-    conn.close()
-    return path, scheduler_database.SchedulerDatabase(str(path))
+    return None, scheduler_database.SchedulerDatabase()
 
 
-def _status(path):
-    conn = sqlite3.connect(path)
-    try:
-        return conn.execute(
-            "SELECT status, error FROM schedule_executions WHERE id = ?", (EXEC_ID,)
+def _status(_path=None):
+    from sqlalchemy import text
+
+    from db.engine import get_engine
+
+    with get_engine().connect() as conn:
+        row = conn.execute(
+            text("SELECT status, error FROM schedule_executions WHERE id = :id"), {"id": EXEC_ID}
         ).fetchone()
-    finally:
-        conn.close()
+    return tuple(row) if row is not None else None
 
 
 def _run_dispatch_error(db):
@@ -116,10 +115,10 @@ def _run_dispatch_error(db):
 
 
 class TestDispatchErrorPath:
-    def test_queued_row_gets_the_poll_and_no_completion(self, tmp_path):
+    def test_queued_row_gets_the_poll_and_no_completion(self, db_backend):
         """The reported defect: a row the backend already queued must be polled
         to its real terminal, not announced complete as `queued`."""
-        path, db = _make_db(tmp_path, status="queued")
+        path, db = _make_db(status="queued")
         svc, poll = _run_dispatch_error(db)
 
         assert _status(path)[0] == "queued"
@@ -127,20 +126,20 @@ class TestDispatchErrorPath:
         assert poll.await_args.kwargs["execution_id"] == EXEC_ID
         assert poll.await_args.kwargs["timeout_seconds"] == 600
 
-    def test_claimed_running_row_is_not_failed(self, tmp_path):
+    def test_claimed_running_row_is_not_failed(self, db_backend):
         """A row a pull worker claimed is owned by that worker: writing FAILED
         under it would make its result CAS lose and record a finished run as a
         failure."""
-        path, db = _make_db(tmp_path, status="running", claim_token="tok-1")
+        path, db = _make_db(status="running", claim_token="tok-1")
         svc, poll = _run_dispatch_error(db)
 
         assert _status(path)[0] == "running"
         poll.assert_awaited_once()
 
-    def test_unclaimed_running_row_is_still_failed(self, tmp_path):
+    def test_unclaimed_running_row_is_still_failed(self, db_backend):
         """Push path, unchanged: nothing else owns the row, so it is FAILED
         with the dispatch error and nothing polls it."""
-        path, db = _make_db(tmp_path, status="running")
+        path, db = _make_db(status="running")
         svc, poll = _run_dispatch_error(db)
 
         status, error = _status(path)
@@ -148,21 +147,18 @@ class TestDispatchErrorPath:
         assert "timed out after 30s" in error
         poll.assert_not_awaited()
 
-    def test_finalized_row_is_left_alone(self, tmp_path):
-        path, db = _make_db(tmp_path, status="success")
+    def test_finalized_row_is_left_alone(self, db_backend):
+        path, db = _make_db(status="success")
         svc, poll = _run_dispatch_error(db)
 
         assert _status(path) == ("success", None)
         poll.assert_not_awaited()
 
-    def test_a_row_that_is_gone_is_neither_written_nor_polled(self, tmp_path):
+    def test_a_row_that_is_gone_is_neither_written_nor_polled(self, db_backend):
         """The row was deleted between the dispatch and its failure: there is
         nothing to mark FAILED and nothing for a poll to follow."""
-        path, db = _make_db(tmp_path, status="running")
-        conn = sqlite3.connect(path)
-        conn.execute("DELETE FROM schedule_executions WHERE id = ?", (EXEC_ID,))
-        conn.commit()
-        conn.close()
+        path, db = _make_db(status="running")
+        run("DELETE FROM schedule_executions WHERE id = :id", id=EXEC_ID)
         db.update_execution_status = MagicMock(wraps=db.update_execution_status)
 
         svc, poll = _run_dispatch_error(db)
@@ -172,24 +168,24 @@ class TestDispatchErrorPath:
 
 
 class TestFailedWriteIsACas:
-    def test_require_unclaimed_refuses_a_claimed_row(self, tmp_path):
-        path, db = _make_db(tmp_path, status="running", claim_token="tok-1")
+    def test_require_unclaimed_refuses_a_claimed_row(self, db_backend):
+        path, db = _make_db(status="running", claim_token="tok-1")
         assert db.update_execution_status(
             EXEC_ID, "failed", error="x", expected_status="running", require_unclaimed=True
         ) is False
         assert _status(path)[0] == "running"
 
-    def test_expected_status_refuses_a_queued_row(self, tmp_path):
+    def test_expected_status_refuses_a_queued_row(self, db_backend):
         """The read-then-write race: the backend queued the row after the
         scheduler read it as `running`."""
-        path, db = _make_db(tmp_path, status="queued")
+        path, db = _make_db(status="queued")
         assert db.update_execution_status(
             EXEC_ID, "failed", error="x", expected_status="running", require_unclaimed=True
         ) is False
         assert _status(path)[0] == "queued"
 
-    def test_unclaimed_running_row_is_written(self, tmp_path):
-        path, db = _make_db(tmp_path, status="running")
+    def test_unclaimed_running_row_is_written(self, db_backend):
+        path, db = _make_db(status="running")
         assert db.update_execution_status(
             EXEC_ID, "failed", error="x", expected_status="running", require_unclaimed=True
         ) is True
@@ -276,7 +272,7 @@ class TestBreakerOnThePullPath:
         assert fake_db.queued == {}
         slots.acquire_slot.assert_not_awaited()
 
-    def test_producer_fails_the_turn_and_never_queues(self, pilot):
+    def test_producer_fails_the_turn_and_never_queues(self, pilot, db_backend):
         """`execute_task` on a pilot with an open breaker: the turn ends FAILED,
         the agent is never called, nothing is queued."""
         import config

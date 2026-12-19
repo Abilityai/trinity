@@ -381,7 +381,7 @@ def test_every_tier_the_runner_can_run_is_declared_for_the_ledger():
     text = _run_full()
     declared = _shell_array(text, "DECLARED_TIERS")
     invoked = set(re.findall(r"^\s*run_tier\s+([a-z-]+)\s", text, re.M))
-    invoked |= set(re.findall(r"^\s*record\s+(standalone|postgres)\s", text, re.M))
+    invoked |= set(re.findall(r"^\s*record\s+(standalone)\s", text, re.M))
     assert set(declared) == invoked, (
         f"DECLARED_TIERS={sorted(declared)} but the runner invokes {sorted(invoked)}"
     )
@@ -409,5 +409,4 @@ def test_a_deselected_tier_is_listed_as_skipped_not_passed():
     which tiers it did not cover, and the verdict must not read as full."""
     text = _run_full()
     assert 'record_deselected "$_t" "deselected by --tier"' in text
-    assert 'record_deselected postgres "deselected by --no-pg"' in text
     assert "not a full-suite result" in text

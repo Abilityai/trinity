@@ -19,6 +19,7 @@ Pinned here:
 from __future__ import annotations
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 from models import User
 
@@ -26,24 +27,9 @@ pytestmark = pytest.mark.unit
 
 
 @pytest.fixture()
-def share_db(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-share-837.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
+def share_db(db_backend):
     from db.engine import get_engine
-    from db.tables import (
-        metadata as m, access_requests, agent_canvases, agent_canvas_shares,
-        agent_ownership, agent_sharing, users, schedule_executions,
-    )
-    # Every share here is created with an explicit scope, so the metadata shape
-    # is enough (ent#554 needs the real DDL only to prove a column default).
-    m.create_all(get_engine(), tables=[
-        access_requests, agent_canvases, agent_canvas_shares, agent_ownership,
-        agent_sharing, users, schedule_executions,
-    ])
+    from db.tables import agent_ownership, users
 
     from sqlalchemy import insert
     with get_engine().begin() as conn:

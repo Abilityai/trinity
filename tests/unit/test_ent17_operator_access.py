@@ -3,11 +3,12 @@
 `get_agent_operator_access` resolves each `agent_sharing` allow-list email
 against `users`: a row that resolves is an *active operator* (role/last-active
 surfaced); an unresolved email is a *pending* invite. Verified against the real
-engine (the unit conftest's initialized sqlite) so it exercises the actual
-outer-join read path. Uses `ent17_`-prefixed names so it can't collide with
-other tests sharing the per-process DB.
+engine (a fresh PostgreSQL schema from `db_backend`) so it exercises the actual
+outer-join read path.
 """
 from __future__ import annotations
+
+from db_harness import db_backend  # noqa: F401
 
 
 def _engine():
@@ -33,7 +34,7 @@ def _share(conn, *, agent, email, by_id):
     ))
 
 
-def test_operator_access_classifies_active_vs_pending():
+def test_operator_access_classifies_active_vs_pending(db_backend):
     from database import db
     from db.tables import users
 
@@ -69,6 +70,6 @@ def test_operator_access_classifies_active_vs_pending():
     assert pending["last_active"] is None
 
 
-def test_operator_access_empty_for_unshared_agent():
+def test_operator_access_empty_for_unshared_agent(db_backend):
     from database import db
     assert db.get_agent_operator_access("ent17_nobody_here") == []

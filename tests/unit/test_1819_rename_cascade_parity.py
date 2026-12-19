@@ -38,40 +38,50 @@ _TESTS = Path(__file__).resolve().parent.parent
 if str(_TESTS) not in sys.path:
     sys.path.insert(0, str(_TESTS))
 
+from db_harness import db_backend  # noqa: E402,F401
+
 OLD = "rename-probe-old"
 NEW = "rename-probe-new"
 
 
 @pytest.fixture
-def sqlite_db(tmp_path, monkeypatch):
-    """Real production schema on a throwaway SQLite file."""
-    try:
-        from db.engine import dispose_engines
-        from db_harness import bootstrap_schema
-    except ImportError:  # pragma: no cover - backend venv required
-        pytest.skip("backend venv required")
-    monkeypatch.setenv("TRINITY_DB_PATH", str(tmp_path / "trinity.db"))
-    monkeypatch.delenv("DATABASE_URL", raising=False)
-    dispose_engines()
-    bootstrap_schema()
+def fresh_db(db_backend):
+    """Real production schema on a fresh harness PostgreSQL database."""
     yield
-    dispose_engines()
 
 
 def _columns(conn, table: str) -> dict:
     from sqlalchemy import text
 
-    rows = conn.execute(text(f"PRAGMA table_info({table})")).all()
+    rows = conn.execute(
+        text(
+            "SELECT c.column_name, c.data_type, c.is_nullable = 'NO', c.column_default, "
+            "  EXISTS (SELECT 1 FROM information_schema.table_constraints tc "
+            "          JOIN information_schema.key_column_usage k "
+            "            ON k.constraint_name = tc.constraint_name "
+            "           AND k.table_schema = tc.table_schema "
+            "         WHERE tc.table_schema = 'public' AND tc.table_name = c.table_name "
+            "           AND tc.constraint_type = 'PRIMARY KEY' "
+            "           AND k.column_name = c.column_name) "
+            "FROM information_schema.columns c "
+            "WHERE c.table_schema = 'public' AND c.table_name = :t"
+        ),
+        {"t": table},
+    ).all()
     # name -> (type, notnull, default, pk)
-    return {r[1]: (r[2] or "", r[3], r[4], r[5]) for r in rows}
+    return {r[0]: (r[1] or "", r[2], r[3], r[4]) for r in rows}
 
 
 def _placeholder(coltype: str, name: str) -> object:
     t = (coltype or "").upper()
     if "INT" in t:
         return 1
-    if "REAL" in t or "FLOA" in t or "DOUB" in t or "NUMERIC" in t:
+    if "REAL" in t or "DOUBLE" in t or "NUMERIC" in t:
         return 1.0
+    if t == "BOOLEAN":
+        return True
+    if "JSON" in t:
+        return "{}"
     # A timestamp-ish TEXT column with NOT NULL is common; any string works
     # since nothing here parses it.
     return f"seed-{name}"
@@ -117,20 +127,23 @@ def _seed_row(conn, table: str, agent_column: str, extra_filter: str | None = No
             # `test_scope_filtered_keys_narrow_deliberately` covers the rows the
             # filters intentionally leave alone.
             values[name] = required[name]
-        elif pk and "INT" in (coltype or "").upper():
-            continue  # let AUTOINCREMENT assign
-        elif notnull and default is None:
+        elif default is not None:
+            continue  # SERIAL / column default assigns it
+        elif notnull or pk:
             values[name] = _placeholder(coltype, name)
     collist = ", ".join(values)
     binds = ", ".join(f":{c}" for c in values)
     try:
-        conn.execute(text(f"INSERT INTO {table} ({collist}) VALUES ({binds})"), values)
+        # A failed INSERT aborts a PostgreSQL transaction; the savepoint keeps
+        # the other seeds alive.
+        with conn.begin_nested():
+            conn.execute(text(f"INSERT INTO {table} ({collist}) VALUES ({binds})"), values)
         return True
     except Exception:
         return False
 
 
-def test_rename_rekeys_every_registered_table(sqlite_db):
+def test_rename_rekeys_every_registered_table(fresh_db):
     """Seed one row per AGENT_REFS entry, rename, assert none stay behind."""
     from sqlalchemy import text
 
@@ -186,7 +199,7 @@ def test_rename_rekeys_every_registered_table(sqlite_db):
     )
 
 
-def test_session_history_specifically_follows_the_rename(sqlite_db):
+def test_session_history_specifically_follows_the_rename(fresh_db):
     """The reported symptom, pinned on its own.
 
     A generic sweep can drift (a table that stops being seedable quietly leaves
@@ -269,7 +282,7 @@ def test_rename_does_not_maintain_its_own_table_list():
     )
 
 
-def test_scope_filtered_keys_narrow_deliberately(sqlite_db):
+def test_scope_filtered_keys_narrow_deliberately(fresh_db):
     """A behaviour change worth stating, not discovering later.
 
     The old hand-written rename re-keyed EVERY `mcp_api_keys` row carrying the

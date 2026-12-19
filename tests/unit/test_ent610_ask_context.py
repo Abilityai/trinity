@@ -20,7 +20,7 @@ addressed to — a NEW read a portal token can reach, so every field is gated:
 * 404 is uniform for missing / not-mine / off-roster / invisible kind
   (Invariant #8); an unreadable roster is 503, never an empty context.
 
-Harness: a real SQLite built by `init_schema` (the ent#428/#3059 one).
+Harness: the harness database with the full schema (`db_harness.db_backend`).
 """
 from __future__ import annotations
 
@@ -29,6 +29,8 @@ import uuid
 
 import pytest
 
+from db_harness import db_backend  # noqa: F401
+
 pytestmark = pytest.mark.unit
 
 AGENT = "billing"
@@ -36,24 +38,13 @@ OTHER_AGENT = "scout"
 
 
 @pytest.fixture()
-def ctx_db(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-ent610-ctx.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-    import sqlite3
-    from db.schema import init_schema
-    raw = sqlite3.connect(db_file)
-    init_schema(raw.cursor(), raw)
-    raw.commit()
-    raw.close()
+def ctx_db(db_backend):
     from db.engine import get_engine
     yield get_engine()
 
 
 @pytest.fixture()
 def email():
-    # The engine is cached at first use — a unique viewer per test keeps rows apart.
     return f"client-{uuid.uuid4().hex[:8]}@example.com"
 
 

@@ -137,6 +137,24 @@ jobs:
     needs: discover
     if: needs.discover.outputs.has_prs == 'true'
     runs-on: ubuntu-latest
+    # #4175: the unit tier runs on PostgreSQL only; each test process creates
+    # its own databases on this server (tests/pg_test_target.py).
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: trinity
+          POSTGRES_PASSWORD: trinity_ci
+          POSTGRES_DB: trinity_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U trinity -d trinity_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_POSTGRES_URL: "postgresql://trinity:trinity_ci@localhost:5432/trinity_ci"
     # #2462: this job had `timeout-minutes: 25` while running SIX full unit
     # suites (three seeds x base and head). One suite was ~15 minutes, so a leg
     # needed ~90 minutes of a 25-minute budget and every leg for a mergeable PR

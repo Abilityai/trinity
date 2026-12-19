@@ -13,18 +13,12 @@ on write but 200 on read.
 from __future__ import annotations
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 
 @pytest.fixture()
-def eval_db(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-eval.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-    from db.engine import get_engine
-    from db.tables import metadata as m, agent_evaluations, schedule_executions
-    m.create_all(get_engine(), tables=[agent_evaluations, schedule_executions])
-    yield str(db_file)
+def eval_db(db_backend):
+    yield
 
 
 # --- db layer ----------------------------------------------------------------

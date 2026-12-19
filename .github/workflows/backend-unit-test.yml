@@ -94,6 +94,24 @@ jobs:
     # Per-PR diff job — no base/head exists on a push, so skip there.
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
+    # #4175: the unit tier runs on PostgreSQL only; each test process creates
+    # its own databases on this server (tests/pg_test_target.py).
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: trinity
+          POSTGRES_PASSWORD: trinity_ci
+          POSTGRES_DB: trinity_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U trinity -d trinity_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_POSTGRES_URL: "postgresql://trinity:trinity_ci@localhost:5432/trinity_ci"
     # The suite runs ~7-8 min on a normal runner, but GitHub's shared runners
     # vary ~2-2.5x; a slow one was hitting the old 15-min cap at ~78% done and
     # getting killed (a spurious red — the tests were all passing). 25 gave real
@@ -370,6 +388,24 @@ jobs:
     needs: baseline
     if: github.event_name != 'push' && needs.baseline.outputs.found != 'true'
     runs-on: ubuntu-latest
+    # #4175: the unit tier runs on PostgreSQL only; each test process creates
+    # its own databases on this server (tests/pg_test_target.py).
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: trinity
+          POSTGRES_PASSWORD: trinity_ci
+          POSTGRES_DB: trinity_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U trinity -d trinity_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_POSTGRES_URL: "postgresql://trinity:trinity_ci@localhost:5432/trinity_ci"
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
@@ -477,6 +513,24 @@ jobs:
     # would surface order-dependent failures as the PR's own regressions.
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    # #4175: the unit tier runs on PostgreSQL only; each test process creates
+    # its own databases on this server (tests/pg_test_target.py).
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: trinity
+          POSTGRES_PASSWORD: trinity_ci
+          POSTGRES_DB: trinity_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U trinity -d trinity_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_POSTGRES_URL: "postgresql://trinity:trinity_ci@localhost:5432/trinity_ci"
     # Same suite, same runner variance, same reasoning as the matrix job above
     # (2026-08-25: 25 -> 45).
     timeout-minutes: 45

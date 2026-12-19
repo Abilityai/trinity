@@ -13,11 +13,12 @@ property worth testing hardest: a portal-token session must keep seeing exactly
 what was shared with it, or the rename would have handed clients agents nobody
 gave them.
 
-Runs against a throwaway sqlite seeded with the OSS tables the queries read.
+Runs against the PostgreSQL test harness, seeded with the rows the queries read.
 """
 from __future__ import annotations
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 
 @pytest.fixture(autouse=True)
@@ -51,25 +52,10 @@ def _pin_container_state(monkeypatch):
 
 
 @pytest.fixture()
-def roster_db(tmp_path, monkeypatch):
-    """Fresh sqlite with the OSS tables the roster joins over."""
-    db_file = tmp_path / "trinity-roster.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
+def roster_db(db_backend):
+    """A fresh harness database with the OSS tables the roster joins over."""
     from db.engine import get_engine
-    from db.tables import (
-        metadata as oss_metadata, agent_ownership, agent_sharing, system_settings, users,
-    )
-    # `system_settings` too: `get_roster` does a function-local
-    # `from services import tts_service` for its voice check, so the module
-    # attribute cannot be monkeypatched from here and the real settings read
-    # runs against this database.
-    oss_metadata.create_all(
-        get_engine(), tables=[users, agent_ownership, agent_sharing, system_settings]
-    )
+
     yield get_engine()
 
 
