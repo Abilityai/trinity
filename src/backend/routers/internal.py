@@ -524,12 +524,14 @@ async def execute_task_internal(
                 "execution_id": request.execution_id,
             })
         # trinity-enterprise#1022: the seat's retrieval memory for this run's
-        # prompt — awaited first, then threaded into the block.
+        # prompt — awaited first, then threaded into the block — read from the
+        # scope the stamped row is remembered in.
         try:
             from services import memory_service
-            seat_retrieved = await memory_service.recall(
-                request.agent_name, request.deliver_to_workspace_email, request.message,
-            )
+            seat_row = await asyncio.to_thread(db.get_execution, request.execution_id) \
+                if request.execution_id else None
+            seat_retrieved = await memory_service.recall_for_turn(seat_row, request.message) \
+                if seat_row is not None else ()
         except Exception as e:  # noqa: BLE001 — never block a scheduled run on memory
             logger.debug("[ent#1022] seat recall skipped: %s", e)
             seat_retrieved = ()

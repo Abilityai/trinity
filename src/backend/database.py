@@ -2081,9 +2081,12 @@ class DatabaseManager:
         """The running row that set that depth, for a refusal to name (#4357)."""
         return self._schedule_ops.get_deepest_running_chain_row(agent_name)
 
-    def get_running_turn_attribution(self, agent_name: str):
-        """Who each of the agent's running turns is for (trinity-enterprise#926)."""
-        return self._schedule_ops.get_running_turn_attribution(agent_name)
+    def get_running_turn_attribution(self, agent_name: str, since: Optional[str] = None):
+        """Who each of the agent's running turns is for (trinity-enterprise#926);
+        with ``since``, also the turns that ended at or after that instant."""
+        if since is None:
+            return self._schedule_ops.get_running_turn_attribution(agent_name)
+        return self._schedule_ops.get_running_turn_attribution(agent_name, since=since)
 
     def create_schedule_execution(
         self,

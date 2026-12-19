@@ -779,7 +779,7 @@
         "workspace",
         "rooms"
       ],
-      "description": "The edition-agnostic half of a room holding more than one person, over a real SQLite built from the platform DDL: a person seated mid-conversation reads from their join point (visible_from_seq, incremental reads too) until a backscroll grant moves the floor to 0; seat_person refuses an agent; a person who left gets the uniform 404 on read and post and the room drops out of their list, the roster keeps who left and the room says so, and they can be seated again; a moderator cannot strand other people; an agent cannot leave; a non-member gets the 404; the payload names the reader (you) and offers seating (can_seat_people) only to a platform moderator of an open room on an entitled install, never to a collaborator or an outside-client moderator; the turn prompt names two or more people present and the collaborator's limits, a departed person is not counted, and a seated colleague keeps the room internal; an @mention of a seated person becomes a tag, never a wake, and a mention that cannot be tagged never fails the message."
+      "description": "The edition-agnostic half of a room holding more than one person, over a real SQLite built from the platform DDL: a person seated mid-conversation reads from their join point (visible_from_seq, incremental reads too) until a backscroll grant moves the floor to 0; seat_person refuses an agent; a person who left gets the uniform 404 on read and post and the room drops out of their list, the roster keeps who left and the room says so, and they can be seated again; a moderator cannot strand other people; an agent cannot leave; a non-member gets the 404; the payload names the reader (you) and offers seating (can_seat_people) only to a platform moderator of an open room on an entitled install, never to a collaborator or an outside-client moderator; the turn prompt names two or more people present and the collaborator's limits, a departed person is not counted, and a seated colleague keeps the room internal; on a real wake every line of a post reads as its sender's (further lines carry the transcript margin); an @mention of a seated person becomes a tag, never a wake, and a mention that cannot be tagged never fails the message."
     },
     {
       "file": "../src/frontend/tests/unit/portalRoomPeople.mount.spec.js",
@@ -12162,6 +12162,43 @@
         "schedules"
       ],
       "description": "Mounted Schedules tab: disabling or deleting a schedule another person created asks first and names its creator (\"another person\" when the read names nobody); enabling and the owner's own schedules do not ask; a share holder switches their own schedule through the update route; the Edit form sends enabled only when it changed; the webhook panel says the webhook is off while the schedule is."
+    },
+    {
+      "file": "unit/test_room_transcript_sender_lines.py",
+      "feature": "abilityai/trinity-enterprise#1765",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "unit",
+        "workspace",
+        "rooms",
+        "security"
+      ],
+      "description": "One sender per post in a room's agent transcript (`shared_sessions.service._format_delta`): a post's further lines, on every break `str.splitlines()` honours, start with `TRANSCRIPT_CONTINUATION`, for a platform person, a Workspace client and an agent sender alike, so no line of one post begins as another sender's; a multi-line post keeps every line; single-line posts render byte-identically; the gate card (`_format_card`) is unchanged (no double prefix); the room's name and topic stay on the turn prompt's first line; the two posts a wake always shows stay within the transcript budget when their further lines push them past it (a post past its share keeps its first and last lines around one continuation line naming how many are left out; a post that fits is whole); an AST census over the platform tree pins the modules that read a room's posts (the room service and the mention page)."
+    },
+    {
+      "file": "unit/test_seat_run_decisions_framing.py",
+      "feature": "abilityai/trinity-enterprise#1765",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "unit",
+        "workspace",
+        "security"
+      ],
+      "description": "A run addressed to a seat (ent#637, `schedule_seat_memory.build_seat_caller_prompt`) carries the seat's decisions inside the memory envelope behind the margin, under the platform's own section heading, also when there are no notes; an envelope failure carries no decision text; the autonomy dial's lines stay standing text; the seat's own turn keeps the standing decisions block; a whole-block copy-back of the seat run's block through the MEM-001 write door stores only the notes (with no dial lines in the block); a margined line of the notes that repeats the decisions section's heading stays the notes'; an AST census over the platform tree pins where the decisions text is composed and classifies every caller of `format_user_memory_block` as the person's own turn (standing block) or a run addressed to them (framed, by the literal `decisions_as_reference=True`)."
+    },
+    {
+      "file": "unit/test_memory_scope_follows_turn_tier.py",
+      "feature": "MEM-002",
+      "added": "2026-12-16",
+      "categories": [
+        "backend",
+        "memory",
+        "unit",
+        "security"
+      ],
+      "description": "Retrieval memory's agent scope follows the turn's tier (`memory_service.turn_scope`): only a turn that may set up standing work (the owner, an admin, the owner's schedule, a same-owner agent call) is captured into, recalled from and searches the agent scope; a shared or seated person's Chat-tab / MCP turn and a run of a schedule they created use that person's own scope and never update an agent-scope fact; an agent call naming nobody, a turn whose stamped address and rating disagree (a colleague's schedule addressed to someone else included), and a rating failure use no memory. The agent search door answers a shared person's live turn from their scope and refuses it as ambiguous beside a live owner run; the MEM-001 door judges the named turn and its neighbours by the same rule. `memory_subject.resolve` is unchanged. Every reader asks the same question: the channel router, the seat path, the public link and the Workspace read through `recall_for_turn` exactly what the turn would be written into (the public link and the Workspace followed through the real recall to the prompt composer; the owner's Telegram/WhatsApp DM with a fresh link uses the agent scope, with a 30-day-old link or on Slack it uses none); an AST guard lists every place in `src/backend` and `src/scheduler` that names the store (any `MemoryFactOperations` method, the history log included, the by-scope readers under any alias, by string or as a bare name inside `memory_service`, the two tables by name or in raw SQL) and fails on one outside the reviewed set, with each shape it sees pinned. Claude Code's shared auto-memory follows the same line rated by the row itself (`memory_subject.shared_memory_turn`): on exactly when retrieval gives a schedule-backed row the agent scope, off for a Run now row carrying a shared person, a seated person's schedule, a visitor with the shell, a rating failure; the pull claim carries every column the rating reads, so a door-matched owner turn is on there as on the push wire. The owner's own turns (#4156's owner rows, as real rows) keep both on a default agent, quiet and beside any running turn. A self-task, fan-out or call into another agent the agent's key started uses neither only when a turn that holds the shell but may not set up standing work (a visitor's with `visitor_shell` on, a seated person's) ran on the key's agent during the row's run, also when the row finishes after that turn has ended; a reminder or loop the key set up keeps both whenever it fires. recall_for_turn's database reads (the memory switch, the scope, the facts) run in a thread, off the event loop (#4674), memory on and off. A workflow step, an approved action and a voice turn use no shared memory, and the rating line answers for each (an unconfirmed step and a seated decider's approval stay out of the agent scope even with the whose-memory table widened)."
     }
   ]
 }
