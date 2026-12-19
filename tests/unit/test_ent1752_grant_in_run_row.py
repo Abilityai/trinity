@@ -180,6 +180,39 @@ def test_a_run_over_a_sign_in_is_not_the_persons_own_conversation():
 
 
 # ---------------------------------------------------------------------------
+# Shared memory: a row an agent's key started beside a turn that holds the shell
+# ---------------------------------------------------------------------------
+
+def test_a_signed_in_owners_run_is_not_a_row_the_agents_key_started(world, monkeypatch):
+    """`memory_subject._started_by_a_key_beside_a_shell_turn` asks which agent
+    the row's key belongs to. A sign-in is no agent's key: beside a visitor's
+    turn that holds the shell, the owner's run from an app keeps the agent's
+    shared memory, where a row the agent's own key started loses it. Even a key
+    row that carried the grant as its id does not make it one."""
+    import services.memory_subject as subject
+    import services.turn_tier_service as tier
+    from sqlalchemy import update
+    from db.engine import get_engine
+    from db.tables import mcp_api_keys
+
+    monkeypatch.setattr(tier, "visitor_shell_allowed", lambda _db, _name: True)
+    db.create_task_execution(agent_name=W.FIN, message="hello", triggered_by="mcp")   # a visitor's turn, running
+    own_key = db.create_agent_mcp_api_key(W.FIN, W.OWNER).id
+    mine = dict(source_user_id=world.owner_id, source_user_email=W.OWNER_EMAIL)
+
+    by_key = db.get_execution(run_row(triggered_by="manual", source_mcp_key_id=own_key, **mine))
+    assert subject._started_by_a_key_beside_a_shell_turn(db, by_key) is True, "the control: a key's row is caught"
+    assert subject.shared_memory_turn(by_key).allowed is False
+
+    with get_engine().begin() as conn:
+        conn.execute(update(mcp_api_keys).where(mcp_api_keys.c.id == own_key).values(id=GRANT))
+    signed_in_run = db.get_execution(run_row(**mine))
+    assert signed_in_run.source_mcp_key_id == GRANT
+    assert subject._started_by_a_key_beside_a_shell_turn(db, signed_in_run) is False
+    assert subject.shared_memory_turn(signed_in_run).allowed is True
+
+
+# ---------------------------------------------------------------------------
 # Retry keys
 # ---------------------------------------------------------------------------
 

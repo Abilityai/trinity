@@ -33,6 +33,7 @@ DECIDES = {
     "src/backend/services/dispatch_admission_service.py::_audit_idempotent_replay",
     "src/backend/services/dispatch_admission_service.py::_record_depth_refusal",
     "src/backend/services/idempotency_service.py::caller_principal",
+    "src/backend/services/memory_subject.py::_started_by_a_key_beside_a_shell_turn",
     "src/backend/services/peer_skill_policy.py::audit_in_container_refusal",
     "src/backend/services/peer_skill_policy.py::_audit_refusal",
     "src/backend/services/peer_skill_policy.py::enforce",
