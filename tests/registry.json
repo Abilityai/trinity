@@ -12344,6 +12344,16 @@
         "security"
       ],
       "description": "A suspended account gets nothing through a public link (#5226). The real verify, chat and session routes run over HTTP against a real database. A session minted while the account was active is refused on the next chat message, on open-access and restricted agents, whether or not the agent is shared with it, with the expired-session answer and no access request; intro, history, clear and the execution reads refuse it too. A suspended address that confirms the right code gets the wrong-code answer and a failed attempt, and no session; the code request is unchanged. A failed account lookup answers 503 on every route, confirm included, and counts no attempt. Only the service helper calls db.validate_session (AST walk). Active accounts, addresses with no account, anonymous links and a restricted agent's access request are unchanged. Mutations: a reader left on db.validate_session, the helper's check removed, the confirm check removed or moved after redeeming, the lookup failing open, the check after the gate, other words at confirm, invalid_code or a counted attempt on a failed lookup, and no attempt on a refusal each turn it red."
+    },
+    {
+      "file": "unit/test_5173_guard_backend_restart.py",
+      "feature": "#5173",
+      "added": "2026-12-17",
+      "categories": [
+        "agent",
+        "security"
+      ],
+      "description": "A backend restart does not take the shell from a turn already running (#5173). The turn-tier hook is driven as Claude Code drives it against a real HTTP backend the test stops, starts, slows and cuts off, with the note folder and log in a temp dir (runs anywhere). An owner's turn goes on through a restart after the short wait on the shell, an owner-added MCP tool, an owner-only path and a search, and logs turn_tier_reused locally only; every owner-tier answer with the shell carries over and no other answer leaves a note; any later answer that is not the owner's ends it (share, a visitor with the shell, owner without the shell, 404, 403, a broken body); a busy backend is asked again before a note is used; a note counts only when recent, not from the future, for this run and agent, whole, small, with one name, not a link and not in a linked folder (each with its twin), and a reuse does not extend it; old notes are pruned; the first check of an outage waits for the backend; the full wait is paid once per outage; every kind of no answer (stopped, 503, hung, cut off, name gone, a name lookup that never returns) is bounded with and without a note; a container that cannot ask is refused at once; the words keep the classifier's clause; the registered timeout (90 s) outlasts the longest wait; the hook always leaves with 0 or 2 through os._exit, also with a blocked name lookup in a real subprocess. Mutations: no delete on a later answer, a share writing a note, no age, future, run or agent check, 403 or 5xx misread, a cut-off reply as an answer, no attempt limit, no hard exit, exit codes passed through, no waited mark, the full wait with a note, no retry, a folder or note link followed, a second name or no size cap accepted, no pruning, one text for every verb, no reuse log, a reuse refreshing the note, the 30 s timeout and a bad port waiting each turn it red."
     }
   ]
 }
