@@ -43,7 +43,7 @@
       <template v-else>
         <section v-for="agent in participants" :key="agent" class="space-y-3" :data-testid="`portal-rail-canvas-${agent}`">
           <div v-if="participants.length > 1" class="flex items-center gap-2 min-w-0">
-            <PortalAvatar :name="agent" :size="18" />
+            <PortalAvatar :name="labelFor(agent)" :size="18" />
             <span class="text-[11px] font-semibold uppercase tracking-wide text-gray-400 truncate">{{ agent }}</span>
             <span class="ml-auto text-xs text-gray-400">{{ countLabel(agent) }}</span>
           </div>
@@ -78,6 +78,7 @@ import CanvasPanel from '@/components/canvas/CanvasPanel.vue'
 import PortalAvatar from './PortalAvatar.vue'
 import PortalSkeleton from './PortalSkeleton.vue'
 import { feedView, railEmptyCopy } from './portalRail'
+import { agentLabels, agentLabelOf } from './portalInbox'
 
 const props = defineProps({
   participants: { type: Array, default: () => [] },
@@ -88,6 +89,10 @@ defineEmits(['ask-canvas'])
 
 const feeds = usePortalRailFeedsStore()
 const portal = useClientPortalStore()
+// #5069: an agent's avatar tile takes its display label, like the sidebar
+// and the header (#4518), so one agent draws one tile everywhere.
+const labels = computed(() => agentLabels(portal.agents))
+const labelFor = (name) => agentLabelOf(labels.value, name)
 
 const participants = computed(() => props.participants)
 const view = computed(() => feedView({

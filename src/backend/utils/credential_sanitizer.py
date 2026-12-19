@@ -83,6 +83,27 @@ SENSITIVE_KEY_PATTERNS = [
 # Compiled patterns
 _secret_value_re = [re.compile(p) for p in SECRET_VALUE_PATTERNS]
 
+# trinity-enterprise#1597 (E11, backend half): a key shape this repository does
+# not know, registered at runtime by a module that issues such keys. Validated,
+# so a blank or one-letter prefix cannot redact ordinary text. The agent
+# server's copy reads the same list from its baseline (TRINITY_EXTRA_SECRET_PREFIXES).
+_EXTRA_PREFIX_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{2,31}")
+_extra_secret_re: Dict[str, "re.Pattern[str]"] = {}
+
+
+def register_extra_secret_prefix(prefix: str) -> bool:
+    """Redact ``<prefix><16+ key chars>`` from now on. False when refused."""
+    prefix = (prefix or "").strip()
+    if not _EXTRA_PREFIX_RE.fullmatch(prefix):
+        return False
+    _extra_secret_re[prefix] = re.compile(re.escape(prefix) + r"[A-Za-z0-9_-]{16,}")
+    return True
+
+
+def clear_extra_secret_prefixes() -> None:
+    """Drop every registered prefix (tests)."""
+    _extra_secret_re.clear()
+
 # trinity-enterprise#165: a key that output colouring split. `grep
 # --color=always trinity_mcp` prints `trinity_mcp\x1b[m_<rest of the key>`: the
 # escape sits INSIDE the key, so no pattern above matches the contiguous text
@@ -530,6 +551,8 @@ def sanitize_text(text: str) -> str:
 
     # Replace values matching secret patterns
     for pattern in _secret_value_re:
+        result = pattern.sub(REDACTION_PLACEHOLDER, result)
+    for pattern in tuple(_extra_secret_re.values()):
         result = pattern.sub(REDACTION_PLACEHOLDER, result)
 
     # Redact key=value pairs where key is sensitive.

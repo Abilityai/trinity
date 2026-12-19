@@ -47,9 +47,19 @@ describe('assistant cards: a design to build', () => {
   it('accepts a design with a well-formed id and keeps only what the person is shown', () => {
     const card = validBuild(build({ design: { ...build().design, files: { 'CLAUDE.md': 'x' }, agents: [{ ...build().design.agents[0], files: { a: 'b' } }] } }))
     expect(card.design_id).toBe(DESIGN_ID)
-    expect(card.design.agents[0]).toEqual({ name: 'shop-desk', job: 'Reads the inbox.', credentials: ['MAILBOX_READ_CREDENTIAL'], schedule: { name: 'Morning', cron: '0 8 * * 1-5' }, calls: [] })
+    expect(card.design.agents[0]).toEqual({ name: 'shop-desk', title: '', job: 'Reads the inbox.', credentials: ['MAILBOX_READ_CREDENTIAL'], schedule: { name: 'Morning', cron: '0 8 * * 1-5' }, calls: [] })
     expect(JSON.stringify(card)).not.toContain('CLAUDE.md')
     expect(cardLabel(card)).toBe('Build "Front desk"')
+  })
+
+  it('keeps each agent\'s role title, trimmed and clamped, and an empty one when the design names none (ent#1644)', () => {
+    const titled = validBuild(build({ design: { ...build().design, agents: [{ ...build().design.agents[0], title: '  Front Desk Lead  ' }] } }))
+    expect(titled.design.agents[0].title).toBe('Front Desk Lead')
+    const long = validBuild(build({ design: { ...build().design, agents: [{ ...build().design.agents[0], title: 'x'.repeat(500) }] } }))
+    expect(long.design.agents[0].title).toHaveLength(80)
+    const odd = validBuild(build({ design: { ...build().design, agents: [{ ...build().design.agents[0], title: { html: '<b>' } }] } }))
+    expect(odd.design.agents[0].title).toBe('')
+    expect(validBuild(build()).design.agents[0].title).toBe('')
   })
 
   it('refuses an id that could be a path, and a design with no agents', () => {

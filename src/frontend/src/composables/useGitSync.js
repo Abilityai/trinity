@@ -9,6 +9,8 @@ export function useGitSync(agentRef, agentsStore, showNotification) {
   const hasGitSync = computed(() => true)
 
   const gitStatus = ref(null)
+  // True only while a refresh the person asked for runs (#5238). The poll, and
+  // the reload after a pull or a push, are background work: they show nothing.
   const gitLoading = ref(false)
   const gitSyncing = ref(false)
   const gitPulling = ref(false)
@@ -56,7 +58,6 @@ export function useGitSync(agentRef, agentsStore, showNotification) {
 
   const loadGitStatus = async () => {
     if (!agentRef.value || agentRef.value.status !== 'running' || !hasGitSync.value) return
-    gitLoading.value = true
     // trinity-enterprise#950: the header shows this on every tab, and the page
     // clears it on agent switch and on stop. An answer for a different agent,
     // or one that lands after the agent stopped, is no longer this page's
@@ -69,14 +70,17 @@ export function useGitSync(agentRef, agentsStore, showNotification) {
     } catch (err) {
       console.debug('Failed to load git status:', err)
       if (stillCurrent()) gitStatus.value = null
-    } finally {
-      gitLoading.value = false
     }
   }
 
-  const refreshGitStatus = () => {
+  const refreshGitStatus = async () => {
     gitSyncResult.value = null
-    loadGitStatus()
+    gitLoading.value = true
+    try {
+      await loadGitStatus()
+    } finally {
+      gitLoading.value = false
+    }
   }
 
   /**

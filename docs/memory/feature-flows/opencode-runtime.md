@@ -39,7 +39,14 @@ Architecture: [agent-runtime.md](../architecture/agent-runtime.md#agent-runtimes
    (Abilityai/lilu#652).
 4. **Turn** (`opencode_runtime.py`). Per turn, `_prepare_turn_config` writes a
    0600 `opencode.json` under a per-turn `XDG_CONFIG_HOME`:
-   - the platform prompt in `instructions:` (there is no system-prompt flag);
+   - the platform prompt in `instructions:` (there is no system-prompt flag),
+     as the fixed path `/proc/self/fd/3`: a sealed memfd placed at fd 3 by a
+     no-shell wrapper (`python3 -I -S`), so the path and the bytes are the same
+     on every turn and the provider prompt cache can read them (#5156). The
+     per-turn Execution Context block is not in it: it opens the stdin message
+     inside `<trinity-turn-context>`. Off Linux the text is a file in the turn
+     dir, and a turn whose memfd cannot be sealed is refused (500, turn dir
+     removed);
    - `.mcp.json` translated onto the `mcp:` key (`opencode_mcp.py`);
    - the env-declared provider blocks (`opencode_provider.apply_provider_config`);
    - `.claude/commands/*` and `.claude/skills/*/SKILL.md` as `command.<name>`;
@@ -99,8 +106,14 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
   or custom tool, front matter that is not YAML or JSON, a signed-in account, a
   resumed session that stores allow rules, a command shell block while the shell
   is denied, a file or web address read for the turn while reads or fetches are
-  denied). On a turn that denies a tool, OpenCode takes no snapshots and
-  installs no package from git, and while the shell is denied its git calls get
+  denied). No turn takes OpenCode snapshots (trinity-enterprise#1387: a
+  snapshot hashed and copied every untracked workspace file before the first
+  model call, so the silent window before a turn's first output grew with the
+  workspace), and none asks OpenCode for a session title: the top layer
+  disables OpenCode's `title` agent, whose call ran on a model the owner did
+  not choose and was missing from the turn's reported cost (FR-8e). On a turn
+  that denies a tool, OpenCode installs no package from
+  git, and while the shell is denied its git calls get
   no transport; its file search runs the image's `/usr/bin/rg`. The programs
   OpenCode starts on its own are held only as far as they were checked
   (`PROGRAM_STARTS`, read by hand from the pinned source and not known to be
@@ -152,7 +165,7 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 | Provider auth failure | 503 |
 | Model refused by the provider | 400 |
 | Rate limit | 429 |
-| More steps than `max_turns` | 422 `Task exceeded turn limit:` |
+| The turn needs more model calls than `max_turns` (the step on the limit asks for another, or a step beyond it starts; the process group ends at once, before that call) | 422 `Task exceeded turn limit:` |
 | Timeout, or a silent turn after `OPENCODE_STALL_RETRIES` relaunches | 504 |
 | Pipe dropped | 502 |
 | Empty response (`reasoning_only`, `empty_response`), generic | 500 |
@@ -177,14 +190,34 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 - `tests/unit/test_lilu257_opencode_runtime.py` — parse, errors, stdin delivery, env-delivered controls
 - `tests/unit/test_lilu257_opencode_provider.py` — provider grammar, OpenRouter refusal
 - `tests/unit/test_ent1385_opencode_authority.py` — top layer, refusals, deny-turn settings, the program-start inventory
+- `tests/unit/test_ent1387_opencode_real_binary.py` — the pinned binary itself: a chat, a headless and a playbook turn with their reported tokens and cost, a model that never answers or stops half way (504 inside the budget), no snapshot store anywhere (with a control that finds one when snapshots are on), no session-title call; skipped without the binary, failed instead with `TRINITY_REQUIRE_OPENCODE_BIN=1`
 - `tests/unit/test_lilu257_opencode_mcp_prompt.py` — MCP translation, platform prompt
 - `tests/unit/test_lilu257_opencode_backend_registration.py`, `test_lilu257_runtime_seam_hygiene.py`
 - `tests/unit/test_lilu659_opencode_part_and_images.py` — images capability
 - `tests/unit/test_lilu652_opencode_platform_default.py` — `_default_model_for` and the settings resolution
 - `tests/unit/test_runtime_capabilities_matrix.py`, `test_2796_dispatch_model_validation.py`
 
+## Choosing OpenCode for a new agent (trinity-enterprise#1383)
+
+A template's `runtime:` block is no longer the only way in. `services/runtime_catalog.py` answers, for every create path, which runtime a create gets and whether this instance can run it.
+
+| Step | Where | What happens |
+|------|-------|--------------|
+| Request | `POST /api/agents` (`AgentConfig.runtime`, `runtime_model`), MCP `create_agent`, a system manifest member's `runtime` / `runtime_model` | The field is unset unless the caller chose |
+| Template | `crud._apply_template_runtime` | A declared `runtime.type` overrides the request and marks the config as template-declared |
+| Default | `crud._check_runtime` → `runtime_catalog.get_default_runtime()` | Still unset → the admin's `default_agent_runtime`, else `claude-code` |
+| Readiness | `runtime_catalog.require_ready` | OpenCode not declared by the template, and no platform key for the model's provider → `400 runtime_not_configured`, before anything is reserved |
+
+The catalog is read by `GET /api/agents/runtimes` (MCP `list_runtimes`) and by `GET /api/settings/opencode-provider` (`ready`, `reason`, `fix`, `effective_model`). The admin routes are `PUT /api/settings/agent-defaults/runtime`, `PUT /api/settings/opencode-provider/default-model` and `POST /api/settings/api-keys/openrouter/test`. `OPENCODE_IMAGE_DEFAULT_MODEL` copies the image's `DEFAULT_OPENCODE_MODEL`; a test holds the two equal.
+
+Frontend: `stores/runtimes.js` is the one reader of both routes. `components/settings/OpenCodeProviderPanel.vue` (Settings → Integrations) checks a key before it saves it and never shows a saved key back. `components/settings/DefaultRuntimePanel.vue` (Settings → Agents) sets the instance default. `CreateAgentModal.vue` offers the runtimes, names what the chosen one needs, and sends `runtime` only when the person picked one; the server's `runtime_not_configured` refusal is shown in the dialog.
+
+### From first-run setup (trinity-enterprise#1388)
+
+`onboarding/steps/OtherModelSource.vue` → `stores/runtimes.js::connectModelSource` → `PUT /api/settings/model-source` → `services/model_source_service.py`. The service checks the source (OpenRouter: the key endpoint, then the public model list; local: `GET {root}/v1/models`, no redirects, bounded read), then writes the key or address, the default model, and last the default runtime (`opencode`, only without Claude). `runtime_catalog.model_source()` is what the `model_source` feature flag and the step's "done" read.
+
 ## Out of scope / open
 
 - The base image with the pinned binary is not yet built and published; agents need a base-image rebuild + recreate.
-- A UI for the OpenCode settings (they are API-only).
+- CI does not install the binary yet, so the real-binary tests are skipped there (abilityai/trinity-enterprise#1387).
 - Output and logs pass the in-container credential sanitizer, but Claude Code's guardrail hooks (Bash deny-list, credential-file protection) do not run on OpenCode.

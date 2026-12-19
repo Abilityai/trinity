@@ -41,7 +41,8 @@ class WriteBackMixin:
         if row.get("delivery_state") == state and (row.get("delivery_detail") or "") == (detail or ""):
             return False
         try:
-            changed = deps.db.set_operator_queue_delivery_state(row["id"], state, detail, now)
+            changed = await deps.off_loop(
+                lambda: deps.db.set_operator_queue_delivery_state(row["id"], state, detail, now))
         except Exception as e:
             logger.error(f"Failed to record delivery state for {row.get('id')}: {e}")
             return False

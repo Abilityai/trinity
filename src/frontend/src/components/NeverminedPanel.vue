@@ -381,6 +381,7 @@ function actionBadgeClass(action) {
     verify: 'bg-blue-100 text-blue-700 dark:bg-blue-900/50 dark:text-blue-300',
     settle: 'bg-status-success-100 text-status-success-700 dark:bg-status-success-900/50 dark:text-status-success-300',
     settle_failed: 'bg-status-danger-100 text-status-danger-700 dark:bg-status-danger-900/50 dark:text-status-danger-300',
+    settle_unknown: 'bg-status-warning-100 text-status-warning-700 dark:bg-status-warning-900/50 dark:text-status-warning-300',
     reject: 'bg-status-warning-100 text-status-warning-700 dark:bg-status-warning-900/50 dark:text-status-warning-300',
   }
   return classes[action] || 'bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300'

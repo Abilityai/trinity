@@ -1,0 +1,45 @@
+# Baseline for patch.dict(sys.modules, ...) in tests/lint_sys_modules.py (#4971).
+# Format: <count> <path-relative-to-repo-root>
+# It only shrinks: a count above or below its entry fails the lint.
+# Lower entries with: python tests/lint_sys_modules.py --regenerate-baseline
+
+1 tests/unit/test_1096_telemetry_cache.py
+1 tests/unit/test_1173_hub_display_avatar.py
+1 tests/unit/test_1484_create_agent_characterization.py
+1 tests/unit/test_1581_agent_volume_reclaim.py
+1 tests/unit/test_1616_ssh.py
+1 tests/unit/test_1664_renamed_agent_volume_safety.py
+1 tests/unit/test_1759_local_template_not_found.py
+1 tests/unit/test_2069_gitignore_at_creation.py
+1 tests/unit/test_2107_push_access_probe.py
+2 tests/unit/test_2523_loops_terminal_driven.py
+2 tests/unit/test_2524_fanout_async_join.py
+1 tests/unit/test_2889_error_code_header.py
+1 tests/unit/test_3012_model_rejection.py
+1 tests/unit/test_3214_volume_instance_scope.py
+1 tests/unit/test_3244_post_run_429_names_execution.py
+1 tests/unit/test_3470_subscription_walk.py
+1 tests/unit/test_3984_3849_not_a_credential_failure.py
+1 tests/unit/test_4123_auth_prefix_wins.py
+1 tests/unit/test_4165_github_ref_tag.py
+2 tests/unit/test_4257_queue_stall_monitor.py
+2 tests/unit/test_4257_receipt_wait_reason.py
+1 tests/unit/test_4439_httpcore_pinned.py
+2 tests/unit/test_channel_image_vision.py
+1 tests/unit/test_docker_utils.py
+1 tests/unit/test_ent109_git_env_seam.py
+4 tests/unit/test_ent123_tokenless_clone.py
+1 tests/unit/test_ent183_skill_packages.py
+2 tests/unit/test_ent236_skills_lifecycle.py
+1 tests/unit/test_ent978_typed_refusals_and_owner_names.py
+2 tests/unit/test_fork_to_own.py
+1 tests/unit/test_github_init_gitignore.py
+1 tests/unit/test_github_init_push.py
+2 tests/unit/test_monitoring_router_signatures.py
+7 tests/unit/test_orphaned_execution_recovery.py
+1 tests/unit/test_persistent_state_allowlist.py
+3 tests/unit/test_redis_slot_recovery.py
+1 tests/unit/test_self_hosted_git_url.py
+1 tests/unit/test_ssh_service.py
+1 tests/unit/test_subscription_auto_switch_no_cred_import.py
+1 tests/unit/test_verification_email.py

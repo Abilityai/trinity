@@ -37,16 +37,14 @@ Apache 2.0 &middot; independently pentested, UnderDefense Grade A &middot; we ru
 > Find this useful? ⭐ [Star the repo](https://github.com/abilityai/trinity) - it's how other people find Trinity.
 
 > [!NOTE]
-> **📦 Trinity 1.0.5** (2026-11-17, [release notes](docs/releases/1.0.5.md)) makes an agent's seat on the team workable day to day:
-> - **Projects you run work from** - a board, task runs, briefs for agents, and a steward that works in Track, Propose or Auto (Enterprise)
-> - **agents that wake** when their question is answered or the work they delegated ends
-> - **memory you can search**, off until you turn it on
-> - **Direct voice calls**, systems that reconcile to their manifest, and one `trinity update` command
-> - **closed to the network by default** - external MCP access and agent SSH stay on the host until an admin opens them
+> **📦 Trinity 1.1.0** (2026-12-11, [release notes](docs/releases/1.1.0.md)) adds OpenCode as an agent runtime, shows guardrail events on the platform, and narrows what a turn may do:
+> - **OpenCode as an agent runtime** - against Ollama, OpenRouter or an OpenAI-compatible endpoint, with its tokens counted
+> - **guardrails you can see** - guardrail events reach the platform with fleet counts, and credentials in tool output are hidden from the model
+> - **a fresh install starts with two agents** - a Company Brain and a Chief of Staff, arranged on the Grid
+> - **Projects** with milestones and a kickoff plan you preview before work starts (Enterprise)
+> - **a narrower reach for a turn** - skills and custom commands run no shell lines, and a public chat link answers for its own turns only
 >
-> **Latest patch: 1.0.6** (2026-12-05, [release notes](docs/releases/1.0.6.md)) - 1.0.5 plus security fixes; upgrading is recommended.
->
-> [What's new →](https://docs.ability.ai/whats-new) · [Release notes →](docs/releases/1.0.5.md) · Previous: [v1.0.0](docs/releases/1.0.0.md)
+> [What's new →](https://docs.ability.ai/whats-new) · [Release notes →](docs/releases/1.1.0.md) · Previous: [v1.0.6](docs/releases/1.0.6.md)
 
 ## See it move
 
