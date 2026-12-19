@@ -11524,6 +11524,18 @@
       "description": "abilityai/trinity-enterprise#1494: the agent base image build runs hooks/skill-shell-smoke.py, which proves with the pinned CLI, no credential and no network that a skill's and a command's shell lines (inline and fenced, and a first-line shell line with no front matter) are replaced by the policy notice under the drop-in, the runtime's SKILL_SHELL_OFF_ARGS argv tail and both, while a control with neither runs every line. This file executes the smoke's verdict on transcripts in the CLI's layout (one placeholder per line required, so no vacuous pass; a marker or line output fails; not stopping at the login check fails; the control must see every line run), runs each fixture line under bash (its token appears only if it ran), checks the argv tail is imported from the runtime module, and pins the Dockerfile step (COPY, RUN as root after the drop-in, the agent server copy and guard002-smoke, the drop-in's root:root 444 stat after it). The image build is the proof: red with the drop-in emptied, the placeholder text changed or the argv tail emptied."
     },
     {
+      "file": "unit/test_5225_visitor_create_deploy_schedules.py",
+      "feature": "#5225",
+      "added": "2026-12-19",
+      "categories": [
+        "backend",
+        "auth",
+        "security",
+        "unit"
+      ],
+      "description": "Regression tests for #5225: with visitor_shell on, a visitor's turn (and concurrent headerless/owner-labeled turns while it runs) cannot materialize schedules through POST /api/agents (local:, github: before _apply_fork_to_own, copy:), POST /api/agents/deploy-local, or POST /api/systems/deploy (YAML schedules, local: member template, or github: member template returning 403 standing_work_refused/standing_work_turn_running rather than HTTP 500 under strict=False). Plain no-schedule creates/deploys, ephemeral creates, and owner turns with schedules remain allowed, and the three conditional routes stay listed in OWNER_TIER_UNNAMED."
+    },
+    {
       "file": "unit/test_ent1624_visitor_shell_default.py",
       "feature": "abilityai/trinity-enterprise#1624",
       "added": "2026-12-14",
