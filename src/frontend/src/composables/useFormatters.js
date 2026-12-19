@@ -31,6 +31,16 @@ export const formatCost = (value) => {
 }
 
 /**
+ * Cost of one run. An ended run with no recorded cost (e.g. it died at a
+ * timeout) has an unknown cost, shown as `—`, not `$0` (#5114). A skipped run
+ * never called the model, so it really is `$0`.
+ */
+export const formatRunCost = (cost, status) => {
+  if (cost == null && status !== 'running' && status !== 'skipped') return '—'
+  return formatCost(cost)
+}
+
+/**
  * Compact cost for tight surfaces (stat cards, table cells, node badges):
  * `$1.2K`, `$3.4M` from ≥ $1,000; below that it matches {@link formatCost}.
  * @param {number} value

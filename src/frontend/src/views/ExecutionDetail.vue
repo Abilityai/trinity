@@ -141,7 +141,7 @@
             </div>
             <div class="min-w-0 flex-1">
               <p class="text-xs font-medium text-gray-500 dark:text-gray-400">Cost</p>
-              <p class="text-lg font-semibold text-gray-900 dark:text-white">{{ formatCost(execution.cost || 0) }}</p>
+              <p data-testid="execution-cost" class="text-lg font-semibold text-gray-900 dark:text-white">{{ costText }}</p>
             </div>
           </div>
         </div>
@@ -425,7 +425,7 @@ import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
 import { renderMarkdown } from '../utils/markdown'
-import { formatCost } from '../composables/useFormatters'
+import { formatCost, formatRunCost } from '../composables/useFormatters'
 import { useAuthStore } from '../stores/auth'
 import { useAgentsStore } from '../stores/agents'
 import { agentDisplayName, agentNameTooltip } from '../utils/agentName'
@@ -458,6 +458,8 @@ const streamRetryCount = ref(0)  // Track retry attempts
 const MAX_STREAM_RETRIES = 12  // Max retries (12 * 5s = 60s)
 
 // Computed
+const costText = computed(() => formatRunCost(execution.value?.cost, execution.value?.status))
+
 const statusClass = computed(() => {
   if (!execution.value) return ''
   const status = execution.value.status
