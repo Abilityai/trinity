@@ -82,6 +82,38 @@ def test_a_create_naming_no_runtime_takes_the_derived_default(monkeypatch):
     assert config.runtime == "opencode"
 
 
+# Ruling (review I1): the derived default runtime does not apply to a ghost.
+# A ghost naming no runtime gets what it gets on dev: the admin's row, else
+# Claude Code; never the derived OpenCode default, never a key.
+def test_a_ghost_naming_no_runtime_never_takes_the_derived_default(monkeypatch):
+    _stored(monkeypatch, None)
+    real_catalog.register_default_runtime_provider(lambda: "opencode")
+    p = Provider(wm=True)
+    msp.register_provider(p)
+    settings(monkeypatch, openrouter="", base_url="")
+    config = SimpleNamespace(name="ghost", runtime=None, runtime_model=None,
+                             ephemeral=SimpleNamespace(ttl_seconds=60))
+    real_crud._check_runtime(config)          # not refused: dev's create succeeds
+    assert config.runtime == "claude-code"
+    assert not [c for c in p.calls if c[0] == "would_manage"]
+
+
+def test_a_ghost_still_takes_the_admins_stored_default(monkeypatch):
+    _stored(monkeypatch, "codex")
+    real_catalog.register_default_runtime_provider(lambda: "opencode")
+    config = SimpleNamespace(name="ghost", runtime=None, runtime_model=None,
+                             ephemeral=SimpleNamespace(ttl_seconds=60))
+    real_crud._check_runtime(config)
+    assert config.runtime == "codex"
+
+
+def test_the_default_without_the_derived_answer_is_devs(monkeypatch):
+    _stored(monkeypatch, None)
+    real_catalog.register_default_runtime_provider(lambda: "opencode")
+    assert real_catalog.get_default_runtime(derived=False) == "claude-code"
+    assert real_catalog.get_default_runtime() == "opencode"
+
+
 # --------------------------------------------------------------------------- #
 # D9 — require_ready knows the source pays
 # --------------------------------------------------------------------------- #

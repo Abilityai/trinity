@@ -2067,8 +2067,11 @@ def _check_runtime(config: AgentConfig) -> None:
     # trinity-enterprise#1383: neither the template nor the request named a
     # runtime, so the instance default decides (Claude Code until an admin
     # changes it). Written onto the config, so every later reader sees one value.
+    # A ghost never takes a registered provider's derived default
+    # (ent#1350): it gets the stored row or Claude Code, as before.
     if not config.runtime:
-        config.runtime = runtime_catalog.get_default_runtime()
+        config.runtime = runtime_catalog.get_default_runtime(
+            derived=not getattr(config, "ephemeral", None))
     validate_runtime(config.runtime)
     config.runtime = config.runtime.lower()
     validate_runtime_model(config.runtime, config.runtime_model)

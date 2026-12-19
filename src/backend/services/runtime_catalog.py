@@ -92,13 +92,15 @@ def _derived_default() -> Optional[str]:
         return None
 
 
-def get_default_runtime() -> str:
+def get_default_runtime(*, derived: bool = True) -> str:
     """The instance default for new agents: the admin's stored row, then a
     registered provider's derived answer, then Claude Code. A stored value
     this build does not know (written past the route, or left by a newer
-    build) reads as no row, so a bad row can never choose a runtime."""
+    build) reads as no row, so a bad row can never choose a runtime.
+    ``derived=False`` skips the provider's answer (a ghost agent's create,
+    ent#1350: it gets what it got before the hook existed)."""
     return (canonical(db.get_setting_value(DEFAULT_AGENT_RUNTIME_KEY, None))
-            or _derived_default() or FALLBACK_RUNTIME)
+            or (_derived_default() if derived else None) or FALLBACK_RUNTIME)
 
 
 def set_default_runtime(runtime: str) -> str:
