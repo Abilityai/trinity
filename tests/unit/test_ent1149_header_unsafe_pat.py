@@ -398,6 +398,28 @@ def test_a_non_admin_gets_403_not_the_validation_answer(settings_http, method, p
     assert kept
 
 
+@pytest.mark.parametrize("method, path, status", [("PUT", "/api/settings/api-keys/github", 400),
+                                                  ("POST", "/api/settings/api-keys/github/test", 200)])
+def test_the_refusal_text_is_fixed_never_an_exception(settings_http, monkeypatch, method, path, status):
+    """The two routes answer a refusal from fixed text, not from the text of an
+    exception raised underneath: a planted error carrying a marker and the
+    token reaches neither answer."""
+    bad = _token("\n")
+
+    def planted(v):
+        raise ValueError(f"{MARKER} {v.get_secret_value()}")
+
+    monkeypatch.setattr(_live("models"), "_validate_pat_secret", planted)
+    resp = settings_http.http.request(method, path, json={"api_key": bad})
+    assert resp.status_code == status
+    answered = (MARKER in resp.text) or _leaks(resp.text, bad)
+    assert answered is False
+    same_message = VALIDATOR_MESSAGE in resp.text
+    assert same_message
+    kept = settings_http.stored() == CLEAN
+    assert kept
+
+
 # ---------------------------------------------------------------------------
 # (b) a stored bad token, the real routes end to end
 # ---------------------------------------------------------------------------
