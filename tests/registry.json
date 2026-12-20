@@ -12356,6 +12356,16 @@
         "security"
       ],
       "description": "The agent's half, through its real `/api/chat` handler and the real runtimes: on Claude Code (the fake `claude` of test_2958) and Gemini CLI (the captured Popen of test_2971) an isolated turn continues only the conversation id it is given, never reads or moves the agent's own, and retries cold once when the given one is gone; an id without `isolated_session` is ignored by the route and by the runtime; a value that is not an id is not resumed; Codex and OpenCode run such a turn fresh and move nothing; and the answer's `session` numbers are the turn's own."
+    },
+    {
+      "file": "unit/test_ent1837_gemini_session_retention.py",
+      "feature": "abilityai/trinity-enterprise#1837",
+      "added": "2026-12-20",
+      "categories": [
+        "unit",
+        "agent-server"
+      ],
+      "description": "A Gemini CLI agent keeps each person's conversation: the platform's settings writer turns the CLI's own session cleanup off (`general.sessionRetention.enabled: false`), keeps every other key (also under `general` and beside the switch), sets it off again when an agent wrote it back, on the MCP injection write, at startup, and each time a chat turn (the agent's own and a person's, through the real `/api/chat` handler) or a task spawns the CLI."
     }
   ]
 }
