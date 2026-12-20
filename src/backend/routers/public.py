@@ -272,6 +272,16 @@ def _validate_public_link(token: str) -> dict:
     return link
 
 
+def _validated_session(link_id: str, session_token: str):
+    """`(valid, email)` for a visitor's session, through the one check every
+    route that takes a session shares (`public_chat_service.validate_public_session`,
+    which also refuses a suspended account's session, trinity#5226)."""
+    try:
+        return public_chat_service.validate_public_session(link_id, session_token)
+    except PublicChatError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.detail, headers=e.headers)
+
+
 
 
 
@@ -509,6 +519,18 @@ async def confirm_verification_code(
         record_login_attempt(client_ip, success=False, account=account)
         return VerificationResponse(verified=False, error="invalid_code")
 
+    # trinity#5226: a suspended account gets no session. Refused before
+    # redeeming, with the answer and the failed attempt a wrong code gets, so
+    # nothing tells the account's state. A lookup that fails is an outage: 503,
+    # and no attempt is counted against the address.
+    try:
+        suspended = public_chat_service.email_account_suspended(confirmation.email)
+    except PublicChatError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.detail)
+    if suspended:
+        record_login_attempt(client_ip, success=False, account=account)
+        return VerificationResponse(verified=False, error="invalid_code")
+
     # Verify the code
     success, error, session_data = db.verify_code(
         link_id=link["id"],
@@ -587,7 +609,7 @@ async def get_agent_intro(
                 detail="Session token required for this link"
             )
 
-        session_valid, email = db.validate_session(link["id"], session_token)
+        session_valid, email = _validated_session(link["id"], session_token)
         if not session_valid:
             raise HTTPException(
                 status_code=401,
@@ -675,7 +697,7 @@ async def get_public_chat_history(
                 detail="Session token required for this link"
             )
 
-        session_valid, email = db.validate_session(link["id"], session_token)
+        session_valid, email = _validated_session(link["id"], session_token)
         if not session_valid:
             raise HTTPException(
                 status_code=401,
@@ -755,7 +777,7 @@ async def clear_public_session(
                 detail="Session token required for this link"
             )
 
-        session_valid, email = db.validate_session(link["id"], session_token)
+        session_valid, email = _validated_session(link["id"], session_token)
         if not session_valid:
             raise HTTPException(
                 status_code=401,
@@ -828,7 +850,7 @@ def _visitor_execution(link: dict, execution_id: str, session_token: str = None)
             raise HTTPException(
                 status_code=401, detail="Session token required for this link"
             )
-        session_valid, email = db.validate_session(link["id"], session_token)
+        session_valid, email = _validated_session(link["id"], session_token)
         if not session_valid:
             raise HTTPException(
                 status_code=401,
