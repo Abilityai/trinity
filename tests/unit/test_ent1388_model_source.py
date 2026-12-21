@@ -458,3 +458,159 @@ def test_a_server_that_trickles_its_answer_is_refused_in_time(monkeypatch):
     with pytest.raises(mss.ModelSourceRefused) as refused:
         _within(5, check())
     assert refused.value.field == "base_url" and "in time" in refused.value.message
+
+
+# ---------------------------------------------------------------------------
+# A restart brings the new key or address to an agent already on OpenCode
+# ---------------------------------------------------------------------------
+
+from types import SimpleNamespace  # noqa: E402
+from unittest.mock import AsyncMock, MagicMock  # noqa: E402
+
+from services import settings_service as settings_module  # noqa: E402
+from services.agent_service import helpers as agent_helpers  # noqa: E402
+
+ADDRESS = "http://model-host:11434/v1"
+
+
+def _agent_container(env=None, labels=None, status="exited"):
+    config = {"Env": [f"{k}={v}" for k, v in (env or {}).items()], "Labels": dict(labels or {})}
+    return SimpleNamespace(status=status, id="c0ffee", attrs={"Config": config, "HostConfig": {}})
+
+
+def _platform_source(monkeypatch, key="", address=""):
+    monkeypatch.setattr(settings_service, "get_openrouter_api_key", lambda: key)
+    monkeypatch.setattr(settings_service, "get_opencode_default_provider_base_url", lambda: address)
+
+
+@pytest.mark.parametrize("env", [
+    {},                                                        # created before anything was saved
+    {"OPENROUTER_API_KEY": "sk-or-v1-the-old-key"},            # a replaced key
+    {"OPENROUTER_API_KEY": KEY, "OPENCODE_DEFAULT_PROVIDER_BASE_URL": "http://old-host:11434/v1"},
+    {"OPENCODE_DEFAULT_PROVIDER_BASE_URL": ADDRESS},           # the key is missing
+])
+def test_an_opencode_container_without_the_saved_key_and_address_is_drift(monkeypatch, env):
+    _platform_source(monkeypatch, key=KEY, address=ADDRESS)
+    container = _agent_container({"AGENT_RUNTIME": "opencode", **env})
+    assert agent_helpers.check_opencode_provider_env_matches(container) is False
+
+
+def test_a_setting_that_was_removed_is_drift_too(monkeypatch):
+    _platform_source(monkeypatch)
+    container = _agent_container({"AGENT_RUNTIME": "opencode", "OPENROUTER_API_KEY": KEY})
+    assert agent_helpers.check_opencode_provider_env_matches(container) is False
+
+
+@pytest.mark.parametrize("key,address", [(KEY, ADDRESS), (KEY, ""), ("", ADDRESS), ("", "")])
+def test_what_a_recreate_writes_is_never_drift(monkeypatch, key, address):
+    """The check and the writer agree, so a recreate is not followed by another."""
+    _platform_source(monkeypatch, key=key, address=address)
+    env = {"AGENT_RUNTIME": "opencode", "OPENROUTER_API_KEY": "stale", "OTHER": "kept"}
+    settings_module.apply_opencode_provider_env(env, "opencode")
+    assert agent_helpers.check_opencode_provider_env_matches(_agent_container(env)) is True
+
+
+def test_the_runtime_label_alone_names_an_opencode_agent(monkeypatch):
+    _platform_source(monkeypatch, key=KEY)
+    container = _agent_container(labels={"trinity.agent-runtime": "opencode"})
+    assert agent_helpers.check_opencode_provider_env_matches(container) is False
+
+
+@pytest.mark.parametrize("runtime", ["claude-code", "gemini-cli", "codex", None])
+def test_an_agent_on_another_runtime_is_never_drift(monkeypatch, runtime):
+    _platform_source(monkeypatch, key=KEY, address=ADDRESS)
+    env = {"AGENT_RUNTIME": runtime} if runtime else {}
+    assert agent_helpers.check_opencode_provider_env_matches(_agent_container(env)) is True
+
+
+def test_a_container_or_setting_that_cannot_be_read_is_never_drift(monkeypatch):
+    def boom():
+        raise RuntimeError("settings unreadable")
+
+    assert agent_helpers.check_opencode_provider_env_matches(SimpleNamespace(attrs=None)) is True
+    monkeypatch.setattr(settings_service, "get_openrouter_api_key", boom)
+    container = _agent_container({"AGENT_RUNTIME": "opencode"})
+    assert agent_helpers.check_opencode_provider_env_matches(container) is True
+
+
+def _start(monkeypatch, container, ephemeral=None):
+    """The real `start_agent_internal` with every other check satisfied."""
+    from services.agent_service import lifecycle as lc
+
+    recreated = []
+
+    async def fake_recreate(agent_name, old_container, owner, **kwargs):
+        recreated.append(agent_name)
+
+    async def fake_start(c):
+        c.status = "running"
+
+    for name in (
+        "check_shared_folder_mounts_match", "check_public_folder_mount_matches",
+        "check_api_key_env_matches", "check_github_pat_env_matches",
+        "check_resource_limits_match", "check_full_capabilities_match",
+        "check_guardrails_env_matches", "check_agent_auth_token_env_matches",
+        "check_pull_mode_env_matches", "check_agent_mcp_key_matches",
+        "check_base_image_matches", "check_agent_name_env_matches",
+    ):
+        target = getattr(lc, name)
+        monkeypatch.setattr(
+            lc, name,
+            AsyncMock(return_value=True) if asyncio.iscoroutinefunction(target) else MagicMock(return_value=True),
+        )
+    monkeypatch.setattr(lc, "get_agent_container", MagicMock(return_value=container))
+    monkeypatch.setattr(lc, "container_reload", AsyncMock())
+    monkeypatch.setattr(lc, "container_start", fake_start)
+    monkeypatch.setattr(lc, "recreate_container_with_updated_config", fake_recreate)
+    monkeypatch.setattr(lc, "clear_agent_runtime_state", MagicMock(), raising=False)
+    monkeypatch.setattr(lc, "clear_agent_breakers", MagicMock(), raising=False)
+    db_mock = MagicMock()
+    db_mock.get_agent_owner.return_value = "owner"
+    db_mock.get_agent_ephemeral_info.return_value = ephemeral
+    monkeypatch.setattr(lc, "db", db_mock)
+    for name in ("wait_for_agent_ready", "inject_assigned_credentials", "inject_assigned_skills",
+                 "inject_read_only_hooks", "remove_read_only_hooks"):
+        if hasattr(lc, name):
+            target = getattr(lc, name)
+            monkeypatch.setattr(
+                lc, name,
+                AsyncMock(return_value={"status": "stubbed"}) if asyncio.iscoroutinefunction(target)
+                else MagicMock(return_value={"status": "stubbed"}),
+            )
+    asyncio.run(lc.start_agent_internal("worker"))
+    return recreated
+
+
+def test_a_stopped_opencode_agent_is_recreated_on_start_after_a_save(monkeypatch):
+    """The saved line tells the admin to restart: a stop and start must deliver."""
+    _platform_source(monkeypatch, key=KEY, address=ADDRESS)
+    container = _agent_container({"AGENT_RUNTIME": "opencode", "OPENROUTER_API_KEY": "sk-or-v1-the-old-key"})
+    assert _start(monkeypatch, container) == ["worker"]
+
+
+def test_an_opencode_agent_that_has_the_saved_values_starts_as_it_is(monkeypatch):
+    _platform_source(monkeypatch, key=KEY, address=ADDRESS)
+    container = _agent_container({
+        "AGENT_RUNTIME": "opencode", "OPENROUTER_API_KEY": KEY, "OPENCODE_DEFAULT_PROVIDER_BASE_URL": ADDRESS,
+    })
+    assert _start(monkeypatch, container) == []
+
+
+def test_a_start_of_a_running_opencode_agent_never_recreates_it_for_a_save(monkeypatch):
+    """The setting is fleet-wide: a start of a running agent must not end its turn."""
+    _platform_source(monkeypatch, key=KEY, address=ADDRESS)
+    container = _agent_container({"AGENT_RUNTIME": "opencode"}, status="running")
+    assert _start(monkeypatch, container) == []
+
+
+def test_a_stopped_claude_code_agent_is_not_recreated_for_a_save(monkeypatch):
+    _platform_source(monkeypatch, key=KEY, address=ADDRESS)
+    assert _start(monkeypatch, _agent_container({"AGENT_RUNTIME": "claude-code"})) == []
+
+
+def test_a_stopped_ephemeral_opencode_agent_keeps_its_container(monkeypatch):
+    """It has no volume: a recreate would destroy its workspace."""
+    _platform_source(monkeypatch, key=KEY, address=ADDRESS)
+    stopped = lambda: _agent_container({"AGENT_RUNTIME": "opencode"})  # noqa: E731
+    assert _start(monkeypatch, stopped(), ephemeral={"is_ephemeral": True}) == []
+    assert _start(monkeypatch, stopped(), ephemeral={"is_ephemeral": False}) == ["worker"]

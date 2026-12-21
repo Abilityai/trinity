@@ -86,16 +86,17 @@ export function modelSourceSavedText(saved) {
 
 /**
  * The saved model is the default for every OpenCode agent, so the ones that
- * already exist use it from their next turn, while the key or address reaches
- * them only on a restart. `opencode_agents` is absent on an older backend and
- * null when the server could not count.
+ * already exist run on it wherever a turn names no model of its own. The key
+ * or address reaches them when they are stopped and started: that start
+ * recreates the container. `opencode_agents` is absent on an older backend
+ * and null when the server could not count.
  */
 function existingOpenCodeText(saved) {
   const count = saved?.opencode_agents
   if (!Number.isInteger(count) || count < 1) return ''
-  const who = count === 1 ? 'The 1 agent already on OpenCode uses' : `The ${count} agents already on OpenCode use`
+  const who = count === 1 ? 'the 1 agent already on OpenCode' : `the ${count} agents already on OpenCode`
   const them = count === 1 ? 'it' : 'them'
-  return ` ${who} this model from the next turn. Restart ${them} so the new key or address reaches ${them}.`
+  return ` This model is now also the default for ${who}. Restart ${them} so the new key or address reaches ${them}.`
 }
 
 /** `{field, message}` from a refused save; field '' when it belongs to no input. */

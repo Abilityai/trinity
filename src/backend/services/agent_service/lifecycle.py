@@ -35,7 +35,7 @@ from services import agent_run_state  # #4891
 from services import model_source_provider  # trinity-enterprise#1597
 from services import skill_packaging
 from services.skill_service import skill_service
-from .helpers import check_shared_folder_mounts_match, check_api_key_env_matches, check_github_pat_env_matches, check_resource_limits_match, check_full_capabilities_match, check_guardrails_env_matches, check_agent_auth_token_env_matches, check_agent_name_env_matches, check_pull_mode_env_matches, check_agent_mcp_key_matches, check_base_image_matches, is_claude_runtime, is_system_agent_name
+from .helpers import check_shared_folder_mounts_match, check_api_key_env_matches, check_github_pat_env_matches, check_resource_limits_match, check_full_capabilities_match, check_guardrails_env_matches, check_agent_auth_token_env_matches, check_agent_name_env_matches, check_opencode_provider_env_matches, check_pull_mode_env_matches, check_agent_mcp_key_matches, check_base_image_matches, is_claude_runtime, is_system_agent_name
 from services.agent_auth import derive_agent_token
 from utils.helpers import utc_now_iso
 from utils.template_runtime import template_runtime
@@ -472,6 +472,20 @@ async def start_agent_internal(agent_name: str, *, allow_key_mint: bool = True) 
     # execution of an agent that has been running under its old name for weeks.
     if not needs_recreation and not was_already_running:
         needs_recreation = not check_agent_name_env_matches(container, agent_name)
+
+    # trinity-enterprise#1388: an OpenCode agent's platform key and default
+    # provider address follow the settings on a COLD start. They are saved for
+    # the whole fleet, so, as with the base image below, a start of a running
+    # agent never recreates it for them. Ephemeral agents are left out for the
+    # same reason as there: they have no volume, so a recreate would destroy
+    # their workspace.
+    if not needs_recreation and not was_already_running:
+        if not check_opencode_provider_env_matches(container):
+            try:
+                _eph_provider = await asyncio.to_thread(db.get_agent_ephemeral_info, agent_name)
+            except Exception:
+                _eph_provider = None
+            needs_recreation = not (isinstance(_eph_provider, dict) and _eph_provider.get("is_ephemeral"))
 
     # #1809: a rebuilt base image is picked up on COLD start only. Evaluated
     # lazily — the Docker round-trip runs only when no other predicate already

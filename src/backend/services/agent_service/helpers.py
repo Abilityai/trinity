@@ -27,7 +27,7 @@ from services.docker_service import (
 )
 from services.docker_utils import volume_get, image_get
 from services.agent_auth import derive_agent_token, merge_auth_headers
-from services.settings_service import get_anthropic_api_key, get_github_pat, get_agent_full_capabilities, settings_service
+from services.settings_service import get_anthropic_api_key, get_github_pat, get_agent_full_capabilities, settings_service, get_opencode_provider_env, OPENCODE_PROVIDER_ENV_KEYS
 from utils.helpers import sanitize_agent_name
 from services import tool_access_profiles
 from services import model_source_provider  # trinity-enterprise#1597
@@ -923,6 +923,30 @@ def check_agent_name_env_matches(container, agent_name: str) -> bool:
         return True
     env_name = env_dict.get("AGENT_NAME")
     return (env_name is None or env_name == agent_name) and (label is None or label == agent_name)
+
+
+def check_opencode_provider_env_matches(container) -> bool:
+    """trinity-enterprise#1388: an OpenCode container carries the platform's
+    current OpenRouter key and default provider address. ``False`` (→ recreate)
+    when either differs from what ``apply_opencode_provider_env`` would write
+    now, a removed setting included.
+
+    The two names reach a container only when it is created or recreated, so
+    without this a stop and start after a save brought the old values back.
+    Any other runtime matches: its env never carries these names. Unreadable
+    attrs or settings match, never a 500 on the start path.
+    """
+    try:
+        config = container.attrs.get("Config", {}) or {}
+        env_list = config.get("Env", []) or []
+        env_dict = {e.split("=", 1)[0]: e.split("=", 1)[1] for e in env_list if "=" in e}
+        runtime = env_dict.get("AGENT_RUNTIME") or (config.get("Labels") or {}).get("trinity.agent-runtime")
+        if (runtime or "").strip().lower() != "opencode":
+            return True
+        expected = get_opencode_provider_env()
+    except Exception:  # noqa: BLE001 — attrs absent or shaped differently, settings unreadable
+        return True
+    return all(env_dict.get(key) == expected.get(key) for key in OPENCODE_PROVIDER_ENV_KEYS)
 
 
 def check_agent_mcp_key_matches(container, agent_name: str) -> bool:

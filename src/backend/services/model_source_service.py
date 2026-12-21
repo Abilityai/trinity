@@ -204,11 +204,12 @@ def _save(model: str, *, api_key: Optional[str] = None, base_url: Optional[str] 
 def _existing_opencode_agents() -> Optional[int]:
     """How many agents already run on OpenCode, or None when Docker cannot say.
 
-    The default model saved above is read on every turn and wins over an
-    agent's own, so these agents move to it with their next turn. The key or
-    address reaches a container only when it is created or recreated, so until
-    they are restarted they ask for the new model with the old settings. The
-    answer carries the count so the person who saved is told.
+    The default model saved above is read on every turn that names no model
+    of its own, so these agents move to it. The key or address reaches a
+    container only when it is created or recreated, and a stop and start
+    recreates one whose values differ (`check_opencode_provider_env_matches`).
+    Until then they ask for the new model with the old settings. The answer
+    carries the count so the person who saved is told. Stopped agents count.
     """
     try:
         runtimes = docker_service.agent_container_runtimes()
