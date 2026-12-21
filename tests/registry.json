@@ -12354,6 +12354,42 @@
         "security"
       ],
       "description": "A backend restart does not take the shell from a turn already running (#5173). The turn-tier hook is driven as Claude Code drives it against a real HTTP backend the test stops, starts, slows and cuts off, with the note folder and log in a temp dir (runs anywhere). An owner's turn goes on through a restart after the short wait on the shell, an owner-added MCP tool, an owner-only path and a search, and logs turn_tier_reused locally only; every owner-tier answer with the shell carries over and no other answer leaves a note; any later answer that is not the owner's ends it (share, a visitor with the shell, owner without the shell, 404, 403, a broken body); a busy backend is asked again before a note is used; a note counts only when recent, not from the future, for this run and agent, whole, small, with one name, not a link and not in a linked folder (each with its twin), and a reuse does not extend it; old notes are pruned; the first check of an outage waits for the backend; the full wait is paid once per outage; every kind of no answer (stopped, 503, hung, cut off, name gone, a name lookup that never returns) is bounded with and without a note; a container that cannot ask is refused at once; the words keep the classifier's clause; the registered timeout (90 s) outlasts the longest wait; the hook always leaves with 0 or 2 through os._exit, also with a blocked name lookup in a real subprocess. Mutations: no delete on a later answer, a share writing a note, no age, future, run or agent check, 403 or 5xx misread, a cut-off reply as an answer, no attempt limit, no hard exit, exit codes passed through, no waited mark, the full wait with a note, no retry, a folder or note link followed, a second name or no size cap accepted, no pruning, one text for every verb, no reuse log, a reuse refreshing the note, the 30 s timeout and a bad port waiting each turn it red."
+    },
+    {
+      "file": "unit/test_ent1844_agent_key_viewer_tier.py",
+      "feature": "abilityai/trinity-enterprise#1844",
+      "added": "2026-12-21",
+      "categories": [
+        "backend",
+        "unit",
+        "security",
+        "auth"
+      ],
+      "description": "abilityai/trinity-enterprise#1844: an agent's key is rated by whose key it is. Real handlers and the real tier, leaf lookups stubbed on the shared db object. The five routes that return the container's shared state refuse another agent's key whose owner is not the target's recorded owner (403 owner_tier_path), also an admin's agent on an agent recorded to someone else and any agent's key on the system agent; the agent's own key (before any lookup), a same-owner key with a call permission, a spawner's key, the system, ops and connector keys and the owner pass. Execution reads (list, detail, log, stream, running list, queue, capacity slots, fan-out, schedule history) narrow such a key to its owner's id; the fleet helper exempts only the agents its owner is the recorded owner of plus its own; the schedule view withholds the creator; the Files tier is share, and share is never wider than key for any verb; a shared person's turn is decided first and unchanged; a failed lookup, a target with no owner record or no name and an owner with no username read as share tier, never a 500. A chat or voice session read by id refuses an agent's key that carries its owner's admin role. Mutations: the tier line, the admin role, the reach half, own-agent-only, the order, the fleet helper, one call site, fail-open, the session gate's role check, the Files line, the empty-input guard, the system agent in the fleet list, the own agent in the fleet list and the own-agent short cut each turn it red."
+    },
+    {
+      "file": "unit/test_ent1844_agent_key_real_routes.py",
+      "feature": "abilityai/trinity-enterprise#1844",
+      "added": "2026-12-21",
+      "categories": [
+        "backend",
+        "unit",
+        "security",
+        "auth",
+        "database"
+      ],
+      "description": "abilityai/trinity-enterprise#1844 on a real database: real users, recorded owners, agent keys, call permissions, the real get_current_user and the real routes, nothing about the rule stubbed (only Docker is pinned). An agent whose owner is only shared on the target, and an admin's agent on an agent recorded to someone else, are refused chat history, activity and logs, read only the runs their owner started (per agent and in the fleet list), get the uniform 404 for another person's run and are not told who created a schedule; the agent's own key and a same-owner key read as before; without a call permission the key does not reach the agent at all; an admin's agent is refused another person's chat session by id while that person and an admin person read it."
+    },
+    {
+      "file": "../src/mcp-server/src/chat-history-refusal.test.ts",
+      "feature": "abilityai/trinity-enterprise#1844",
+      "added": "2026-12-21",
+      "categories": [
+        "unit",
+        "mcp",
+        "security"
+      ],
+      "description": "abilityai/trinity-enterprise#1844: get_chat_history and get_agent_logs over a real fastmcp server and client with a stub backend. A 403 owner_tier_path from the backend reaches the caller as an error with the platform's code and sentence, never an empty answer; a read on an agent of the same owner is answered; both tool descriptions end with the sentence that says where an agent's key may use them. Run with `cd src/mcp-server && npm test`."
     }
   ]
 }

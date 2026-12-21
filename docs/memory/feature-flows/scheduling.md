@@ -156,7 +156,7 @@ turn_tier_service.schedule_read_fields(lookups, agent, schedule, show_creator, v
 
 - `runs_as`: `owner` | `shared_person` | null (the tier lookup failed; never a guessed owner).
 - Causes: `creator_owner_tier`, `no_recorded_creator` (owner); `creator_not_owner_tier`, `creator_missing`, `agent_has_no_owner` (shared person); `unknown`.
-- `created_by` (display name, else username) only for viewer tier owner or key; a share holder, or an agent key acting for one, gets `created_by_you` only.
+- `created_by` (display name, else username) only for viewer tier owner or key; a share holder, an agent key acting for one, or an agent key on an agent its owner does not own (trinity-enterprise#1844) gets `created_by_you` only.
 - The fleet read preloads the memo with `db.get_agent_owners` + `db.get_users_by_ids` (two queries in all).
 - Create (enabled), `POST .../enable` and a PUT that turns a disabled schedule on: on a Gemini/Codex agent, a shared-person rating is 409 `schedule_cannot_run_for_creator_on_runtime` (`_refuse_if_it_could_never_run`). On Claude Code it is allowed and the response says so. The runtime comes from `docker_utils.agent_runtime_async`, which falls back to Claude Code.
 - The agent's hook reads the same answer at run time: `GET /api/agents/{name}/executions/{id}/turn-tier` adds `cause`, `schedule`, `creator`, `remedy` (`take_over` | `repair_agent_owner`) for a schedule-backed shared turn (`turn_tier_service.turn_tier_answer`).
