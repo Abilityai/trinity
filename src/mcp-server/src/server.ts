@@ -55,6 +55,8 @@ import { createAssistantTools } from "./tools/assistant.js"; // ent#1424
 import { configureAudit, logSessionRevival, withAudit } from "./audit.js";
 import { revivalRequests } from "./session-front.js";
 import { installLogRedaction } from "./log-redaction.js";
+import { configureSignInProof, withSignInProof } from "./sign-in-proof.js";
+import { BACKEND_SILENT } from "./sign-in-token.js";
 import type { McpAuthContext } from "./types.js";
 import { EXECUTION_ID_HEADER, parseExecutionIdHeader } from "./tools/execution_id.js";
 
@@ -73,6 +75,8 @@ export interface ServerConfig {
    * `trinityApiUrl` at a stub backend so it can read the rows back.
    */
   internalApiSecret?: string;
+  /** How long a credential check may go unanswered before the caller gets 503 (tests shorten it). */
+  validateTimeoutMs?: number;
   /**
    * #946 pull pilot. When true, an agent→agent (scope='agent', non-self)
    * sequential chat_with_agent is routed through the durable async /task path
@@ -389,28 +393,42 @@ export function readHeader(value: string | string[] | undefined): string | undef
   return value;
 }
 
+/** The longest an unanswered credential check may hold a request. */
+const VALIDATE_TIMEOUT_MS = 5_000;
+
 /**
- * Validate an MCP API key against the Trinity backend
+ * Check a credential (an MCP API key, or a person's sign-in token) against the
+ * Trinity backend. "unavailable" is not "refused": the caller keeps a credential
+ * that may be good, where a 401 would send every person back to sign in on each
+ * backend restart (trinity-enterprise#1752).
  */
 async function validateMcpApiKey(
   trinityApiUrl: string,
-  apiKey: string
-): Promise<McpApiKeyValidationResult | null> {
+  apiKey: string,
+  timeoutMs: number
+): Promise<McpApiKeyValidationResult | "refused" | "unavailable"> {
+  const url = `${trinityApiUrl}/api/mcp/validate`;
   try {
-    const response = await fetch(`${trinityApiUrl}/api/mcp/validate`, {
+    const response = await fetch(url, withSignInProof(url, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${apiKey}`,
       },
-    });
+      signal: AbortSignal.timeout(timeoutMs),
+    }));
 
     if (response.ok) {
-      return (await response.json()) as McpApiKeyValidationResult;
+      const result = (await response.json()) as McpApiKeyValidationResult;
+      return result?.valid ? result : "refused";
     }
-    return null;
+    if (response.status >= 500 || response.status === 429) {
+      console.error(`Failed to validate MCP credential: HTTP ${response.status}`);
+      return "unavailable";
+    }
+    return "refused";
   } catch (error) {
-    console.error("Failed to validate MCP API key:", error);
-    return null;
+    console.error("Failed to validate MCP credential:", error);
+    return "unavailable";
   }
 }
 
@@ -450,11 +468,13 @@ export async function createServer(config: ServerConfig = {}) {
     // reach the inline-auth tools until verify_login upgrades it.
     inlineAuthEnabled = process.env.MCP_INLINE_AUTH_ENABLED === "true",
     internalApiSecret = process.env.INTERNAL_API_SECRET || "",
+    validateTimeoutMs = VALIDATE_TIMEOUT_MS,
   } = config;
 
   // #2807: the audit wrapper posts to the same backend the tools proxy to —
   // one source of truth for the URL, and the secret travels with it.
   configureAudit({ apiUrl: trinityApiUrl, secret: internalApiSecret });
+  configureSignInProof({ apiUrl: trinityApiUrl, secret: internalApiSecret });
 
   // Create Trinity API client (base URL only)
   // When requireApiKey is true, tools will create per-request clients with user's MCP API key
@@ -543,9 +563,16 @@ export async function createServer(config: ServerConfig = {}) {
           const apiKey = authHeader.substring(7);
 
           // Validate against Trinity backend
-          const result = await validateMcpApiKey(trinityApiUrl, apiKey);
+          const result = await validateMcpApiKey(trinityApiUrl, apiKey, validateTimeoutMs);
+          if (result === "unavailable") {
+            console.log("MCP request not checked: the backend did not answer");
+            throw new Response(
+              JSON.stringify({ jsonrpc: "2.0", error: { code: -32000, message: BACKEND_SILENT }, id: null }),
+              { status: 503, headers: { "Content-Type": "application/json", "Retry-After": "5" } }
+            );
+          }
 
-          if (result && result.valid) {
+          if (result !== "refused") {
             const scope = result.scope || "user";
             const scopeLabel = scope === "system" ? "SYSTEM (full access)" : scope;
             console.log(
