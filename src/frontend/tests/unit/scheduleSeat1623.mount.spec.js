@@ -194,6 +194,35 @@ describe('a schedule that does not run because its creator lost access', () => {
     expect(page().text()).not.toContain('is already running')
     w.unmount()
   })
+
+  it('the same refusal inside the Run now review says only why, and the list reloads', async () => {
+    // The review opens on a read older than the creator's lost access; the
+    // next read of the list is the one that says the schedule does not run.
+    lists = [[schedule('a', { run_now_lifts: true })], [lost({ run_now_lifts: true })]]
+    const message = 'Not run: the person who created this schedule no longer has access to this agent. The agent\'s owner or an admin can take it over or delete it.'
+    axios.post.mockImplementationOnce(async () => {
+      const err = new Error('409')
+      err.response = { status: 409, data: { detail: { code: 'schedule_creator_lost_access', message } } }
+      throw err
+    })
+    const listReads = () => axios.get.mock.calls.filter(([u]) => /\/schedules$/.test(u)).length
+    const w = mountPanel()
+    await flush()
+    await rowOf(w, 'a').find('[data-testid="schedule-run-now"]').trigger('click')
+    await flush()
+    const run = page().find('[data-testid="run-now-review-confirm"]')
+    expect(run.exists()).toBe(true)
+    const readsBefore = listReads()
+    await run.trigger('click')
+    await flush()
+    expect(posts(/\/trigger$/)).toHaveLength(1)
+    const notice = page().find('[data-testid="run-now-review-error"]')
+    expect(notice.find('p').text()).toBe(message)
+    expect(notice.text()).not.toContain('is already running')
+    expect(listReads()).toBe(readsBefore + 1)
+    expect(rowOf(w, 'a').find('[data-testid="schedule-runs-as-badge"]').text()).toBe('Does not run')
+    w.unmount()
+  })
 })
 
 describe('taking over a schedule that does not run', () => {
