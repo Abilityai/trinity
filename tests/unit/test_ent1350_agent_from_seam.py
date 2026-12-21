@@ -87,3 +87,11 @@ def test_an_agent_off_the_source_carries_no_source_name(monkeypatch, site):
     msp.register_provider(FullProvider(managed=("somebody-else",)))
     assert not [k for k in _baseline(monkeypatch, site, "scout")
                 if k.startswith(("TRINITY_MODEL_SOURCE", "TRINITY_EXTRA_SECRET"))]
+
+
+def test_the_image_declares_the_capability_beside_its_agent_server():
+    """The backend reads this label before it puts an agent on the source."""
+    text = (Path(__file__).resolve().parents[2] / "docker" / "base-image" / "Dockerfile").read_text()
+    copied = text.index("./agent_server /app/agent_server")
+    assert text.count('\nLABEL trinity.opencode-model-source="1"\n') == 1
+    assert text.index('LABEL trinity.opencode-model-source="1"') > copied, "in the layer that ships the code"

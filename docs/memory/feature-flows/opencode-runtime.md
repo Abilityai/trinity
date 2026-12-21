@@ -122,6 +122,9 @@ server is their only reader and takes them from the baseline, never from `.env`.
   reads as before.
 - **Its key in output.** Removed from every event before it is stored or
   published, a field's name included, and from what a failed turn says.
+- **Its image says so.** The base image carries the label
+  `trinity.opencode-model-source`, the capability a provider reads before it
+  puts an agent on the source: an image without it refuses every managed turn.
 - **Tools.** The source denies none here: OpenCode's web tools run in the
   container. The owner's own guardrails apply as on any agent.
 
