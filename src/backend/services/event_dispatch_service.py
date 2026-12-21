@@ -286,10 +286,11 @@ def permission_block_reason(subscription) -> Optional[str]:
     Self-subscription needs no edge. Otherwise the subscriber must still hold the
     `agent_permissions` edge to the subscription's source — the subscription's
     own `source_agent`, never the event's, which is a username for a human emit
-    — (else `no_permission`) and the subscriber's owner must still be able to
+    — (else `no_permission`; ending the share the edge rested on removes it,
+    core-agent.md §9.3 FR-3) and the subscriber's owner must still be able to
     open that source (else `owner_has_no_access`; trinity#4577: an edge the
-    owner cannot use has no effect, so revoking a share stops delivery the way
-    it stops calls). Fails closed: an unreadable grant is `unreadable`, and
+    owner cannot use has no effect, as after a demotion or an ownership
+    change). Fails closed: an unreadable grant is `unreadable`, and
     delivery skips (the subscription is kept, so a re-grant or restored access
     resumes it). Only the permission side: the hourly fire budget and the
     delivery itself can still stop a run.

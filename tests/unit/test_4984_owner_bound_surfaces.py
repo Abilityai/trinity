@@ -95,6 +95,15 @@ def _set_email(username: str, email: str) -> None:
                      {"e": email, "u": username})
 
 
+def _set_role(username: str, role: str) -> None:
+    from sqlalchemy import text
+    from db.engine import get_engine
+
+    with get_engine().begin() as conn:
+        conn.execute(text("UPDATE users SET role = :r WHERE username = :u"),
+                     {"r": role, "u": username})
+
+
 def _set_owner(agent: str, owner_id: int) -> None:
     from sqlalchemy import text
     from db.engine import get_engine
@@ -246,13 +255,34 @@ def test_a5_the_mark_does_not_scale_with_sources_or_edges(fleet, who):
     assert large.count == small.count, large.report()
 
 
-def test_a6_restoring_access_flips_the_mark_with_no_write_to_the_edge(fleet):
+def test_a6_the_mark_follows_the_owners_access_with_no_write_to_the_edge(fleet):
+    """Losing access another way (a demotion, an ownership change) keeps the
+    edge, marked false, and restoring access marks it true again."""
     fleet.add_agent_permission(S, T, created_by=ADMIN)
     assert _edges(_admin)[(S, T)]["owner_has_access"] is False
+    _set_role(ALICE, "admin")
+    assert _edges(_admin)[(S, T)]["owner_has_access"] is True
+    _set_role(ALICE, "user")  # demoted
+    assert _edges(_admin)[(S, T)]["owner_has_access"] is False
+    _set_owner(S, 3)  # bob owns T
+    assert _edges(_admin)[(S, T)]["owner_has_access"] is True
+    _set_owner(S, 2)  # back to alice
+    assert _edges(_admin)[(S, T)]["owner_has_access"] is False
+    assert fleet.get_permitted_agents(S) == [T]  # the row stays throughout
+
+
+def test_a6_an_unshare_takes_the_edge_so_nothing_is_left_to_mark(fleet):
+    """Ending the share an edge rested on removes the edge (core-agent.md §9.3
+    FR-3), so the bulk read shows no edge with no effect, and sharing again
+    does not bring it back."""
     fleet.share_agent(T, BOB, ALICE_EMAIL)
+    fleet.add_agent_permission(S, T, created_by=ALICE)
     assert _edges(_admin)[(S, T)]["owner_has_access"] is True
     fleet.unshare_agent(T, BOB, ALICE_EMAIL)
-    assert _edges(_admin)[(S, T)]["owner_has_access"] is False
+    assert (S, T) not in _edges(_admin)
+    assert (S, T) not in _edges(_alice)
+    fleet.share_agent(T, BOB, ALICE_EMAIL)
+    assert (S, T) not in _edges(_admin)
 
 
 def test_a7_an_unreadable_share_marks_the_edge_unusable_and_the_read_still_answers(
@@ -512,9 +542,12 @@ def test_c8_marking_a_list_does_not_scale_with_its_rows(fleet):
     assert large.count == small.count, large.report()
 
 
-def test_c9_an_old_row_follows_a_revoked_and_restored_share(fleet, monkeypatch):
-    """Upgraded install: a subscription made while the owner could open the
-    source, then the share was revoked; restoring it resumes delivery."""
+def test_c9_an_unshare_takes_the_permission_and_a_reshare_does_not_resume(fleet, monkeypatch):
+    """A subscription made while the owner could open the source, then the
+    share was ended: the subscriber -> source permission went with it
+    (core-agent.md §9.3 FR-3), so the row reads `no_permission`. The
+    subscription is kept, but sharing again does not resume delivery; granting
+    the permission again does."""
     import services.event_dispatch_service as eds
 
     monkeypatch.setattr(eds, "_within_fire_budget", AsyncMock(return_value=True))
@@ -523,9 +556,32 @@ def test_c9_an_old_row_follows_a_revoked_and_restored_share(fleet, monkeypatch):
     sub = _sub(fleet, S, T)
     assert _reason(_listed(_alice)[sub.id]) is None
     fleet.unshare_agent(T, BOB, ALICE_EMAIL)
-    assert _reason(_listed(_alice)[sub.id]) == "owner_has_no_access"
+    assert _reason(_listed(_alice)[sub.id]) == "no_permission"
     assert _delivers(sub) is False
     fleet.share_agent(T, BOB, ALICE_EMAIL)
+    assert _reason(_listed(_alice)[sub.id]) == "no_permission"
+    assert _delivers(sub) is False
+    fleet.add_agent_permission(S, T, created_by=ALICE)
+    assert _reason(_listed(_alice)[sub.id]) is None
+    assert _delivers(sub) is True
+
+
+def test_c9_a_demoted_owner_keeps_the_permission_and_restored_access_resumes(
+        fleet, monkeypatch):
+    """An owner who loses access another way keeps the permission: the row
+    reads `owner_has_no_access` until the access returns."""
+    import services.event_dispatch_service as eds
+
+    monkeypatch.setattr(eds, "_within_fire_budget", AsyncMock(return_value=True))
+    _set_role(ALICE, "admin")
+    fleet.add_agent_permission(S, T, created_by=ALICE)
+    sub = _sub(fleet, S, T)
+    assert _reason(_listed(_alice)[sub.id]) is None
+    _set_role(ALICE, "user")
+    assert _reason(_listed(_alice)[sub.id]) == "owner_has_no_access"
+    assert _delivers(sub) is False
+    assert fleet.get_permitted_agents(S) == [T]
+    _set_role(ALICE, "admin")
     assert _reason(_listed(_alice)[sub.id]) is None
     assert _delivers(sub) is True
 

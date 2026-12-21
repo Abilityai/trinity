@@ -201,6 +201,17 @@ def test_b8_an_unreadable_share_refuses_rather_than_writes(world, monkeypatch):
     w.assert_no_fleet_write()
 
 
+def test_b10_a_member_whose_bound_was_not_read_is_not_judged(world, monkeypatch):
+    """A member's `owner_usable` starts as None, "not read": the plan then
+    judges none of its edges, rather than reading every target as unusable."""
+    world.seed_agent(A, owner=W.ALICE)
+    world.seed_agent(B, owner=W.BOB)  # alice cannot open B
+    monkeypatch.setattr(system_service, "_read_owner_bound", lambda *a, **k: None)
+    plan = _plan(world, EXPLICIT)
+    assert _owner_blockers(plan.blockers) == []
+    assert [(op.kind, op.args) for op in plan.members["a"].ops] == [("edge", {"target": B})]
+
+
 def _codes(blockers):
     return [(b.code, b.member) for b in blockers]
 
