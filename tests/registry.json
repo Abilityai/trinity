@@ -12465,6 +12465,138 @@
       "description": "A Gemini CLI agent keeps each person's conversation: the platform's settings writer turns the CLI's own session cleanup off (`general.sessionRetention.enabled: false`), keeps every other key (also under `general` and beside the switch), sets it off again when an agent wrote it back, on the MCP injection write, at startup, and each time a chat turn (the agent's own and a person's, through the real `/api/chat` handler) or a task spawns the CLI."
     },
     {
+      "file": "unit/test_ent1350_seam_opencode.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-18",
+      "categories": [
+        "backend",
+        "unit",
+        "agent-lifecycle"
+      ],
+      "description": "The model source seam carries OpenCode: with no provider the env of create, recreate, rebuild and the matcher equals a golden captured from dev for both runtimes; on the source the other payers' keys are empty and the instance provider env is not written back; the three sites agree and the matcher does not loop; a leave restores the provider env; Claude Code rows stay refused; would_manage is false on any failure."
+    },
+    {
+      "file": "unit/test_ent1350_create_path.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-18",
+      "categories": [
+        "backend",
+        "unit",
+        "agent-lifecycle"
+      ],
+      "description": "Derived default runtime hook (admin row wins, no answer or a failure leaves Claude Code); an OpenCode create with nothing connected proceeds only when the source will pay; a managed OpenCode agent's blank turn runs at its level."
+    },
+    {
+      "file": "unit/test_ent1350_level_by_caller.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "backend",
+        "unit",
+        "security"
+      ],
+      "description": "Who may name a dearer level for one turn on the chat, task and session routes: the agent's owner or an admin as a person; every key and shared person is refused before anything is claimed or written, and an unmanaged agent is never asked."
+    },
+    {
+      "file": "unit/test_ent1350_agent_unmanaged.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "Agent server: an agent on no managed model source is unchanged. Spawn env, argv, per-turn file, top layer, refused names and failure answers compared byte for byte with a golden captured before the change, for OpenCode on each other payer and for the other runtimes."
+    },
+    {
+      "file": "unit/test_ent1350_agent_provider.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "Agent server: an OpenCode agent on a managed model source runs on one provider built from the container baseline; the key is a reference in both config layers and never its value; an incomplete source refuses the turn by name."
+    },
+    {
+      "file": "unit/test_ent1350_agent_level.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "Agent server: a managed OpenCode agent takes its level as a bare name and refuses every provider/model id before a process starts; the model endpoint offers the levels; an unmanaged agent keeps the provider/model rule."
+    },
+    {
+      "file": "unit/test_ent1350_agent_one_payer.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "Agent server: one payer on a managed OpenCode agent. Every payer, provider and source name in .env, a hot-reloaded credential, a stale baseline or a workspace provider block changes nothing or refuses the turn; a marker the image cannot read refuses every turn and leaves no other payer's key in the spawn env."
+    },
+    {
+      "file": "unit/test_ent1350_agent_refusal.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "Agent server: a managed model source's coded refusal in OpenCode's error event is a typed 400 with the same status, code and sentence the Claude Code path gives, never a 503 or 429; unlisted codes, model text and unmanaged agents read as before."
+    },
+    {
+      "file": "unit/test_ent1350_agent_from_seam.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "The two halves together: the env the real create, recreate and rebuild build for a managed OpenCode agent is the baseline of a real agent-server turn. The refusal codes reach it and a coded refusal is recognised; an agent off the source carries no source name."
+    },
+    {
+      "file": "unit/test_ent1350_agent_redaction.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "Agent server: a managed OpenCode agent's source key is in nothing a turn returns, publishes, logs or says when it fails, wherever the event stream carries it, a field's name and two-piece text included."
+    },
+    {
+      "file": "unit/test_ent1350_opencode_real_binary.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "Real pinned OpenCode against a local stand-in for a managed model source: the key reference resolves, the level and header arrive, denied tools are not offered, a coded refusal is a typed 400 after one call, and a printed key is redacted. Skipped without the binary."
+    },
+    {
+      "file": "unit/test_ent1350_agent_key_reference.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "How a managed OpenCode agent's source key gets into OpenCode: the platform's provider block holds the one live reference and no agent-writable text becomes another; the name it reads is always in the child env and read by that provider alone; the value is in no config and no file."
+    },
+    {
       "file": "unit/test_ent1844_agent_key_viewer_tier.py",
       "feature": "abilityai/trinity-enterprise#1844",
       "added": "2026-12-21",

@@ -273,7 +273,8 @@ async def chat_with_agent(
     # Abilityai/lilu#652: runtime-aware — an OpenCode agent takes `provider/model`.
     try:
         request.model = model_source_provider.validate_dispatch(
-            name, request.model, get_agent_runtime(name)
+            name, request.model, get_agent_runtime(name),
+            owner_tier=lambda: _owner_tier_person(current_user, name),
         )
     except InvalidModelError as e:
         raise HTTPException(status_code=422, detail=str(e))
@@ -536,7 +537,8 @@ async def execute_parallel_task(
     # Abilityai/lilu#652: runtime-aware — an OpenCode agent takes `provider/model`.
     try:
         request.model = model_source_provider.validate_dispatch(
-            name, request.model, get_agent_runtime(name)
+            name, request.model, get_agent_runtime(name),
+            owner_tier=lambda: _owner_tier_person(current_user, name),
         )
     except InvalidModelError as e:
         raise HTTPException(status_code=422, detail=str(e))
@@ -1092,6 +1094,12 @@ async def get_persistent_chat_history(
         "message_count": len(messages),
         "messages": [msg.model_dump() for msg in messages]
     }
+
+
+def _owner_tier_person(current_user: User, name: str) -> bool:
+    """The agent's owner or an admin, as a person, never a key: who may name a
+    dearer level for one turn on the model source (trinity-enterprise#1350)."""
+    return dependencies.agent_viewer_tier(current_user, name) == dependencies.VIEWER_OWNER
 
 
 def _sees_every_user(current_user: User) -> bool:
