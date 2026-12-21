@@ -142,3 +142,53 @@ def test_the_flags_payload_carries_it(instance, monkeypatch):
     from routers.settings import flags
     src = (ROOT / "src/backend/routers/settings/flags.py").read_text()
     assert '"model_source": await asyncio.to_thread(runtime_catalog.model_source)' in src
+
+
+# ---------------------------------------------------------------------------
+# 3. Cost of a managed OpenCode turn
+# ---------------------------------------------------------------------------
+
+def _opencode():
+    import sys
+    base = str(ROOT / "docker/base-image")
+    if base not in sys.path:
+        sys.path.insert(0, base)
+    from agent_server.services import opencode_runtime
+    return opencode_runtime
+
+
+def _turn(cost):
+    finish = {"type": "step_finish", "sessionID": "ses_1",
+              "part": {"tokens": {"input": 10, "output": 5, "cache": {"read": 0, "write": 119000}}}}
+    if cost is not None:
+        finish["part"]["cost"] = cost
+    return [json.dumps(e) for e in (
+        {"type": "step_start", "sessionID": "ses_1", "part": {}},
+        {"type": "text", "sessionID": "ses_1", "part": {"text": "done"}},
+        finish,
+    )]
+
+
+def test_a_managed_turn_that_reports_zero_is_not_reported():
+    _, _, metadata, _, _ = _opencode().parse_opencode_jsonl(_turn(0), unpriced=True)
+    assert metadata.cost_usd is None
+    assert metadata.input_tokens == 119010  # the tokens are still counted
+
+
+def test_a_managed_turn_that_reports_a_price_keeps_it():
+    _, _, metadata, _, _ = _opencode().parse_opencode_jsonl(_turn(0.0123), unpriced=True)
+    assert metadata.cost_usd == pytest.approx(0.0123)
+
+
+@pytest.mark.parametrize("cost, expected", [(0, 0.0), (0.01, 0.01), (None, None)])
+def test_any_other_turn_is_unchanged(cost, expected):
+    _, _, metadata, _, _ = _opencode().parse_opencode_jsonl(_turn(cost))
+    assert metadata.cost_usd == expected
+
+
+def test_the_live_turn_marks_a_managed_turn_unpriced():
+    """The parse state of a real turn is built with the flag set from the turn's
+    own managed source, the same value that picks the provider."""
+    src = (ROOT / "docker/base-image/agent_server/services/opencode_runtime.py").read_text()
+    assert ("state = _OpenCodeParseState(execution_log=[], metadata=metadata, model=reported,\n"
+            "                                     unpriced=source is not None)") in src

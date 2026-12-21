@@ -1126,6 +1126,10 @@ class _OpenCodeParseState:
     error_status: Optional[int] = None
     # trinity-enterprise#1350: the managed model source's own refusal.
     source_refusal: Optional[Dict[str, object]] = None
+    # trinity-enterprise#1350: a turn on the managed model source. OpenCode is
+    # given no price for it, so the 0 it reports is not a cost: it stays None
+    # ("not reported"), never a $0.00 that reads as free.
+    unpriced: bool = False
 
     def current_step(self) -> List[str]:
         if not self.step_texts:
@@ -1261,7 +1265,8 @@ def _accumulate_usage(state: _OpenCodeParseState, event: dict) -> None:
     A reported ``cost: 0`` (Ollama, free OpenRouter models) is kept as
     ``0.0``, not ``None``: it is the binary's own native figure, and ``None``
     stays reserved for a stream that carried no cost field at all
-    (Abilityai/lilu#659).
+    (Abilityai/lilu#659) — and for a managed turn's 0 (``state.unpriced``,
+    trinity-enterprise#1350), which OpenCode reports for want of a price.
     """
     event = _payload(event)
     for key in ("modelID", "model", "modelId"):
@@ -1293,7 +1298,7 @@ def _accumulate_usage(state: _OpenCodeParseState, event: dict) -> None:
     cost = event.get("cost")
     if cost is None and isinstance(event.get("usage"), dict):
         cost = event["usage"].get("cost")
-    if isinstance(cost, (int, float)):
+    if isinstance(cost, (int, float)) and not (state.unpriced and not cost):
         state.metadata.cost_usd = (state.metadata.cost_usd or 0.0) + float(cost)
 
 
@@ -1408,7 +1413,7 @@ def finalize_response(state: _OpenCodeParseState) -> Tuple[str, str]:
 
 
 def parse_opencode_jsonl(
-    lines: List[str], model: Optional[str] = None
+    lines: List[str], model: Optional[str] = None, *, unpriced: bool = False
 ) -> Tuple[str, List[ExecutionLogEntry], ExecutionMetadata, List[Dict], str]:
     """Parse a full ``--format json`` line stream (unit-test entrypoint).
 
@@ -1416,7 +1421,7 @@ def parse_opencode_jsonl(
     """
     metadata = ExecutionMetadata()
     metadata.context_window = resolve_context_window(model)
-    state = _OpenCodeParseState(execution_log=[], metadata=metadata, model=model)
+    state = _OpenCodeParseState(execution_log=[], metadata=metadata, model=model, unpriced=unpriced)
     raw_messages: List[Dict] = []
     for line in lines:
         line = line.strip()
@@ -1831,7 +1836,8 @@ class OpenCodeRuntime(AgentRuntime):
         metadata.execution_id = execution_id
         # The person sees the level, not the provider name Trinity gives it.
         reported = model.partition("/")[2] if source is not None else model
-        state = _OpenCodeParseState(execution_log=[], metadata=metadata, model=reported)
+        state = _OpenCodeParseState(execution_log=[], metadata=metadata, model=reported,
+                                     unpriced=source is not None)
         raw_messages: List[Dict] = []
         stderr_lines: List[str] = []
 

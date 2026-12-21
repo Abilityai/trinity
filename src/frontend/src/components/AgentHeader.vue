@@ -672,9 +672,11 @@ function loadClass(pct) {
 const isSubscriptionFunded = computed(() => props.authStatus?.auth_mode === 'subscription')
 const costPrefix = computed(() => (isSubscriptionFunded.value ? '≈' : ''))
 // A subscription that never reports cost would render `≈$0.00` — a meaningless
-// number — so an honest dash instead (the Step-0 fork, unchanged).
+// number — so an honest dash instead (the Step-0 fork, unchanged). The models
+// included with the instance report no cost either (trinity-enterprise#1350):
+// a $0 there would read as free.
 const costUnreported = computed(() =>
-  isSubscriptionFunded.value
+  (isSubscriptionFunded.value || props.authStatus?.auth_mode === 'managed')
   && (props.tokenStats?.lifetime_executions || 0) > 0
   && !(props.tokenStats?.lifetime_cost > 0)
 )
