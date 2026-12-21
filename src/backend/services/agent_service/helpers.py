@@ -456,32 +456,48 @@ def viewer_own_rows(current_user: User) -> tuple:
     roster, a metadata gap) is therefore narrowed, never shown in full — the
     failure direction is "too few rows", not "everyone's rows".
 
-    * `(None, None)` — no narrowing: an admin person, and agent/system/ops/
-      connector keys — except an agent key acting in a shared person's turn,
-      which reads `(that person, [])` (ent#926, `acting_turn_user_id`).
+    * `(None, None)` — no narrowing: an admin person, and the system, ops and
+      connector keys.
     * `(uid, [owned names])` — narrow every agent except those the caller owns.
+      An AGENT's key reads this way too (trinity-enterprise#1844): its owner's
+      rows, in full on its own agent and on the agents in its reach that its
+      owner is the RECORDED owner of — never by the owner's admin role, and
+      never the system agent. In a shared person's turn it reads
+      `(that person, [])` instead (ent#926, `acting_turn_user_id`).
     * `(uid, [])` — narrow on EVERY agent: a principal this module does not list
       as a key (fails closed, like `viewer_principal_kind`'s "other").
 
     `uid` is `NO_ROWS_USER_ID` when the principal has no usable id, which
     matches no row — a missing id never reads as "no filter"."""
     from dependencies import (
-        NO_ROWS_USER_ID, acting_turn_user_id, is_fleet_admin, viewer_principal_kind,
+        NO_ROWS_USER_ID, acting_turn_user_id, agent_principal_name, is_fleet_admin,
+        viewer_principal_kind,
     )
 
     kind = viewer_principal_kind(current_user)
+    key_agent = None
     if kind == "key":
         # ent#926: an agent's key in a shared person's turn reads that person's
         # rows on every agent; none is exempt (the key owner's agents are not theirs).
         acting = acting_turn_user_id(current_user)
-        return (None, None) if acting is None else (acting, [])
+        if acting is not None:
+            return acting, []
+        key_agent = agent_principal_name(current_user)
+        if key_agent is None:
+            return None, None      # the system, ops and connector keys name no agent
     uid = getattr(current_user, "id", None)
     uid = uid if isinstance(uid, int) and not isinstance(uid, bool) and uid > 0 else NO_ROWS_USER_ID
     if kind == "other":
         return uid, []
     if is_fleet_admin(current_user):
         return None, None
-    owned = [a["name"] for a in get_accessible_agents(current_user) if a.get("is_owner")]
+    # `is_owner` is `owner_username` equality (`get_accessible_agents`), so an
+    # agent key's exemptions are the agents its owner is the recorded owner of.
+    # The system agent is an admin's by record and is never one of them.
+    owned = [a["name"] for a in get_accessible_agents(current_user)
+             if a.get("is_owner") and not (key_agent and a.get("is_system"))]
+    if key_agent and key_agent not in owned:
+        owned.append(key_agent)    # its own agent, whatever the roster missed
     return uid, owned
 
 
