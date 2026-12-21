@@ -55,6 +55,7 @@ from database import db  # noqa: E402
 from db_models import McpApiKeyCreate, UserCreate  # noqa: E402
 from dependencies import create_access_token, get_current_user  # noqa: E402
 from models import ChatMessageRequest  # noqa: E402
+from services import chat_conversation  # noqa: E402
 from services import connector_service, mcp_sign_in_gate, memory_subject  # noqa: E402
 from services import turn_tier_service as T  # noqa: E402
 from services.platform_audit_service import PlatformAuditService  # noqa: E402
@@ -372,6 +373,27 @@ def test_a_connector_key_turn_starts_a_fresh_conversation(w, via):
         current_user=principal, x_source_agent=None, task_execution_id=ctx.task_execution_id,
         isolated_session=ctx.isolated_session)
     assert payload.get("isolated_session") is True
+
+
+def test_a_connector_scope_key_with_no_agent_still_starts_fresh(w, monkeypatch):
+    """#5355's conversation rule knows a connector key by `connector_agent`; the
+    line that makes a connector key's turn fresh also reads the key's scope. A
+    key row with no agent gives a principal with no `connector_agent`, and on an
+    agent where #5355's rule continues the conversation, its turn starts fresh."""
+    key = db.regenerate_connector_key(FIN, w.ids["owner"])["api_key"]
+    _hrun("UPDATE mcp_api_keys SET agent_name = NULL WHERE scope = 'connector'")
+    principal = _principal(key)
+    assert (principal.connector_agent, principal.mcp_scope) == (None, "connector")
+    # An agent where the rule continues the agent's own conversation: the turn
+    # may keep the agent's shared auto-memory.
+    # (By name: the rule imports the module when it runs.)
+    monkeypatch.setattr("services.task_execution_service.auto_memory_off_for_row",
+                        lambda *_a, **_k: False)
+    ctx = _prepare(principal)
+    # The control: #5355's rule alone would continue the agent's conversation.
+    assert chat_conversation.conversation_for(
+        FIN, ctx.task_execution_id, principal) == chat_conversation.OWN
+    assert ctx.isolated_session is True
 
 
 # ---------------------------------------------------------------------------
