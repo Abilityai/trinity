@@ -82,6 +82,48 @@ URL-declared endpoint) therefore default to **no** images; models.dev providers
 default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 `capabilities().image_input` reports the configured model's provider.
 
+## An agent on a managed model source (trinity-enterprise#1350)
+
+A registered provider can pay for an agent's model use
+([agent-lifecycle.md](../architecture/agent-lifecycle.md), Model Source Provider
+Seam). The backend writes the source into the container baseline under generic
+names (`TRINITY_MODEL_SOURCE=managed` and `TRINITY_MODEL_SOURCE_*`); the agent
+server is their only reader and takes them from the baseline, never from `.env`.
+
+- **One provider.** `opencode_provider.managed_source` reads the values and
+  `build_managed_provider` builds `provider.managed` on `@ai-sdk/anthropic`. It
+  is the whole provider map of the per-turn file and of the top layer, and
+  `enabled_providers` is `["managed"]`. The key is written as OpenCode's
+  reference `{env:TRINITY_MODEL_SOURCE_API_KEY}`, never its value; every other
+  `{env:` in either layer stays escaped (`opencode_authority.env_reference`).
+  Each level declares its window, output limit and image input, since the model
+  catalog is off. A missing or unusable value refuses the turn (400) by name.
+- **The level is the model.** The platform sends the bare level; the agent
+  server adds the provider (`managed_turn_model`). A `provider/model` id, or a
+  level the container does not list, is refused. An unmanaged agent keeps the
+  `provider/model` rule.
+- **One payer.** On such a container every payer key (`ANTHROPIC_API_KEY`,
+  `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPENROUTER_API_KEY`), every
+  `OPENCODE_PROVIDER_*` and Ollama name, and the source's own names are refused
+  from `.env` and removed from every spawn, and the source's names are then put
+  back from the baseline (`execution_env.is_source_fenced_key`). The owner is
+  told which `.env` names were ignored. A marker this image cannot read keeps
+  the fence and refuses every turn.
+- **Its refusals.** An `error` event whose sentence ends in a code listed in
+  `TRINITY_MODEL_SOURCE_CODES` is a 400 `model_source_refused` with the status,
+  code and sentence, before the rate-limit and auth reading. An unlisted code
+  reads as before.
+- **Its key in output.** Removed from every event before it is stored or
+  published, a field's name included, and from what a failed turn says.
+- **Tools it denies** arrive under OpenCode's own names in the container's
+  guardrails and become denies on the turn agent; `task` is denied with them, as
+  with any deny, because a subagent does not inherit a turn's rules.
+
+An agent on no source is unchanged, byte for byte: `test_ent1350_agent_unmanaged.py`
+compares spawn env, argv, per-turn file, top layer and failure answers with a
+golden captured before the change. The rest: `test_ent1350_agent_*.py`, and
+`test_ent1350_opencode_real_binary.py` against the pinned binary.
+
 ## Controls delivered through env (review blockers B1, B2)
 
 - **B1 — workspace config cannot re-enable share or edit/bash.** The per-turn
@@ -161,6 +203,7 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 | CLI missing in the container | 503 |
 | `-m` not `provider/model`, or a provider config / missing key (`OpenCodeProviderConfigError`, `OpenCodeProviderCredentialError`) | 400, named |
 | An agent-writable source the turn cannot keep in check, or a skill too long for the env (`OpenCodeConfigAuthorityError`) | 400, named |
+| A managed model source refused the call with a listed code | 400 `model_source_refused` |
 | OpenCode ran another agent than the turn agent | 500, named |
 | Provider auth failure | 503 |
 | Model refused by the provider | 400 |

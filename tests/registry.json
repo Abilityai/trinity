@@ -12464,6 +12464,17 @@
         "runtime"
       ],
       "description": "The tools a managed model source denies are denied on an OpenCode turn under OpenCode's own names, derived when the container and the turn config are built and never stored in the owner's list; a workspace setting cannot turn them back on."
+    },
+    {
+      "file": "unit/test_ent1350_opencode_real_binary.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "Real pinned OpenCode against a local stand-in for a managed model source: the key reference resolves, the level and header arrive, denied tools are not offered, a coded refusal is a typed 400 after one call, and a printed key is redacted. Skipped without the binary."
     }
   ]
 }
