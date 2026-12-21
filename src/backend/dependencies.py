@@ -4027,8 +4027,13 @@ def assert_owns_or_admin(current_user: User, owner_id: int, *, detail: str = "No
     """Imperative strict-self-OR-admin gate for a resource keyed by a user id
     (a session/preview ``user_id``). 403 unless the caller IS the owner OR an
     admin. The ``and`` is load-bearing — an ``or`` would admit everyone.
+
+    "An admin" is `is_fleet_admin`: the role on anything but an agent's key. An
+    agent's key carries its owner's role, so the bare role check let any agent
+    an admin owns read another person's chat or voice session by its id
+    (trinity-enterprise#1844; an admin gate is never agent-callable).
     """
-    if current_user.id != owner_id and current_user.role != "admin":
+    if current_user.id != owner_id and not is_fleet_admin(current_user):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
 
