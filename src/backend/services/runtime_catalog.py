@@ -19,6 +19,8 @@ from typing import Callable, Dict, List, Optional
 from fastapi import HTTPException
 
 from database import db
+from models import AgentConfig
+from services import model_source_provider
 from services.settings_service import (
     get_anthropic_api_key,
     get_gemini_api_key,
@@ -198,17 +200,31 @@ def _gap(runtime: str, model: Optional[str] = None) -> Optional[Dict[str, str]]:
     return None
 
 
+#: What an OpenCode agent needs where the managed model source pays for it.
+_INCLUDED = "Nothing to add. It runs on the models included with this instance."
+
+
+def _included() -> bool:
+    """Would a plain OpenCode create run on the managed model source
+    (trinity-enterprise#1350)? The question the create asks, with the request a
+    create naming only the runtime carries. False with no provider."""
+    return model_source_provider.would_manage(
+        "new-agent", "opencode", AgentConfig(name="new-agent", runtime="opencode"))
+
+
 def list_runtimes() -> List[Dict]:
     """Every runtime with what it needs and whether this instance has it.
     Carries no key, masked or otherwise."""
     default = get_default_runtime()
+    included = _included()
     rows = []
     for runtime_id, label, needs in RUNTIMES:
-        gap = _gap(runtime_id)
+        paid = included and runtime_id == "opencode"
+        gap = None if paid else _gap(runtime_id)
         row = {
             "id": runtime_id,
             "label": label,
-            "needs": needs,
+            "needs": _INCLUDED if paid else needs,
             "available": gap is None,
             "reason": gap["reason"] if gap else None,
             "fix": gap["fix"] if gap else None,
@@ -218,7 +234,8 @@ def list_runtimes() -> List[Dict]:
             "refused_when_unavailable": runtime_id == "opencode",
         }
         if runtime_id == "opencode":
-            row["model"] = opencode_model()
+            # No one model to name there: the source picks it.
+            row["model"] = None if paid else opencode_model()
         rows.append(row)
     return rows
 

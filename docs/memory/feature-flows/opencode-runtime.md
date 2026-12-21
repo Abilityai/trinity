@@ -262,6 +262,8 @@ A template's `runtime:` block is no longer the only way in. `services/runtime_ca
 
 The catalog is read by `GET /api/agents/runtimes` (MCP `list_runtimes`) and by `GET /api/settings/opencode-provider` (`ready`, `reason`, `fix`, `effective_model`). The admin routes are `PUT /api/settings/agent-defaults/runtime`, `PUT /api/settings/opencode-provider/default-model` and `POST /api/settings/api-keys/openrouter/test`. `OPENCODE_IMAGE_DEFAULT_MODEL` copies the image's `DEFAULT_OPENCODE_MODEL`; a test holds the two equal.
 
+The list agrees with the create on an instance whose managed model source would pay (trinity-enterprise#1350): `list_runtimes` asks `model_source_provider.would_manage` once, about a create naming only OpenCode, and the row reads available with no reason, no fix and no `model`. The dialog, the Settings default, the provider panel, the first-run step and MCP `list_runtimes` all read that row. `tests/unit/test_ent1350_true_screens.py`.
+
 Frontend: `stores/runtimes.js` is the one reader of both routes. `components/settings/OpenCodeProviderPanel.vue` (Settings → Integrations) checks a key before it saves it and never shows a saved key back. `components/settings/DefaultRuntimePanel.vue` (Settings → Agents) sets the instance default. `CreateAgentModal.vue` offers the runtimes, names what the chosen one needs, and sends `runtime` only when the person picked one; the server's `runtime_not_configured` refusal is shown in the dialog.
 
 ### From first-run setup (trinity-enterprise#1388)
