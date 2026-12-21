@@ -547,6 +547,27 @@ async def _refuse_share_write_on_unverified_image(container, current_user, agent
     })
 
 
+_READ_ONLY_MESSAGE = ("This folder is mounted read-only in this agent, so its files "
+                      "can be read but not changed here.")
+
+
+def _refuse_read_only_mount(container, path: str, *, include_descendants: bool = False) -> None:
+    """409 when ``path`` lies in a folder its container mounts read-only, such
+    as another agent's shared folder given read-only (core-agent.md §9.3 FR-1).
+    For a delete, also when such a folder lies inside ``path``. Decided from the
+    container's own mounts, before the agent is asked."""
+    target = _normalize_user_path(path)
+    for m in (getattr(container, "attrs", None) or {}).get("Mounts") or []:
+        dest = (m.get("Destination") or "").rstrip("/")
+        if m.get("RW", True) or not dest:
+            continue
+        inside = target == dest or target.startswith(dest + "/")
+        holds = include_descendants and dest.startswith(target.rstrip("/") + "/")
+        if inside or holds:
+            raise HTTPException(status_code=409, detail={
+                "code": "read_only_folder", "message": _READ_ONLY_MESSAGE, "path": target})
+
+
 def _run_cause(cause):
     """A cause the agent server gave, as one this backend has words for."""
     return cause if isinstance(cause, str) and cause in _allow_list.RUN_CAUSES else _allow_list.RUN_UNREADABLE
@@ -904,6 +925,7 @@ async def delete_agent_file_logic(
     await container_reload(container)
     if container.status != "running":
         raise HTTPException(status_code=400, detail="Agent must be running to delete files")
+    _refuse_read_only_mount(container, path, include_descendants=True)
     verified = await _refuse_share_write_on_unverified_image(container, current_user, agent_name, path, tier)
 
     try:
@@ -1067,6 +1089,7 @@ async def update_agent_file_logic(
     await container_reload(container)
     if container.status != "running":
         raise HTTPException(status_code=400, detail="Agent must be running to update files")
+    _refuse_read_only_mount(container, path)
     verified = await _refuse_share_write_on_unverified_image(container, current_user, agent_name, path, tier)
 
     try:
@@ -1154,6 +1177,7 @@ async def create_agent_folder_logic(
     await container_reload(container)
     if container.status != "running":
         raise HTTPException(status_code=400, detail="Agent must be running to create folders")
+    _refuse_read_only_mount(container, path)
     verified = await _refuse_share_write_on_unverified_image(container, current_user, agent_name, path, tier)
 
     try:
