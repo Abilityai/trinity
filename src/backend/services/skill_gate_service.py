@@ -61,6 +61,7 @@ from services.skill_packaging import SKILL_NAME_RE
 from utils import request_memo
 from utils.credential_sanitizer import sanitize_text
 from utils.helpers import to_utc_iso, utc_now
+from utils.sign_in_token import is_sign_in_grant
 from utils.skill_invocation import find_gated_invocations
 
 logger = logging.getLogger(__name__)
@@ -145,6 +146,12 @@ class Requester:
     # trinity#4549: the room a room wake's request was made in. Read only for
     # the pending answer; the stored record says it again (`_record_room`).
     room_id: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        # Here, so that no constructor can miss it: the gate's own key column,
+        # the peer rule and the audit rows read `mcp_key_id` as a key's id.
+        if is_sign_in_grant(self.mcp_key_id):
+            object.__setattr__(self, "mcp_key_id", None)
 
     def display(self) -> str:
         if self.label:
@@ -951,6 +958,11 @@ def requester_from_principal(current_user, *, source_agent: Optional[str] = None
     if getattr(current_user, "connector_agent", None):
         return Requester(kind=KIND_CONNECTOR, key=f"connector:{key_id or username}",
                          mcp_key_id=key_id)
+    if is_sign_in_grant(key_id):
+        # A signed-in person, through an app. Never `is_person`: an approval is
+        # given in Trinity, not by the app that asked. Named on the card.
+        return Requester(kind=KIND_OTHER, key=key_id,
+                         label=getattr(current_user, "email", None) or username)
     if getattr(current_user, "is_event_loopback", False) is True:
         return Requester(kind=KIND_OTHER, key="event-loopback", label="An event subscription")
     email = getattr(current_user, "email", None) or None
@@ -1311,7 +1323,7 @@ async def _peer_verdict(agent_name: str, *, via: str, invoked: Optional[str], na
                 agent_name, caller, via, ",".join(refused) or "-", run)
     await peer_skill_policy.audit_in_container_refusal(
         caller=caller, callee=agent_name, skills=refused, via=via, subagent=subagent,
-        execution_id=run, requester_key_id=row[3], current_user=current_user)
+        execution_id=run, requester_key_id=row.source_mcp_key_id, current_user=current_user)
     return {"allowed": False, "gated": False, "message": text}
 
 

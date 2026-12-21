@@ -116,14 +116,19 @@ async def rename_agent_now(
     if db.is_system_agent(old_name):
         raise SystemAgentRefused(old_name)
 
-    container = get_agent_container(old_name)
-    if not container:
-        raise AgentContainerMissing(old_name)
+    # core-agent.md §9.3 FR-4: the shared-folder sweep is held off this agent
+    # from before the container is read until it is stopped, so a platform
+    # rebuild never races the rename (the sweep never starts a stopped agent).
+    from services.shared_folder_mount_sweep import hold_for_person_action
+    async with hold_for_person_action(old_name):
+        container = get_agent_container(old_name)
+        if not container:
+            raise AgentContainerMissing(old_name)
 
-    # The agent has to be stopped to be renamed, and it stays stopped.
-    was_running = container.status == "running"
-    if was_running:
-        await container_stop(container)
+        # The agent has to be stopped to be renamed, and it stays stopped.
+        was_running = container.status == "running"
+        if was_running:
+            await container_stop(container)
 
     old_container_name = f"agent-{old_name}"
     await container_rename(container, f"agent-{new_name}")

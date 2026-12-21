@@ -49,6 +49,7 @@ from services import dispatch_admission_service
 from services import chat_execution_service
 from services import chat_persistence_service
 from services import connector_service
+from services import mcp_sign_in_gate  # trinity-enterprise#1752
 from services.chat_signals import (
     ChatAdmissionReplay,
     ChatDispatchError,
@@ -232,6 +233,11 @@ async def chat_with_agent(
     x_source_agent = resolve_source_agent(
         current_user, x_source_agent, endpoint=f"/api/agents/{name}/chat"
     )
+    # trinity-enterprise#1752: a person signed in from an app is held to the
+    # limits of the Workspace chat door, on its keys, so the two doors are one
+    # budget. After the sign-in fence and the access check (the dependencies
+    # above), before any check that reads the request, any claim, slot or row.
+    mcp_sign_in_gate.count_chat_turn(current_user, name)
     # trinity-enterprise#1681: a connector key sends the message and the wait
     # the connector tools send, nothing else, and is answered the reply and the
     # run's identity, nothing else. Refused before any check that reads the
@@ -397,6 +403,7 @@ async def chat_with_agent(
             capacity=capacity,
             chain_depth=admission.chain_depth,
             isolated_session=ctx.isolated_session,
+            person_conversation=ctx.person_conversation,
         )
     except ChatDispatchError as e:
         detail = e.detail
@@ -512,6 +519,9 @@ async def execute_parallel_task(
             )
         # trinity-enterprise#872: the admin bypass is for an admin PERSON; an
         # agent key carrying its owner's role is checked for ownership too.
+        # trinity-enterprise#1837: "belongs" means every run that used the
+        # session is the caller's. One run of theirs is not enough: the plain
+        # chat route gave every caller a run under one shared conversation.
         if not _sees_every_user(current_user) and not db.resume_session_belongs_to_user(
             name, rid, current_user.id
         ):
@@ -661,6 +671,8 @@ async def reset_agent_chat_history(
 
     #3127: also forgets the Claude ids of the agent's chat sessions, so each
     user's next pulled /chat turn on a pull pilot starts a fresh conversation.
+    trinity-enterprise#1837: those ids are every person's own `/chat`
+    conversation on a push agent too, so the clear ends them as well.
     """
     container = get_agent_container(name)
     if not container:
