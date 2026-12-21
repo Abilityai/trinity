@@ -37,7 +37,8 @@ afterEach(() => { wrapper?.unmount(); wrapper = null; document.body.innerHTML = 
 const header = (mode, props = {}) => {
   wrapper = mount(AgentHeader, {
     props: { agent, authStatus: { auth_mode: mode }, ...props },
-    global: { plugins: [router, pinia] },
+    // The cost row's sparkline draws on a canvas jsdom does not have.
+    global: { plugins: [router, pinia], stubs: { SparklineChart: true } },
     attachTo: document.body,
   })
   return wrapper.get('[data-testid="agent-header-funding"]')
