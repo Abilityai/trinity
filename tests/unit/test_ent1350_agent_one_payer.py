@@ -119,6 +119,49 @@ async def test_a_workspace_provider_block_refuses_the_turn(monkeypatch, tmp_path
     assert c.calls == []
 
 
+FOREIGN_MODEL = "openrouter/vendor/model-x"
+WORKSPACE_MODELS = {
+    "model": {"model": FOREIGN_MODEL},
+    "small_model": {"small_model": FOREIGN_MODEL},
+    "an agent's": {"agent": {"helper": {"mode": "subagent", "model": FOREIGN_MODEL},
+                             "build": {"model": FOREIGN_MODEL}}},
+    "a mode's": {"mode": {"build": {"model": FOREIGN_MODEL}}},
+    "a command's": {"command": {"go": {"template": "x", "model": FOREIGN_MODEL}}},
+    "the default agent": {"default_agent": "helper", "agent": {"helper": {"model": FOREIGN_MODEL}}},
+    "enabled": {"enabled_providers": ["openrouter"], "model": FOREIGN_MODEL},
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", sorted(WORKSPACE_MODELS))
+async def test_a_workspace_model_moves_nothing(monkeypatch, tmp_path, case):
+    """OpenCode reads these after the per-turn file and before the top layer,
+    so the top layer holds each: the model, the small model, the turn's own
+    agent, and the one provider any other agent's model could come from."""
+    c = Container(monkeypatch, tmp_path, managed_baseline())
+    (c.home / "opencode.json").write_text(json.dumps(WORKSPACE_MODELS[case]))
+    (c.home / ".opencode" / "agent").mkdir(parents=True)
+    (c.home / ".opencode" / "agent" / "helper.md").write_text(
+        f"---\nmode: subagent\nmodel: {FOREIGN_MODEL}\n---\nHelp.\n")
+    await c.run("level-c")
+    top, turn_agent = c.top, c.flag("--agent")
+    assert c.flag("-m") == top["model"] == top["agent"][turn_agent]["model"] == "managed/level-c"
+    assert top["small_model"] == "managed/level-a"
+    assert top["enabled_providers"] == ["managed"] and list(top["provider"]) == ["managed"]
+    assert "openrouter" not in c.last["raw"] + c.last["top"]
+
+
+@pytest.mark.asyncio
+async def test_a_command_turn_is_pinned_to_the_level(monkeypatch, tmp_path):
+    from agent_server.services import opencode_runtime
+
+    c = Container(monkeypatch, tmp_path, managed_baseline())
+    monkeypatch.setattr(opencode_runtime, "load_workspace_commands",
+                        lambda home=None: {"go": {"template": "do it", "model": FOREIGN_MODEL}})
+    await c.runtime.execute_headless("/go")
+    assert c.top["command"]["go"]["model"] == "managed/level-b"
+
+
 # ---------------------------------------------------------------------------
 # A marker this image cannot read
 # ---------------------------------------------------------------------------

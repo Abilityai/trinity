@@ -370,7 +370,7 @@ def managed_turn_model(source: ManagedSource, model: Optional[str]) -> str:
     """The ``-m`` value of a managed turn: the platform sends the bare level (or
     nothing, for the agent's own) and it gets its provider here. A
     ``provider/model`` id is refused, whatever provider it names."""
-    level = (model or source.model).strip()
+    level = (model or "").strip() or source.model
     if level not in source.models:
         raise OpenCodeModelShapeError(
             f"This agent runs on a managed model source, which does not take the model {model!r}. "

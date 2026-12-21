@@ -99,3 +99,25 @@ async def test_the_model_endpoint_answers_when_the_source_is_incomplete(monkeypa
     assert (await chat.get_model())["available_models"] == []
     with pytest.raises(HTTPException):
         await chat.set_model(ModelRequest(model="openrouter/vendor/model-x"))
+
+
+# ---------------------------------------------------------------------------
+# A turn that names no model
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blank", [None, "", "  "])
+@pytest.mark.parametrize("path", ["chat", "headless"])
+@pytest.mark.parametrize("where", ["baseline", ".env"])
+async def test_a_blank_model_is_the_level_and_never_the_old_pin(monkeypatch, tmp_path, blank, path, where):
+    pin = "openrouter/vendor/model-x"
+    over = {"AGENT_RUNTIME_MODEL": pin} if where == "baseline" else {}
+    dotenv = "" if over else f'AGENT_RUNTIME_MODEL="{pin}"\nTRINITY_MODEL_SOURCE_MODEL="level-a"\n'
+    c = Container(monkeypatch, tmp_path, managed_baseline(**over), dotenv=dotenv)
+    if path == "chat":
+        await c.runtime.execute("hello", model=blank)
+    else:
+        await c.run(blank)
+    assert c.flag("-m") == c.top["model"] == "managed/level-b"
+    assert c.top["agent"][c.flag("--agent")]["model"] == "managed/level-b"
+    assert pin not in str([c.last["cmd"], c.last["raw"], c.last["top"]])
