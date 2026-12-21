@@ -53,8 +53,8 @@
           <button
             type="button"
             class="p-1.5 rounded-full bg-white/20 hover:bg-white/40 text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
-            title="Next emotion"
-            aria-label="Show the next emotion"
+            :title="t('agentDetail.nextEmotion')"
+            :aria-label="t('agentDetail.showNextEmotion')"
             data-testid="agent-header-avatar-cycle"
             @click="$emit('cycle-emotion')"
           >
@@ -65,8 +65,8 @@
           <button
             type="button"
             class="p-1.5 rounded-full bg-white/20 hover:bg-white/40 text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
-            title="Change avatar prompt"
-            aria-label="Change the avatar prompt"
+            :title="t('agentDetail.changeAvatarPrompt')"
+            :aria-label="t('agentDetail.changeAvatarPromptAria')"
             data-testid="agent-header-avatar-change"
             @click="$emit('open-avatar-modal')"
           >
@@ -80,8 +80,8 @@
           v-else
           type="button"
           class="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity cursor-pointer text-white rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
-          title="Generate an avatar"
-          aria-label="Generate an avatar"
+          :title="t('agentDetail.generateAvatar')"
+          :aria-label="t('agentDetail.generateAvatar')"
           data-testid="agent-header-avatar-add"
           @click="$emit('open-avatar-modal')"
         >
@@ -129,7 +129,7 @@
                 type="text"
                 class="block w-full max-w-md -mb-0.5 bg-transparent border-0 border-b-2 border-action-primary-500 focus:border-action-primary-600 dark:focus:border-action-primary-400 focus:outline-none focus:ring-0 py-0 px-0 text-inherit"
                 :placeholder="agent.name"
-                aria-label="Display name"
+                :aria-label="t('agentDetail.displayName')"
                 data-testid="agent-header-label-input"
                 @keydown.enter.prevent="saveLabel"
                 @keydown.escape.prevent="cancelEditLabel"
@@ -141,8 +141,8 @@
               v-if="canEditIdentity && !isEditingLabel"
               type="button"
               class="shrink-0 p-1 rounded text-action-primary-600 dark:text-action-primary-400 hover:bg-action-primary-50 dark:hover:bg-action-primary-500/16 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-action-primary-500/40"
-              title="Edit display name"
-              aria-label="Edit display name"
+              :title="t('agentDetail.editDisplayName')"
+              :aria-label="t('agentDetail.editDisplayName')"
               data-testid="agent-header-edit-label"
               @click="startEditLabel"
             >
@@ -160,7 +160,7 @@
           <div class="mt-0.5 min-h-[1.25rem] flex flex-wrap items-baseline gap-x-2 text-[12.5px] text-gray-600 dark:text-gray-400">
             <template v-if="isEditingLabel">
               <span data-testid="agent-header-label-hint">
-                Display name — Enter saves, Esc cancels; leave it empty to show the id
+                {{ t('agentDetail.displayNameHint') }}
                 <code class="font-mono">{{ agent.name }}</code>.
               </span>
             </template>
@@ -178,8 +178,8 @@
               variant="danger"
               size="sm"
               data-testid="circuit-open-badge"
-              title="Dispatch circuit breaker OPEN — agent unhealthy; new tasks fast-fail until it recovers"
-            >⚡ circuit open</BaseBadge>
+              :title="t('agentDetail.circuitOpenTooltip')"
+            >⚡ {{ t('agentDetail.circuitOpen') }}</BaseBadge>
             <!-- Runtime badge (Claude/Gemini) -->
             <RuntimeBadge :runtime="agent.runtime" />
             <!-- Ephemeral ghost badge (trinity-enterprise#69) -->
@@ -187,16 +187,16 @@
               v-if="agent.ephemeral"
               variant="neutral"
               size="sm"
-              title="Ephemeral agent — budgeted, auto-discarded when its executions or TTL run out (no recovery)"
+              :title="t('agentDetail.ghostTooltip')"
             >GHOST</BaseBadge>
             <!-- System agent badge -->
             <BaseBadge
               v-if="agent.is_system"
               variant="purple"
               size="sm"
-              title="System Agent - Platform Orchestrator with full access"
+              :title="t('agentDetail.systemTooltip')"
             >SYSTEM</BaseBadge>
-            <BaseBadge v-if="agent.is_shared" variant="info" size="sm">Shared by {{ agent.owner }}</BaseBadge>
+            <BaseBadge v-if="agent.is_shared" variant="info" size="sm">{{ t('agentDetail.sharedBy', { owner: agent.owner }) }}</BaseBadge>
             <!-- Funding badge / subscription switcher (restored, ent#955): the
                  badge names what pays for this agent; for an owner a native
                  select is overlaid on it, so switching is one click here as
@@ -208,16 +208,16 @@
               class="inline-block h-5 w-16 rounded-full bg-gray-200 dark:bg-gray-750 animate-pulse motion-reduce:animate-none"
               aria-busy="true"
               data-testid="agent-header-funding-skeleton"
-            ><span class="sr-only">Loading funding…</span></span>
+            ><span class="sr-only">{{ t('agentDetail.loadingFunding') }}</span></span>
             <div v-else class="relative inline-flex items-center" data-testid="agent-header-funding">
               <BaseBadge
                 :variant="authStatus.auth_mode === 'subscription' ? 'autonomous' : authStatus.auth_mode === 'api_key' ? 'neutral' : 'danger'"
                 size="sm"
                 :title="authStatus.auth_mode === 'subscription'
-                  ? `Using subscription: ${authStatus.subscription_name}`
+                  ? t('agentDetail.usingSubscription', { name: authStatus.subscription_name })
                   : authStatus.auth_mode === 'api_key'
-                    ? 'Using platform API key'
-                    : 'No auth configured'"
+                    ? t('agentDetail.usingPlatformApiKey')
+                    : t('agentDetail.noAuthConfigured')"
               >
                 <span v-if="subscriptionChanging" class="inline-block w-2 h-2 border border-current border-t-transparent rounded-full animate-spin motion-reduce:animate-none mr-0.5" aria-hidden="true"></span>
                 {{ fundingLabel }}
@@ -228,12 +228,12 @@
                 class="absolute inset-0 opacity-0 cursor-pointer w-full"
                 :disabled="subscriptionChanging"
                 :value="authStatus.auth_mode === 'subscription' ? authStatus.subscription_name : ''"
-                aria-label="Funding"
-                title="Switch funding"
+                :aria-label="t('agentDetail.funding')"
+                :title="t('agentDetail.switchFunding')"
                 data-testid="agent-header-funding-select"
                 @change="$emit('change-subscription', $event.target.value)"
               >
-                <option value="">API Key</option>
+                <option value="">{{ t('agentDetail.apiKey') }}</option>
                 <option v-for="sub in subscriptions" :key="sub.id" :value="sub.name">{{ sub.name }}</option>
               </select>
             </div>
@@ -252,7 +252,7 @@
             :class="agent.status === 'running'
               ? 'text-state-autonomous-500 dark:text-state-autonomous-400 hover:bg-state-autonomous-50 dark:hover:bg-state-autonomous-900/30 border border-state-autonomous-300 dark:border-state-autonomous-600'
               : 'text-gray-300 dark:text-gray-600 border border-gray-200 dark:border-gray-700 cursor-not-allowed'"
-            title="Open Brain Orb — the agent's self-rendering mind"
+            :title="t('agentDetail.openBrainOrb')"
           >
             <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <circle cx="12" cy="12" r="9" stroke-width="1.6" />
@@ -461,6 +461,8 @@
 </template>
 
 <script setup>
+import { useI18n } from '../i18n'
+const { t } = useI18n()
 import { computed, nextTick, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AgentAvatar from './AgentAvatar.vue'

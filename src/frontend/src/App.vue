@@ -65,6 +65,7 @@ import { useRoute } from 'vue-router'
 import { useAuthStore } from './stores/auth'
 import { readStoredToken } from './utils/platformSession'
 import { useThemeStore } from './stores/theme'
+import { useLocaleStore } from './stores/locale'
 import { useWebSocket } from './utils/websocket'
 import HelpChatWidget from './components/HelpChatWidget.vue'
 import AssistantWidget from './components/assistant/AssistantWidget.vue'
@@ -129,6 +130,7 @@ const helpLauncherHidden = computed(() =>
   (route.meta.hideHelpLauncherOnTabs || []).includes(route.query.tab)
 )
 const themeStore = useThemeStore()
+const localeStore = useLocaleStore()
 const { followToken } = useWebSocket()
 
 // #3445: the real-time socket follows the platform session, not the page load.
@@ -140,8 +142,9 @@ const { followToken } = useWebSocket()
 watch(() => authStore.token, (token) => followToken(token), { immediate: true })
 
 onMounted(async () => {
-  // Initialize theme immediately to prevent flash
+  // Initialize theme and locale immediately to prevent flash
   themeStore.initTheme()
+  localeStore.initLocale()
 
   // Seed the store SYNCHRONOUSLY from storage so router guards keying on
   // `isAuthenticated` are satisfied before `initializeAuth`'s first await lands;

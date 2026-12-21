@@ -68,7 +68,7 @@
             <PortalAvatar :name="agentDisplayName(a)" :avatar-url="a.avatar_url" :size="28" />
             <span class="min-w-0">
               <span class="block text-sm font-medium truncate">
-                {{ a.name === agent.name ? agentDisplayName(a) : `New chat with ${agentDisplayName(a)}` }}
+                {{ a.name === agent.name ? agentDisplayName(a) : t('workspace.chat.newChatWith', { name: agentDisplayName(a) }) }}
               </span>
               <span v-if="a.description" class="block text-xs text-gray-400 truncate">{{ a.description }}</span>
             </span>
@@ -87,17 +87,17 @@
       <span
         v-if="isMainChat"
         class="hidden sm:inline min-w-0 flex-1 truncate text-sm font-medium"
-      >{{ MAIN_TAB_LABEL }}</span>
+      >{{ workspaceText(MAIN_TAB_LABEL) }}</span>
       <PortalEditableTitle
         v-else-if="currentThread"
         class="hidden sm:flex"
         :value="currentTitle"
-        placeholder="New chat"
+        :placeholder="t('workspace.chat.newChat')"
         :rename="rename ? saveTitle : null"
-        label="Rename this chat"
+        :label="t('workspace.chat.rename')"
         text-class="text-sm font-medium"
       />
-      <span v-else-if="!currentSessionId" class="hidden sm:inline min-w-0 flex-1 truncate text-sm text-gray-500 dark:text-gray-400">New chat</span>
+      <span v-else-if="!currentSessionId" class="hidden sm:inline min-w-0 flex-1 truncate text-sm text-gray-500 dark:text-gray-400">{{ t('workspace.chat.newChat') }}</span>
 
       <div class="ml-auto flex items-center gap-1 shrink-0">
         <!-- ent#661: the chat's project — its badge and Detach, or one
@@ -956,8 +956,8 @@
                     @click="cancelTurn"
                     :disabled="cancelling"
                     class="shrink-0 h-11 w-11 flex items-center justify-center rounded-xl bg-status-danger-600 hover:bg-status-danger-700 text-white disabled:opacity-40 transition"
-                    :title="cancelling ? 'Stopping…' : 'Stop this turn (Esc)'"
-                    aria-label="Stop this turn"
+                    :title="cancelling ? workspaceText('Stopping…') : workspaceText('Stop this turn (Esc)')"
+                    :aria-label="workspaceText('Stop this turn')"
                   >
                     <svg v-if="cancelling" class="w-5 h-5 animate-spin" fill="none" viewBox="0 0 24 24">
                       <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
@@ -970,7 +970,7 @@
                     type="submit"
                     class="shrink-0 h-11 w-11 flex items-center justify-center rounded-xl bg-action-primary-600 hover:bg-action-primary-700 text-white disabled:opacity-40 disabled:hover:bg-action-primary-600 transition"
                     :disabled="sending || !input.trim() || voiceCallActive || messageLimit.over"
-                    :title="messageLimit.over ? messageLimit.message : 'Send'"
+                    :title="messageLimit.over ? messageLimit.message : workspaceText('Send')"
                   >
                     <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h14M12 5l7 7-7 7" /></svg>
                   </button>
@@ -991,6 +991,8 @@ import { heldPast, heldThrough, READ_UP_TO_NOW } from '@/utils/readThrough'
 import ProjectChatControls from './projects/ProjectChatControls.vue'
 import { wrapUpPrompt } from './projects/projectsUtils'
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount, useId } from 'vue'
+import { useI18n } from '@/i18n'
+import { workspaceText } from '@/utils/workspaceText'
 import { useClientPortalStore } from '@/stores/clientPortal'
 import { agentDisplayName } from '@/utils/agentName'
 import PortalAgentBubble from './PortalAgentBubble.vue'
@@ -1113,6 +1115,7 @@ import {
   withChoice,
 } from './portalModelChoice'
 
+const { t } = useI18n()
 const props = defineProps({
   // `stt_available` (#2212) is the platform's ability to transcribe server-side
   // (an ElevenLabs key resolves) — a different fact from `voice_available`,

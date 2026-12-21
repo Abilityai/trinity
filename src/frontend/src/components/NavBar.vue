@@ -208,13 +208,13 @@
                connection additionally pulses. -->
           <span
             class="flex items-center text-sm text-gray-500 dark:text-gray-400"
-            :title="isConnected ? 'Connected' : 'Disconnected'"
+            :title="isConnected ? t('nav.connected') : t('nav.disconnected')"
           >
             <span
               class="inline-block h-2 w-2 rounded-full"
               :class="isConnected ? 'bg-status-success-400' : 'bg-status-warning-500 animate-pulse'"
             ></span>
-            <span class="sr-only">{{ isConnected ? 'Connected' : 'Disconnected' }}</span>
+            <span class="sr-only">{{ isConnected ? t('nav.connected') : t('nav.disconnected') }}</span>
           </span>
 
           <!-- Build Info Chip (#926) — small muted version label; click opens detail modal.
@@ -225,7 +225,7 @@
             v-if="buildInfo.info.value"
             @click="showBuildInfoModal = true"
             class="hidden xl:block text-xs text-gray-400 dark:text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 font-mono whitespace-nowrap"
-            :title="`Click for build info — commit ${buildInfo.info.value.git_commit_short}`"
+            :title="t('nav.buildInfoTooltip', { commit: buildInfo.info.value.git_commit_short })"
           >
             v{{ buildInfo.displayVersion.value }}<span
               v-if="buildInfo.info.value.git_commit_short && buildInfo.info.value.git_commit_short !== 'unknown'"
@@ -243,8 +243,8 @@
             target="_blank"
             rel="noopener noreferrer"
             class="hidden sm:block p-2 rounded-lg text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
-            title="Documentation (opens docs.ability.ai)"
-            aria-label="Documentation"
+            :title="t('nav.documentationTooltip')"
+            :aria-label="t('nav.documentation')"
           >
             <!-- Question-mark-in-circle icon -->
             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -283,7 +283,7 @@
             <button
               @click="toggleUserMenu"
               class="flex items-center space-x-2 p-1.5 -mr-1.5 sm:p-0 sm:mr-0 focus:outline-none"
-              aria-label="Account menu"
+              :aria-label="t('nav.accountMenu')"
               :aria-expanded="showUserMenu"
             >
               <!-- User Avatar -->
@@ -317,11 +317,19 @@
               </div>
               <!-- Theme Selector in Menu -->
               <div class="px-4 py-2 border-b border-gray-100 dark:border-gray-700">
-                <p class="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-2">Theme</p>
+                <p class="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-2">{{ t('theme.label') }}</p>
                 <!-- ent#625: the same picker the Workspace switch uses — one
                      primitive, so the two cannot drift. -->
-                <ThemeChoice :theme="themeStore.theme" aria-label="Theme" @select="setTheme" />
+                <ThemeChoice :theme="themeStore.theme" :aria-label="t('theme.label')" @select="setTheme" />
               </div>
+              <!-- Language Selector in Menu -->
+              <LanguageChoice
+                :locale="localeStore.locale"
+                :heading="t('language.label')"
+                :aria-label="t('language.label')"
+                menu-section
+                @select="setLocale"
+              />
               <!-- Documentation link (trinity-enterprise#53) -->
               <a
                 href="https://docs.ability.ai"
@@ -333,7 +341,7 @@
                 <svg class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                 </svg>
-                Documentation
+                {{ t('nav.documentation') }}
               </a>
               <button
                 @click="handleLogout"
@@ -342,7 +350,7 @@
                 <svg class="w-4 h-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
                 </svg>
-                Sign out
+                {{ t('common.signOut') }}
               </button>
             </div>
           </div>
@@ -355,16 +363,16 @@
     <BaseModal
       :model-value="showBuildInfoModal && !!buildInfo.info.value"
       panel-class="bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-lg w-full p-6"
-      aria-label="Build Info"
+      :aria-label="t('nav.buildInfo')"
       @close="showBuildInfoModal = false"
     >
       <div>
         <div class="flex justify-between items-start mb-2">
-          <h2 class="text-lg font-semibold text-gray-900 dark:text-white">Build Info</h2>
+          <h2 class="text-lg font-semibold text-gray-900 dark:text-white">{{ t('nav.buildInfo') }}</h2>
           <button
             @click="showBuildInfoModal = false"
             class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
-            aria-label="Close"
+            :aria-label="t('common.close')"
           >
             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
@@ -372,41 +380,41 @@
           </button>
         </div>
         <p class="text-xs text-gray-500 dark:text-gray-400 mb-4">
-          Commit, branch, and build date the running platform was built from.
+          {{ t('nav.buildInfoDescription') }}
         </p>
         <div
           v-if="buildInfo.isMissing.value"
           class="mb-4 p-3 rounded bg-gray-50 dark:bg-gray-900 text-xs text-gray-600 dark:text-gray-400"
         >
-          Build metadata not available — rebuild with
-          <code class="font-mono">scripts/deploy/start.sh</code> to populate.
+          {{ t('nav.buildInfoMissing') }}
+          <code class="font-mono">scripts/deploy/start.sh</code> {{ t('nav.buildInfoMissingSuffix') }}
         </div>
         <dl class="space-y-2 text-sm">
           <div class="flex justify-between">
-            <dt class="text-gray-500 dark:text-gray-400">Version</dt>
+            <dt class="text-gray-500 dark:text-gray-400">{{ t('common.version') }}</dt>
             <dd class="font-mono text-gray-900 dark:text-white">{{ buildInfo.displayVersion.value }}</dd>
           </div>
           <div class="flex justify-between">
-            <dt class="text-gray-500 dark:text-gray-400">Branch</dt>
+            <dt class="text-gray-500 dark:text-gray-400">{{ t('nav.branch') }}</dt>
             <dd class="font-mono text-gray-900 dark:text-white">{{ buildInfo.info.value.git_branch }}</dd>
           </div>
           <div class="flex justify-between">
-            <dt class="text-gray-500 dark:text-gray-400">Commit</dt>
+            <dt class="text-gray-500 dark:text-gray-400">{{ t('nav.commit') }}</dt>
             <dd class="font-mono text-gray-900 dark:text-white text-right break-all">
               <span>{{ buildInfo.info.value.git_commit_short }}</span>
               <div class="text-xs opacity-60">{{ buildInfo.info.value.git_commit }}</div>
             </dd>
           </div>
           <div class="border-t border-gray-200 dark:border-gray-700 pt-2">
-            <dt class="text-gray-500 dark:text-gray-400 mb-1">Commit subject</dt>
+            <dt class="text-gray-500 dark:text-gray-400 mb-1">{{ t('nav.commitSubject') }}</dt>
             <dd class="text-gray-900 dark:text-white break-words">{{ buildInfo.info.value.git_commit_subject }}</dd>
           </div>
           <div class="flex justify-between">
-            <dt class="text-gray-500 dark:text-gray-400">Commit timestamp</dt>
+            <dt class="text-gray-500 dark:text-gray-400">{{ t('nav.commitTimestamp') }}</dt>
             <dd class="font-mono text-gray-900 dark:text-white text-xs">{{ buildInfo.info.value.git_commit_timestamp }}</dd>
           </div>
           <div class="flex justify-between">
-            <dt class="text-gray-500 dark:text-gray-400">Build date</dt>
+            <dt class="text-gray-500 dark:text-gray-400">{{ t('nav.buildDate') }}</dt>
             <dd class="font-mono text-gray-900 dark:text-white text-xs">{{ buildInfo.info.value.build_date }}</dd>
           </div>
         </dl>
@@ -422,7 +430,10 @@ import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { useThemeStore } from '../stores/theme'
+import { useLocaleStore } from '../stores/locale'
+import { useI18n } from '@/i18n'
 import ThemeChoice from './base/ThemeChoice.vue'
+import LanguageChoice from './base/LanguageChoice.vue'
 import { useNotificationsStore } from '../stores/notifications'
 import { useOperatorQueueStore } from '../stores/operatorQueue'
 import { useEnterpriseStore } from '../stores/enterprise'
@@ -435,8 +446,10 @@ import { computeInlineCount } from '../utils/overflowFit'
 import PrivateAccessMark from './privateAccess/PrivateAccessMark.vue'
 
 const router = useRouter()
+const { t } = useI18n()
 const authStore = useAuthStore()
 const themeStore = useThemeStore()
+const localeStore = useLocaleStore()
 const notificationsStore = useNotificationsStore()
 const operatorQueueStore = useOperatorQueueStore()
 // #847 Phase 0 — feature-flags load is fired on mount below; the
@@ -613,9 +626,9 @@ watch(() => route.value.fullPath, () => closeNavMenu())
 // Theme management
 const themeTitle = computed(() => {
   const titles = {
-    light: 'Light mode (click to switch)',
-    dark: 'Dark mode (click to switch)',
-    system: 'System theme (click to switch)'
+    light: t('theme.lightTooltip'),
+    dark: t('theme.darkTooltip'),
+    system: t('theme.systemTooltip'),
   }
   return titles[themeStore.theme]
 })
@@ -626,6 +639,10 @@ const cycleTheme = () => {
 
 const setTheme = (theme) => {
   themeStore.setTheme(theme)
+}
+
+const setLocale = (code) => {
+  localeStore.setLocale(code)
 }
 
 // User menu state

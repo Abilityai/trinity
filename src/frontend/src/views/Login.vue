@@ -1,12 +1,15 @@
 <template>
-  <div class="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
+  <div class="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900 relative">
+    <div class="absolute top-4 right-4 z-20">
+      <LocaleSwitch />
+    </div>
     <div class="max-w-md w-full space-y-8">
       <div>
         <h2 class="mt-6 text-center text-3xl font-extrabold text-gray-900 dark:text-white">
           Trinity
         </h2>
         <p class="mt-2 text-center text-sm text-gray-600 dark:text-gray-400">
-          Sign in to manage your agents
+          {{ t('auth.subtitle') }}
         </p>
         <!-- trinity-enterprise#1312: a used setup link lands here. -->
         <p
@@ -15,7 +18,7 @@
           data-testid="login-setup-complete"
           role="status"
         >
-          This instance is already set up. Sign in to continue.
+          {{ t('auth.setupCompleteNotice') }}
         </p>
       </div>
 
@@ -35,31 +38,31 @@
       <div v-else-if="authStore.mfaChallenge" class="mt-8 space-y-6 bg-white dark:bg-gray-800 rounded-lg shadow-lg dark:shadow-gray-900 p-8">
         <!-- Recovery codes shown once after forced enrollment -->
         <div v-if="mfaRecoveryCodes.length" class="space-y-4">
-          <h3 class="text-lg font-medium text-gray-900 dark:text-white">Save your recovery codes</h3>
+          <h3 class="text-lg font-medium text-gray-900 dark:text-white">{{ t('auth.mfa.saveRecoveryTitle') }}</h3>
           <p class="text-sm text-gray-600 dark:text-gray-400">
-            Store these somewhere safe — each works once if you lose your authenticator. They won't be shown again.
+            {{ t('auth.mfa.saveRecoveryDescription') }}
           </p>
           <div class="grid grid-cols-2 gap-1 font-mono text-sm text-gray-800 dark:text-gray-200 p-3 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800">
             <code v-for="c in mfaRecoveryCodes" :key="c" class="select-all">{{ c }}</code>
           </div>
           <button @click="finishMfa"
-            class="w-full py-3 px-4 rounded-lg text-white bg-blue-600 hover:bg-blue-700">Continue</button>
+            class="w-full py-3 px-4 rounded-lg text-white bg-blue-600 hover:bg-blue-700">{{ t('common.continue') }}</button>
         </div>
 
         <!-- Forced enrollment: scan QR + confirm -->
         <div v-else-if="mfaMode === 'enroll'" class="space-y-4">
-          <h3 class="text-lg font-medium text-gray-900 dark:text-white">Set up two-factor authentication</h3>
+          <h3 class="text-lg font-medium text-gray-900 dark:text-white">{{ t('auth.mfa.enrollTitle') }}</h3>
           <p class="text-sm text-gray-600 dark:text-gray-400">
-            Your account requires 2FA. Scan this QR with an authenticator app, then enter the 6-digit code.
+            {{ t('auth.mfa.enrollDescription') }}
           </p>
           <template v-if="mfaEnroll">
             <QrCode :value="mfaEnroll.otpauth_uri" />
             <div class="text-xs text-gray-500 dark:text-gray-400">
-              Can't scan? Enter this key manually:
+              {{ t('auth.mfa.cantScan') }}
               <code class="block mt-1 select-all font-mono text-sm text-gray-800 dark:text-gray-200 break-all">{{ mfaEnroll.secret }}</code>
             </div>
           </template>
-          <p v-else class="text-sm text-gray-500 dark:text-gray-400">Preparing enrollment…</p>
+          <p v-else class="text-sm text-gray-500 dark:text-gray-400">{{ t('auth.mfa.preparingEnrollment') }}</p>
 
           <form @submit.prevent="handleMfaEnrollConfirm" class="space-y-3">
             <input v-model="mfaCode" type="text" inputmode="numeric" maxlength="6" placeholder="000000"
@@ -67,16 +70,16 @@
               class="block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 text-center text-2xl tracking-widest" />
             <button type="submit" :disabled="loginLoading || mfaCode.length < 6 || !mfaEnroll"
               class="w-full py-3 px-4 rounded-lg text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50">
-              {{ loginLoading ? 'Verifying…' : 'Confirm & Sign In' }}
+              {{ loginLoading ? t('auth.mfa.verifyingEllipsis') : t('auth.mfa.confirmAndSignIn') }}
             </button>
           </form>
         </div>
 
         <!-- Verify (already enrolled) -->
         <div v-else class="space-y-4">
-          <h3 class="text-lg font-medium text-gray-900 dark:text-white">Two-factor authentication</h3>
+          <h3 class="text-lg font-medium text-gray-900 dark:text-white">{{ t('auth.mfa.verifyTitle') }}</h3>
           <p class="text-sm text-gray-600 dark:text-gray-400">
-            Enter the 6-digit code from your authenticator app, or a recovery code.
+            {{ t('auth.mfa.verifyDescription') }}
           </p>
           <form @submit.prevent="handleMfaVerify" class="space-y-3">
             <input v-model="mfaCode" type="text" inputmode="text" autocomplete="one-time-code"
@@ -84,7 +87,7 @@
               class="block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 text-center text-2xl tracking-widest" />
             <button type="submit" :disabled="loginLoading || !mfaCode"
               class="w-full py-3 px-4 rounded-lg text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50">
-              {{ loginLoading ? 'Verifying…' : 'Verify & Sign In' }}
+              {{ loginLoading ? t('auth.mfa.verifyingEllipsis') : t('auth.mfa.verifyAndSignIn') }}
             </button>
           </form>
         </div>
@@ -92,7 +95,7 @@
         <p v-if="authError" class="text-sm text-red-600 dark:text-red-400 text-center">{{ authError }}</p>
         <button v-if="!mfaRecoveryCodes.length" @click="handleMfaCancel"
           class="w-full text-sm text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200">
-          ← Cancel
+          {{ t('auth.mfa.backCancel') }}
         </button>
       </div>
 
@@ -100,13 +103,13 @@
       <div v-else-if="authError" class="bg-white dark:bg-gray-800 rounded-lg shadow-lg dark:shadow-gray-900 p-8">
         <div class="text-center">
           <div class="text-status-danger-500 text-5xl mb-4">⚠️</div>
-          <h3 class="text-xl font-bold text-gray-900 dark:text-white mb-4">Access Denied</h3>
+          <h3 class="text-xl font-bold text-gray-900 dark:text-white mb-4">{{ t('auth.accessDenied') }}</h3>
           <p class="text-gray-600 dark:text-gray-400 mb-6">{{ authError }}</p>
           <button
             @click="handleRetry"
             class="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
           >
-            Try Again
+            {{ t('auth.tryAgainButton') }}
           </button>
         </div>
       </div>
@@ -123,11 +126,11 @@
             <!-- Step 1: Enter Email -->
             <div v-if="!codeSent">
               <!-- #3922: the Workspace's code page sent a platform account here. -->
-              <p v-if="workspaceHandoff" data-testid="login-workspace-handoff" :class="[HELP_CLASS, 'mb-4']">This email has a Trinity account. Sign in here to open your Workspace.</p>
+              <p v-if="workspaceHandoff" data-testid="login-workspace-handoff" :class="[HELP_CLASS, 'mb-4']">{{ t('auth.workspaceHandoff') }}</p>
               <form @submit.prevent="handleRequestCode" class="space-y-4">
                 <div>
                   <label for="email" class="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                    Email Address
+                    {{ t('auth.emailAddress') }}
                   </label>
                   <input
                     id="email"
@@ -136,7 +139,7 @@
                     required
                     autocomplete="email"
                     class="mt-1 block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500"
-                    placeholder="you@example.com"
+                    :placeholder="t('auth.emailPlaceholder')"
                   />
                 </div>
 
@@ -145,7 +148,7 @@
                   :disabled="loginLoading || !emailInput || cooldownMs > 0"
                   class="w-full flex justify-center py-3 px-4 border border-transparent text-sm font-medium rounded-lg text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 dark:focus:ring-offset-gray-800 disabled:opacity-50 transition-colors"
                 >
-                  {{ loginLoading ? 'Sending code...' : 'Send Verification Code' }}
+                  {{ loginLoading ? t('auth.sendingCode') : t('auth.sendVerificationCode') }}
                 </button>
                 <InlineError :message="overBudgetMessage" />
                 <p v-if="cooldownMs > 0" data-testid="login-code-cooldown" :class="HELP_CLASS">{{ cooldownText }}</p>
@@ -165,34 +168,32 @@
                   data-testid="login-no-email-provider"
                   role="status"
                 >
-                  <p class="font-medium">No email provider is configured on this install, so no email was sent.</p>
+                  <p class="font-medium">{{ t('auth.noEmailProviderTitle') }}</p>
                   <p v-if="authStore.emailCodeInLog" class="mt-1" data-testid="login-code-in-log">
-                    If {{ emailInput }} may sign in here, its code was written to the backend
-                    log. Read it with <code class="font-mono">docker compose logs backend</code>.
+                    {{ t('auth.codeInLogBefore', { email: emailInput }) }}
+                    <code class="font-mono">docker compose logs backend</code>.
                   </p>
                   <p v-else class="mt-1" data-testid="login-code-nowhere">
-                    The code for {{ emailInput }} was not delivered and is not stored anywhere
-                    you can read, so it cannot be used to sign in.
+                    {{ t('auth.codeNowhere', { email: emailInput }) }}
                   </p>
                   <p class="mt-1">
-                    An admin can sign in with Admin Login and a password, and add an email
-                    provider under Settings → Integrations.
+                    {{ t('auth.noEmailProviderHint') }}
                   </p>
-                  <BaseButton size="sm" variant="secondary" class="mt-2" @click="useAdminLogin">Admin Login</BaseButton>
+                  <BaseButton size="sm" variant="secondary" class="mt-2" @click="useAdminLogin">{{ t('auth.adminLogin') }}</BaseButton>
                 </div>
                 <InlineError v-else-if="overBudgetMessage" :message="overBudgetMessage" />
                 <p v-else class="text-sm text-gray-600 dark:text-gray-400">
-                  📧 If <strong class="text-gray-900 dark:text-white">{{ emailInput }}</strong> is registered, a 6-digit code is on its way.
+                  📧 {{ t('auth.codeOnItsWayPrefix') }} <strong class="text-gray-900 dark:text-white">{{ emailInput }}</strong> {{ t('auth.codeOnItsWaySuffix') }}
                 </p>
                 <p v-if="countdown > 0" class="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                  Code expires in {{ formatTime(countdown) }}
+                  {{ t('auth.codeExpiresIn', { time: formatTime(countdown) }) }}
                 </p>
               </div>
 
               <form @submit.prevent="handleVerifyCode" class="space-y-4">
                 <div>
                   <label for="code" class="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                    Verification Code
+                    {{ t('auth.verificationCode') }}
                   </label>
                   <input
                     id="code"
@@ -212,7 +213,7 @@
                   :disabled="loginLoading || codeInput.length !== 6"
                   class="w-full flex justify-center py-3 px-4 border border-transparent text-sm font-medium rounded-lg text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 dark:focus:ring-offset-gray-800 disabled:opacity-50 transition-colors"
                 >
-                  {{ loginLoading ? 'Verifying...' : 'Verify & Sign In' }}
+                  {{ loginLoading ? t('auth.verifying') : t('auth.mfa.verifyAndSignIn') }}
                 </button>
 
                 <!-- #4603: ask again from here, under the same cooldown. -->
@@ -225,7 +226,7 @@
                     data-testid="login-resend-code"
                     :disabled="loginLoading || cooldownMs > 0"
                     @click="handleRequestCode"
-                  >Resend code</BaseButton>
+                  >{{ t('auth.resendCode') }}</BaseButton>
                   <p v-if="cooldownMs > 0" data-testid="login-code-cooldown" :class="[HELP_CLASS, 'text-center']">{{ cooldownText }}</p>
                 </div>
 
@@ -234,7 +235,7 @@
                   @click="handleBackToEmail"
                   class="w-full text-sm text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200 transition-colors"
                 >
-                  ← Back to email
+                  {{ t('auth.backToEmail') }}
                 </button>
               </form>
             </div>
@@ -244,7 +245,7 @@
                feature is entitled and at least one provider is enabled.
                Full-page nav to the backend login endpoint → IdP → callback. -->
           <div v-if="!codeSent && ssoProviders.length" class="space-y-2" :class="{ 'mt-6 pt-6 border-t border-gray-200 dark:border-gray-700': authStore.emailCodeLoginEnabled }">
-            <p class="text-xs text-center text-gray-500 dark:text-gray-400">{{ authStore.emailCodeLoginEnabled ? 'Or sign in with' : 'Sign in with' }}</p>
+            <p class="text-xs text-center text-gray-500 dark:text-gray-400">{{ authStore.emailCodeLoginEnabled ? t('auth.orSignInWith') : t('auth.signInWith') }}</p>
             <a
               v-for="p in ssoProviders"
               :key="p.id"
@@ -261,7 +262,7 @@
               @click="showAdminLogin = true"
               class="w-full text-sm py-2 px-4 border border-gray-300 dark:border-gray-600 rounded-lg text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
             >
-              🔐 Admin Login
+              🔐 {{ t('auth.adminLogin') }}
             </button>
           </div>
         </div>
@@ -271,13 +272,13 @@
           <div class="mb-4 p-3 bg-gray-50 dark:bg-gray-900/50 border border-gray-200 dark:border-gray-700 rounded-lg">
             <p class="text-sm text-gray-600 dark:text-gray-400 flex items-center">
               <span class="mr-2">🔐</span>
-              Admin Login
+              {{ t('auth.adminLogin') }}
             </p>
           </div>
 
           <form @submit.prevent="handleAdminLogin" class="space-y-4">
             <div>
-              <label for="adminIdentifier" class="block text-sm font-medium text-gray-700 dark:text-gray-300">Username or email</label>
+              <label for="adminIdentifier" class="block text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('auth.usernameOrEmail') }}</label>
               <input
                 id="adminIdentifier"
                 v-model="adminIdentifier"
@@ -285,12 +286,12 @@
                 required
                 autocomplete="username"
                 class="mt-1 block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500"
-                placeholder="admin or you@company.com"
+                :placeholder="t('auth.usernameOrEmailPlaceholder')"
               />
             </div>
 
             <div>
-              <label for="password" class="block text-sm font-medium text-gray-700 dark:text-gray-300">Password</label>
+              <label for="password" class="block text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('auth.password') }}</label>
               <input
                 id="password"
                 v-model="password"
@@ -298,7 +299,7 @@
                 required
                 autocomplete="current-password"
                 class="mt-1 block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500"
-                placeholder="Enter admin password"
+                :placeholder="t('auth.passwordPlaceholder')"
               />
             </div>
 
@@ -307,7 +308,7 @@
               :disabled="loginLoading || !password"
               class="w-full flex justify-center py-3 px-4 border border-transparent text-sm font-medium rounded-lg text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 dark:focus:ring-offset-gray-800 disabled:opacity-50 transition-colors"
             >
-              {{ loginLoading ? 'Signing in...' : 'Sign In as Admin' }}
+              {{ loginLoading ? t('auth.signingIn') : t('auth.signInAsAdmin') }}
             </button>
           </form>
 
@@ -316,7 +317,7 @@
             @click="showAdminLogin = false"
             class="w-full mt-4 text-sm text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200 transition-colors"
           >
-            {{ authStore.emailCodeLoginEnabled ? '← Back to email login' : '← Back to sign-in options' }}
+            {{ authStore.emailCodeLoginEnabled ? t('auth.backToEmailLogin') : t('auth.backToSignInOptions') }}
           </button>
         </div>
 
@@ -324,12 +325,12 @@
              here. A person an agent was shared with signs in to the Workspace
              with an emailed code, so name the way there. -->
         <p :class="[HELP_CLASS, 'text-center']">
-          Was an agent shared with you?
+          {{ t('auth.sharedWithYou') }}
           <a
             href="/workspace"
             data-testid="login-workspace-pointer"
             class="font-medium text-action-primary-600 dark:text-action-primary-400 hover:underline"
-          >Sign in to the Workspace</a>
+          >{{ t('auth.signInToWorkspace') }}</a>
         </p>
       </div>
     </div>
@@ -345,10 +346,13 @@ import { HELP_CLASS } from '../components/base/fieldClasses'
 import QrCode from '../components/QrCode.vue'
 import BaseButton from '../components/base/BaseButton.vue'
 import InlineError from '../components/InlineError.vue'
+import LocaleSwitch from '../components/LocaleSwitch.vue'
+import { useI18n } from '@/i18n'
 import {
   codeRequestWaitMs, formatWait, recordCodeRequest, recordOverBudget,
 } from '../utils/loginCodeCooldown'
 
+const { t } = useI18n()
 const router = useRouter()
 const route = useRoute()
 const authStore = useAuthStore()
@@ -365,7 +369,8 @@ const afterLogin = () => router.push(landingAfterSignIn(route.query.redirect, au
 const adminIdentifier = ref('admin')
 const password = ref('')
 const loginLoading = ref(false)
-const loadingMessage = ref('Checking authentication...')
+const loadingMessageKey = ref('auth.checkingAuth')
+const loadingMessage = computed(() => t(loadingMessageKey.value))
 
 // Email authentication state
 // #3922: the Workspace's code page hands a platform account over with its
@@ -391,9 +396,7 @@ const cooldownMs = computed(() => {
   return codeRequestWaitMs(emailInput.value, now.value)
 })
 const cooldownText = computed(() =>
-  'Trinity sends at most 3 codes per 10 minutes to one address, shared with ' +
-  'Telegram, Slack, WhatsApp and MCP sign-in. You can ask again in ' +
-  `${formatWait(cooldownMs.value)}.`
+  t('auth.cooldownText', { wait: formatWait(cooldownMs.value) })
 )
 watch(emailInput, () => { overBudgetMessage.value = '' })
 
@@ -552,7 +555,7 @@ onMounted(async () => {
   // instead of asking for a second code. 2FA → the challenge step below; any
   // failure (reload, expiry) → the ordinary code form, already filled in.
   if (workspaceHandoff && authStore.workspaceHandoff) {
-    loadingMessage.value = 'Signing you in...'
+    loadingMessageKey.value = 'auth.signingYouIn'
     if (await authStore.redeemWorkspaceHandoff(handoffEmail)) {
       afterLogin()
       return

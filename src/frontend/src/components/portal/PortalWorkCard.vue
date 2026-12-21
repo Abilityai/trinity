@@ -39,9 +39,9 @@
     <div class="flex items-center gap-2 min-w-0">
       <span v-if="live" :class="LIVE_DOT" aria-hidden="true"></span>
       <span v-else :class="[TERMINAL_DOT, toneDot]" aria-hidden="true"></span>
-      <span class="font-medium" :class="toneText">{{ statusWord }}</span>
+      <span class="font-medium" :class="toneText">{{ workspaceText(statusWord) }}</span>
       <span v-if="clock" class="text-xs text-gray-500 dark:text-gray-400 tabular-nums" data-testid="portal-work-elapsed">{{ clock }}</span>
-      <BaseBadge variant="neutral" class="ml-auto shrink-0">{{ kindWord }}</BaseBadge>
+      <BaseBadge variant="neutral" class="ml-auto shrink-0">{{ workspaceText(kindWord) }}</BaseBadge>
     </div>
 
     <!-- The title clamps to two lines; when it is actually clipped, a toggle
@@ -64,9 +64,9 @@
       :aria-controls="titleId"
       data-testid="portal-work-title-toggle"
       @click="titleOpen = !titleOpen"
-    >{{ titleOpen ? 'Show less' : 'Show more' }}</BaseButton>
+    >{{ titleOpen ? workspaceText('Show less') : workspaceText('Show more') }}</BaseButton>
     <p v-if="showAgent && item.agent_name" class="mt-0.5 text-xs text-gray-500 dark:text-gray-400 truncate">{{ item.agent_display_label || item.agent_name }}</p>
-    <p v-else-if="showAgent && !item.agent_name" class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">another agent</p>
+    <p v-else-if="showAgent && !item.agent_name" class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">{{ workspaceText('another agent') }}</p>
 
     <!-- What it is doing right now (trinity-enterprise#620): ONE row of fixed
          height, reserved for the whole live life of the card, so a line
@@ -82,7 +82,7 @@
           :key="shownStep.key"
           class="absolute inset-x-0 top-0 h-4 leading-4 text-xs text-gray-600 dark:text-gray-300 truncate"
           data-testid="portal-work-step"
-        >{{ shownStep.text }}</p>
+        >{{ workspaceText(shownStep.text) }}</p>
       </Transition>
     </div>
 
@@ -109,11 +109,11 @@
         class="mt-1.5 text-xs text-gray-500 dark:text-gray-400"
         :class="reserveLiveRows ? 'h-4 leading-4 flex w-0 min-w-full whitespace-nowrap' : ''"
         :aria-hidden="stepsSilent ? 'true' : undefined"
-        :title="reserveLiveRows && steps.text ? steps.text : undefined"
+        :title="reserveLiveRows && steps.text ? workspaceText(steps.text) : undefined"
         :data-testid="stepsSilent ? 'portal-work-reserved-steps' : `portal-work-steps-${steps.kind}`"
       >
-        <span v-if="reserveLiveRows" class="truncate">{{ steps.text }}</span>
-        <template v-else>{{ steps.text }}</template>
+        <span v-if="reserveLiveRows" class="truncate">{{ workspaceText(steps.text) }}</span>
+        <template v-else>{{ workspaceText(steps.text) }}</template>
       </p>
     </template>
 
@@ -121,14 +121,14 @@
     <ul v-if="live && children.length" class="mt-2 space-y-1" data-testid="portal-work-children">
       <li v-for="c in children" :key="c.id" class="flex items-center gap-2 text-xs min-w-0">
         <span :class="LIVE_DOT_SM" aria-hidden="true"></span>
-        <span class="text-gray-500 dark:text-gray-400 shrink-0">{{ c.agent_name ? `held by ${c.agent_name}` : 'held by another agent' }}</span>
+        <span class="text-gray-500 dark:text-gray-400 shrink-0">{{ c.agent_name ? t('workspace.work.heldBy', { name: c.agent_name }) : workspaceText('held by another agent') }}</span>
         <span class="truncate text-gray-700 dark:text-gray-200">{{ c.title }}</span>
       </li>
     </ul>
 
     <!-- A terminal that is not success: the honest line, then the lesser control. -->
     <p v-if="!live && item.error" class="mt-1.5 text-xs text-status-danger-700 dark:text-status-danger-300 break-words" data-testid="portal-work-error">{{ item.error }}</p>
-    <p v-if="!live && item.outcome === 'lost'" class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">Nothing is watching this any more — it may still finish, but it can't be followed from here.</p>
+    <p v-if="!live && item.outcome === 'lost'" class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">{{ workspaceText('Nothing is watching this any more — it may still finish, but it can\'t be followed from here.') }}</p>
 
     <div v-if="hasActions" class="mt-2.5 flex flex-wrap items-center gap-2">
       <!-- #2964: the chat's card holds Stop's slot from first paint — invisible,
@@ -145,27 +145,29 @@
         :tabindex="canStop ? undefined : -1"
         :data-testid="canStop ? `portal-work-stop-${item.id}` : 'portal-work-stop-reserved'"
         @click="$emit('stop', item)"
-      >{{ stopping ? 'Stopping…' : 'Stop' }}</BaseButton>
+      >{{ stopping ? workspaceText('Stopping…') : workspaceText('Stop') }}</BaseButton>
       <BaseButton
         v-if="askable"
         size="sm"
         variant="secondary"
         :data-testid="`portal-work-ask-${item.id}`"
         @click="$emit('ask-about-it', item)"
-      >Ask about it</BaseButton>
+      >{{ workspaceText('Ask about it') }}</BaseButton>
       <BaseButton
         v-if="showOpenInWork"
         size="sm"
         variant="ghost"
         :data-testid="`portal-work-open-${item.id}`"
         @click="$emit('open-work', item)"
-      >Open in Work</BaseButton>
+      >{{ workspaceText('Open in Work') }}</BaseButton>
     </div>
   </div>
 </template>
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useI18n } from '@/i18n'
+import { workspaceText } from '@/utils/workspaceText'
 import BaseBadge from '@/components/base/BaseBadge.vue'
 import { createActivityLineQueue } from '@/utils/workActivity'
 import BaseButton from '@/components/base/BaseButton.vue'
@@ -174,6 +176,7 @@ import {
   workStatusLabel, workTone,
 } from './portalWork'
 
+const { t } = useI18n()
 const props = defineProps({
   item: { type: Object, required: true },
   // The activity line's TEXT (#620) — composed by the host through

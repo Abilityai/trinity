@@ -4,7 +4,7 @@
     v-if="!embedded && !isOpen && !hideLauncher && anyChannel"
     @click="openChat"
     class="fixed bottom-6 right-6 w-14 h-14 bg-action-primary-600 hover:bg-action-primary-700 text-white rounded-full shadow-lg flex items-center justify-center transition-all hover:scale-105 focus:outline-none focus:ring-2 focus:ring-action-primary-500 focus:ring-offset-2 z-50"
-    aria-label="Open help chat"
+    :aria-label="t('help.openHelpChat')"
   >
     <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
       <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
@@ -27,7 +27,7 @@
         ? 'flex flex-col flex-1 min-h-0'
         : 'fixed bottom-6 right-6 w-96 max-w-[calc(100vw-3rem)] h-[32rem] max-h-[calc(100vh-6rem)] bg-white dark:bg-gray-800 rounded-xl shadow-2xl flex flex-col z-50 border border-gray-200 dark:border-gray-700'"
       role="dialog"
-      aria-label="Help chat"
+      :aria-label="t('help.dialogLabel')"
       @keydown.escape="closeChat"
     >
       <!-- Header (the host draws its own when this is embedded) -->
@@ -36,7 +36,7 @@
           <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
           </svg>
-          <span class="font-semibold text-white">Trinity Help</span>
+          <span class="font-semibold text-white">{{ t('help.title') }}</span>
         </div>
         <div class="flex items-center space-x-1">
           <!-- New conversation button (Ask mode only) -->
@@ -44,8 +44,8 @@
             v-if="mode === 'ask' && messages.length > 0"
             @click="startNewConversation"
             class="p-1.5 text-white/80 hover:text-white hover:bg-white/10 rounded-lg transition-colors"
-            title="Start new conversation"
-            aria-label="Start new conversation"
+            :title="t('help.startNewConversation')"
+            :aria-label="t('help.startNewConversation')"
           >
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
@@ -55,7 +55,7 @@
           <button
             @click="closeChat"
             class="p-1.5 text-white/80 hover:text-white hover:bg-white/10 rounded-lg transition-colors"
-            aria-label="Close help chat"
+            :aria-label="t('help.closeHelpChat')"
           >
             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
@@ -97,9 +97,9 @@
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
               </svg>
             </div>
-            <h3 class="text-sm font-medium text-gray-900 dark:text-white mb-1">How can I help?</h3>
+            <h3 class="text-sm font-medium text-gray-900 dark:text-white mb-1">{{ t('help.welcomeTitle') }}</h3>
             <p class="text-xs text-gray-500 dark:text-gray-400 max-w-xs mx-auto">
-              Ask me anything about Trinity - agents, credentials, scheduling, and more.
+              {{ t('help.welcomeSubtitle') }}
             </p>
           </div>
 
@@ -316,6 +316,8 @@
 </template>
 
 <script setup>
+import { useI18n } from '../i18n'
+const { t } = useI18n()
 import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import ChatBubble from './chat/ChatBubble.vue'
 import { scrub, scrubLines } from '@/utils/scrub'

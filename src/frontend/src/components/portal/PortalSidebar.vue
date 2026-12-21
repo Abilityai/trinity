@@ -49,13 +49,13 @@
       <button
         v-if="roomsAvailable"
         :disabled="!roster.length"
-        :title="roster.length ? 'Start a room with several agents, or with colleagues' : 'No agents available yet'"
+        :title="roster.length ? workspaceText('Start a room with several agents, or with colleagues') : workspaceText('No agents available yet')"
         :class="NEW_CONVERSATION_CLASS"
         data-testid="sidebar-new-room"
         @click="$emit('new-room')"
       >
         <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.36-1.86M17 20H7m10 0v-2c0-.66-.13-1.28-.36-1.86M7 20H2v-2a3 3 0 015.36-1.86M7 20v-2c0-.66.13-1.28.36-1.86m0 0a5 5 0 019.28 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" /></svg>
-        New room
+        {{ workspaceText('New room') }}
       </button>
 
       <!-- Search -->
@@ -68,9 +68,9 @@
           ref="searchInput"
           :value="search"
           type="search"
-          :title="`${SEARCH_PLACEHOLDER} (${SEARCH_KEY_HINT})`"
+          :title="`${t('workspace.sidebar.searchPlaceholder')} (${SEARCH_KEY_HINT})`"
           :aria-keyshortcuts="SEARCH_KEY_SHORTCUTS"
-          :placeholder="SEARCH_PLACEHOLDER"
+          :placeholder="t('workspace.sidebar.searchPlaceholder')"
           class="w-full rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm pl-9 pr-3 py-2 focus:ring-2 focus:ring-action-primary-500/40 focus:border-action-primary-500 focus:outline-none"
           @input="$emit('update:search', $event.target.value)"
           @focus="searchFocused = true"
@@ -105,7 +105,7 @@
         <!-- ent#402: while searching the label states the MATCH count. The
              toggle beside the rows states the overflow, so this must not
              repeat it — one fact, one place. -->
-        <div class="px-1.5 pt-1 pb-1.5 text-[11px] font-semibold uppercase tracking-wide" :class="META_INK">{{ isSearching ? agentResultsLabel(agentResults.total) : 'Agents' }}</div>
+        <div class="px-1.5 pt-1 pb-1.5 text-[11px] font-semibold uppercase tracking-wide" :class="META_INK">{{ isSearching ? agentsHeading(agentResults.total) : t('workspace.sidebar.agents') }}</div>
 
         <!-- #2159: the roster load is the first thing that happens after
              sign-in and it is not instant on a large fleet. Without this the
@@ -254,7 +254,7 @@
           class="w-full text-left px-2 py-1.5 text-xs text-action-primary-600 dark:text-action-primary-400 hover:underline"
           :aria-expanded="agentsExpanded"
           @click="agentsExpanded = !agentsExpanded"
-        >{{ agentToggleLabel({ searching: isSearching, expanded: agentsExpanded, rosterCount: roster.length, matchCount: agentResults.total }) }}</button>
+        >{{ agentsToggleText() }}</button>
 
         <!-- ent#402: the per-section line, and ONLY when there is a roster to
              have searched. With no roster at all the next-action block below
@@ -280,11 +280,11 @@
             <span class="shrink-0 mt-[calc((1lh-0.375rem)/2)] w-1.5 h-1.5 rounded-full bg-current" :class="{ 'motion-safe:animate-pulse': !setupStalled }" aria-hidden="true"></span>{{ setupLine({ stalled: setupStalled, overdue: setupOverdue }) }}
           </span>
           <template v-else-if="isPlatformSession && !workspaceOnly">
-            No agents yet.
-            <a href="/" class="text-action-primary-600 hover:underline">Create one →</a>
+            {{ t('workspace.sidebar.noAgents') }}
+            <a href="/" class="text-action-primary-600 hover:underline">{{ t('workspace.sidebar.createOne') }}</a>
           </template>
           <template v-else>
-            No agents shared with you yet — ask whoever invited you to share one.
+            {{ t('workspace.sidebar.noAgentsShared') }}
           </template>
         </div>
         </div>
@@ -300,7 +300,7 @@
              declaration; the result rows below are siblings, so they keep the
              body colour a chat title needs. -->
         <div :class="META_INK">
-          <div class="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wide">Chats</div>
+          <div class="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wide">{{ t('workspace.sidebar.chats') }}</div>
           <div v-if="emptyLines.chats" class="px-2 py-3 text-xs">
             {{ emptyLines.chats }}
             <!-- The next action, on the one state where BOTH halves came back
@@ -318,7 +318,7 @@
           <div class="flex items-center gap-2">
             <PortalAvatar :name="labelFor(r.agent_name)" :avatar-url="avatarFor(r.agent_name)" :size="22" />
             <span class="min-w-0 flex-1">
-              <span class="block text-sm truncate">{{ r.title || 'Chat' }}</span>
+              <span class="block text-sm truncate">{{ r.title || t('workspace.sidebar.chat') }}</span>
               <span v-if="r.snippet" class="block text-xs truncate" :class="META_INK">{{ r.snippet }}</span>
             </span>
             <!-- trinity-enterprise#657: a search hit is a third row site with no
@@ -350,7 +350,7 @@
         <!-- Starred first, and LIFTED OUT of the date groups below (a starred
              chat appears exactly once — see partitionStarred). -->
         <div v-if="starred.length" class="mt-3">
-          <div class="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wide" :class="META_INK">Starred</div>
+          <div class="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wide" :class="META_INK">{{ t('workspace.sidebar.starred') }}</div>
           <ChatRow
             v-for="t in starred"
             :key="rowKey(t)"
@@ -365,7 +365,7 @@
         </div>
 
         <div v-for="g in grouped" :key="g.label" class="mt-3">
-          <div class="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wide" :class="META_INK">{{ g.label }}</div>
+          <div class="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wide" :class="META_INK">{{ workspaceText(g.label) }}</div>
           <ChatRow
             v-for="t in g.threads"
             :key="rowKey(t)"
@@ -392,7 +392,7 @@
             @click="archivedOpen = !archivedOpen"
           >
             <svg class="w-3 h-3 transition-transform" :class="archivedOpen ? 'rotate-90' : ''" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M9 5l7 7-7 7" /></svg>
-            Archived · {{ archived.length }}
+            {{ t('workspace.sidebar.archived', { count: archived.length }) }}
           </button>
           <template v-if="archivedOpen">
             <ChatRow
@@ -420,7 +420,7 @@
           class="mt-3 px-2 py-3 text-xs"
           :class="META_INK"
           data-testid="sidebar-chats-empty"
-        >No chats yet — open an agent above to start a chat.</div>
+        >{{ t('workspace.sidebar.noChats') }}</div>
       </div>
     </div>
 
@@ -433,7 +433,7 @@
          lesson); only the accessible name changes. -->
     <div class="shrink-0 border-t border-gray-200 dark:border-gray-800 p-3 flex items-center gap-2">
       <div class="min-w-0 flex-1">
-        <div class="text-xs" :class="META_INK">{{ isPlatformSession ? 'Signed in to Trinity' : 'Signed in' }}</div>
+        <div class="text-xs" :class="META_INK">{{ isPlatformSession ? t('workspace.sidebar.signedInTrinity') : t('workspace.sidebar.signedIn') }}</div>
         <div class="text-sm truncate" :title="clientEmail">{{ clientEmail }}</div>
       </div>
       <!-- ent#621: the keys are only discoverable if something shows them, and
@@ -466,6 +466,8 @@
 <script setup>
 import PortalSidebarProjectsLink from './projects/PortalSidebarProjectsLink.vue'
 import { computed, ref, watch } from 'vue'
+import { useI18n } from '@/i18n'
+import { workspaceText } from '@/utils/workspaceText'
 import PortalAvatar from './PortalAvatar.vue'
 import PortalKeyCap from './PortalKeyCap.vue'
 import ChatRow from './PortalChatRow.vue'
@@ -486,7 +488,7 @@ import {
   visibleAgentRows, AGENT_COLLAPSE_LIMIT,
   signOutLabelFor,
   searchAgents, sidebarSearchState, searchEmptyLines,
-  agentResultsLabel, agentToggleLabel, showAgentToggle, SEARCH_PLACEHOLDER,
+  agentToggleLabel, showAgentToggle,
   WORKSPACE_INBOX, askBadgeTitle, setupLine,
 } from './portalUtils'
 import { inboxCounts, agentLabelOf } from './portalInbox'
@@ -501,6 +503,27 @@ import { staleBannerMessage } from '@/utils/loadingState'
 // site. Bare gray-400 ink is 2.54:1 on white ("gray-400 is not text") and
 // had no dark half; gray-500 light is 4.83:1, gray-400 dark 6.99:1 on gray-900.
 const META_INK = 'text-gray-500 dark:text-gray-400'
+const { t } = useI18n()
+
+function agentsHeading(total) {
+  const n = Number(total) || 0
+  return n > 0 ? t('workspace.sidebar.agentsCount', { count: n }) : t('workspace.sidebar.agents')
+}
+
+function agentsToggleText() {
+  const label = agentToggleLabel({
+    searching: isSearching.value,
+    expanded: agentsExpanded.value,
+    rosterCount: props.roster.length,
+    matchCount: agentResults.value.total,
+  })
+  if (label === 'Show fewer') return t('workspace.sidebar.showFewer')
+  const matches = /^Show all \((\d+) matches\)$/.exec(label)
+  if (matches) return t('workspace.sidebar.showAllMatches', { count: Number(matches[1]) })
+  const all = /^Show all \((\d+)\)$/.exec(label)
+  if (all) return t('workspace.sidebar.showAll', { count: Number(all[1]) })
+  return label
+}
 
 // ent#621: the agent row you are IN. The tinted ground is the semantic
 // `action-primary` token, not a raw neutral — the chat rows' white-on-ring

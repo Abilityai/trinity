@@ -56,6 +56,7 @@
 
 <script setup>
 import { computed } from 'vue'
+import { workspaceText } from '@/utils/workspaceText'
 import OverflowTabs from '@/components/OverflowTabs.vue'
 import InlineError from '@/components/InlineError.vue'
 import { agentChatTabs, moreTabsLabel, NEW_CHAT_TAB_ID } from './portalUtils'
@@ -100,7 +101,8 @@ const tabs = computed(() =>
   agentChatTabs(props.threads, props.agentName, { activeId: props.activeId, draft: props.draft, draftKeys: props.draftKeys, order: props.order })
     .map((t) => ({
       ...t,
-      signalTitle: `${t.signalTitle || t.label} · ${CHAT_KEY_HINT} switch chat`,
+      label: workspaceText(t.label),
+      signalTitle: `${workspaceText(t.signalTitle || t.label)} · ${CHAT_KEY_HINT} switch chat`,
       ariaKeyshortcuts: CHAT_KEY_SHORTCUTS,
       ...(t.closable ? closeFields(t) : {}),
     }))

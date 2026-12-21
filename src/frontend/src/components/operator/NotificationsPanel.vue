@@ -7,13 +7,13 @@
       <div class="flex flex-wrap gap-4 items-end">
         <!-- Agent filter -->
         <div class="flex-1 min-w-[150px]">
-          <label class="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Agent</label>
+          <label class="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">{{ t('notifications.agent') }}</label>
           <select
             v-model="agentFilter"
             @change="applyFilters"
             class="w-full text-sm border border-gray-300 dark:border-gray-600 rounded-lg px-3 py-2 bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200"
           >
-            <option value="">All Agents</option>
+            <option value="">{{ t('notifications.allAgents') }}</option>
             <option v-for="agent in availableAgents" :key="agent" :value="agent">
               {{ agentOptionLabel(agentsStore.agentRefForSlug(agent)) }}
             </option>
@@ -22,48 +22,48 @@
 
         <!-- Type filter -->
         <div class="flex-1 min-w-[150px]">
-          <label class="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Type</label>
+          <label class="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">{{ t('notifications.type') }}</label>
           <select
             v-model="typeFilter"
             @change="applyFilters"
             class="w-full text-sm border border-gray-300 dark:border-gray-600 rounded-lg px-3 py-2 bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200"
           >
-            <option value="">All Types</option>
-            <option value="alert">Alert</option>
-            <option value="info">Info</option>
-            <option value="status">Status</option>
-            <option value="completion">Completion</option>
-            <option value="question">Question</option>
+            <option value="">{{ t('notifications.allTypes') }}</option>
+            <option value="alert">{{ t('notifications.types.alert') }}</option>
+            <option value="info">{{ t('notifications.types.info') }}</option>
+            <option value="status">{{ t('notifications.types.status') }}</option>
+            <option value="completion">{{ t('notifications.types.completion') }}</option>
+            <option value="question">{{ t('notifications.types.question') }}</option>
           </select>
         </div>
 
         <!-- Priority filter -->
         <div class="flex-1 min-w-[150px]">
-          <label class="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Priority</label>
+          <label class="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">{{ t('notifications.priorityLabel') }}</label>
           <select
             v-model="priorityFilter"
             @change="applyFilters"
             class="w-full text-sm border border-gray-300 dark:border-gray-600 rounded-lg px-3 py-2 bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200"
           >
-            <option value="">All Priorities</option>
-            <option value="urgent">Urgent</option>
-            <option value="high">High</option>
-            <option value="normal">Normal</option>
-            <option value="low">Low</option>
+            <option value="">{{ t('notifications.allPriorities') }}</option>
+            <option value="urgent">{{ t('notifications.priority.urgent') }}</option>
+            <option value="high">{{ t('notifications.priority.high') }}</option>
+            <option value="normal">{{ t('notifications.priority.normal') }}</option>
+            <option value="low">{{ t('notifications.priority.low') }}</option>
           </select>
         </div>
 
         <!-- Status filter -->
         <div class="flex-1 min-w-[150px]">
-          <label class="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Status</label>
+          <label class="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">{{ t('notifications.statusLabel') }}</label>
           <select
             v-model="statusFilter"
             @change="applyFilters"
             class="w-full text-sm border border-gray-300 dark:border-gray-600 rounded-lg px-3 py-2 bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200"
           >
-            <option value="pending">Pending</option>
-            <option value="acknowledged">Acknowledged</option>
-            <option value="">All</option>
+            <option value="pending">{{ t('notifications.statusFilter.pending') }}</option>
+            <option value="acknowledged">{{ t('notifications.statusFilter.acknowledged') }}</option>
+            <option value="">{{ t('notifications.statusFilter.all') }}</option>
           </select>
         </div>
 
@@ -77,7 +77,7 @@
             class="w-4 h-4 text-blue-600 bg-gray-100 border-gray-300 rounded focus:ring-blue-500 dark:focus:ring-blue-600 dark:ring-offset-gray-800 focus:ring-2 dark:bg-gray-700 dark:border-gray-600"
           />
           <label for="showDismissedNotifs" class="text-sm text-gray-500 dark:text-gray-400">
-            Show dismissed
+            {{ t('notifications.showDismissed') }}
           </label>
         </div>
 
@@ -88,7 +88,7 @@
           class="text-sm text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 flex items-center gap-1"
         >
           <XMarkIcon class="w-4 h-4" />
-          Clear filters
+          {{ t('notifications.clearFilters') }}
         </button>
       </div>
     </div>
@@ -99,19 +99,19 @@
            loaded below, so the third is "Shown", never a "Total". -->
       <div data-testid="notif-stat-pending" class="bg-white dark:bg-gray-800 rounded-lg shadow p-4">
         <div class="text-3xl font-bold text-status-danger-600 dark:text-status-danger-400">{{ notificationsStore.pendingCount }}</div>
-        <div class="text-xs text-gray-500 dark:text-gray-400">Pending</div>
+        <div class="text-xs text-gray-500 dark:text-gray-400">{{ t('notifications.pending') }}</div>
       </div>
       <div class="bg-white dark:bg-gray-800 rounded-lg shadow p-4">
         <div class="text-3xl font-bold text-status-success-700 dark:text-status-success-400">{{ acknowledgedCount }}</div>
-        <div class="text-xs text-gray-500 dark:text-gray-400">Acknowledged</div>
+        <div class="text-xs text-gray-500 dark:text-gray-400">{{ t('notifications.acknowledged') }}</div>
       </div>
       <div data-testid="notif-stat-shown" class="bg-white dark:bg-gray-800 rounded-lg shadow p-4">
         <div class="text-3xl font-bold text-gray-900 dark:text-white">{{ displayedNotifications.length }}</div>
-        <div class="text-xs text-gray-500 dark:text-gray-400">Shown</div>
+        <div class="text-xs text-gray-500 dark:text-gray-400">{{ t('notifications.shown') }}</div>
       </div>
       <div class="bg-white dark:bg-gray-800 rounded-lg shadow p-4">
         <div class="text-3xl font-bold text-blue-600 dark:text-blue-400">{{ Object.keys(notificationsStore.agentCounts).length }}</div>
-        <div class="text-xs text-gray-500 dark:text-gray-400">Agents</div>
+        <div class="text-xs text-gray-500 dark:text-gray-400">{{ t('notifications.agents') }}</div>
       </div>
     </div>
 
@@ -126,7 +126,7 @@
         data-testid="notifications-list-header"
       >
         <h2 class="text-lg font-medium text-gray-900 dark:text-white">
-          {{ notificationsStore.selectedIds.length > 0 ? `${notificationsStore.selectedIds.length} selected` : 'Notifications' }}
+          {{ notificationsStore.selectedIds.length > 0 ? t('notifications.selected', { count: notificationsStore.selectedIds.length }) : t('notifications.title') }}
         </h2>
         <div class="flex items-center gap-2">
           <template v-if="notificationsStore.selectedIds.length > 0">
@@ -134,19 +134,19 @@
               @click="bulkAcknowledge"
               class="px-3 py-1.5 text-xs font-medium text-white bg-status-success-600 hover:bg-status-success-700 rounded-lg"
             >
-              Acknowledge Selected
+              {{ t('notifications.acknowledgeSelected') }}
             </button>
             <button
               @click="bulkDismiss"
               class="px-3 py-1.5 text-xs font-medium text-white bg-gray-600 hover:bg-gray-700 rounded-lg"
             >
-              Dismiss Selected
+              {{ t('notifications.dismissSelected') }}
             </button>
             <button
               @click="notificationsStore.clearSelection"
               class="px-3 py-1.5 text-xs font-medium text-gray-600 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200"
             >
-              Cancel
+              {{ t('common.cancel') }}
             </button>
           </template>
           <div v-if="displayedNotifications.length > 0" class="flex items-center gap-2">
@@ -156,7 +156,7 @@
               @change="toggleSelectAll"
               class="w-4 h-4 text-blue-600 bg-gray-100 border-gray-300 rounded focus:ring-blue-500 dark:focus:ring-blue-600 dark:ring-offset-gray-800 focus:ring-2 dark:bg-gray-700 dark:border-gray-600"
             />
-            <label class="text-xs text-gray-500 dark:text-gray-400">Select all</label>
+            <label class="text-xs text-gray-500 dark:text-gray-400">{{ t('notifications.selectAll') }}</label>
           </div>
         </div>
       </div>
@@ -179,7 +179,7 @@
            put, since blanking it would lose data we do have. -->
       <div v-if="refreshFailed" class="px-6 pt-4">
         <InlineError
-          message="Couldn't refresh notifications — showing the last results that loaded."
+          :message="t('notifications.refreshFailed')"
           :detail="notificationsStore.error"
           retryable
           @retry="fetchNotifications"
@@ -189,7 +189,7 @@
 
       <!-- #3451: the rows, their states and Load more scroll here; the header
            row and the banners above stay put. -->
-      <BoundedRegion ref="listRegion" label="Notifications" data-testid="ops-list-region" class="rounded-b-lg">
+      <BoundedRegion ref="listRegion" :label="t('notifications.listLabel')" data-testid="ops-list-region" class="rounded-b-lg">
         <!-- Loading state (#1926) — the body used to render blank during the
              first fetch: neither list, nor empty state, nor spinner. -->
         <div v-if="firstLoad" class="px-6 py-12 text-center" aria-busy="true">
@@ -197,14 +197,14 @@
             <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
             <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
           </svg>
-          <p class="text-sm text-gray-500 dark:text-gray-400">Loading notifications…</p>
+          <p class="text-sm text-gray-500 dark:text-gray-400">{{ t('notifications.loading') }}</p>
         </div>
 
         <!-- Failed state (#1926) — previously there was none at all. -->
         <LoadFailed
           v-else-if="loadFailed"
-          title="Couldn't load notifications"
-          message="We can't show what your agents have sent. Check your connection and try again."
+          :title="t('notifications.loadFailedTitle')"
+          :message="t('notifications.loadFailedMessage')"
           :detail="notificationsStore.error"
           :retrying="loading"
           @retry="fetchNotifications"
@@ -243,7 +243,7 @@
               <div class="flex-1 min-w-0">
                 <div class="flex items-center gap-2 flex-wrap">
                   <span class="px-2 py-0.5 text-xs font-medium rounded" :class="getPriorityBadge(notification.priority)">
-                    {{ notification.priority.toUpperCase() }}
+                    {{ notificationLabel('priority', notification.priority) }}
                   </span>
                   <router-link
                     :to="`/agents/${notification.agent_name}`"
@@ -257,7 +257,7 @@
                   </span>
                 </div>
 
-                <h3 class="font-medium text-gray-900 dark:text-white mt-1">{{ notification.title }}</h3>
+                <h3 class="font-medium text-gray-900 dark:text-white mt-1">{{ notificationTitle(notification.title) }}</h3>
 
                 <p v-if="notification.message" class="text-sm text-gray-600 dark:text-gray-400 mt-1">
                   {{ truncateMessage(notification) }}
@@ -266,23 +266,23 @@
                     @click="toggleExpanded(notification.id)"
                     class="text-blue-600 dark:text-blue-400 hover:underline text-xs ml-1"
                   >
-                    {{ expandedIds.includes(notification.id) ? 'Show less' : 'Show more' }}
+                    {{ expandedIds.includes(notification.id) ? t('notifications.showLess') : t('notifications.showMore') }}
                   </button>
                 </p>
 
                 <div class="flex items-center gap-4 mt-2 text-xs text-gray-500 dark:text-gray-400">
                   <span v-if="notification.category" class="px-2 py-0.5 bg-gray-100 dark:bg-gray-700 rounded">
-                    {{ notification.category }}
+                    {{ notificationLabel('categories', notification.category) }}
                   </span>
                   <span class="px-2 py-0.5 rounded" :class="getTypeBadge(notification.notification_type)">
-                    {{ notification.notification_type }}
+                    {{ notificationLabel('types', notification.notification_type) }}
                   </span>
                   <span v-if="notification.status === 'acknowledged'" class="flex items-center gap-1 text-status-success-700 dark:text-status-success-400">
                     <CheckIcon class="w-3 h-3" />
-                    Acknowledged
+                    {{ t('notifications.acknowledgedMark') }}
                   </span>
                   <span v-if="notification.status === 'dismissed'" class="text-gray-400 dark:text-gray-400">
-                    Dismissed
+                    {{ t('notifications.dismissedMark') }}
                   </span>
                 </div>
 
@@ -298,14 +298,14 @@
                   class="px-2 py-1 text-xs font-medium rounded capitalize"
                   :class="getStatusBadge(notification.status)"
                 >
-                  {{ notification.status }}
+                  {{ notificationLabel('status', notification.status) }}
                 </span>
 
                 <button
                   v-if="notification.status === 'pending'"
                   @click="acknowledge(notification.id)"
                   class="px-3 py-1.5 text-xs font-medium text-status-success-700 dark:text-status-success-300 bg-status-success-100 dark:bg-status-success-900/30 border border-status-success-300 dark:border-status-success-700 rounded hover:bg-status-success-200 dark:hover:bg-status-success-900/50"
-                  title="Acknowledge"
+                  :title="t('notifications.acknowledge')"
                 >
                   <CheckIcon class="w-4 h-4" />
                 </button>
@@ -314,7 +314,7 @@
                   v-if="notification.status !== 'dismissed'"
                   @click="dismiss(notification.id)"
                   class="px-3 py-1.5 text-xs font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded hover:bg-gray-50 dark:hover:bg-gray-600"
-                  title="Dismiss"
+                  :title="t('notifications.dismiss')"
                 >
                   <XMarkIcon class="w-4 h-4" />
                 </button>
@@ -326,17 +326,17 @@
           <div v-if="displayedNotifications.length === 0" class="px-6 py-12 text-center">
             <InboxIcon class="w-12 h-12 mx-auto mb-4 text-gray-300 dark:text-gray-500" />
             <p class="text-lg font-medium text-gray-900 dark:text-white">
-              {{ hasActiveFilters ? 'No matching events' : 'No events yet' }}
+              {{ hasActiveFilters ? t('notifications.noMatchingTitle') : t('notifications.emptyTitle') }}
             </p>
             <p class="text-sm text-gray-500 dark:text-gray-400 mt-1">
-              {{ hasActiveFilters ? 'Try adjusting your filters' : 'Notifications from your agents will appear here when they send them.' }}
+              {{ hasActiveFilters ? t('notifications.noMatchingHint') : t('notifications.emptyHint') }}
             </p>
             <button
               v-if="hasActiveFilters"
               @click="clearFilters"
               class="mt-4 px-4 py-2 text-sm font-medium text-blue-600 dark:text-blue-400 hover:underline"
             >
-              Clear all filters
+              {{ t('notifications.clearAllFilters') }}
             </button>
           </div>
         </div>
@@ -349,7 +349,7 @@
             :disabled="loading"
             class="w-full py-2 text-sm font-medium text-gray-600 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 rounded-lg"
           >
-            {{ loading ? 'Loading...' : 'Load more' }}
+            {{ loading ? t('notifications.loadingMore') : t('notifications.loadMore') }}
           </button>
         </div>
       </BoundedRegion>
@@ -359,9 +359,11 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue'
+import { useI18n } from '../../i18n'
 import { useNotificationsStore } from '../../stores/notifications'
 import { useAgentsStore } from '../../stores/agents'
 import { agentNameTooltip, agentOptionLabel } from '../../utils/agentName'
+import { notificationLabel, notificationTitle } from '../../utils/notificationText'
 import LoadFailed from '../LoadFailed.vue'
 import InlineError from '../InlineError.vue'
 import BoundedRegion from '../BoundedRegion.vue'
@@ -380,6 +382,7 @@ import {
 
 const notificationsStore = useNotificationsStore()
 const agentsStore = useAgentsStore()
+const { t } = useI18n()
 
 // State
 const loading = ref(false)
@@ -463,15 +466,15 @@ function reportSettled(results, attempted, verb, past) {
   if (!rejected.length) return
   const failed = rejected.length
   actionError.value = failed === attempted
-    ? `Couldn't ${verb} the ${attempted} selected notification(s) — none were changed. Try again.`
-    : `${failed} of ${attempted} notification(s) couldn't be ${past} and are unchanged. Try again.`
-  actionErrorDetail.value = apiErrorMessage(rejected[0].reason, 'Request failed')
+    ? t('notifications.bulkNone', { verb, count: attempted })
+    : t('notifications.bulkSome', { failed, attempted, past })
+  actionErrorDetail.value = apiErrorMessage(rejected[0].reason, t('notifications.requestFailed'))
 }
 
 function reportActionFailure(err, what) {
   console.error(`Failed to ${what}:`, err)
-  actionError.value = `Couldn't ${what}. Nothing was changed — try again.`
-  actionErrorDetail.value = apiErrorMessage(err, 'Request failed')
+  actionError.value = t('notifications.actionFailed', { what })
+  actionErrorDetail.value = apiErrorMessage(err, t('notifications.requestFailed'))
 }
 
 async function fetchNotifications() {
@@ -598,10 +601,10 @@ function formatRelativeTime(dateStr) {
   const diffHours = Math.floor(diffMs / 3600000)
   const diffDays = Math.floor(diffMs / 86400000)
 
-  if (diffMins < 1) return 'just now'
-  if (diffMins < 60) return `${diffMins}m ago`
-  if (diffHours < 24) return `${diffHours}h ago`
-  return `${diffDays}d ago`
+  if (diffMins < 1) return t('notifications.justNow')
+  if (diffMins < 60) return t('notifications.minutesAgo', { count: diffMins })
+  if (diffHours < 24) return t('notifications.hoursAgo', { count: diffHours })
+  return t('notifications.daysAgo', { count: diffDays })
 }
 
 function getTypeIcon(type) {
