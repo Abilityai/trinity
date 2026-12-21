@@ -162,6 +162,7 @@ describe('when the required step is done', () => {
     [{ claudeAuthConfigured: true }, false],           // an older backend names no source
     [{ claudeAuthConfigured: false, modelSource: 'openrouter' }, false],
     [{ claudeAuthConfigured: false, modelSource: 'local' }, false],
+    [{ claudeAuthConfigured: false, modelSource: 'included' }, false], // trinity-enterprise#1350
     [{ claudeAuthConfigured: false, modelSource: null }, true],
   ])('%o → still to do: %s', (source, pending) => {
     const ctx = { ...admin, ...source }
@@ -237,5 +238,16 @@ describe('the agent step', () => {
     wrapper = mount(StepAgent, { props: { ctx: { firstRun: true } }, global: { stubs: { CreateAgentModal: true } } })
     await flushPromises()
     expect(wrapper.find(at('first-run-agent-runtime')).text()).toBe('')
+  })
+})
+
+// trinity-enterprise#1350: new agents run on the models included with the
+// instance, so setup says so instead of asking for a source.
+describe('an instance whose new agents run on the included models', () => {
+  it('says what new agents run on', async () => {
+    await openTab(null, { claudeAuthConfigured: false, modelSource: 'included' })
+    const line = wrapper.find(at('first-run-claude-connected')).text()
+    expect(line).toContain('New agents run on the models included with this instance')
+    expect(line).not.toContain('idle')
   })
 })
