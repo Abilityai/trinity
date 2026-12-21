@@ -93,9 +93,14 @@ server is their only reader and takes them from the baseline, never from `.env`.
 - **One provider.** `opencode_provider.managed_source` reads the values and
   `build_managed_provider` builds `provider.managed` on `@ai-sdk/anthropic`. It
   is the whole provider map of the per-turn file and of the top layer, and
-  `enabled_providers` is `["managed"]`. The key is written as OpenCode's
+  `enabled_providers` is `["managed"]` and `disabled_providers` empty, so a
+  workspace `model`, `small_model`, agent `model:` or provider list moves
+  nothing. The address ends in exactly one `/v1`, however it was written. The
+  key is written as OpenCode's
   reference `{env:TRINITY_MODEL_SOURCE_API_KEY}`, never its value; every other
-  `{env:` in either layer stays escaped (`opencode_authority.env_reference`).
+  `{env:` in either layer stays escaped (`opencode_authority.env_reference`), so
+  a layer must not be parsed and written again after `top_layer_content`: the
+  reference would be escaped too, and sent as the key.
   Each level declares its window, output limit and image input, since the model
   catalog is off. A missing or unusable value refuses the turn (400) by name.
 - **The level is the model.** The platform sends the bare level; the agent
