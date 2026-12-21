@@ -8,6 +8,7 @@
 | 2025-12-27 | Refactored to service layer architecture |
 | 2025-12-30 | Verified line numbers |
 | 2026-01-23 | **Bug Fix**: Template `shared_folders` config now extracted during local template processing and persisted to DB before container creation. Fixed issue where agents created from templates with shared_folders config would not have volumes mounted on first creation. |
+| 2026-12-16 | **Access follows authority** (core-agent.md §9.3 FR-1–FR-4): a consume mount's mode follows the consumer owner's live authority on the source (`rw` owner/admin, `ro` share, none otherwise); the drift check compares the mode; ending a share withdraws the edges from that person's agents; a leader-leased sweep rebuilds a running consumer whose share has ended (its owner can no longer open the source and the edge is gone) at its first idle moment. See [Permission Integration](#permission-integration). |
 
 ## Overview
 
@@ -125,8 +126,9 @@ The shared folders feature uses a **thin router + service layer** architecture:
     {
       "source_agent": "agent-b",
       "mount_path": "/home/developer/shared-in/agent-b",
-      "access_mode": "rw",
-      "currently_mounted": true
+      "access_mode": "rw",          # the mode the rule gives (§9.3 FR-1)
+      "currently_mounted": true,     # mounted in the running container, any mode
+      "mode_differs": false          # mounted with the other mode until the next start
     }
   ],
   "restart_required": false,
@@ -157,6 +159,7 @@ The shared folders feature uses a **thin router + service layer** architecture:
       "source_agent": "agent-a",
       "volume_name": "agent-agent-a-shared",
       "mount_path": "/home/developer/shared-in/agent-a",
+      "access_mode": "ro",
       "source_status": "running"
     }
   ],
@@ -170,6 +173,7 @@ The shared folders feature uses a **thin router + service layer** architecture:
     {
       "agent_name": "agent-b",
       "mount_path": "/home/developer/shared-in/agent-a",
+      "access_mode": "ro",
       "status": "running"
     }
   ],
@@ -227,9 +231,9 @@ if template_shared_folders:
    - **Volume ownership fix**: Run alpine container to chown to UID 1000 (lines 424-434)
    - Mount at `/home/developer/shared-out` (rw) (line 436)
 3. If `consume_enabled`:
-   - Get available shared folders (permission-filtered): `db.get_available_shared_folders(config.name)` (line 440)
-   - For each available folder, check if source volume exists (lines 441-450)
-   - Mount volume at `/home/developer/shared-in/{agent}` (rw)
+   - Get the consumed folders with their mode: `helpers.consumed_shared_folders(config.name, owner_username)` — the creator is passed in, because the ownership row is written after the container is built
+   - For each, check if source volume exists
+   - Mount volume at `/home/developer/shared-in/{agent}` with that mode (`rw` or `ro`)
 
 #### Agent Start Flow - Container Recreation (`services/agent_service/lifecycle.py:176-225`)
 
@@ -243,8 +247,8 @@ if template_shared_folders:
 Compares container's actual mounts to database config:
 1. If no config exists, verify no shared mounts present (lines 272-280)
 2. If `expose_enabled`, verify `/home/developer/shared-out` is mounted (lines 286-291)
-3. If `consume_enabled`, verify all permitted source volumes are mounted (lines 294-305)
-4. Returns `True` if mounts match, `False` if recreation needed
+3. If `consume_enabled`, verify every folder `consumed_shared_folders` gives is mounted **with its mode** (the mount's `RW` flag), and that no other `shared-in/` mount is present (ent#739)
+4. Returns `True` if mounts match, `False` if recreation needed — so a container built under an older rule, or before the owner's authority changed, is rebuilt at its next start
 
 #### Helper: `recreate_container_with_updated_config()` (`services/agent_service/lifecycle.py:227-370`)
 
@@ -316,6 +320,7 @@ class SharedFolderMount(BaseModel):
     mount_path: str
     access_mode: str = "rw"
     currently_mounted: bool = False
+    mode_differs: bool = False
 
 class SharedFolderInfo(BaseModel):
     agent_name: str
@@ -382,8 +387,9 @@ if volume_created:
 volumes = {
     # Exposed folder (if expose_enabled)
     f"agent-{name}-shared": {'bind': '/home/developer/shared-out', 'mode': 'rw'},
-    # Consumed folders (if consume_enabled, for each permitted source)
-    f"agent-{source}-shared": {'bind': f'/home/developer/shared-in/{source}', 'mode': 'rw'}
+    # Consumed folders (if consume_enabled, for each permitted source);
+    # mode from helpers.consumed_shared_folders: 'rw' or 'ro'
+    f"agent-{source}-shared": {'bind': f'/home/developer/shared-in/{source}', 'mode': mode}
 }
 ```
 
@@ -425,6 +431,40 @@ Shared folders respect the Agent Permissions system (Req 9.10):
 
 4. Status (`GET /api/agents/{name}/folders`): `restart_required` is also true while a `shared-in` mount is on the container but no longer expected (its edge removed or unusable, or consume turned off), so the tab never says "no restart needed" while a revoked mount is live (trinity#4577).
 
+4. **The mode follows authority** (core-agent.md §9.3 FR-1). `helpers.consumed_shared_folders(agent)` is the one rule read by the create path, the rebuild tail (`lifecycle._provision_folders_and_run_agent_container`), the drift check and the three folder routes. For each available source, `helpers.shared_folder_mount_mode(owner, source)` with the consumer's live owner:
+
+   | Consumer's owner on the source | Mount |
+   |---|---|
+   | owner of the source, or an admin (`can_user_share_agent`) | `rw` |
+   | holds a share only (`can_user_access_agent`) | `ro` |
+   | cannot open it, or the consumer has no owner | none |
+
+   The edge still decides *whether* (an edge means "may call"); the owner's authority decides *how*. `GET …/folders` reports the rule's `access_mode`, keeps `currently_mounted` meaning "mounted, in any mode", adds `mode_differs`, and counts a missing mount, a mode that differs, or a `shared-in` mount the rule no longer gives, as `restart_required`. A Files-route write, folder creation or delete inside a folder the container mounts read-only (for a delete, also one holding such a folder) answers 409 `read_only_folder` (`files._refuse_read_only_mount`, from the container's `Mounts`, before the agent is asked). Nobody can change a file there, whoever asks, so the answer is the same for every tier and leaves no audit row, like the running check; a refusal the agent server would make inside the folder (a folder the agent runs scripts from) is not reached; `…/folders/available` and `…/folders/consumers` carry `access_mode` and leave out a consumer whose owner the rule gives no mount; `…/folders/consumers` still lists, as before, the agents that would mount the folder while Expose is off (the Folders panel asks for it only while exposing).
+
+5. **Ending a share withdraws the edges that rested on it** (FR-3). `db.unshare_agent_withdrawing_edges` (`db/agent_settings/sharing.py`) deletes the share and, in the same transaction, every edge `X → A` whose source is owned by that account, with its per-skill grants — unless the account still opens A (owner or admin). Both share-ending routes use it — `DELETE /api/agents/{name}/share/{email}` and `POST /api/agents/{name}/clients/revoke` — and their audit rows carry `withdrawn_edges`. Granting access again does not restore the edges.
+
+6. **A running consumer whose share has ended converges at its first idle moment** (FR-4). `services/shared_folder_mount_sweep.py` runs in every worker; only the holder of the `sharedfolders:sweep:leader` lease ticks (every 5 s; the lease fails CLOSED, so with Redis down nothing is rebuilt until it is back). Every 60 s it scans the running agents with consuming turned on, and the running agents whose container still mounts a `shared-in` folder with it turned off (from Docker's list summary; if that list cannot be read, the consume setting alone decides); between scans it re-checks only the agents still pending and those the two share-ending routes name (`note_withdrawn`, a Redis hint that only shortens the wait). For each, `helpers.shared_folder_mounts_beyond_authority(container, agent)` lists the `shared-in` mounts that give more than the owner's authority (authority only, so an owner removing their own edge or turning Expose off keeps the next-start rule). A mount whose source was renamed since it was built is resolved to the renamed agent through its pinned volume base (`db.get_volume_base_holder`, #1664). The sweep rebuilds a consumer only when one of those mounts rests on a share that has ended: the edge is gone and the owner can no longer open the source. That is read from the state, so a permission granted without a share and removed later meets it as well. Every other difference is `next_start`. A pending consumer is rebuilt through `lifecycle.start_agent_internal(..., only_if_running=True)` (the ordinary drift recreate) in this order:
+   - the lease is confirmed again (one Lua compare-and-expire); a lost lease ends the pass;
+   - an agent being started (`agent_run_state.is_starting`) is left for the next tick;
+   - the per-agent claim `sharedfolders:sweep:rebuilding:<agent>` is taken (`SingleFlightLock`, used only when `held`, so it fails closed);
+   - an agent a person is acting on (`sharedfolders:sweep:hold:<agent>`, below) is left alone;
+   - everything is read again; then, under the per-agent switch lock, `agent_has_running_execution` is checked once more;
+   - the start runs, with the claim and the lease kept alive every 30 s (execution admission does not wait for it: an execution admitted in the seconds the rebuild takes ends with the old container, core-agent.md §9.3 stated limit 4); the start refuses (`lifecycle.AgentNotRunning`, before any side effect) an agent with no container or a stopped one;
+   - afterwards: if a person's action began during the rebuild, the agent is stopped for them (`left_stopped`). A hold Redis cannot read at that point is read again, once a second for up to 30 s (`HOLD_REREAD_SECONDS`, inside what the claim has left), so a short outage does not stop a healthy agent; if it is still unreadable the agent is left stopped, audited with `hold: unreadable`, and stays stopped until someone starts it; otherwise the container is read again and the outcome is `rebuilt` only if no ended share's mount is left (else `not_applied`);
+   - the claim is released.
+
+   At most one agent is started per pass. A `failed` or `not_applied` agent is retried after 10 minutes; after 3 unsuccessful tries it is `gave_up` and left for its next start, until its state changes or the backend restarts. Audited as `shared_folder_mounts_reapplied` (details: `outcome`, `sources`): `rebuilt`, `failed`, `not_applied`, `gave_up`, `left_stopped`. Nothing pending is stored: a busy consumer stays in the worker's in-memory set and is looked at again every tick with no time limit, and after a backend restart the next full scan finds it again from state. Left alone: a stopped consumer (its next start applies the rule), an ephemeral agent (volume-less, ent#69; keeps its mounts until discarded), the system agent (#1816), an agent with no owner row (mid-creation), a mount of a source that no longer exists.
+
+   **A person's stop, delete or rename holds the sweep off while it acts.** `async with hold_for_person_action(agent):` adds one token for this action to the set `sharedfolders:sweep:hold:<agent>` (TTL 300 s) and waits, at most 120 s, while the agent's claim exists; inside the block the action reads the container and stops or removes it, and the token is removed when the block ends, whether it succeeds or raises. The agent is free once the last action's token is gone. The token is left to its TTL only when the wait ran out or Redis could not say whether a rebuild was under way, so that rebuild still sees it; the TTL otherwise only clears the hold of a request that never finished. Callers: `POST /api/agents/{name}/stop`, `DELETE /api/agents/{name}`, `rename.rename_agent_now`, `fleet_ops_service.stop_fleet_impl`, and the deploy's stop of the previous version. The sweep sets its claim before it reads the hold, and the person sets the hold before reading the claim, so one of them always sees the other. With Redis down the action goes ahead without waiting (after the Redis client's connect attempt, at most 1 s), and the sweep rebuilds nothing.
+
+   **When**: an idle consumer the share-ending route names is looked at within about 5 s; the rebuild takes about as long as a stop and a start (about 15–20 s in the real run, 10 s of it the stop timeout). Later: one found only by the 60 s full scan, a busy one (after its execution), one a person is acting on (after that action), one queued behind another rebuild, a failed one (10 minutes), any while Redis is down.
+
+   **What a rebuild costs the consumer's owner**: tens of seconds without an answer; an open terminal freezes without a message and closes when its client's keepalive gives up (about 100 s in the web terminal); any process the agent left running ends; anything outside the agent's volumes is lost (packages installed at run time, `/tmp`); the workspace, credentials and session files are kept. Like any start it applies every pending configuration change, which can move the agent to a newer base image or give it a new MCP key.
+
+7. **Upgrade**: no migration, no new setting. An agent running when the fix is deployed keeps the mode or mount it was built with until its next start (the start path's drift check rebuilds it then). The one exception is a mount whose share has already ended with its edge gone: the sweep rebuilds that agent once it is idle. A Docker daemon or host restart brings the same container back and changes nothing. `GET …/folders` shows `restart_required: true` meanwhile; to close the window at once, an admin restarts the affected agents. A share removed **before** the upgrade withdrew no edge: the edge stays until it is removed, and a running consumer keeps its mount until its next start. Removing that permission (`DELETE /api/agents/{consumer}/permissions/{source}`, an admin or the consumer's owner) turns it into an ended share, and the sweep rebuilds a running consumer without the folder at its first idle moment.
+
+8. **Stated limit**: write access is decided by the consumer's owner. Anyone that owner lets work inside the consumer works with the consumer's mounts as they are.
+
 ---
 
 ## Side Effects
@@ -451,7 +491,7 @@ Shared folders respect the Agent Permissions system (Req 9.10):
 
 1. **Permission-Gated**: Only permitted agents can mount folders
 2. **Owner-Only Config**: Only agent owner can enable/disable sharing
-3. **Read-Write Access**: Currently all mounts are rw; future: add ro option
+3. **Access follows authority**: a consume mount is `rw` only when the consumer's owner may manage the source; a share holder's consumer mounts `ro`; ending the share removes the mount (see [Permission Integration](#permission-integration))
 4. **Isolation**: Each agent's shared-out is a separate volume
 5. **No Direct Access**: Users can't directly access shared volumes
 
@@ -537,7 +577,7 @@ Shared folders respect the Agent Permissions system (Req 9.10):
 
 ## Future Enhancements
 
-1. **Read-Only Mode**: Option to mount as read-only
+1. **Read-only label in the Folders panel**: the mode is on the API; the panel shows no label yet
 2. **Selective Folders**: Choose specific agents to mount (not all)
 3. **File Browser Integration**: Browse shared-in folders in File Manager (`/files`)
 4. **Sync Indicators**: Show when files changed in shared folders

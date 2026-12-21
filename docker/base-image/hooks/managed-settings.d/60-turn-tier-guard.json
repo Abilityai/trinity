@@ -15,7 +15,7 @@
               "-S",
               "/opt/trinity/hooks/turn-tier-guard.py"
             ],
-            "timeout": 30
+            "timeout": 90
           }
         ]
       }

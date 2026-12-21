@@ -144,6 +144,10 @@ class WorkspaceAsk(BaseModel):
     # the proposal with owner-level access), `{"code": "limited", "reason"}` or
     # `{"code": "no_wake"}`; None for everyone else and every ended ask.
     approval_run: Optional[Dict[str, Any]] = None
+    # trinity-enterprise#1749: `{"text", "options"}` — the answers THIS viewer
+    # may not give on a pending platform request and what they read instead
+    # (`ask_service.withheld_answer`); None for everyone else.
+    not_approvable: Optional[Dict[str, Any]] = None
 
 
 class WorkspaceAskNotice(BaseModel):

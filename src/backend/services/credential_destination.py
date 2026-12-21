@@ -311,13 +311,11 @@ def validate(destination: object, *, agent_name: str) -> Dict[str, str]:
     instance_url = validate_instance_url(destination.get("instance_url"))
     agent = _check_agent(destination.get("agent_name"))
     key_env = destination.get("key_env")
-    problem = credential_ask_policy.credential_name_problem(key_env)
+    problem = credential_ask_policy.ask_name_problem(key_env)
     if problem is not None:
         raise DestinationProblem(
             "destination_key_env_invalid", problem,
-            "destination.key_env must name the variable in YOUR environment that holds your key "
-            "to that Trinity — a variable name of at most 64 characters that is not one the "
-            "platform writes.")
+            credential_ask_policy.key_env_refusal_message(problem))
     assert isinstance(key_env, str)
     check_deliverable(agent_name, instance_url)
     return {"instance_url": instance_url, "agent_name": agent, "key_env": key_env}
@@ -363,7 +361,10 @@ def destination_of(context: object) -> Optional[Dict[str, str]]:
     """The destination a stored row carries, SHAPE-checked (no DNS, no
     registry), in either shape, or None. Read at answer time: the sink
     re-checks the switch and the registry and resolves the URL itself before
-    it connects."""
+    it connects, and holds a `key_env` to the credential ask's rule with the
+    asking agent's runtime before it reads the key (`credential_sink`). So a
+    row whose `key_env` that rule refuses is still read here: the person is
+    shown where the value was to go, and Send refuses it."""
     if not isinstance(context, Mapping):
         return None
     raw = context.get(CONTEXT_KEY)

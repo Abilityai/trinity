@@ -409,7 +409,7 @@ def _runtime_export(monkeypatch, runtime, *, default=None, model=None):
 
     if default:
         db.set_setting("default_agent_runtime", default)
-    monkeypatch.setattr(docker_service, "read_runtime_model", lambda name: model)
+    monkeypatch.setattr(docker_service, "read_runtime_model", lambda name, strict=False: model)
     text = system_service.export_manifest(
         SYSTEM, [{**_row(LEAD), "runtime": runtime}], viewer=W.owner_viewer())
     return text, yaml.safe_load(text)["agents"]["lead"]
@@ -444,3 +444,38 @@ def test_a_member_on_the_default_runtime_still_names_it_when_that_is_not_claude(
     """The export may be redeployed on an install with another default."""
     _, member = _runtime_export(monkeypatch, "opencode", default="opencode")
     assert member["runtime"] == "opencode"
+
+
+@pytest.mark.parametrize("label, written", [("claude", None), ("gemini", "gemini-cli")])
+def test_another_spelling_of_a_runtime_is_exported_under_its_id(world, monkeypatch, label, written):
+    """A template may say `claude` or `gemini`; both are accepted spellings."""
+    _, member = _runtime_export(monkeypatch, label)
+    assert member.get("runtime") == written
+
+
+@pytest.mark.parametrize("default", ["claude-code", "opencode"])
+def test_a_member_with_no_container_is_named_and_given_no_runtime(world, default):
+    """Its row says Claude Code whatever it ran on."""
+    from database import db
+    db.set_setting("default_agent_runtime", default)
+    text = system_service.export_manifest(
+        SYSTEM, [{**_row(LEAD), "runtime": "claude-code", "needs_start": True}], viewer=W.owner_viewer())
+    assert "runtime" not in yaml.safe_load(text)["agents"]["lead"]
+    assert any(l.startswith("# unobserved:") and f"runtime of {LEAD}" in l for l in text.splitlines())
+
+
+@pytest.mark.parametrize("container", ["gone", "unreadable"])
+def test_a_model_that_cannot_be_read_is_named(world, monkeypatch, container):
+    """Through the real reader: "none set" and "unknown" are not the same."""
+    from services import docker_service
+
+    def _get(name):
+        if container == "gone":
+            return None
+        raise RuntimeError("docker is down")
+
+    monkeypatch.setattr(docker_service, "get_agent_container", _get)
+    text = system_service.export_manifest(
+        SYSTEM, [{**_row(LEAD), "runtime": "opencode"}], viewer=W.owner_viewer())
+    assert "runtime" not in yaml.safe_load(text)["agents"]["lead"]
+    assert any(l.startswith("# unobserved:") and f"runtime of {LEAD}" in l for l in text.splitlines())
