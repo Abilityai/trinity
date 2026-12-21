@@ -11,7 +11,8 @@
       You have a seat on this agent, so it works in full for you. It can run commands, use its own
       files and the tools its owner added. That includes the agent's secrets, such as its .env file,
       even though you cannot open them yourself in Files. It cannot change its own settings,
-      credentials or sharing for you: ask the agent's owner for that.
+      credentials or sharing for you: ask the agent's owner for that. It can set up a schedule for
+      you here; the schedule is yours and ends with your seat.
     </p>
     <p v-else class="text-sm text-gray-600 dark:text-gray-300" data-testid="portal-agent-reach-off">
       You have a seat on this agent, but its owner has turned off full work for seated people here.

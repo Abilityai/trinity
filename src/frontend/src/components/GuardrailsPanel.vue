@@ -110,7 +110,8 @@
             commands, its own playbooks and the tools you added, also on a Gemini or Codex agent
             and when another agent calls it during their turn. A viewer seat gives none of this.
             During their turn the agent still cannot use Trinity to change its settings,
-            credentials, instructions or sharing, or to set up schedules, loops and reminders. The
+            credentials, instructions or sharing, or to set up loops and reminders. It can set up a
+            schedule for them on this agent; the schedule is theirs and ends with the seat. The
             shell reaches everything the agent can: its own files, which it can also edit (its
             instructions and .env included), and the agent's own key, so on means you trust these
             people with what the agent can reach. Off: they get answers without running commands,

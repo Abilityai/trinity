@@ -86,7 +86,9 @@ describe('the seat reach switch (ent#1318)', () => {
     expect(text).toContain('run commands')
     expect(text).toContain('still cannot use Trinity to change its settings')
     expect(text).toContain('its own files, which it can also edit')
-    expect(text).toContain('set up schedules')
+    expect(text).toContain('or to set up loops and reminders.')
+    expect(text).toContain('It can set up a schedule for them on this agent; the schedule is theirs and ends with the seat.')
+    expect(text).not.toContain('set up schedules')
     expect(text).toContain('you trust these people with what the agent can reach')
   })
 
