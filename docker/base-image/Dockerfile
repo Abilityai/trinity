@@ -329,11 +329,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends ripgrep \
 # provider package to whatever the registry published last. To move a version,
 # edit opencode-providers/package.json and regenerate the lockfile with
 # `npm install --package-lock-only` in that directory.
+# `@opencode-ai/plugin` is in it, at the OPENCODE_VERSION pin, because OpenCode
+# otherwise installs it from the registry as every turn starts, and a turn whose
+# model is still answering when that install ends hangs (trinity-enterprise#1387).
 COPY --chown=root:root ./opencode-providers/package.json ./opencode-providers/package-lock.json /opt/trinity/opencode/
 RUN set -eu; \
     cd /opt/trinity/opencode; \
-    npm ci --omit=dev --no-audit --no-fund; \
+    npm ci --omit=dev --no-audit --no-fund --ignore-scripts; \
     test -d node_modules/@ai-sdk/openai-compatible; \
+    test -d node_modules/@opencode-ai/plugin; \
     chmod -R a+rX /opt/trinity/opencode
 
 # trinity-enterprise#1168: `developer` has NO password (`passwd -l`, a `!`-locked
