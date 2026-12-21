@@ -12487,6 +12487,17 @@
       "description": "Derived default runtime hook (admin row wins, no answer or a failure leaves Claude Code); an OpenCode create with nothing connected proceeds only when the source will pay; a managed OpenCode agent's blank turn runs at its level."
     },
     {
+      "file": "unit/test_ent1350_true_screens.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "backend",
+        "unit",
+        "agent-lifecycle"
+      ],
+      "description": "The runtime list agrees with the create: OpenCode is available with nothing to add when a registered model source would pay, unchanged when it would not, and every Settings, dialog and MCP reader gets the same answer."
+    },
+    {
       "file": "unit/test_ent1350_level_by_caller.py",
       "feature": "abilityai/trinity-enterprise#1350",
       "added": "2026-12-21",
