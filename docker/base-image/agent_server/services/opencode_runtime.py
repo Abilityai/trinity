@@ -106,7 +106,6 @@ from ..utils.subprocess_pgroup import EXECUTION_TAG_NAME
 from ._runtime_config import (
     _DEFAULT_EXECUTION_TIMEOUT_SEC,
     _DEFAULT_MAX_TURNS_TASK,
-    OPENCODE_TOOL_IDS,
     TURN_LIMIT_REMEDY,
     _load_guardrails,
     map_disallowed_to_opencode,
@@ -378,17 +377,6 @@ def managed_turn_model(source: ManagedSource, model: Optional[str]) -> str:
             f"Use one of: {', '.join(source.models)}."
         )
     return f"{MANAGED_PROVIDER_ID}/{level}"
-
-
-#: OpenCode's own tool names, as the guardrail names every other caller uses.
-_GUARDRAIL_NAME = {ids[0]: name for name, ids in reversed(list(OPENCODE_TOOL_IDS.items()))}
-
-
-def guardrail_names(disallowed: List[str]) -> List[str]:
-    """A managed agent's deny list with OpenCode's own names (``webfetch``)
-    read too: that is how the source names what it denies here. Without this
-    such a name maps to nothing and is not enforced."""
-    return [_GUARDRAIL_NAME.get(name, name) for name in disallowed]
 
 
 def without_source_key(value):
@@ -1682,8 +1670,6 @@ class OpenCodeRuntime(AgentRuntime):
         # the env and the top layer cannot disagree if it is toggled mid-turn.
         read_only = _is_read_only()
         disallowed_tools = merged_disallowed_tools(_load_guardrails())
-        if source is not None:
-            disallowed_tools = guardrail_names(disallowed_tools)
         ignored = turn_notice(
             refused_env_names(),
             shared_config_ignored_keys(os.path.join(_shared_config_dir(), "opencode.json")),

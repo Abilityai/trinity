@@ -41,9 +41,6 @@ class FullProvider(Provider):
             TRINITY_EXTRA_SECRET_PREFIXES="srckey_",
         )
 
-    def denied_tools(self, agent_name):
-        return ["webfetch", "websearch"] if agent_name in self.managed else []
-
 
 @pytest.fixture(autouse=True)
 def _pinned(monkeypatch):

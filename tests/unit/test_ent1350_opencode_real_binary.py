@@ -3,7 +3,7 @@
 The runtime drives the binary at a local stand-in for the source (Anthropic
 Messages on 127.0.0.1; no network, no live model). This is what proves the
 config shape: that OpenCode resolves the key reference, sends the header, picks
-the level, drops the denied tools and prints a refusal in the shape item D
+the level, keeps its own web tools and prints a refusal in the shape item D
 reads. Skipped without the binary, like the other real-binary files: run with
 OPENCODE_BIN=/path/to/opencode; TRINITY_REQUIRE_OPENCODE_BIN=1 makes a missing
 binary fail.
@@ -111,7 +111,6 @@ def managed(monkeypatch, tmp_path):
 async def test_a_managed_turn_reaches_the_source_with_its_own_key(managed):
     # An agent's own sign-in for the same provider name does not win.
     (managed.data / "auth.json").write_text(json.dumps({"managed": {"type": "api", "key": OTHER_KEY}}))
-    managed.guardrails = {"disallowed_tools": ["webfetch", "websearch"]}
     response, _log, metadata, _session = await managed.run("level-c", timeout_seconds=90)
     assert response == "done" and metadata.model_name == "level-c"
     call = _Source.calls[0]
@@ -121,7 +120,7 @@ async def test_a_managed_turn_reaches_the_source_with_its_own_key(managed):
     assert OTHER_KEY not in json.dumps(call)
     assert call["body"]["model"] == "level-c" and call["body"]["max_tokens"] == 32_000
     offered = {tool["name"] for tool in call["body"]["tools"]}
-    assert "bash" in offered and not offered & {"webfetch", "websearch", "task"}
+    assert offered >= {"bash", "webfetch", "task"}, "the source denies no tool"
 
 
 @_needs_binary

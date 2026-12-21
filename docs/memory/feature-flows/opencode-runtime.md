@@ -115,9 +115,8 @@ server is their only reader and takes them from the baseline, never from `.env`.
   reads as before.
 - **Its key in output.** Removed from every event before it is stored or
   published, a field's name included, and from what a failed turn says.
-- **Tools it denies** arrive under OpenCode's own names in the container's
-  guardrails and become denies on the turn agent; `task` is denied with them, as
-  with any deny, because a subagent does not inherit a turn's rules.
+- **Tools.** The source denies none here: OpenCode's web tools run in the
+  container. The owner's own guardrails apply as on any agent.
 
 An agent on no source is unchanged, byte for byte: `test_ent1350_agent_unmanaged.py`
 compares spawn env, argv, per-turn file, top layer and failure answers with a
