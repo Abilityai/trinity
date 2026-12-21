@@ -4023,6 +4023,95 @@ def row_is_persons_earlier_run(reach: Optional[ActingTurnReach], row) -> bool:
     return True
 
 
+class OwnDispatchReach(NamedTuple):
+    """What an agent's key may also open by id on an agent of another owner
+    (`own_dispatch_reach`): a run its own agent dispatched there with this very
+    key."""
+    agent: str
+    key_id: str
+
+
+def own_dispatch_reach(
+    current_user: User, agent_name: str, scope: Optional[int]
+) -> Optional[OwnDispatchReach]:
+    """`OwnDispatchReach(the key's agent, the key's id)` when a by-id reader
+    may also open a run the key's own agent dispatched on `agent_name` with
+    this key, else None (trinity-enterprise#1844).
+
+    The tier rule narrows an agent's key on an agent its owner does not own to
+    the runs its owner started. A run the agent dispatches in a member's or a
+    delegated turn records the turn's person (`turn_origin_user_id`), so the
+    agent could not read back what it had just started. All of these must hold,
+    and every one is decided here, BEFORE the row is read
+    (trinity-enterprise#978):
+
+      * an agent-scoped key that names its agent and carries its key id;
+      * no narrowed turn (`acting_turn_user_id` is None): a shared or seated
+        person's turn keeps #4173's rule and gains nothing here;
+      * the narrowing came from the tier rule (`agent_key_is_share_viewer`).
+        With the two above and a scope that is not None this always holds; it
+        is asked so the rule does not depend on how the scope was reached.
+
+    The row then needs both of its columns to match
+    (`row_is_own_agents_dispatch`): `source_agent_name` is the key's agent and
+    `source_mcp_key_id` is the key's id. Both are written from the
+    authenticated key (`resolve_source_agent`, the principal's `mcp_key_id`).
+    The name alone is not enough: a deleted agent's name can pass to another
+    agent, `source_agent_name` is never re-keyed, and a writer may record an
+    agent's name for work its key did not send. No header takes part.
+    Lists do not call this. Known limit: a run the agent dispatched before its
+    key was replaced (a recreate, a recovery, a regenerate) is not read back.
+    Fails closed. Only the by-id readers call it
+    (`tests/unit/test_ent1844_own_dispatch_read_back.py` fails another caller)."""
+    if scope is None:
+        return None
+    agent = getattr(current_user, "agent_name", None)
+    key_id = getattr(current_user, "mcp_key_id", None)
+    if getattr(current_user, "mcp_scope", None) != "agent" or not (isinstance(agent, str) and agent):
+        return None
+    if not (isinstance(key_id, str) and key_id):
+        return None
+    try:
+        if acting_turn_user_id(current_user) is not None:
+            return None
+        if not agent_key_is_share_viewer(current_user, agent_name):
+            return None
+    except Exception:  # noqa: BLE001 — fail closed: an unreadable answer opens nothing
+        logger.warning("[ent#1844] own-dispatch reach lookup failed", exc_info=True)
+        return None
+    return OwnDispatchReach(agent, key_id)
+
+
+def row_is_own_agents_dispatch(
+    reach: Optional[OwnDispatchReach], row, *, live: bool = False
+) -> bool:
+    """Whether `row` is a run the key's agent dispatched with this key, by
+    `own_dispatch_reach`'s answer (trinity-enterprise#1844). Two column
+    compares, no lookup: the reach was decided before the row was read. A row
+    with no source agent or no key id never matches.
+
+    A read this grants is logged as `row_is_acting_turns` logs its own: at
+    INFO when the answer carries the run's transcript (the row holds its log,
+    or the reader streams it, `live`), else at DEBUG, since a caller that waits
+    on a run reads it again and again."""
+    if reach is None or row is None:
+        return False
+    agent, key_id = reach[0], reach[1]
+    if not (isinstance(agent, str) and agent and isinstance(key_id, str) and key_id):
+        return False
+    if getattr(row, "source_agent_name", None) != agent:
+        return False
+    if getattr(row, "source_mcp_key_id", None) != key_id:
+        return False
+    transcript = live or bool(getattr(row, "execution_log", None))
+    logger.log(
+        logging.INFO if transcript else logging.DEBUG,
+        "[ent#1844] by-id read of a run the key's own agent dispatched: agent=%s row=%s on=%s",
+        agent, getattr(row, "id", None), getattr(row, "agent_name", None),
+    )
+    return True
+
+
 def assert_owns_or_admin(current_user: User, owner_id: int, *, detail: str = "Not authorized") -> None:
     """Imperative strict-self-OR-admin gate for a resource keyed by a user id
     (a session/preview ``user_id``). 403 unless the caller IS the owner OR an
