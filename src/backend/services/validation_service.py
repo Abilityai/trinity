@@ -12,7 +12,9 @@ The validation session:
 
 Flow:
     1. Execution completes successfully (technical status)
-    2. If schedule.validation_enabled:
+    2. If schedule.validation_enabled, and the run had its schedule's own
+       access (a reviewed Run now with the access of the person who started it
+       is recorded `not_validated_caller_access` instead):
         a. Create validation execution record (linked to original)
         b. Build auditor prompt with execution context
         c. Run validation via TaskExecutionService
@@ -20,6 +22,7 @@ Flow:
         e. On failure: notify operator queue
 """
 
+import asyncio
 import json
 import logging
 import re
@@ -29,6 +32,7 @@ from typing import Optional
 
 from database import db
 from models import BusinessStatus
+from services import turn_tier_service
 from services.task_execution_service import TaskExecutionService, TaskExecutionResult
 
 logger = logging.getLogger(__name__)
@@ -246,6 +250,29 @@ class ValidationService:
         Returns:
             ValidationResult with status, summary, and item details.
         """
+        # 0a. A run with the access of the person who started it (a reviewed
+        # Run now), not its schedule's own: no validation turn and no referee
+        # follow it. The switch and the prompt are read when the run ends, and
+        # the validation turn has the schedule's own access. The read and the
+        # write run in a thread, off the event loop (#4674).
+        if await asyncio.to_thread(lambda: self._ran_with_caller_access(execution_id, agent_name)):
+            logger.info(
+                "[Validation] execution %s on agent '%s' had the access of the person "
+                "who started it — recording %s, no validator run",
+                execution_id, agent_name, BusinessStatus.NOT_VALIDATED_CALLER_ACCESS.value,
+            )
+            await asyncio.to_thread(lambda: db.update_business_status(
+                execution_id=execution_id,
+                business_status=BusinessStatus.NOT_VALIDATED_CALLER_ACCESS,
+            ))
+            return ValidationResult(
+                status=ValidationStatus.UNAVAILABLE,
+                summary=("Not validated: this run had the access of the person who started it, "
+                         "not the schedule's own"),
+                items=[],
+                raw_response=None,
+            )
+
         # 0. #2959: nothing to inspect is not a verdict about the job. Decided
         # here, before any referee or validator is paid to judge blind:
         # recorded as `validation_unavailable`, no alert, and never a PASS.
@@ -399,6 +426,22 @@ class ValidationService:
                 items=[],
                 raw_response=None,
             )
+
+    @staticmethod
+    def _ran_with_caller_access(execution_id: str, agent_name: str) -> bool:
+        """Whether the run being validated had the access of the person who
+        started it rather than its schedule's own
+        (`turn_tier_service.run_has_caller_access`). True when it cannot be
+        told; False when there is no such row, which carries no person (the
+        scheduler only asks about a run it has just finished)."""
+        try:
+            execution = db.get_execution(execution_id)
+        except Exception:  # noqa: BLE001 - fail closed, as the rating does
+            logger.warning("[Validation] could not read execution %s", execution_id)
+            return True
+        if execution is None:
+            return False
+        return turn_tier_service.run_has_caller_access(db, agent_name, execution)
 
     def _build_validation_prompt(
         self,

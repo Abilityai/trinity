@@ -1,10 +1,13 @@
-"""Platform-owned keys in the Gemini CLI's user settings (trinity-enterprise#986).
+"""Platform-owned keys in the Gemini CLI's user settings (trinity-enterprise#986,
+trinity-enterprise#1837).
 
-Gemini CLI defaults ``privacy.usageStatisticsEnabled`` to ``true``. With that
-default a model turn creates ``~/.gemini/installation_id`` and sends usage
-events carrying it (plus CPU model, core count, memory, OS and kernel) to
-Google, and adds the same id as ``x-gemini-api-privileged-user-id`` on every
-model request. Trinity's rule is that nothing leaves the server without an
+Two keys, both written by :func:`ensure_usage_statistics_disabled`.
+
+**Usage statistics off.** Gemini CLI defaults
+``privacy.usageStatisticsEnabled`` to ``true``. With that default a model turn
+creates ``~/.gemini/installation_id`` and sends usage events carrying it (plus
+CPU model, core count, memory, OS and kernel) to Google, and adds the same id
+as ``x-gemini-api-privileged-user-id`` on every model request. Trinity's rule is that nothing leaves the server without an
 admin-level opt-in, so the platform writes the opt-out and an agent cannot turn
 it back on.
 
@@ -14,6 +17,20 @@ not stop the id from being created; ``~/.gemini/settings.json`` does. Only a
 model turn creates it, so :func:`ensure_usage_statistics_disabled` runs at
 startup and immediately before every Gemini turn spawn, because the agent can
 rewrite its own settings between turns.
+
+**The CLI's own session cleanup off** (``general.sessionRetention.enabled``).
+The pinned CLI runs a cleanup at every start unless that key is ``false``; the
+schema default is ``true``. It first takes every stored conversation file it
+cannot rate as resumable, then deletes every file that shares that file's
+8-character short id, except the files of the conversation that is running. A
+resumed conversation leaves a second, empty file under its short id (the CLI
+opens a fresh file for the run before it switches to the resumed one), so a
+conversation that has been continued once is deleted at the next start of a
+different conversation. The chat keeps a conversation per person
+(trinity-enterprise#1837), so turns of different conversations interleave and
+each person would lose theirs, the owner included. The same switch stops the
+CLI's cleanup of its tool-output files. With it off the CLI removes neither;
+its default removed both after 30 days.
 
 Leaf module: stdlib only, never raises.
 """
@@ -53,6 +70,45 @@ def apply_privacy_defaults(settings: dict) -> bool:
         )
     privacy["usageStatisticsEnabled"] = False
     return True
+
+
+def apply_session_retention_off(settings: dict) -> bool:
+    """Set ``general.sessionRetention.enabled = False`` in ``settings`` in
+    place, keeping every other key, also under ``general`` and beside the
+    switch. Returns whether anything changed."""
+    general = settings.get("general")
+    if not isinstance(general, dict):
+        if general is not None:
+            logger.warning("[Gemini settings] replacing a non-object `general` value (%r)", type(general).__name__)
+        general = {}
+        settings["general"] = general
+    retention = general.get("sessionRetention")
+    if not isinstance(retention, dict):
+        if retention is not None:
+            logger.warning(
+                "[Gemini settings] replacing a non-object `general.sessionRetention` value (%r)",
+                type(retention).__name__,
+            )
+        retention = {}
+        general["sessionRetention"] = retention
+    current = retention.get("enabled")
+    if current is False:
+        return False
+    if current is not None:
+        logger.warning(
+            "[Gemini settings] overriding general.sessionRetention.enabled=%r: the CLI's own "
+            "cleanup deletes conversations people continue (trinity-enterprise#1837)",
+            current,
+        )
+    retention["enabled"] = False
+    return True
+
+
+def apply_platform_defaults(settings: dict) -> bool:
+    """Both platform keys, in place. Returns whether anything changed."""
+    privacy_changed = apply_privacy_defaults(settings)
+    retention_changed = apply_session_retention_off(settings)
+    return privacy_changed or retention_changed
 
 
 def _strip_jsonc_comments(text: str) -> str:
@@ -126,8 +182,10 @@ def write_settings(path: Path, settings: dict) -> None:
 
 
 def ensure_usage_statistics_disabled(path: Optional[Path] = None) -> bool:
-    """Make sure the settings file carries the opt-out. Writes only when it
-    drifted. Returns True when the opt-out is on disk.
+    """Make sure the settings file carries the platform's keys: the
+    usage-statistics opt-out and the CLI's own session cleanup off. Writes
+    only when one drifted. Returns True when both are on disk. (The name is
+    from trinity-enterprise#986, when there was one key.)
 
     An invalid file (not JSON, not JSONC, not an object) is left untouched and
     logged: the CLI refuses to start on it, so no turn runs and no id is
@@ -145,10 +203,13 @@ def ensure_usage_statistics_disabled(path: Optional[Path] = None) -> bool:
                 "(the Gemini CLI will refuse to start until it is fixed)", path,
             )
             return False
-        if apply_privacy_defaults(settings):
+        if apply_platform_defaults(settings):
             write_settings(path, settings)
-            logger.info("[Gemini settings] wrote privacy.usageStatisticsEnabled=false to %s", path)
+            logger.info(
+                "[Gemini settings] wrote privacy.usageStatisticsEnabled=false and "
+                "general.sessionRetention.enabled=false to %s", path,
+            )
         return True
     except Exception:
-        logger.exception("[Gemini settings] could not write the usage-statistics opt-out to %s", path)
+        logger.exception("[Gemini settings] could not write the platform's keys to %s", path)
         return False

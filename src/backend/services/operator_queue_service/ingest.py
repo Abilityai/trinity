@@ -452,7 +452,7 @@ class IngestMixin:
             # the depth and rate caps, and not counted for the flood alert.
             credential = None
             if filechannel.is_credential_entry(req):
-                credential, hold = credentials.judge(req)
+                credential, hold = await credentials.judge(req)
                 if hold:
                     if hold in filechannel.CREDENTIAL_HOLDS:
                         credentials.held[hold].append(req_id)

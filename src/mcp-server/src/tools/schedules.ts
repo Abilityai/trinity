@@ -274,7 +274,9 @@ export function createScheduleTools(
             "high-priority operator alert; it does NOT retry, because retries key on technical " +
             "failure and validation only runs after technical success. A run with an empty " +
             "response is not validated: it records business_status = validation_unavailable, " +
-            "raises no alert, and never counts as a pass."
+            "raises no alert, and never counts as a pass. A run that had the access of the person " +
+            "who started it rather than the schedule's own (a reviewed Run now) is not validated " +
+            "either: it records business_status = not_validated_caller_access."
           ),
         validation_prompt: z
           .string()
@@ -478,7 +480,9 @@ export function createScheduleTools(
             "Enabling it adds ONE extra execution on the same agent after each technically-successful " +
             "run; a FAIL or PARTIAL verdict records business_status = failed_validation on the parent " +
             "and raises one operator alert, and does NOT trigger a retry. A run with an empty response " +
-            "records business_status = validation_unavailable instead, with no alert."
+            "records business_status = validation_unavailable instead, with no alert, and a run that had " +
+            "the access of the person who started it (a reviewed Run now) records " +
+            "business_status = not_validated_caller_access."
           ),
         validation_prompt: z
           .string()

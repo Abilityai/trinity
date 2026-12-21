@@ -486,7 +486,8 @@ fails if the agent image calls a backend path the app does not register.
    + the ent#615 prefix rule): `PATH`, `LD_PRELOAD`, `CLAUDE_CODE_SHELL_PREFIX`
    (trinity-enterprise#787), `NODE_OPTIONS`,
    `GIT_SSH_COMMAND`, `GIT_CONFIG_KEY_*`/`GIT_CONFIG_VALUE_*`,
-   `GIT_CONFIG_NOSYSTEM`, `GIT_ASKPASS`, `GIT_PROXY_COMMAND`, … — the file is
+   `GIT_CONFIG_NOSYSTEM`, `GIT_ASKPASS`, `GIT_PROXY_COMMAND`, `GIT_CONFIG_PARAMETERS`,
+   `SHELLOPTS`, `PS4`, `PERL5OPT`, `PERL5DB`, … — the file is
    agent-writable and is re-read at every spawn, and `GIT_CONFIG_NOSYSTEM`
    would disable `/etc/gitconfig`, which is where the credential helper and the
    #1595 gc guards are registered.
