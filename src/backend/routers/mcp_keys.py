@@ -5,6 +5,7 @@ MCP API Key management routes for the Trinity backend.
 import logging
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 
 from models import User
 from database import db, McpApiKeyCreate, McpApiKey, McpApiKeyWithSecret
@@ -338,7 +339,9 @@ async def validate_mcp_api_key_http_endpoint(request: Request):
     }
     # trinity-enterprise#1859: an OpenCode agent's own key is shown the core
     # tool list and the finder, with the tools it is denied.
-    marked = mcp_tool_list.tool_list_for(answer["scope"], answer["agent_name"])
+    # Synchronous DB and Docker reads: off the event loop (cached briefly).
+    marked = await run_in_threadpool(
+        mcp_tool_list.tool_list_for, answer["scope"], answer["agent_name"])
     if marked:
         answer.update(marked)
     return answer

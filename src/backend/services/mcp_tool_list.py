@@ -76,11 +76,20 @@ def denied_trinity_tools(agent_name: str) -> list[str]:
     return out
 
 
-def tool_list_for(scope: Optional[str], agent_name: Optional[str]) -> Optional[dict]:
-    """``{"tool_list": "core", "denied_tools": [...]}`` for an OpenCode agent's
-    own key with the switch on; ``None`` for every other key, and on any error."""
-    if scope != "agent" or not agent_name:
-        return None
+# The answer for one agent is kept this long. The key check runs on every MCP
+# request, so a tool denied (or the switch turned off) is applied from the
+# first request after this many seconds. Synchronous DB reads: callers in an
+# async route run this in a worker thread.
+CACHE_SECONDS = 5.0
+_answer_cache: dict[str, tuple[float, Optional[dict]]] = {}
+
+
+def clear_cache() -> None:
+    _runtime_cache.clear()
+    _answer_cache.clear()
+
+
+def _answer(agent_name: str) -> Optional[dict]:
     try:
         if not _switch_on() or _runtime(agent_name) != OPENCODE:
             return None
@@ -88,3 +97,21 @@ def tool_list_for(scope: Optional[str], agent_name: Optional[str]) -> Optional[d
     except Exception as e:  # noqa: BLE001 — the full list is the safe answer
         logger.warning("[mcp_tool_list] full list for %s: %s", agent_name, e)
         return None
+
+
+def tool_list_for(scope: Optional[str], agent_name: Optional[str]) -> Optional[dict]:
+    """``{"tool_list": "core", "denied_tools": [...]}`` for an OpenCode agent's
+    own key with the switch on; ``None`` for every other key, and on any error.
+    Kept per agent for :data:`CACHE_SECONDS`."""
+    if scope != "agent" or not agent_name:
+        return None
+    now = time.monotonic()
+    hit = _answer_cache.get(agent_name)
+    if hit and now - hit[0] < CACHE_SECONDS:
+        answer = hit[1]
+    else:
+        answer = _answer(agent_name)
+        _answer_cache[agent_name] = (now, answer)
+    if answer is None:
+        return None
+    return {"tool_list": answer["tool_list"], "denied_tools": list(answer["denied_tools"])}
