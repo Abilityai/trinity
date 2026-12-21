@@ -71,7 +71,7 @@ from .fork_to_own import (
 )
 from . import snapshot_import
 from . import custom_instructions  # #4890
-from .helpers import validate_base_image, is_claude_runtime, validate_runtime, validate_runtime_model
+from .helpers import validate_base_image, is_claude_runtime, validate_runtime, validate_runtime_model, consumed_shared_folders
 from utils.template_runtime import template_runtime
 from services import runtime_catalog
 from .lifecycle import RESTRICTED_CAPABILITIES, FULL_CAPABILITIES
@@ -3228,10 +3228,15 @@ async def _workspace_volume_mount(config: AgentConfig, volumes: dict) -> None:
 
 
 async def _shared_folder_mounts(
-    config: AgentConfig, volumes: dict, template_shared_folders: Optional[dict]
+    config: AgentConfig, volumes: dict, template_shared_folders: Optional[dict],
+    *, owner_username: Optional[str] = None,
 ) -> None:
     """Phase 9.11: apply the template-defined shared-folder config, then create/
-    mount the expose volume and mount any consumable peer shared volumes."""
+    mount the expose volume and mount any consumable peer shared volumes.
+
+    ``owner_username`` is the creator: the ownership row is written after the
+    container is built, and the consume mounts' mode follows the owner's
+    authority on each source (core-agent.md §9.3 FR-1)."""
     # First, write template-defined shared folder config to DB (if defined)
     if template_shared_folders:
         try:
@@ -3275,14 +3280,13 @@ async def _shared_folder_mounts(
 
         # If agent consumes shared folders, mount available shared volumes
         if shared_folder_config.consume_enabled:
-            available_folders = db.get_available_shared_folders(config.name)
-            for source_agent in available_folders:
+            for source_agent, mode in consumed_shared_folders(config.name, owner_username):
                 source_volume = db.get_shared_volume_name(source_agent)
                 mount_path = db.get_shared_mount_path(source_agent)
                 # Only mount if the source volume exists
                 try:
                     await volume_get(source_volume)
-                    volumes[source_volume] = {'bind': mount_path, 'mode': 'rw'}
+                    volumes[source_volume] = {'bind': mount_path, 'mode': mode}
                 except docker.errors.NotFound:
                     # Source agent hasn't started yet or doesn't have shared volume
                     pass
@@ -3324,6 +3328,8 @@ async def _build_volume_mounts(
     template_volume: Optional[dict],
     cred_files_volume: Optional[dict],
     template_shared_folders: Optional[dict],
+    *,
+    owner_username: Optional[str] = None,
 ) -> dict:
     """Assemble the container volume-mount spec: config/creds/encrypted-data
     binds, the durable workspace (skipped for volume-less ghosts, ent#69), the
@@ -3356,7 +3362,7 @@ async def _build_volume_mounts(
     if cred_files_volume:
         volumes.update(cred_files_volume)
 
-    await _shared_folder_mounts(config, volumes, template_shared_folders)
+    await _shared_folder_mounts(config, volumes, template_shared_folders, owner_username=owner_username)
     await _public_volume_mount(config, volumes)
     return volumes
 
@@ -5146,6 +5152,7 @@ async def create_agent_internal(
                 template_volume,
                 cred_files_volume,
                 tr.template_shared_folders,
+                owner_username=current_user.username,
             )
             # #2215: allocate the SSH port HERE — inside the rollback fence and
             # as close to `containers.run` as possible. Two reasons it is not
