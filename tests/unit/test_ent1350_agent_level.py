@@ -121,3 +121,65 @@ async def test_a_blank_model_is_the_level_and_never_the_old_pin(monkeypatch, tmp
     assert c.flag("-m") == c.top["model"] == "managed/level-b"
     assert c.top["agent"][c.flag("--agent")]["model"] == "managed/level-b"
     assert pin not in str([c.last["cmd"], c.last["raw"], c.last["top"]])
+
+
+# ---------------------------------------------------------------------------
+# Through the routes the backend calls
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def routes(monkeypatch):
+    """The real chat router over HTTP, on the container's own runtime."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    def client(container):
+        monkeypatch.setattr(agent_state, "agent_runtime", "opencode")
+        monkeypatch.setattr(chat, "get_runtime", lambda: container.runtime)
+        app = FastAPI()
+        app.include_router(chat.router)
+        return TestClient(app)
+
+    return client
+
+
+ROUTES = ("/api/chat", "/api/task")
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("sent,ran", [("level-c", "level-c"), (None, "level-b"), ("", "level-b")])
+def test_a_bare_level_through_the_route_gets_its_provider(managed, routes, route, sent, ran):
+    answer = routes(managed).post(route, json={"message": "hello", "model": sent})
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["response"] == "ok"
+    assert answer.json()["metadata"]["model_name"] == ran
+    assert managed.flag("-m") == f"managed/{ran}"
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("model", [*FOREIGN, "level-z"])
+def test_any_other_model_through_the_route_is_refused(managed, routes, route, model):
+    client = routes(managed)
+    answer = client.post(route, json={"message": "hello", "model": model})
+    assert answer.status_code == 400
+    assert "level-a, level-b, level-c" in answer.json()["detail"]
+    assert managed.calls == []
+    # and it does not stay for the next turn
+    assert client.post(route, json={"message": "hello"}).status_code == 200
+    assert managed.flag("-m") == "managed/level-b"
+
+
+def test_a_level_chosen_on_the_model_route_runs_the_next_chat(managed, routes):
+    client = routes(managed)
+    assert client.put("/api/model", json={"model": "level-c"}).status_code == 200
+    assert client.put("/api/model", json={"model": "managed/level-a"}).status_code == 400
+    assert client.post("/api/chat", json={"message": "hello"}).status_code == 200
+    assert managed.flag("-m") == "managed/level-c"
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_an_unmanaged_agent_still_refuses_a_bare_name_through_the_route(monkeypatch, tmp_path, routes, route):
+    c = Container(monkeypatch, tmp_path, {"AGENT_RUNTIME": "opencode", "ANTHROPIC_API_KEY": OTHER_KEY})
+    answer = routes(c).post(route, json={"message": "hello", "model": "level-a"})
+    assert answer.status_code == 400 and "is missing a provider prefix" in answer.json()["detail"]
+    assert c.calls == []
