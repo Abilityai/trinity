@@ -15,7 +15,8 @@
           the operator UI. External clients who reach the agent through channels are managed in
           <span class="font-medium">Settings › Channels</span>.
           A share lets them chat with the agent, see their own conversations, and browse and edit its
-          files, except credentials, runtime config, its instructions and its scripts folder.
+          files, except credentials, runtime config, its instructions, its scripts folder and the other
+          files it runs.
         </template>
         <template v-else>
           People this agent is shared with. They use it in the Workspace, signing in with an
@@ -23,7 +24,8 @@
           admin sets in Settings → Access. External clients who reach the agent through channels are
           managed in <span class="font-medium">Settings › Channels</span>.
           A share lets them chat with the agent, see their own conversations, and browse and edit its
-          files, except credentials, runtime config, its instructions and its scripts folder.
+          files, except credentials, runtime config, its instructions, its scripts folder and the other
+          files it runs.
         </template>
       </p>
     </div>

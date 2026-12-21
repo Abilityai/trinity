@@ -123,6 +123,11 @@
 
         <!-- Approval type: option buttons -->
         <div v-if="responseKind === 'approval'" class="space-y-3">
+          <p
+            v-if="withheld"
+            class="rounded-lg bg-status-info-50 dark:bg-status-info-900/20 px-3 py-2 text-sm text-status-info-700 dark:text-status-info-300"
+            data-testid="queue-detail-not-approvable"
+          >{{ withheld.text }}</p>
           <div class="flex flex-wrap gap-2">
             <button
               v-for="(option, idx) in chips"
@@ -227,7 +232,8 @@ import { agentNameTooltip } from '../../utils/agentName'
 import { webLink } from '../../utils/webLink'
 import {
   queueResponseKind, queueTypeLabel, queueEnding, queueEndingText, queueSeenLine,
-  SOMETHING_ELSE, SOMETHING_ELSE_LABEL, offeredChips, decidedByOptions, decisionLabel, buildQueueResponse,
+  SOMETHING_ELSE, SOMETHING_ELSE_LABEL, decidedByOptions, decisionLabel, buildQueueResponse,
+  notApprovable, answerableChips,
 } from '../../utils/operatorQueue'
 
 const store = useOperatorQueueStore()
@@ -261,7 +267,9 @@ watch(() => store.selectedItemId, () => {
 // no pick arms it (T3). Computed from the input, never a watcher, so it cannot
 // fight the reset-on-select watcher above.
 const CHIP_IDLE_CLASS = 'border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 hover:border-gray-400 dark:hover:border-gray-500'
-const chips = computed(() => offeredChips(item.value))
+const chips = computed(() => answerableChips(item.value))
+// trinity-enterprise#1749: what THIS person may not answer and why (per viewer).
+const withheld = computed(() => notApprovable(item.value))
 const offersSomethingElse = computed(() => !decidedByOptions(item.value))
 const decision = computed(() => selectedOption.value
   ?? (offersSomethingElse.value && responseText.value.trim() ? SOMETHING_ELSE : null))
