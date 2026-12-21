@@ -1,0 +1,83 @@
+name: OpenCode managed turn (real binary)
+
+# trinity-enterprise#1350: `test_ent1350_opencode_real_binary.py` skips wherever
+# the pinned OpenCode binary is absent, which is every other lane. This one
+# installs the version the agent base image pins and fails when it is missing,
+# so the config the agent server writes is read by the real binary on Linux.
+#
+# Runs on pull requests only, with a read-only token, no secret and no cache.
+
+on:
+  pull_request:
+    paths:
+      - 'docker/base-image/agent_server/**'
+      # Holds the OpenCode and Node versions this job installs.
+      - 'docker/base-image/Dockerfile'
+      - 'tests/unit/test_ent1350_opencode_real_binary.py'
+      - 'tests/unit/_ent1350_agent.py'
+      - '.github/workflows/opencode-managed-real-binary.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: opencode-managed-real-binary-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  real-binary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NODE_MAJOR: '24'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the base image's pins
+        id: pins
+        run: |
+          set -euo pipefail
+          file=docker/base-image/Dockerfile
+          opencode="$(sed -nE 's/^ARG OPENCODE_VERSION=([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' "$file")"
+          node="$(sed -nE 's/.*nodesource\.com\/setup_([0-9]+)\.x.*/\1/p' "$file")"
+          if [ -z "$opencode" ]; then
+            echo "::error file=$file::no OPENCODE_VERSION pin found"; exit 1
+          fi
+          if [ "$node" != "$NODE_MAJOR" ]; then
+            echo "::error file=$file::the image installs Node '$node', this workflow '$NODE_MAJOR'"; exit 1
+          fi
+          echo "opencode=$opencode" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Install OpenCode as the base image does
+        env:
+          OPENCODE_VERSION: ${{ steps.pins.outputs.opencode }}
+        run: |
+          set -euo pipefail
+          npm install -g --no-ignore-scripts \
+            "opencode-ai@${OPENCODE_VERSION}" "opencode-linux-x64@${OPENCODE_VERSION}"
+          test "$(opencode --version | tr -d '\r' | tail -n1)" = "$OPENCODE_VERSION"
+
+      - name: Install test dependencies
+        run: pip install -r tests/requirements-test.txt
+
+      - name: Run the managed-turn tests on the real binary
+        env:
+          TRINITY_REQUIRE_OPENCODE_BIN: '1'
+          REDIS_URL: redis://backend:ci-not-a-real-password@localhost:6379/0
+          SECRET_KEY: ci-not-a-real-secret
+        run: |
+          set -euo pipefail
+          export CREDENTIAL_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+          cd tests
+          python -m pytest unit/test_ent1350_opencode_real_binary.py -v --timeout=180
