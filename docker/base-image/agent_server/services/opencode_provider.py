@@ -769,6 +769,11 @@ def managed_source(baseline: Mapping[str, str]) -> ManagedSource:
     parsed = urlparse(base_url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         refuse(ENV_SOURCE_BASE_URL)
+    # The driver appends `/messages`, so the address ends in exactly one `/v1`
+    # whichever way the platform wrote it. Decided here only.
+    while base_url.endswith("/v1"):
+        base_url = base_url[:-len("/v1")].rstrip("/")
+    base_url += "/v1"
     if not (baseline.get(ENV_SOURCE_API_KEY) or "").strip():
         refuse(ENV_SOURCE_API_KEY)
     models = tuple(dict.fromkeys(

@@ -109,6 +109,32 @@ def test_only_a_plain_name_can_be_referenced():
     assert json.loads(auth.dumps({"k": auth.env_reference("SOME_NAME")})) == {"k": "{env:SOME_NAME}"}
 
 
+ROOT = "https://source.example/route"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("address", [
+    ROOT, ROOT + "/", ROOT + "/v1", ROOT + "/v1/", ROOT + "/v1//", ROOT + "/v1/v1", f" {ROOT} "])
+async def test_the_address_ends_in_one_v1(monkeypatch, tmp_path, address):
+    """The driver appends `/messages` to it."""
+    c = Container(monkeypatch, tmp_path, managed_baseline(TRINITY_MODEL_SOURCE_BASE_URL=address))
+    await c.run()
+    for document in (c.turn_file, c.top):
+        assert _block(document)["options"]["baseURL"] == ROOT + "/v1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("address,used", [
+    ("https://source.example", "https://source.example/v1"),
+    ("https://source.example/v1", "https://source.example/v1"),
+    ("https://source.example/apiv1", "https://source.example/apiv1/v1"),
+])
+async def test_only_a_whole_v1_segment_counts(monkeypatch, tmp_path, address, used):
+    c = Container(monkeypatch, tmp_path, managed_baseline(TRINITY_MODEL_SOURCE_BASE_URL=address))
+    await c.run()
+    assert _block(c.top)["options"]["baseURL"] == used
+
+
 @pytest.mark.asyncio
 async def test_no_headers_means_no_headers(monkeypatch, tmp_path):
     c = Container(monkeypatch, tmp_path, managed_baseline(TRINITY_MODEL_SOURCE_HEADERS=None))
