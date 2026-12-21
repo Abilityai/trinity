@@ -5,7 +5,8 @@
  *
  * Both tools return everything the target agent holds: every caller's chat
  * text, the raw log. The backend decides whose key may read that (an agent's
- * key: its own agent, or an agent of the same owner that it may call) and
+ * key: its own agent, or an agent of the same owner, other than the system
+ * agent, that it may call or that it created) and
  * answers 403 `owner_tier_path` otherwise. Neither tool has logic of its own,
  * so this pins two things that must stay true:
  *
@@ -38,12 +39,19 @@ const REFUSAL = {
 };
 const SECRET = "the owner's codeword";
 
-const SAME_OWNER_RULE =
-  "An agent's key may read this only on its own agent and on an agent of the same owner that it may call. " +
-  "On any other agent the platform refuses it";
+// Where an agent's key reads at the owner's level (`agent_key_is_share_viewer`
+// and `agent_may_reach`: a call permission or an agent it created; the system
+// agent never counts as the owner's).
+const WHERE =
+  "on its own agent and on an agent of the same owner, other than the system agent, that it may call or that it created. ";
+// On an agent that keeps each person's conversation apart (a pull pilot) the
+// history route answers the caller's own conversation before the tier check:
+// for an agent's key, its owner's. Everywhere else it refuses.
 const HISTORY_SENTENCE =
-  `${SAME_OWNER_RULE}; a run the calling agent started there stays readable with get_execution_result, unless the agent's key or name has changed since.`;
-const LOGS_SENTENCE = `${SAME_OWNER_RULE}.`;
+  "An agent's key reads the whole conversation only " + WHERE +
+  "On any other agent it gets at most its owner's own conversation, or a refusal; " +
+  "a run the calling agent started there stays readable with get_execution_result, unless the agent's key or name has changed since.";
+const LOGS_SENTENCE = "An agent's key may read this only " + WHERE + "On any other agent the platform refuses it.";
 
 describe("trinity-enterprise#1844 the shared-state tools pass a refusal through", () => {
   let backend: Server;
