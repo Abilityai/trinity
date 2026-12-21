@@ -97,6 +97,7 @@ from ..models import ExecutionLogEntry, ExecutionMetadata
 from ..model_context import resolve_context_window
 from ..state import agent_state
 from ..utils.credential_sanitizer import (
+    REDACTION_PLACEHOLDER,
     sanitize_dict,
     sanitize_subprocess_line,
     sanitize_text,
@@ -376,6 +377,18 @@ def managed_turn_model(source: ManagedSource, model: Optional[str]) -> str:
             f"Use one of: {', '.join(source.models)}."
         )
     return f"{MANAGED_PROVIDER_ID}/{level}"
+
+
+def without_source_key(value):
+    """``value`` (text or a parsed event) with the source's key removed. The
+    sanitizer has already run; this covers what it does not walk, a key used
+    as a field's name or put together from two events."""
+    key = (execution_env.INITIAL_ENV.get(ENV_SOURCE_API_KEY) or "").strip()
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    if not key or key not in text:
+        return value
+    text = text.replace(key, REDACTION_PLACEHOLDER)
+    return text if isinstance(value, str) else json.loads(text)
 
 
 # ---------------------------------------------------------------------------
@@ -1912,6 +1925,8 @@ class OpenCodeRuntime(AgentRuntime):
                             continue
                         if isinstance(event, dict):
                             event = sanitize_dict(event)
+                            if source is not None:
+                                event = without_source_key(event)
                             if event.get("type") == "step_start":
                                 step_seen.set()
                             raw_messages.append(event)
@@ -2160,9 +2175,10 @@ class OpenCodeRuntime(AgentRuntime):
                 # Exit code 0 is NOT proof of a completed turn (#520). A
                 # provider that answers in `reasoning` with `content: ""` —
                 # measured live on qwen3.6:27b via Ollama — reports success.
+                detail = _empty_turn_detail(outcome, state, model)
                 raise HTTPException(
                     status_code=500,
-                    detail=_empty_turn_detail(outcome, state, model),
+                    detail=without_source_key(detail) if source is not None else detail,
                 )
 
             response_text = sanitize_text(response_text)

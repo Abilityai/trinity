@@ -12442,6 +12442,17 @@
         "runtime"
       ],
       "description": "The two halves together: the env the real create, recreate and rebuild build for a managed OpenCode agent is the baseline of a real agent-server turn. The refusal codes reach it and a coded refusal is recognised; an agent off the source carries no source name."
+    },
+    {
+      "file": "unit/test_ent1350_agent_redaction.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "Agent server: a managed OpenCode agent's source key is in nothing a turn returns, publishes, logs or says when it fails, wherever the event stream carries it, a field's name and two-piece text included."
     }
   ]
 }
