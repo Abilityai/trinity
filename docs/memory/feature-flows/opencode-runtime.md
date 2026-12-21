@@ -235,7 +235,10 @@ golden captured before the change. The rest: `test_ent1350_agent_*.py`, and
   `tool_list: "core"` and `denied_tools` for a key of scope `agent` whose agent
   runs OpenCode (the `trinity.agent-runtime` label, cached 60 s) while the ops
   switch `opencode_core_tool_list` is on (default; Settings → Access, beside the
-  SSH toggle). `services/mcp_tool_list.py`. Claude Code, Codex and Gemini agents,
+  SSH toggle). `services/mcp_tool_list.py`. The answer is kept per agent for
+  5 seconds and read in a worker thread (synchronous DB and Docker reads), so a
+  tool denied, or the switch turned off, applies from the first request after
+  at most 5 seconds. Claude Code, Codex and Gemini agents,
   people's keys, connector, portal and ops keys and outside clients get no mark.
   Any error answers no mark: the full list, where each tool is called by its own
   name and every name-based control applies as before.
@@ -243,8 +246,17 @@ golden captured before the change. The rest: `test_ent1350_agent_*.py`, and
   every tool the platform prompt names, which is what agents are told to use
   (delegation, results, asks, reports, reminders, canvas, memory, files,
   credential asks, voice reply, events, git pull, metric definitions).
-  `tests/unit/test_ent1859_core_tools.py` fails when a prompt names a tool
-  outside it.
+  Texts written outside the platform prompt (project wake messages, turn
+  lines, task starts, tool descriptions) name other tools, so the OpenCode
+  prompt carries one more sentence while the switch is on: a Trinity tool named
+  to the agent that is not in its list still exists, run it with
+  `trinity_call_tool` or look it up with `trinity_find_tools`
+  (`OPENCODE_CORE_LIST_SENTENCE`; left out when the switch is off or cannot be
+  read). `tests/unit/test_ent1859_core_tools.py` scans every string literal with
+  whitespace in the backend, the private modules when checked out, the agent
+  server, the scheduler and the MCP server's source, and fails when a tool
+  named there is outside the core set while the sentence is missing, or when an
+  `mcp__trinity__` name is no registered tool.
 - **The finder.** `find_tools` answers a `query` with at most 15 names and
   one-line descriptions, and `describe` with full definitions (JSON Schema of
   the input); its description carries an index of tool groups (about 1,000
@@ -274,7 +286,18 @@ golden captured before the change. The rest: `test_ent1350_agent_*.py`, and
 - **Records.** The agent server records a `trinity_call_tool` call as
   `trinity_<tool>` with its `arguments` as the input
   (`opencode_runtime._through_call_tool`), so the execution log, activity and
-  tool summaries name the real tool.
+  tool summaries name the real tool. Only an exact registered name
+  (`[A-Za-z0-9_-]+`, in the vendored `agent_server/services/trinity_tool_names.py`,
+  which `src/mcp-server/src/tool-names-parity.test.ts` holds to the MCP
+  server's registered tools) is used; anything else, and the `chat_with_<agent>`
+  tools registered at run time, is recorded as the `trinity_call_tool` call it
+  was.
+- **The switch turned off mid-session.** FastMCP re-runs the key check on
+  every request and re-filters the session's tools: the next request (within
+  the 5-second cache) shows the full list and the finder is gone. OpenCode keeps
+  the list it read at the start of the turn, so for the rest of that turn the
+  core tools work and a finder call answers that the tool does not exist; the
+  next turn reads the full list.
 - **Measured** (OpenCode 1.18.32, stub model, the MCP server against a stub
   backend; tokens estimated from characters at the ratio of the measured 119.5k
   first call): full list 329,504 characters (about 119.6k tokens); core list
@@ -289,7 +312,8 @@ golden captured before the change. The rest: `test_ent1350_agent_*.py`, and
   (in OpenCode or in the model source) would let every first call read the tool
   definitions.
 - Tests: `src/mcp-server/src/tool-finder.test.ts` (real transport: who is shown
-  what, each refusal, audit rows), `tests/unit/test_ent1859_core_tools.py`,
+  what, each refusal, audit rows, a non-agent key marked core, the switch off
+  mid-session), `src/mcp-server/src/tool-names-parity.test.ts`, `tests/unit/test_ent1859_core_tools.py`,
   `src/frontend/tests/unit/openCodeCoreToolListSetting.spec.js`.
 
 ## Key files
