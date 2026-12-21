@@ -138,14 +138,14 @@ Every agent gets **Trinity MCP tools** auto-injected for inter-agent communicati
 | `mcp__trinity__list_agents` | Discover available agents |
 | `mcp__trinity__get_agent` | Get agent status and details |
 | `mcp__trinity__chat_with_agent` | Send message and get response |
-| `mcp__trinity__get_chat_history` | Retrieve conversation history (an agent's key: its own agent, or an agent of the same owner that it may call) |
+| `mcp__trinity__get_chat_history` | Retrieve conversation history (an agent's key reads it whole only on its own agent, or on an agent of the same owner, other than the system agent, that it may call or that it created; elsewhere at most its owner's own conversation) |
 | `mcp__trinity__start_agent` | Start a stopped agent |
 | `mcp__trinity__stop_agent` | Stop a running agent |
 | `mcp__trinity__create_agent` | Spawn new agent from template |
 | `mcp__trinity__delete_agent` | Remove an agent |
 | `mcp__trinity__reload_credentials` | Hot-reload credentials |
 | `mcp__trinity__get_credential_status` | Check credential files |
-| `mcp__trinity__get_agent_logs` | View container logs (an agent's key: its own agent, or an agent of the same owner that it may call) |
+| `mcp__trinity__get_agent_logs` | View container logs (an agent's key: its own agent, or an agent of the same owner, other than the system agent, that it may call or that it created) |
 | `mcp__trinity__list_templates` | List available templates |
 
 **Example - Agent Delegation:**
