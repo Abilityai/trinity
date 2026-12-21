@@ -3956,9 +3956,10 @@ to localStorage in the clear.
 - **AC1 — own session**: the chat records its session id after a **successful** turn
   (`agent_state.chat_session_id`, UUID-validated) and resumes it with `--resume <id>`.
   A failed turn never moves the id. `--continue` is gone from the chat path.
-  **Scope**: the session is per **agent**, shared by every caller of `/chat` on that
-  agent — true before this fix and unchanged by it. It is a **known limitation, not
-  intended behaviour** (a cross-user exposure, tracked separately).
+  **Scope**: this is the agent's ONE session of its own. Since
+  trinity-enterprise#1837 only a turn that serves the owner continues it; another
+  person's direct turn continues their own conversation, and every other turn is
+  fresh (`requirements/auth.md` §2.11, "A chat conversation is one person's").
 - **AC2 — model rule**: a different *effective* model (request model, else the agent's
   `current_model`) starts a fresh session (`event=chat_session_model_change`). Cost:
   MCP sequential and CLI callers lose context after a `PUT /api/agents/{name}/model`

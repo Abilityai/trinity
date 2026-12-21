@@ -403,6 +403,7 @@ async def chat_with_agent(
             capacity=capacity,
             chain_depth=admission.chain_depth,
             isolated_session=ctx.isolated_session,
+            person_conversation=ctx.person_conversation,
         )
     except ChatDispatchError as e:
         detail = e.detail
@@ -518,6 +519,9 @@ async def execute_parallel_task(
             )
         # trinity-enterprise#872: the admin bypass is for an admin PERSON; an
         # agent key carrying its owner's role is checked for ownership too.
+        # trinity-enterprise#1837: "belongs" means every run that used the
+        # session is the caller's. One run of theirs is not enough: the plain
+        # chat route gave every caller a run under one shared conversation.
         if not _sees_every_user(current_user) and not db.resume_session_belongs_to_user(
             name, rid, current_user.id
         ):
@@ -667,6 +671,8 @@ async def reset_agent_chat_history(
 
     #3127: also forgets the Claude ids of the agent's chat sessions, so each
     user's next pulled /chat turn on a pull pilot starts a fresh conversation.
+    trinity-enterprise#1837: those ids are every person's own `/chat`
+    conversation on a push agent too, so the clear ends them as well.
     """
     container = get_agent_container(name)
     if not container:
