@@ -12,7 +12,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 
 import { ConnectorRetryKeys, connectorAnswer, createConnectorTools } from "./tools/connector.js";
-import { ChatWaitEnded, parseGateResult } from "./client.js";
+import { ChatWaitEnded, TrinityClient as RealClient, parseGateResult } from "./client.js";
 import type { TrinityClient } from "./client.js";
 import type { McpAuthContext } from "./types.js";
 
@@ -431,5 +431,78 @@ describe("#1681 what run_playbook and ask hand the client", () => {
     assert.equal(connectorAnswer(busy, "agent-1"), busy);
     assert.equal(connectorAnswer("text", "agent-1"), "text");
     assert.equal(connectorAnswer(null, "agent-1"), null);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// trinity-enterprise#1752 — a person's own chat limit
+// ---------------------------------------------------------------------------
+
+describe("#1752 a person past their chat limit", () => {
+  const WORDS = "Too many messages to this agent. Try again in 42 seconds.";
+  const signedIn = (): McpAuthContext => ({
+    userId: "ana@example.com", keyName: "claude.ai", keyId: "signin:" + "a".repeat(32),
+    agentName: "agent-1", scope: "oauth", mcpApiKey: "trinity_sit_a_" + "a".repeat(32) + "_" + "A".repeat(43),
+  } as McpAuthContext);
+
+  /** The real client against a backend that answers every chat with `answer`. */
+  async function refusedWith(answer: () => Response, tool: "ask" | "runPlaybook" = "ask") {
+    const realFetch = globalThis.fetch;
+    const keys: string[] = [];
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/connector/playbooks")) {
+        return new Response(JSON.stringify([{ name: "report" }]), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (!url.endsWith("/api/agents/agent-1/chat")) throw new Error(`unstubbed fetch: ${url}`);
+      keys.push(String((init?.headers as Record<string, string>)["Idempotency-Key"]));
+      return answer();
+    }) as typeof fetch;
+    try {
+      const tools = createConnectorTools(new RealClient("http://backend.test"), true);
+      const args = tool === "ask" ? { message: "hi" } : { name: "report" };
+      const first = JSON.parse(await (tools[tool] as any).execute(args, { session: signedIn() }));
+      const second = JSON.parse(await (tools[tool] as any).execute(args, { session: signedIn() }));
+      return { first, second, keys };
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  }
+
+  const limited = () => new Response(JSON.stringify({ detail: WORDS }), {
+    status: 429,
+    headers: { "content-type": "application/json", "retry-after": "42", "x-trinity-error-code": "too_many_messages" },
+  });
+
+  for (const tool of ["ask", "runPlaybook"] as const) {
+    it(`${tool} says "too many messages" in the backend's own words, and nothing about a run`, async () => {
+      const { first } = await refusedWith(limited, tool);
+      assert.deepEqual(first, { error: "too_many_messages", agent: "agent-1", message: WORDS });
+    });
+  }
+
+  it("the refusal ends the occurrence: the same call later is a new request", async () => {
+    const { second, keys } = await refusedWith(limited);
+    assert.equal(second.error, "too_many_messages");
+    assert.equal(keys.length, 2);
+    assert.notEqual(keys[0], keys[1]);
+  });
+
+  it("without the backend's words it still says when to come back in plain words", async () => {
+    const { first } = await refusedWith(() => new Response("<html>", {
+      status: 429, headers: { "x-trinity-error-code": "too_many_messages" },
+    }));
+    assert.deepEqual(first, {
+      error: "too_many_messages", agent: "agent-1",
+      message: "Too many messages to this agent. Try again later.",
+    });
+  });
+
+  it("a 429 that does not carry the name keeps the cautious answer (#3244)", async () => {
+    const { first } = await refusedWith(() => new Response(JSON.stringify({ detail: WORDS }), {
+      status: 429, headers: { "content-type": "application/json", "retry-after": "42" },
+    }));
+    assert.equal(first.status, "rate_limited");
+    assert.match(first.message, /may have started/);
   });
 });

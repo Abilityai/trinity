@@ -2102,6 +2102,33 @@ bounding the table. OSS-core (Workspace rule above). Flow:
   execution row by `services/memory_subject.resolve` — the agent never names
   the person; the agent scope is an explicit trigger allowlist, and anonymous
   public, group-channel, voice, paid, room and judge runs are skipped.
+- **Who uses the agent scope**: only a turn that may set up standing work
+  (`turn_tier_service.restricts_standing_work` is false: owner tier and not a
+  seat — the owner, an admin, a schedule the owner created, a same-owner
+  agent-to-agent call, a delegated call). Every other turn uses the scope of
+  the person it is rated as (a shared person's Chat-tab or MCP turn, a run of a
+  schedule they created), or no memory at all when it names no one or its
+  signals disagree (the stamped address and the rating name different people,
+  as in a run of a colleague's schedule addressed to someone else, or the
+  rating fails). One rule decides writing and reading: capture and
+  reconcile, every recall into a turn's prompt (the channel router, the public
+  link, the Workspace, a seat run, a headless run), the live-turn check and the
+  agent's search door, so nothing such a turn says reaches the owner's turns
+  and nothing the owner's turns established reaches it. Claude Code's shared
+  auto-memory follows the same line, rated by the row itself (a Run now is
+  rated as the person who pressed it). A row the agent's own key
+  started directly (a self-task, a fan-out, a call into another agent) that is
+  rated as the owner's own uses neither when a turn that holds the shell but
+  may not set up standing work ran on the key's agent during the row's run
+  (a visitor's turn with `visitor_shell` on, or a seated person's), also when
+  the row finishes after that turn has ended; on a default agent the owner's
+  turns and the work they set up keep the agent scope at all times, and a
+  reminder or loop the agent set up keeps it whenever it fires (a delegated call
+  keeps the callee's agent scope). The owner's own channel DM uses the agent scope only
+  when its door matched the owner: a Telegram or WhatsApp DM while the chat
+  link's `/login` is under 30 days old (after that, no retrieval memory until
+  the owner sends `/login` again); a Slack DM never. A run the owner addresses
+  to a person recalls that person's own memory (by design).
 - **Capture**: one seam — `event_dispatch_service.spawn_task_terminal_event`
   (every CAS-won terminal). Credentials are redacted before extraction and
   before storage; every fact passes `user_memory_guard.prepare_summary`.

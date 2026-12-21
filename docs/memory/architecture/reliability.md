@@ -35,7 +35,7 @@ agent:heartbeat:misses:{name} → STRING(int), ~60s TTL. Consecutive-miss counte
 
 **Agent soft-delete (Phase 1a):** `DELETE /api/agents/{name}` sets `agent_ownership.deleted_at` (child rows preserved, recoverable until purge). `is_agent_name_reserved()` sees soft-deleted rows, so the name can't be reused before purge. The scheduler's `list_all_enabled_schedules()` filters `deleted_at IS NULL`, so schedules stop firing immediately.
 
-**Schedule soft-delete (Phase 1b):** `DELETE .../schedules/{id}` sets `agent_schedules.deleted_at` (row + `schedule_executions` preserved). All read paths — incl. cron firing in backend and standalone scheduler — filter `deleted_at IS NULL`. `delete_schedule()` is idempotent on an already-soft-deleted row.
+**Schedule soft-delete (Phase 1b):** `DELETE .../schedules/{id}` sets `agent_schedules.deleted_at` (row + `schedule_executions` preserved). All read paths — incl. cron firing in backend and standalone scheduler — filter `deleted_at IS NULL`. `delete_schedule_with_outcome()` is idempotent on an already-soft-deleted row (`unchanged`).
 
 **Admin recovery (Phase 1c):** metadata-only (`deleted_at → NULL`) via `/api/admin/soft-deleted/*`. Agent recovery does NOT recreate the container (`needs_container_recreate=true`; operator runs `POST /api/agents/{name}/start`, which rebuilds it on the runtime recorded on the ownership row — see [agent-lifecycle.md](agent-lifecycle.md), #5118); schedule recovery rejoins the firing list next poll if enabled. Audit `agent_lifecycle:recover` / `schedule_recover`. Models `SoftDeletedAgent`/`SoftDeletedSchedule`.
 

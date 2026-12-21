@@ -1992,8 +1992,9 @@ class DatabaseManager:
     def update_schedule(self, schedule_id: str, username: str, updates: dict):
         return self._schedule_ops.update_schedule(schedule_id, username, updates)
 
-    def delete_schedule(self, schedule_id: str, username: str):
-        return self._schedule_ops.delete_schedule(schedule_id, username)
+    def delete_schedule_with_outcome(self, schedule_id: str, username: str, *, as_agent_owner: bool = False):
+        return self._schedule_ops.delete_schedule_with_outcome(
+            schedule_id, username, as_agent_owner=as_agent_owner)
 
     def purge_schedule(self, schedule_id: str):
         return self._schedule_ops.purge_schedule(schedule_id)
@@ -2044,6 +2045,10 @@ class DatabaseManager:
     def set_schedule_enabled(self, schedule_id: str, enabled: bool):
         return self._schedule_ops.set_schedule_enabled(schedule_id, enabled)
 
+    def switch_schedule(self, schedule_id: str, enabled: bool, *, actor_id=None, creator_pin=None):
+        return self._schedule_ops.switch_schedule(
+            schedule_id, enabled, actor_id=actor_id, creator_pin=creator_pin)
+
     def update_schedule_run_times(self, schedule_id: str, last_run_at=None, next_run_at=None):
         return self._schedule_ops.update_schedule_run_times(schedule_id, last_run_at, next_run_at)
 
@@ -2085,9 +2090,12 @@ class DatabaseManager:
         """The running row that set that depth, for a refusal to name (#4357)."""
         return self._schedule_ops.get_deepest_running_chain_row(agent_name)
 
-    def get_running_turn_attribution(self, agent_name: str):
-        """Who each of the agent's running turns is for (trinity-enterprise#926)."""
-        return self._schedule_ops.get_running_turn_attribution(agent_name)
+    def get_running_turn_attribution(self, agent_name: str, since: Optional[str] = None):
+        """Who each of the agent's running turns is for (trinity-enterprise#926);
+        with ``since``, also the turns that ended at or after that instant."""
+        if since is None:
+            return self._schedule_ops.get_running_turn_attribution(agent_name)
+        return self._schedule_ops.get_running_turn_attribution(agent_name, since=since)
 
     def create_schedule_execution(
         self,
@@ -2285,11 +2293,13 @@ class DatabaseManager:
         instance_id: str,
         sync_paths=None,
         source_branch: str = "main",
-        source_mode: bool = False
+        source_mode: bool = False,
+        via_token_provider: bool = False,
     ):
         return self._schedule_ops.create_git_config(
             agent_name, github_repo, working_branch, instance_id, sync_paths,
-            source_branch=source_branch, source_mode=source_mode
+            source_branch=source_branch, source_mode=source_mode,
+            via_token_provider=via_token_provider,
         )
 
     def get_git_config(self, agent_name: str):

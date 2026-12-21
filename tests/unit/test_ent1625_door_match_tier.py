@@ -222,7 +222,7 @@ def channel(world, monkeypatch):
     monkeypatch.setattr(mr, "build_public_channel_caller_prompt", lambda *a, **k: None)
     monkeypatch.setattr(mr, "build_voice_capability_prompt", lambda *a, **k: None)
     monkeypatch.setattr(mr, "format_user_memory_block", lambda *a, **k: None)
-    monkeypatch.setattr(mr.memory_service, "recall", AsyncMock(return_value=[]))
+    monkeypatch.setattr(mr.memory_service, "recall_for_turn", AsyncMock(return_value=[]))
 
     async def _resolve(self, adapter, message, channel):
         return AGENT, "bot-token"
@@ -460,7 +460,7 @@ def public(world, monkeypatch):
     monkeypatch.setattr(pub.login_policy_gate, "email_code_allowed", lambda: True)
     monkeypatch.setattr(pub.login_policy_gate, "email_code_allowed_for", lambda email: True)
     monkeypatch.setattr(pcs, "get_agent_container", lambda name: SimpleNamespace(status="running"))
-    monkeypatch.setattr(pcs.memory_service, "recall", AsyncMock(return_value=[]))
+    monkeypatch.setattr(pcs.memory_service, "recall_for_turn", AsyncMock(return_value=[]))
     background = []
 
     async def _background(**kwargs):
@@ -575,16 +575,16 @@ def test_public_link_seated_person_is_matched_only_through_the_seat_answer(world
 
 
 @pytest.mark.parametrize("who", [SUSPENDED, ADMIN, OWNER])
-def test_public_link_suspended_account_is_never_matched(world, public, who):
-    """This door has no suspended-account check of its own (an open-access agent
-    lets the address through); the match refuses it."""
+def test_public_link_suspended_account_is_refused_before_the_match(world, public, who):
+    """trinity#5226: the door reads the account's suspension itself, on every
+    request that carries a session, so a session minted before the suspension
+    reaches neither the dispatch nor the match (the match's own refusal is
+    pinned by `test_door_match_refuses_a_suspended_admin`)."""
     tok = _session(public, EMAIL[who])
     _suspend(who)
     r = _public_chat(public, tok)
-    assert r.status_code == 200, r.text
-    eid = public.dispatch.ids[-1]
-    assert not _matched(eid)
-    assert _rated(world, eid) == VISITOR
+    assert r.status_code == 401, r.text
+    assert public.dispatch.ids == []
 
 
 def test_public_link_a_lookup_that_fails_at_dispatch_refuses_the_turn(world, public, monkeypatch):
@@ -1391,6 +1391,8 @@ _ALLOWED = {
     ("db/schedules/executions.py", "_row_to_schedule_execution"),
     ("db/schedules/executions.py", "get_running_turn_attribution"),
     ("db/schedules/executions.py", "get_turn_attribution"),
+    # the pull claim reads it back, so the claimed row rates as the pushed one
+    ("db/schedules/queue.py", "claim_next_queued"),
     # the rating
     ("services/turn_tier_service.py", "<module>"),
     ("services/turn_tier_service.py", "_door_person"),
