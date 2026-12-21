@@ -2039,8 +2039,14 @@ def apply_claude_auth_env(
         if managed is not None:
             model_source_provider.apply_env(env_vars, managed)
             return
+        left_source = model_source_provider.has_leftover(env_vars)
         model_source_provider.clear_env(env_vars)
         env_vars.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+        if left_source and db.get_use_platform_api_key(agent_name):
+            # The source blanked the key this container was created with: a
+            # leave writes it back as the create does, which is what the start's
+            # matcher expects (trinity-enterprise#1350).
+            env_vars["ANTHROPIC_API_KEY"] = get_anthropic_api_key()
         if non_claude_drops_api_key:
             env_vars.pop("ANTHROPIC_API_KEY", None)
         return

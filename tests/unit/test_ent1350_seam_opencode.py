@@ -9,7 +9,8 @@ T-O2  A provider + an OpenCode agent on the source: the generic names, the
       create, recreate and rebuild, and all three agree.
 T-O3  The matcher accepts that container (no recreate loop), and sees drift
       when the instance's OpenRouter key comes back into it.
-T-O4  Leaving the source restores the instance's provider env on recreate.
+T-O4  Leaving the source gives the agent back the env a create builds for it
+      off the source, and the next starts recreate nothing.
 T-O5  A provider + a Claude Code agent with a row is still refused.
 T-O6  `would_manage`: False with no provider / no hook / the system agent / a
       raising provider; the provider's answer otherwise.
@@ -147,7 +148,54 @@ def test_leaving_restores_the_instance_provider_env(monkeypatch):
     assert env["OPENROUTER_API_KEY"] == OR_KEY
     assert env["OPENCODE_DEFAULT_PROVIDER_BASE_URL"] == OLLAMA
     assert not any(k.startswith("TRINITY_MODEL_SOURCE") for k in env)
-    assert "ANTHROPIC_API_KEY" not in env  # the blank the source wrote goes with it
+    assert env["ANTHROPIC_API_KEY"] == PLATFORM_KEY
+
+
+_PAYERS = ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "OPENCODE_DEFAULT_PROVIDER_BASE_URL",
+           "CLAUDE_CODE_OAUTH_TOKEN")
+
+
+@pytest.mark.parametrize("anthropic,openrouter", [
+    (PLATFORM_KEY, ""), ("", OR_KEY), (PLATFORM_KEY, OR_KEY), ("", "")],
+    ids=["anthropic", "openrouter", "both", "neither"])
+@pytest.mark.parametrize("use_platform", [True, False], ids=["platform", "own"])
+def test_join_leave_then_starts_recreate_nothing(monkeypatch, anthropic, openrouter, use_platform):
+    import _ent1350_harness as harness
+
+    monkeypatch.setattr(harness, "PLATFORM_KEY", anthropic)
+    settings(monkeypatch, openrouter=openrouter, base_url="")
+
+    def start(env):
+        """One start: a recreate when the matcher sees drift, as `start_agent_internal`."""
+        if matches(monkeypatch, env, "opencode", platform=use_platform):
+            return env, False
+        return recreate_env(monkeypatch, "scout", env, platform=use_platform), True
+
+    created = dict(create_env(monkeypatch, "scout", "opencode")[0], AGENT_RUNTIME="opencode")
+    provider = Provider()
+    msp.register_provider(provider)
+    joined, recreated = start(created)
+    assert recreated and _source_part(joined) == opencode_managed_env()
+    assert start(joined) == (joined, False)
+
+    provider.managed.clear()
+    left, recreated = start(joined)
+    assert recreated and not msp.has_leftover(left)
+    expected = {k: created[k] for k in _PAYERS if k in created}
+    if not use_platform:
+        # The owner turned the platform key off: it is not handed back.
+        expected.pop("ANTHROPIC_API_KEY")
+    assert {k: left[k] for k in _PAYERS if k in left} == expected
+    assert start(left) == (left, False)
+    assert start(left) == (left, False)
+
+
+def test_a_recreate_off_the_source_still_leaves_the_agents_own_key(monkeypatch):
+    """Only a leave writes the platform key: any other recreate is `dev`'s."""
+    msp.register_provider(Provider(managed=()))
+    env = recreate_env(monkeypatch, "scout", {"AGENT_RUNTIME": "opencode", "ANTHROPIC_API_KEY": "own"}, platform=True)
+    assert env["ANTHROPIC_API_KEY"] == "own"
+    assert "ANTHROPIC_API_KEY" not in recreate_env(monkeypatch, "scout", {"AGENT_RUNTIME": "opencode"}, platform=True)
 
 
 # --------------------------------------------------------------------------- #
