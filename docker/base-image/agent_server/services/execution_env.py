@@ -425,10 +425,11 @@ def runtime_family() -> Optional[str]:
 
 def model_source_managed() -> bool:
     """Is this container on a managed model source? Read from the container
-    baseline only, never `.env`: the file cannot switch the fence on or off."""
+    baseline only, never `.env`: the file cannot switch the fence on or off.
+    Claude Code and OpenCode have a source env path (trinity-enterprise#1350)."""
     return (
         INITIAL_ENV.get(MODEL_SOURCE_ENV) == MODEL_SOURCE_MANAGED
-        and runtime_family() == "claude"
+        and runtime_family() in ("claude", "opencode")
     )
 
 

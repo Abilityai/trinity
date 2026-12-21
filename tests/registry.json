@@ -12376,6 +12376,28 @@
         "agent-lifecycle"
       ],
       "description": "Derived default runtime hook (admin row wins, no answer or a failure leaves Claude Code); an OpenCode create with nothing connected proceeds only when the source will pay; a managed OpenCode agent's blank turn runs at its level."
+    },
+    {
+      "file": "unit/test_ent1350_agent_unmanaged.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "Agent server: an agent on no managed model source is unchanged. Spawn env, argv, per-turn file, top layer, refused names and failure answers compared byte for byte with a golden captured before the change, for OpenCode on each other payer and for the other runtimes."
+    },
+    {
+      "file": "unit/test_ent1350_agent_provider.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "Agent server: an OpenCode agent on a managed model source runs on one provider built from the container baseline; the key is a reference in both config layers and never its value; an incomplete source refuses the turn by name."
     }
   ]
 }

@@ -96,9 +96,10 @@ import os
 import re
 import socket
 import struct
-from typing import Dict, Iterable, List, Mapping, Optional
+from typing import Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 from urllib.parse import urlparse
 
+from ..model_context import resolve_context_window
 from ._runtime_config import opencode_images_override
 
 logger = logging.getLogger(__name__)
@@ -708,6 +709,106 @@ def require_openrouter_key(
         "platform setting 'openrouter_api_key' is empty. Set one of them; the "
         "turn is refused rather than run on another provider's credentials."
     )
+
+
+# ---------------------------------------------------------------------------
+# A managed model source (trinity-enterprise#1350)
+# ---------------------------------------------------------------------------
+#
+# The platform writes the source into the container baseline as generic facts.
+# This is the only reader, and it is given the baseline, never the spawn env or
+# `.env`: the general grammar above keeps refusing every other driver.
+
+#: The one provider a managed turn has.
+MANAGED_PROVIDER_ID = "managed"
+#: Its driver, bundled in the pinned binary and seeded in the image.
+MANAGED_NPM = "@ai-sdk/anthropic"
+
+ENV_SOURCE_BASE_URL = "TRINITY_MODEL_SOURCE_BASE_URL"
+ENV_SOURCE_API_KEY = "TRINITY_MODEL_SOURCE_API_KEY"
+ENV_SOURCE_MODELS = "TRINITY_MODEL_SOURCE_MODELS"
+ENV_SOURCE_MODEL = "TRINITY_MODEL_SOURCE_MODEL"
+ENV_SOURCE_SMALL_MODEL = "TRINITY_MODEL_SOURCE_SMALL_MODEL"
+ENV_SOURCE_HEADERS = "TRINITY_MODEL_SOURCE_HEADERS"
+
+#: OpenCode asks for at most this many output tokens itself (1.18.32).
+_SOURCE_OUTPUT_LIMIT = 32_000
+_LEVEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]*")
+_HEADER_RE = re.compile(r"([A-Za-z0-9-]+)\s*:\s*(\S.*)")
+
+
+class ManagedSource(NamedTuple):
+    """What the baseline says about the source. Holds no key: the key stays in
+    the env and is referenced by name."""
+
+    base_url: str
+    models: Tuple[str, ...]
+    model: str
+    small_model: str
+    headers: Dict[str, str]
+
+
+def managed_source(baseline: Mapping[str, str]) -> ManagedSource:
+    """Read the source from the container baseline, or raise naming the value
+    that is missing or unusable. Never a guess: a turn that cannot be sent to
+    the source is refused, not sent somewhere else."""
+
+    def refuse(name: str) -> None:
+        raise OpenCodeProviderConfigError(
+            "This agent runs on a managed model source, but its container does not hold a "
+            f"usable {name}, which the platform sets. Restart the agent."
+        )
+
+    def level(name: str) -> str:
+        value = (baseline.get(name) or "").strip()
+        if value not in models:
+            refuse(name)
+        return value
+
+    base_url = (baseline.get(ENV_SOURCE_BASE_URL) or "").strip().rstrip("/")
+    parsed = urlparse(base_url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        refuse(ENV_SOURCE_BASE_URL)
+    if not (baseline.get(ENV_SOURCE_API_KEY) or "").strip():
+        refuse(ENV_SOURCE_API_KEY)
+    models = tuple(dict.fromkeys(
+        part.strip() for part in (baseline.get(ENV_SOURCE_MODELS) or "").split(",") if part.strip()))
+    if not models or not all(_LEVEL_RE.fullmatch(name) for name in models):
+        refuse(ENV_SOURCE_MODELS)
+    headers: Dict[str, str] = {}
+    for line in (baseline.get(ENV_SOURCE_HEADERS) or "").splitlines():
+        if not line.strip():
+            continue
+        match = _HEADER_RE.fullmatch(line.strip())
+        if not match:
+            refuse(ENV_SOURCE_HEADERS)
+        headers[match.group(1)] = match.group(2)
+    return ManagedSource(base_url, models, level(ENV_SOURCE_MODEL),
+                         level(ENV_SOURCE_SMALL_MODEL), headers)
+
+
+def build_managed_provider(source: ManagedSource, key_reference: str) -> Dict[str, object]:
+    """The literal ``provider.managed`` value. The model catalogue is off, so
+    each level declares what OpenCode would otherwise look up; without a window
+    a long session is never compacted."""
+    options: Dict[str, object] = {"baseURL": source.base_url, "apiKey": key_reference}
+    if source.headers:
+        options["headers"] = dict(source.headers)
+    return {
+        "npm": MANAGED_NPM,
+        "options": options,
+        "models": {
+            name: {
+                "name": name,
+                "limit": {"context": resolve_context_window(name), "output": _SOURCE_OUTPUT_LIMIT},
+                "tool_call": True,
+                "reasoning": True,
+                "attachment": True,
+                "modalities": {k: list(v) for k, v in IMAGE_MODALITIES.items()},
+            }
+            for name in source.models
+        },
+    }
 
 
 def configured_models(config: Optional[Mapping[str, object]]) -> List[str]:

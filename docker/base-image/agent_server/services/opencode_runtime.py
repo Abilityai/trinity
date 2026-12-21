@@ -116,11 +116,13 @@ from ._runtime_config import (
 from .activity_tracking import complete_tool_execution, start_tool_execution
 from .agents_md_mirror import refresh_agents_md
 from .error_classifier import _model_rejection_detail
+from . import execution_env
 from .execution_env import build_execution_env, refused_env_names
 from .opencode_authority import (
     AGENT_FALLBACK_MARKER,
     check_sources,
     dumps as _dumps_protected,
+    env_reference,
     new_turn_agent_name,
     shared_config_ignored_keys,
     top_layer_content,
@@ -129,8 +131,14 @@ from .opencode_authority import (
 )
 from .opencode_mcp import apply_mcp_config
 from .opencode_provider import (
+    ENV_SOURCE_API_KEY,
+    ENV_SOURCE_MODEL,
+    MANAGED_PROVIDER_ID,
+    ManagedSource,
     OpenCodeProviderConfigError,
     apply_provider_config,
+    build_managed_provider,
+    managed_source,
     model_provider,
     provider_env_name,
     require_ollama_base_url,
@@ -333,6 +341,26 @@ def validate_provider_model(model: Optional[str]) -> Optional[str]:
             "contain only letters, digits, '.', '_' and '-'."
         )
     return candidate
+
+
+# ---------------------------------------------------------------------------
+# A managed model source (trinity-enterprise#1350)
+# ---------------------------------------------------------------------------
+
+def current_managed_source() -> Optional[ManagedSource]:
+    """This container's managed model source, None when it is on none. Raises
+    :class:`OpenCodeProviderConfigError` (a named 400) when the baseline marks
+    the container but does not describe the source: never another payer."""
+    if not execution_env.model_source_managed():
+        return None
+    return managed_source(execution_env.INITIAL_ENV)
+
+
+def managed_turn_model(source: ManagedSource, model: Optional[str]) -> str:
+    """The ``-m`` value of a managed turn."""
+    if not model or model == source.model:
+        return f"{MANAGED_PROVIDER_ID}/{source.model}"
+    return validate_provider_model(model)
 
 
 # ---------------------------------------------------------------------------
@@ -586,6 +614,7 @@ def _prepare_turn_config(
     commands: Optional[Dict[str, Dict[str, str]]] = None,
     read_only: Optional[bool] = None,
     instructions_path: Optional[str] = None,
+    managed_provider: Optional[Dict[str, object]] = None,
 ) -> str:
     """Build this turn's private ``XDG_CONFIG_HOME`` and return its path.
 
@@ -670,7 +699,10 @@ def _prepare_turn_config(
     # (Abilityai/lilu#653): the provider block must read the same layers the
     # `opencode` child does, or a `.env` declaration reaches the child but
     # not the config that routes its model.
-    apply_provider_config(config, model=model, env=env)
+    if managed_provider is not None:
+        config["provider"] = managed_provider
+    else:
+        apply_provider_config(config, model=model, env=env)
 
     # Trinity MCP (and any template-declared server) — translated from the
     # agent's `.mcp.json` into OpenCode's own `mcp:` shape, on the SAME seam
@@ -1496,6 +1528,8 @@ class OpenCodeRuntime(AgentRuntime):
             return False
 
     def get_default_model(self) -> str:
+        if execution_env.model_source_managed():
+            return execution_env.INITIAL_ENV.get(ENV_SOURCE_MODEL) or ""
         return os.environ.get("AGENT_RUNTIME_MODEL") or DEFAULT_OPENCODE_MODEL
 
     def get_context_window(self, model: Optional[str] = None) -> int:
@@ -1571,7 +1605,11 @@ class OpenCodeRuntime(AgentRuntime):
         images: Optional[List[Dict]] = None,
     ) -> Tuple[str, List[ExecutionLogEntry], ExecutionMetadata, List[Dict], Optional[str]]:
         execution_id = execution_id or str(uuid.uuid4())
-        model = validate_provider_model(model)
+        source = current_managed_source()
+        if source is not None:
+            model = managed_turn_model(source, model)
+        else:
+            model = validate_provider_model(model)
         # `-m ollama/…` with no reachable base URL is unrunnable. Refuse it
         # HERE, next to the other `-m` validation and before any subprocess:
         # once OpenCode owns the turn the operator's only diagnosis is its
@@ -1669,10 +1707,19 @@ class OpenCodeRuntime(AgentRuntime):
         instructions_path = (
             INSTRUCTIONS_FD_PATH if instructions_text and memfd_supported() else None
         )
+        managed: Optional[Dict[str, object]] = None
+        if source is not None:
+            managed = {
+                "provider": {MANAGED_PROVIDER_ID: build_managed_provider(
+                    source, env_reference(ENV_SOURCE_API_KEY))},
+                "model": model,
+                "small_model": f"{MANAGED_PROVIDER_ID}/{source.small_model}",
+            }
         turn_dir = _prepare_turn_config(
             execution_id, instructions_text, model, env=env, commands=commands,
             disallowed_tools=disallowed_tools, read_only=read_only,
             instructions_path=instructions_path,
+            managed_provider=managed["provider"] if managed else None,
         )
         env["XDG_CONFIG_HOME"] = turn_dir
         # B1 (review of the first OpenCode PR): the per-turn global config is
@@ -1707,6 +1754,7 @@ class OpenCodeRuntime(AgentRuntime):
             commands=commands,
             command_name=command_name,
             env=env,
+            managed=managed,
         )
         # Abilityai/lilu#660: an image the provider cannot receive is NOT
         # passed and the turn is NOT silently text-only — the model is told,
@@ -1750,7 +1798,9 @@ class OpenCodeRuntime(AgentRuntime):
             or self.get_context_window(model)
         )
         metadata.execution_id = execution_id
-        state = _OpenCodeParseState(execution_log=[], metadata=metadata, model=model)
+        # The person sees the level, not the provider name Trinity gives it.
+        reported = model.partition("/")[2] if source is not None else model
+        state = _OpenCodeParseState(execution_log=[], metadata=metadata, model=reported)
         raw_messages: List[Dict] = []
         stderr_lines: List[str] = []
 
