@@ -57,7 +57,9 @@ Architecture: [agent-runtime.md](../architecture/agent-runtime.md#agent-runtimes
    and stdin closed (see **B2**). `/name args` runs as `--command name -- args`.
 5. **Parse.** JSON lines; the response is the last step's concatenated `text`
    parts. Cost is native (`step_finish.cost`); `input_tokens` is the last step's
-   (each step re-sends the session). An empty final text is a failed turn.
+   (each step re-sends the session). A turn on the managed model source is given
+   no price, so its reported 0 is stored as not reported (`cost_usd: null`) and
+   the agent header shows "—" (trinity-enterprise#1350). An empty final text is a failed turn.
 6. **Side effects.** Session id recorded for chat continuity (`--session`), the
    Session tab resumes via `resume_session_id`, and the #1083 async 202 path is
    open (`async_dispatch=True`).

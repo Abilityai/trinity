@@ -164,17 +164,23 @@ def claude_ready() -> bool:
 
 def model_source() -> Optional[str]:
     """What new agents on this instance can think with: "claude",
-    "openrouter", "local", or None (trinity-enterprise#1388).
+    "openrouter", "local", "included", or None (trinity-enterprise#1388).
 
     A source other than Claude counts only once new agents default to the
     runtime that runs on it. A key saved while the default is still Claude Code
     leaves the next agent idle, so it does not finish setup. An address the
     agent would have to guess (`ollama/…` with none saved) does not count.
+
+    "included" (trinity-enterprise#1350): the managed model source would pay
+    for a plain create on the default runtime, asked through the predicate the
+    create itself asks.
     """
     if claude_ready():
         return "claude"
     if get_default_runtime() != "opencode":
         return None
+    if _included():
+        return "included"
     provider = opencode_model().split("/", 1)[0].lower()
     if provider == "openrouter" and settings_service.get_openrouter_api_key():
         return "openrouter"
