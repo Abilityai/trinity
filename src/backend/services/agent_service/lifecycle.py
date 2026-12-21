@@ -2042,19 +2042,28 @@ def apply_claude_auth_env(
     platform key, then nothing. Claude Code prefers ANTHROPIC_API_KEY over
     CLAUDE_CODE_OAUTH_TOKEN, so each branch removes the other.
 
-    Non-Claude runtimes never receive a Claude token (#1187 decision 7) and
-    never consult the provider. The recreate keeps their own ANTHROPIC_API_KEY;
+    Non-Claude runtimes never receive a Claude token (#1187 decision 7); one
+    the seam carries (OpenCode) is put on the source when its provider says so. The recreate keeps their own ANTHROPIC_API_KEY;
     the rebuild from nothing drops it (``non_claude_drops_api_key``) — the two
     callers have always differed there.
     """
     if not is_claude_runtime(runtime):
         # A held key row decides on any runtime (ruling 5): the provider is
         # asked and its refusal stops the recreate, never a silent fall back
-        # to the agent's own key.
-        if model_source_provider.is_managed(agent_name, runtime):
-            model_source_provider.agent_env(agent_name, runtime)
+        # to the agent's own key. A runtime the seam carries (OpenCode,
+        # trinity-enterprise#1350) is put on the source; None otherwise.
+        managed = model_source_provider.agent_env(agent_name, runtime)
+        if managed is not None:
+            model_source_provider.apply_env(env_vars, managed)
+            return
+        left_source = model_source_provider.has_leftover(env_vars)
         model_source_provider.clear_env(env_vars)
         env_vars.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+        if left_source and db.get_use_platform_api_key(agent_name):
+            # The source blanked the key this container was created with: a
+            # leave writes it back as the create does, which is what the start's
+            # matcher expects (trinity-enterprise#1350).
+            env_vars["ANTHROPIC_API_KEY"] = get_anthropic_api_key()
         if non_claude_drops_api_key:
             env_vars.pop("ANTHROPIC_API_KEY", None)
         return

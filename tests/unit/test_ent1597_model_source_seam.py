@@ -97,7 +97,7 @@ class _Provider:
         self.calls.append(("is_managed", agent_name))
         return agent_name in self.managed
 
-    def resolve_model(self, agent_name, requested, *, stored):
+    def resolve_model(self, agent_name, requested, *, stored, owner_tier):
         return None
 
     def on_other_choice(self, agent_name):
@@ -302,7 +302,9 @@ def test_subscription_wins_over_the_source(monkeypatch):
     assert _auth(env) == {"CLAUDE_CODE_OAUTH_TOKEN": SUB_TOKEN}
 
 
-@pytest.mark.parametrize("runtime", ["gemini-cli", "codex", "opencode"])
+# OpenCode left this list in trinity-enterprise#1350: the seam carries it now
+# (tests/unit/test_ent1350_seam_opencode.py).
+@pytest.mark.parametrize("runtime", ["gemini-cli", "codex"])
 def test_a_held_row_on_another_runtime_is_managed_and_never_started_on_the_source(runtime):
     # Ruling 5 (2026-12-17 11:25Z): a held row decides for any runtime; the seam
     # builds no env for these, so a provider's env fails closed.
