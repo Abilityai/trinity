@@ -9,6 +9,9 @@ What each test catches:
   owner's own and outlive the seat;
 * the key in any other turn creating standing work: no header, `manual`,
   another person's turn running beside it, a finished turn named;
+* a seated person whose account is suspended, gone or without a username
+  by the time the route reads it again, after the fence admitted the key:
+  the schedule recorded as the key's owner instead of refused;
 * a seated creator's schedule read as `owner` with the owner's reason;
 * the owner turning seat reach off and hearing of the seated creators'
   schedules only at their next run;
@@ -32,7 +35,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import update
+from sqlalchemy import text, update
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_4281_schedule_take_over import (  # noqa: E402,F401 — fixtures + harness
@@ -224,6 +227,59 @@ def test_a_seated_turn_creates_no_schedule_on_another_agent(client, world, seats
     assert resp.status_code == 403, resp.text
     assert db.list_agent_schedules(sibling) == []
     assert key_create(client, world, eid).status_code == 201
+
+
+def _create_route_globals(client):
+    """The module dict the live create route resolves its names in. A test
+    that evicts `sys.modules` entries (test_1595) leaves `import
+    routers.schedules` naming a module this app does not use."""
+    (route,) = [r for r in client.app.routes
+                if getattr(r, "path", None) == "/api/agents/{name}/schedules"
+                and "POST" in getattr(r, "methods", ())]
+    return route.endpoint.__globals__
+
+
+def _schedules_recorded_as(user_id):
+    with get_engine().connect() as conn:
+        return conn.execute(text("SELECT id FROM agent_schedules WHERE owner_id = :uid"),
+                            {"uid": user_id}).fetchall()
+
+
+# What happens to the seated person's account between the fence and the route.
+_ACCOUNT_LOST_AFTER_THE_FENCE = {
+    "suspended": "UPDATE users SET suspended_at = '2026-12-01T00:00:00Z' WHERE id = :uid",
+    "gone": "DELETE FROM users WHERE id = :uid",
+    "no_username": "UPDATE users SET username = '' WHERE id = :uid",
+}
+
+
+@pytest.mark.parametrize("how", list(_ACCOUNT_LOST_AFTER_THE_FENCE))
+def test_an_account_lost_after_the_fence_refuses_the_create(client, world, seats, monkeypatch, how):
+    """The fence admitted the key as the seated person; the route reads that
+    person's account again. Suspended, gone or without a username by then,
+    the create is refused: never recorded as the key's owner, whose runs
+    would have the owner's access."""
+    seat(seats, world, world.mate)
+    eid = turn(world, world.mate)
+    live = _create_route_globals(client)
+    fence_answer = live["seat_turn_schedule_person"]
+    admitted = []
+
+    def then_the_account_changes(principal):
+        person = fence_answer(principal)
+        admitted.append(person)
+        if person is not None:
+            sql(_ACCOUNT_LOST_AFTER_THE_FENCE[how], uid=person)
+        return person
+
+    monkeypatch.setitem(live, "seat_turn_schedule_person", then_the_account_changes)
+    resp = key_create(client, world, eid)
+    assert admitted == [world.mate.id]                 # the fence admitted the seated person
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["detail"] == "Cannot create schedule - access denied"
+    assert schedules_of(world) == []                   # no schedule row written
+    assert _schedules_recorded_as(world.owner.id) == []   # none as the key's owner
+    assert _schedules_recorded_as(world.mate.id) == []
 
 
 def test_with_nothing_restricted_running_the_key_creates_as_the_owner(client, world):
