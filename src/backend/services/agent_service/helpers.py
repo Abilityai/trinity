@@ -27,7 +27,7 @@ from services.docker_service import (
 )
 from services.docker_utils import volume_get, image_get
 from services.agent_auth import derive_agent_token, merge_auth_headers
-from services.settings_service import get_anthropic_api_key, get_github_pat, get_agent_full_capabilities, settings_service, get_opencode_provider_env, OPENCODE_PROVIDER_ENV_KEYS
+from services.settings_service import get_anthropic_api_key, get_github_pat, get_agent_full_capabilities, settings_service
 from utils.helpers import sanitize_agent_name
 from services import tool_access_profiles
 from services import model_source_provider  # trinity-enterprise#1597
@@ -943,6 +943,9 @@ def check_opencode_provider_env_matches(container) -> bool:
         runtime = env_dict.get("AGENT_RUNTIME") or (config.get("Labels") or {}).get("trinity.agent-runtime")
         if (runtime or "").strip().lower() != "opencode":
             return True
+        # Imported here: tests that load this module beside a stand-in settings
+        # module must not need the two names.
+        from services.settings_service import OPENCODE_PROVIDER_ENV_KEYS, get_opencode_provider_env
         expected = get_opencode_provider_env()
     except Exception:  # noqa: BLE001 — attrs absent or shaped differently, settings unreadable
         return True
