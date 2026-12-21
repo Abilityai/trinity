@@ -133,7 +133,7 @@ export interface McpAuthContext extends Record<string, unknown> {
   // "user-scoped keys see all accessible agents" branch. Keep this union
   // exhaustive against `mcp_api_keys.scope`; anything not listed must be
   // treated as least-privileged, never as `user`.
-  scope: "user" | "agent" | "system" | "connector" | "portal_delegate" | "anonymous" | "ops" | "ops_write";
+  scope: "user" | "agent" | "system" | "connector" | "portal_delegate" | "anonymous" | "ops" | "ops_write" | "oauth";
   // Populated for EVERY key scope, and it is the key OWNER's role: an
   // agent-scoped key owned by an admin has `userRole === "admin"`. Never read
   // it without first checking the scope allowlist.
@@ -308,14 +308,18 @@ export interface Schedule {
   // conversation with the agent. Absent = no delivery.
   deliver_to_workspace_email?: string;
   // #4281: the tier this schedule's runs get, computed live from its creator.
-  // `shared_person` runs have no shell and no owner-added tools; null means
-  // the backend could not compute it (never a guessed "owner").
-  runs_as?: "owner" | "shared_person" | null;
+  // `shared_person` runs have no shell and no owner-added tools; `seat` runs
+  // have the creator's seat access (trinity-enterprise#1623); null means the
+  // backend could not compute it (never a guessed "owner").
+  runs_as?: "owner" | "seat" | "shared_person" | null;
   runs_as_reason?: { code: string; message: string } | null;
   created_by_you?: boolean;
   // The creator's display name, else username: only for the agent's owner
   // tier and for an agent key that is not acting for a shared person.
   created_by?: string | null;
+  // trinity-enterprise#1623: beside `created_by`, whether that creator can
+  // still open the agent; false = the schedule does not run. Null = not told.
+  created_by_has_access?: boolean | null;
   // #4902: whether this schedule will fire, and when not, why — never true
   // for a schedule held by a fixed, readable reason. `next_run_at` is null
   // whenever `will_fire` is not true. `will_fire` null = not computed.

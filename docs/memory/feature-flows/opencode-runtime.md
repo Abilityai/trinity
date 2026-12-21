@@ -39,7 +39,14 @@ Architecture: [agent-runtime.md](../architecture/agent-runtime.md#agent-runtimes
    (Abilityai/lilu#652).
 4. **Turn** (`opencode_runtime.py`). Per turn, `_prepare_turn_config` writes a
    0600 `opencode.json` under a per-turn `XDG_CONFIG_HOME`:
-   - the platform prompt in `instructions:` (there is no system-prompt flag);
+   - the platform prompt in `instructions:` (there is no system-prompt flag),
+     as the fixed path `/proc/self/fd/3`: a sealed memfd placed at fd 3 by a
+     no-shell wrapper (`python3 -I -S`), so the path and the bytes are the same
+     on every turn and the provider prompt cache can read them (#5156). The
+     per-turn Execution Context block is not in it: it opens the stdin message
+     inside `<trinity-turn-context>`. Off Linux the text is a file in the turn
+     dir, and a turn whose memfd cannot be sealed is refused (500, turn dir
+     removed);
    - `.mcp.json` translated onto the `mcp:` key (`opencode_mcp.py`);
    - the env-declared provider blocks (`opencode_provider.apply_provider_config`);
    - `.claude/commands/*` and `.claude/skills/*/SKILL.md` as `command.<name>`;
@@ -75,6 +82,57 @@ URL-declared endpoint) therefore default to **no** images; models.dev providers
 default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 `capabilities().image_input` reports the configured model's provider.
 
+## An agent on a managed model source (trinity-enterprise#1350)
+
+A registered provider can pay for an agent's model use
+([agent-lifecycle.md](../architecture/agent-lifecycle.md), Model Source Provider
+Seam). The backend writes the source into the container baseline under generic
+names (`TRINITY_MODEL_SOURCE=managed` and `TRINITY_MODEL_SOURCE_*`); the agent
+server is their only reader and takes them from the baseline, never from `.env`.
+
+- **One provider.** `opencode_provider.managed_source` reads the values and
+  `build_managed_provider` builds `provider.managed` on `@ai-sdk/anthropic`. It
+  is the whole provider map of the per-turn file and of the top layer, and
+  `enabled_providers` is `["managed"]` and `disabled_providers` empty, so a
+  workspace `model`, `small_model`, agent `model:` or provider list moves
+  nothing. The address ends in exactly one `/v1`, however it was written. The
+  key is written as OpenCode's
+  reference `{env:TRINITY_MODEL_SOURCE_API_KEY}`, never its value; every other
+  `{env:` in either layer stays escaped (`opencode_authority.env_reference`), so
+  a layer must not be parsed and written again after `top_layer_content`: the
+  reference would be escaped too, and sent as the key.
+  Each level declares its window, output limit and image input, since the model
+  catalog is off. A missing or unusable value refuses the turn (400) by name.
+- **The level is the model.** The platform sends the bare level; the agent
+  server adds the provider (`managed_turn_model`). A `provider/model` id, or a
+  level the container does not list, is refused. An unmanaged agent keeps the
+  `provider/model` rule. The provider lists only the agent's own level, its
+  small one and the turn's, so a workspace agent that names a dearer level does
+  not start.
+- **One payer.** On such a container every payer key (`ANTHROPIC_API_KEY`,
+  `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPENROUTER_API_KEY`), every
+  `OPENCODE_PROVIDER_*` and Ollama name, and the source's own names are refused
+  from `.env` and removed from every spawn, and the source's names are then put
+  back from the baseline (`execution_env.is_source_fenced_key`). The owner is
+  told which `.env` names were ignored. A marker this image cannot read keeps
+  the fence and refuses every turn.
+- **Its refusals.** An `error` event whose sentence ends in a code listed in
+  `TRINITY_MODEL_SOURCE_CODES` is a 400 `model_source_refused` with the status,
+  code and sentence, before the rate-limit and auth reading. An unlisted code
+  reads as before.
+- **Its key in output.** Removed from every event before it is stored or
+  published, a field's name included, and from what a failed turn says.
+- **Its image says so.** The base image carries the label
+  `trinity.opencode-model-source`, the capability a provider reads before it
+  puts an agent on the source: an image without it refuses every managed turn.
+- **Tools.** The source denies none here: OpenCode's web tools run in the
+  container. The owner's own guardrails apply as on any agent.
+
+An agent on no source is unchanged, byte for byte: `test_ent1350_agent_unmanaged.py`
+compares spawn env, argv, per-turn file, top layer and failure answers with a
+golden captured before the change. The rest: `test_ent1350_agent_*.py`, and
+`test_ent1350_opencode_real_binary.py` against the pinned binary.
+
 ## Controls delivered through env (review blockers B1, B2)
 
 - **B1 — workspace config cannot re-enable share or edit/bash.** The per-turn
@@ -99,8 +157,14 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
   or custom tool, front matter that is not YAML or JSON, a signed-in account, a
   resumed session that stores allow rules, a command shell block while the shell
   is denied, a file or web address read for the turn while reads or fetches are
-  denied). On a turn that denies a tool, OpenCode takes no snapshots and
-  installs no package from git, and while the shell is denied its git calls get
+  denied). No turn takes OpenCode snapshots (trinity-enterprise#1387: a
+  snapshot hashed and copied every untracked workspace file before the first
+  model call, so the silent window before a turn's first output grew with the
+  workspace), and none asks OpenCode for a session title: the top layer
+  disables OpenCode's `title` agent, whose call ran on a model the owner did
+  not choose and was missing from the turn's reported cost (FR-8e). On a turn
+  that denies a tool, OpenCode installs no package from
+  git, and while the shell is denied its git calls get
   no transport; its file search runs the image's `/usr/bin/rg`. The programs
   OpenCode starts on its own are held only as far as they were checked
   (`PROGRAM_STARTS`, read by hand from the pinned source and not known to be
@@ -148,11 +212,12 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 | CLI missing in the container | 503 |
 | `-m` not `provider/model`, or a provider config / missing key (`OpenCodeProviderConfigError`, `OpenCodeProviderCredentialError`) | 400, named |
 | An agent-writable source the turn cannot keep in check, or a skill too long for the env (`OpenCodeConfigAuthorityError`) | 400, named |
+| A managed model source refused the call with a listed code | 400 `model_source_refused` |
 | OpenCode ran another agent than the turn agent | 500, named |
 | Provider auth failure | 503 |
 | Model refused by the provider | 400 |
 | Rate limit | 429 |
-| More steps than `max_turns` | 422 `Task exceeded turn limit:` |
+| The turn needs more model calls than `max_turns` (the step on the limit asks for another, or a step beyond it starts; the process group ends at once, before that call) | 422 `Task exceeded turn limit:` |
 | Timeout, or a silent turn after `OPENCODE_STALL_RETRIES` relaunches | 504 |
 | Pipe dropped | 502 |
 | Empty response (`reasoning_only`, `empty_response`), generic | 500 |
@@ -177,6 +242,7 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 - `tests/unit/test_lilu257_opencode_runtime.py` — parse, errors, stdin delivery, env-delivered controls
 - `tests/unit/test_lilu257_opencode_provider.py` — provider grammar, OpenRouter refusal
 - `tests/unit/test_ent1385_opencode_authority.py` — top layer, refusals, deny-turn settings, the program-start inventory
+- `tests/unit/test_ent1387_opencode_real_binary.py` — the pinned binary itself: a chat, a headless and a playbook turn with their reported tokens and cost, a model that never answers or stops half way (504 inside the budget), no snapshot store anywhere (with a control that finds one when snapshots are on), no session-title call; skipped without the binary, failed instead with `TRINITY_REQUIRE_OPENCODE_BIN=1`
 - `tests/unit/test_lilu257_opencode_mcp_prompt.py` — MCP translation, platform prompt
 - `tests/unit/test_lilu257_opencode_backend_registration.py`, `test_lilu257_runtime_seam_hygiene.py`
 - `tests/unit/test_lilu659_opencode_part_and_images.py` — images capability
@@ -205,4 +271,5 @@ Frontend: `stores/runtimes.js` is the one reader of both routes. `components/set
 ## Out of scope / open
 
 - The base image with the pinned binary is not yet built and published; agents need a base-image rebuild + recreate.
+- CI does not install the binary yet, so the real-binary tests are skipped there (abilityai/trinity-enterprise#1387).
 - Output and logs pass the in-container credential sanitizer, but Claude Code's guardrail hooks (Bash deny-list, credential-file protection) do not run on OpenCode.

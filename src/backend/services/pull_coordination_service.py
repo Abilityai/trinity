@@ -42,6 +42,7 @@ from services.platform_prompt_service import (
     ExecutionContext,
     compose_system_prompt,
     is_execution_context_enabled,
+    without_turn_context_marker,
 )
 from services.slot_service import SLOT_TTL_BUFFER
 from services.runtime_secret_scrub import get_staged_values, scrub_obj, scrub_text
@@ -109,6 +110,7 @@ def _compose_pull_system_prompt(
     source_user_email: Optional[str] = None,
     source_agent_name: Optional[str] = None,
     source_mcp_key_name: Optional[str] = None,
+    source_mcp_key_id: Optional[str] = None,
     timeout_seconds: Optional[int] = None,
     schedule_context: Optional[dict] = None,
     attempt: Optional[int] = None,
@@ -139,6 +141,7 @@ def _compose_pull_system_prompt(
             source_user_email=source_user_email,
             source_agent_name=source_agent_name,
             source_mcp_key_name=source_mcp_key_name,
+            source_mcp_key_id=source_mcp_key_id,
             timeout_seconds=timeout_seconds,
             attempt=attempt,
             schedule_name=schedule_context.get("name"),
@@ -160,7 +163,8 @@ def _compose_pull_system_prompt(
             "(caller prompt only): %s",
             agent_name, e,
         )
-        return caller_prompt
+        # #5156: the turn-context marker is the platform's alone, here too.
+        return without_turn_context_marker(caller_prompt) if caller_prompt else caller_prompt
 
 
 # Platform-authored constant banner (#1629 / #1402): the model otherwise cannot
@@ -509,6 +513,7 @@ def _build_claim_response(row: Dict[str, Any], cap: Optional[int] = None) -> Dic
         source_user_email=row.get("source_user_email"),
         source_agent_name=row.get("source_agent_name"),
         source_mcp_key_name=row.get("source_mcp_key_name"),
+        source_mcp_key_id=row.get("source_mcp_key_id"),
         timeout_seconds=overrides.get("timeout_seconds"),
         schedule_context=meta.get("schedule_context") if isinstance(meta.get("schedule_context"), dict) else None,
         attempt=meta.get("attempt"),

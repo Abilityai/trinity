@@ -65,6 +65,35 @@ export interface ExternalAccessSource {
   verdict(): Promise<Verdict>;
 }
 
+/**
+ * trinity-enterprise#1752: where a person signs in, for the address a request
+ * came in on. The pointer (a metadata URL), `undefined` when sign-in is not
+ * offered there, or "unknown" while the backend has not said.
+ */
+export interface SignInSource {
+  signInAt(hostHeader: string | undefined): string | "unknown" | undefined;
+}
+
+/** host name → metadata URL, or undefined when the backend could not say. */
+function readOffer(value: unknown): Map<string, string> | undefined {
+  if (value === undefined) return new Map(); // a backend without sign-in
+  if (!Array.isArray(value)) return undefined;
+  const offer = new Map<string, string>();
+  for (const entry of value) {
+    const { host, metadata_url: url } = (entry ?? {}) as { host?: unknown; metadata_url?: unknown };
+    // The URL is quoted inside a response header.
+    if (typeof host !== "string" || typeof url !== "string" || !/^https?:\/\/[^\s"\\]+$/.test(url)) return undefined;
+    offer.set(host, url);
+  }
+  return offer;
+}
+
+/** The host name of a Host header, as the backend names one; undefined when it is not just that. */
+function hostName(header: string | undefined): string | undefined {
+  if (!header || !/^(\[[0-9a-f:.]+\]|[^\s:/?#@\\]+)(:\d+)?$/i.test(header)) return undefined;
+  return header.replace(/:\d+$/, "").replace(/^\[|\]$/g, "").toLowerCase();
+}
+
 export interface ExternalAccessGateOptions {
   trinityApiUrl: string;
   internalSecret: string;
@@ -82,7 +111,7 @@ export interface ExternalAccessGateOptions {
 
 export const DEFAULT_TTL_MS = 10_000;
 
-export class ExternalAccessGate implements ExternalAccessSource {
+export class ExternalAccessGate implements ExternalAccessSource, SignInSource {
   private readonly url: string;
   private readonly secret: string;
   private readonly fetchImpl: (url: string, init: any) => Promise<any>;
@@ -94,6 +123,8 @@ export class ExternalAccessGate implements ExternalAccessSource {
   private readonly log: (message: string) => void;
   private last: { verdict: Verdict; at: number } | undefined;
   private inFlight: Promise<Verdict> | undefined;
+  /** The last offer the backend stated; kept through a fault, like the verdict. */
+  private offer: Map<string, string> | undefined;
 
   constructor(opts: ExternalAccessGateOptions) {
     this.url = `${opts.trinityApiUrl.replace(/\/+$/, "")}/api/internal/mcp-external-access`;
@@ -111,6 +142,12 @@ export class ExternalAccessGate implements ExternalAccessSource {
     if (!this.secret) return { kind: "unverified", reason: REASON_NO_SECRET };
     if (!this.last || this.now() - this.last.at > this.ttlMs) return undefined;
     return this.last.verdict;
+  }
+
+  signInAt(hostHeader: string | undefined): string | "unknown" | undefined {
+    if (!this.offer) return "unknown";
+    const name = hostName(hostHeader);
+    return name === undefined ? undefined : this.offer.get(name);
   }
 
   /** Fetch once, with bounded retries; resolves whatever happened (the gate reports unverified). */
@@ -146,6 +183,9 @@ export class ExternalAccessGate implements ExternalAccessSource {
       const body = await res.json();
       if (!body || typeof body.enabled !== "boolean") throw new Error("malformed body");
       const source = typeof body.source === "string" ? body.source : "unknown";
+      const offer = readOffer(body.sign_in);
+      if (offer) this.offer = offer;
+      else if (this.offer === undefined) this.log("[sign-in] the backend could not say where sign-in is offered");
       this.last = { verdict: body.enabled ? { kind: "on", source } : { kind: "off", source }, at: this.now() };
       return true;
     } catch (error) {
