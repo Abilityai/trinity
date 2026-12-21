@@ -246,6 +246,25 @@ def test_a_fan_out_dispatched_in_a_delegated_turn_is_read_back(client, world, mo
     assert read.json()["total"] == 2
 
 
+def test_the_batch_opens_only_legs_that_name_the_agent_and_carry_its_key(client, world):
+    """The fan-out batch matches in its WHERE: both columns, never one."""
+    batch = f"fo_{uuid.uuid4().hex[:12]}"
+    other_key = _key(world.c, world.owner).id
+    legs = {
+        "both": (world.a, world.key.id),
+        "another key": (world.a, other_key),
+        "no key": (world.a, None),
+        "no agent": (None, world.key.id),
+        "another agent": (world.c, world.key.id),
+    }
+    for task, (agent, key_id) in legs.items():
+        _row(world.t, "agent", done=True, source_user_id=world.person.id, source_agent_name=agent,
+             source_mcp_key_id=key_id, fan_out_id=batch, fan_out_task_id=task)
+    read = get(client, world.key, f"/api/agents/{world.t}/fan-out/{batch}")
+    assert read.status_code == 200, read.text
+    assert [r["task_id"] for r in read.json()["results"]] == ["both"]
+
+
 def test_the_lists_do_not_change(client, world):
     """By id only: the list on the target holds the key owner's runs, never the
     runs dispatched for the turn's person."""
@@ -327,6 +346,21 @@ def test_a_run_sent_with_a_replaced_key_is_not_read_back(client, world, monkeypa
     db.deactivate_agent_mcp_keys(world.a)
     replaced = _key(world.a, world.owner)
     _assert_closed(_read(client, world, replaced, run.id, reader, monkeypatch=monkeypatch))
+
+
+@READERS
+def test_a_run_dispatched_before_a_rename_is_not_read_back(client, world, monkeypatch, reader):
+    """The key moves with its agent on a rename; the run's source agent is
+    audit-only and keeps the old name. The name compare closes that run: a
+    second stated limit, pinned like the replaced key."""
+    turn = _delegated_turn(world)
+    run = _dispatch(client, world, turn)
+    _finish(run.id)
+    renamed = f"{world.a}-renamed"
+    db.rename_agent(world.a, renamed)
+    moved = SimpleNamespace(token=world.key.token, id=world.key.id, agent=renamed)
+    assert db.get_execution(run.id).source_agent_name == world.a
+    _assert_closed(_read(client, world, moved, run.id, reader, monkeypatch=monkeypatch))
 
 
 @READERS
