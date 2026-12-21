@@ -42,7 +42,7 @@ const SAME_OWNER_RULE =
   "An agent's key may read this only on its own agent and on an agent of the same owner that it may call. " +
   "On any other agent the platform refuses it";
 const HISTORY_SENTENCE =
-  `${SAME_OWNER_RULE}; the runs the caller started there stay readable with get_execution_result.`;
+  `${SAME_OWNER_RULE}; a run the calling agent started there stays readable with get_execution_result, unless the agent's key or name has changed since.`;
 const LOGS_SENTENCE = `${SAME_OWNER_RULE}.`;
 
 describe("trinity-enterprise#1844 the shared-state tools pass a refusal through", () => {

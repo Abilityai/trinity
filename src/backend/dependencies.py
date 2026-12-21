@@ -4059,8 +4059,10 @@ def own_dispatch_reach(
     The name alone is not enough: a deleted agent's name can pass to another
     agent, `source_agent_name` is never re-keyed, and a writer may record an
     agent's name for work its key did not send. No header takes part.
-    Lists do not call this. Known limit: a run the agent dispatched before its
-    key was replaced (a recreate, a recovery, a regenerate) is not read back.
+    Lists do not call this. Known limits: a run the agent dispatched before its
+    key was replaced (a recreate, a recovery, a regenerate) or before it was
+    renamed (the key moves with the agent, the row keeps the old name) is not
+    read back.
     Fails closed. Only the by-id readers call it
     (`tests/unit/test_ent1844_own_dispatch_read_back.py` fails another caller)."""
     if scope is None:
