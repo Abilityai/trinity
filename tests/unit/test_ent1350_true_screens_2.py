@@ -96,3 +96,49 @@ def test_a_failing_provider_reads_as_not_managed(titles):
 def test_the_thread_still_gets_the_title_cut_from_its_first_message(titles):
     """The fallback is written before any generation; nothing here removes it."""
     assert titles._derive_title("Plan the launch for Friday") == "Plan the launch for Friday"
+
+
+# ---------------------------------------------------------------------------
+# 2. First-run setup: the model source
+# ---------------------------------------------------------------------------
+
+def test_first_run_counts_the_included_models_when_new_agents_run_on_them(instance):
+    catalog = _catalog()
+    catalog.set_default_runtime("opencode")
+    source = _Source()
+    msp.register_provider(source)
+    assert catalog.model_source() == "included"
+    # The predicate a plain create asks, for the runtime the default gives it.
+    assert source.asked == [("opencode", "opencode")]
+
+
+@pytest.mark.parametrize("pays", [None, False])
+def test_first_run_is_unchanged_when_the_source_would_not_pay(instance, pays):
+    catalog = _catalog()
+    catalog.set_default_runtime("opencode")
+    if pays is not None:
+        msp.register_provider(_Source(pays=pays))
+    assert catalog.model_source() is None
+
+
+def test_included_models_do_not_count_while_new_agents_default_to_claude_code(instance):
+    catalog = _catalog()
+    source = _Source()
+    msp.register_provider(source)
+    assert catalog.get_default_runtime() == "claude-code"
+    assert catalog.model_source() is None
+    assert source.asked == []
+
+
+def test_claude_still_answers_first(instance, monkeypatch):
+    catalog = _catalog()
+    catalog.set_default_runtime("opencode")
+    msp.register_provider(_Source())
+    monkeypatch.setattr(catalog, "get_anthropic_api_key", lambda: "sk-ant-not-a-real-key")
+    assert catalog.model_source() == "claude"
+
+
+def test_the_flags_payload_carries_it(instance, monkeypatch):
+    from routers.settings import flags
+    src = (ROOT / "src/backend/routers/settings/flags.py").read_text()
+    assert '"model_source": await asyncio.to_thread(runtime_catalog.model_source)' in src
