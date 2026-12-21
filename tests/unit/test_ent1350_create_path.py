@@ -146,6 +146,49 @@ def test_nothing_connected_on_the_source_proceeds(monkeypatch):
     assert ("would_manage", "scout", "opencode") in p.calls
 
 
+async def _ask(runtime="opencode", **fields):
+    """The two steps of a create, in its order."""
+    config = SimpleNamespace(name="scout", runtime=runtime, **{"runtime_model": None, **fields})
+    real_crud._check_runtime(config)
+    return await real_crud._ask_model_source(config, None)
+
+
+def _changing_its_mind(monkeypatch, prepared):
+    provider = Provider(wm=True)
+
+    async def prepare_create(agent_name, runtime, request):
+        return prepared
+
+    provider.prepare_create = prepare_create
+    msp.register_provider(provider)
+
+
+@pytest.mark.asyncio
+async def test_a_source_that_then_does_not_manage_ends_as_on_dev(monkeypatch):
+    settings(monkeypatch, openrouter="", base_url="")
+    _changing_its_mind(monkeypatch, prepared=False)
+    with pytest.raises(HTTPException) as exc:
+        await _ask()
+    assert exc.value.status_code == 400 and exc.value.detail["code"] == "runtime_not_configured"
+
+
+@pytest.mark.asyncio
+async def test_a_source_that_then_does_not_manage_leaves_a_connected_create_alone(monkeypatch):
+    settings(monkeypatch, openrouter="or-key-placeholder", base_url="")
+    _changing_its_mind(monkeypatch, prepared=False)
+    assert await _ask(runtime_model="openrouter/vendor/model-x") is False
+
+
+@pytest.mark.asyncio
+async def test_a_prepared_source_or_a_templates_runtime_is_not_checked_again(monkeypatch):
+    settings(monkeypatch, openrouter="", base_url="")
+    _changing_its_mind(monkeypatch, prepared=True)
+    assert await _ask() is True
+    _changing_its_mind(monkeypatch, prepared=False)
+    assert await _ask(_runtime_from_template=True) is False  # as on dev
+    assert await _ask(runtime="codex") is False
+
+
 def test_the_provider_is_not_asked_for_another_runtime(monkeypatch):
     p = Provider(wm=True)
     msp.register_provider(p)

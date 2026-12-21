@@ -3175,6 +3175,11 @@ async def _ask_model_source(config: AgentConfig, current_user=None) -> bool:
             "code": "model_source_unavailable",
             "message": "The model source could not be prepared for this agent. Try again later.",
         }) from None
+    if not prepared and not getattr(config, "_runtime_from_template", False):
+        # trinity-enterprise#1350: `_check_runtime` let this create through
+        # because the source would pay. It does not, so the check it skipped
+        # runs now: never an OpenCode agent with no provider.
+        runtime_catalog.require_ready(config.runtime, config.runtime_model)
     return prepared
 
 
