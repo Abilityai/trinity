@@ -792,10 +792,17 @@ def managed_source(baseline: Mapping[str, str]) -> ManagedSource:
                          level(ENV_SOURCE_SMALL_MODEL), headers)
 
 
-def build_managed_provider(source: ManagedSource, key_reference: str) -> Dict[str, object]:
+def build_managed_provider(
+    source: ManagedSource, key_reference: str, turn_level: Optional[str] = None,
+) -> Dict[str, object]:
     """The literal ``provider.managed`` value. The model catalogue is off, so
     each level declares what OpenCode would otherwise look up; without a window
-    a long session is never compacted."""
+    a long session is never compacted.
+
+    Only the agent's own level, its small one and the one this turn was asked
+    for are listed: OpenCode runs no other, so a workspace agent or command
+    that names a dearer level cannot use it."""
+    listed = {source.model, source.small_model, turn_level}
     options: Dict[str, object] = {"baseURL": source.base_url, "apiKey": key_reference}
     if source.headers:
         options["headers"] = dict(source.headers)
@@ -811,7 +818,7 @@ def build_managed_provider(source: ManagedSource, key_reference: str) -> Dict[st
                 "attachment": True,
                 "modalities": {k: list(v) for k, v in IMAGE_MODALITIES.items()},
             }
-            for name in source.models
+            for name in source.models if name in listed
         },
     }
 

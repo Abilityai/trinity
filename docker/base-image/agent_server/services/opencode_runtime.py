@@ -1742,7 +1742,7 @@ class OpenCodeRuntime(AgentRuntime):
         if source is not None:
             managed = {
                 "provider": {MANAGED_PROVIDER_ID: build_managed_provider(
-                    source, env_reference(ENV_SOURCE_API_KEY))},
+                    source, env_reference(ENV_SOURCE_API_KEY), model.partition("/")[2])},
                 "model": model,
                 "small_model": f"{MANAGED_PROVIDER_ID}/{source.small_model}",
             }

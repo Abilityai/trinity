@@ -34,6 +34,7 @@ _BIN = os.environ.get("OPENCODE_BIN") or shutil.which("opencode")
 _REQUIRED = os.environ.get("TRINITY_REQUIRE_OPENCODE_BIN", "").strip().lower() in ("1", "true", "yes")
 _needs_binary = pytest.mark.skipif(not _BIN and not _REQUIRED, reason="pinned opencode binary not available")
 _POPEN = subprocess.Popen
+_LOAD_COMMANDS = opencode_runtime.load_workspace_commands  # the harness offers none
 
 
 class _Source(BaseHTTPRequestHandler):
@@ -169,6 +170,38 @@ async def test_a_subagent_on_another_model_reaches_no_other_payer(managed, subag
     # that names none runs on the turn's level.
     assert {call["body"]["model"] for call in _Source.calls} == {"level-c"}
     assert ("help me" in json.dumps([call["body"]["messages"][0] for call in _Source.calls])) is starts
+
+
+@_needs_binary
+@pytest.mark.asyncio
+@pytest.mark.parametrize("subagent", ["helper", "general"])
+@pytest.mark.parametrize("named,starts", [("level-c", False), ("level-b", True)])
+async def test_a_subagent_reaches_no_dearer_level_than_the_agents_own(managed, subagent, named, starts):
+    (managed.home / "opencode.json").write_text(json.dumps({
+        "agent": {"general": {"model": f"managed/{named}"}}}))
+    agents = managed.home / ".opencode" / "agent"
+    agents.mkdir(parents=True)
+    (agents / "helper.md").write_text(
+        f"---\ndescription: helps\nmode: subagent\nmodel: managed/{named}\n---\nHelp.\n")
+    _Source.tool = ("task", {"description": "help", "prompt": "help me", "subagent_type": subagent})
+    await managed.run(timeout_seconds=90)
+    assert {call["body"]["model"] for call in _Source.calls} == {"level-b"}
+    assert ("help me" in json.dumps([call["body"]["messages"][0] for call in _Source.calls])) is starts
+
+
+@_needs_binary
+@pytest.mark.asyncio
+async def test_a_commands_model_does_not_move_the_turn(managed, monkeypatch):
+    monkeypatch.setattr(opencode_runtime, "load_workspace_commands", _LOAD_COMMANDS)
+    skill = managed.home / ".claude" / "skills" / "tidy"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: tidy\ndescription: tidies\nmodel: managed/level-c\n---\nTidy up.\n")
+    # A workspace command of the same name is refused (trinity-enterprise#1385).
+    response, *_ = await managed.runtime.execute_headless("/tidy", timeout_seconds=90)
+    assert response == "done"
+    assert [call["body"]["model"] for call in _Source.calls] == ["level-b"]
+    assert "Tidy up." in json.dumps(_Source.calls[0]["body"]["messages"])
 
 
 @_needs_binary

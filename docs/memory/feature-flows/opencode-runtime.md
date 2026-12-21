@@ -106,7 +106,9 @@ server is their only reader and takes them from the baseline, never from `.env`.
 - **The level is the model.** The platform sends the bare level; the agent
   server adds the provider (`managed_turn_model`). A `provider/model` id, or a
   level the container does not list, is refused. An unmanaged agent keeps the
-  `provider/model` rule.
+  `provider/model` rule. The provider lists only the agent's own level, its
+  small one and the turn's, so a workspace agent that names a dearer level does
+  not start.
 - **One payer.** On such a container every payer key (`ANTHROPIC_API_KEY`,
   `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPENROUTER_API_KEY`), every
   `OPENCODE_PROVIDER_*` and Ollama name, and the source's own names are refused

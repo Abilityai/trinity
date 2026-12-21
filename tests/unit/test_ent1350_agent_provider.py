@@ -45,7 +45,7 @@ async def test_a_managed_turn_runs_on_the_one_managed_provider(managed):
         assert block["npm"] == "@ai-sdk/anthropic"
         assert block["options"] == {
             "baseURL": SOURCE_URL, "apiKey": KEY_REF, "headers": {"x-source-note": "on"}}
-        assert sorted(block["models"]) == sorted(LEVELS)
+        assert list(block["models"]) == ["level-a", "level-b"]
     assert managed.top["enabled_providers"] == ["managed"]
     assert managed.flag("-m") == "managed/level-b"
 
@@ -57,6 +57,20 @@ async def test_the_top_layer_pins_the_model_the_small_model_and_the_turn_agent(m
     assert top["model"] == "managed/level-b"
     assert top["small_model"] == "managed/level-a"
     assert top["agent"][managed.flag("--agent")]["model"] == "managed/level-b"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked,listed", [
+    (None, ["level-a", "level-b"]),
+    ("level-a", ["level-a", "level-b"]),
+    ("level-c", ["level-a", "level-b", "level-c"]),
+])
+async def test_only_the_agents_small_and_turn_levels_are_listed(managed, asked, listed):
+    """A workspace agent or command can name a listed level only, so none moves
+    the agent to a dearer one than its own or the one the platform asked for."""
+    await managed.run(asked)
+    for document in (managed.turn_file, managed.top):
+        assert list(_block(document)["models"]) == listed
 
 
 @pytest.mark.asyncio
