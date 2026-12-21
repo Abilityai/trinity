@@ -494,7 +494,19 @@ def viewer_own_rows(current_user: User) -> tuple:
     # `is_owner` is `owner_username` equality (`get_accessible_agents`), so an
     # agent key's exemptions are the agents its owner is the recorded owner of.
     # The system agent is an admin's by record and is never one of them.
-    owned = [a["name"] for a in get_accessible_agents(current_user)
+    if key_agent:
+        # An agent key's reach comes from the database, so this is the one
+        # roster read on its fleet lists. One that fails is the lower tier:
+        # exempt only on its own agent, never the full view, never a 500.
+        try:
+            roster = get_accessible_agents(current_user)
+        except Exception:  # noqa: BLE001 — fail closed: the owner's rows only
+            logger.warning("[ent#1844] roster read failed; an agent key's fleet read is narrowed "
+                           "to its own agent", exc_info=True)
+            roster = []
+    else:
+        roster = get_accessible_agents(current_user)
+    owned = [a["name"] for a in roster
              if a.get("is_owner") and not (key_agent and a.get("is_system"))]
     if key_agent and key_agent not in owned:
         owned.append(key_agent)    # its own agent, whatever the roster missed
