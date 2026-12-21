@@ -12431,6 +12431,17 @@
         "runtime"
       ],
       "description": "Agent server: a managed model source's coded refusal in OpenCode's error event is a typed 400 with the same status, code and sentence the Claude Code path gives, never a 503 or 429; unlisted codes, model text and unmanaged agents read as before."
+    },
+    {
+      "file": "unit/test_ent1350_agent_from_seam.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "The two halves together: the env the real create, recreate and rebuild build for a managed OpenCode agent is the baseline of a real agent-server turn. The refusal codes reach it and a coded refusal is recognised; an agent off the source carries no source name."
     }
   ]
 }
