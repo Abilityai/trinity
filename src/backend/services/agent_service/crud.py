@@ -2067,8 +2067,11 @@ def _check_runtime(config: AgentConfig) -> None:
     # trinity-enterprise#1383: neither the template nor the request named a
     # runtime, so the instance default decides (Claude Code until an admin
     # changes it). Written onto the config, so every later reader sees one value.
+    # A ghost never takes a registered provider's derived default
+    # (ent#1350): it gets the stored row or Claude Code, as before.
     if not config.runtime:
-        config.runtime = runtime_catalog.get_default_runtime()
+        config.runtime = runtime_catalog.get_default_runtime(
+            derived=not getattr(config, "ephemeral", None))
     validate_runtime(config.runtime)
     config.runtime = config.runtime.lower()
     validate_runtime_model(config.runtime, config.runtime_model)
@@ -2077,7 +2080,11 @@ def _check_runtime(config: AgentConfig) -> None:
     # here, before any reservation, and is never created on Claude Code instead.
     # Absent reads as "not the template's", the stricter side: the check runs.
     if not getattr(config, "_runtime_from_template", False):
-        runtime_catalog.require_ready(config.runtime, config.runtime_model)
+        # trinity-enterprise#1350: a create the managed model source will pay
+        # for has its provider; asked for OpenCode only (inert with no provider).
+        managed = config.runtime == "opencode" and model_source_provider.would_manage(
+            config.name, config.runtime, config)
+        runtime_catalog.require_ready(config.runtime, config.runtime_model, managed=managed)
 
 
 def _resolve_local_template_dir(raw_name: str) -> Path:
@@ -3168,6 +3175,11 @@ async def _ask_model_source(config: AgentConfig, current_user=None) -> bool:
             "code": "model_source_unavailable",
             "message": "The model source could not be prepared for this agent. Try again later.",
         }) from None
+    if not prepared and not getattr(config, "_runtime_from_template", False):
+        # trinity-enterprise#1350: `_check_runtime` let this create through
+        # because the source would pay. It does not, so the check it skipped
+        # runs now: never an OpenCode agent with no provider.
+        runtime_catalog.require_ready(config.runtime, config.runtime_model)
     return prepared
 
 
@@ -4879,6 +4891,10 @@ async def create_agent_internal(
     # #4890: instructions given at creation reach CLAUDE.md or the call is
     # refused here, before any side effect — never a success that drops them.
     _check_custom_instructions(config)
+
+    # trinity-enterprise#1350: a ghost never takes the derived default.
+    if not config.ephemeral:
+        await runtime_catalog.warm_derived_default()
 
     # trinity-enterprise#591: the template-source bound — the choke point every
     # creation path shares (fork, copy, clone, system-deploy members). Before the

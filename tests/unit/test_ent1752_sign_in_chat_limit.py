@@ -142,7 +142,7 @@ def world(monkeypatch):
     monkeypatch.setattr(chat_router, "get_agent_container", _container)
     monkeypatch.setattr(chat_router, "get_agent_runtime", lambda name: "claude-code")
     monkeypatch.setattr(chat_router.model_source_provider, "validate_dispatch",
-                        lambda name, model, runtime=None: model)
+                        lambda name, model, runtime=None, **_: model)
     monkeypatch.setattr(chat_router, "check_requested_project", lambda *a, **k: None)
     monkeypatch.setattr(chat_router.dispatch_admission_service, "admit_chat_request", _admit)
     monkeypatch.setattr(chat_router.chat_execution_service, "prepare_chat_execution", _prepare)

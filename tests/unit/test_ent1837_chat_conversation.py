@@ -156,7 +156,7 @@ def w(world, monkeypatch):
     monkeypatch.setattr(chat_router, "get_agent_container", lambda name: SimpleNamespace(status="running"))
     monkeypatch.setattr(chat_router, "get_agent_runtime", lambda name: "claude-code")
     monkeypatch.setattr(chat_router.model_source_provider, "validate_dispatch",
-                        lambda name, model, runtime=None: model)
+                        lambda name, model, runtime=None, **_: model)
     monkeypatch.setattr(chat_router, "check_requested_project", lambda *a, **k: None)
     yield SimpleNamespace(world=world, ids=ids, agent=agent, router=chat_router)
     mcp_sign_in_gate.clear_provider()
