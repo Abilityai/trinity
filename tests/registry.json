@@ -12409,6 +12409,17 @@
         "runtime"
       ],
       "description": "Agent server: a managed OpenCode agent takes its level as a bare name and refuses every provider/model id before a process starts; the model endpoint offers the levels; an unmanaged agent keeps the provider/model rule."
+    },
+    {
+      "file": "unit/test_ent1350_agent_one_payer.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "Agent server: one payer on a managed OpenCode agent. Every payer, provider and source name in .env, a hot-reloaded credential, a stale baseline or a workspace provider block changes nothing or refuses the turn; a marker the image cannot read refuses every turn and leaves no other payer's key in the spawn env."
     }
   ]
 }

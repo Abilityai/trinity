@@ -250,6 +250,7 @@ def is_protected_key(key: str) -> bool:
         or is_routing_key(key)
         or is_opt_out_key(key)
         or is_runtime_protected_key(key)
+        or is_source_fenced_key(key)
     )
 
 
@@ -390,6 +391,19 @@ MODEL_SOURCE_MANAGED = "managed"
 MODEL_SOURCE_TOKEN_KEY = "ANTHROPIC_AUTH_TOKEN"
 MODEL_SOURCE_UNSET_KEYS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
 
+# trinity-enterprise#1350: the same fence on OpenCode, which can reach many
+# providers. Every name that could pay, name a provider or its address, or
+# describe the source itself comes from the platform alone: refused from `.env`,
+# removed from every spawn, and then the source's own names are put back from
+# the baseline. `TRINITY_EXTRA_SECRET_PREFIXES` is what gets redacted.
+_SOURCE_FENCED_KEYS = frozenset({
+    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+    "OPENROUTER_API_KEY", "OPENCODE_DEFAULT_PROVIDER_BASE_URL",
+    "OPENCODE_OLLAMA_BASE_URL", "OPENCODE_OLLAMA_MODELS",
+})
+_SOURCE_FENCED_PREFIXES = ("OPENCODE_PROVIDER_",)
+_SOURCE_OWN_PREFIXES = (MODEL_SOURCE_ENV, "TRINITY_EXTRA_SECRET_PREFIXES")
+
 # Runtime names that mean "Claude Code" — mirrors the backend's
 # CLAUDE_RUNTIME_NAMES (src/backend/services/agent_service/helpers.py),
 # including its unset/empty→claude default. This module is deliberately
@@ -431,6 +445,25 @@ def model_source_managed() -> bool:
         INITIAL_ENV.get(MODEL_SOURCE_ENV) == MODEL_SOURCE_MANAGED
         and runtime_family() in ("claude", "opencode")
     )
+
+
+def model_source_marked() -> bool:
+    """Does an OpenCode container's baseline mention a managed model source at
+    all? True with ``model_source_managed()`` False is a marker this image
+    cannot read: the fence holds and the turn is refused, so such a container
+    never runs on another payer's key (trinity-enterprise#1350)."""
+    return runtime_family() == "opencode" and any(
+        name.startswith(MODEL_SOURCE_ENV) for name in list(INITIAL_ENV)
+    )
+
+
+def is_source_fenced_key(key: str) -> bool:
+    """True when only the platform may set ``key``, because this OpenCode
+    container is on a managed model source."""
+    return (
+        key in _SOURCE_FENCED_KEYS
+        or key.startswith(_SOURCE_FENCED_PREFIXES + _SOURCE_OWN_PREFIXES)
+    ) and model_source_marked()
 
 
 # Keys whose file-supplied value build_execution_env has already WARNed about
@@ -636,7 +669,9 @@ def build_execution_env(
 
     file_env = parse_env_file(env_file)
     for key, value in file_env.items():
-        if managed and (key == MODEL_SOURCE_TOKEN_KEY or key in MODEL_SOURCE_UNSET_KEYS):
+        if is_source_fenced_key(key) or (
+            managed and (key == MODEL_SOURCE_TOKEN_KEY or key in MODEL_SOURCE_UNSET_KEYS)
+        ):
             logger.warning(
                 "ignoring %s from .env: this agent's model use goes through a "
                 "managed model source, which only the platform sets", key,
@@ -708,6 +743,13 @@ def build_execution_env(
             env[MODEL_SOURCE_TOKEN_KEY] = INITIAL_ENV[MODEL_SOURCE_TOKEN_KEY]
         else:
             env.pop(MODEL_SOURCE_TOKEN_KEY, None)
+    if model_source_marked():
+        # trinity-enterprise#1350: last, the same way, for OpenCode.
+        for key in [name for name in env if is_source_fenced_key(name)]:
+            del env[key]
+        for key, value in INITIAL_ENV.items():
+            if key.startswith(_SOURCE_OWN_PREFIXES):
+                env[key] = value
     return env
 
 

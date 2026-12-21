@@ -352,6 +352,11 @@ def current_managed_source() -> Optional[ManagedSource]:
     :class:`OpenCodeProviderConfigError` (a named 400) when the baseline marks
     the container but does not describe the source: never another payer."""
     if not execution_env.model_source_managed():
+        if execution_env.model_source_marked():
+            raise OpenCodeProviderConfigError(
+                "This agent's container is marked for a managed model source in a way this "
+                "image cannot read, so the turn did not run. Restart the agent."
+            )
         return None
     return managed_source(execution_env.INITIAL_ENV)
 
@@ -2336,7 +2341,7 @@ class OpenCodeRuntime(AgentRuntime):
             return response, log, metadata, raw
 
         # -- continuity hygiene (claude_code.py:796-814 pattern) --
-        if model and execution_env.model_source_managed():
+        if model and execution_env.model_source_marked():
             # trinity-enterprise#1350: refused before it is kept for the turns after.
             try:
                 managed_turn_model(current_managed_source(), model)

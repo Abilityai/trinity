@@ -12,9 +12,9 @@ import json
 import os
 import re
 
+from agent_server import state as agent_server_state
 from agent_server.services import execution_env, opencode_runtime
 from agent_server.services.opencode_runtime import OpenCodeRuntime
-from agent_server.state import AgentState
 from agent_server.utils import credential_sanitizer
 
 SOURCE_KEY = "source-key-placeholder-0123456789"
@@ -156,7 +156,7 @@ class Container:
         monkeypatch.setattr(rt, "_drain_bounded",
                             lambda process, a, b, grace=3, **k: (a.join(grace), b.join(grace)))
         monkeypatch.setattr(rt, "_terminate_process_group", lambda process, **k: None)
-        monkeypatch.setattr(rt.agent_state, "current_model", AgentState().current_model)
+        monkeypatch.setattr(rt.agent_state, "current_model", agent_server_state._initial_model())
         monkeypatch.setattr(rt.agent_state, "opencode_chat_session_id", None)
         monkeypatch.setattr(rt.subprocess, "Popen", self._popen)
 
