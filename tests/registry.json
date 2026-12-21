@@ -12453,6 +12453,17 @@
         "runtime"
       ],
       "description": "Agent server: a managed OpenCode agent's source key is in nothing a turn returns, publishes, logs or says when it fails, wherever the event stream carries it, a field's name and two-piece text included."
+    },
+    {
+      "file": "unit/test_ent1350_agent_denied_tools.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "The tools a managed model source denies are denied on an OpenCode turn under OpenCode's own names, derived when the container and the turn config are built and never stored in the owner's list; a workspace setting cannot turn them back on."
     }
   ]
 }
