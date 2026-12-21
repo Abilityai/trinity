@@ -33,7 +33,14 @@ import { CORE_TOOLS, FINDER_TOOLS } from "./tool-finder.js";
 
 const CALLER = "alpha";
 const SIBLING = "bravo";
-const KEYS = { core: "trinity_mcp_core_key", claude: "trinity_mcp_claude_key", person: "trinity_mcp_person_key" };
+const KEYS = {
+  core: "trinity_mcp_core_key",
+  claude: "trinity_mcp_claude_key",
+  person: "trinity_mcp_person_key",
+  // Keys that are not an agent's own, which a backend fault marks core anyway.
+  personMarked: "trinity_mcp_person_marked_key",
+  systemMarked: "trinity_mcp_system_marked_key",
+};
 
 describe("trinity-enterprise#1859 core tool list and finder (real transport)", () => {
   let backend: Server;
@@ -41,6 +48,7 @@ describe("trinity-enterprise#1859 core tool list and finder (real transport)", (
   let mcpUrl: URL;
   let denied: string[] | undefined = [];
   let permitted: string[] = [];
+  let switchOn = true;
   const requests: string[] = [];
   const auditRows: any[] = [];
 
@@ -56,10 +64,17 @@ describe("trinity-enterprise#1859 core tool list and finder (real transport)", (
         const url = req.url ?? "";
         const key = String(req.headers.authorization ?? "").replace(/^Bearer /, "");
         if (url === "/api/mcp/validate") {
+          const mark = { tool_list: "core", denied_tools: [] as string[] };
           if (key === KEYS.person) {
             return send(200, { valid: true, key_id: "k3", user_id: "owner", key_name: key, scope: "user", user_role: "admin" });
           }
-          const marked = key === KEYS.core ? { tool_list: "core", ...(denied ? { denied_tools: denied } : {}) } : {};
+          if (key === KEYS.personMarked) {
+            return send(200, { valid: true, key_id: "k4", user_id: "owner", key_name: key, scope: "user", user_role: "admin", ...mark });
+          }
+          if (key === KEYS.systemMarked) {
+            return send(200, { valid: true, key_id: "k5", user_id: "owner", key_name: key, scope: "system", agent_name: "trinity-system", user_role: "admin", ...mark });
+          }
+          const marked = key === KEYS.core && switchOn ? { tool_list: "core", ...(denied ? { denied_tools: denied } : {}) } : {};
           return send(200, { valid: true, key_id: "k", user_id: "owner", key_name: key, scope: "agent", agent_name: CALLER, user_role: "admin", ...marked });
         }
         if (url === "/api/internal/audit" && req.method === "POST") {
@@ -97,6 +112,7 @@ describe("trinity-enterprise#1859 core tool list and finder (real transport)", (
   });
 
   beforeEach(() => {
+    switchOn = true;
     denied = [];
     permitted = [];
     requests.length = 0;
@@ -147,6 +163,31 @@ describe("trinity-enterprise#1859 core tool list and finder (real transport)", (
       assert.ok(names.has("list_tags"));
       await client.close();
     }
+  });
+
+  it("a key that is not an agent's own is never given the core list, even when marked", async () => {
+    // Fails with both scope checks removed (server.ts authenticate and
+    // isCoreSession): a person's or the system key would lose its tools.
+    for (const key of [KEYS.personMarked, KEYS.systemMarked]) {
+      const client = await connect(key);
+      const names = new Set((await client.listTools()).tools.map((t) => t.name));
+      assert.ok(names.size > 100, `${key}: ${names.size} tools`);
+      for (const n of FINDER_TOOLS) assert.ok(!names.has(n), `${n} listed to ${key}`);
+      await assert.rejects(client.callTool({ name: "call_tool", arguments: { tool: "list_tags" } }));
+      await client.close();
+    }
+    assert.deepEqual(requests, []);
+  });
+
+  it("the switch turned off mid-session: the next request shows the full list and the finder is gone", async () => {
+    const client = await connect(KEYS.core);
+    const before = new Set((await client.listTools()).tools.map((t) => t.name));
+    assert.ok(before.has("call_tool") && !before.has("list_tags"));
+    switchOn = false; // the backend's next key check carries no mark
+    const after = new Set((await client.listTools()).tools.map((t) => t.name));
+    assert.ok(after.has("list_tags") && !after.has("call_tool"), `${after.size} tools`);
+    await assert.rejects(client.callTool({ name: "call_tool", arguments: { tool: "list_tags" } }));
+    await client.close();
   });
 
   it("a tool outside the core set is not directly callable by a core-list key", async () => {
