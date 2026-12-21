@@ -324,14 +324,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends ripgrep \
 # so no turn ever resolves from the
 # network. Root-owned and read-only to the agent by construction.
 #
+# `@opencode-ai/plugin` is in the tree, at the OPENCODE_VERSION pin, because OpenCode
+# otherwise installs it from the registry as every turn starts, and a turn whose
+# model is still answering when that install ends hangs (trinity-enterprise#1387).
+#
 # Installed with `npm ci` from the tracked lockfile in ./opencode-providers
 # (#4435): lockfile-exact, fails on drift, so a rebuild never resolves a
 # provider package to whatever the registry published last. To move a version,
 # edit opencode-providers/package.json and regenerate the lockfile with
 # `npm install --package-lock-only` in that directory.
-# `@opencode-ai/plugin` is in it, at the OPENCODE_VERSION pin, because OpenCode
-# otherwise installs it from the registry as every turn starts, and a turn whose
-# model is still answering when that install ends hangs (trinity-enterprise#1387).
 COPY --chown=root:root ./opencode-providers/package.json ./opencode-providers/package-lock.json /opt/trinity/opencode/
 RUN set -eu; \
     cd /opt/trinity/opencode; \
