@@ -388,8 +388,7 @@ work is refused (`standing_work_refused`), and owner-only files stay closed. The
 reaches the skill gate (its trigger, its requester text and the held request), the agent's
 prompt (the key's name, no `user:`), the queued capacity item, and the `chat_started` and
 `idempotent_replay` audit rows (`mcp_client`, the key's id, no email). The turn runs with
-`isolated_session`, so each `ask` starts a fresh conversation; Codex and Gemini CLI ignore
-that flag (a stated limit).
+`isolated_session`, so each `ask` starts a fresh conversation.
 The result read of Part C decides by the key on the row and is unchanged. Rows written before
 the upgrade keep the minting user; the transcript is still stored in the minting user's chat
 session.
