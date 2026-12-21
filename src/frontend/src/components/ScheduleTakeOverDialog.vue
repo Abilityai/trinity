@@ -84,7 +84,7 @@
           <p v-else class="text-[14px] text-gray-900 dark:text-gray-100">{{ webhookText }}</p>
         </section>
 
-        <p v-if="!creatorGone" class="text-[12.5px] text-gray-600 dark:text-gray-300">
+        <p v-if="creatorKeepsAccess" class="text-[12.5px] text-gray-600 dark:text-gray-300">
           {{ creatorPhrase }} can no longer edit or delete it, or see its scheduled runs.
         </p>
       </div>
@@ -137,11 +137,24 @@ const delivery = ref('clear')
 watch(() => [props.schedule?.id, props.schedule?.updated_at, props.modelValue], () => { delivery.value = 'clear' })
 
 const creatorPhrase = computed(() => props.schedule?.created_by || 'Its creator')
-// `creator_missing`: no account is left to describe, or to lose anything.
-const creatorGone = computed(() => props.schedule?.runs_as_reason?.code === 'creator_missing')
-const introText = computed(() => (creatorGone.value
-  ? "The account that created this schedule no longer exists, so its runs have a shared person's access: no shell commands and no tools the owner added."
-  : `${creatorPhrase.value} created this schedule. Its runs have their access as a person the agent is shared with: no shell commands and no tools the owner added.`))
+// Why the runs are restricted, or (trinity-enterprise#1623) why it does not
+// run at all: an account that is gone, or a creator who can no longer open
+// the agent, has its runs refused at dispatch.
+// The line about what the creator loses: only for one who still has it.
+const creatorKeepsAccess = computed(() =>
+  !['creator_missing', 'creator_lost_access'].includes(props.schedule?.runs_as_reason?.code))
+const introText = computed(() => {
+  switch (props.schedule?.runs_as_reason?.code) {
+    case 'creator_missing':
+      return 'The account that created this schedule no longer exists, so it does not run.'
+    case 'creator_lost_access':
+      return `${creatorPhrase.value} created this schedule and no longer has access to this agent, so it does not run.`
+    case 'seat_reach_off':
+      return `${creatorPhrase.value} created this schedule. Seat reach is off on this agent, so its runs have a shared person's access: no shell commands and no tools the owner added.`
+    default:
+      return `${creatorPhrase.value} created this schedule. Its runs have their access as a person the agent is shared with: no shell commands and no tools the owner added.`
+  }
+})
 const deliveryKind = computed(() => deliveryDecision(props.schedule, props.viewerEmail))
 const toolsText = computed(() => {
   const tools = props.schedule?.allowed_tools

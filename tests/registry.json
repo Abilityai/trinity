@@ -12240,7 +12240,7 @@
         "schedules",
         "security"
       ],
-      "description": "The agent's owner stops a schedule someone else created, without a take-over, over the real schedule routes on a real database: the owner (signed in or with their user key) and an admin delete it; another share holder and an agent key may not (the key's refusal is named, on an admin-owned agent too), while the key still edits and deletes its owner's own; a creator who lost access is a 404 on PUT and DELETE; the owner's edit is refused with or without the take-over offer; a disable by someone else stops the webhook (token kept, the real webhook route refuses it) and an enable, by the owner or by the creator's PUT, restores it; each change is one audit row with the key id and scope and no prompt; the creator is told in-app and by mail (own provider only, not when suspended, at most five an hour), never about their own change or an enable, and a failing mail or notification never fails the action; a hostile name stays bounded and out of the subject."
+      "description": "The agent's owner stops a schedule someone else created, without a take-over, over the real schedule routes on a real database: the owner (signed in or with their user key) and an admin delete it; another share holder and an agent key may not (the key's refusal is named, on an admin-owned agent too), while the key still edits and deletes its owner's own; a creator who lost access is a 404 on PUT and DELETE; the owner's edit is refused with or without the take-over offer; a disable by someone else stops the webhook (token kept, the real webhook route refuses it) and an enable, by the owner or by the creator's PUT, restores it; each change is one audit row with the key id and scope and no prompt; the creator is told in-app and by mail (own provider only, at most five an hour; by neither when they can no longer open the agent), never about their own change or an enable, and a failing mail or notification never fails the action; a hostile name stays bounded and out of the subject."
     },
     {
       "file": "../src/frontend/tests/unit/scheduleStop1627.mount.spec.js",
@@ -12595,6 +12595,29 @@
         "runtime"
       ],
       "description": "How a managed OpenCode agent's source key gets into OpenCode: the platform's provider block holds the one live reference and no agent-writable text becomes another; the name it reads is always in the child env and read by that provider alone; the value is in no config and no file."
+    },
+    {
+      "file": "unit/test_ent1623_seat_schedules.py",
+      "feature": "abilityai/trinity-enterprise#1623",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "schedules",
+        "security"
+      ],
+      "description": "A seated person's schedules and a creator who lost access, over the real routes on a real database: the agent's key in a seated person's turn creates a schedule recorded as that person (the owner's own turn may run beside it), and every other case keeps the standing-work 403 (no header, a manual run, the owner's turn named, another seated, shared or visitor turn, a finished turn, no seat), with no Workspace delivery; only the schedule create carries the route-tier marker; reads say runs_as seat with its reason, seat_reach_off when the owner's switch is off, owner for a member; the switch raises one alert at once and clears it when back on, and an ended seat alerts at the next dispatch; a creator removed, suspended or gone has every run refused at dispatch (timer, Run now, webhook, retry) with a failed row, one alert, the schedule unchanged, and Run now refused up front; a schedule with no creator, the owner's own and an admin's keep running, and a failed access read refuses nothing; the owner can take such a schedule over and it runs again; the creator's stop notice is withheld by both channels (failing closed) and the read says whether the creator still has access; the fleet read fills that answer in one query that agrees with the database."
+    },
+    {
+      "file": "../src/frontend/tests/unit/scheduleSeat1623.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1623",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "frontend",
+        "schedules"
+      ],
+      "description": "Mounted Schedules tab: a seated person's schedule names whose seat its runs use, with no warning badge, and only when the read names the creator; disabling or deleting a schedule whose creator lost access says so and promises no notice, while one who keeps access keeps the earlier texts; such a schedule shows Does not run with Run now switched off, and a refusal that beats the list shows its message, not already running, in the row and inside the Run now review, and the list then reloads; the take-over dialog says it does not run, or names the seat switch."
     },
     {
       "file": "unit/test_ent1844_agent_key_viewer_tier.py",

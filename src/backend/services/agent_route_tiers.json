@@ -1428,6 +1428,7 @@
   "method": "POST",
   "path": "/api/agents/{name}/schedules",
   "reason": "legacy",
+  "seat_turn_records_person": true,
   "standing_work": true,
   "tier": "accessor"
  },

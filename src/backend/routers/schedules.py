@@ -45,6 +45,7 @@ from dependencies import (
     person_or_capability_admits,
     require_person,
     require_person_or_capability,
+    seat_turn_schedule_person,
     agent_viewer_tier,
     VIEWER_KEY,
     VIEWER_OWNER,
@@ -344,6 +345,13 @@ def _edit_refused(view: "_ScheduleView", agent_name: str, schedule) -> HTTPExcep
     })
 
 
+def _switch_changed(outcome: dict) -> bool:
+    """A switch that changed something: the schedule's state, or only its
+    webhook, stopped on a schedule that was already off (trinity-enterprise#1623).
+    Either is an audit row, and a stop by someone else tells the creator."""
+    return outcome["outcome"] == "changed" or bool(outcome.get("webhook_stopped"))
+
+
 def _actor_person_id(current_user) -> Optional[int]:
     """Who switched or deleted it, as a person: the person an agent key acts
     for in their turn, else the caller (an agent key resolves to its owner)."""
@@ -566,6 +574,23 @@ def _enforce_delivery_target_authority(current_user, name: str, email) -> None:
         )
 
 
+def _schedule_creator(current_user):
+    """Who a new schedule is recorded as: the caller, or, for an agent key the
+    auth entry point admitted in a seated person's turn, that person
+    (trinity-enterprise#1623). Their account is read again here; one that is
+    gone refuses the create rather than fall back to the key's owner."""
+    person = seat_turn_schedule_person(current_user)
+    if person is None:
+        return current_user
+    user = db.get_user_by_id(person)
+    if not user or user.get("suspended_at") or not user.get("username"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Cannot create schedule - access denied")
+    return SimpleNamespace(id=user["id"], username=user["username"], email=user.get("email"),
+                           role=user.get("role"), mcp_scope=None, agent_name=None,
+                           connector_agent=None, vouched_source_agent=None)
+
+
 @router.post("/{name}/schedules", response_model=ScheduleResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(capability_fence("schedules.manage", own_agent_exempt=True))])
 async def create_schedule(
     name: str,
@@ -618,9 +643,14 @@ async def create_schedule(
     if schedule_data.timeout_seconds is not None:
         _enforce_timeout_below_agent_cap(name, schedule_data.timeout_seconds)
 
+    # trinity-enterprise#1623: in a seated person's turn the agent's key creates
+    # the schedule as that person (the fence decided it), never as its owner.
+    # Off the loop: it reads that person's account (#4674).
+    creator = await asyncio.to_thread(_schedule_creator, current_user)
+
     _refuse_agent_third_party(current_user, schedule_data.deliver_to_workspace_email)
     _enforce_delivery_target_authority(
-        current_user, name, schedule_data.deliver_to_workspace_email)
+        creator, name, schedule_data.deliver_to_workspace_email)
 
     # #4892: off the loop — it reads every schedule of the agent (#4674).
     await asyncio.to_thread(_refuse_taken_schedule_name, name, schedule_data.name)
@@ -629,9 +659,9 @@ async def create_schedule(
     if schedule_data.enabled:
         # The creator is the caller (`db.create_schedule` records them).
         await _refuse_if_it_could_never_run(
-            name, SimpleNamespace(id=None, agent_name=name, owner_id=getattr(current_user, "id", None)), view)
+            name, SimpleNamespace(id=None, agent_name=name, owner_id=getattr(creator, "id", None)), view)
 
-    schedule = db.create_schedule(name, current_user.username, schedule_data)
+    schedule = db.create_schedule(name, creator.username, schedule_data)
     if not schedule:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -868,7 +898,7 @@ async def update_schedule(
         if outcome["outcome"] == "refused":
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                                 detail="Cannot update schedule - access denied")
-        if outcome["outcome"] == "changed":
+        if _switch_changed(outcome):
             await _record_change(
                 "enabled" if switch_to else schedule_stop_notice.DISABLED, agent_name=name,
                 schedule_id=schedule_id, schedule_name=schedule.name, outcome=outcome,
@@ -985,7 +1015,8 @@ async def disable_schedule(
     """Disable a schedule. The body also says what tier its runs get (#4281).
 
     ent#1627: switching off a schedule someone else created stops its webhook
-    too, records who did it, and tells its creator."""
+    too, records who did it, and tells its creator; on a schedule already off
+    it stops the webhook alone, recorded and told the same way (ent#1623)."""
     schedule = db.get_schedule(schedule_id)
     if not schedule or schedule.agent_name != name:
         raise HTTPException(
@@ -1000,7 +1031,7 @@ async def disable_schedule(
     if outcome["outcome"] == "gone":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Schedule not found")
     schedule_tier_alerts.sync_for(name, schedule)  # #4281
-    if outcome["outcome"] == "changed":
+    if _switch_changed(outcome):
         await _record_change(
             schedule_stop_notice.DISABLED, agent_name=name, schedule_id=schedule_id,
             schedule_name=schedule.name, outcome=outcome, current_user=current_user,
@@ -1062,6 +1093,15 @@ _RUNS_AS_SHARED_PERSON = {
     "message": ("This schedule's runs have the access of the person who created it, who is not the "
                 "agent's owner or an admin. A key cannot run it now with the owner's access; a person "
                 "at the agent's owner tier can, or can take it over."),
+}
+
+
+# trinity-enterprise#1623: Run now on a schedule whose creator can no longer
+# open the agent. Dispatch refuses its runs whoever starts them; this says so
+# before anything is recorded.
+_CREATOR_LOST_ACCESS = {
+    "code": schedule_tier_alerts.LOST_ACCESS_ERROR,
+    "message": schedule_tier_alerts.LOST_ACCESS_MESSAGE,
 }
 
 
@@ -1128,6 +1168,11 @@ async def trigger_schedule(
             detail="Schedule not found"
         )
     _refuse_agent_third_party(current_user, getattr(schedule, "deliver_to_workspace_email", None))
+    # trinity-enterprise#1623: a schedule whose creator can no longer open the
+    # agent does not run, whoever starts it. Refused here, before the scheduler
+    # hop records a run that dispatch would refuse. Off the loop.
+    if await asyncio.to_thread(turn_tier_service.creator_lost_access, db, name, schedule) is True:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=dict(_CREATOR_LOST_ACCESS))
     _refuse_key_run_of_a_shared_persons_schedule(name, schedule, current_user)
 
     # A run whose person would give it more access than the schedule's own runs
