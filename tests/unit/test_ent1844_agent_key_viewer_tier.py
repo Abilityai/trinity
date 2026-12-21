@@ -29,6 +29,7 @@ copy of the module, and a stub on a module attribute would not reach it.
 from __future__ import annotations
 
 import asyncio
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -421,6 +422,10 @@ def _roster(monkeypatch, names):
     agent marked by RECORDED owner (`owner_username` equality, never the role)."""
     def fake(user):
         return [{"name": n, "is_owner": OWNERS[n] == user.username, "is_system": n == SYSTEM} for n in names]
+    _set_roster(monkeypatch, fake)
+
+
+def _set_roster(monkeypatch, fake):
     # The fleet router binds `viewer_own_rows` at import; patch every copy of the
     # helpers globals the code under test can reach, with setitem only (see the
     # same note in test_ent875_exec_control_routes.py).
@@ -456,6 +461,26 @@ def test_the_fleet_helper_exempts_only_the_agents_the_keys_owner_is_the_recorded
 def test_the_fleet_helper_does_not_narrow_a_key_that_is_no_agents_key(monkeypatch, principal):
     _roster(monkeypatch, [TARGET])
     assert helpers.viewer_own_rows(principal) == (None, None)
+
+
+def test_a_roster_that_cannot_be_read_narrows_an_agents_key_to_its_own_agent(monkeypatch, caplog):
+    """The fleet helper reads the roster for an agent's key, which the fleet
+    lists did not do before (an agent key's reach comes from the database).
+    A roster that cannot be read is the lower tier: the owner's rows, exempt
+    only on the key's own agent; never the full view, never a 500."""
+    def unreadable(user):
+        raise RuntimeError("roster unreadable")
+    _set_roster(monkeypatch, unreadable)
+    with caplog.at_level(logging.WARNING):
+        assert helpers.viewer_own_rows(_key(OUTSIDER)) == (MATE_ID, [OUTSIDER])
+        assert helpers.viewer_own_rows(_key(TARGET)) == (OWNER_ID, [TARGET])
+    assert "roster" in caplog.text
+    monkeypatch.setattr(executions, "accessible_agent_names", lambda u: [OUTSIDER, TARGET])
+    seen = []
+    monkeypatch.setattr(executions.db, "get_fleet_executions", lambda names, **kw: seen.append(kw) or [])
+    run(executions.list_fleet_executions(None, None, 24, None, None, 50, 0, _key(OUTSIDER)))
+    assert [(kw.get("own_rows_user_id"), kw.get("own_rows_exempt_agents")) for kw in seen] == [
+        (MATE_ID, [OUTSIDER])]
 
 
 def test_the_fleet_list_and_the_activity_timeline_pass_the_narrowing_to_the_query(monkeypatch):
