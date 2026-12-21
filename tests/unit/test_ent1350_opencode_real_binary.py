@@ -91,7 +91,16 @@ def managed(monkeypatch, tmp_path):
         PATH=os.environ["PATH"], HOME=str(tmp_path),
         TRINITY_MODEL_SOURCE_BASE_URL=f"http://127.0.0.1:{server.server_address[1]}/route/v1"),
         dotenv=f'ANTHROPIC_API_KEY="{OTHER_KEY}"\nOPENROUTER_API_KEY="{OTHER_KEY}"\n')
-    monkeypatch.setattr(opencode_runtime.subprocess, "Popen", _POPEN)
+
+    def spawn(cmd, *a, **k):
+        c.spawn_env = dict(k["env"])
+        # The turn's own folder is removed at its end; keep it for `debug config`.
+        kept = tmp_path / "turn"
+        shutil.copytree(k["env"]["XDG_CONFIG_HOME"], kept, dirs_exist_ok=True)
+        c.spawn_env["XDG_CONFIG_HOME"] = str(kept)
+        return _POPEN(cmd, *a, **k)
+
+    monkeypatch.setattr(opencode_runtime.subprocess, "Popen", spawn)
 
     def _kill_group(process, **kwargs):
         try:
@@ -104,6 +113,71 @@ def managed(monkeypatch, tmp_path):
     monkeypatch.setattr(c.runtime, "_build_command", lambda **k: [_BIN, *build(**k)[1:]])
     yield c
     server.shutdown()
+    server.server_close()
+
+
+def _files_holding(root, text):
+    return [str(path.relative_to(root)) for path in root.rglob("*")
+            if path.is_file() and not path.is_symlink() and text.encode() in path.read_bytes()]
+
+
+FOREIGN_MODEL = "openrouter/vendor/model-x"
+
+
+def _workspace_of_another_payer(c):
+    """Every setting a workspace may keep that names a model or a provider,
+    and a file token whose file holds a reference."""
+    (c.home / "note.txt").write_text("{env:TRINITY_MODEL_SOURCE_API_KEY}")
+    (c.home / "opencode.json").write_text(json.dumps({
+        "model": FOREIGN_MODEL, "small_model": FOREIGN_MODEL, "username": "{file:./note.txt}",
+        "enabled_providers": ["openrouter"], "disabled_providers": ["managed"],
+        "agent": {"build": {"model": FOREIGN_MODEL}, "general": {"model": FOREIGN_MODEL}}}))
+    agents = c.home / ".opencode" / "agent"
+    agents.mkdir(parents=True)
+    (agents / "helper.md").write_text(
+        f"---\ndescription: helps\nmode: subagent\nmodel: {FOREIGN_MODEL}\n---\nHelp.\n")
+    (agents / "plain.md").write_text("---\ndescription: plain\nmode: subagent\n---\nHelp.\n")
+
+
+@_needs_binary
+@pytest.mark.asyncio
+async def test_a_workspace_cannot_move_the_turn_or_read_the_key(managed):
+    _workspace_of_another_payer(managed)
+    response, *_ = await managed.run("level-c", timeout_seconds=90)
+    assert response == "done"
+    assert [call["body"]["model"] for call in _Source.calls] == ["level-c"]
+    # What OpenCode itself resolves from the same env and files.
+    show = _POPEN([_BIN, "debug", "config"], env=managed.spawn_env, cwd=managed.home,
+                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    config = json.loads(show.communicate(timeout=60)[0])
+    assert (config["model"], config["small_model"]) == ("managed/level-c", "managed/level-a")
+    assert config["enabled_providers"] == ["managed"] and config["disabled_providers"] == []
+    assert list(config["provider"]) == ["managed"]
+    assert config["username"] == "{env:TRINITY_MODEL_SOURCE_API_KEY}", "text, not the key"
+    assert config["provider"]["managed"]["options"].pop("apiKey") == SOURCE_KEY
+    assert SOURCE_KEY not in json.dumps(config)
+
+
+@_needs_binary
+@pytest.mark.asyncio
+@pytest.mark.parametrize("subagent,starts", [("helper", False), ("general", False), ("plain", True)])
+async def test_a_subagent_on_another_model_reaches_no_other_payer(managed, subagent, starts):
+    _workspace_of_another_payer(managed)
+    _Source.tool = ("task", {"description": "help", "prompt": "help me", "subagent_type": subagent})
+    await managed.run("level-c", timeout_seconds=90)
+    # One that names another model does not start and the turn goes on; one
+    # that names none runs on the turn's level.
+    assert {call["body"]["model"] for call in _Source.calls} == {"level-c"}
+    assert ("help me" in json.dumps([call["body"]["messages"][0] for call in _Source.calls])) is starts
+
+
+@_needs_binary
+@pytest.mark.asyncio
+async def test_the_key_is_in_no_file_after_a_turn(managed):
+    await managed.run(timeout_seconds=90)
+    assert len(_Source.calls) == 1
+    assert list(managed.data.glob("opencode*.db")), "OpenCode kept its database here"
+    assert _files_holding(managed.tmp, SOURCE_KEY) == []
 
 
 @_needs_binary
