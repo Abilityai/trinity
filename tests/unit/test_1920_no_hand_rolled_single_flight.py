@@ -96,6 +96,10 @@ _ALLOWED = {
     "services/fleet_image_service.py": "fleetimage:leader — leader lease, stable cross-cycle worker id, the "
     "monitoring shape (#4483)",
     "services/canary_service.py": "canary:leader — Lua-CAD leader lease, the 8th shape (#1881)",
+    "services/shared_folder_mount_sweep.py": "sharedfolders:sweep:leader — leader lease over a stable "
+    "per-worker id with the Lua renew/release scripts, FAILS CLOSED (a duplicated rebuild is worse than a "
+    "delay; core-agent.md §9.3 FR-4). NOT adoptable: SingleFlightLock mints a unique token per acquire and "
+    "fails open. Its per-agent claims DO use SingleFlightLock, and proceed only when `held`",
     "services/queue_stall_service.py": "queuestall:leader — the queue-stall monitor's leader lease (#4635), the "
     "canary's Lua renew/release over a stable per-worker id. NOT adoptable: SingleFlightLock mints a unique token "
     "per acquire, so a lease could never recognise — and therefore never renew — its own grant across ticks",

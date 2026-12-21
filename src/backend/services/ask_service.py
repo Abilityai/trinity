@@ -979,6 +979,57 @@ def readdress_resolver_for(request_id: Optional[str]) -> Optional[Callable[[str]
     return _readdress_resolvers[max(hits, key=len)] if hits else None
 
 
+# trinity-enterprise#1749: what ONE viewer may not answer on a pending platform
+# request, and why, in words for that viewer. A request's own text is one text
+# for every addressee; the rule that keeps one of them from an answer (a run's
+# starter may not approve a release that cannot be undone) is about that person
+# alone, so it is worked out per viewer at read time and never written on the
+# row: nothing about it reaches anyone else, and nobody's address is added to
+# what every addressee reads. Registered by the module that raises the family,
+# keyed on a literal request-id prefix under the reserved `gate-` family (the
+# `register_readdress_resolver` shape). Presentation only: the family's own
+# answer path still refuses the withheld answer.
+_withheld_answer_providers: Dict[str, Callable[[Mapping[str, Any], str], Any]] = {}
+
+
+def register_withheld_answer_provider(prefix: str, fn: Callable[[Mapping[str, Any], str], Any]):
+    """Register `fn(row, viewer_email)` for the platform family whose request ids
+    start with `prefix`. It returns `{"text": str, "options": [str, ...]}` (the
+    options this viewer may not give, and what they read instead) or None."""
+    from services import operator_queue_service as oqs
+    if not prefix or not prefix.startswith(oqs.GATE_ASK_ID_PREFIX) or prefix == oqs.GATE_ASK_ID_PREFIX:
+        raise ValueError(f"withheld-answer prefix must extend {oqs.GATE_ASK_ID_PREFIX!r}, got {prefix!r}")
+    if _SKILL_GATE_PREFIX.fullmatch(prefix):
+        raise ValueError(f"withheld-answer prefix {prefix!r} could prefix a skill-gate id")
+    _withheld_answer_providers[prefix] = fn
+    return fn
+
+
+def withheld_answer(row: Mapping[str, Any], viewer_email: Optional[str]) -> Optional[Dict[str, Any]]:
+    """`{"text", "options"}` for this viewer on this row, else None. Only a
+    pending row the platform raised (`raised_by == "gate"`, never the id prefix
+    alone); only options the row offers; never raises (a notice is never a
+    reason to fail a read)."""
+    if not viewer_email or row.get("status") != "pending" or row.get("raised_by") != "gate":
+        return None
+    rid = row.get("request_id") or row.get("id") or ""
+    hits = [p for p in _withheld_answer_providers if str(rid).startswith(p)]
+    if not hits:
+        return None
+    try:
+        out = _withheld_answer_providers[max(hits, key=len)](row, viewer_email.strip().lower())
+    except Exception:  # noqa: BLE001
+        logger.warning("[ask] withheld-answer provider failed for %s", rid, exc_info=True)
+        return None
+    if not isinstance(out, Mapping):
+        return None
+    text, offered = out.get("text"), row.get("options")
+    options = [o for o in (out.get("options") or []) if isinstance(offered, list) and o in offered]
+    if not isinstance(text, str) or not text.strip() or not options:
+        return None
+    return {"text": text, "options": options}
+
+
 def _people_list(values: Optional[Iterable[Any]]) -> List[str]:
     """Lower-cased, de-duplicated, in order; nothing blank."""
     out: List[str] = []
@@ -1477,6 +1528,7 @@ def raise_ask(
     attach_chat: bool = True,
     platform_context: Optional[Mapping[str, Any]] = None,
     destination_key_state: Optional[str] = None,
+    credential_runtime: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Raise an ask through the platform and return its receipt
     (trinity-enterprise#611).
@@ -1488,6 +1540,12 @@ def raise_ask(
     `ok` or None (could not tell — delivery re-checks) → no effect. Applied
     LAST, after every other refusal and the replay, and only to a stored
     `key_env` destination; gate and file callers pass nothing.
+
+    `credential_runtime` is the asking agent's runtime as the raise route read
+    it from the container (`credential_sink.read_runtime_off_loop`), or None when it
+    could not tell: a credential ask naming that runtime's own model key is
+    refused here, before a person is asked to type anything. The answer
+    re-reads the runtime and stays the authoritative check.
 
     `attach_chat` and `platform_context` (trinity-enterprise#981) are the
     gate's too — an agent's raise passing either is a programming error.
@@ -1595,7 +1653,8 @@ def raise_ask(
     pre = _named_addressees(addressees, to_role_override, raised_by, named, platform_context)
     if raised_by != "gate" and (attach_chat is not True or platform_context is not None):
         raise ValueError("raise_ask: only a gate raise may skip the chat or attach platform context")
-    norm = _validated_ask(ask, oqs, raised_by=raised_by, agent_name=agent_name)
+    norm = _validated_ask(ask, oqs, raised_by=raised_by, agent_name=agent_name,
+                          credential_runtime=credential_runtime)
     existing = db.get_operator_queue_item_for_agent_by_request_id(agent_name, norm["request_id"])
     if existing:
         return _replay(existing, norm, oqs, raised_by)
@@ -1952,27 +2011,38 @@ def _refuse_credential_options(options: Any) -> None:
                           "into the secret field it opens.")
 
 
-def _refuse_credential_name(context: Mapping[str, Any]) -> None:
-    from services import credential_ask_policy
+def _refuse_credential_name(context: Mapping[str, Any], runtime: Optional[str] = None) -> None:
+    """``runtime`` is the asking agent's runtime when the caller read it
+    (`credential_sink.read_runtime`): it adds that runtime's own model key. A
+    value for another Trinity is not judged by this agent's runtime; the
+    receiving agent's sink checks its own."""
+    from services import credential_ask_policy, credential_destination
 
-    problem = credential_ask_policy.credential_name_problem(context.get("credential_name"))
+    if credential_destination.CONTEXT_KEY in context:
+        runtime = None
+    problem = credential_ask_policy.ask_name_problem(
+        context.get("credential_name"), runtime=runtime)
     if problem is not None:
         raise AskRejected(
             422, "invalid_credential_name",
-            "A credential ask needs context.credential_name: the environment variable "
-            f"the person is filling — a variable name of at most "
-            f"{credential_ask_policy.CREDENTIAL_NAME_MAX} characters that the platform "
-            "and the agent runtime do not reserve.",
+            "context.credential_name must name the environment variable the person is "
+            "filling. " + credential_ask_policy.refusal_message(problem),
             reason=problem)
 
 
-def _credential_destination_stored(context: Mapping[str, Any], agent_name: str) -> Mapping[str, Any]:
+def _credential_destination_stored(context: Mapping[str, Any], agent_name: str,
+                                   runtime: Optional[str] = None) -> Mapping[str, Any]:
     """`context` with its destination, if it names one, in the STORED form
     (trinity-enterprise#1109): where the value lands when that is not this
     agent — validated by name (shape, the outbound A2A switch, the admin's
     endpoint registry for THIS agent; no resolver call on the loop), and
-    normalised. Reads the registry, unlike the two checks above."""
-    from services import credential_destination
+    normalised. Reads the registry, unlike the two checks above.
+
+    ``runtime`` is the asking agent's runtime when the caller read it: the
+    older form's `key_env` is a variable in THIS agent's environment, so the
+    name its runtime reads as the model credential cannot carry its key. Send
+    checks again with the runtime read then."""
+    from services import credential_ask_policy, credential_destination
 
     if credential_destination.CONTEXT_KEY not in context:
         return context
@@ -1981,6 +2051,13 @@ def _credential_destination_stored(context: Mapping[str, Any], agent_name: str) 
             context[credential_destination.CONTEXT_KEY], agent_name=agent_name)
     except credential_destination.DestinationProblem as exc:
         raise AskRejected(422, exc.code, exc.message, reason=exc.reason) from None
+    key_env = stored.get("key_env")
+    if key_env is not None and runtime is not None:
+        problem = credential_ask_policy.ask_name_problem(key_env, runtime=runtime)
+        if problem is not None:
+            raise AskRejected(422, "destination_key_env_invalid",
+                              credential_ask_policy.key_env_refusal_message(problem),
+                              reason=problem)
     return {**context, credential_destination.CONTEXT_KEY: stored}
 
 
@@ -1993,9 +2070,10 @@ def _credential_destination_stored(context: Mapping[str, Any], agent_name: str) 
 # in this order, so a credential row from the file is one `raise_ask` would
 # have filed: the pure checks, the reader chain, then the stored context.
 
-def file_credential_entry_checks(entry: Mapping[str, Any]) -> None:
-    """The checks of a credential entry that read nothing but the entry:
-    options, the context's shape, the name. Raises `AskRejected` by the codes
+def file_credential_entry_checks(entry: Mapping[str, Any], runtime: Optional[str] = None) -> None:
+    """The checks of a credential entry that read nothing but the entry (and
+    the agent's ``runtime``, which the poller reads once per cycle): options,
+    the context's shape, the name. Raises `AskRejected` by the codes
     `raise_ask` uses. An absent context is the name refusal, as there."""
     _refuse_credential_options(entry.get("options"))
     context = entry.get("context")
@@ -2003,7 +2081,7 @@ def file_credential_entry_checks(entry: Mapping[str, Any]) -> None:
         context = {}
     if not isinstance(context, Mapping):
         raise AskRejected(422, "invalid_context", "context must be an object.")
-    _refuse_credential_name(context)
+    _refuse_credential_name(context, runtime)
 
 
 def file_credential_reader(agent_name: str) -> str:
@@ -2017,9 +2095,11 @@ def file_credential_reader(agent_name: str) -> str:
     return addressee
 
 
-def file_credential_context(agent_name: str, entry: Mapping[str, Any]) -> Dict[str, Any]:
+def file_credential_context(agent_name: str, entry: Mapping[str, Any],
+                            runtime: Optional[str] = None) -> Dict[str, Any]:
     """The context a credential row from the file stores: the entry's, with
-    its destination in the stored form. Raises `AskRejected` by the codes
+    its destination in the stored form (a `key_env` judged by the agent's
+    ``runtime`` when the poller read it). Raises `AskRejected` by the codes
     `raise_ask` uses.
 
     Sized AS THE POLLER'S CLAMP STORES IT — the stored destination plus the
@@ -2033,7 +2113,7 @@ def file_credential_context(agent_name: str, entry: Mapping[str, Any]) -> Dict[s
     context = entry.get("context")
     context = dict(context) if isinstance(context, Mapping) else {}
     context = {k: v for k, v in context.items() if k not in oqs._PLATFORM_CONTEXT_KEYS}
-    context = dict(_credential_destination_stored(context, agent_name))
+    context = dict(_credential_destination_stored(context, agent_name, runtime))
     sized = oqs._json_bytes({**context, oqs._WORKSPACE_THREAD_KEY: "x" * 64})
     if sized is None:
         raise AskRejected(422, "invalid_context", "context must serialize as JSON.")
@@ -2043,7 +2123,7 @@ def file_credential_context(agent_name: str, entry: Mapping[str, Any]) -> Dict[s
 
 
 def _validated_ask(ask: Any, oqs, *, raised_by: str = "agent",
-                   agent_name: str = "") -> Dict[str, Any]:
+                   agent_name: str = "", credential_runtime: Optional[str] = None) -> Dict[str, Any]:
     """The static half of validation — nothing here depends on the clock or
     the database, so a replay is checked right after it.
 
@@ -2118,8 +2198,8 @@ def _validated_ask(ask: Any, oqs, *, raised_by: str = "agent",
     if not isinstance(context, Mapping):
         raise AskRejected(422, "invalid_context", "context must be an object.")
     if kind == "credential":
-        _refuse_credential_name(context)
-        context = _credential_destination_stored(context, agent_name)
+        _refuse_credential_name(context, credential_runtime)
+        context = _credential_destination_stored(context, agent_name, credential_runtime)
     elif isinstance(context, Mapping) and "credential_destination" in context:
         raise AskRejected(422, "destination_on_non_credential",
                           "Only a credential ask carries a destination.")

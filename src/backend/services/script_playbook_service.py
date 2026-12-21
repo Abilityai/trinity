@@ -52,6 +52,7 @@ from database import db
 from services import docker_service
 from services import peer_skill_policy, skill_gate_service, tool_access_profiles, turn_tier_service
 from services.skill_packaging import parse_frontmatter
+from utils.sign_in_token import split_key_ref
 
 logger = logging.getLogger(__name__)
 
@@ -1550,17 +1551,21 @@ async def _audit(event_type, action: str, agent_name: str, details: dict) -> Opt
 
 def _requester(execution_id: str) -> Optional[dict]:
     """Who asked, as the execution row has it (review S6c): the start row
-    keeps it, since retention can prune the execution row first. Ids only."""
+    keeps it, since retention can prune the execution row first. Ids only.
+    A run an app started for a signed-in person names the sign-in beside an
+    empty key; any other row keeps the four fields it had."""
     try:
         row = db.get_execution(execution_id)
     except Exception:  # noqa: BLE001
         row = None
     if row is None:
         return None
-    return {"triggered_by": getattr(row, "triggered_by", None),
-            "user_id": getattr(row, "source_user_id", None),
-            "agent_name": getattr(row, "source_agent_name", None),
-            "mcp_key_id": getattr(row, "source_mcp_key_id", None)}
+    key_id, grant = split_key_ref(getattr(row, "source_mcp_key_id", None))
+    asked = {"triggered_by": getattr(row, "triggered_by", None),
+             "user_id": getattr(row, "source_user_id", None),
+             "agent_name": getattr(row, "source_agent_name", None),
+             "mcp_key_id": key_id}
+    return {**asked, "sign_in_grant": grant} if grant else asked
 
 
 async def audit_started(agent_name: str, call: ScriptCall, *, execution_id: str, record: dict) -> None:
