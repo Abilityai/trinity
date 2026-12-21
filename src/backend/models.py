@@ -1315,6 +1315,9 @@ class BusinessStatus(str, Enum):
     # #2959: the run left nothing to inspect (empty response), so no verdict
     # was possible. Never files the "Validation Failed" alert; never a PASS.
     VALIDATION_UNAVAILABLE = "validation_unavailable"
+    # The run had the access of the person who started it (a reviewed Run
+    # now), not its schedule's own, so no validation turn followed it.
+    NOT_VALIDATED_CALLER_ACCESS = "not_validated_caller_access"
 
 
 class QueueItemStatus(str, Enum):
@@ -1941,6 +1944,7 @@ class AgentPropagationStatus(BaseModel):
     # "updated", "skipped_per_agent_pat", "skipped_no_pat", "failed",
     # "skipped_env_unreadable" (trinity-enterprise#1073: .env not readable as text, left untouched),
     # "skipped_token_broker" (trinity-enterprise#1278: fetches its own token per git operation)
+    # "skipped_app_working_branch" (trinity-enterprise#1279: a working branch created through the GitHub App never holds the platform PAT)
     status: str
     error: Optional[str] = None
     # #1967: whether the LIVE git remote was re-templated. The `.env` write only
@@ -4977,6 +4981,12 @@ class ScheduleResponse(BaseModel):
     # shared person's because of its creator. Defaults False, like
     # `can_manage_webhook`.
     can_take_over: bool = False
+    # Whether THIS caller's Run now would have more access than the schedule's
+    # own runs (a person at the owner tier, on a schedule another person's
+    # access rates): the page then shows a review first, and the run carries
+    # the caller's access only with the reviewed `updated_at`
+    # (`ScheduleTriggerRequest`). True when it could not be computed.
+    run_now_lifts: bool = False
     # #4902: whether this schedule will fire, and when it will not, why. Never
     # true for a schedule held by a fixed, readable reason (the #4910 ruling);
     # None = not computed (a read failed), never a guess. `next_run_at` is null
@@ -5025,6 +5035,18 @@ class ScheduleTakeOverRequest(BaseModel):
     reviewed: ScheduleReviewed
     delivery: Optional[Literal["clear", "keep"]] = None
     keep_delivery_to: Optional[str] = None
+
+
+class ScheduleTriggerRequest(BaseModel):
+    """`POST /api/agents/{name}/schedules/{id}/trigger` (Run now). The body is
+    optional.
+
+    `expected_updated_at` is the `updated_at` of the schedule read the person
+    reviewed, compared as an instant by the scheduler. A run that would have
+    more access than the schedule's own runs carries the caller's access only
+    with it; without it the run is the schedule's own. A version that no longer
+    matches starts nothing (409 `schedule_changed_since_review`)."""
+    expected_updated_at: Optional[datetime] = None
 
 
 class ExecutionSummary(BaseModel):
@@ -5563,7 +5585,8 @@ class ChangePasswordRequest(BaseModel):
     current_password: str = Field(..., max_length=1024)
     new_password: str = Field(..., max_length=1024)
     # Also revoke the MCP API keys this person minted (user / ops / ops_write /
-    # portal delegate scopes; never an agent's own key). Opt-in: keys drive integrations.
+    # portal delegate scopes; never an agent's own key) and end their sign-ins from
+    # apps (trinity-enterprise#1752). Opt-in: keys drive integrations.
     revoke_api_keys: bool = False
 
 
@@ -5580,6 +5603,8 @@ class ChangePasswordResponse(BaseModel):
     # (the cutoff does not reach keys — Settings → MCP Keys lists them).
     api_keys_revoked: int = 0
     api_keys_active: int = 0
+    # Sign-ins from apps ended by this change; null when they could not be ended.
+    apps_disconnected: Optional[int] = 0
 
 
 class UpdateMyEmailRequest(BaseModel):

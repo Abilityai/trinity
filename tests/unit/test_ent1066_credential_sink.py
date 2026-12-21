@@ -458,12 +458,336 @@ class TestInvalidValue:
         assert world.agent.calls == [] and _staged(world) == 0
         assert world.db.get_operator_queue_item(uid)["status"] == "pending"
 
-    def test_a_name_the_policy_refuses_is_refused_at_answer_time_too(self, world):
+    @pytest.mark.parametrize("name,reason", [
+        ("PATH", "reserved"),
+        ("GIT_CONFIG_PARAMETERS", "reserved"),
+        ("EDITOR", "not_a_credential_name"),
+    ])
+    def test_a_name_the_policy_refuses_is_refused_at_answer_time_too(self, world, name, reason):
         """A row can arrive through the file channel, which validates nothing;
         the sink re-reads the name and refuses what the policy refuses."""
-        uid = _pending(world.db, "iv-name", name="PATH")
-        _refused(uid, 422, "invalid_credential_name")
+        uid = _pending(world.db, f"iv-name-{name.lower()}", name=name)
+        err = _refused(uid, 422, "invalid_credential_name")
+        assert err.data.get("reason") == reason
         assert world.agent.calls == [] and _staged(world) == 0
+        assert world.db.get_operator_queue_item(uid)["status"] == "pending"
+
+    @pytest.mark.parametrize("labels,name", [
+        ({"trinity.agent-runtime": "codex"}, "OPENAI_API_KEY"),
+        ({"trinity.agent-runtime": "opencode"}, "OPENROUTER_API_KEY"),
+        ({"trinity.agent-runtime": "gemini-cli"}, "GOOGLE_API_KEY"),
+        (None, "OPENAI_API_KEY"),
+    ])
+    def test_the_model_credential_of_the_agent_s_runtime_is_refused(self, world, labels, name):
+        """Which runtime the agent runs is read from its container (and when
+        it cannot be read, every runtime's names are refused): its own model
+        credential is refused, nothing staged or sent."""
+        world.status["container"] = SimpleNamespace(labels=labels)
+        uid = _pending(world.db, f"iv-runtime-{(labels or {}).get('trinity.agent-runtime', 'none')}", name=name)
+        err = _refused(uid, 422, "invalid_credential_name")
+        assert err.data.get("reason") == "reserved"
+        assert world.agent.calls == [] and _staged(world) == 0
+        assert world.db.get_operator_queue_item(uid)["status"] == "pending"
+
+    @pytest.mark.parametrize("container", [
+        SimpleNamespace(labels={}, attrs={"Config": {"Env": ["AGENT_RUNTIME=codex"]}}),
+        SimpleNamespace(labels={"trinity.agent-runtime": "claude-code"},
+                        attrs={"Config": {"Env": ["AGENT_RUNTIME=codex"]}}),
+        SimpleNamespace(labels={"trinity.agent-runtime": "codex"},
+                        attrs={"Config": {"Env": ["AGENT_RUNTIME=claude-code"]}}),
+        SimpleNamespace(labels={"trinity.agent-runtime": " codex "}),
+    ], ids=["runtime-from-env", "sources-disagree", "sources-disagree-env-claude", "label-padded"])
+    def test_the_runtime_is_read_as_the_agent_reads_it(self, world, container):
+        """The agent decides its runtime from `AGENT_RUNTIME` first, then the
+        label; when the two disagree, every runtime's names are refused."""
+        world.status["container"] = container
+        uid = _pending(world.db, f"iv-runtime-src-{id(container)}", name="OPENAI_API_KEY")
+        err = _refused(uid, 422, "invalid_credential_name")
+        assert err.data.get("reason") == "reserved"
+        assert world.agent.calls == [] and _staged(world) == 0
+
+    def test_a_container_that_cannot_be_read_stores_nothing_and_says_to_try_again(self, world):
+        """When the runtime cannot be read, a name that some runtime reads as
+        its model key is not stored; the refusal is a plain retry, not a
+        verdict on the name, because the next read may succeed."""
+        class _Unreadable:
+            @property
+            def labels(self):
+                raise RuntimeError("inert")
+
+        world.status["container"] = _Unreadable()
+        uid = _pending(world.db, "iv-runtime-unreadable", name="OPENAI_API_KEY")
+        _refused(uid, 409, "runtime_unreadable")
+        assert world.agent.calls == [] and _staged(world) == 0
+        assert world.db.get_operator_queue_item(uid)["status"] == "pending"
+
+    def test_a_name_no_runtime_reads_does_not_wait_on_the_runtime(self, world):
+        class _Unreadable:
+            @property
+            def labels(self):
+                raise RuntimeError("inert")
+
+        world.status["container"] = _Unreadable()
+        uid = _pending(world.db, "iv-runtime-unreadable-ok")
+        _provide(uid)
+        assert world.agent.env_text.count(f"{NAME}=") == 1
+
+    def test_the_same_name_is_stored_for_an_agent_on_another_runtime(self, world):
+        world.status["container"] = SimpleNamespace(labels={"trinity.agent-runtime": "claude-code"})
+        uid = _pending(world.db, "iv-runtime-other", name="OPENAI_API_KEY")
+        _provide(uid)
+        assert world.agent.env_text.count("OPENAI_API_KEY=") == 1
+
+
+async def _ticks_while(coro):
+    """Run `coro` beside a 5 ms ticker: `(result or exception, ticks, seconds)`."""
+    import time
+    ticks = 0
+    done = asyncio.Event()
+
+    async def ticker():
+        nonlocal ticks
+        while not done.is_set():
+            await asyncio.sleep(0.005)
+            ticks += 1
+
+    task = asyncio.create_task(ticker())
+    started = time.monotonic()
+    try:
+        try:
+            outcome = await coro
+        except Exception as e:  # noqa: BLE001 — the caller asserts on it
+            outcome = e
+    finally:
+        done.set()
+        await task
+    return outcome, ticks, time.monotonic() - started
+
+
+class TestTheAnswerKeepsDockerOffTheLoop:
+    """The answer reads the agent's runtime on a thread other than the event
+    loop's (#4674), inside `RUNTIME_READ_TIMEOUT_SECONDS`. A read that never
+    returns leaves the answer prompt and the loop free; for a name some
+    runtime reserves it stores nothing and says to send again, and a name no
+    runtime reserves never waits on the read at all."""
+
+    @pytest.fixture
+    def hanging_read(self, world, monkeypatch):
+        import threading
+        release = threading.Event()
+        calls = []
+
+        def _never_returns(name):
+            calls.append(threading.current_thread())
+            release.wait(3)   # bounded, so a read made on the loop shows as a stall, not a hang
+            return "claude-code"
+
+        monkeypatch.setattr(world.sink, "read_runtime", _never_returns)
+        monkeypatch.setattr(world.sink, "RUNTIME_READ_TIMEOUT_SECONDS", 0.2)
+        yield calls
+        release.set()
+
+    def _answer(self, uid):
+        from client_portal.asks import service
+        return service.provide_credential(uid, OWNER, False, VALUE, actor_ip="127.0.0.1",
+                                          endpoint="/api/enterprise/client-portal/asks/x/credential")
+
+    def test_the_runtime_is_read_on_a_thread_that_is_not_the_loop_s(self, world, monkeypatch):
+        import threading
+        seen = []
+        real = world.sink.read_runtime
+
+        def _recording(name):
+            seen.append(threading.current_thread())
+            return real(name)
+
+        monkeypatch.setattr(world.sink, "read_runtime", _recording)
+        world.status["container"] = SimpleNamespace(labels={"trinity.agent-runtime": "claude-code"})
+        uid = _pending(world.db, "loop-runtime-thread", name="OPENAI_API_KEY")
+        loop_thread = threading.get_ident()
+        _provide(uid)
+        assert world.agent.env_text.count("OPENAI_API_KEY=") == 1
+        assert [t.ident for t in seen if t.ident == loop_thread] == []
+        assert seen and seen[0].name.startswith("docker-"), [t.name for t in seen]
+
+    def test_a_read_that_never_returns_answers_within_its_limit_and_stores_nothing(
+            self, world, hanging_read):
+        uid = _pending(world.db, "loop-runtime-hang", name="OPENAI_API_KEY")
+        outcome, ticks, elapsed = asyncio.run(_ticks_while(self._answer(uid)))
+        assert getattr(outcome, "code", None) == "runtime_unreadable", outcome
+        assert outcome.status_code == 409
+        assert elapsed < 1.5, elapsed
+        # A free loop ticks every 5 ms; a quarter of that still tells it from
+        # one a blocking read held.
+        assert ticks >= (elapsed / 0.005) / 4, f"{ticks} ticks in {elapsed:.2f} s"
+        assert hanging_read and hanging_read[0].ident != threading_main_ident()
+        assert world.agent.calls == [] and _staged(world) == 0
+        assert world.db.get_operator_queue_item(uid)["status"] == "pending"
+
+    def test_a_name_no_runtime_reserves_never_waits_on_the_read(self, world, hanging_read):
+        uid = _pending(world.db, "loop-runtime-hang-ordinary")
+        outcome, _ticks, elapsed = asyncio.run(_ticks_while(self._answer(uid)))
+        assert not isinstance(outcome, Exception), outcome
+        assert world.agent.env_text.count(f"{NAME}=") == 1
+        assert hanging_read == [] and elapsed < 1.5, elapsed
+
+    def test_a_merge_whose_runtime_read_never_returns_answers_within_its_limit(
+            self, world, hanging_read):
+        """The inject route's `mode: "merge"` takes the same path."""
+        outcome, ticks, elapsed = asyncio.run(_ticks_while(
+            world.sink.merge_env_values(AGENT, {"OPENAI_API_KEY": "sk-inert-merge-value"})))
+        assert getattr(outcome, "code", None) == "runtime_unreadable", outcome
+        assert elapsed < 1.5 and ticks >= (elapsed / 0.005) / 4, (ticks, elapsed)
+        assert world.agent.calls == []
+
+
+def threading_main_ident():
+    import threading
+    return threading.main_thread().ident
+
+
+class TestRuntimeRead:
+    """`read_runtime` is the one reading of the agent's runtime: None when the
+    container cannot be read, `ANY_RUNTIME` when what it says is ambiguous.
+    `read_runtime_off_loop` is the form every async caller uses (the raise,
+    the answer and the queue-file poller): on the Docker executor, inside a
+    budget, None when it cannot tell."""
+
+    class _Unreadable:
+        @property
+        def labels(self):
+            raise RuntimeError("inert")
+
+    @pytest.mark.parametrize("container,expected", [
+        (None, None),
+        (_Unreadable(), None),
+        (SimpleNamespace(labels={}, attrs={}), "claude-code"),
+        (SimpleNamespace(labels={"trinity.agent-runtime": "gemini-cli"}, attrs={}), "gemini-cli"),
+        (SimpleNamespace(labels={}, attrs={"Config": {"Env": ["AGENT_RUNTIME=codex"]}}), "codex"),
+        (SimpleNamespace(labels={"trinity.agent-runtime": "codex"},
+                         attrs={"Config": {"Env": ["AGENT_RUNTIME=claude-code"]}}), "*"),
+        (SimpleNamespace(labels=["not", "a", "map"], attrs={}), "*"),
+    ], ids=["no-container", "unreadable", "default", "label", "env", "disagree", "odd-labels"])
+    def test_read_runtime(self, monkeypatch, container, expected):
+        import services.credential_sink as sink
+        monkeypatch.setattr(sink, "get_agent_container", lambda name: container)
+        assert sink.read_runtime("agent-x") == expected
+
+    def test_the_read_runs_off_the_event_loop(self, monkeypatch):
+        import threading
+        import services.credential_sink as sink
+        threads = []
+
+        def _container(name):
+            threads.append(threading.current_thread())
+            return SimpleNamespace(labels={"trinity.agent-runtime": "codex"}, attrs={})
+
+        monkeypatch.setattr(sink, "get_agent_container", _container)
+        assert asyncio.run(sink.read_runtime_off_loop("agent-x")) == "codex"
+        assert threads and threads[0].ident != threading.get_ident()
+        assert threads[0].name.startswith("docker-"), threads[0].name
+
+    def test_a_read_that_cannot_tell_in_time_is_none_and_the_loop_keeps_running(
+            self, monkeypatch):
+        import threading
+        import services.credential_sink as sink
+        monkeypatch.setattr(sink, "RUNTIME_READ_TIMEOUT_SECONDS", 0.2)
+        release = threading.Event()
+
+        def _never_returns(name):
+            release.wait(3)
+            return SimpleNamespace(labels={"trinity.agent-runtime": "codex"}, attrs={})
+
+        monkeypatch.setattr(sink, "get_agent_container", _never_returns)
+        try:
+            outcome, ticks, elapsed = asyncio.run(_ticks_while(sink.read_runtime_off_loop("agent-x")))
+        finally:
+            release.set()
+        assert outcome is None
+        assert elapsed < 1.5 and ticks >= (elapsed / 0.005) / 4, (ticks, elapsed)
+
+    def test_a_read_that_raises_is_none(self, monkeypatch):
+        import services.credential_sink as sink
+
+        def _boom(name):
+            raise RuntimeError("inert")
+
+        monkeypatch.setattr(sink, "read_runtime", _boom)
+        assert asyncio.run(sink.read_runtime_off_loop("agent-x")) is None
+
+
+class TestTheOwnersOwnFill:
+    """The edition's assistant panel's credential card, not an answer to an
+    agent's ask: the platform's assistant proposes the name, a person who
+    manages the agent types the value, and the sink is called without
+    `ask_rule`. That fill keeps the rule it had
+    before the credential ask's: every name the owner stored before is stored
+    on every runtime, the runtime is never read for it, and a name the
+    platform writes for the agent is still refused."""
+
+    @pytest.fixture
+    def runtime_reads(self, world, monkeypatch):
+        reads = []
+        real = world.sink.read_runtime
+
+        def _recording(name):
+            reads.append(name)
+            return real(name)
+
+        monkeypatch.setattr(world.sink, "read_runtime", _recording)
+        world.status["container"] = SimpleNamespace(labels={"trinity.agent-runtime": "codex"},
+                                                    attrs={})
+        return reads
+
+    def _fill(self, world, name, value="inert-owner-filled-value"):
+        return asyncio.run(world.sink.set_env_value(
+            AGENT, name, value, actor_email=OWNER, ask_id="assistant",
+            endpoint="/api/enterprise/assistant/credential"))
+
+    @pytest.mark.parametrize("name", [
+        "GITHUB_TOKEN", "GH_TOKEN", "GITHUB_PAT", "GEMINI_API_KEY", "OPENAI_API_KEY",
+        "NVM_API_KEY", "DATABASE_URL",
+    ])
+    def test_every_name_the_owner_filled_before_is_stored_on_any_runtime(
+            self, world, runtime_reads, name):
+        self._fill(world, name)
+        assert world.agent.env_text.count(f"{name}=") == 1
+        assert runtime_reads == []
+
+    def test_a_name_the_platform_writes_is_still_refused(self, world, runtime_reads):
+        with pytest.raises(world.sink.CredentialSinkError) as info:
+            self._fill(world, "ANTHROPIC_API_KEY", "sk-ant-inert-value-123")
+        assert (info.value.status_code, info.value.code) == (422, "invalid_credential_name")
+        assert world.agent.calls == [] and _staged(world) == 0
+
+    def test_the_same_names_answering_an_agent_s_ask_are_refused(self, world, runtime_reads):
+        for name in ("GITHUB_TOKEN", "OPENAI_API_KEY", "DATABASE_URL"):
+            with pytest.raises(world.sink.CredentialSinkError) as info:
+                asyncio.run(world.sink.set_env_value(
+                    AGENT, name, "inert-asked-value", actor_email=OWNER, ask_id="ask-1",
+                    ask_rule=True))
+            assert info.value.code == "invalid_credential_name", name
+        assert world.agent.calls == [] and _staged(world) == 0
+
+
+def test_every_call_of_the_sink_in_this_tree_answers_an_ask():
+    """`set_env_value` without `ask_rule` is the owner's own fill, which only
+    the edition's assistant panel makes. Every call in this tree is a
+    credential ask's answer and says so, so the ask rule is never dropped by
+    leaving the argument out."""
+    calls = []
+    for path in Path(_BACKEND).rglob("*.py"):
+        rel = path.relative_to(_BACKEND)
+        if rel.parts[0] == "enterprise":
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(
+                    node.func, "id", None)) == "set_env_value":
+                passed = {k.arg: k.value for k in node.keywords}
+                calls.append((str(rel), isinstance(passed.get("ask_rule"), ast.Constant)
+                              and passed["ask_rule"].value is True))
+    assert calls, "the scan found no call"
+    assert [c for c in calls if not c[1]] == []
 
 
 class TestStagingFailsClosed:

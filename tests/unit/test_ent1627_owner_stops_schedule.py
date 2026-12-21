@@ -235,8 +235,8 @@ def test_a_creators_switch_authorized_before_a_take_over_cannot_land_after_it(cl
 
     # The live module dict, not `import db.schedules.crud`: after a test that
     # evicts `sys.modules` (test_1595) that names a module `db` does not use.
-    fired = _land_a_take_over_inside(monkeypatch, _globals_of("switch_schedule"), "utc_now_iso",
-                                     world, sid, "switch_schedule")
+    fired = _land_a_take_over_inside(monkeypatch, _globals_of("switch_schedule"),
+                                     "utc_now_iso", world, sid, "switch_schedule")
 
     resp = call(client, world, "mate", "PUT", f"/{sid}", json={"enabled": False})
 

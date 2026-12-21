@@ -17,6 +17,7 @@ from config import SECRET_KEY, ALGORITHM
 from database import db
 from redis_breaker_util import get_breaker_redis
 from utils import read_narrowing
+from utils.sign_in_token import SIGN_IN_SCOPE, looks_like_sign_in_token
 
 logger = logging.getLogger(__name__)
 
@@ -944,6 +945,14 @@ async def _resolve_platform_credential(request: Request, token: str) -> User:
         headers={"WWW-Authenticate": "Bearer"},
     )
 
+    # trinity-enterprise#1752: a sign-in token is neither a JWT nor a key. It is
+    # decided here, whole, and opens only the routes of its permissions.
+    if looks_like_sign_in_token(token):
+        from services import mcp_sign_in_gate
+        user, permissions = mcp_sign_in_gate.resolve_principal(request, token)
+        mcp_sign_in_gate.enforce_routes(request, user.username, permissions)
+        return user
+
     # Try JWT token first
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
@@ -1030,6 +1039,8 @@ async def _resolve_platform_credential(request: Request, token: str) -> User:
         if user and not user.get("suspended_at"):  # #995 — suspended users blocked here too
             # For agent-scoped keys, include the agent_name
             scope = mcp_key_info.get("scope")
+            if scope == SIGN_IN_SCOPE:  # trinity-enterprise#1752: a sign-in's, never a key's
+                raise credentials_exception
             agent_name = mcp_key_info.get("agent_name") if scope == "agent" else None
             # Connector-scoped keys: consumption-only principal fenced to one
             # agent (see _enforce_connector_scope). The key is minted by an
@@ -1369,6 +1380,10 @@ def enforce_operator_floor(request: Request, user: User) -> None:
         # A connector key serves the external consumers of one agent, as a
         # public link does, and the ent#46 fence (already applied by the
         # resolver) confines it to that agent's chat and playbook list.
+        return
+    from services import mcp_sign_in_gate
+    if mcp_sign_in_gate.is_sign_in_principal(user):
+        # trinity-enterprise#1752: likewise, the sign-in fence has already run.
         return
     if user.agent_name:
         if _is_own_runtime_route(request, user.agent_name, _AGENT_SELF_ROUTES):

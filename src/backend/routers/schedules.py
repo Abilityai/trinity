@@ -28,6 +28,7 @@ from models import (
     ScheduleEmailMeRequest,
     ScheduleResponse,
     ScheduleTakeOverRequest,
+    ScheduleTriggerRequest,
     ScheduleUpdateRequest,
     User,
     WebhookStatusResponse,
@@ -76,6 +77,7 @@ from services import schedule_result_email  # ent#1391
 from services import agent_run_state  # #4891
 from services.platform_audit_service import platform_audit_service, AuditEventType
 from utils import request_memo
+from utils.helpers import to_utc_iso
 from utils.public_url import public_base_url
 from services.schedule_validation import (
     ScheduleValidationError,
@@ -288,6 +290,13 @@ class _ScheduleView:
             owner_tier_person=self.owner_tier_person, viewer_id=self.viewer_id,
             schedule=schedule, read_fields=read_fields)
 
+    def run_now_lifts(self, schedule, agent_name: str) -> bool:
+        """Whether this viewer's Run now would have more access than the
+        schedule's own runs. Only a person at the owner tier presses Run now
+        on the page; anyone else is answered False."""
+        return self.owner_tier_person and turn_tier_service.run_now_lifts(
+            self.lookups, agent_name, schedule, self.viewer_id)
+
 
 def _is_person(current_user) -> bool:
     """`assert_person`'s rule, as a predicate: a JWT or the person's own `user`
@@ -411,6 +420,7 @@ def _schedule_response(schedule, agent_name: str, current_user: User,
             and _can_manage_webhook(schedule, agent_name, current_user, viewer_tier=view.tier)
         ),
         can_take_over=view.can_take_over(schedule, run_tier),
+        run_now_lifts=view.run_now_lifts(schedule, agent_name),
         # ent#1391: whether runs are mailed and whether to this caller; never
         # the address (a person the agent is shared with must not read it).
         email_results=getattr(schedule, "email_results_user_id", None) is not None,
@@ -1135,6 +1145,7 @@ async def trigger_schedule(
     # and rejected every request with 422 before the handler ran (#2094).
     name: OwnedAgent,
     schedule_id: str,
+    body: Optional[ScheduleTriggerRequest] = None,
     current_user: User = Depends(get_current_user),
     x_source_agent: Optional[str] = Header(None),
 ):
@@ -1160,6 +1171,24 @@ async def trigger_schedule(
     if await asyncio.to_thread(turn_tier_service.creator_lost_access, db, name, schedule) is True:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=dict(_CREATOR_LOST_ACCESS))
     _refuse_key_run_of_a_shared_persons_schedule(name, schedule, current_user)
+
+    # A run whose person would give it more access than the schedule's own runs
+    # carries that person only when a person started it from the version they
+    # reviewed (`expected_updated_at`, compared by the scheduler against the
+    # schedule it builds and dispatches the run from). The person then rides
+    # `reviewed_by_user_id`, which only a scheduler that compares the version
+    # records as the run's person. Without a reviewed version it still runs, as
+    # the schedule's own run: the caller stays on the row as attribution
+    # (email, key) and on the audit row, never as its person.
+    reviewed_at = body.expected_updated_at if body is not None else None
+    lifts = turn_tier_service.run_now_lifts(db, name, schedule, current_user.id)
+    reviewed_lift = lifts and reviewed_at is not None and _is_person(current_user)
+    # A run that carries the caller on a schedule someone else created runs the
+    # version its access was decided on: the creator's access is read live, so
+    # a later edit must not run with the access this decision gave.
+    pinned_at = reviewed_at
+    if pinned_at is None and not lifts and getattr(schedule, "owner_id", None) != current_user.id:
+        pinned_at = getattr(schedule, "updated_at", None)
 
     # #1970: the authenticated caller is in scope HERE and nowhere downstream —
     # the scheduler hop carried only the schedule id, so every manually
@@ -1206,13 +1235,17 @@ async def trigger_schedule(
 
     source_payload = {
         "chain_depth": chain_depth,
-        "source_user_id": current_user.id,
+        "source_user_id": None if lifts else current_user.id,
         "source_user_email": current_user.email,
         "source_agent_name": _source_agent,
         # #2389: the credential actually presented, never the forgeable X-MCP-Key-* headers.
         "source_mcp_key_id": getattr(current_user, "mcp_key_id", None),
         "source_mcp_key_name": getattr(current_user, "mcp_key_name", None),
     }
+    if pinned_at is not None:
+        source_payload["expected_updated_at"] = to_utc_iso(pinned_at)
+    if reviewed_lift:
+        source_payload["reviewed_by_user_id"] = current_user.id
 
     # Call dedicated scheduler service for manual trigger
     # The scheduler handles locking, activity tracking, and execution
@@ -1288,6 +1321,10 @@ async def trigger_schedule(
 
             result = response.json()
             logger.info(f"Manual trigger delegated to scheduler: {schedule_id}")
+            # Whose access the run has. A reviewed run has the caller's only
+            # when the scheduler confirms it compared the version.
+            carries_caller = not lifts or (reviewed_lift and result.get("reviewed_version") is True)
+            run_access = "caller" if carries_caller else "schedule"
 
             await platform_audit_service.log(
                 event_type=AuditEventType.EXECUTION,
@@ -1305,6 +1342,7 @@ async def trigger_schedule(
                     # started, so a trigger and its run are joinable after the
                     # fact rather than only correlatable by timestamp.
                     "execution_id": result.get("execution_id"),
+                    "run_access": run_access,
                 },
             )
 
@@ -1317,7 +1355,9 @@ async def trigger_schedule(
                 "execution_id": result.get("execution_id"),
                 "schedule_name": result.get("schedule_name"),
                 "agent_name": result.get("agent_name"),
-                "message": result.get("message", "Execution started")
+                "message": result.get("message", "Execution started"),
+                # Whose access the run has: the caller's, or the schedule's own.
+                "run_access": run_access,
             }
 
     except httpx.ConnectError:
@@ -1657,11 +1697,26 @@ async def get_schedule_executions(
     scope = viewer_row_scope(current_user, name)
     if scope is None:
         executions = db.get_schedule_executions(schedule_id, limit=limit)
-    else:
-        executions = db.get_schedule_executions(
-            schedule_id, limit=limit, source_user_id=scope,
-            include_unattributed=getattr(schedule, "owner_id", None) == scope)
-    return [ExecutionResponse(**e.model_dump()) for e in executions]
+        return [ExecutionResponse(**e.model_dump()) for e in executions]
+    executions = db.get_schedule_executions(
+        schedule_id, limit=limit, source_user_id=scope,
+        include_unattributed=getattr(schedule, "owner_id", None) == scope)
+    return [_as_listed_for_share_holder(e, scope) for e in executions]
+
+
+# Who started a run and with which credential. A run that carries no person is
+# the schedule's own run and is listed for the schedule's creator, but it may
+# still record who started it (a Run now with the schedule's own access). That
+# record is for the owner and admins: a share holder's list keeps it only on
+# their own runs.
+STARTED_BY_FIELDS = ("source_user_email", "source_agent_name", "source_mcp_key_id", "source_mcp_key_name")
+
+
+def _as_listed_for_share_holder(execution, scope: int) -> ExecutionResponse:
+    row = execution.model_dump()
+    if not row_is_viewers(scope, row.get("source_user_id")):
+        row.update(dict.fromkeys(STARTED_BY_FIELDS))
+    return ExecutionResponse(**row)
 
 
 @router.get("/{name}/executions", response_model=List[ExecutionSummary])

@@ -1352,6 +1352,9 @@ class DatabaseManager:
     def unshare_agent(self, agent_name: str, owner_username: str, share_with_email: str):
         return self._agent_ops.unshare_agent(agent_name, owner_username, share_with_email)
 
+    def unshare_agent_withdrawing_edges(self, agent_name: str, owner_username: str, share_with_email: str):
+        return self._agent_ops.unshare_agent_withdrawing_edges(agent_name, owner_username, share_with_email)
+
     def get_agent_shares(self, agent_name: str):
         return self._agent_ops.get_agent_shares(agent_name)
 
@@ -2085,9 +2088,12 @@ class DatabaseManager:
         """The running row that set that depth, for a refusal to name (#4357)."""
         return self._schedule_ops.get_deepest_running_chain_row(agent_name)
 
-    def get_running_turn_attribution(self, agent_name: str):
-        """Who each of the agent's running turns is for (trinity-enterprise#926)."""
-        return self._schedule_ops.get_running_turn_attribution(agent_name)
+    def get_running_turn_attribution(self, agent_name: str, since: Optional[str] = None):
+        """Who each of the agent's running turns is for (trinity-enterprise#926);
+        with ``since``, also the turns that ended at or after that instant."""
+        if since is None:
+            return self._schedule_ops.get_running_turn_attribution(agent_name)
+        return self._schedule_ops.get_running_turn_attribution(agent_name, since=since)
 
     def create_schedule_execution(
         self,
@@ -2285,11 +2291,13 @@ class DatabaseManager:
         instance_id: str,
         sync_paths=None,
         source_branch: str = "main",
-        source_mode: bool = False
+        source_mode: bool = False,
+        via_token_provider: bool = False,
     ):
         return self._schedule_ops.create_git_config(
             agent_name, github_repo, working_branch, instance_id, sync_paths,
-            source_branch=source_branch, source_mode=source_mode
+            source_branch=source_branch, source_mode=source_mode,
+            via_token_provider=via_token_provider,
         )
 
     def get_git_config(self, agent_name: str):

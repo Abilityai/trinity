@@ -398,6 +398,10 @@ _EXEMPT = {
         "trinity-enterprise#1437: re-checks that the PERSON who asked (the owner of "
         "the web Chat tab thread, read from that thread) can still open the agent "
         "before the platform posts its run's reply there; no requesting principal",
+    ("services/mcp_sign_in_gate.py", "enforce_routes"):
+        "trinity-enterprise#1752: runs only for a PERSON signed in from an app "
+        "(`mcp_scope` `oauth`, resolved from the sign-in and not from a key), never "
+        "an agent's key",
     ("services/turn_tier_service.py", "_user_tier"):
         "ent#926: rates the PERSON who started a turn (from the execution row), "
         "never the requesting principal, so no agent-key reach is involved",
@@ -437,6 +441,9 @@ _EXEMPT = {
         "agent; the key's own reach was already narrowed by the route's dependency",
     ("services/skill_gate_service.py", "_openable_run"):
         "takes a person's username: the operator queue calls it for person principals only, the Workspace for a platform person (#3708)",
+    ("services/agent_service/helpers.py", "shared_folder_mount_mode"):
+        "takes the username of a consumer agent's OWNER (from agent_ownership), never "
+        "a requesting principal; decides the mode of a shared-folder mount (§9.3 FR-1)",
     ("services/role_addressing.py", "agent_reach"):
         "takes an email resolved from a role — a gate's approver (ent#881) or an ask's "
         "canon-role addressee (ent#1007) — a person, never a principal; "
