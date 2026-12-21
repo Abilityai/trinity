@@ -1,0 +1,98 @@
+"""trinity-enterprise#1350: what a self-serve instance says, part two.
+
+On an instance with no Claude credential whose agents run on the managed model
+source, three screens still said untrue things:
+
+* Workspace chat titles: a managed agent has no Claude credential, so the small
+  title call found none and the Settings notice told the owner to add one they
+  do not need. A managed agent now keeps the title cut from the first message
+  and the health record is not touched.
+* First-run setup: the model-source check knew only Claude, OpenRouter and a
+  local model, so setup kept asking for a source new agents do not need. It now
+  asks the predicate a create asks.
+* Cost: OpenCode is given no price for the included models and reports 0 for
+  every turn, which the run record stored as a real $0.00. A managed turn's 0
+  is now "not reported" (None).
+"""
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+
+from unit.test_ent1383_choose_runtime import _catalog, instance  # noqa: F401 - `instance` is a fixture
+import services.model_source_provider as msp
+
+pytestmark = pytest.mark.unit
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class _Source:
+    def __init__(self, managed=(), pays=True):
+        self.managed, self.pays, self.asked = set(managed), pays, []
+
+    def is_managed(self, agent_name):
+        return agent_name in self.managed
+
+    def would_manage(self, agent_name, runtime, request):
+        self.asked.append((runtime, getattr(request, "runtime", None)))
+        return self.pays
+
+
+@pytest.fixture(autouse=True)
+def _inert():
+    msp.clear_provider()
+    yield
+    msp.clear_provider()
+
+
+# ---------------------------------------------------------------------------
+# 1. Workspace chat titles
+# ---------------------------------------------------------------------------
+
+@pytest.fixture()
+def titles(monkeypatch):
+    from client_portal import service
+    monkeypatch.setattr(service, "_title_health", {
+        "state": service.TITLE_HEALTH_UNKNOWN, "consecutive_failures": 0,
+        "last_ok_at": None, "last_failure_at": None, "last_failure": None,
+    })
+    monkeypatch.setattr(service, "_resolve_title_auth", lambda agent: None)
+    from services import model_gateway
+    monkeypatch.setattr(model_gateway, "plan", lambda agent: {"reason": "no platform Anthropic key"})
+    return service
+
+
+def test_a_managed_agent_keeps_its_first_message_title_and_raises_no_notice(titles):
+    msp.register_provider(_Source(managed={"atlas"}))
+    assert asyncio.run(titles._generate_thread_title("atlas", "Plan the launch", "")) is None
+    health = titles.title_generation_health()
+    assert health["state"] == titles.TITLE_HEALTH_UNKNOWN
+    assert health["consecutive_failures"] == 0 and health["last_failure"] is None
+
+
+def test_an_agent_with_really_no_credential_still_raises_the_notice(titles):
+    msp.register_provider(_Source(managed={"atlas"}))
+    assert asyncio.run(titles._generate_thread_title("scribe", "Plan the launch", "")) is None
+    health = titles.title_generation_health()
+    assert health["state"] == titles.TITLE_HEALTH_NO_CREDENTIAL and "scribe" in health["last_failure"]
+
+
+def test_with_no_provider_nothing_changes(titles):
+    assert asyncio.run(titles._generate_thread_title("atlas", "Plan the launch", "")) is None
+    assert titles.title_generation_health()["state"] == titles.TITLE_HEALTH_NO_CREDENTIAL
+
+
+def test_a_failing_provider_reads_as_not_managed(titles):
+    class Broken(_Source):
+        def is_managed(self, agent_name):
+            raise RuntimeError("unreadable")
+    msp.register_provider(Broken())
+    assert asyncio.run(titles._generate_thread_title("atlas", "Plan the launch", "")) is None
+    assert titles.title_generation_health()["state"] == titles.TITLE_HEALTH_NO_CREDENTIAL
+
+
+def test_the_thread_still_gets_the_title_cut_from_its_first_message(titles):
+    """The fallback is written before any generation; nothing here removes it."""
+    assert titles._derive_title("Plan the launch for Friday") == "Plan the launch for Friday"

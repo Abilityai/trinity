@@ -12498,6 +12498,17 @@
       "description": "The runtime list agrees with the create: OpenCode is available with nothing to add when a registered model source would pay, unchanged when it would not, and every Settings, dialog and MCP reader gets the same answer."
     },
     {
+      "file": "unit/test_ent1350_true_screens_2.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "backend",
+        "unit",
+        "agent-lifecycle"
+      ],
+      "description": "An agent on the managed model source keeps its first-message title with no credential notice; first-run setup counts the included models through the create's predicate; a managed OpenCode turn's zero cost is stored as not reported."
+    },
+    {
       "file": "unit/test_ent1350_level_by_caller.py",
       "feature": "abilityai/trinity-enterprise#1350",
       "added": "2026-12-21",

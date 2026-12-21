@@ -2405,6 +2405,18 @@ def _resolve_title_auth(agent_name: str) -> "model_gateway.Credential | None":
     return credential
 
 
+def _on_included_models(agent_name: str) -> bool:
+    """Does the agent run on the managed model source (trinity-enterprise#1350)?
+    A provider that cannot answer reads as no: the notice then says what it
+    said before."""
+    from services import model_source_provider
+    try:
+        return model_source_provider.is_managed(agent_name)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("portal title: model source unreadable for %s: %s", agent_name, type(e).__name__)
+        return False
+
+
 async def _generate_thread_title(agent_name: str, client_message: str, reply: str) -> str | None:
     """Ask the small model for a thread label. Returns None on ANY problem — no
     credential, non-200, timeout, malformed body, unusable text.
@@ -2417,6 +2429,13 @@ async def _generate_thread_title(agent_name: str, client_message: str, reply: st
     from services import model_gateway
 
     credential = _resolve_title_auth(agent_name)
+    if not credential and _on_included_models(agent_name):
+        # trinity-enterprise#1350: the agent runs on the models included with
+        # the instance, which need no Claude credential. The thread keeps the
+        # title cut from its first message, and no notice asks the owner for a
+        # credential the agent does not need.
+        logger.debug("portal title: %s runs on the included models — keeping derived title", agent_name)
+        return None
     if not credential:
         # The gateway's reason, not a fixed sentence: "token unreadable" and
         # "no key" call for different remedies, and the notice quotes this.
