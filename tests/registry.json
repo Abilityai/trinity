@@ -12464,6 +12464,17 @@
         "runtime"
       ],
       "description": "Real pinned OpenCode against a local stand-in for a managed model source: the key reference resolves, the level and header arrive, denied tools are not offered, a coded refusal is a typed 400 after one call, and a printed key is redacted. Skipped without the binary."
+    },
+    {
+      "file": "unit/test_ent1350_agent_key_reference.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "How a managed OpenCode agent's source key gets into OpenCode: the platform's provider block holds the one live reference and no agent-writable text becomes another; the name it reads is always in the child env and read by that provider alone; the value is in no config and no file."
     }
   ]
 }

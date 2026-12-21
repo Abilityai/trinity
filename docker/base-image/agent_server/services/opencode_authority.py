@@ -469,6 +469,7 @@ def top_layer(
     }
     if managed is not None:
         document["enabled_providers"] = sorted(managed["provider"])
+        document["disabled_providers"] = []  # a workspace value would stop every turn
         document.update(managed)
     # No turn takes workspace snapshots (trinity-enterprise#1387). OpenCode
     # hashes and stores every untracked workspace file before the first model
