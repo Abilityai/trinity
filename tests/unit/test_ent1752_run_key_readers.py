@@ -83,6 +83,7 @@ COPIES = {
     "src/backend/models.py::InternalAuditRequest.<body>",
     "src/backend/models.py::User.<body>",
     "src/backend/routers/audit_log.py::list_audit_log",
+    "src/backend/routers/schedules.py::<body>",   # STARTED_BY_FIELDS: names it to blank it on a share holder's list
     "src/backend/services/chat_execution_service.py::_dispatch_sync_immediate",
     "src/backend/services/chat_execution_service.py::build_chat_payload",
     "src/backend/services/chat_execution_service.py::create_task_execution_and_activities",
