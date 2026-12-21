@@ -133,7 +133,7 @@ export interface McpAuthContext extends Record<string, unknown> {
   // "user-scoped keys see all accessible agents" branch. Keep this union
   // exhaustive against `mcp_api_keys.scope`; anything not listed must be
   // treated as least-privileged, never as `user`.
-  scope: "user" | "agent" | "system" | "connector" | "portal_delegate" | "anonymous" | "ops" | "ops_write";
+  scope: "user" | "agent" | "system" | "connector" | "portal_delegate" | "anonymous" | "ops" | "ops_write" | "oauth";
   // Populated for EVERY key scope, and it is the key OWNER's role: an
   // agent-scoped key owned by an admin has `userRole === "admin"`. Never read
   // it without first checking the scope allowlist.
