@@ -186,6 +186,21 @@ def test_the_instance_default_applies_to_an_agent_made_create(monkeypatch, field
     assert seen == ["staged", "mcp_key", "env"]
 
 
+@pytest.mark.parametrize("fields,warmed", [({}, 1), ({"ephemeral": {"max_executions": 1}}, 0)])
+def test_a_create_warms_the_derived_default_once_and_a_ghost_does_not(monkeypatch, fields, warmed):
+    """trinity-enterprise#1350: the provider may have to fetch its answer."""
+    mod, _seen = _wire(monkeypatch)
+    calls = []
+
+    async def _warm():
+        calls.append(1)
+
+    monkeypatch.setattr(mod.runtime_catalog, "warm_derived_default", _warm)
+    with pytest.raises(_Stop):
+        asyncio.run(mod.create_agent_internal(_config(**fields), _person()))
+    assert len(calls) == warmed
+
+
 def test_no_provider_an_agent_naming_the_source_is_still_refused(monkeypatch):
     """The rule is the caller's, not the provider's: refused with or without one."""
     mod, seen = _wire(monkeypatch)

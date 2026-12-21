@@ -4886,6 +4886,10 @@ async def create_agent_internal(
     # refused here, before any side effect — never a success that drops them.
     _check_custom_instructions(config)
 
+    # trinity-enterprise#1350: a ghost never takes the derived default.
+    if not config.ephemeral:
+        await runtime_catalog.warm_derived_default()
+
     # trinity-enterprise#591: the template-source bound — the choke point every
     # creation path shares (fork, copy, clone, system-deploy members). Before the
     # ghost pre-gates, which spend a per-parent spawn-rate token.

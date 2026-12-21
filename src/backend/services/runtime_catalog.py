@@ -12,6 +12,7 @@ expected to supply the credential (the request or the instance default chose
 it). A template that declares its own runtime carries its own credentials, so
 its create is left as it was.
 """
+import asyncio
 import logging
 from typing import Callable, Dict, List, Optional
 
@@ -90,6 +91,14 @@ def _derived_default() -> Optional[str]:
     except Exception as e:  # noqa: BLE001 — an unreadable answer is no answer, never a 500
         logger.warning("[runtime_catalog] default runtime provider failed: %s", type(e).__name__)
         return None
+
+
+async def warm_derived_default() -> None:
+    """Ask the registered provider off the event loop, so a create's own
+    synchronous reads find an answer it may have had to fetch
+    (trinity-enterprise#1350). Nothing is asked with no provider."""
+    if _default_runtime_provider is not None:
+        await asyncio.to_thread(_derived_default)
 
 
 def get_default_runtime(*, derived: bool = True) -> str:

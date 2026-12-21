@@ -72,6 +72,23 @@ def test_no_answer_an_unknown_one_or_a_failure_leaves_the_public_default(monkeyp
     assert real_catalog.get_default_runtime() == "claude-code"
 
 
+@pytest.mark.asyncio
+async def test_a_create_asks_the_provider_off_the_event_loop_first(monkeypatch):
+    import threading
+
+    asked = []
+    await real_catalog.warm_derived_default()  # no provider: nothing to ask
+    real_catalog.register_default_runtime_provider(lambda: asked.append(threading.current_thread()))
+    await real_catalog.warm_derived_default()
+    assert len(asked) == 1 and asked[0] is not threading.current_thread()
+
+    def _boom():
+        raise RuntimeError("away")
+
+    real_catalog.register_default_runtime_provider(_boom)
+    await real_catalog.warm_derived_default()  # never fails a create
+
+
 def test_a_create_naming_no_runtime_takes_the_derived_default(monkeypatch):
     _stored(monkeypatch, None)
     real_catalog.register_default_runtime_provider(lambda: "opencode")
