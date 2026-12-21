@@ -115,7 +115,11 @@ from ._runtime_config import (
 )
 from .activity_tracking import complete_tool_execution, start_tool_execution
 from .agents_md_mirror import refresh_agents_md
-from .error_classifier import _model_rejection_detail
+from .error_classifier import (
+    _model_rejection_detail,
+    model_source_error_refusal,
+    model_source_refusal_detail,
+)
 from . import execution_env
 from .execution_env import build_execution_env, refused_env_names
 from .opencode_authority import (
@@ -1107,6 +1111,8 @@ class _OpenCodeParseState:
     step_tool_uses: int = 0
     error_name: Optional[str] = None
     error_status: Optional[int] = None
+    # trinity-enterprise#1350: the managed model source's own refusal.
+    source_refusal: Optional[Dict[str, object]] = None
 
     def current_step(self) -> List[str]:
         if not self.step_texts:
@@ -1333,6 +1339,7 @@ def _process_opencode_event(event: dict, state: _OpenCodeParseState) -> None:
         status = data.get("statusCode")
         if isinstance(status, int):
             state.error_status = status
+        state.source_refusal = model_source_error_refusal(data) or state.source_refusal
         message = data.get("message") or event.get("message") or error or "OpenCode error"
         state.metadata.error_message = (
             message if isinstance(message, str) else json.dumps(message, default=str)
@@ -2121,6 +2128,18 @@ class OpenCodeRuntime(AgentRuntime):
                         "which carries the turn's tool limits, so the turn was stopped."
                     ),
                 )
+
+            if state.source_refusal is not None and (
+                return_code != 0 or finalize_response(state)[1] in _FAILED_FINALS
+            ):
+                # trinity-enterprise#1350: outranks the rate-limit and auth
+                # reading below, as on Claude Code (trinity-enterprise#1597).
+                logger.error(
+                    "[OpenCode] Model source refused the call: status=%s code=%s",
+                    state.source_refusal.get("source_status"), state.source_refusal.get("source_code"),
+                )
+                raise HTTPException(
+                    status_code=400, detail=model_source_refusal_detail(state.source_refusal))
 
             if return_code != 0:
                 status_code, detail = classify_opencode_failure(
