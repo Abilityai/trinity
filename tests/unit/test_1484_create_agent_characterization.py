@@ -466,6 +466,24 @@ async def test_case1_local_template_happy_path(crud_env):
 
 
 @pytest.mark.asyncio
+async def test_create_builds_consume_mounts_with_the_creators_authority(crud_env, monkeypatch):
+    """core-agent.md §9.3 FR-1: the ownership row is written after the container
+    is built, so `create_agent_internal` hands the creator to the mount rule."""
+    from types import SimpleNamespace
+    crud, ctx = crud_env
+    ctx["db"].get_shared_folder_config.return_value = SimpleNamespace(
+        expose_enabled=False, consume_enabled=True)
+    asked = []
+    monkeypatch.setattr(crud, "consumed_shared_folders",
+                        lambda name, owner=None: asked.append((name, owner)) or [])
+    await crud.create_agent_internal(
+        _local_config("loc-consumer"), _user(username="the-creator"), None)
+
+    assert asked == [("loc-consumer", "the-creator")]
+    _agent_run_kwargs(ctx)  # the agent container was built after the mounts
+
+
+@pytest.mark.asyncio
 async def test_create_sets_unless_stopped_restart_policy(crud_env):
     """#2541 — every user agent is born with restart_policy=unless-stopped, so
     it survives a host reboot / daemon restart / non-graceful exit, exactly like
