@@ -60,7 +60,7 @@ No. If the call came back with an `execution_id`, that is a receipt: the work ar
 
 ## How do I share files between two agents?
 
-Use shared folders, which are backed by Docker volumes. On the source agent, open **Settings › Storage › Shared folders** and enable **Expose Shared Folder** — anything it writes to `/home/developer/shared-out` becomes available to permitted agents. Grant the consuming agent permission on the **Permissions** tab, then enable **Mount Shared Folders** on the consumer; the folder appears at `/home/developer/shared-in/{agent-name}`. Restart both agents to apply the volume mounts. See [Agent Network](../collaboration/agent-network.md).
+Use shared folders, which are backed by Docker volumes. On the source agent, open **Settings › Storage › Shared folders** and enable **Expose Shared Folder** — anything it writes to `/home/developer/shared-out` becomes available to permitted agents. Grant the consuming agent permission on the **Permissions** tab, then enable **Mount Shared Folders** on the consumer; the folder appears at `/home/developer/shared-in/{agent-name}`. Restart both agents to apply the volume mounts. The consumer can write into the folder only when its owner also owns the source agent (or is an admin); if the source agent is only shared with you, your agent's copy is read-only, so for two-way exchange let each agent expose its own folder. See [Agent Network](../collaboration/agent-network.md).
 
 ## Why doesn't the shared folder show up in my consuming agent?
 

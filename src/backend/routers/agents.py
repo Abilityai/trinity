@@ -841,34 +841,40 @@ async def delete_agent_endpoint(agent_name: str, request: Request, current_user:
     # cleanup — exactly what the ephemeral branch above already does for the same
     # "live row, no container" residue. An already-soft-deleted agent still 404s:
     # it is deleted, and `is_agent_live` is False for it.
-    container = get_agent_container(agent_name)
-    if not container and not db.is_agent_live(agent_name):
-        raise HTTPException(status_code=404, detail="Agent not found")
+    #
+    # core-agent.md §9.3 FR-4: the shared-folder sweep is held off this agent
+    # from before the container is read until it is removed, so a platform
+    # rebuild never brings the agent back.
+    from services.shared_folder_mount_sweep import hold_for_person_action
+    async with hold_for_person_action(agent_name):
+        container = get_agent_container(agent_name)
+        if not container and not db.is_agent_live(agent_name):
+            raise HTTPException(status_code=404, detail="Agent not found")
 
-    # Issue #834 Phase 1a: agent delete is now a SOFT-delete. We stop +
-    # remove the container (Docker containers are ephemeral by design
-    # per the issue), and mark `agent_ownership.deleted_at`. Everything
-    # else — workspace/shared/public volumes, schedules, chat history,
-    # sharing, permissions, MCP key, credentials, avatars — is
-    # preserved until the retention sweep in cleanup_service.py runs
-    # `purge_agent_ownership()` after `agent_soft_delete_retention_days`
-    # (default 180). At that point the #816 cascade_delete primitive
-    # tears down all the child rows and on-disk artifacts in one shot.
+        # Issue #834 Phase 1a: agent delete is now a SOFT-delete. We stop +
+        # remove the container (Docker containers are ephemeral by design
+        # per the issue), and mark `agent_ownership.deleted_at`. Everything
+        # else — workspace/shared/public volumes, schedules, chat history,
+        # sharing, permissions, MCP key, credentials, avatars — is
+        # preserved until the retention sweep in cleanup_service.py runs
+        # `purge_agent_ownership()` after `agent_soft_delete_retention_days`
+        # (default 180). At that point the #816 cascade_delete primitive
+        # tears down all the child rows and on-disk artifacts in one shot.
 
-    if container:
-        try:
-            await container_stop(container)
-            await container_remove(container)
-        except Exception as e:
-            logger.warning(f"Error stopping/removing container: {e}")
-    else:
-        # Nothing to tear down. Everything below — soft-delete, queue cancel,
-        # Redis keyspace clearing, name reservation — keys off the agent NAME,
-        # so the delete completes normally without a container (#1747).
-        logger.info(
-            f"Deleting {agent_name} with no container present (#1747) — "
-            "proceeding with the ownership-row delete"
-        )
+        if container:
+            try:
+                await container_stop(container)
+                await container_remove(container)
+            except Exception as e:
+                logger.warning(f"Error stopping/removing container: {e}")
+        else:
+            # Nothing to tear down. Everything below — soft-delete, queue cancel,
+            # Redis keyspace clearing, name reservation — keys off the agent NAME,
+            # so the delete completes normally without a container (#1747).
+            logger.info(
+                f"Deleting {agent_name} with no container present (#1747) — "
+                "proceeding with the ownership-row delete"
+            )
 
     # BACKLOG-001: in-flight queued tasks can't be recovered (the
     # container is gone), so cancel them now rather than waiting for
@@ -1050,48 +1056,53 @@ async def stop_agent_endpoint(agent_name: AuthorizedAgentByName, request: Reques
     # trinity-enterprise#69 Part 2: agent-scoped callers manage only agents
     # they spawned (interim until #948 capability tokens).
     enforce_agent_spawn_scope(current_user, agent_name)
-    container = get_agent_container(agent_name)
-    if not container:
-        raise HTTPException(status_code=404, detail="Agent not found")
+    # core-agent.md §9.3 FR-4: the shared-folder sweep is held off this agent
+    # from before the container is read until the stop ends, so a platform
+    # rebuild never undoes it.
+    from services.shared_folder_mount_sweep import hold_for_person_action
+    async with hold_for_person_action(agent_name):
+        container = get_agent_container(agent_name)
+        if not container:
+            raise HTTPException(status_code=404, detail="Agent not found")
 
-    try:
-        await container_stop(container)
-        invalidate_context_stats_cache()  # PERF-269
+        try:
+            await container_stop(container)
+            invalidate_context_stats_cache()  # PERF-269
 
-        # SEC-001: audit after container_stop returns cleanly.
-        await platform_audit_service.log(
-            event_type=AuditEventType.AGENT_LIFECYCLE,
-            event_action="stop",
-            source="api",
-            actor_user=current_user,
-            actor_ip=request.client.host if request.client else None,
-            target_type="agent",
-            target_id=agent_name,
-            endpoint=request.scope["path"],
-        )
+            # SEC-001: audit after container_stop returns cleanly.
+            await platform_audit_service.log(
+                event_type=AuditEventType.AGENT_LIFECYCLE,
+                event_action="stop",
+                source="api",
+                actor_user=current_user,
+                actor_ip=request.client.host if request.client else None,
+                target_type="agent",
+                target_id=agent_name,
+                endpoint=request.scope["path"],
+            )
 
-        event = {
-            "event": "agent_stopped",
-            "type": "agent_stopped",  # Normalized type field for filtering
-            "name": agent_name,
-            "data": {"name": agent_name}
-        }
-        if manager:
-            await manager.broadcast(json.dumps(event))
-        # Also broadcast to filtered manager (Trinity Connect /ws/events)
-        if filtered_manager:
-            await filtered_manager.broadcast_filtered(event)
+            event = {
+                "event": "agent_stopped",
+                "type": "agent_stopped",  # Normalized type field for filtering
+                "name": agent_name,
+                "data": {"name": agent_name}
+            }
+            if manager:
+                await manager.broadcast(json.dumps(event))
+            # Also broadcast to filtered manager (Trinity Connect /ws/events)
+            if filtered_manager:
+                await filtered_manager.broadcast_filtered(event)
 
-        return {"message": f"Agent {agent_name} stopped"}
-    except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            # py/stack-trace-exposure (#1917, the PR #1912 pattern).
-            detail=(
-                f"Failed to stop agent "
-                f"({e.__class__.__name__} — details in backend logs)"
-            ),
-        )
+            return {"message": f"Agent {agent_name} stopped"}
+        except Exception as e:
+            raise HTTPException(
+                status_code=500,
+                # py/stack-trace-exposure (#1917, the PR #1912 pattern).
+                detail=(
+                    f"Failed to stop agent "
+                    f"({e.__class__.__name__} — details in backend logs)"
+                ),
+            )
 
 
 # ============================================================================

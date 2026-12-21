@@ -51,8 +51,10 @@ from typing import Any, Dict, List, Optional, Tuple
 from database import db
 from db.agents import SYSTEM_AGENT_NAME
 from db.peer_skill_grants import IN_CONTAINER_ENDPOINT
+from db.schedules.executions import ExecutionRequester
 from services import rate_limiter
 from services.skill_gate_errors import SkillGateRefused
+from utils.sign_in_token import is_sign_in_grant
 from utils.skill_invocation import find_gated_invocations
 
 logger = logging.getLogger(__name__)
@@ -110,8 +112,9 @@ def _peer(agent_name: str, caller: Optional[str]) -> Optional[str]:
 def requesting_agent(*, source_agent: Optional[str], key_id: Optional[str]) -> Optional[str]:
     """The agent that made a request: the agent of an AGENT-scoped key first,
     else `source_agent` (the resolved `X-Source-Agent`, or an event's vouched
-    emitter). Raises on an unreadable key table."""
-    if key_id:
+    emitter). A sign-in grant is a person's, not an agent's key, so it is never
+    looked up. Raises on an unreadable key table."""
+    if key_id and not is_sign_in_grant(key_id):
         owner = db.get_agent_name_for_agent_key(key_id)
         if owner:
             return owner
@@ -195,16 +198,16 @@ async def enforce(agent_name: str, *, requester, request_text: Optional[str],
 # In-container: the skill a peer's run actually loads (trinity-enterprise#925)
 # ---------------------------------------------------------------------------
 
-def run_requester(agent_name: str, row: Optional[tuple]) -> Optional[str]:
+def run_requester(agent_name: str, row: Optional[ExecutionRequester]) -> Optional[str]:
     """The peer a run of `agent_name` is for, from its row
-    (`db.get_execution_requester`: agent, status, source agent, key id), or
-    None. The row must be this agent's, in ANY status: a restriction must
+    (`db.get_execution_requester`), or None. The row must be this agent's, in ANY status: a restriction must
     outlive the run (a turn the reaper marked failed may still be running),
     unlike a gate clearance. An unknown id and another agent's run read alike:
     one row read, nothing more. Raises on an unreadable key table."""
-    if not row or row[0] != agent_name:
+    if not row or row.agent_name != agent_name:
         return None
-    return _peer(agent_name, requesting_agent(source_agent=row[2], key_id=row[3]))
+    return _peer(agent_name, requesting_agent(source_agent=row.source_agent_name,
+                                              key_id=row.source_mcp_key_id))
 
 
 def check_load(agent_name: str, caller: str, *, names: List[str], invoked: Optional[str],

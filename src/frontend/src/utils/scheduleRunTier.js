@@ -26,12 +26,24 @@ export function runTierView (schedule) {
 }
 
 /**
- * An owner-tier person's "Run now" on a shared person's schedule runs once
- * with THEIR access, not the schedule's. Only that case is warned about; a
- * share holder's own run has their own (shared) access.
+ * An owner-tier person's "Run now" on a schedule whose runs have another
+ * person's access runs once with THEIR access, and only from a version they
+ * reviewed. The read says when (`run_now_lifts`); a read without the field
+ * falls back to the shared-person rating. A share holder never presses it.
  */
 export function warnsOnRunNow (schedule, ownerTier) {
-  return Boolean(ownerTier) && schedule?.runs_as === SHARED_PERSON
+  if (!ownerTier) return false
+  if (typeof schedule?.run_now_lifts === 'boolean') return schedule.run_now_lifts
+  return schedule?.runs_as === SHARED_PERSON
+}
+
+/**
+ * The Run now request for the version `snapshot` (the schedule read the
+ * person reviewed). The server runs it with their access only while the
+ * schedule is still this version.
+ */
+export function runNowBody (snapshot) {
+  return { expected_updated_at: snapshot.updated_at }
 }
 
 const normEmail = (v) => String(v ?? '').trim().toLowerCase()
@@ -94,6 +106,16 @@ const lookup = (table, key) => (typeof key === 'string' && Object.prototype.hasO
 /** A take-over refusal in user words; an unknown code reads `fallback`. */
 export function takeOverRefusalText (code, fallback) {
   return lookup(REFUSALS, code) || fallback
+}
+
+const RUN_NOW_REFUSALS = {
+  schedule_changed_since_review:
+    'This schedule changed after you opened this review, so nothing was run. The current version is shown now: review it before you run it.',
+}
+
+/** A Run now refusal in user words; an unknown code reads `fallback`. */
+export function runNowRefusalText (code, fallback) {
+  return lookup(RUN_NOW_REFUSALS, code) || fallback
 }
 
 /**

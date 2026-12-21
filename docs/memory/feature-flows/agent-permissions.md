@@ -6,6 +6,7 @@
 
 | Date | Changes |
 |------|---------|
+| 2026-12-16 | Ending a share withdraws the edges from that person's agents to the agent (core-agent.md §9.3 FR-3); see [Agent Lifecycle Integration → Share Removal](#share-removal). |
 | 2026-12-05 | trinity#4984: three more readers apply the owner bound. `GET /api/agents/permissions-edges` adds `owner_has_access` to each edge whose source the caller may manage; subscription rows carry `permission_block_reason` (agent-event-subscriptions.md); system apply refuses a new unusable edge and reports a stored one (system-manifest.md). |
 | 2026-12-05 | trinity#4577: an edge is usable only while the source's owner can open the target. PUT/POST refuse a NEW target that does not exist or that the owner cannot open (stored ones are kept on PUT); the read adds `owner_has_access` per row for a caller who may manage the agent; `/reach` applies the owner bound and answers only the agent's own key or a manager; the MCP refusal names both causes. The Permissions tab disables an unusable row with the reason and flags a stored one. |
 | 2026-10-15 | abilityai/trinity-enterprise#662: what an edge EXPOSES — a peer may invoke the callee's declared skills; a library-assigned one (individual or set-propagated) needs a per-skill grant. New section below. |
@@ -40,7 +41,8 @@ When an agent is created, it starts with **NO permissions** to communicate with 
 2. **Permitted list**: Agent can only communicate with agents in its permission list
 3. **Explicit grant required**: All permissions must be explicitly granted by owner
 4. **Unidirectional**: Permissions are directional (A->B does not imply B->A)
-5. **Owner bound (trinity#4577)**: an edge A->B has an effect only while A's owner can open B — the rule the backend gate and an agent key's fleet view always applied. `db.owner_can_use_edge(source, target, owner_username=None)` (and `owner_usable_targets` for a batch, a fixed number of queries) is the one answer: itself → yes; no live ownership row for the target → no; otherwise `can_user_access_agent(owner, target)` with the source's recorded owner; any read error → no. Every reader applies it: `/reach`, shared folders, event subscriptions, metric eligibility, the peer-skill warning, the prompt's collaborators line, and the Permissions tab. The row is never deleted. A shared-folder mount already on the source's container is not torn down live: the folder status reports `restart_required` and the next start removes it, so every text about a stored edge with no effect (the tab's flagged row, `get_agent_permissions`) adds that a shared folder already mounted from the target stays until the source restarts.
+5. **Owner bound (trinity#4577)**: an edge A->B has an effect only while A's owner can open B — the rule the backend gate and an agent key's fleet view always applied. `db.owner_can_use_edge(source, target, owner_username=None)` (and `owner_usable_targets` for a batch, a fixed number of queries) is the one answer: itself → yes; no live ownership row for the target → no; otherwise `can_user_access_agent(owner, target)` with the source's recorded owner; any read error → no. Every reader applies it: `/reach`, shared folders, event subscriptions, metric eligibility, the peer-skill warning, the prompt's collaborators line, and the Permissions tab. The bound never deletes the row (ending a share does, item 6), so a stored edge with no effect is one whose owner lost access another way (a demotion, an ownership change, an email change). A shared-folder mount already on the source's container is not torn down live for such an edge: the folder status reports `restart_required` and the next start removes it, so every text about a stored edge with no effect (the tab's flagged row, `get_agent_permissions`) adds that a shared folder already mounted from the target stays until the source restarts.
+6. **An edge granted on a share ends with it**: removing a person's share on agent A removes every edge from that person's agents to A (see Share Removal below)
 
 ## Entry Points
 
@@ -584,6 +586,12 @@ except Exception as e:
 ```
 
 > **Note**: As of 2026-02-19, `grant_default_permissions()` returns 0 (restrictive default). The call is kept for API compatibility. Owners must configure permissions via the UI.
+
+### Share Removal
+
+**File**: `src/backend/db/agent_settings/sharing.py` (`unshare_agent_withdrawing_edges`)
+
+A person who holds a share on agent A may grant their own agent B the edge B → A (the edge needs owner on B and access on A). When the share is removed — `DELETE /api/agents/{name}/share/{email}` or `POST /api/agents/{name}/clients/revoke` — the same transaction deletes every edge `X → A` whose source X that account owns (soft-deleted agents included), with the per-skill grants on those edges, unless the account still opens A (its owner, or an admin). The routes' audit rows carry `withdrawn_edges`. Every reader of the edge then answers no (calls, `/reach`, event delivery, metric reads, shared-folder mounts), and a running consumer of A's shared folder is rebuilt without the mount at its first idle moment (`agent-shared-folders.md` → Permission Integration). Sharing A again does not restore the edges. `db.unshare_agent` keeps its boolean answer and withdraws too.
 
 ### Agent Deletion
 
