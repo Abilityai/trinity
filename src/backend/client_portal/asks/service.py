@@ -335,6 +335,9 @@ def _project(item: dict, *, viewer_email: Optional[str] = None,
         resume_requested=resume_requested,
         sync=_coarse_sync(item),
         approval_run=_approval_run(item, viewer_email, is_platform),
+        # trinity-enterprise#1749: what this viewer may not answer and why —
+        # per viewer, so nobody else reads it.
+        not_approvable=ask_service.withheld_answer(item, viewer_email),
         aging=bool(is_aged(item)),
         decided_by_options=ask_service.decided_by_options(item),
         gate=skill_gate_service.card_view(
@@ -950,7 +953,7 @@ async def provide_credential(item_id: str, email: str, is_platform: bool, value:
         await credential_sink.set_env_value(
             agent, name, value, actor_email=email, ask_id=item_id,
             actor_ip=actor_ip, endpoint=endpoint, request_id=request_id,
-            destination=destination)
+            destination=destination, ask_rule=True)
     except credential_sink.CredentialSinkError as e:
         raise AskError(e.status_code, e.code, e.message, dict(e.data))
 
