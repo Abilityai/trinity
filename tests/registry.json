@@ -12398,6 +12398,17 @@
         "runtime"
       ],
       "description": "Agent server: an OpenCode agent on a managed model source runs on one provider built from the container baseline; the key is a reference in both config layers and never its value; an incomplete source refuses the turn by name."
+    },
+    {
+      "file": "unit/test_ent1350_agent_level.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "Agent server: a managed OpenCode agent takes its level as a bare name and refuses every provider/model id before a process starts; the model endpoint offers the levels; an unmanaged agent keeps the provider/model rule."
     }
   ]
 }

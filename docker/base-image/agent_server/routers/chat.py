@@ -412,6 +412,8 @@ def _model_surface(runtime: str) -> dict:
             "validate": lambda m: None if (m and not m.startswith("-"))
             else f"Invalid Codex model: {m!r}. Expected an OpenAI model id.",
         }
+    if runtime == "opencode" and execution_env.model_source_managed():
+        return _managed_opencode_surface()
     if runtime == "opencode":
         return {
             "available_models": _opencode_available_models(),
@@ -430,6 +432,34 @@ def _model_surface(runtime: str) -> dict:
                   "sonnet[1m]", "opus[1m]", "haiku[1m]", "fable[1m]"]
             or m.startswith("claude-")
         ) else f"Invalid Claude model: {m}. Use aliases (sonnet, opus, haiku, fable) or full model names.",
+    }
+
+
+def _managed_opencode_surface() -> dict:
+    """The levels of a managed model source (trinity-enterprise#1350)."""
+    from ..services.opencode_provider import OpenCodeProviderConfigError
+    from ..services.opencode_runtime import (
+        OpenCodeModelShapeError,
+        current_managed_source,
+        managed_turn_model,
+    )
+
+    def refused(model: str):
+        try:
+            managed_turn_model(current_managed_source(), model)
+        except (OpenCodeModelShapeError, OpenCodeProviderConfigError) as exc:
+            return str(exc)
+        return None
+
+    try:
+        levels = list(current_managed_source().models)
+    except OpenCodeProviderConfigError as exc:
+        logger.warning("[OpenCode] available_models: %s", exc)
+        levels = []
+    return {
+        "available_models": levels,
+        "note": "This agent runs on a managed model source. Listed: the levels it offers.",
+        "validate": refused,
     }
 
 

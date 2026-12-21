@@ -357,10 +357,16 @@ def current_managed_source() -> Optional[ManagedSource]:
 
 
 def managed_turn_model(source: ManagedSource, model: Optional[str]) -> str:
-    """The ``-m`` value of a managed turn."""
-    if not model or model == source.model:
-        return f"{MANAGED_PROVIDER_ID}/{source.model}"
-    return validate_provider_model(model)
+    """The ``-m`` value of a managed turn: the platform sends the bare level (or
+    nothing, for the agent's own) and it gets its provider here. A
+    ``provider/model`` id is refused, whatever provider it names."""
+    level = (model or source.model).strip()
+    if level not in source.models:
+        raise OpenCodeModelShapeError(
+            f"This agent runs on a managed model source, which does not take the model {model!r}. "
+            f"Use one of: {', '.join(source.models)}."
+        )
+    return f"{MANAGED_PROVIDER_ID}/{level}"
 
 
 # ---------------------------------------------------------------------------
@@ -2330,6 +2336,12 @@ class OpenCodeRuntime(AgentRuntime):
             return response, log, metadata, raw
 
         # -- continuity hygiene (claude_code.py:796-814 pattern) --
+        if model and execution_env.model_source_managed():
+            # trinity-enterprise#1350: refused before it is kept for the turns after.
+            try:
+                managed_turn_model(current_managed_source(), model)
+            except (OpenCodeModelShapeError, OpenCodeProviderConfigError) as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
         if model:
             agent_state.current_model = model
         # Abilityai/lilu#652: a turn with nothing resolved used to hand `None`
