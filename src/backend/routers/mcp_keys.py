@@ -21,7 +21,7 @@ from dependencies import (
     require_interactive,
     require_person,
 )
-from services import live_connections, mcp_sign_in_gate
+from services import live_connections, mcp_sign_in_gate, mcp_tool_list
 from services.platform_audit_service import platform_audit_service, AuditEventType
 from utils.sign_in_token import looks_like_sign_in_token
 
@@ -326,7 +326,7 @@ async def validate_mcp_api_key_http_endpoint(request: Request):
     if not result:
         raise HTTPException(status_code=401, detail="Invalid or inactive API key")
 
-    return {
+    answer = {
         "valid": True,
         "key_id": result.get("key_id"),  # MCP API key ID (AUDIT-001)
         "user_id": result.get("user_id"),
@@ -336,3 +336,9 @@ async def validate_mcp_api_key_http_endpoint(request: Request):
         "scope": result.get("scope", "user"),  # 'user' or 'agent'
         "user_role": result.get("user_role", "user"),
     }
+    # trinity-enterprise#1859: an OpenCode agent's own key is shown the core
+    # tool list and the finder, with the tools it is denied.
+    marked = mcp_tool_list.tool_list_for(answer["scope"], answer["agent_name"])
+    if marked:
+        answer.update(marked)
+    return answer
