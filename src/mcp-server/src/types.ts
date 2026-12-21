@@ -606,7 +606,7 @@ export interface SubscriptionWithAgents extends Subscription {
 
 export interface AgentAuthStatus {
   agent_name: string;
-  auth_mode: "subscription" | "api_key" | "not_configured";
+  auth_mode: "subscription" | "managed" | "api_key" | "not_configured";
   subscription_name?: string;
   subscription_id?: string;
   has_api_key: boolean;
