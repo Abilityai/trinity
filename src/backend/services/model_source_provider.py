@@ -22,11 +22,13 @@ Protocol (all sync and DB-only: nothing here may touch the network, because
 
     provider.is_managed(agent_name) -> bool
 
-    provider.resolve_model(agent_name, requested, *, stored) -> Optional[str]
+    provider.resolve_model(agent_name, requested, *, stored, owner_tier) -> Optional[str]
         The model a turn of a managed agent runs on, or None when the agent is
         not on the source. ``stored`` is True for a value read from a saved pin
         (a schedule, loop, reminder or the agent's default) and False for a
-        value named on an interactive request. Raises
+        value named on an interactive request. ``owner_tier`` says whether the
+        person naming it is the agent's owner or an admin: a value dearer than
+        the agent's own is theirs alone to name for one turn. Raises
         ``model_catalog.InvalidModelError`` with a sentence for a person when
         the source refuses the value.
 
@@ -75,7 +77,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Dict, Optional, Protocol
+from typing import Callable, Dict, Optional, Protocol
 
 logger = logging.getLogger(__name__)
 
@@ -132,7 +134,7 @@ class ModelSourceProvider(Protocol):
     def is_managed(self, agent_name: str) -> bool: ...
 
     def resolve_model(
-        self, agent_name: str, requested: Optional[str], *, stored: bool
+        self, agent_name: str, requested: Optional[str], *, stored: bool, owner_tier: bool
     ) -> Optional[str]: ...
 
     def on_other_choice(self, agent_name: str) -> None: ...
@@ -385,14 +387,15 @@ def _shown(value: str) -> str:
     return value if len(value) <= 64 else value[:64] + "…"
 
 
-def _resolve(agent_name: str, requested: Optional[str], *, stored: bool) -> Optional[str]:
+def _resolve(agent_name: str, requested: Optional[str], *, stored: bool,
+             owner_tier: bool = False) -> Optional[str]:
     """The provider's answer for an agent on the source. ``InvalidModelError``
     passes through; any other failure is logged and refused in a sentence: a
     held key row decides (ruling 5, 2026-12-17), never today's path."""
     from services.model_catalog import InvalidModelError
 
     try:
-        return _provider.resolve_model(agent_name, requested, stored=stored)
+        return _provider.resolve_model(agent_name, requested, stored=stored, owner_tier=owner_tier)
     except InvalidModelError:
         raise
     except Exception as e:  # noqa: BLE001
@@ -402,7 +405,19 @@ def _resolve(agent_name: str, requested: Optional[str], *, stored: bool) -> Opti
             "The model source could not be read for this agent. Try again later.") from None
 
 
-def validate_dispatch(agent_name: str, raw: Optional[str], runtime: Optional[str]) -> Optional[str]:
+def _is_owner_tier(owner_tier: Optional[Callable[[], bool]]) -> bool:
+    """Fails closed: a caller not named, or a tier that cannot be read, is not
+    the owner's."""
+    try:
+        return owner_tier is not None and owner_tier() is True
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[model_source_provider] the caller's tier could not be read: %s",
+                       type(e).__name__)
+        return False
+
+
+def validate_dispatch(agent_name: str, raw: Optional[str], runtime: Optional[str], *,
+                      owner_tier: Optional[Callable[[], bool]] = None) -> Optional[str]:
     """The dispatch gate for a model named on an interactive request.
 
     With no provider, or for an agent not on the source, this is exactly
@@ -410,13 +425,20 @@ def validate_dispatch(agent_name: str, raw: Optional[str], runtime: Optional[str
     provider answers every value, blank included (ruling 5, 2026-12-17): a
     level, or ``InvalidModelError`` with its sentence — a failing provider
     refuses too.
+
+    ``owner_tier`` answers whether the caller is the agent's owner or an admin
+    as a person. The provider refuses anyone else a level dearer than the
+    agent's own. Asked only for an agent on the source and a named value, so
+    every other turn does no extra read.
     """
     from services.model_catalog import validate_dispatch_model
 
     if not is_managed(agent_name, runtime):
         return validate_dispatch_model(raw, runtime=runtime)
     model = (raw or "").strip() or None
-    return _resolve(agent_name, _shown(model) if model else None, stored=False)
+    if not model:
+        return _resolve(agent_name, None, stored=False)
+    return _resolve(agent_name, _shown(model), stored=False, owner_tier=_is_owner_tier(owner_tier))
 
 
 def stored_pin_model(agent_name: str, runtime: Optional[str], model: Optional[str]) -> Optional[str]:

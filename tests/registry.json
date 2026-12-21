@@ -12487,6 +12487,17 @@
       "description": "Derived default runtime hook (admin row wins, no answer or a failure leaves Claude Code); an OpenCode create with nothing connected proceeds only when the source will pay; a managed OpenCode agent's blank turn runs at its level."
     },
     {
+      "file": "unit/test_ent1350_level_by_caller.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "backend",
+        "unit",
+        "security"
+      ],
+      "description": "Who may name a dearer level for one turn on the chat, task and session routes: the agent's owner or an admin as a person; every key and shared person is refused before anything is claimed or written, and an unmanaged agent is never asked."
+    },
+    {
       "file": "unit/test_ent1350_agent_unmanaged.py",
       "feature": "abilityai/trinity-enterprise#1350",
       "added": "2026-12-21",

@@ -97,7 +97,7 @@ class _Provider:
         self.calls.append(("is_managed", agent_name))
         return agent_name in self.managed
 
-    def resolve_model(self, agent_name, requested, *, stored):
+    def resolve_model(self, agent_name, requested, *, stored, owner_tier):
         return None
 
     def on_other_choice(self, agent_name):

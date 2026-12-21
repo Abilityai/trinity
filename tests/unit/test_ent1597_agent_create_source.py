@@ -65,7 +65,7 @@ class _Provider:
     def is_managed(self, agent_name):
         return False
 
-    def resolve_model(self, agent_name, requested, *, stored):
+    def resolve_model(self, agent_name, requested, *, stored, owner_tier):
         return None
 
     def on_other_choice(self, agent_name):

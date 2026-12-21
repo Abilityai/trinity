@@ -80,7 +80,7 @@ class Provider:
         self.calls.append(("is_managed", agent_name))
         return agent_name in self.managed
 
-    def resolve_model(self, agent_name, requested, *, stored):
+    def resolve_model(self, agent_name, requested, *, stored, owner_tier):
         if agent_name not in self.managed:
             return None
         return self.tier
