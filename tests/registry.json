@@ -12499,6 +12499,19 @@
         "security"
       ],
       "description": "abilityai/trinity-enterprise#1844: get_chat_history and get_agent_logs over a real fastmcp server and client with a stub backend. A 403 owner_tier_path from the backend reaches the caller as an error with the platform's code and sentence, never an empty answer; a read on an agent of the same owner is answered; both tool descriptions end with the sentence that says where an agent's key may use them. Run with `cd src/mcp-server && npm test`."
+    },
+    {
+      "file": "unit/test_ent1844_own_dispatch_read_back.py",
+      "feature": "abilityai/trinity-enterprise#1844",
+      "added": "2026-12-21",
+      "categories": [
+        "backend",
+        "unit",
+        "security",
+        "auth",
+        "database"
+      ],
+      "description": "abilityai/trinity-enterprise#1844: an agent's key narrowed by the tier rule reads back, by id, a run its own agent dispatched with that same key (row names the agent AND carries the key's id). Through the real /task and fan-out writers in a member's and a delegated turn: detail, log, stream and the fan-out batch open; the lists do not change. Stays closed: another agent's dispatch, a dispatch with no source agent, a row naming the agent with another key or none, a reused agent name, a replaced key (the stated limit), any read while a shared person's turn runs, and a turn header naming another person's finished turn. Decided before the row; only the by-id readers call it."
     }
   ]
 }
