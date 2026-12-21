@@ -222,6 +222,74 @@ golden captured before the change. The rest: `test_ent1350_agent_*.py`, and
 | Pipe dropped | 502 |
 | Empty response (`reasoning_only`, `empty_response`), generic | 500 |
 
+## Core tools and the finder (trinity-enterprise#1859)
+
+- **Why.** Every Trinity MCP tool was in every OpenCode request: on a first turn
+  measured with OpenCode 1.18.32, 171 tool definitions were 268,307 of 329,504
+  request characters (81%, about 97k of about 120k input tokens). The Trinity
+  MCP server now shows an OpenCode agent's own key a core set in full plus a
+  finder, and every other key exactly what it saw before.
+- **Who.** The key check (`POST /api/mcp/validate`, `routers/mcp_keys.py`) adds
+  `tool_list: "core"` and `denied_tools` for a key of scope `agent` whose agent
+  runs OpenCode (the `trinity.agent-runtime` label, cached 60 s) while the ops
+  switch `opencode_core_tool_list` is on (default; Settings → Access, beside the
+  SSH toggle). `services/mcp_tool_list.py`. Claude Code, Codex and Gemini agents,
+  people's keys, connector, portal and ops keys and outside clients get no mark.
+  Any error answers no mark: the full list, where each tool is called by its own
+  name and every name-based control applies as before.
+- **The core set** (`CORE_TOOLS`, `src/mcp-server/src/tool-finder.ts`, 25 tools):
+  every tool the platform prompt names, which is what agents are told to use
+  (delegation, results, asks, reports, reminders, canvas, memory, files,
+  credential asks, voice reply, events, git pull, metric definitions).
+  `tests/unit/test_ent1859_core_tools.py` fails when a prompt names a tool
+  outside it.
+- **The finder.** `find_tools` answers a `query` with at most 15 names and
+  one-line descriptions, and `describe` with full definitions (JSON Schema of
+  the input); its description carries an index of tool groups (about 1,000
+  characters). `call_tool` runs any tool by name with `arguments`, because
+  OpenCode cannot be given a new tool in the middle of a turn. Both are shown
+  only to a marked key.
+- **Same checks as a direct call.** `call_tool` runs the target's own
+  registered `execute` (the copy `server.ts` built with its permission-edge gate
+  and audit wrapper, so the audit row names the real tool), after asking the
+  target's own `canAccess` for this session (tools hidden from agent keys,
+  person-only tools) and validating `arguments` with the target's own schema.
+  Backend refusals (reach and grants, standing work, a shared person's or
+  visitor's turn, gated skills, send tools) apply because the same backend
+  route is called. A tool the finder would refuse is never listed or described.
+- **Denied tools by name.** OpenCode's permissions match `trinity_<tool>`, so
+  they cannot see the tool a `trinity_call_tool` call names. The MCP server
+  refuses a tool named on either list, and every tool for `*` (the whole server
+  denied): the backend's `denied_tools` (the stored guardrails with the model
+  source's denied tools, `model_source_provider.container_guardrails`, the build
+  the container's `AGENT_GUARDRAILS` comes from), and the
+  `X-Trinity-Denied-Tools` header the agent server puts on the Trinity MCP entry
+  of every turn's config (`opencode_mcp.apply_trinity_denied_header`, from the
+  turn's own deny list). A marked key with no list from the backend is refused
+  every tool. A workspace `opencode.json` may redeclare the `mcp` entry without
+  the header; the backend's list still applies. A refusal writes an audit row
+  under the real tool's name with `denied: true`.
+- **Records.** The agent server records a `trinity_call_tool` call as
+  `trinity_<tool>` with its `arguments` as the input
+  (`opencode_runtime._through_call_tool`), so the execution log, activity and
+  tool summaries name the real tool.
+- **Measured** (OpenCode 1.18.32, stub model, the MCP server against a stub
+  backend; tokens estimated from characters at the ratio of the measured 119.5k
+  first call): full list 329,504 characters (about 119.6k tokens); core list
+  136,965 characters (about 46.6k to 49.7k tokens). Tools 268,307 → 75,768
+  characters (171 → 27).
+- **First-call cache.** OpenCode marks the end of its single system block and
+  the last message for caching, and no tool. Tools render first, so the
+  definitions, identical across turns and agents, are cached only as part of
+  the prefix up to the system block, which holds the per-turn Execution ID and
+  date. Every session's first call therefore reads nothing from the cache; later
+  calls of the same session read the prefix. A cache mark after the last tool
+  (in OpenCode or in the model source) would let every first call read the tool
+  definitions.
+- Tests: `src/mcp-server/src/tool-finder.test.ts` (real transport: who is shown
+  what, each refusal, audit rows), `tests/unit/test_ent1859_core_tools.py`,
+  `src/frontend/tests/unit/openCodeCoreToolListSetting.spec.js`.
+
 ## Key files
 
 | File | Role |
@@ -229,7 +297,9 @@ golden captured before the change. The rest: `test_ent1350_agent_*.py`, and
 | `docker/base-image/agent_server/services/opencode_runtime.py` | The runtime: per-turn config, spawn, parse, errors |
 | `docker/base-image/agent_server/services/opencode_authority.py` | The top layer (`OPENCODE_CONFIG_CONTENT`), `check_sources`, `PROGRAM_STARTS` |
 | `docker/base-image/agent_server/services/opencode_provider.py` | Env → `provider:` blocks, OpenRouter key check, images |
-| `docker/base-image/agent_server/services/opencode_mcp.py` | `.mcp.json` → `mcp:` translation |
+| `docker/base-image/agent_server/services/opencode_mcp.py` | `.mcp.json` → `mcp:` translation, the denied-tools header |
+| `src/mcp-server/src/tool-finder.ts` | The core set, `find_tools`, `call_tool` |
+| `src/backend/services/mcp_tool_list.py` | Which key is shown the core list, and its denied tools |
 | `docker/base-image/agent_server/services/_runtime_config.py` | Images defaults, disallowed-tool mapping |
 | `docker/base-image/startup.sh` | `AGENTS.md`, provider tree, OpenCode env switches |
 | `src/backend/services/settings_service.py` | `openrouter_api_key`, `opencode_default_provider_base_url`, `platform_default_model_opencode` |
