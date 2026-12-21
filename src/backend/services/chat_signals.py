@@ -83,8 +83,13 @@ class ChatExecutionContext(NamedTuple):
     is_queued: bool
     # trinity-enterprise#752: a self-approved turn of a gated skill runs in its
     # own session, never the agent's shared one (the next caller would resume
-    # it with the skill loaded). Last, with a default.
+    # it with the skill loaded). With a default.
+    # trinity-enterprise#1837: true for every turn outside the agent's own
+    # conversation (`chat_conversation.conversation_for`).
     isolated_session: bool = False
+    # trinity-enterprise#1837: such a turn continues the caller's own
+    # conversation, kept on their chat session (a person's direct turn).
+    person_conversation: bool = False
 
 
 class ChatAdmissionReplay(NamedTuple):

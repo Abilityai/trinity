@@ -103,6 +103,7 @@ from services import channel_completion_report
 from services import caller_wake_service  # #4733: a /chat slot release drains a parked wake; #4538: call terms
 from services import dispatch_admission_service
 from services import chat_persistence_service
+from services import chat_conversation  # ent#1837: whose conversation a chat turn continues
 from services import skill_gate_service
 from services import script_playbook_service  # #1512
 from services.skill_gate_errors import SkillApprovalRequired
@@ -262,11 +263,21 @@ async def prepare_chat_execution(
 
     # trinity-enterprise#752: the self-approval is recorded on THIS row — the
     # id `build_chat_payload` sends. Such a turn also runs in its own session.
-    # #5227: so does every turn through a connector key. Its holder is a
+    # trinity-enterprise#1837: whose conversation the turn continues is decided
+    # here, from the row just written: the agent's own only for a turn that
+    # serves the owner or nobody at owner tier, the caller's own for another
+    # person's direct turn, a fresh one for every other turn.
+    conversation = await asyncio.to_thread(
+        chat_conversation.conversation_for,
+        name, task_execution_id, current_user, source_agent=x_source_agent,
+        self_approved=bool(gate is not None and not gate.ungated and gate.self_approved_by))
+    # #5227: a turn through a connector key is always fresh. Its holder is a
     # visitor, and the chat session below is the minting user's: resuming it
     # would hand the key's holder that person's conversation with the agent.
-    isolated_session = connector_key or bool(
-        gate is not None and not gate.ungated and gate.self_approved_by)
+    # `is_connector_key` also answers for the key's scope alone.
+    if connector_key:
+        conversation = chat_conversation.FRESH
+    isolated_session = conversation != chat_conversation.OWN
     if gate is not None:
         await skill_gate_service.record_self_approval(
             name, gate, execution_id=task_execution_id, current_user=current_user,
@@ -357,6 +368,7 @@ async def prepare_chat_execution(
         session=session,
         is_queued=is_queued,
         isolated_session=isolated_session,
+        person_conversation=conversation == chat_conversation.PERSON,
     )
 
 
@@ -369,13 +381,16 @@ def build_chat_payload(
     x_source_agent: Optional[str],
     task_execution_id: object,
     isolated_session: bool = False,
+    resume_session_id: Optional[str] = None,
 ) -> dict:
     """Build the agent-server /api/chat payload: message + model + the
     runtime-aware platform/execution-context system prompt (MEM-001, #1187), and
     mark the execution dispatched (#686) so the no-session sweep doesn't falsely
-    fail a long turn. `isolated_session` (trinity-enterprise#752) asks the agent
-    to run the turn fresh and not keep it as its chat session; an older agent
-    image ignores the field."""
+    fail a long turn. `isolated_session` (trinity-enterprise#752, #1837) asks
+    the agent to run the turn outside its own conversation and not keep it;
+    `resume_session_id` names the conversation such a turn continues (a
+    person's own), and is sent only with `isolated_session`. An agent image
+    from before #1837 ignores the id, so the turn is fresh there."""
     payload = {"message": request.message, "stream": False}
     # Resolve the agent runtime (best-effort, never raises) so the MCP-tool
     # naming in the platform prompt matches the harness (#1187 F-MCP). Lazy +
@@ -408,6 +423,8 @@ def build_chat_payload(
         payload["model"] = model
     if isolated_session:
         payload["isolated_session"] = True
+        if resume_session_id:
+            payload["resume_session_id"] = resume_session_id
     try:
         exec_ctx = ExecutionContext(
             agent_name=name,
@@ -499,11 +516,16 @@ async def _finalize_chat_success(
     queue_result,
     is_queued,
     idem,
+    person_conversation: bool = False,
 ) -> dict:
     """Success finalizer: persist the assistant message + observability, complete
     the chat/collaboration activities, write the terminal SUCCESS row (with a
     UUID-validated claude_session_id), build response["execution"], and store the
-    idempotency snapshot. Returns the response body."""
+    idempotency snapshot. Returns the response body.
+
+    ``person_conversation`` (trinity-enterprise#1837): the turn ran in the
+    caller's own conversation, so its id is kept on their chat session for
+    their next turn. No other turn's id is kept anywhere."""
     response_data = response.json()
     # ent#279: scrub the RAW agent structure ONCE at the top -- before the derived
     # execution_log / tool_calls / sanitized_response and before the DB writes AND
@@ -623,6 +645,13 @@ async def _finalize_chat_success(
         _spawn_chat_terminal_report(
             won, name, task_execution_id, TaskExecutionStatus.SUCCESS, sanitized_response,
         )
+        if person_conversation and real_session_id is not None:
+            try:
+                await asyncio.to_thread(
+                    db.set_chat_session_claude_id, session.id, str(real_session_id))
+            except Exception as keep_err:  # noqa: BLE001 - the next turn starts fresh
+                logger.warning(
+                    f"[Chat] keeping the conversation of {name} failed: {type(keep_err).__name__}")
 
     # Add execution metadata to response
     response_data["execution"] = {
@@ -1261,9 +1290,15 @@ async def run_chat_turn(
     capacity: object,
     chain_depth: Optional[int] = None,
     isolated_session: bool = False,
+    person_conversation: bool = False,
 ):
     """Execute the chat against the agent and finalize (#1026 slice 3;
     **transitional** sync-chat applier, RD15).
+
+    ``isolated_session``: the turn runs outside the agent's own conversation.
+    ``person_conversation`` (trinity-enterprise#1837): such a turn continues the
+    caller's own conversation, kept on their chat session; without it the turn
+    is fresh and nothing is kept. Read only together with ``isolated_session``.
 
     ``capacity is None`` is a pull pilot's admission (#3127): the turn goes to
     ``run_pulled_chat_turn`` and this push body does not run.
@@ -1309,7 +1344,9 @@ async def run_chat_turn(
             idem=idem,
             chain_depth=chain_depth,
             isolated_session=isolated_session,
+            person_conversation=person_conversation,
         )
+    person_conversation = bool(person_conversation and isolated_session)
     idem_done = False
     walk = None
     try:
@@ -1325,6 +1362,10 @@ async def run_chat_turn(
             x_source_agent=x_source_agent,
             task_execution_id=task_execution_id,
             isolated_session=isolated_session,
+            resume_session_id=(
+                await asyncio.to_thread(
+                    chat_conversation.resume_id_for, name, session, current_user)
+                if person_conversation else None),
         )
         start_time = datetime.utcnow()
         # #3470: the dispatch walks the subscription pool on a refusal instead
@@ -1353,6 +1394,7 @@ async def run_chat_turn(
             queue_result=queue_result,
             is_queued=is_queued,
             idem=idem,
+            person_conversation=person_conversation,
         )
         idem_done = True
         return response_data
@@ -1636,6 +1678,7 @@ async def run_pulled_chat_turn(
     idem: object,
     chain_depth: Optional[int] = None,
     isolated_session: bool = False,
+    person_conversation: bool = False,
 ):
     """``POST /chat`` on a pull pilot (#3127).
 
@@ -1656,7 +1699,17 @@ async def run_pulled_chat_turn(
     ``isolated_session`` (trinity-enterprise#752, a self-approved gated skill):
     the turn starts cold and its Claude id is not cached, so the session's next
     turn never resumes a context with the skill loaded.
+
+    trinity-enterprise#1837: an agent's key resolves to its owner, so a turn an
+    agent hands over for someone else would resume the owner's conversation
+    here. Every turn outside the agent's own conversation arrives
+    ``isolated_session``; ``person_conversation`` marks the one that continues
+    the caller's own chat session after all (a person's direct turn), with the
+    id sent only while it sits on that person's rows alone.
     """
+    person_conversation = bool(person_conversation and isolated_session)
+    if person_conversation:
+        isolated_session = False
     idem_done = False
     user_email = current_user.email or current_user.username
     # #4538: a pulled /chat ends through the terminal fan-out, so its caller
@@ -1670,7 +1723,13 @@ async def run_pulled_chat_turn(
             caller_wake_service.record_call_terms, name, task_execution_id, wake_terms)
     try:
         start_time = datetime.utcnow()
-        cached_uuid = None if isolated_session else db.get_chat_session_claude_id(session.id)
+        if isolated_session:
+            cached_uuid = None
+        elif person_conversation:
+            cached_uuid = await asyncio.to_thread(
+                chat_conversation.resume_id_for, name, session, current_user)
+        else:
+            cached_uuid = db.get_chat_session_claude_id(session.id)
         try:
             turn = await session_turn_service.run_resumable_turn(
                 agent_name=name,
