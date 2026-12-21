@@ -25,6 +25,7 @@ from utils.helpers import (
 )
 from ._common import _norm_ts
 from utils import request_memo
+from utils.sign_in_token import is_sign_in_grant
 
 logger = logging.getLogger(__name__)
 
@@ -955,9 +956,11 @@ class ScheduleExecutionsMixin:
                 ))
             # trinity-enterprise#1844: or the legs one agent's key dispatched,
             # `dispatched_with` = (the agent, the key's id). Both must be
-            # non-empty: no agent is not "source agent IS NULL".
+            # non-empty: no agent is not "source agent IS NULL". A sign-in
+            # grant is no key's id (trinity-enterprise#1752).
             agent, key_id = dispatched_with or (None, None)
-            if isinstance(agent, str) and agent and isinstance(key_id, str) and key_id:
+            if (isinstance(agent, str) and agent and isinstance(key_id, str) and key_id
+                    and not is_sign_in_grant(key_id)):
                 mine = or_(mine, and_(
                     schedule_executions.c.source_agent_name == agent,
                     schedule_executions.c.source_mcp_key_id == key_id,

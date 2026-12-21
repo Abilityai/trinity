@@ -17,7 +17,7 @@ from config import SECRET_KEY, ALGORITHM
 from database import db
 from redis_breaker_util import get_breaker_redis
 from utils import read_narrowing
-from utils.sign_in_token import SIGN_IN_SCOPE, looks_like_sign_in_token
+from utils.sign_in_token import SIGN_IN_SCOPE, is_sign_in_grant, looks_like_sign_in_token
 
 logger = logging.getLogger(__name__)
 
@@ -4071,7 +4071,8 @@ def own_dispatch_reach(
     key_id = getattr(current_user, "mcp_key_id", None)
     if getattr(current_user, "mcp_scope", None) != "agent" or not (isinstance(agent, str) and agent):
         return None
-    if not (isinstance(key_id, str) and key_id):
+    # A sign-in grant is no key's id (trinity-enterprise#1752): never a reach.
+    if not (isinstance(key_id, str) and key_id) or is_sign_in_grant(key_id):
         return None
     try:
         if acting_turn_user_id(current_user) is not None:
@@ -4100,6 +4101,8 @@ def row_is_own_agents_dispatch(
         return False
     agent, key_id = reach[0], reach[1]
     if not (isinstance(agent, str) and agent and isinstance(key_id, str) and key_id):
+        return False
+    if is_sign_in_grant(key_id):  # a grant is no key's id (trinity-enterprise#1752)
         return False
     if getattr(row, "source_agent_name", None) != agent:
         return False
