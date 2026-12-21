@@ -12,7 +12,7 @@ Explicit permission model controlling which agents can communicate with which. R
 2. You will see a list of the other agents in the system.
 3. Toggle each agent to allow or deny the current agent calling it. You can only grant access to agents you **and the agent's owner** can access. **Allow All** and **Allow None** set every row at once (Allow All skips the rows that can't be granted). Click **Save Permissions** to apply.
    - A row for an agent the owner can't open is shown but its box is disabled, with the line "No effect: this agent's owner can't open …". Such a permission would do nothing, so it can't be granted until that agent is shared with the owner.
-   - A permission granted earlier that has since lost its effect (for example, the other agent was unshared from the owner) is flagged "Granted, but has no effect". It stays until you remove it, and it works again as soon as the owner can open that agent. Saving the tab keeps it. A shared folder already mounted from that agent stays until this agent restarts.
+   - A permission granted earlier that has since lost its effect (for example, the owner is no longer an admin) is flagged "Granted, but has no effect". It stays until you remove it, and it works again as soon as the owner can open that agent. Saving the tab keeps it. A shared folder already mounted from that agent stays until this agent restarts.
 4. Permissions are directional: allowing Agent A to call Agent B does **not** allow Agent B to call Agent A. Each direction must be granted separately.
 5. System agents (e.g., `trinity-system`) bypass permission checks entirely.
 
@@ -66,7 +66,7 @@ Each control re-reads the permission at a different moment, so removing one (or 
 
 Turning **Mount Shared Folders** off on the consuming agent works the same way: the next start removes every `shared-in` folder it still has.
 
-Unsharing the other agent from the calling agent's owner has the same effect as withdrawing the permission, at the same moments: calls stop at the next call, events at the next event, and the folder at the agent's next start (until then the agent's page shows that a restart is needed). The permission itself is kept, and everything resumes when the owner can open that agent again.
+Unsharing the other agent from the calling agent's owner removes the permission (see above). When the owner loses access another way (for example, they are no longer an admin), the permission is kept but has no effect, at the same moments as a withdrawn one: calls stop at the next call, events at the next event, and the folder at the agent's next start (until then the agent's page shows that a restart is needed). Everything resumes when the owner can open that agent again.
 
 ## For Agents
 

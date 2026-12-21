@@ -2965,8 +2965,8 @@ class DatabaseManager:
     def get_agents_exposing_folders(self):
         return self._shared_folder_ops.get_agents_exposing_folders()
 
-    def get_available_shared_folders(self, requesting_agent: str):
-        return self._shared_folder_ops.get_available_shared_folders(requesting_agent)
+    def get_available_shared_folders(self, requesting_agent: str, owner_username: str | None = None):
+        return self._shared_folder_ops.get_available_shared_folders(requesting_agent, owner_username)
 
     def get_consuming_agents(self, source_agent: str):
         return self._shared_folder_ops.get_consuming_agents(source_agent)

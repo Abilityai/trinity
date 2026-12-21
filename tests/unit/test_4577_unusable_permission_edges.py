@@ -11,8 +11,10 @@ the prompt's collaborators line — honoured the edge alone, so revoking a share
 stopped calls but not a read-write folder mount or event delivery.
 
 The rule now has one home (`PermissionOperations.owner_can_use_edge` and its
-batch form) and every reader applies it. The edge row is never deleted: restore
-the owner's access and it works again.
+batch form) and every reader applies it. The bound never deletes the edge row:
+restore the owner's access and it works again. Ending a share does delete the
+edges that rested on it (core-agent.md §9.3 FR-3), so an unshare leaves no
+row "with no effect" behind (r6).
 
 Fixture (real schema via ``db_harness``, SQLite always, PostgreSQL when
 ``TEST_POSTGRES_URL`` is set): admin; alice (user) owns S and U; bob owns T, not
@@ -396,7 +398,9 @@ def test_g5_a_shared_viewer_is_not_told_the_owners_access(fleet, strict):
     assert all("owner_has_access" not in r for r in rows.values())
 
 
-def test_r6_drift_an_unshare_and_a_reshare_flip_the_answer(fleet):
+def test_r6_an_unshare_removes_the_edge_and_a_reshare_does_not_bring_it_back(fleet):
+    # Ending a share withdraws the edges that rested on it (core-agent.md §9.3
+    # FR-3), so an unshare leaves no row "with no effect" behind.
     fleet.share_agent(T, BOB, ALICE_EMAIL)
     assert _status(_post, S, T, _alice()) == (200, None)
     assert _reach(S, T, _s_key()) is True
@@ -404,12 +408,14 @@ def test_r6_drift_an_unshare_and_a_reshare_flip_the_answer(fleet):
 
     fleet.unshare_agent(T, BOB, ALICE_EMAIL)
     assert _reach(S, T, _s_key()) is False
-    assert _rows(S, _admin(), strict=False)[T]["owner_has_access"] is False
-    assert fleet.get_permitted_agents(S) == [T]  # the row stays
+    assert fleet.get_permitted_agents(S) == []  # the row is gone
+    # The tab shows an ungranted row it cannot grant, not "Granted, but has no effect".
+    row = _rows(S, _admin(), strict=False)[T]
+    assert (row["permitted"], row["owner_has_access"]) == (False, False)
 
     fleet.share_agent(T, BOB, ALICE_EMAIL)
-    assert _reach(S, T, _s_key()) is True
-    assert _rows(S, _admin(), strict=False)[T]["owner_has_access"] is True
+    assert _reach(S, T, _s_key()) is False
+    assert fleet.get_permitted_agents(S) == []
 
 
 # ---------------------------------------------------------------------------
@@ -495,6 +501,20 @@ def test_r12_the_folder_accessor_offers_only_usable_edges(fleet):
     assert fleet.get_consuming_agents(U) == [S]
 
 
+def test_r12_the_create_path_is_bounded_by_the_owner_it_passes(fleet):
+    # At creation the ownership row is written after the mounts are built
+    # (core-agent.md §9.3 FR-1), so the create path passes the creator; an
+    # agent with no recorded owner and no owner passed mounts nothing.
+    new = "n-new"
+    _folders(fleet)
+    fleet.add_agent_permission(new, T, created_by=ADMIN)
+    fleet.add_agent_permission(new, U, created_by=ALICE)
+    assert fleet.get_available_shared_folders(new) == []
+    assert fleet.get_available_shared_folders(new, owner_username=ALICE) == [U]
+    assert fleet.get_available_shared_folders(new, owner_username=BOB) == [T]
+    assert set(fleet.get_available_shared_folders(new, owner_username=ADMIN)) == {T, U}
+
+
 def _container(*sources):
     return SimpleNamespace(
         attrs={
@@ -512,15 +532,13 @@ def test_r13_a_revoked_share_makes_the_live_mount_drift(fleet, monkeypatch):
     monkeypatch.setattr(helpers, "volume_get", AsyncMock(return_value=object()))
     _folders(fleet)
     fleet.share_agent(T, BOB, ALICE_EMAIL)
-    assert (
-        asyncio.run(helpers.check_shared_folder_mounts_match(_container(T, U), S))
-        is True
-    )
+    # A share mounts read-only, the owner's own agent read-write (§9.3 FR-1).
+    live = _container(T, U)
+    live.attrs["Mounts"][0]["RW"] = False
+    assert asyncio.run(helpers.check_shared_folder_mounts_match(live, S)) is True
     fleet.unshare_agent(T, BOB, ALICE_EMAIL)
-    assert (
-        asyncio.run(helpers.check_shared_folder_mounts_match(_container(T, U), S))
-        is False
-    )
+    assert fleet.get_permitted_agents(S) == [U]  # the edge to T went with the share
+    assert asyncio.run(helpers.check_shared_folder_mounts_match(live, S)) is False
 
 
 def test_r14_folder_status_says_restart_while_a_revoked_mount_is_live(

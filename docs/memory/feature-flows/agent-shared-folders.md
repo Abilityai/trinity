@@ -420,7 +420,7 @@ Shared folders respect the Agent Permissions system (Req 9.10):
            and self._permission_ops.owner_can_use_edge(requesting_agent, agent)):
        available.append(agent)
    ```
-   Every consumer reads eligibility here — container create, recreate, the drift check (`check_shared_folder_mounts_match`) and the folder listings — so a share revoked from the owner makes the live mount drift and the next start recreates the container without it.
+   Every consumer reads eligibility here — container create (which passes the creator as `owner_username`, because the ownership row is written after the container is built), recreate, the drift check (`check_shared_folder_mounts_match`) and the folder listings — so an owner who can no longer open the source makes the live mount drift and the next start recreates the container without it. A share that ends also removes the edge (FR-3, below), and the sweep rebuilds a running consumer without the mount at its first idle moment.
 
 3. Consumer discovery in `get_consuming_agents()` (src/backend/db/shared_folders.py):
    ```python
