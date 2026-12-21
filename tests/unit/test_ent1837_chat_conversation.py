@@ -528,6 +528,40 @@ def test_on_a_pull_pilot_a_person_continues_their_own_conversation(w, monkeypatc
     assert resumed == [None, _kept_id(w.ids[SHARED])]
 
 
+def test_on_a_pull_pilot_an_id_that_also_sits_on_another_persons_row_is_not_sent(w, monkeypatch):
+    """The pulled twin of `test_an_id_that_also_sits_on_another_persons_row_is_not_sent`:
+    a kept id is resumed only while it sits on that person's rows alone, on the
+    pull path as on the push path. Added by the merge train (2026-12-21): with
+    the pulled turn reading the kept id straight from the chat session, every
+    other test in this file stayed green."""
+    from services.execution_envelope import TaskExecutionResult
+
+    resumed = []
+
+    async def _engine(**kw):
+        resumed.append(kw["cached_uuid"])
+        run = kw["execution_id"]
+        real = kw["cached_uuid"] or str(uuid.uuid4())
+        _hrun("UPDATE schedule_executions SET claude_session_id = :s WHERE id = :i", s=real, i=run)
+        return SimpleNamespace(real_uuid=real, result=TaskExecutionResult(
+            execution_id=run, status="success", response="ok", cost=0.01,
+            context_used=10, context_max=200000, session_id=real, execution_log="[]",
+            raw_response={"metadata": {}}))
+
+    monkeypatch.setattr(_CE.session_turn_service, "run_resumable_turn", _engine)
+    monkeypatch.setattr(w.router.dispatch_admission_service.pull_pilot, "pull_owns_dispatch",
+                        lambda *a, **k: True)
+
+    shared = _person(SHARED)
+    _say(w, shared, "one")
+    kept = _kept_id(w.ids[SHARED])
+    assert kept
+    _row_in(kept, user_id=w.ids[OWNER])                       # the same id on the owner's row
+
+    _say(w, shared, "two")
+    assert resumed == [None, None]                             # not theirs alone: a fresh turn
+
+
 # ---------------------------------------------------------------------------
 # 5. Fail closed, and the clear
 # ---------------------------------------------------------------------------
