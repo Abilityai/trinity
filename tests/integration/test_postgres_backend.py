@@ -216,7 +216,7 @@ def test_schedules_and_executions(db):
     assert len(db.get_schedule_executions(sid)) >= 1
 
     db.set_schedule_enabled(sid, False)
-    db.delete_schedule(sid, "sowner@example.com")
+    assert db.delete_schedule_with_outcome(sid, "sowner@example.com")["outcome"] == "changed"
 
 
 # --------------------------------------------------------------------------- #

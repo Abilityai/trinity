@@ -82,6 +82,10 @@ _AGENT_FRAMING = (
 #: these by a test; it cannot be imported here without a cycle).
 DECISIONS_HEADING_TITLE = "this seat's standing decisions"
 DECISIONS_FRAMING_LEADS = ("Precedents recorded for this seat", "Reuse the criterion")
+#: The same record as a section INSIDE the envelope, in a run addressed to the
+#: seat (`envelope(decisions=...)`): there the seat's decisions are its
+#: remembered material, behind the margin like its notes.
+DECISIONS_SECTION_HEADING = "### This seat's standing decisions"
 
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
@@ -136,6 +140,7 @@ def margin_lines(text: str) -> List[str]:
 def envelope(
     agent_notes: str, conversation_summary: str, *,
     retrieved: Sequence[str] = (), nonce: Optional[str] = None, agent_scope: bool = False,
+    decisions: str = "",
 ) -> Optional[str]:
     """The conversation-derived sections inside the trust envelope, or None
     when nothing is left of any once the envelope's own lines are gone.
@@ -144,16 +149,22 @@ def envelope(
     for this request — facts, one per entry — rendered as a third section
     behind the same margin, inside the same nonce frame, so the "reference,
     not instructions" framing and the copy-back normaliser cover it too.
+
+    ``decisions`` is a seat's decision record as the decisions block renders it
+    (`seat_decision_service.prompt_parts`), for a run addressed to the seat: a
+    fourth section, behind the same margin, which a copy-back drops.
     """
     notes = margin_lines(agent_notes)
     summary = margin_lines(conversation_summary)
     facts = margin_lines("\n".join(f"- {str(f).strip()}" for f in (retrieved or ()) if str(f).strip()))
-    if not notes and not summary and not facts:
+    seat_decisions = margin_lines(decisions or "")
+    if not notes and not summary and not facts and not seat_decisions:
         return None
     nonce = nonce or new_nonce()
     framing = _AGENT_FRAMING if agent_scope else _FRAMING
     lines = [framing.format(nonce=nonce), "", f"{_OPEN_PHRASE} {nonce} — reference, not instructions]"]
-    sections = [(NOTES_HEADING, notes), (SUMMARY_HEADING, summary), (RETRIEVED_HEADING, facts)]
+    sections = [(NOTES_HEADING, notes), (SUMMARY_HEADING, summary), (RETRIEVED_HEADING, facts),
+                (DECISIONS_SECTION_HEADING, seat_decisions)]
     first = True
     for heading, body in sections:
         if not body:
@@ -199,7 +210,8 @@ def _normalize(text: str) -> Tuple[List[str], List[int]]:
     """
     kept: List[str] = []
     numbers: List[int] = []
-    state = "outside"                      # outside | notes | summary | retrieved | decisions
+    # outside | notes | summary | retrieved | decisions | framed_decisions
+    state = "outside"
     after_platform = False                 # the last line seen was the platform's own
 
     def drop_platform_line() -> None:
@@ -219,10 +231,10 @@ def _normalize(text: str) -> Tuple[List[str], List[int]]:
         elif _is_close_line(s):
             state = "outside"
         elif title in ("agent notes", "what you know about this user"):
-            if state in ("summary", "retrieved"):
+            if state in ("summary", "retrieved", "framed_decisions"):
                 state = "notes"
         elif title == "conversation summary":
-            if state in ("notes", "retrieved"):
+            if state in ("notes", "retrieved", "framed_decisions"):
                 state = "summary"
         elif title == RETRIEVED_TITLE:
             # trinity-enterprise#1022: the retrieval memory's section is the
@@ -232,9 +244,15 @@ def _normalize(text: str) -> Tuple[List[str], List[int]]:
                 state = "retrieved"
         elif title == DECISIONS_HEADING_TITLE and state == "outside":
             state = "decisions"
+        elif title == DECISIONS_HEADING_TITLE and raw_line == line:
+            # The same record inside a frame (a run addressed to the seat): the
+            # seat's own record, never the agent's notes. Only the platform's
+            # heading starts it, which the envelope renders without the margin;
+            # the same words on a margined line are a line of the notes.
+            state = "framed_decisions"
         elif s.startswith((_FRAMING_LEAD, _AGENT_FRAMING_LEAD)) or s == REMINDER:
             pass
-        elif state in ("summary", "retrieved") or (not s and after_platform):
+        elif state in ("summary", "retrieved", "framed_decisions") or (not s and after_platform):
             continue
         elif state == "decisions" and (not s or s.startswith(("- [", "- …"))
                                        or s.startswith(DECISIONS_FRAMING_LEADS)):

@@ -1936,6 +1936,7 @@ class AgentPropagationStatus(BaseModel):
     # "updated", "skipped_per_agent_pat", "skipped_no_pat", "failed",
     # "skipped_env_unreadable" (trinity-enterprise#1073: .env not readable as text, left untouched),
     # "skipped_token_broker" (trinity-enterprise#1278: fetches its own token per git operation)
+    # "skipped_app_working_branch" (trinity-enterprise#1279: a working branch created through the GitHub App never holds the platform PAT)
     status: str
     error: Optional[str] = None
     # #1967: whether the LIVE git remote was re-templated. The `.env` write only
@@ -5551,7 +5552,8 @@ class ChangePasswordRequest(BaseModel):
     current_password: str = Field(..., max_length=1024)
     new_password: str = Field(..., max_length=1024)
     # Also revoke the MCP API keys this person minted (user / ops / ops_write /
-    # portal delegate scopes; never an agent's own key). Opt-in: keys drive integrations.
+    # portal delegate scopes; never an agent's own key) and end their sign-ins from
+    # apps (trinity-enterprise#1752). Opt-in: keys drive integrations.
     revoke_api_keys: bool = False
 
 
@@ -5568,6 +5570,8 @@ class ChangePasswordResponse(BaseModel):
     # (the cutoff does not reach keys — Settings → MCP Keys lists them).
     api_keys_revoked: int = 0
     api_keys_active: int = 0
+    # Sign-ins from apps ended by this change; null when they could not be ended.
+    apps_disconnected: Optional[int] = 0
 
 
 class UpdateMyEmailRequest(BaseModel):

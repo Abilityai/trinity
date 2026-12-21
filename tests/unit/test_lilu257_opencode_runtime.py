@@ -898,10 +898,12 @@ async def test_lilu652_headless_with_no_model_uses_the_agent_default(monkeypatch
 # unattended-safe: read-only, deny-list, max_turns, error parity (Abilityai/lilu#654)
 # ---------------------------------------------------------------------------
 
+import asyncio
 import os  # noqa: E402
 import shutil  # noqa: E402
 import subprocess  # noqa: E402
 import threading  # noqa: E402
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
 
 from agent_server.services._runtime_config import (  # noqa: E402
@@ -1047,6 +1049,180 @@ async def test_max_turns_kills_and_returns_422_with_turn_limit_prefix(monkeypatc
     assert 'f"Task exceeded turn limit: ' in inspect.getsource(headless_executor)
 
 
+# -- max_turns counts model calls, as Claude Code's does ----------------------
+# Claude Code (`--max-turns N`) makes at most N model calls: an answer on call N
+# completes, and a call N that asks for a tool runs the tool and then ends the
+# turn as `error_max_turns`, without a call N+1. OpenCode reports one step per
+# model call, and its loop starts another step after one that finishes with
+# `tool-calls` (or `unknown`, or with no reason) or that called a tool.
+
+
+def _tool_step(n: int, *, reason="tool-calls") -> list:
+    finish = {"type": "step_finish", "sessionID": "s"}
+    if reason is not None:
+        finish["part"] = {"type": "step-finish", "reason": reason}
+    return _lines(
+        {"type": "step_start", "sessionID": "s"},
+        {"type": "tool_use", "sessionID": "s", "id": f"t{n}", "tool": "read", "input": {}},
+        finish,
+    )
+
+
+def _answer_step(text="done", *, reason="stop") -> list:
+    return _lines(
+        {"type": "step_start", "sessionID": "s"},
+        {"type": "text", "sessionID": "s", "text": text},
+        {"type": "step_finish", "sessionID": "s", "part": {"type": "step-finish", "reason": reason}},
+    )
+
+
+class _LaggingLines:
+    """A pipe whose lines reach the reader a little after they were written."""
+
+    def __init__(self, lines):
+        self._lines = [line + "\n" for line in lines]
+
+    def readline(self):
+        time.sleep(0.02)
+        return self._lines.pop(0) if self._lines else ""
+
+
+class _ExitedProcess(_SlowProcess):
+    """Wrote its whole stream and exited 0 at once; the reader is still
+    catching up with the pipe when the exit is seen."""
+
+    def __init__(self, lines):
+        super().__init__(lines)
+        self.stdout = _LaggingLines(lines)
+
+    def wait(self, timeout=None):
+        return 0
+
+    def poll(self):
+        return 0
+
+
+def _headless_turn(monkeypatch, tmp_path, stream, *, exits_at_once):
+    runtime = OpenCodeRuntime()
+    _an_ollama_endpoint(monkeypatch)
+    monkeypatch.setattr(runtime, "is_available", lambda: True)
+    monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(tmp_path))
+    _install_fake_subprocess(monkeypatch, stdout_lines=stream, return_code=0)
+    kills = []
+    proc = _SlowProcess(stream) if not exits_at_once else _ExitedProcess(stream)
+    monkeypatch.setattr(opencode_runtime.subprocess, "Popen", lambda *a, **k: proc)
+
+    def _kill(p, **_k):
+        kills.append(True)
+        p.kill()
+
+    monkeypatch.setattr(opencode_runtime, "_terminate_process_group", _kill)
+    return runtime, kills
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("max_turns", [3, 4])
+async def test_max_turns_an_answer_on_the_last_allowed_step_completes(
+    monkeypatch, tmp_path, max_turns
+):
+    stream = _tool_step(1) + _tool_step(2) + _answer_step("done")
+    runtime, kills = _headless_turn(monkeypatch, tmp_path, stream, exits_at_once=True)
+    response, _log, _metadata, _sid = await runtime.execute_headless(
+        "read two files", model="ollama/m", max_turns=max_turns, timeout_seconds=30,
+    )
+    assert response == "done"
+    assert kills == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exits_at_once", [True, False])
+async def test_max_turns_a_tool_call_on_the_last_allowed_step_ends_the_turn(
+    monkeypatch, tmp_path, exits_at_once
+):
+    """The third of three allowed steps asks for a tool, so OpenCode would make
+    a fourth model call. The turn ends there, before that call, as a 422,
+    whether or not OpenCode has already exited."""
+    stream = _tool_step(1) + _tool_step(2) + _tool_step(3)
+    runtime, kills = _headless_turn(monkeypatch, tmp_path, stream, exits_at_once=exits_at_once)
+    with pytest.raises(HTTPException) as exc:
+        await runtime.execute_headless(
+            "read files forever", model="ollama/m", max_turns=3, timeout_seconds=10,
+        )
+    assert exc.value.status_code == 422
+    assert str(exc.value.detail).startswith("Task exceeded turn limit:")
+    assert "max_turns=3" in str(exc.value.detail)
+    assert kills, "the process group was not ended"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exits_at_once", [True, False])
+async def test_max_turns_an_answer_on_the_step_after_the_limit_is_a_422(
+    monkeypatch, tmp_path, exits_at_once
+):
+    """Three tool steps and then the answer, under max_turns=3: Claude Code ends
+    this turn as `error_max_turns` after its third call, and so does OpenCode,
+    even when the process has already printed the answer and exited."""
+    stream = _tool_step(1) + _tool_step(2) + _tool_step(3) + _answer_step("too late")
+    runtime, kills = _headless_turn(monkeypatch, tmp_path, stream, exits_at_once=exits_at_once)
+    with pytest.raises(HTTPException) as exc:
+        await runtime.execute_headless(
+            "read three files", model="ollama/m", max_turns=3, timeout_seconds=10,
+        )
+    assert exc.value.status_code == 422
+    assert "too late" not in str(exc.value.detail)
+    assert kills
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exits_at_once", [True, False])
+async def test_max_turns_a_step_beyond_the_limit_always_ends_the_turn(
+    monkeypatch, tmp_path, exits_at_once
+):
+    """A step that starts beyond the limit ends the turn even when the step
+    before it finished without asking for another (OpenCode starts one of its
+    own to compact a long conversation)."""
+    stream = (_tool_step(1) + _tool_step(2) + _answer_step("first", reason="stop")
+              + _answer_step("second"))
+    runtime, kills = _headless_turn(monkeypatch, tmp_path, stream, exits_at_once=exits_at_once)
+    with pytest.raises(HTTPException) as exc:
+        await runtime.execute_headless(
+            "read two files", model="ollama/m", max_turns=3, timeout_seconds=10,
+        )
+    assert exc.value.status_code == 422
+    assert kills
+
+
+@pytest.mark.parametrize(
+    "reason,tools,more",
+    [
+        ("tool-calls", 1, True),
+        ("tool-calls", 0, True),
+        ("unknown", 0, True),
+        (None, 0, True),
+        ("stop", 1, True),
+        ("stop", 0, False),
+        ("length", 0, False),
+        ("content-filter", 0, False),
+        ("error", 0, False),
+        ("other", 0, False),
+    ],
+)
+def test_a_step_asks_for_another_as_opencode_decides(reason, tools, more):
+    """Mirrors the pinned OpenCode loop: another step follows unless the step
+    finished with a reason other than `tool-calls` or `unknown` and called no
+    tool."""
+    state = opencode_runtime._OpenCodeParseState(execution_log=[], metadata=ExecutionMetadata())
+    events = [{"type": "step_start"}] + [
+        {"type": "tool_use", "id": f"t{n}", "tool": "read"} for n in range(tools)
+    ]
+    finish = {"type": "step_finish", "part": {"type": "step-finish"}}
+    if reason is not None:
+        finish["part"]["reason"] = reason
+    for event in events + [finish]:
+        opencode_runtime._process_opencode_event(event, state)
+    assert opencode_runtime._step_asks_for_another(finish, state) is more
+
+
 @pytest.mark.asyncio
 async def test_max_turns_defaults_to_guardrails(monkeypatch):
     runtime = OpenCodeRuntime()
@@ -1171,16 +1347,28 @@ def test_health_reports_config_enforcement_for_opencode_only(monkeypatch):
 # Every opencode.json key the runtime relies on is proven here by a real turn of
 # opencode 1.18.32 against a local fake OpenAI-compatible model (127.0.0.1, no
 # network, no live model). Skipped when the binary is absent (CI does not build
-# the base image); run with OPENCODE_BIN=/path/to/opencode or it on PATH.
+# the base image); run with OPENCODE_BIN=/path/to/opencode or it on PATH. With
+# TRINITY_REQUIRE_OPENCODE_BIN=1 an absent binary fails them instead, as in
+# test_ent1387_opencode_real_binary.py, so a job meant to run them cannot pass
+# by skipping.
 
 _OPENCODE_BIN = os.environ.get("OPENCODE_BIN") or shutil.which("opencode")
-_needs_binary = pytest.mark.skipif(not _OPENCODE_BIN, reason="pinned opencode binary not available")
+_OPENCODE_BIN_REQUIRED = os.environ.get(
+    "TRINITY_REQUIRE_OPENCODE_BIN", ""
+).strip().lower() in ("1", "true", "yes")
+_needs_binary = pytest.mark.skipif(
+    not _OPENCODE_BIN and not _OPENCODE_BIN_REQUIRED,
+    reason="pinned opencode binary not available",
+)
 
 
 class _FakeModel(BaseHTTPRequestHandler):
     calls: list = []
     tool = ("write", {"filePath": "rw-probe.txt", "content": "x"})
     loop = False
+    # When set, the model asks for this many tool calls, one per step, and
+    # then answers.
+    tool_steps = None
     status = None
 
     def log_message(self, *a):
@@ -1200,7 +1388,12 @@ class _FakeModel(BaseHTTPRequestHandler):
             "tools": [t["function"]["name"] for t in body.get("tools") or []],
             "tool_results": [m.get("content") for m in msgs if m.get("role") == "tool"],
         })
-        if not type(self).loop and any(m.get("role") == "tool" for m in msgs):
+        results = sum(1 for m in msgs if m.get("role") == "tool")
+        if type(self).tool_steps is not None:
+            answer = results >= type(self).tool_steps
+        else:
+            answer = not type(self).loop and results > 0
+        if answer:
             delta, finish = {"role": "assistant", "content": "done"}, "stop"
         else:
             name, args = type(self).tool
@@ -1222,6 +1415,7 @@ class _FakeModel(BaseHTTPRequestHandler):
 def fake_model():
     _FakeModel.calls = []
     _FakeModel.loop = False
+    _FakeModel.tool_steps = None
     _FakeModel.status = None
     _FakeModel.tool = ("write", {"filePath": "rw-probe.txt", "content": "x"})
     server = ThreadingHTTPServer(("127.0.0.1", 0), _FakeModel)
@@ -1233,6 +1427,8 @@ def fake_model():
 @pytest.fixture
 def real_runtime(monkeypatch, tmp_path, fake_model):
     """The real `_execute_opencode` driving the real binary at the fake model."""
+    if not _OPENCODE_BIN:
+        pytest.fail("TRINITY_REQUIRE_OPENCODE_BIN is set but no opencode binary was found")
     shared = tmp_path / "shared"
     shared.mkdir()
     # trinity-enterprise#1385: the shared file is not read; a provider is
@@ -1334,7 +1530,46 @@ async def test_real_binary_max_turns_kills_a_looping_model(monkeypatch, tmp_path
         await runtime.execute_headless("count to 1000", model="fake/m", max_turns=3, timeout_seconds=90)
     assert exc.value.status_code == 422
     assert str(exc.value.detail).startswith("Task exceeded turn limit:")
-    assert len([c for c in _FakeModel.calls if c["tools"]]) <= 5
+    # Exactly the three calls max_turns allows, as on Claude Code: the third
+    # asks for a tool, and the turn ends before a fourth is made.
+    await asyncio.sleep(1)
+    assert len(_FakeModel.calls) == 3, len(_FakeModel.calls)
+
+
+@_needs_binary
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_steps,max_turns,completes", [
+    (2, 3, True),   # the answer on the last allowed call
+    (3, 3, False),  # the last allowed call asks for a tool; the answer would be a fourth
+    (0, 1, True),
+    (1, 1, False),
+])
+async def test_real_binary_max_turns_counts_model_calls_as_claude_code_does(
+    monkeypatch, tmp_path, real_runtime, tool_steps, max_turns, completes
+):
+    """`max_turns=N` allows N model calls. An answer on call N completes; a
+    call N that asks for a tool ends the turn as a 422 without call N+1, so no
+    answer is paid for and then thrown away. Claude Code 2.1.322 gives the same
+    outcome and the same number of calls in each of these cases."""
+    runtime, _home = real_runtime
+    _read_only(monkeypatch, tmp_path, enabled=False)
+    monkeypatch.setattr(opencode_runtime, "_load_guardrails", dict)
+    _FakeModel.tool = ("read", {"filePath": "x"})
+    _FakeModel.tool_steps = tool_steps
+    if completes:
+        response, *_rest = await runtime.execute_headless(
+            "read the files", model="fake/m", max_turns=max_turns, timeout_seconds=90
+        )
+        assert response == "done"
+        assert len(_FakeModel.calls) == tool_steps + 1
+    else:
+        with pytest.raises(HTTPException) as exc:
+            await runtime.execute_headless(
+                "read the files", model="fake/m", max_turns=max_turns, timeout_seconds=90
+            )
+        assert exc.value.status_code == 422
+        await asyncio.sleep(1)
+        assert len(_FakeModel.calls) == max_turns, len(_FakeModel.calls)
 
 
 @_needs_binary
