@@ -50,7 +50,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { ChatWaitEnded, TrinityClient, isGateResult, noDeliveryHint } from "../client.js";
+import { ChatWaitEnded, TrinityClient, isGateResult, isRateLimitedRun, noDeliveryHint } from "../client.js";
 import type { ConnectorClaim, ConnectorResultRead, GateResult } from "../client.js";
 import type { McpAuthContext } from "../types.js";
 import { isWellFormedExecutionId } from "./execution_id.js";
@@ -141,6 +141,13 @@ export class ConnectorRetryKeys {
     }
   }
 }
+
+/**
+ * The backend's name for "this person sent this agent too many messages"
+ * (trinity-enterprise#1752, `X-Trinity-Error-Code`). It refuses before any
+ * claim, slot or row, so nothing ran and waiting is the whole remedy.
+ */
+export const TOO_MANY_MESSAGES = "too_many_messages";
 
 /** Run states after which a result will not change (the route's own words). */
 const ENDED_RUN_STATES = new Set(["finished", "failed", "timed_out", "cancelled", "not_run"]);
@@ -402,6 +409,17 @@ export function createConnectorTools(
     if (isGateResult(result)) {
       if (result.status !== "pending_approval") retryKeys.drop(caller, agent, message, key);
       return connectorGate(result, agent);
+    }
+    if (isRateLimitedRun(result) && result.code === TOO_MANY_MESSAGES) {
+      // The person's own chat limit. The client's answer to a 429 it cannot
+      // place is "the run may have started" and names operator tools; this one
+      // is named, so the app is told the backend's own sentence and no more.
+      retryKeys.drop(caller, agent, message, key);
+      return {
+        error: TOO_MANY_MESSAGES,
+        agent,
+        message: result.error ?? "Too many messages to this agent. Try again later.",
+      };
     }
     const answer = result as { status?: unknown; execution_id?: unknown; idempotent_replay?: unknown } | null;
     if (

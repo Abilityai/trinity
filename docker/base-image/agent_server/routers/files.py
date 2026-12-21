@@ -82,8 +82,9 @@ _HIDDEN_PATH_REFUSAL = {
 }
 # trinity-enterprise#1579: the agent's `scripts` folder holds the scripts its
 # skills run, so a caller below the owner tier does not change it.
+_RUN_FOLDER_RULE = "run_folder"
 _RUN_FOLDER_REFUSAL = {
-    "code": "run_folder",
+    "code": _RUN_FOLDER_RULE,
     "message": "Only the agent's owner or an admin can change the agent's scripts folder, and this "
                "path is in it or leads into it. A share covers the agent's other files.",
 }
@@ -92,6 +93,24 @@ _HARD_LINK_REFUSAL = {
     "message": "This file has a second name, which may be inside a folder only the owner changes, "
                "so only the owner or an admin changes it.",
 }
+
+
+def _second_name_held(path: str, home: str, *, run_dirs=()) -> bool:
+    """Is another name of the file at `path` one a share holder may not write,
+    as `run_dirs` hold the home (or could its other names not all be found)?
+    A change made in place through one name is seen under every name. Rated at the
+    share tier for every caller below the owner, so a held name means the same
+    for a key."""
+    others = _allow_list.run_second_names(path, home)
+    if others is None:
+        return True
+    linked = _policy.run_folder_targets(home, os.path.realpath)
+    for other in others:
+        held = {"run_dirs": _allow_list.run_dirs_at(other, run_dirs)} if run_dirs else {}
+        if (not _policy.decide(_policy.SHARE, _policy.WRITE, other, home, **held).allowed
+                or _policy.in_run_folder(other, home, linked=linked)):
+            return True
+    return False
 
 
 def _refuse_command_folder(target: Path, verb: str, tier: Optional[str]) -> None:
@@ -126,7 +145,55 @@ def _refuse_command_folder(target: Path, verb: str, tier: Optional[str]) -> None
             raise HTTPException(status_code=403, detail=dict(_HARD_LINK_REFUSAL))
 
 
-def _refuse_run_folder(target: Path, verb: str, tier: Optional[str]) -> None:
+# trinity-enterprise#1579: and the other folders the agent runs scripts from.
+# The message is the backend's own share sentence (a test holds the two
+# together). The backend's image probe greps this file for the line in
+# `_mutation_target` that applies `_refuse_run_folder`, whole.
+_RUN_FILES_REFUSAL = {
+    "code": _RUN_FOLDER_RULE,
+    "message": "Only the agent's owner or an admin can change this. A share covers the agent's files "
+               "except credentials, runtime config, its instructions, its scripts folder and the other "
+               "files it runs.",
+}
+_RUN_FOLDER_NOTES: set = set()
+
+
+def _run_folders() -> tuple:
+    """(folders, cause): the folders this agent runs scripts from, as named
+    and as the files really lie (`command_allow_list.run_hold`), and why the
+    home itself is among them when it is. A cause that says the folders could
+    not be worked out comes with every file held, and is logged once."""
+    home = _home_str()
+    try:
+        scan = _allow_list.run_scan(home)
+        named, cause = _allow_list.run_hold(home, scan=scan)
+        real, real_cause = _allow_list.run_hold(home, resolve=True, scan=scan)
+        folders = set(named) | set(real)
+        cause = next((c for c in (real_cause, cause) if c in _allow_list.RUN_NOT_KNOWN), cause or real_cause)
+        note = cause
+    except Exception as e:  # noqa: BLE001 - not known is held, never open
+        folders = set(_allow_list.run_every_file(home)) | set(_allow_list.run_every_file(os.path.realpath(home)))
+        cause, note = _allow_list.RUN_UNREADABLE, type(e).__name__
+    if note and note not in _RUN_FOLDER_NOTES:
+        _RUN_FOLDER_NOTES.add(note)
+        logger.warning("Below the owner tier this agent's home is held (%s)", note)
+    return tuple(sorted(folders)), cause
+
+
+def _run_refusal(rated: str, verb: str, path: str, home: str, folders: tuple, cause) -> dict:
+    """The refusal for `path`, with the cause when it is the home's being held
+    that refuses it and not a folder the agent's text or template names."""
+    detail = dict(_RUN_FILES_REFUSAL)
+    homes = {home.rstrip("/"), os.path.realpath(home)}
+    named = [folder for folder in folders if folder.rstrip("/") not in homes]
+    if cause and (cause in _allow_list.RUN_NOT_KNOWN
+                  or _policy.decide(rated, verb, path, home, run_dirs=named).allowed):
+        detail["cause"] = cause
+        detail["message"] += " " + _allow_list.run_cause_text(cause)
+    return detail
+
+
+def _refuse_scripts_folder(target: Path, verb: str, tier: Optional[str]) -> None:
     """A caller the backend rates below the owner tier does not change the
     agent's `scripts` folder (trinity-enterprise#1579). The backend refused the
     path as named; here it is judged as resolved, so a link into the folder
@@ -139,6 +206,93 @@ def _refuse_run_folder(target: Path, verb: str, tier: Optional[str]) -> None:
     linked = _policy.run_folder_targets(home, os.path.realpath)
     if _policy.in_run_folder(str(target), home, verb=verb, linked=linked):
         raise HTTPException(status_code=403, detail=dict(_RUN_FOLDER_REFUSAL))
+
+
+def _refuse_run_folder(named: str, target: Path, verb: str, tier: Optional[str]) -> None:
+    """A caller the backend rates below the owner tier does not change the
+    other files the agent runs (trinity-enterprise#1579): the folders it runs
+    scripts from, not by the path as named, nor by where a link leads; not a
+    folder with a `.claude` folder below it; and not a file whose other name
+    is one a share holder may not write (it may be a script's or a cache's)
+    or lies outside the home. Applied
+    after the checks above it in `_mutation_target`, so a path they refuse
+    keeps their reason. No tier is the platform's own writer or the owner;
+    any value this image does not know is held like a key."""
+    if tier is None or tier == _policy.OWNER:
+        return
+    home = _home_str()
+    folders, cause = _run_folders()
+    rated = tier if tier in (_policy.SHARE, _policy.KEY) else _policy.KEY
+    if folders:
+        for path in (named, str(target)):
+            held = _allow_list.run_dirs_at(path, folders)
+            if not _policy.decide(rated, verb, path, home, run_dirs=held).allowed:
+                raise HTTPException(status_code=403, detail=_run_refusal(rated, verb, path, home, held, cause))
+    if verb == _policy.DELETE:
+        _refuse_held_below(target, rated, home, folders, cause)
+    if verb == _policy.WRITE:
+        try:
+            found = os.lstat(target)
+        except OSError:
+            return
+        if (stat_mod.S_ISREG(found.st_mode) and found.st_nlink > 1
+                and _second_name_held(str(target), home, run_dirs=folders)):
+            # `rule` says on whose account: the backend's audit row names it.
+            raise HTTPException(status_code=403, detail=dict(_HARD_LINK_REFUSAL, rule=_RUN_FOLDER_RULE))
+
+
+# How many entries a folder's delete looks at under it before it is refused.
+_RUN_DELETE_LOOK_MAX = 20000
+
+
+def _refuse_held_below(target: Path, rated: str, home: str, folders: tuple, cause) -> None:
+    """A folder's delete removes everything under it. Two things under it are
+    known only by looking: a `.claude` folder (instructions at any depth, which
+    the path of the folder above it does not show), and which folders a
+    pattern holds (a script whose folder the agent's text does not fix). So
+    this one is looked inside: refused when a `.claude` lies under it, when
+    anything under it is held by a pattern (a name held anywhere is one), and
+    when there is more under it than is looked at."""
+    patterns = tuple(f for f in folders if _allow_list.RUN_ANYWHERE in f or _allow_list.RUN_AT_TOP in f)
+    try:
+        if not stat_mod.S_ISDIR(os.lstat(target).st_mode):
+            return
+    except OSError:
+        return
+    seen = 0
+    for dirpath, dirnames, filenames in os.walk(target):
+        for name in dirnames + filenames:
+            seen += 1
+            path = os.path.join(dirpath, name)
+            if name in _policy.INSTRUCTION_DIRS:
+                raise HTTPException(status_code=403, detail=dict(_RUN_FILES_REFUSAL))
+            if (seen > _RUN_DELETE_LOOK_MAX
+                    or (patterns and not _policy.decide(rated, _policy.WRITE, path, home, run_dirs=patterns).allowed
+                        and _policy.decide(rated, _policy.WRITE, path, home).allowed)):
+                raise HTTPException(status_code=403,
+                                    detail=_run_refusal(rated, _policy.DELETE, str(target), home, folders, cause))
+
+
+# The most folders the list answer carries: what the backend takes before it
+# reads the answer as unusable (`agent_service/files._RUN_FOLDERS_MAX`).
+_RUN_LIST_FOLDERS_MAX = 1000
+
+
+def _with_held_names(tree: list, folders: tuple, base: Path) -> tuple:
+    """`folders` and the folder of every listed file or folder whose name
+    `command_allow_list.run_names` holds, so the Files tab marks it too, up to
+    `_RUN_LIST_FOLDERS_MAX` (past that a mark is missing, never a refusal)."""
+    names = [rx for _root, rx in _allow_list.run_names(folders)]
+    if not names:
+        return folders
+    found, stack = set(folders), list(tree)
+    while stack and len(found) < _RUN_LIST_FOLDERS_MAX:
+        node = stack.pop()
+        parent = os.path.dirname(node.get("path") or "")
+        if parent and any(rx.match(node.get("name") or "") for rx in names):
+            found.add(str(base / parent))
+        stack.extend(node.get("children") or [])
+    return tuple(sorted(found))
 
 
 def _log_failure(what: str, exc: BaseException) -> None:
@@ -268,16 +422,17 @@ def _mutation_target(path: str, verb: str, tier: Optional[str] = None) -> tuple[
     final component NOT followed (a final link is acted on, or refused, as
     itself). Contained in the home and class-checked, and, for a caller the
     backend rates below the owner (`tier`), not inside a folder an allowed
-    command runs from."""
+    command runs from nor one the agent runs scripts from."""
     named = _named_path(path)
     if not named:
         raise HTTPException(status_code=400, detail="Invalid path")
     lexical = Path(named)
     target = lexical.parent.resolve() / lexical.name
     _refuse_outside_home(target)
-    _refuse_run_folder(target, verb, tier)
+    _refuse_scripts_folder(target, verb, tier)
     _refuse_class_change(named, target, verb)
     _refuse_command_folder(target, verb, tier)
+    _refuse_run_folder(named, target, verb, tier)
     return target, named
 
 
@@ -424,6 +579,13 @@ async def list_files(path: str = "/home/developer", show_hidden: bool = False):
 
     try:
         tree_data = build_tree(requested_path, allowed_base, show_hidden)
+        run_folders, run_cause = _run_folders()
+        run_folders = _with_held_names(tree_data["children"], run_folders, allowed_base)
+        # The folder a `scripts` link leads to is marked too, when it is in the home.
+        roots = {_home_str().rstrip("/"), os.path.realpath(_home_str())}
+        run_folders = tuple(sorted(set(run_folders) | {
+            target for target in _policy.run_folder_targets(_home_str(), os.path.realpath)
+            if any(target.startswith(root + "/") for root in roots)}))
 
         return {
             "base_path": str(allowed_base),
@@ -432,6 +594,11 @@ async def list_files(path: str = "/home/developer", show_hidden: bool = False):
             "total_files": tree_data["file_count"],
             "show_hidden": show_hidden,
             "truncated": budget["truncated"],
+            # trinity-enterprise#1579: the backend marks these for a caller
+            # below the owner tier (it sees names only), and tells every
+            # caller why the home is held when it is.
+            "run_folders": list(run_folders),
+            "run_hold": run_cause,
         }
 
     except Exception as e:
