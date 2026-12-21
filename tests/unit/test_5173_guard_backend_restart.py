@@ -507,11 +507,20 @@ def test_without_a_note_each_kind_of_no_answer_is_refused_in_time(world, fault):
     {"url": "http://:8000"},
 ])
 def test_a_container_that_cannot_ask_is_refused_at_once_note_or_not(world, setup):
+    """trinity#5354: prove no attempt or wait starts, without a wall-clock limit."""
     assert bash(world)[0] == 0                 # a fresh note for this run
     world.backend.seen.clear()
-    code, said, took, _ = bash(world, **setup)
+    attempts, sleeps = [], []
+
+    def record_attempt(*args, **kwargs):
+        attempts.append(args)
+        return world.hook.REFUSED, world.hook.UNREACHABLE
+
+    world.monkeypatch.setattr(world.hook, "_attempt", record_attempt)
+    world.monkeypatch.setattr(world.hook.time, "sleep", sleeps.append)
+    code, said, _, _ = bash(world, **setup)
     assert code == 2 and COMMAND_TEXT in said
-    assert took < 0.3 and not world.backend.seen
+    assert not attempts and not sleeps and not world.backend.seen
 
 
 # ---- the shipped values ------------------------------------------------------------------------
@@ -661,3 +670,53 @@ def test_a_name_lookup_that_never_returns_cannot_outlive_the_hook(world, tmp_pat
     took = time.monotonic() - started
     assert done.returncode == code, done.stderr
     assert took <= bound
+
+
+# ---- the real script start goes through entry() (trinity#5354) ---------------------------------
+
+_SCRIPT_CRASH_DRIVER = r'''
+import importlib.util, os, runpy, sys
+hooks, hook_path, proc, log = sys.argv[1:5]
+sys.path.insert(0, hooks)
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+lib = load("lib", os.path.join(hooks, "lib.py"))
+lib.LOG_PATH = log
+lib.PROC_ROOT = proc
+read_stdin = lib.read_stdin_json
+
+class _NotSystemExit(BaseException):
+    pass
+
+def crash():
+    read_stdin()
+    raise _NotSystemExit("a crash that run_hook does not catch")
+
+lib.read_stdin_json = crash
+sys.modules["lib"] = lib
+sys.argv = [hook_path]
+runpy.run_path(hook_path, run_name="__main__")
+'''
+
+
+def test_5354_running_the_hook_script_goes_through_entry(tmp_path):
+    """Run the hook file as `__main__` with a non-`SystemExit` `BaseException`.
+
+    `run_hook` catches only `Exception`, so bypassing `entry()` (calling
+    `run_hook(main)` or `main()` directly) leaves with exit code 1 instead of 2,
+    which lets Claude Code run the tool.
+    """
+    base = Path(os.path.realpath(tmp_path))
+    hook_path = _HOOKS / "turn-tier-guard.py"
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", _SCRIPT_CRASH_DRIVER, str(_HOOKS), str(hook_path),
+         str(base / "proc"), str(base / "guardrails.jsonl")],
+        input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls"}}),
+        capture_output=True, text=True, timeout=10, check=False,
+    )
+    assert done.returncode == 2, done.stderr
