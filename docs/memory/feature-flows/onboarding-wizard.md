@@ -45,7 +45,7 @@ decision is spec-reachable. Each step has `eligible` (who it is for) and
 |------|----------|---------|--------------------|
 | secure | admin ∧ `hardening_guide_eligible` (provenance) | posture ≠ `https-domain` | yes |
 | email | admin | no email bound | yes |
-| claude | admin | `!claude_auth_configured` | yes (required) |
+| claude ("Connect a model") | admin | `!claude_auth_configured && !model_source` (ent#1388) | yes (required) |
 | keys | admin | always | **no — rides along** |
 | agent | everyone | server `first_run` | yes |
 | sharing | admin ∧ not hard-disabled | not enabled ∧ not dismissed | yes |
@@ -81,7 +81,7 @@ decision is spec-reachable. Each step has `eligible` (who it is for) and
 
 - `ctx` (read-only prop for every step): `flagsLoaded`, `profileVerified`,
   `firstRunLoaded`, `isAdmin`, `marketplaceInstall`, `tlsPosture`, `hasEmail`,
-  `userEmail`, `claudeAuthConfigured`, `telemetryEnabled`,
+  `userEmail`, `claudeAuthConfigured`, `modelSource`, `telemetryEnabled`,
   `telemetryHardDisabled`, `telemetryDismissed`, `telemetryFirstValue`,
   `firstRun`, `demoAgent`, `forced`, `closed`, `skipped`.
 - A step emits `complete` (optionally `{ next, label }` — a route "Done" follows);
@@ -90,7 +90,7 @@ decision is spec-reachable. Each step has `eligible` (who it is for) and
   `firstRun.fetchState(true)`.
 - Focus trap / scroll lock / keydown lifted from the ent#52 wizard. `Esc` and
   "Finish later" raise the same `ConfirmDialog` (safe action focused; the
-  consequence names Settings → Integrations when Claude is still missing). No X,
+  consequence names Settings → Integrations when no model source works). No X,
   no backdrop close. A modal a step opens on top (the real `CreateAgentModal`)
   owns the keyboard.
 - `?onboarding=1` and **Settings → General → Re-run setup**

@@ -493,7 +493,9 @@ def test_the_agent_receives_the_path_that_was_checked(monkeypatch, fn, path, for
     monkeypatch.setattr(files, "agent_http_request", sent)
 
     assert _call(fn, path) == {"success": True}
-    assert sent.await_args.kwargs["params"] == {"path": forwarded}
+    # trinity-enterprise#1637: the caller's tier travels with it, for the
+    # folders only the agent server can see a link leading into.
+    assert sent.await_args.kwargs["params"] == {"path": forwarded, "tier": "owner"}
 
 
 # ---- ent#819: the owner-tier read set and the write list -----------------------

@@ -24,6 +24,7 @@ from models import (
 from services import user_memory_guard
 from services.prompt_tier import PromptTier, resolve_prompt_tier
 from utils.helpers import iso_cutoff
+from utils.sign_in_token import is_sign_in_grant
 
 logger = logging.getLogger(__name__)
 
@@ -171,7 +172,7 @@ Before performing an action that cannot be undone or verified afterwards — pay
 **Request IDs must be globally unique.** Derive the `request_id` from your current execution ID (see the Execution Context block), e.g. `approval-{execution_id}-{short-slug}`. Never use date-serial IDs like `req-20260307-001` — a second task that picks the same ID gets the first ask's receipt instead of a new ask. Re-using your own derived ID when the same task runs again is safe and intentional: it prevents duplicate requests.
 
 **Request types:**
-- `approval` — You need a yes/no or multi-choice decision. Provide `options`, and state the exact action and its parameters in `proposal` so the operator can verify what they are approving. Never list `(something else)` as an option: the platform offers it on every approval. An answer of `(something else)` means none of your options is approved — carry out none of them; the person's instruction is in `response_text`, so re-plan from it or ask again. When you ask from a turn that cannot run the action itself, the receipt's approval_run says approver: if your owner or an admin chooses your FIRST option, the platform runs your proposal once, in a new turn with owner-level access that does not have this conversation, and posts its reply to the person who asked when they asked in their Workspace chat or the web Chat tab (nothing is posted to Slack, a public link or a schedule) — so put the approving option first and the whole action in `proposal` as plain text values. When it says limited, no answer runs it with owner-level access: never promise that it will.
+- `approval` — You need a yes/no or multi-choice decision. Provide `options`, and state the exact action and its parameters in `proposal` so the operator can verify what they are approving. Never list `(something else)` as an option: the platform offers it on every approval. An answer of `(something else)` means none of your options is approved — carry out none of them; the person's instruction is in `response_text`, so re-plan from it or ask again. When you ask from a turn that cannot run the action itself, the receipt's approval_run says approver: if a person who may decide it with access (your owner, an admin, or the primary or approver it went to) chooses your FIRST option, the platform runs your proposal once, in a new turn of theirs that can run commands and does not have this conversation, and posts its reply to the person who asked when they asked in their Workspace chat or the web Chat tab (nothing is posted to Slack, a public link or a schedule) — so put the approving option first and the whole action in `proposal` as plain text values. What only your owner may do (settings, sharing, schedules) does not run on the primary's or approver's yes, and an action that needs a gated skill is requested as that skill. When it says limited, no answer runs it that way: never promise that it will.
 - `question` — You need freeform guidance. No `options` needed.
 - `alert` — You're reporting a situation. No decision needed; it goes to the operators.
 
@@ -609,6 +610,24 @@ _CODEX_MCP_ORIENTATION = (
 # ``trinity`` because that is the key ``trinity_mcp._inject_claude_mcp``
 # writes into ``.mcp.json``, which is what ``opencode_mcp`` translates from.
 _OPENCODE_RUNTIMES = frozenset({"opencode"})
+
+# #5156: on the OpenCode runtime the per-turn Execution Context block follows
+# this line, last in the composed prompt. The agent server
+# (agent_server/services/opencode_runtime.py, same constant) splits there and
+# delivers the block in the turn's message, after the last cache breakpoint.
+# An older agent image that does not split leaves the marker in the system
+# prompt, where it is an inert HTML comment.
+TURN_CONTEXT_MARKER = "<!-- trinity:turn-context -->"
+
+
+def without_turn_context_marker(text: str) -> str:
+    """``text`` with no marker left in it. Removed until none is left, because
+    removing one copy can join the text around it into another."""
+    while TURN_CONTEXT_MARKER in text:
+        text = text.replace(TURN_CONTEXT_MARKER, "")
+    return text
+
+
 _OPENCODE_MCP_PREFIX = "trinity_"
 
 _OPENCODE_MCP_ORIENTATION = (
@@ -678,6 +697,7 @@ def format_agent_memory_block(retrieved: Optional[Sequence[str]]) -> Optional[st
 
 def format_user_memory_block(
     memory_record: dict, *, retrieved: Optional[Sequence[str]] = None,
+    decisions_as_reference: bool = False,
 ) -> Optional[str]:
     """Format a user-memory record into a system-prompt block for injection.
 
@@ -701,6 +721,12 @@ def format_user_memory_block(
     caller composes through here, so no caller can inject them raw. A failure
     to render drops the memory for this turn; it is never injected raw (the
     public-link caller does not catch).
+
+    ``decisions_as_reference`` is for a run addressed to the seat
+    (`schedule_seat_memory`): the seat's decisions enter inside the envelope
+    as its remembered material, and only the autonomy dial's lines stay
+    standing text after it. Every other caller is the seat's own turn and
+    keeps the standing block.
     """
     if not isinstance(memory_record, dict):
         return None
@@ -709,24 +735,31 @@ def format_user_memory_block(
     # read-into-context path that makes a criterion reusable and `cites`
     # non-zero. Read here, keyed off the record's own seat, so no caller can
     # forget it; fail-open, bounded, no person emails.
-    decisions = _seat_decisions_block(memory_record)
+    # `standing` is what follows the envelope: the decisions block, or in a
+    # run addressed to the seat only the dial (the decisions go inside).
+    framed_decisions = ""
+    if decisions_as_reference:
+        framed_decisions, standing = _seat_decision_parts(memory_record) or ("", None)
+    else:
+        standing = _seat_decisions_block(memory_record)
     try:
         memory = user_memory_guard.envelope(
             memory_record.get("agent_notes") or "",
             memory_record.get("conversation_summary") or "",
             retrieved=retrieved or (),
+            **({"decisions": framed_decisions} if framed_decisions else {}),
         )
     except Exception:  # noqa: BLE001 — leave the memory out, never inject it raw
         logger.warning("[ent#419] memory envelope failed; memory left out of this turn", exc_info=True)
         memory = None
-    if not memory and not decisions:
+    if not memory and not standing:
         return None
 
     lines = [user_memory_guard.BLOCK_HEADING, ""]
     if memory:
         lines.extend([memory, ""])
-    if decisions:
-        lines.extend([decisions])
+    if standing:
+        lines.extend([standing])
     lines.append("---")
     return "\n".join(lines)
 
@@ -740,6 +773,22 @@ def _seat_decisions_block(memory_record: dict) -> Optional[str]:
         from database import db
         from services import seat_decision_service
         return seat_decision_service.prompt_block(db, agent_name, seat_email)
+    except Exception:  # noqa: BLE001 — a prompt never breaks on the decision record
+        logger.debug("[ent#638] decisions block skipped", exc_info=True)
+        return None
+
+
+def _seat_decision_parts(memory_record: dict) -> Optional[tuple]:
+    """`(decisions, dial)` for a run addressed to the seat, or None — the
+    halves of `_seat_decisions_block`, with its fail-open rule."""
+    agent_name = memory_record.get("agent_name")
+    seat_email = memory_record.get("user_email")
+    if not agent_name or not seat_email:
+        return None
+    try:
+        from database import db
+        from services import seat_decision_service
+        return seat_decision_service.prompt_parts(db, agent_name, seat_email)
     except Exception:  # noqa: BLE001 — a prompt never breaks on the decision record
         logger.debug("[ent#638] decisions block skipped", exc_info=True)
         return None
@@ -956,6 +1005,8 @@ class ExecutionContext:
     source_user_email: Optional[str] = None
     source_agent_name: Optional[str] = None
     source_mcp_key_name: Optional[str] = None
+    # Never rendered: it tells an MCP key from a sign-in, whose name is the app's host.
+    source_mcp_key_id: Optional[str] = None
     model: Optional[str] = None
     timeout_seconds: Optional[int] = None
     attempt: Optional[int] = None
@@ -1029,7 +1080,8 @@ def _render_triggered_by(ctx: ExecutionContext) -> Optional[str]:
     if ctx.source_mcp_key_name:
         key = _sanitize_field(ctx.source_mcp_key_name)
         if key:
-            extras.append(f"mcp key: '{key}'")
+            signed_in = is_sign_in_grant(ctx.source_mcp_key_id)
+            extras.append(f"{'signed in from' if signed_in else 'mcp key'}: '{key}'")
     if ctx.source_user_email:
         email = _sanitize_field(ctx.source_user_email)
         if email:
@@ -1469,6 +1521,7 @@ def compose_system_prompt(
     chat path, where the container picks one after composition — leaves it
     ``None`` and gets VERBOSE, which is the pre-ent#243 prompt.
     """
+    turn_context: Optional[str] = None
     parts: List[str] = [
         get_platform_system_prompt(
             runtime=runtime,
@@ -1560,13 +1613,29 @@ def compose_system_prompt(
             )
         block = build_execution_context(ctx)
         if block:
-            parts.append(block)
+            if (runtime or "").lower() in _OPENCODE_RUNTIMES:
+                # #5156: the block changes on every turn (execution id,
+                # timestamp, person, asks). On OpenCode it goes LAST, behind a
+                # fixed marker, so the agent server can lift it out of the
+                # system prompt into the turn's own message and the system
+                # prompt stays byte-identical turn to turn (prompt cache).
+                turn_context = block
+            else:
+                parts.append(block)
             _note_carried_wakes(ctx)
 
     if caller_prompt and caller_prompt.strip():
-        parts.append(caller_prompt.strip())
+        # The marker is the platform's alone: a caller prompt (custom
+        # instructions, per-user memory) can never place one.
+        parts.append(without_turn_context_marker(caller_prompt.strip()))
 
-    return "\n\n".join(parts)
+    composed = "\n\n".join(parts)
+    if turn_context:
+        composed += (
+            "\n\n" + TURN_CONTEXT_MARKER + "\n"
+            + without_turn_context_marker(turn_context)
+        )
+    return composed
 
 
 def build_public_channel_caller_prompt(

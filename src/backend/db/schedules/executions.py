@@ -1,9 +1,10 @@
 """Execution-row create/update lifecycle, dispatch marker, and execution getters."""
 
+import json
 import logging
 from dataclasses import asdict
 from datetime import datetime
-from typing import Optional, List, Dict, Tuple
+from typing import NamedTuple, Optional, List, Dict, Tuple
 
 from sqlalchemy import select, insert, update, and_, func, or_
 
@@ -44,6 +45,16 @@ def _short_error(error: Optional[str]) -> Optional[str]:
     if len(line) > _SHORT_ERROR_MAX:
         line = line[: _SHORT_ERROR_MAX - 1].rstrip() + "…"
     return line
+
+
+class ExecutionRequester(NamedTuple):
+    """Who a run is for (`get_execution_requester`). `source_mcp_key_id` is an
+    MCP key's id or a sign-in grant (`utils/sign_in_token.py`)."""
+    agent_name: str
+    status: str
+    source_agent_name: Optional[str]
+    source_mcp_key_id: Optional[str]
+
 
 # #378: Error-message marker written by cleanup_service._process_stale_slot_reclaims
 # when Phase 3 fails an execution. Used to scope the residual-race WARNING log
@@ -130,6 +141,11 @@ class ScheduleExecutionsMixin:
             # The platform-recorded turn this row continues (ent#1225).
             continues_execution_id=row["continues_execution_id"]
                 if "continues_execution_id" in row_keys else None,
+            # The record of a script playbook run (#1512); NULL = a model run.
+            script_run=row["script_run"] if "script_run" in row_keys else None,
+            # The account a door verified and matched at dispatch (abilityai/trinity-enterprise#1625).
+            source_matched_user_id=row["source_matched_user_id"]
+                if "source_matched_user_id" in row_keys else None,
         )
 
     # =========================================================================
@@ -284,7 +300,7 @@ class ScheduleExecutionsMixin:
             ).first()
         return dict(row._mapping) if row is not None else None
 
-    def get_running_turn_attribution(self, agent_name: str) -> List[Dict]:
+    def get_running_turn_attribution(self, agent_name: str, since: Optional[str] = None) -> List[Dict]:
         """Who each of `agent_name`'s RUNNING turns is for (trinity-enterprise#926).
 
         The columns `turn_tier_service` rates a turn by (its `LEDGER_COLUMNS`),
@@ -292,6 +308,9 @@ class ScheduleExecutionsMixin:
         delegated turn by the agent that dispatched it. Like the chain-depth
         read, only `running` counts: every row is inserted RUNNING, so a turn
         whose process could be making a request is always here.
+
+        With ``since`` (an ISO-Z instant), also every row that ended at or
+        after it: the turns that were running at some moment since then.
         """
         stmt = (
             select(
@@ -305,10 +324,14 @@ class ScheduleExecutionsMixin:
                 schedule_executions.c.source_agent_name,
                 schedule_executions.c.continues_execution_id,
                 schedule_executions.c.source_mcp_key_id,
+                schedule_executions.c.source_matched_user_id,
             )
             .where(and_(
                 schedule_executions.c.agent_name == agent_name,
-                schedule_executions.c.status == TaskExecutionStatus.RUNNING,
+                schedule_executions.c.status == TaskExecutionStatus.RUNNING if since is None else or_(
+                    schedule_executions.c.status == TaskExecutionStatus.RUNNING,
+                    schedule_executions.c.completed_at >= since,
+                ),
             ))
         )
         # No LIMIT: a row cut off here would be a share turn missed, which
@@ -975,7 +998,7 @@ class ScheduleExecutionsMixin:
         stmt = select(
             c.id, c.agent_name, c.source_user_id, c.schedule_id, c.triggered_by,
             c.source_channel, c.source_user_email, c.source_agent_name,
-            c.continues_execution_id, c.source_mcp_key_id, c.status,
+            c.continues_execution_id, c.source_mcp_key_id, c.source_matched_user_id, c.status,
         ).where(c.id == execution_id)
         with get_engine().connect() as conn:
             row = conn.execute(stmt).mappings().first()
@@ -992,11 +1015,10 @@ class ScheduleExecutionsMixin:
             row = conn.execute(stmt).first()
         return (row.agent_name, row.status) if row else None
 
-    def get_execution_requester(self, execution_id: str) -> Optional[tuple]:
-        """`(agent_name, status, source_agent_name, source_mcp_key_id)` of one
-        execution, or None — who a run is for, as the platform wrote it, for
-        the skill-gate hook's peer check (abilityai/trinity-enterprise#925).
-        Four columns, never the row's response or log."""
+    def get_execution_requester(self, execution_id: str) -> Optional[ExecutionRequester]:
+        """Who a run is for, as the platform wrote it, for the skill-gate
+        hook's peer check (abilityai/trinity-enterprise#925). Four columns,
+        never the row's response or log."""
         c = schedule_executions.c
         stmt = select(c.agent_name, c.status, c.source_agent_name, c.source_mcp_key_id).where(
             c.id == execution_id
@@ -1005,7 +1027,8 @@ class ScheduleExecutionsMixin:
             row = conn.execute(stmt).first()
         if not row:
             return None
-        return (row.agent_name, row.status, row.source_agent_name, row.source_mcp_key_id)
+        return ExecutionRequester(row.agent_name, row.status, row.source_agent_name,
+                                  row.source_mcp_key_id)
 
     def get_execution_failure_stamp(self, execution_id: str) -> Optional[tuple]:
         """`(status, error, completed_at)` of one execution, or None (#3245).
@@ -1195,6 +1218,70 @@ class ScheduleExecutionsMixin:
             )
             return result.rowcount > 0
 
+    def set_execution_script_run(self, execution_id: str, script_run: Dict, *,
+                                 claim_terminal: bool = False,
+                                 unclaimed_only: bool = False) -> bool:
+        """Write the record of a script playbook run (#1512).
+
+        `script_run` is the whole record (a non-empty dict), stored as JSON; a
+        second write replaces the first (the runner writes the start record,
+        then the full record before the terminal write). NULL is the model-run
+        mark, so this setter never writes it. Returns whether a row was updated.
+
+        The same UPDATE clears ``model_used``: every door stamps a model before
+        the script step knows the call is a script (the scheduler and loops at
+        creation, `execute_task` on resolve), and no model ran.
+
+        ``claim_terminal=True`` is the one-terminal claim (ruling 2026-12-08):
+        the record carries ``terminal`` and is written only while the row is
+        non-terminal AND no earlier record claimed a terminal. One atomic
+        UPDATE, so of a cancel and a natural exit arriving together exactly
+        one gets ``True``; the other writes nothing and must not settle.
+
+        ``unclaimed_only=True`` writes under the same two conditions without
+        naming a terminal: the runner's start record never overwrites a record
+        a cancel already claimed (review H1).
+        """
+        if not isinstance(script_run, dict) or not script_run:
+            raise ValueError("script_run must be a non-empty object")
+        conds = [schedule_executions.c.id == execution_id]
+        if claim_terminal and not script_run.get("terminal"):
+            raise ValueError("a terminal claim names its terminal")
+        if claim_terminal or unclaimed_only:
+            conds += [
+                schedule_executions.c.status.notin_((
+                    TaskExecutionStatus.SUCCESS, TaskExecutionStatus.FAILED,
+                    TaskExecutionStatus.CANCELLED, TaskExecutionStatus.SKIPPED)),
+                or_(schedule_executions.c.script_run.is_(None),
+                    schedule_executions.c.script_run.notlike('%"terminal":%')),
+            ]
+        with get_engine().begin() as conn:
+            result = conn.execute(
+                update(schedule_executions)
+                .where(and_(*conds))
+                .values(script_run=json.dumps(script_run, sort_keys=True), model_used=None)
+            )
+            return result.rowcount > 0
+
+    def get_execution_script_run(self, execution_id: str) -> Optional[Dict]:
+        """The script-run record of a row, or None for a model run / no row (#1512).
+
+        A stored value that does not parse as an object reads as
+        `{"unreadable": True}`: still a script run, never a model run.
+        """
+        with get_engine().connect() as conn:
+            raw = conn.execute(
+                select(schedule_executions.c.script_run)
+                .where(schedule_executions.c.id == execution_id)
+            ).scalar()
+        if raw is None:
+            return None
+        try:
+            value = json.loads(raw)
+        except (TypeError, ValueError):
+            return {"unreadable": True}
+        return value if isinstance(value, dict) else {"unreadable": True}
+
     def get_execution_chat_session_id(self, execution_id: str) -> Optional[str]:
         """The /chat thread a turn answers, or None for any other turn (#3380)."""
         with get_engine().connect() as conn:
@@ -1213,8 +1300,9 @@ class ScheduleExecutionsMixin:
         model left the row NULL while it ran on the resolved one.
 
         Guarded on ``model_used IS NULL``: it only ever FILLS a blank. A row
-        stamped at creation with an explicit model is never rewritten. Returns
-        whether the stamp landed.
+        stamped at creation with an explicit model is never rewritten, and a
+        script playbook run (#1512) stays blank: no model ran. Returns whether
+        the stamp landed.
         """
         if not execution_id or not model:
             return False
@@ -1223,6 +1311,7 @@ class ScheduleExecutionsMixin:
             .where(and_(
                 schedule_executions.c.id == execution_id,
                 schedule_executions.c.model_used.is_(None),
+                schedule_executions.c.script_run.is_(None),
             ))
             .values(model_used=model)
         )

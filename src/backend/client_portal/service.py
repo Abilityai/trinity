@@ -49,6 +49,7 @@ import config
 from config import PORTAL_SOURCE_CHANNEL
 from services import login_policy_gate, skill_gate_map_service, turn_context
 from services import execution_attribution  # ent#1105
+from services.execution_envelope import failure_words
 from services.skill_gate_errors import SkillApprovalRequired, SkillGateError
 from services.channel_completion_report import (
     COMPLETION_SOURCE_DONE, COMPLETION_SOURCE_FAILED, COMPLETION_SOURCE_NOTICE,
@@ -3464,7 +3465,10 @@ async def portal_chat(agent_name: str, message: str, email: str,
     # off the event loop; [] when memory is off or anything fails.
     try:
         from services import memory_service
-        retrieved = await memory_service.recall(agent_name, email, message)
+        retrieved = await memory_service.recall_for_turn(memory_service.pending_turn(
+            agent_name, "public", source_user_email=email, source_channel=PORTAL_SOURCE_CHANNEL,
+            source_channel_chat_id=session_id,
+        ), message)
     except Exception as e:  # noqa: BLE001 — never block a portal turn on memory
         logger.debug("portal memory recall skipped for %s: %s", agent_name, e)
         retrieved = ()
@@ -3625,7 +3629,7 @@ async def portal_chat(agent_name: str, message: str, email: str,
             category="cancelled", retryable=False,
         )
     if status == "failed":
-        err = (getattr(result, "error", "") or "").lower()
+        err = failure_words(result).lower()  # #1512: never a script's own output
         # #2320: the execution engine already answered "what kind of failure was
         # this" — `TaskExecutionResult.error_code`. This branch was matching
         # substrings of the human-readable error instead, which is both fragile
@@ -5446,8 +5450,10 @@ async def portal_upload_document(agent_name: str, email: str, filename: str, dat
     container = _running_container_or_refuse(agent_name)
 
     # Per-client inbox quota (the epic's "quota-gated"). Sum what's already in the
-    # client's inbox and reject if this file would overflow it.
-    existing = await _read_inbox(agent_name, email)
+    # client's inbox and reject if this file would overflow it. One reading of the
+    # inbox serves the quota and the file's name below; None = it could not be listed.
+    listing = await _read_inbox_or_none(agent_name, email)
+    existing = listing or []
     used = sum(int(f.get("size_bytes") or 0) for f in existing)
     if used + len(data) > MAX_INBOX_TOTAL_BYTES:
         raise ClientPortalError(
@@ -5458,6 +5464,19 @@ async def portal_upload_document(agent_name: str, email: str, filename: str, dat
         )
 
     inbox = f"{_PORTAL_INBOX_ROOT}/{_safe_email_dir(email)}"
+
+    # The path policy names the file, as for every upload writer
+    # (`upload_service.upload_name`). Re-sending a name replaces that file, as
+    # before; a name the policy adjusts is kept clear of every other file.
+    from services.upload_service import upload_name
+
+    named = upload_name(inbox, safe, {f.get("filename") for f in existing} - {safe})
+    if not named:
+        raise ClientPortalError(400, "Invalid filename")
+    if named != safe and listing is None:
+        # An adjusted name is only chosen against an inbox that could be listed.
+        raise ClientPortalError(502, "Could not deliver the file — the agent may be offline. Try again.")
+    safe = named
     tar_buf = io.BytesIO()
     with tarfile.open(fileobj=tar_buf, mode="w") as tar:
         info = tarfile.TarInfo(name=safe)

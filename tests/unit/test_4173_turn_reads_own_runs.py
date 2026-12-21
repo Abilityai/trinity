@@ -393,6 +393,124 @@ def test_a_persons_turn_reads_nothing_by_id_while_a_visitors_turn_overlaps(clien
     assert get(client, world, run_path(world.b, child, suffix), turn=mine).status_code == 404
 
 
+# ---- a seated person's turn in an overlap (abilityai/trinity-enterprise#1622) -------------
+# An optional module may seat a person on an agent (`register_seat_reach_provider`); their
+# turn is rated `(owner, seat, P)` and its reads stay theirs. Another PERSON's running turn
+# no longer closes such a turn's reads by id; a running turn with no platform person still
+# does, and the other direction is unchanged. The reach is what the turn has alone, so the
+# result of a run dispatched for its person earlier (#4818) is read too. Lists, the person's
+# own earlier turn on the agent and an earlier fan-out batch stay closed during an overlap
+# (stated limits).
+
+@pytest.fixture
+def seated(world):
+    """`world.mate` is seated on A. The provider slot is module state: it is
+    cleared before and after, so no later test in the process is rated by it."""
+    seats = {(world.mate.id, world.a)}
+    turn_tier_service.clear_person_tier_providers()
+    turn_tier_service.register_seat_reach_provider(lambda _db, user_id, agent: (user_id, agent) in seats)
+    yield seats
+    turn_tier_service.clear_person_tier_providers()
+
+
+@BY_ID
+def test_a_seated_turn_reads_by_id_while_another_persons_turn_overlaps(client, world, seated, suffix):
+    other = _second_mate(world)
+    mine = _persons_turn(world, world.mate)
+    assert turn_tier_service.turn_actor(db, world.a, mine) == ("owner", "seat", world.mate.id)
+    child = _started(world, mine, person=world.mate.id)
+    theirs = _persons_turn(world, other)                               # a shared person's turn, running
+    theirs_child = _started(world, theirs, person=other.id)
+    assert get(client, world, run_path(world.a, mine, suffix), turn=mine).status_code == 200
+    assert get(client, world, run_path(world.b, child, suffix), turn=mine).status_code == 200
+    # The seated turn's id opens its own work only.
+    assert get(client, world, run_path(world.a, theirs, suffix), turn=mine).status_code == 404
+    assert get(client, world, run_path(world.b, theirs_child, suffix), turn=mine).status_code == 404
+    # The other direction is unchanged: the seated turn has the shell and could
+    # send the shared person's id, so that id still opens nothing.
+    assert get(client, world, run_path(world.a, theirs, suffix), turn=theirs).status_code == 404
+    assert get(client, world, run_path(world.b, theirs_child, suffix), turn=theirs).status_code == 404
+
+
+@BY_ID
+def test_two_seated_peoples_turns_read_by_id_at_once(client, world, seated, suffix):
+    other = _second_mate(world)
+    seated.add((other.id, world.a))
+    mine, theirs = _persons_turn(world, world.mate), _persons_turn(world, other)
+    child = _started(world, mine, person=world.mate.id)
+    theirs_child = _started(world, theirs, person=other.id)
+    assert get(client, world, run_path(world.a, mine, suffix), turn=mine).status_code == 200
+    assert get(client, world, run_path(world.b, child, suffix), turn=mine).status_code == 200
+    assert get(client, world, run_path(world.a, theirs, suffix), turn=theirs).status_code == 200
+    assert get(client, world, run_path(world.b, theirs_child, suffix), turn=theirs).status_code == 200
+
+
+@BY_ID
+def test_a_seated_turn_reads_nothing_by_id_while_a_visitors_turn_overlaps(client, world, seated, suffix):
+    """A turn with no platform person keeps the bound of the 2026-11-30 ruling,
+    whatever the visitor switch says: the rule reads the ledger alone."""
+    mine = _persons_turn(world, world.mate)
+    child = _started(world, mine, person=world.mate.id)
+    visitor = _row(world.a)                                            # a visitor's turn, running
+    assert get(client, world, run_path(world.a, mine, suffix), turn=mine).status_code == 404
+    assert get(client, world, run_path(world.b, child, suffix), turn=mine).status_code == 404
+    assert db.update_execution_status(visitor, "success", ExecutionResult(response="done"))
+    assert get(client, world, run_path(world.a, mine, suffix), turn=mine).status_code == 200
+    assert get(client, world, run_path(world.b, child, suffix), turn=mine).status_code == 200
+
+
+def test_in_an_overlap_a_seated_turn_still_reads_no_list_and_no_earlier_turn(client, world, seated):
+    """Stated limits: the exemption opens what the reach opens, nothing more."""
+    other = _second_mate(world)
+    earlier = _row(world.a, "chat", done=True, source_user_id=world.mate.id)   # their own, finished
+    mine = _persons_turn(world, world.mate)
+    # Alone, the person's scope opens their earlier turn and lists their rows.
+    assert get(client, world, run_path(world.a, earlier), turn=mine).status_code == 200
+    listed = get(client, world, f"/api/agents/{world.a}/executions", turn=mine)
+    assert listed.status_code == 200 and {row["id"] for row in listed.json()} == {earlier, mine}
+    theirs = _persons_turn(world, other)
+    assert get(client, world, run_path(world.a, mine), turn=mine).status_code == 200
+    assert get(client, world, run_path(world.a, earlier), turn=mine).status_code == 404
+    listed = get(client, world, f"/api/agents/{world.a}/executions", turn=mine)
+    assert (listed.status_code, listed.json()) == (200, [])
+    assert db.update_execution_status(theirs, "success", ExecutionResult(response="done"))
+    assert get(client, world, run_path(world.a, earlier), turn=mine).status_code == 200
+
+
+def test_in_an_overlap_a_seated_turn_still_reads_the_result_of_a_run_dispatched_for_them_earlier(
+        client, world, seated):
+    """The #4818 read is part of the reach, as when the turn runs alone: the
+    RESULT of a run the agent dispatched for the turn's person in an earlier
+    turn, on the detail read. Another person's running turn does not close it;
+    a visitor's does. Never the transcript, and never another person's run."""
+    other = _second_mate(world)
+    old = _started(world, "an-earlier-turn", person=world.mate.id)     # dispatched for them, finished
+    others_old = _started(world, "an-earlier-turn-2", person=other.id)
+    mine = _persons_turn(world, world.mate)
+    theirs = _persons_turn(world, other)                               # another person's turn, running
+    resp = get(client, world, run_path(world.b, old), turn=mine)
+    assert resp.status_code == 200 and resp.json()["response"] == "the answer"
+    assert "execution_log" not in resp.json() or not resp.json()["execution_log"]
+    assert get(client, world, run_path(world.b, old, "/log"), turn=mine).status_code == 404
+    assert get(client, world, run_path(world.b, others_old), turn=mine).status_code == 404
+    assert db.update_execution_status(theirs, "success", ExecutionResult(response="done"))
+    visitor = _row(world.a)                                            # a visitor's turn, running
+    assert get(client, world, run_path(world.b, old), turn=mine).status_code == 404
+    assert db.update_execution_status(visitor, "success", ExecutionResult(response="done"))
+    assert get(client, world, run_path(world.b, old), turn=mine).status_code == 200
+
+
+def test_in_an_overlap_a_seated_turn_reads_its_own_fan_out_and_no_earlier_batch(client, world, seated):
+    other = _second_mate(world)
+    mine = _persons_turn(world, world.mate)
+    batch = _batch(world, mine, person=world.mate.id)
+    earlier = _batch(world, None, person=world.mate.id)                # a batch of an earlier turn
+    _persons_turn(world, other)
+    resp = get(client, world, f"/api/agents/{world.a}/fan-out/{batch}", turn=mine)
+    assert resp.status_code == 200 and resp.json()["total"] == 2
+    assert get(client, world, f"/api/agents/{world.a}/fan-out/{earlier}", turn=mine).status_code == 404
+
+
 @BY_ID
 def test_one_persons_two_turns_still_read_by_id(client, world, suffix):
     """The same person's two turns at once: the ledger narrows to that person,

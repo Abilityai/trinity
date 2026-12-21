@@ -791,12 +791,13 @@
     with the operator's JWT.
   - The public link gets `POST /api/public/executions/{token}/{id}/terminate` —
     the token is the credential, exactly as for the `status` and `stream` routes
-    it sits beside, and scoping is per LINK because a public link has no
-    per-visitor identity to check against. Anyone holding the link can already
-    watch a turn's stream — but reading is passive and cancelling destroys work, so
-    that is NOT the same authority (review finding). The route additionally
-    requires `triggered_by == "public"`, so a link-holder cannot reach a
-    scheduled run, an operator's chat, or a Workspace turn on the same agent.
+    it sits beside, and all three share one set of requirements
+    (`_visitor_execution`, trinity-enterprise#1436). Only a turn a public link
+    started (`triggered_by == "public"`, no `source_channel`), so a link-holder
+    cannot reach a scheduled run, an operator's chat, or a Workspace turn on the
+    same agent. On a link whose agent requires an email, the visitor's session
+    and only the visitor's own turn; an open link has no per-visitor identity to
+    check against, so there the scope is the link.
   - The Workspace gets `POST /api/enterprise/client-portal/agents/{name}/executions/{id}/terminate`
     behind the **same three gates as its stream route**, using the same
     `execution_belongs_to_caller` function rather than a second copy of the
@@ -2101,6 +2102,33 @@ bounding the table. OSS-core (Workspace rule above). Flow:
   execution row by `services/memory_subject.resolve` — the agent never names
   the person; the agent scope is an explicit trigger allowlist, and anonymous
   public, group-channel, voice, paid, room and judge runs are skipped.
+- **Who uses the agent scope**: only a turn that may set up standing work
+  (`turn_tier_service.restricts_standing_work` is false: owner tier and not a
+  seat — the owner, an admin, a schedule the owner created, a same-owner
+  agent-to-agent call, a delegated call). Every other turn uses the scope of
+  the person it is rated as (a shared person's Chat-tab or MCP turn, a run of a
+  schedule they created), or no memory at all when it names no one or its
+  signals disagree (the stamped address and the rating name different people,
+  as in a run of a colleague's schedule addressed to someone else, or the
+  rating fails). One rule decides writing and reading: capture and
+  reconcile, every recall into a turn's prompt (the channel router, the public
+  link, the Workspace, a seat run, a headless run), the live-turn check and the
+  agent's search door, so nothing such a turn says reaches the owner's turns
+  and nothing the owner's turns established reaches it. Claude Code's shared
+  auto-memory follows the same line, rated by the row itself (a Run now is
+  rated as the person who pressed it). A row the agent's own key
+  started directly (a self-task, a fan-out, a call into another agent) that is
+  rated as the owner's own uses neither when a turn that holds the shell but
+  may not set up standing work ran on the key's agent during the row's run
+  (a visitor's turn with `visitor_shell` on, or a seated person's), also when
+  the row finishes after that turn has ended; on a default agent the owner's
+  turns and the work they set up keep the agent scope at all times, and a
+  reminder or loop the agent set up keeps it whenever it fires (a delegated call
+  keeps the callee's agent scope). The owner's own channel DM uses the agent scope only
+  when its door matched the owner: a Telegram or WhatsApp DM while the chat
+  link's `/login` is under 30 days old (after that, no retrieval memory until
+  the owner sends `/login` again); a Slack DM never. A run the owner addresses
+  to a person recalls that person's own memory (by design).
 - **Capture**: one seam — `event_dispatch_service.spawn_task_terminal_event`
   (every CAS-won terminal). Credentials are redacted before extraction and
   before storage; every fact passes `user_memory_guard.prepare_summary`.
@@ -3790,7 +3818,8 @@ to localStorage in the clear.
   player), no primary with a seat, no seat lookup or a lookup error all read as "not a
   companion", so the brief fires; each decision is logged with its reason. The template is
   no longer read, so an agent cannot take itself out of scope by editing its own files —
-  the seat is admin-written. A companion template with no assigned primary therefore sends
+  the seat is written by the agent's owner or an admin in a signed-in session, never by the agent
+  (abilityai/trinity-enterprise#1626). A companion template with no assigned primary therefore sends
   its brief until its primary is assigned.
   - **Rollout (ruled 2026-09-24, amended from option 1 at plan review)**: a one-time,
     database-only seed on both migration tracks stamps `ready` (`changed_by =

@@ -233,8 +233,8 @@ own usage docstring says `hasMinRole.value(...)` and is stale.
 
 **Editor**: a plain `<textarea>`. The repo's orphaned monaco-based `components/YamlEditor.vue` (deleted in #2492)
 (zero consumers since the Process Engine was decommissioned) was **not** revived: the
-production CSP is `script-src 'self'` with no `unsafe-eval` and no `worker-src`, while the
-dev CSP *does* allow `unsafe-eval` — so `npm run dev` cannot prove production. Every
+production CSP is `script-src 'self'` with no `unsafe-eval` and no `worker-src`, and the
+dev server sends the same script policy. Every
 acceptance criterion is satisfiable without it. Reviving it (or deleting the unreachable
 `monaco-editor` dependency) is a scoped follow-up gated on proving it against the real
 nginx CSP.
@@ -673,7 +673,10 @@ and schedule key (reconciled / report-only / create-only / inert), pinned by a c
   create's 409 text (`crud.leftover_workspace_volume_detail`), so the dry run is `invalid` and the
   real run is `refused` (409) before any write or lock key. A probe error →
   `member_reads_unavailable` (503); create itself still proceeds on a probe error. A taken name, a
-  `deploy: false` member and an unreadable Docker are never probed.
+  `deploy: false` member and an unreadable Docker are never probed. The deploy preview
+  (`deploy_manifest(..., dry_run=True)`, `_preview_member_names`) asks the same function for a
+  free member name (#4918): a refusal fails the member with create's 409 text, a probe error with a
+  retryable 503; a reused deleted name is not probed (its volumes move to the archive name first).
 - *A `local:` template's schedules.* `_preflight_template` returns them with its verdict, read as
   create does (`crud._resolve_local_template` on a throwaway config + `normalize_declared_schedules`;
   no template → `[]`, `github:` → `None`, not probed), so `template.yaml` is read once per member
