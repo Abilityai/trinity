@@ -581,6 +581,7 @@ const server = new FastMCP({
 |------------|-------------|---------|---------|
 | Missing auth header | 401 | Missing or invalid Authorization header | `validate_mcp_api_key_http_endpoint` |
 | Invalid API key | 401 | Invalid or inactive API key | `validate_mcp_api_key_http_endpoint` |
+| The MCP server cannot ask the backend (down, 5xx, 429, no answer in 5 s) | 503 + `Retry-After: 5` from the MCP server, never 401: the key may be good (trinity-enterprise#1752) | `server.ts::validateMcpApiKey` |
 | Key not found | 404 | MCP API key not found | `get_mcp_api_key_endpoint` |
 | Revoke not found | 404 | MCP API key not found | `revoke_mcp_api_key_endpoint` |
 | Delete not found | 404 | MCP API key not found | `delete_mcp_api_key_endpoint` |

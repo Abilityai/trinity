@@ -17,9 +17,11 @@ import re
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
+from types import SimpleNamespace
 from typing import Any, Dict, Optional
 
 from database import db
+from utils.sign_in_token import split_key_ref
 
 logger = logging.getLogger(__name__)
 
@@ -188,6 +190,18 @@ class PlatformAuditService:
                 if mcp_scope is None:
                     mcp_scope = getattr(actor_user, "mcp_scope", None)
 
+            # A sign-in grant is not an MCP key: it leaves the key columns for
+            # `details`, so no filter, list or export shows it as one, and the
+            # row is the account's. The MCP server's own rows carry no
+            # principal, only the email the token resolved to.
+            mcp_key_id, grant = split_key_ref(mcp_key_id)
+            if grant:
+                details = {**(details or {}), "sign_in_grant": grant,
+                           "sign_in_client": mcp_key_name}
+                mcp_key_name = None
+                if actor_user is None and not actor_agent_name:
+                    actor_user = self._signed_in_account(actor_email)
+
             actor_type, actor_id, resolved_email = self._resolve_actor(
                 actor_user=actor_user,
                 actor_agent_name=actor_agent_name,
@@ -249,6 +263,13 @@ class PlatformAuditService:
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _signed_in_account(email: Optional[str]) -> Any:
+        """The account behind a sign-in, by the email its token resolved to. An
+        email with no account keeps the row a person's, named by that email."""
+        account = (db.get_user_by_email(email) if email else None) or {}
+        return SimpleNamespace(id=account.get("id") or email, email=account.get("email") or email)
 
     @staticmethod
     def _resolve_actor(

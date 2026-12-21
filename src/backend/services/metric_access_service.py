@@ -38,8 +38,9 @@ def can_read_agent_metrics(reader_agent: str, target_agent: str) -> bool:
     Self is always readable. Otherwise the `agent_permissions` edge — the same
     row `chat_with_agent` is gated on — while the reader's owner can open the
     target (trinity#4577). A new grant is refused unless that owner can access
-    the target, but access can be withdrawn after the grant (an unshare), so
-    the bound is read here rather than trusted from the write. The grant is
+    the target, but access can end after the grant without the edge going (a
+    demotion, an ownership change), so the bound is read here rather than
+    trusted from the write. The grant is
     cascaded away with either agent (`db/agent_cleanup.py`).
     """
     if not reader_agent or not target_agent:

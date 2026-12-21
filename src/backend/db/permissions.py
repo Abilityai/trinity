@@ -145,7 +145,9 @@ class PermissionOperations:
     # the MCP fence's `/reach`, shared folders, event subscriptions, metric
     # eligibility, the peer-skill warning, the prompt's collaborators line, and
     # the Permissions tab — asks here, so the edge means one thing everywhere.
-    # The row itself is never touched: restore the owner's access and it works.
+    # The bound never touches the row: restore the owner's access and it works.
+    # (Ending a share is different: it deletes the edges that rested on it,
+    # core-agent.md §9.3 FR-3.)
 
     def _recorded_owner(self, agent_name: str) -> Optional[str]:
         row = self._agent_ops.get_agent_owner(agent_name)

@@ -155,7 +155,8 @@ class SharedFolderOperations:
         with get_engine().connect() as conn:
             return [row["agent_name"] for row in conn.execute(stmt).mappings()]
 
-    def get_available_shared_folders(self, requesting_agent: str) -> List[str]:
+    def get_available_shared_folders(self, requesting_agent: str,
+                                     owner_username: str | None = None) -> List[str]:
         """
         Get list of agents whose shared folders can be mounted by the requesting agent.
 
@@ -166,6 +167,10 @@ class SharedFolderOperations:
            owner can open (trinity#4577: an edge the owner cannot use mounts
            nothing — every consumer of this list, create, recreate, the drift
            check and the folder listings, reads it here)
+
+        ``owner_username`` is passed only by the create path, which builds the
+        mounts before the ownership row exists (core-agent.md §9.3 FR-1);
+        everyone else is bounded by the recorded owner.
 
         Returns list of agent names.
         """
@@ -180,7 +185,7 @@ class SharedFolderOperations:
             # Check if requesting agent has permission to access this agent
             if not self._permission_ops.is_permitted(requesting_agent, agent):
                 continue
-            if not self._permission_ops.owner_can_use_edge(requesting_agent, agent):
+            if not self._permission_ops.owner_can_use_edge(requesting_agent, agent, owner_username):
                 continue
             available.append(agent)
 
