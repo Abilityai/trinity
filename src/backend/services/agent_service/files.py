@@ -13,6 +13,7 @@ from fastapi.responses import PlainTextResponse, StreamingResponse
 from models import User
 from database import db
 from dependencies import agent_may_reach
+from services import command_allow_list as _allow_list
 from services import file_path_policy as _policy
 from services.docker_service import execute_command_in_container, get_agent_container
 from services.docker_utils import container_reload
@@ -261,10 +262,19 @@ _RESTART_REQUIRED_MESSAGE = (
 # current image, share holders' writes are refused (agent keys pass, audited).
 _WRITE_POLICY_PROBE_TOKEN = "_walk_dir_nofollow"
 _WRITE_POLICY_PROBE_CACHE: dict = {}
+# trinity-enterprise#1579: and for the folders an agent runs scripts from, which
+# only the agent server can name. An image from before that rule holds none of
+# them but the `scripts` folder, so a write below the owner tier waits for the
+# restart there, a person's and a key's alike. Asked for as the whole line that applies the rule
+# in `_mutation_target` (`grep -E`), so the name standing in a comment or a
+# string does not answer for it.
+_RUN_FOLDER_PROBE_PATTERN = r"^    _refuse_run_folder\(named, target, verb, tier\)$"
+_RUN_FOLDER_PROBE_CACHE: dict = {}
 
 
-async def _agent_server_has(container, agent_name: str, token: str, cache: dict) -> bool:
-    """Does this container's agent server source carry `token`?
+async def _agent_server_has(container, agent_name: str, token: str, cache: dict, *, pattern: bool = False) -> bool:
+    """Does this container's agent server source carry `token` (with
+    `pattern`, a line that matches it)?
     Cached per (container id, image id) only when the answer is conclusive:
     exit 0 (verified), or exit 1/2 with empty output (token or file absent;
     `grep -qs` prints nothing). The exec helper reports a Docker fault as
@@ -278,7 +288,7 @@ async def _agent_server_has(container, agent_name: str, token: str, cache: dict)
     try:
         result = await execute_command_in_container(
             f"agent-{agent_name}",
-            ["grep", "-qsF", "--", token, _READ_POLICY_PROBE_PATH],
+            ["grep", "-qsE" if pattern else "-qsF", "--", token, _READ_POLICY_PROBE_PATH],
             timeout=_READ_POLICY_PROBE_TIMEOUT,
         )
     except Exception as e:  # noqa: BLE001 - inconclusive: fail safe, re-probe next time
@@ -305,6 +315,12 @@ async def _agent_writes_without_links(container, agent_name: str) -> bool:
     """Do this container's write verbs refuse a link that changes a path's class?"""
     return await _agent_server_has(container, agent_name, _WRITE_POLICY_PROBE_TOKEN,
                                    _WRITE_POLICY_PROBE_CACHE)
+
+
+async def _agent_holds_run_folders(container, agent_name: str) -> bool:
+    """Does this container's agent server keep the files the agent runs at owner tier?"""
+    return await _agent_server_has(container, agent_name, _RUN_FOLDER_PROBE_PATTERN,
+                                   _RUN_FOLDER_PROBE_CACHE, pattern=True)
 
 
 def _passes_owner_tier(current_user, agent_name: str) -> bool:
@@ -364,7 +380,8 @@ def _caller_tier(current_user, agent_name: str) -> str:
 # owner tier through these routes (the scripts folder: trinity-enterprise#1579).
 _SHARE_TIER_MESSAGE = (
     "Only the agent's owner or an admin can change this. A share covers the "
-    "agent's files except credentials, runtime config, its instructions and its scripts folder."
+    "agent's files except credentials, runtime config, its instructions, its scripts folder and "
+    "the other files it runs."
 )
 
 
@@ -408,14 +425,18 @@ def _tier_refusal_detail(code: str, path: str, rule: str = "") -> dict:
 # trinity-enterprise#1637: refusals only the agent server can make, because
 # only it sees where a link leads and how many names a file has.
 # trinity-enterprise#1579: the agent's scripts folder where a link of that name
-# leads, which only the agent server can see; audited under its own rule.
+# leads, and the other folders the agent runs scripts from, which only the agent
+# server can see (it works them out from the agent's own text and its template);
+# audited under their own rule.
 _RUN_FOLDER_RULE = "run_folder"
 _AGENT_SIDE_REFUSALS = (_COMMAND_FOLDER_RULE, _HIDDEN_PATH_RULE, "hard_linked_file", _RUN_FOLDER_RULE)
+_RUN_FOLDERS_MAX = 1000
 
 
 async def _audit_agent_refusal(action, response, request, current_user, agent_name, path, tier) -> None:
     """The audit row for a change the agent server refused on the allowed
-    commands' account. Its other refusals are not ours to name."""
+    commands' account, or because the agent runs the file. Its other refusals
+    are not ours to name."""
     if response.status_code != 403:
         return
     try:
@@ -423,11 +444,16 @@ async def _audit_agent_refusal(action, response, request, current_user, agent_na
     except ValueError:
         return
     code = detail.get("code") if isinstance(detail, dict) else None
-    if code in _AGENT_SIDE_REFUSALS:
+    if code == _RUN_FOLDER_RULE or (code in _AGENT_SIDE_REFUSALS and detail.get("rule") == _RUN_FOLDER_RULE):
+        # Refused on this rule's account, a file with a second name included;
+        # `cause` says why the home is held, when that is what refused it.
+        extra = {"code": code, "rule": _RUN_FOLDER_RULE}
+        if detail.get("cause") is not None:
+            extra["cause"] = _run_cause(detail.get("cause"))
+        await _audit_mutation(f"{action}_refused", request, current_user, agent_name, path, 403, tier, **extra)
+    elif code in _AGENT_SIDE_REFUSALS:
         await _audit_mutation(f"{action}_refused", request, current_user, agent_name, path, 403,
-                              tier, code=code,
-                              rule=code if code in _LOCK_MESSAGES or code == _RUN_FOLDER_RULE
-                              else _COMMAND_FOLDER_RULE)
+                              tier, code=code, rule=code if code in _LOCK_MESSAGES else _COMMAND_FOLDER_RULE)
 
 
 async def _audit_mutation(event_action, request, current_user, agent_name, path, status, tier,
@@ -487,16 +513,20 @@ async def _enforce_tier(verb, path, current_user, request, agent_name, action) -
 
 
 async def _refuse_share_write_on_unverified_image(container, current_user, agent_name, path, tier) -> bool:
-    """Below the owner tier, a share holder writes only to an agent whose image
-    refuses class-changing links. Agent keys pass (their ent#164 / ent#596
-    grants keep working on old images); the success row records it. Returns
-    True when the image is verified."""
+    """Below the owner tier, nobody writes to an agent whose image does not
+    keep the files the agent runs at owner tier (trinity-enterprise#1579): a
+    person the agent is shared with and a key alike, since such an image holds
+    no run folder but `scripts/` for either. On an image that does, a share holder writes
+    only if it also refuses class-changing links; a key passes that older
+    check as before (its ent#164 / ent#596 grants keep working) and the
+    success row records it. Returns True when the image is verified."""
     global _UNVERIFIED_IMAGE_REFUSALS
     if tier == _policy.OWNER:
         return True
-    if await _agent_writes_without_links(container, agent_name):
+    holds_run_folders = await _agent_holds_run_folders(container, agent_name)
+    if holds_run_folders and await _agent_writes_without_links(container, agent_name):
         return True
-    if tier == _policy.KEY:
+    if tier == _policy.KEY and holds_run_folders:
         return False
     _UNVERIFIED_IMAGE_REFUSALS += 1
     logger.warning(
@@ -532,21 +562,50 @@ def _refuse_read_only_mount(container, path: str, *, include_descendants: bool =
                 "code": "read_only_folder", "message": _READ_ONLY_MESSAGE, "path": target})
 
 
-def _project_tree(nodes: list, tier: str, locks: dict = None) -> None:
+def _run_cause(cause):
+    """A cause the agent server gave, as one this backend has words for."""
+    return cause if isinstance(cause, str) and cause in _allow_list.RUN_CAUSES else _allow_list.RUN_UNREADABLE
+
+
+def _listed_run_folders(data: dict, tier: str) -> tuple:
+    """The folders the agent server says the agent runs scripts from
+    (trinity-enterprise#1579), taken out of its list answer for the marks of a
+    caller below the owner tier, and `run_hold` put in their place for every
+    caller: why the home itself is held, when it is, in words (None
+    otherwise). An answer that is not a short list of paths inside the home
+    marks every file, as the agent server itself holds them when it cannot
+    tell; an image from before the rule sends none (writes below the owner
+    wait for the restart, `_refuse_share_write_on_unverified_image`)."""
+    folders, cause = data.pop("run_folders", None), data.pop("run_hold", None)
+    usable = folders is None or (
+        isinstance(folders, list) and len(folders) <= _RUN_FOLDERS_MAX
+        and all(isinstance(folder, str) and (folder + "/").startswith(_policy.HOME + "/") for folder in folders))
+    if not usable:
+        folders, cause = list(_allow_list.run_every_file(_policy.HOME)), _allow_list.RUN_UNREADABLE
+    cause = _run_cause(cause) if folders is not None and cause is not None else None
+    data["run_hold"] = {"cause": cause, "message": _allow_list.run_cause_text(cause)} if cause else None
+    if tier == _policy.OWNER or folders is None:
+        return ()
+    return tuple(folders)
+
+
+def _project_tree(nodes: list, tier: str, locks: dict = None, runs: tuple = ()) -> None:
     """Flag each listed node with the verbs this caller cannot use on it
     (trinity-enterprise#820), in place. The Files tab reads these flags; it
     keeps no path list of its own. `locks` are the agent's allowed-command
-    folders (`_command_locks`)."""
+    folders (`_command_locks`), `runs` the folders it runs scripts from
+    (`_listed_run_folders`)."""
     locks = locks or {}
     for node in nodes:
         is_dir = node.get("type") == "directory"
-        verbs = _policy.restricted_verbs(tier, node.get("path") or "", is_dir=is_dir, **locks)
+        verbs = _policy.restricted_verbs(tier, node.get("path") or "", is_dir=is_dir, run_dirs=runs, **locks)
         if node.get("type") == "link":
             # Links are never opened or written through (only unlinked).
             verbs = ["read", "write"] + [v for v in verbs if v == "delete"]
         if verbs:
             node["restricted"] = verbs
-            if locks and set(verbs) - set(_policy.restricted_verbs(tier, node.get("path") or "", is_dir=is_dir)):
+            if locks and set(verbs) - set(_policy.restricted_verbs(tier, node.get("path") or "", is_dir=is_dir,
+                                                                    run_dirs=runs)):
                 # Held by the allowed commands, not by the table: say which
                 # lock, so the Files tab can word the reason.
                 rule = (_policy.lock_rule(_policy.WRITE, node.get("path") or "", **locks)
@@ -554,7 +613,7 @@ def _project_tree(nodes: list, tier: str, locks: dict = None) -> None:
                 if rule:
                     node["restricted_rule"] = rule
         if is_dir:
-            _project_tree(node.get("children") or [], tier, locks)
+            _project_tree(node.get("children") or [], tier, locks, runs)
 
 
 async def _enforce_owner_tier_read(path, current_user, request, agent_name) -> None:
@@ -733,7 +792,7 @@ async def list_agent_files_logic(
         if response.status_code == 200:
             data = response.json()
             locks = await asyncio.to_thread(_command_locks, agent_name, tier)
-            _project_tree(data.get("tree") or [], tier, locks)
+            _project_tree(data.get("tree") or [], tier, locks, _listed_run_folders(data, tier))
             data["tier"] = tier
             data["hidden_withheld"] = hidden_withheld
             return data

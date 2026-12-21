@@ -14,6 +14,7 @@ import importlib.util
 import json
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -42,6 +43,20 @@ def hook():
         mp.setitem(sys.modules, "lib", _load("lib", _HOOKS / "lib.py"))
         mp.setitem(sys.modules, "file_path_policy", _load("file_path_policy", _HOOKS / "file_path_policy.py"))
         yield _load("_turn_tier_guard", _HOOKS / "turn-tier-guard.py")
+
+
+@pytest.fixture(autouse=True)
+def _no_restart_wait(hook, tmp_path, monkeypatch):
+    """trinity#5173: a backend that does not answer is asked again for up to a
+    minute, and an owner's answer leaves a note under /logs. Here the waits are
+    short, they count from each test's own start, and notes go to the test's
+    temp dir (test_5173_guard_backend_restart.py drives the waits and notes)."""
+    guard = hook
+    monkeypatch.setattr(guard, "NOTE_DIR", str(tmp_path / "turn-tier"))
+    monkeypatch.setattr(guard, "WAIT_SECONDS", 0.3)
+    monkeypatch.setattr(guard, "WAIT_WITH_NOTE_SECONDS", 0.1)
+    monkeypatch.setattr(guard, "RETRY_PAUSE_SECONDS", 0.05)
+    monkeypatch.setattr(guard, "STARTED_AT", time.monotonic())
 
 
 def run(hook, monkeypatch, tool, tool_input, *, run_id="exec-1", tier="share", shell=None, kind=None):

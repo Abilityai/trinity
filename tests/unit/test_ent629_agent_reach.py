@@ -398,6 +398,10 @@ _EXEMPT = {
         "trinity-enterprise#1437: re-checks that the PERSON who asked (the owner of "
         "the web Chat tab thread, read from that thread) can still open the agent "
         "before the platform posts its run's reply there; no requesting principal",
+    ("services/mcp_sign_in_gate.py", "enforce_routes"):
+        "trinity-enterprise#1752: runs only for a PERSON signed in from an app "
+        "(`mcp_scope` `oauth`, resolved from the sign-in and not from a key), never "
+        "an agent's key",
     ("services/turn_tier_service.py", "_user_tier"):
         "ent#926: rates the PERSON who started a turn (from the execution row), "
         "never the requesting principal, so no agent-key reach is involved",
