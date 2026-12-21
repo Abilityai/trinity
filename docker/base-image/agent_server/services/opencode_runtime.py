@@ -134,7 +134,7 @@ from .opencode_authority import (
     turn_deny_ids,
     turn_notice,
 )
-from .opencode_mcp import apply_mcp_config
+from .opencode_mcp import apply_mcp_config, apply_trinity_denied_header
 from .opencode_provider import (
     ENV_SOURCE_API_KEY,
     ENV_SOURCE_MODEL,
@@ -755,6 +755,8 @@ def _prepare_turn_config(
     if read_only is None:
         read_only = _is_read_only()
     apply_tool_policy(config, read_only=read_only, disallowed_tools=disallowed_tools)
+    # trinity-enterprise#1859: the same list, for the tool `call_tool` names.
+    apply_trinity_denied_header(config, disallowed_tools)
 
     config_path = os.path.join(config_dir, "opencode.json")
     with open(config_path, "w", encoding="utf-8") as fh:
@@ -1184,6 +1186,23 @@ def _tool_id(event: dict) -> str:
     return str(uuid.uuid4())
 
 
+# trinity-enterprise#1859: the Trinity finder's call-by-name tool, as OpenCode
+# names it. A call through it is recorded under the tool it ran.
+_CALL_TOOL_ID = "trinity_call_tool"
+
+
+def _through_call_tool(name: str, tool_input: dict) -> tuple:
+    """``(trinity_<tool>, arguments)`` for a ``trinity_call_tool`` call that
+    names a tool; the name and input unchanged otherwise."""
+    if name != _CALL_TOOL_ID:
+        return name, tool_input
+    target = tool_input.get("tool")
+    if not isinstance(target, str) or not target.strip():
+        return name, tool_input
+    args = tool_input.get("arguments")
+    return "trinity_" + target.strip(), args if isinstance(args, dict) else {}
+
+
 def _record_tool(state: _OpenCodeParseState, event: dict) -> None:
     event = _payload(event)
     tool_id = _tool_id(event)
@@ -1194,6 +1213,7 @@ def _record_tool(state: _OpenCodeParseState, event: dict) -> None:
     tool_input = tool_input or {}
     if not isinstance(tool_input, dict):
         tool_input = {"value": tool_input}
+    name, tool_input = _through_call_tool(name, tool_input)
 
     if tool_id not in state.seen_tool_ids:
         state.seen_tool_ids.add(tool_id)
