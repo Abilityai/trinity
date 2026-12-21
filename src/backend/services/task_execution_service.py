@@ -89,6 +89,7 @@ from services.platform_prompt_service import (
     compose_system_prompt,
     get_platform_system_prompt,
     is_execution_context_enabled,
+    without_turn_context_marker,
 )
 from db.write_params import ExecutionResult, TaskExecutionFields
 from db.skill_gate_requests import APPROVED_RUN_STATES
@@ -2220,6 +2221,7 @@ class TaskExecutionService:
                 source_user_email=source_user_email,
                 source_agent_name=source_agent_name,
                 source_mcp_key_name=source_mcp_key_name,
+                source_mcp_key_id=source_mcp_key_id,
                 model=model,
                 timeout_seconds=timeout_seconds,
                 attempt=attempt,
@@ -2712,6 +2714,7 @@ class TaskExecutionService:
         source_user_email: Optional[str],
         source_agent_name: Optional[str],
         source_mcp_key_name: Optional[str],
+        source_mcp_key_id: Optional[str] = None,
         model: Optional[str],
         timeout_seconds: Optional[int],
         attempt: Optional[int],
@@ -2734,6 +2737,7 @@ class TaskExecutionService:
                 source_user_email=source_user_email,
                 source_agent_name=source_agent_name,
                 source_mcp_key_name=source_mcp_key_name,
+                source_mcp_key_id=source_mcp_key_id,
                 model=model,
                 timeout_seconds=timeout_seconds,
                 attempt=attempt,
@@ -2758,8 +2762,10 @@ class TaskExecutionService:
             platform_prompt = get_platform_system_prompt(
                 runtime=agent_runtime, model=model
             )
+            # #5156: the turn-context marker is the platform's alone, here too.
             effective_system_prompt = (
-                platform_prompt + "\n\n" + system_prompt if system_prompt else platform_prompt
+                platform_prompt + "\n\n" + without_turn_context_marker(system_prompt)
+                if system_prompt else platform_prompt
             )
 
         return effective_system_prompt

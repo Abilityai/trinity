@@ -286,6 +286,10 @@ def _assistant_sender_email(
     return None if is_shared_thread else verified_email
 
 
+# `_run_agent_task`: the door match has not been decided yet for this turn.
+_NOT_MATCHED_YET = object()
+
+
 def _matched_account(
     adapter: ChannelAdapter,
     message: NormalizedMessage,
@@ -848,14 +852,20 @@ class ChannelMessageRouter:
         # injecting their memory into replies addressed to other group
         # members would leak PII across users.
         memory_system_prompt: Optional[str] = None
+        matched_user_id = _NOT_MATCHED_YET
         if verified_email and not is_group:
             try:
                 user_memory = db.get_or_create_public_user_memory(
                     agent_name, verified_email
                 )
                 # trinity-enterprise#1022: retrieval memory for this message —
-                # same gate as the block (verified + one-to-one), fail-open.
-                retrieved = await memory_service.recall(agent_name, verified_email, message.text)
+                # same gate as the block (verified + one-to-one), fail-open —
+                # read from the scope this turn's row will be remembered in.
+                matched_user_id = _matched_account(adapter, message, agent_name, is_group, verified_email)
+                retrieved = await memory_service.recall_for_turn(memory_service.pending_turn(
+                    agent_name, channel, source_user_email=source_email, source_channel=channel,
+                    source_channel_client=verified_email, source_matched_user_id=matched_user_id,
+                ), message.text)
                 memory_system_prompt = format_user_memory_block(user_memory, retrieved=retrieved)
             except Exception as e:  # noqa: BLE001
                 logger.warning(
@@ -892,7 +902,8 @@ class ChannelMessageRouter:
         try:
             # abilityai/trinity-enterprise#1625: decided here, after the access gate; a
             # lookup that fails refuses the turn (the failure line below).
-            matched_user_id = _matched_account(adapter, message, agent_name, is_group, verified_email)
+            if matched_user_id is _NOT_MATCHED_YET:
+                matched_user_id = _matched_account(adapter, message, agent_name, is_group, verified_email)
 
             # #3114: on a pull pilot the turn is queued under this channel
             # conversation's key and awaited here.
