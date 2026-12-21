@@ -135,6 +135,7 @@ from .opencode_authority import (
     turn_notice,
 )
 from .opencode_mcp import apply_mcp_config, apply_trinity_denied_header
+from .trinity_tool_names import TRINITY_TOOL_NAMES
 from .opencode_provider import (
     ENV_SOURCE_API_KEY,
     ENV_SOURCE_MODEL,
@@ -1193,6 +1194,7 @@ def _tool_id(event: dict) -> str:
 # trinity-enterprise#1859: the Trinity finder's call-by-name tool, as OpenCode
 # names it. A call through it is recorded under the tool it ran.
 _CALL_TOOL_ID = "trinity_call_tool"
+_TOOL_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
 
 
 def _through_call_tool(name: str, tool_input: dict) -> tuple:
@@ -1201,10 +1203,13 @@ def _through_call_tool(name: str, tool_input: dict) -> tuple:
     if name != _CALL_TOOL_ID:
         return name, tool_input
     target = tool_input.get("tool")
-    if not isinstance(target, str) or not target.strip():
+    # Only a registered tool's exact name: the string is the model's own, and a
+    # log must not carry a tool name nothing registered.
+    if (not isinstance(target, str) or not _TOOL_NAME_RE.fullmatch(target)
+            or target not in TRINITY_TOOL_NAMES):
         return name, tool_input
     args = tool_input.get("arguments")
-    return "trinity_" + target.strip(), args if isinstance(args, dict) else {}
+    return "trinity_" + target, args if isinstance(args, dict) else {}
 
 
 def _record_tool(state: _OpenCodeParseState, event: dict) -> None:
