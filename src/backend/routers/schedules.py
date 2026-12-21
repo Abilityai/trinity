@@ -253,9 +253,10 @@ class _ScheduleView:
         # Who "you" is: the person an agent key is acting for, else the caller.
         acting = acting_turn_user_id(current_user)
         self.viewer_id = acting if acting is not None else getattr(current_user, "id", None)
-        # The creator is named to the owner tier and to an agent key outside a
-        # shared person's turn (whose tier reads as share, ent#926), not to a
-        # share holder (#4281).
+        # The creator is named to the owner tier and to a key at the key tier,
+        # not to a share holder (#4281). An agent key reads as share in a shared
+        # person's turn (ent#926) and on an agent its owner does not own
+        # (trinity-enterprise#1844).
         self.show_creator = self.tier in (VIEWER_OWNER, VIEWER_KEY)
         # Who may take a schedule over: a person at the owner tier (#4281).
         self.owner_tier_person = self.tier == VIEWER_OWNER and _is_person(current_user)

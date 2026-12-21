@@ -3002,6 +3002,39 @@ def owner_owns_agent(current_user, target: str) -> bool:
             and owner.get("owner_username") == current_user.username)
 
 
+def agent_key_is_share_viewer(current_user, agent_name) -> bool:
+    """Whether an AGENT's key reads `agent_name` as a person the agent is
+    shared with would (trinity-enterprise#1844).
+
+    The viewer tier asked what kind of key it had, never whose: any agent's key
+    was key tier on every agent it could reach, so a person an agent is only
+    shared with read all of it through an agent they own and one call
+    permission. An agent's key now keeps the full view of ANOTHER agent only
+    when the key's owner is that agent's recorded owner (`owner_owns_agent`:
+    never the admin role an agent key carries, never the system agent) and the
+    key may reach it (`agent_may_reach`: a call permission, an agent it spawned, or a
+    capability the request was admitted by).
+
+    False, before any lookup, for a key that is not an agent's (system, ops,
+    connector: they name no agent) and for the agent's own key on its own
+    agent. True whenever the answer cannot be had: no target name, an owner
+    with no username (`None == None` is not ownership), a target with no owner
+    record, a lookup that raises. Asked AFTER the shared-turn rule (ent#926),
+    which it never overrides."""
+    agent = agent_principal_name(current_user)
+    if agent is None or agent == agent_name:
+        return False
+    username = getattr(current_user, "username", None)
+    if not (isinstance(agent_name, str) and agent_name and isinstance(username, str) and username):
+        return True
+    try:
+        return not (owner_owns_agent(current_user, agent_name) and agent_may_reach(current_user, agent_name))
+    except Exception:  # noqa: BLE001 — fail closed: an unreadable owner or permission is share tier
+        logger.warning("[ent#1844] owner or reach lookup failed; an agent key reads at the share tier",
+                       exc_info=True)
+        return True
+
+
 def capability_fence(capability: str, *, own_agent_exempt: bool = False,
                      ephemeral_target_exempt: bool = False):
     """A route-level dependency: refuse an agent principal that does not hold
@@ -3341,6 +3374,11 @@ def assert_agent_owner(current_user: User, agent_name: str, *, detail: str = "No
 #          that residual and the fleet-wide default are ent#926). `ops_write`
 #          (#3180) is listed because its one execution route, terminate, is for
 #          ending any stuck turn on an agent its admin owner reaches.
+#          An AGENT's key is key tier on its own agent, and on another agent
+#          only when its owner is that agent's recorded owner and it may reach
+#          it; anywhere else it is share tier (`agent_key_is_share_viewer`,
+#          trinity-enterprise#1844: "an agent reading its own executions" had
+#          been given to every agent's key on every agent).
 #
 # An ALLOWlist both ways, for the reason `is_person_principal` is one:
 # `mcp_api_keys.scope` is free text, so every scope this module has not heard
@@ -3628,11 +3666,16 @@ def agent_viewer_tier(current_user: User, agent_name: str) -> str:
     """The caller's tier on `agent_name`'s executions: owner, share or key.
 
     OWNER is the `assert_agent_owner` predicate (the owner or an admin, with
-    the ent#629 reach bound), evaluated here without raising."""
+    the ent#629 reach bound), evaluated here without raising. KEY is a key
+    outside a shared person's turn; an agent's key on another agent keeps it
+    only on an agent its owner owns (`agent_key_is_share_viewer`)."""
     kind = viewer_principal_kind(current_user)
     if kind == "key":
         # ent#926: an agent's key in a shared person's turn reads as that person.
-        return VIEWER_SHARE if acting_turn_user_id(current_user) is not None else VIEWER_KEY
+        if acting_turn_user_id(current_user) is not None:
+            return VIEWER_SHARE
+        # trinity-enterprise#1844: on another agent, by whose key it is.
+        return VIEWER_SHARE if agent_key_is_share_viewer(current_user, agent_name) else VIEWER_KEY
     if kind == "person" and db.can_user_share_agent(
         current_user.username, agent_name
     ) and agent_may_reach(current_user, agent_name, manage=True):
@@ -3656,7 +3699,9 @@ SHARED_STATE_OWNER_TIER_DETAIL = {
 
 def assert_not_share_viewer(current_user: User, agent_name: str) -> None:
     """403 a SHARE-tier caller on a route that returns the container's shared
-    state; owner, admin and key tiers pass unchanged (trinity-enterprise#875)."""
+    state; owner, admin and key tiers pass (trinity-enterprise#875). An agent's
+    key that names an agent its owner does not own is share tier
+    (trinity-enterprise#1844)."""
     if agent_viewer_tier(current_user, agent_name) == VIEWER_SHARE:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
