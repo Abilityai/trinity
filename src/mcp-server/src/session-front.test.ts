@@ -938,9 +938,9 @@ describe("ent#1101 off-box requests are refused while external access is off (st
       assert.equal((await hit("POST", "/mcp")).status, 200, "without the header nothing is asked");
     });
 
-    it("a header behind more than 1,000 other header lines still counts (node drops the lines past its count limit in silence)", async () => {
+    it("a header behind more than 1,000 other header lines still counts, whatever this node version does past its default count (22.23.0 and 24.16.0 drop the lines and serve, 22.24 and 24.19 answer 431)", async () => {
       // 1,100 short lines stay under node's 16 KiB header size limit, which answers 431 by itself.
-      // `host` goes first: sent last (node's default) it would be dropped too, and node answers 400 for that.
+      // `host` goes first: sent last (node's default) a version that drops lines would drop it too, and answer 400 for that.
       const filler = { host: "127.0.0.1", ...Object.fromEntries(Array.from({ length: 1100 }, (_, i) => [`f${i}`, "1"])) };
       await boot({ verdict: off, peer: "socket" });
       const r = await hit("POST", "/mcp", { ...filler, "cf-ray": "x" }, undefined, REFUSAL_BOUND_MS);

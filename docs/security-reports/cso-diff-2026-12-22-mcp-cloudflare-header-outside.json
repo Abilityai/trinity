@@ -40,7 +40,7 @@
       "phase": 9,
       "file": "src/mcp-server/src/session-front.ts",
       "title": "A request with more than 1,000 header lines loses its Cloudflare headers before the rule reads them",
-      "description": "Node keeps the first 1,000 header lines of a request and drops the rest in silence. The rule read req.headers, so a Cloudflare header past line 1,000 was not seen and the request was classed as an inside caller.",
+      "description": "Past the default count of 1,000 header lines, Node 22.23.0 (the image on this date) and 24.16.0 drop the extra lines and serve the request; Node 22.24 and 24.19 answer 431 (a reviewer's run), so there the finding does not apply. The rule read req.headers, so a Cloudflare header past line 1,000 was not seen and the request was classed as an inside caller.",
       "exploit_scenario": "A tunnel route reaches the MCP server over the agent network and External MCP access is off. An outside caller adds about 1,000 header lines that sort ahead of Cdn-Loop. The forwarder writes headers sorted by name, the three Cloudflare headers fall past the limit, and the request reaches the key check as an inside caller.",
       "impact": "The switch is skipped for that request shape: a caller with a valid key is served although outside callers are meant to be refused.",
       "recommendation": "No header-count limit on the server behind the gate (done: maxHeadersCount = 0; the 16 KiB header size limit stays), with a test that sends the header as the last of 1,100 lines.",
@@ -52,7 +52,7 @@
   ],
   "coverage_gaps": [
     "no docker pass (rule 8) and no request through a live tunnel: which of the three headers a tunnel request carries comes from Cloudflare's documentation",
-    "node 22 not run locally (host node 24); CI runs the MCP server tests on node 22, the image's runtime",
+    "this run used node 24.16.0; on the image's node 22.23.0 only the header-count behaviour was probed, on a plain server; CI runs the MCP server tests on node 22",
     "phase 3 scanners not run: the diff adds no dependency",
     "phases 4, 5, 6 and 11 not run: no workflow, infrastructure, integration or data-store change in the diff"
   ],

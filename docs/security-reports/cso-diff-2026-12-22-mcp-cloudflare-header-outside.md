@@ -14,10 +14,10 @@
 |---|---|---|---|---|---|---|
 | 1 | MEDIUM | 8/10 | SUPPORTED on the gate, HYPOTHESIS through Cloudflare's edge | A request with more than 1,000 header lines loses its Cloudflare headers before the rule reads them, and is served as an inside caller | `session-front.ts::front()`, `external-access.ts::edgeHeader` | `e9b6f7bf5` |
 
-- **Mechanism.** Node keeps the first 1,000 header lines of a request and drops the rest in silence, from `req.headers` and `req.rawHeaders` alike. The request is still accepted. 1,000 short lines are about 6 KB, under the size limit.
+- **Mechanism.** It depends on the Node version. Node 22.23.0 (the MCP server image on this date) and 24.16.0 keep the first 1,000 header lines of a request, drop the rest from `req.headers` and `req.rawHeaders` alike, and serve the request. Node 22.24 and 24.19 answer `431` (a reviewer's run), so there the finding does not apply. 1,000 short lines are about 6 KB, under the size limit.
 - **Scenario.** The misrouted tunnel this change is about, with the switch off. An outside caller adds about 1,000 header lines that sort ahead of `Cdn-Loop`. The forwarder writes headers sorted by name (by reading its HTTP library, not run), so all three Cloudflare headers fall past line 1,000 and the request reaches the key check as an inside caller.
 - **Shown.** On the real `front()` with the real peer rule: `403` with the headers present, `200` with 995 filler lines ahead of them. Not sent through Cloudflare: whether its edge forwards that many lines is not known, so the end-to-end path is a hypothesis.
-- **Fix.** The captured server takes no header-count limit, so the rule sees every line. A test sends the header as the last of 1,100 lines: `200` without the fix, `403` with it. CI runs the MCP server tests on Node 22, the image's runtime.
+- **Fix.** The captured server takes no header-count limit, so the rule sees every line on every version. A test sends the header as the last of 1,100 lines: `403` with the fix; without it, `200` on Node 24.16.0 and `431` on Node 22.24 and 24.19.
 
 ## Controls challenged
 | Control | How it was challenged | Result |
@@ -44,5 +44,5 @@
 
 ## Coverage gaps
 - No Docker pass (rule 8), and no request through a live tunnel: which of the three headers a tunnel request carries comes from Cloudflare's documentation.
-- Node 22 was not run locally (the host has Node 24); CI runs these tests on Node 22.
+- This run used Node 24.16.0. On the image's Node 22.23.0 only the header-count behaviour was probed, on a plain server; CI runs these tests on Node 22.
 - Phase 3 scanners not run: no dependency change. Phases 4, 5, 6 and 11: no workflow, infrastructure, integration or data-store change in the diff.
