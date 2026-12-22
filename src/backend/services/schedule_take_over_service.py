@@ -31,12 +31,16 @@ NOT_RESTRICTED = "schedule_not_restricted"
 DELIVERS_TO_ANOTHER_PERSON = "schedule_delivers_to_another_person"
 
 # The causes a take-over fixes: the runs are a shared person's because of who
-# created the schedule. An agent with no owner on record is not one of them
-# (every owner-tier route 404s there; its remedy is `repair_agent_owner`).
+# created the schedule, or do not run at all because that person can no longer
+# open the agent (trinity-enterprise#1623). An agent with no owner on record is
+# not one of them (every owner-tier route 404s there; its remedy is
+# `repair_agent_owner`).
 TAKE_OVER_CAUSES = frozenset(
     {
         turn_tier_service.CREATOR_NOT_OWNER_TIER,
         turn_tier_service.CREATOR_MISSING,
+        turn_tier_service.CREATOR_LOST_ACCESS,
+        turn_tier_service.SEAT_REACH_OFF,
     }
 )
 

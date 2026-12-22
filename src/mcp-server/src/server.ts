@@ -59,6 +59,16 @@ import { configureSignInProof, withSignInProof } from "./sign-in-proof.js";
 import { BACKEND_SILENT } from "./sign-in-token.js";
 import type { McpAuthContext } from "./types.js";
 import { EXECUTION_ID_HEADER, parseExecutionIdHeader } from "./tools/execution_id.js";
+import {
+  CORE_LIST,
+  CORE_TOOLS,
+  DENIED_TOOLS_HEADER,
+  FINDER_TOOLS,
+  createFinderTools,
+  isCoreSession,
+  parseDeniedTools,
+  type ToolRegistry,
+} from "./tool-finder.js";
 
 export interface ServerConfig {
   name?: string;
@@ -114,6 +124,10 @@ export interface McpApiKeyValidationResult {
   // launder two live values, which is how `portal_delegate` went unnoticed.
   scope?: McpAuthContext["scope"];
   user_role?: string;   // Role of the key owner — used for admin bypass in chat ACL (#4654)
+  // abilityai/trinity-enterprise#1859: "core" for an OpenCode agent's key with the
+  // instance switch on, and that agent's denied Trinity tools (bare names).
+  tool_list?: string;
+  denied_tools?: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -596,6 +610,15 @@ export async function createServer(config: ServerConfig = {}) {
               // #2392: per-request — fastmcp re-authenticates every POST.
               executionId: parseExecutionIdHeader(readHeader(request.headers[EXECUTION_ID_HEADER])),
             };
+            // abilityai/trinity-enterprise#1859: the backend decides who gets the
+            // core list; only an agent key ever does.
+            if (scope === "agent" && result.tool_list === CORE_LIST) {
+              authContext.toolList = CORE_LIST;
+              authContext.deniedTools = Array.isArray(result.denied_tools)
+                ? result.denied_tools.filter((t): t is string => typeof t === "string")
+                : ["*"];
+              authContext.agentDeniedTools = parseDeniedTools(readHeader(request.headers[DENIED_TOOLS_HEADER]));
+            }
             // #4060: the session front's synthetic revival initialize. Audited
             // here because only this path knows who the key belongs to.
             const revived = revivalRequests.get(request as any);
@@ -637,6 +660,8 @@ export async function createServer(config: ServerConfig = {}) {
   // #846: every registered tool name (built-in + dynamic) — the dynamic-tool
   // reconciler uses the built-in set as a final collision guard.
   const builtinToolNames = new Set<string>();
+  // abilityai/trinity-enterprise#1859: every registered tool, as registered.
+  const toolRegistry: ToolRegistry = new Map();
 
   // SEC-001 Phase 3: Wrap tool execute functions with audit logging.
   // withAudit captures tool name, auth context, timing, and success/failure,
@@ -672,6 +697,17 @@ export async function createServer(config: ServerConfig = {}) {
     // any) wins; otherwise we apply the group default.
     if (canAccess && wrapped.canAccess === undefined) {
       wrapped.canAccess = canAccess;
+    }
+    // abilityai/trinity-enterprise#1859: the finder reaches a tool through the
+    // copy registered here (its gate and audit row), under the listing rule it
+    // had before the core list. A core-list session is shown the core tools
+    // only; the rest stay one find_tools/call_tool away.
+    const listed: ((auth: any) => boolean) | undefined = wrapped.canAccess;
+    if (!FINDER_TOOLS.has(tool.name)) {
+      toolRegistry.set(tool.name, { tool: wrapped, canAccess: listed, auditTargetId });
+      if (!CORE_TOOLS.has(tool.name)) {
+        wrapped.canAccess = (auth: any) => (listed ? listed(auth) : true) && !isCoreSession(auth);
+      }
     }
     server.addTool(wrapped);
   }
@@ -734,6 +770,10 @@ export async function createServer(config: ServerConfig = {}) {
   for (const group of toolGroups) {
     addAllTools(group, operatorOnly);
   }
+  // abilityai/trinity-enterprise#1859: the finder, listed to a core-list
+  // session only (an OpenCode agent's key with the instance switch on).
+  const finderGroup = createFinderTools(toolRegistry);
+  addAllTools(finderGroup, (auth: any) => operatorOnly(auth) && isCoreSession(auth));
   // Connector tools (ent#46): connector keys, plus #848 anonymous sessions
   // (which they refuse to serve until verify_login binds an email).
   const connectorGroup = createConnectorTools(client, requireApiKey);
@@ -750,6 +790,7 @@ export async function createServer(config: ServerConfig = {}) {
 
   const totalTools =
     toolGroups.reduce((sum, g) => sum + Object.keys(g).length, 0) +
+    Object.keys(finderGroup).length +
     Object.keys(connectorGroup).length +
     Object.keys(authGroup).length;
   console.log(`Registered ${totalTools} tools with audit wrapping (SEC-001 Phase 3)`);
@@ -772,6 +813,7 @@ export async function createServer(config: ServerConfig = {}) {
   }
   function unregisterDynamicTool(name: string): void {
     if (!dynamicToolNames.has(name)) return;
+    toolRegistry.delete(name);
     try {
       // removeTool(name) is public FastMCP 4.x API and triggers list_changed.
       (server as any).removeTool(name);
@@ -791,6 +833,7 @@ export async function createServer(config: ServerConfig = {}) {
     trinityApiUrl,
     operatorOnly,
     builtinToolNames,
+    toolRegistry,
     registerDynamicTool,
     unregisterDynamicTool,
   };

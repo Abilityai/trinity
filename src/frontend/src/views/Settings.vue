@@ -2040,6 +2040,8 @@ Example:
               <!-- trinity-enterprise#1068: a system apply's failed gate on a held
                    skill unassigns it; its own component, same reason. -->
               <ApplyUnassignOnFailedGateSetting />
+              <!-- trinity-enterprise#1859: OpenCode agents' core tool list; its own component, same reason. -->
+              <OpenCodeCoreToolListSetting />
             </div>
           </div>
 
@@ -2376,6 +2378,7 @@ import {
 } from '../utils/retentionFields'
 import OperatorQueueAgingSetting from '../components/settings/OperatorQueueAgingSetting.vue'
 import ApplyUnassignOnFailedGateSetting from '../components/settings/ApplyUnassignOnFailedGateSetting.vue'
+import OpenCodeCoreToolListSetting from '../components/settings/OpenCodeCoreToolListSetting.vue'
 import { describeSttCapability, describeSttLastFailure } from '../utils/sttCapability'
 import { useEnterpriseStore } from '../stores/enterprise'
 import NavBar from '../components/NavBar.vue'
