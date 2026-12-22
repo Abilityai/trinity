@@ -64,10 +64,16 @@
       </div>
     </div>
 
+    <!-- #4585: a save the registry partly refused (a type change it kept the
+         old type for) is not plain success, so it says so in the warning tone. -->
     <div
       v-if="savedNote"
-      class="flex items-center gap-3 rounded-lg border border-status-success-200 bg-status-success-50 px-4 py-3 text-sm text-status-success-800 dark:border-status-success-500/30 dark:bg-status-success-500/10 dark:text-status-success-300"
+      class="flex items-center gap-3 rounded-lg border px-4 py-3 text-sm"
+      :class="savedTone === 'warning'
+        ? 'border-status-warning-200 bg-status-warning-50 text-status-warning-800 dark:border-status-warning-500/30 dark:bg-status-warning-500/10 dark:text-status-warning-300'
+        : 'border-status-success-200 bg-status-success-50 text-status-success-800 dark:border-status-success-500/30 dark:bg-status-success-500/10 dark:text-status-success-300'"
       role="status"
+      :data-tone="savedTone"
       data-testid="declared-metrics-saved"
     >
       <span class="min-w-0 flex-1">{{ savedNote }}</span>
@@ -250,6 +256,16 @@
               v-if="metric.status === 'retired'"
               class="inline-flex items-center rounded-full bg-gray-100 px-2 py-0.5 text-gray-600 dark:bg-gray-700 dark:text-gray-300"
             >Retired</span>
+            <!-- #4585: template.yaml declares another type than the one the
+                 points are stored in. Every viewer reads this number in the
+                 KEPT type's units, so every viewer sees the marker. -->
+            <BaseBadge
+              v-if="metric.type_conflict"
+              variant="warning"
+              size="sm"
+              :title="typeConflictTitle(metric.type, metric.type_conflict)"
+              data-testid="metric-type-conflict"
+            >Type change refused</BaseBadge>
           </div>
 
           <!-- Declared, never recorded. The copy names the next action, and
@@ -317,9 +333,10 @@ import LoadFailed from './LoadFailed.vue'
 import InlineError from './InlineError.vue'
 import BaseSelect from './base/BaseSelect.vue'
 import BaseButton from './base/BaseButton.vue'
+import BaseBadge from './base/BaseBadge.vue'
 import MetricDeclarationModal from './MetricDeclarationModal.vue'
 import RetireMetricDialog from './RetireMetricDialog.vue'
-import { MAX_DECLARED_METRICS } from '../utils/metricDeclaration'
+import { MAX_DECLARED_METRICS, typeConflictTitle } from '../utils/metricDeclaration'
 import { viewState, staleBannerMessage } from '../utils/loadingState'
 import { formatRelativeTime, formatLocalDateTime } from '../utils/timestamps'
 import {
@@ -375,6 +392,7 @@ const editing = ref(null)
 const retireOpen = ref(false)
 const retiring = ref(null)
 const savedNote = ref('')
+const savedTone = ref('success')
 
 function openDeclare() {
   editing.value = null
@@ -394,7 +412,11 @@ function onRetireFromEdit(metric) {
 }
 function afterWrite(result, verb) {
   const synced = 'Saved to template.yaml and carried to the repo on the agent\'s next git sync.'
-  savedNote.value = result?.registry_refreshed === false && result?.message
+  // #4585: the reconcile after the write kept a metric's old type. The
+  // backend's message names it and the remedy; the success copy would hide it.
+  const refused = Boolean(result?.message) && (result?.registry?.type_change_refused?.length ?? 0) > 0
+  savedTone.value = refused ? 'warning' : 'success'
+  savedNote.value = (result?.registry_refreshed === false || refused) && result?.message
     ? `${verb} ${result.label}. ${result.message}`
     : `${verb} ${result.label}. ${synced}`
   load()

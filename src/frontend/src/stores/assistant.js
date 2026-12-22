@@ -999,7 +999,9 @@ export const useAssistantStore = defineStore('assistant', {
         line = `The design "${design.design.title}" is made and passed the standard's check. They now see it with a Build button; nothing is created until they click it, so it waits for their click.`
       } else {
         entry.state = 'refused'
-        entry.reason = seen?.status === 'failed' ? 'It did not pass the check.' : 'It took too long.'
+        // trinity-enterprise#1860: the gateway's own sentence for why it failed, said for the owner; a gateway
+        // without one gets a sentence that claims no check (a builder can stop before any check runs).
+        entry.reason = seen?.status === 'failed' ? (seen.said || 'It could not be made.') : 'It took too long.'
         line = seen?.status === 'failed'
           ? `That didn't work: making "${title}". ${seen.reason}. ${seen.detail || ''}`.trim()
           : `Not sure it worked: making "${title}". It did not finish in time.`

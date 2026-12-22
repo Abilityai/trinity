@@ -838,6 +838,12 @@ _ALLOW = {
     ("services/turn_tier_service.py", "schedule_run_cause"):
         "#4281: the role compared is a schedule creator's user row, never the caller's, and only to "
         "keep the cause from contradicting the tier; selects no roster",
+    ("services/turn_tier_service.py", "_lost_access"):
+        "trinity-enterprise#1623: the role compared is a schedule creator's user row, never the "
+        "caller's, to tell whether that person can still open the agent; selects no roster",
+    ("services/turn_tier_service.py", "_preload_access"):
+        "trinity-enterprise#1623: RunTierLookups' preload of _lost_access's rule for schedule "
+        "creators (user rows), never the caller's; selects no roster",
     ("services/ws_identity_service.py", "event_stream_identity"):
         "an agent key returns agent_reach_names as a non-admin slot before the role compare",
     ("services/ws_identity_service.py", "accessible_agents_for"):
