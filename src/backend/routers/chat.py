@@ -59,6 +59,7 @@ from services.chat_execution_service import ERROR_CODE_HEADER
 from services.execution_envelope import TaskExecutionErrorCode
 from database import db
 from utils.helpers import utc_now_iso
+from db.chat import CONNECTOR_RECORD
 from db.write_params import ExecutionResult
 from services.platform_audit_service import platform_audit_service, AuditEventType
 
@@ -1122,7 +1123,8 @@ async def get_agent_chat_sessions(
     Non-admin users only see their own sessions.
 
     Parameters:
-    - status: Filter by session status ('active' or 'closed')
+    - status: Filter by session status ('active' or 'closed'). 'connector' lists the
+      records of the agent's connector keys (#5227), which no other list shows.
     """
     container = get_agent_container(name)
     if not container:
@@ -1148,6 +1150,7 @@ async def get_agent_chat_sessions(
 async def get_chat_session_detail(
     session_id: str,
     limit: int = 100,
+    status: str = None,
     name: str = Depends(get_authorized_agent),
     current_user: User = Depends(get_current_user)
 ):
@@ -1156,12 +1159,14 @@ async def get_chat_session_detail(
 
     Parameters:
     - limit: Maximum number of messages to return (default 100)
+    - status: 'connector' opens a connector key's record (#5227), which is a 404 without it
     """
     container = get_agent_container(name)
     if not container:
         raise HTTPException(status_code=404, detail="Agent not found")
 
-    session = db.get_chat_session(session_id)
+    connector_record = status == CONNECTOR_RECORD
+    session = db.get_chat_session(session_id, connector_record=connector_record)
     if not session:
         raise HTTPException(status_code=404, detail="Chat session not found")
 
@@ -1172,7 +1177,7 @@ async def get_chat_session_detail(
     # Non-admins can only see their own sessions
     assert_owns_or_admin(current_user, session.user_id, detail="You don't have access to this session")
 
-    messages = db.get_chat_messages(session_id, limit=limit)
+    messages = db.get_chat_messages(session_id, limit=limit, connector_record=connector_record)
 
     return {
         "session": session.model_dump(),

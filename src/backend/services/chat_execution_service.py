@@ -272,8 +272,7 @@ async def prepare_chat_execution(
         name, task_execution_id, current_user, source_agent=x_source_agent,
         self_approved=bool(gate is not None and not gate.ungated and gate.self_approved_by))
     # #5227: a turn through a connector key is always fresh. Its holder is a
-    # visitor, and the chat session below is the minting user's: resuming it
-    # would hand the key's holder that person's conversation with the agent.
+    # visitor: resuming a conversation would hand them somebody else's.
     # `is_connector_key` also answers for the key's scope alone.
     if connector_key:
         conversation = chat_conversation.FRESH
@@ -309,6 +308,9 @@ async def prepare_chat_execution(
         )
 
     # Get or create chat session for this user+agent
+    # #5227: a connector key's turn is kept in a session of its own, which no
+    # person's chat reads back: its holder is a visitor, and the minting user's
+    # next turns must not be built from a visitor's words.
     # Reuse _exec_subscription_id already fetched above (SUB-004)
     _chat_subscription_id = _exec_subscription_id
     session = db.get_or_create_chat_session(
@@ -316,6 +318,7 @@ async def prepare_chat_execution(
         user_id=current_user.id,
         user_email=current_user.email or current_user.username,
         subscription_id=_chat_subscription_id,
+        **({"connector_record": True} if connector_key else {}),
     )
     # #3380: name the thread on the row, so a watchdog-claimed result (#2944)
     # can still write its reply there. Fail-open: a missing link only means a
@@ -329,9 +332,10 @@ async def prepare_chat_execution(
             )
 
     # Track chat start activity
-    # triggered_by: "agent" for agent-to-agent, "mcp" for user MCP calls, "user" for UI chat
+    # triggered_by: "agent" for agent-to-agent, "mcp" for user MCP calls and for
+    # every connector key's turn, as on its row (#5227), "user" for UI chat
     activity_triggered_by = (
-        "agent" if x_source_agent else ("mcp" if x_via_mcp else "user")
+        "agent" if x_source_agent else ("mcp" if x_via_mcp or connector_key else "user")
     )
     chat_activity_id = await activity_service.track_activity(
         agent_name=name,
