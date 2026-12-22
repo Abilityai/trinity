@@ -157,7 +157,7 @@ A scheduled run has no event type of its own (#4813). It arrives as `agent_activ
 }
 ```
 
-The event is a trigger (trinity-enterprise#1856): identifiers, a label made from the type and the state, and at most five `details` keys (`execution_id`, `related_execution_id`, `source_agent`, `target_agent`, `triggered_by`). The start and the end event both carry the activity row's `related_execution_id` and `triggered_by`. A run a public link started carries no execution id: an open link's own routes answer for the link plus that id. The prompt, the answer, the error, the cost and the context size stay on the activity row; read them over HTTP by `details.execution_id`. For a run's cost, context size, answer or error: `GET /api/agents/{name}/executions/{execution_id}` with the id from the started event's `details.execution_id`.
+The event is a trigger (trinity-enterprise#1856): identifiers, a label made from the type and the state, and at most five `details` keys (`execution_id`, `related_execution_id`, `source_agent`, `target_agent`, `triggered_by`). The start and the end event both carry the activity row's `related_execution_id` and `triggered_by`. A run a public link started carries no execution id: an open link's own routes answer for the link plus that id. Only `chat_start`, `agent_collaboration` and `self_task` events carry an execution id; a stop's event (`execution_cancelled`) and every other type carry none. The prompt, the answer, the error, the cost and the context size stay on the activity row; read them over HTTP by `details.execution_id`. For a run's cost, context size, answer or error: `GET /api/agents/{name}/executions/{execution_id}` with the id from the started event's `details.execution_id`.
 
 **agent_started**:
 ```json
