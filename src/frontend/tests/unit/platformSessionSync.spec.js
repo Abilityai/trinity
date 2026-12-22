@@ -133,6 +133,34 @@ describe('adopting the session the browser actually holds', () => {
   })
 })
 
+describe('the Workspace drops one person\'s views when another account is adopted (trinity-enterprise#1621)', () => {
+  async function adopt({ held, stored, portalToken = null }) {
+    const { useAuthStore } = await import('@/stores/auth')
+    const { useClientPortalStore } = await import('@/stores/clientPortal')
+    const auth = useAuthStore()
+    const portal = useClientPortalStore()
+    auth.token = held
+    portal.portalToken = portalToken
+    portal.dropPersonViews = vi.fn()
+    localStorage.setItem('token', stored)
+    auth.adoptStoredSession()
+    await vi.dynamicImportSettled()
+    return portal.dropPersonViews
+  }
+
+  it('a sibling tab signed in as someone else: dropped, and read again', async () => {
+    expect(await adopt({ held: 'A', stored: 'B' })).toHaveBeenCalledWith({ reload: true })
+  })
+
+  it('the same session: nothing is dropped', async () => {
+    expect(await adopt({ held: 'A', stored: 'A' })).not.toHaveBeenCalled()
+  })
+
+  it('a client is signed in here with their own session: nothing of theirs is dropped', async () => {
+    expect(await adopt({ held: 'A', stored: 'B', portalToken: 'client' })).not.toHaveBeenCalled()
+  })
+})
+
 describe('a sibling tab ending the session', () => {
   it('drops the in-memory mirror without a second server revoke', async () => {
     const axios = (await import('axios')).default

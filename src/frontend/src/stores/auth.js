@@ -266,6 +266,13 @@ export const useAuthStore = defineStore('auth', {
       // answers, role-gated UI must stay closed (#2198's rule).
       this.profileVerified = false
       this.fetchUserProfile()
+      // trinity-enterprise#1621: a different account may now be reading an open
+      // Workspace. A client session held here is its own person and stays.
+      // Imported here, not at the top: the Workspace store imports this one.
+      import('./clientPortal').then(({ useClientPortalStore }) => {
+        const portal = useClientPortalStore()
+        if (!portal.portalToken) portal.dropPersonViews({ reload: true })
+      })
       return true
     },
 

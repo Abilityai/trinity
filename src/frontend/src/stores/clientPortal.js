@@ -506,6 +506,10 @@ export const useClientPortalStore = defineStore('clientPortal', {
     // every report request captures before its first await. A reset bumps it,
     // so a response that arrives after an agent switch is discarded instead of
     // landing under the new agent's name.
+    // trinity-enterprise#1621: moves whenever the person reading may have changed
+    // (`dropPersonViews`). The page cache lives outside the store and follows it.
+    personEpoch: 0,
+
     reportsAgent: null,
     _reportsGeneration: 0,
     reports: [],
@@ -685,6 +689,9 @@ export const useClientPortalStore = defineStore('clientPortal', {
       const { data } = await portalHttp.post('/api/enterprise/client-portal/auth/verify', { email, code, client: SPA_CLIENT })
       this.portalToken = data.token
       this.clientEmail = data.email
+      // Not every session before this one ended in `signOut()`: a platform one
+      // can end in a sibling tab (`applySessionEndedElsewhere`).
+      this.dropPersonViews()
       // #2261 — a successful client sign-in is a new session in this tab, so the
       // expiry marker is spent. Leaving it would cost an operator who later
       // works in this tab a needless "Continue as" click, and a marker that
@@ -813,6 +820,7 @@ export const useClientPortalStore = defineStore('clientPortal', {
       this.platformFallbackSuppressed = false
       writeSuppressed(false)
       localStorage.removeItem(PORTAL_TOKEN_KEY)
+      this.dropPersonViews()
     },
 
     // #2261 — the operator's escape from the suppression above.
@@ -1225,6 +1233,25 @@ export const useClientPortalStore = defineStore('clientPortal', {
     // makes it PERMANENT rather than self-correcting: B stays marked
     // loaded-with-A's-data for the life of the mount. The flag and the guard
     // have to ship together.
+
+    /**
+     * Forget everything the agent panel holds for the person reading it: these
+     * parts are kept by agent NAME, so the next person to open the same agent in
+     * this tab would read them (trinity-enterprise#1621). Each reset also makes
+     * a request still in flight land nowhere.
+     *
+     * `reload`: the person changed while the panel is open (another account
+     * adopted in place), so what was held is read again as them. A part loads on
+     * mount or on an agent change only, and neither happens here.
+     */
+    dropPersonViews({ reload = false } = {}) {
+      this.personEpoch += 1
+      for (const part of ['Reports', 'Memory', 'Role', 'Decisions', 'Suggestions', 'Autonomy']) {
+        const agent = this[`${part.toLowerCase()}Agent`]
+        this[`resetAgent${part}`]()
+        if (reload && agent) this[`loadAgent${part}`](agent)
+      }
+    },
 
     /** Drop all report state and invalidate every in-flight report request. */
     resetAgentReports(agentName = null) {

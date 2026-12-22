@@ -18,6 +18,10 @@
  * CLEARED on any agent change (#2160): keyed-by-name alone once served one
  * agent's page under another's name during a fast switch, and a stale band is
  * the same defect one surface along.
+ *
+ * The payload is also one PERSON's view (their activity, `works_in_full`), so
+ * the cache is dropped whenever the reader may have changed: the store's
+ * `personEpoch` (trinity-enterprise#1621).
  */
 import { ref, computed, watch, onMounted } from 'vue'
 import { useClientPortalStore } from '@/stores/clientPortal'
@@ -30,6 +34,16 @@ import { useClientPortalStore } from '@/stores/clientPortal'
 // cache now has to answer two questions and not one — "do we have this?" and
 // "is it recent enough not to re-ask?". See `PAGE_FRESH_MS`.
 const pageCache = new Map()
+let cacheEpoch
+
+/** The cache, emptied first if it was filled for another person. */
+function cacheFor(epoch) {
+  if (epoch !== cacheEpoch) {
+    pageCache.clear()
+    cacheEpoch = epoch
+  }
+  return pageCache
+}
 
 // #2580: how long a cached page is served without re-asking.
 //
@@ -100,8 +114,11 @@ export function usePortalAgentPage(agentName, timeWindow) {
   async function load({ force = false } = {}) {
     const name = agentName.value
     if (!name) return
+    const epoch = store.personEpoch
+    // The answer is still wanted: same agent on screen, same person reading.
+    const current = () => agentName.value === name && store.personEpoch === epoch
     const key = `${name}:${timeWindow.value}`
-    const cached = pageCache.get(key)
+    const cached = cacheFor(epoch).get(key)
     if (cached) {
       page.value = cached.payload
       loaded.value = true
@@ -119,13 +136,14 @@ export function usePortalAgentPage(agentName, timeWindow) {
     try {
       const fresh = await store.fetchAgentPage(name, timeWindow.value)
       // The agent may have changed while this was in flight; a late response
-      // for the previous one must not paint over the current agent's band.
-      if (agentName.value !== name) return
+      // for the previous one must not paint over the current agent's band. Nor
+      // may the previous person's answer reach the next one, or the cache.
+      if (!current()) return
       pageCache.set(key, { payload: fresh, fetchedAt: Date.now() })
       page.value = fresh
       loaded.value = true
     } catch (e) {
-      if (agentName.value !== name) return
+      if (!current()) return
       const status = e?.response?.status
       denied.value = status === 404 || status === 403
       error.value = denied.value
@@ -135,7 +153,7 @@ export function usePortalAgentPage(agentName, timeWindow) {
       // reset, so the band stays rendered with the banner beside it rather
       // than collapsing back to a skeleton.
     } finally {
-      if (agentName.value === name) loading.value = false
+      if (current()) loading.value = false
     }
   }
 
@@ -147,6 +165,16 @@ export function usePortalAgentPage(agentName, timeWindow) {
     load()
   })
   watch(timeWindow, () => load())
+  // The reader changed under an open panel. Read again only if somebody is
+  // still signed in; after a sign-out the shell takes the panel away.
+  watch(() => store.personEpoch, () => {
+    page.value = null
+    loaded.value = false
+    loading.value = false
+    error.value = null
+    denied.value = false
+    if (store.isClientSignedIn) load()
+  })
 
   // #2580: seed from the cache DURING SETUP, before the first paint.
   //
@@ -160,7 +188,7 @@ export function usePortalAgentPage(agentName, timeWindow) {
   // data yet", and a remount holding a warm cache has data. Gating on the
   // VERDICT is not enough on its own if the verdict is computed too late.
   const seedKey = `${agentName.value}:${timeWindow.value}`
-  const seed = agentName.value ? pageCache.get(seedKey) : null
+  const seed = agentName.value ? cacheFor(store.personEpoch).get(seedKey) : null
   if (seed) {
     page.value = seed.payload
     loaded.value = true
