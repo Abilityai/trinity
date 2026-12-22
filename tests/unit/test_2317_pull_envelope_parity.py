@@ -83,6 +83,7 @@ def _import_backend_modules():
     stub is installed — see the note above. Returns the two entry points."""
     from models import ParallelTaskRequest                       # noqa: F401
     from services import pull_coordination_service               # noqa: F401
+    from services import memory_service, task_execution_service  # noqa: F401
     from services.backlog_service import BacklogService
 
     return ParallelTaskRequest, BacklogService

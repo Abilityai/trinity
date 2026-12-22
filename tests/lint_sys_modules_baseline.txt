@@ -36,7 +36,6 @@
 1 tests/unit/test_schedule_status_observability.py
 2 tests/unit/test_session_operations.py
 1 tests/unit/test_signal_exit_classification.py
-2 tests/unit/test_skill_service_user_agent.py
 1 tests/unit/test_slack_dm_default.py
 7 tests/unit/test_slack_multi_connection.py
 4 tests/unit/test_slack_watchdog.py
@@ -45,7 +44,6 @@
 6 tests/unit/test_subscription_auto_switch_pingpong.py
 1 tests/unit/test_sync_health_service.py
 1 tests/unit/test_sync_state_db.py
-4 tests/unit/test_telegram_login_gate.py
 2 tests/unit/test_terminate_async_executor.py
 12 tests/unit/test_voice_tools.py
 2 tests/unit/test_web_file_upload.py
