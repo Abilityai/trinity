@@ -841,16 +841,15 @@ Broadcast when activity state changes:
   "activity_id": "a1b2c3d4-...",
   "activity_type": "agent_collaboration",
   "activity_state": "completed",
-  "action": "Collaborating with: writing-agent",
+  "action": "Completed: agent_collaboration",
   "timestamp": "2025-12-02T15:30:48.456789",
   "details": {
-    "related_chat_message_id": "msg-uuid-456",
-    "response_length": 1024,
-    "execution_time_ms": 3333
-  },
-  "error": null
+    "execution_id": "exec-uuid-123"
+  }
 }
 ```
+
+The event is a trigger (trinity-enterprise#1856): identifiers, a label made from the type and the state, and at most five `details` keys (`execution_id`, `related_execution_id`, `source_agent`, `target_agent`, `triggered_by`). The prompt, the answer, the error, the cost and the context size stay on the activity row; read them over HTTP by `details.execution_id`.
 
 ### Database Writes
 

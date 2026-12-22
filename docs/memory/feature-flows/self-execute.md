@@ -111,11 +111,9 @@ New request body fields:
   "agent_name": "my-agent",
   "activity_type": "self_task",
   "activity_state": "started",
-  "action": "Background task: Research competitor...",
+  "action": "Background task",
   "details": {
-    "execution_id": "exec-123",
-    "chat_session_id": "session-abc",
-    "inject_result": true
+    "execution_id": "exec-123"
   }
 }
 ```
@@ -128,14 +126,12 @@ New request body fields:
   "activity_type": "self_task",
   "activity_state": "completed",
   "details": {
-    "execution_id": "exec-123",
-    "cost_usd": 0.05,
-    "execution_time_ms": 45000,
-    "response_preview": "Found 3 competitors...",
-    "result_injected": true
+    "execution_id": "exec-123"
   }
 }
 ```
+
+The event is a trigger (trinity-enterprise#1856): identifiers, a label made from the type and the state, and at most five `details` keys (`execution_id`, `related_execution_id`, `source_agent`, `target_agent`, `triggered_by`). The prompt, the answer, the error, the cost and the context size stay on the activity row; read them over HTTP by `details.execution_id`.
 
 ## Security
 

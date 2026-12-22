@@ -151,13 +151,13 @@ A scheduled run has no event type of its own (#4813). It arrives as `agent_activ
   "activity_id": "act_123",
   "activity_type": "chat_start",
   "activity_state": "completed",
-  "details": {
-    "context_used": 5000,
-    "context_max": 200000,
-    "cost_usd": 0.02
-  }
+  "action": "Completed: chat_start",
+  "timestamp": "2026-12-22T10:30:05.234Z",
+  "details": {}
 }
 ```
+
+The event is a trigger (trinity-enterprise#1856): identifiers, a label made from the type and the state, and at most five `details` keys (`execution_id`, `related_execution_id`, `source_agent`, `target_agent`, `triggered_by`). The prompt, the answer, the error, the cost and the context size stay on the activity row; read them over HTTP by `details.execution_id`. For a run's cost, context size, answer or error: `GET /api/agents/{name}/executions/{execution_id}` with the id from the started event's `details.execution_id`.
 
 **agent_started**:
 ```json

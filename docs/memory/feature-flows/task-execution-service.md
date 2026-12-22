@@ -507,15 +507,16 @@ Activity events are broadcast via `ActivityService._broadcast_activity_event()`:
   "activity_id": "uuid",
   "activity_type": "chat_start",
   "activity_state": "started",
-  "action": "Processing: message preview...",
+  "action": "Processing chat",
   "timestamp": "2026-03-04T12:00:00",
   "details": {
-    "message_preview": "...",
     "execution_id": "exec-uuid",
     "triggered_by": "public"
   }
 }
 ```
+
+The event is a trigger (trinity-enterprise#1856): identifiers, a label made from the type and the state, and at most five `details` keys (`execution_id`, `related_execution_id`, `source_agent`, `target_agent`, `triggered_by`). The prompt, the answer, the error, the cost and the context size stay on the activity row; read them over HTTP by `details.execution_id`.
 
 ### Credential Sanitization
 

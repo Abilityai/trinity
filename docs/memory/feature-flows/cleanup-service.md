@@ -245,7 +245,7 @@ Shared DRY helper for both orphan recovery and auto-terminate:
 4. `db.mark_execution_failed_by_watchdog()` — conditional UPDATE with `WHERE status='running'` race guard. Returns False if execution already completed (no-op).
 5. `slot_service.release_slot()` — idempotent Redis ZREM
 6. `queue.force_release_if_matches()` — atomic Lua script: GET running key, compare execution ID, conditional DELETE. Prevents TOCTOU race where a new execution could start between check and release.
-7. `_broadcast_watchdog_event()` — WebSocket JSON event with combined error: `{"type": "watchdog_recovery", "agent_name", "execution_id", "action", "reason", "timestamp"}`
+7. `_broadcast_watchdog_event()` — WebSocket JSON trigger: `{"type": "watchdog_recovery", "agent_name", "execution_id", "action", "timestamp"}`. The combined error is the run's error text: it is on the execution row and is not sent (trinity-enterprise#1856)
 
 **#2433:** the orphan branch passes `_orphan_error_message(agent_name, agent_reports_pending)` as `error_msg` (the old "Execution completed on agent but status not reported" text is gone). A row withheld by `_inflight_skip` never reaches this helper — no terminal write, no slot release, no `watchdog_recovery` broadcast, no activity close; only the counter and the aggregated log line. The startup path uses the module-level `_recover_execution(execution, agent_name, capacity, stats)` (#1804), not this method.
 
@@ -651,7 +651,7 @@ This is a purely backend service. The only "UI" is the two admin API endpoints u
 7. **Verify the honest orphan string** (#2433)
    **Action**: Insert a `running` row (`claude_session_id='dispatched'`, `started_at` > 60s ago) for a running agent that has never seen the id, with no in-flight entry or marker; trigger cleanup
    **Expected**: row → `failed`, `error` = `Execution not tracked by agent '<name>' (not running, not pending, not recently completed) and no live backend dispatcher (not parked in this worker, no cross-worker marker) — recovered by watchdog` (`not pending` absent on an agent image without `pending_ids`)
-   **Verify**: the `watchdog_recovery` WS event carries the same `reason`
+   **Verify**: the `watchdog_recovery` WS event names the same `execution_id` and carries no `reason`; the string is read from the execution
 
 ### Unit Tests (#2944)
 
