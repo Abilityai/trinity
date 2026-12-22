@@ -11,6 +11,7 @@ Protocol::
     provider.offer() -> sequence of Address      # where sign-in is offered now
     provider.resolve(token) -> SignIn | None     # whose token this is
     provider.end_for_user(user_id) -> int        # sign-ins it ended
+    provider.count_for_user(user_id) -> int      # sign-ins that work; optional
 
 ``resolve_principal`` applies, in this order, and stops at the first:
 
@@ -21,7 +22,8 @@ Protocol::
    because a database blinked;
 4. unknown to the provider, another grant than the token names, or for an
    address that is no longer offered: 401;
-5. the account is gone or suspended: 401.
+5. the account is gone or suspended, or its address is blocked in the
+   Workspace: 401. A block that cannot be read: 503.
 
 ``enforce_routes`` then opens the routes of the token's permissions and no other
 (403 ``sign_in_route_not_allowed``), on an agent whose connector is on (the
@@ -54,6 +56,7 @@ from utils.sign_in_token import SIGN_IN_SCOPE, grant_ref, is_sign_in_grant, pars
 logger = logging.getLogger(__name__)
 
 ROUTE_NOT_ALLOWED = "sign_in_route_not_allowed"
+NO_ACCESS = "sign_in_no_access"
 CHAT_LIMIT_CODE = "too_many_messages"
 RETRY_AFTER_SECONDS = "5"
 METADATA_PATH = "/.well-known/oauth-protected-resource"
@@ -144,6 +147,9 @@ class McpSignInProvider(Protocol):
     def end_for_user(self, user_id: int) -> int:
         ...
 
+    # Optional: a module from before trinity-enterprise#1753 has no such method.
+    # def count_for_user(self, user_id: int) -> int: ...
+
 
 _provider: Optional[McpSignInProvider] = None
 _said: set = set()
@@ -209,6 +215,21 @@ def offer() -> List[Address]:
     return list(by_host.values())
 
 
+def to_share() -> Optional[dict]:
+    """What an owner may hand out: the https addresses that offer sign-in now, the
+    main one first. An address on this computer is for a local trial, not for
+    sharing. None without a module, where there is nothing to share or explain;
+    ``readable`` False when the module cannot say."""
+    if _provider is None:
+        return None
+    try:
+        return {"addresses": [a.resource for a in offer() if a.resource.startswith("https://")],
+                "readable": True}
+    except Exception:  # noqa: BLE001: the rest of the page works without this answer
+        logger.exception("[mcp_sign_in_gate] the sign-in offer could not be read")
+        return {"addresses": [], "readable": False}
+
+
 def offered_at(host_header: Optional[str]) -> Optional[Address]:
     """The offered address a request came in on, or None."""
     try:
@@ -230,6 +251,12 @@ def _signed_out() -> HTTPException:
                          headers={"WWW-Authenticate": "Bearer"})
 
 
+def _cannot_say() -> HTTPException:
+    return HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                         detail="Sign-in cannot be checked right now",
+                         headers={"Retry-After": RETRY_AFTER_SECONDS})
+
+
 def _from_mcp_server(request: Any) -> bool:
     secret = os.getenv("INTERNAL_API_SECRET") or ""
     given = request.headers.get("X-Internal-Secret") or ""
@@ -249,13 +276,20 @@ def resolve_principal(request: Any, token: str) -> tuple:
         offered = {a.resource for a in offer()} if signed_in else set()
     except Exception as exc:  # noqa: BLE001: the token may be good, so the answer is "try again"
         logger.error("[mcp_sign_in_gate] the provider could not check a token: %s", type(exc).__name__)
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                            detail="Sign-in cannot be checked right now",
-                            headers={"Retry-After": RETRY_AFTER_SECONDS}) from None
+        raise _cannot_say() from None
     if not signed_in or signed_in.grant_id != parsed.grant_id or signed_in.resource not in offered:
         raise _signed_out()
     account = db.get_user_by_id(signed_in.user_id)
     if not account or account.get("suspended_at"):
+        raise _signed_out()
+    # A block is on the address, whatever the account may do elsewhere, as at
+    # every door of the Workspace (`client_portal/portal_auth.py`).
+    try:
+        blocked = _is_blocked(account.get("email"))
+    except Exception as exc:  # noqa: BLE001
+        logger.error("[mcp_sign_in_gate] a block could not be read: %s", type(exc).__name__)
+        raise _cannot_say() from None
+    if blocked:
         raise _signed_out()
     return User(id=account["id"], username=account["username"], email=account.get("email"),
                 role=account["role"], mcp_scope=SIGN_IN_SCOPE,
@@ -263,8 +297,15 @@ def resolve_principal(request: Any, token: str) -> tuple:
                 ), signed_in.permissions
 
 
-def validate(request: Any, token: str) -> dict:
-    """The answer of ``/api/mcp/validate`` for a sign-in token. Terms that are due
+def _is_blocked(email: Optional[str]) -> bool:
+    from client_portal import db as portal_db
+    return portal_db.is_client_blocked(email or "")
+
+
+def validate(request: Any, token: str, *, agents: bool = False) -> dict:
+    """The answer of ``/api/mcp/validate`` for a sign-in token. ``agents`` adds the
+    names of the agents the person may use now, for a tool call that names none;
+    the MCP server only offers them, and each call is checked here again. Terms that are due
     read as 401: the app then refreshes, is refused, and opens the sign-in page,
     where they are shown. A 403 would leave it connected to nothing that works."""
     from services import terms_gate
@@ -274,9 +315,17 @@ def validate(request: Any, token: str) -> dict:
         terms_gate.enforce(request, user)
     except HTTPException:
         raise _signed_out() from None
-    return {"valid": True, "key_id": user.mcp_key_id, "user_id": user.username,
-            "user_email": user.email, "key_name": user.mcp_key_name, "agent_name": None,
-            "scope": SIGN_IN_SCOPE, "user_role": user.role}
+    answer = {"valid": True, "key_id": user.mcp_key_id, "user_id": user.username,
+              "user_email": user.email, "key_name": user.mcp_key_name, "agent_name": None,
+              "scope": SIGN_IN_SCOPE, "user_role": user.role}
+    if agents:
+        from services import mcp_auth_service
+        try:
+            answer["agents"] = mcp_auth_service.accessible_agent_names(user.email or "")
+        except Exception as exc:  # noqa: BLE001: a shorter list would pick the wrong agent
+            logger.error("[mcp_sign_in_gate] a person's agents could not be read: %s", type(exc).__name__)
+            raise _cannot_say() from None
+    return answer
 
 
 def is_sign_in_principal(user: Any) -> bool:
@@ -304,7 +353,8 @@ def enforce_routes(request: Any, username: str, permissions: FrozenSet[str]) -> 
     connector = db.get_connector_config(agent)
     allowed = db.can_user_access_agent(username, agent)
     if not (connector and connector.get("enabled") and allowed):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail={
+            "code": NO_ACCESS, "message": "Agent not found"})
 
 
 def count_chat_turn(user: Any, agent_name: str) -> None:
@@ -338,3 +388,11 @@ def end_for_user(user_id: int) -> int:
     """End every sign-in of a person; how many ended. A provider fault raises:
     the caller asked for these to stop working and must not be told they did."""
     return int(_provider.end_for_user(user_id)) if _provider is not None else 0
+
+
+def count_for_user(user_id: int) -> Optional[int]:
+    """How many sign-ins of a person still work; None when the module cannot count."""
+    if _provider is None:
+        return 0
+    count = getattr(_provider, "count_for_user", None)
+    return int(count(user_id)) if count else None

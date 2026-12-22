@@ -2671,6 +2671,13 @@ class McpExternalAccessStatus(BaseModel):
     source: str = "default"
 
 
+class ConnectorSignIn(BaseModel):
+    """Where a person this agent is shared with can sign in from an app
+    (trinity-enterprise#1753). `readable` False: it cannot be said right now."""
+    addresses: List[str] = Field(default_factory=list)
+    readable: bool = True
+
+
 class ConnectorStatus(BaseModel):
     """Response for GET .../connector (owner view)."""
     agent_name: str
@@ -2689,6 +2696,8 @@ class ConnectorStatus(BaseModel):
     # trinity-enterprise#1101: when off, the connection config above does not
     # answer from outside the box — the UI says so instead of offering it.
     external_access: McpExternalAccessStatus = Field(default_factory=McpExternalAccessStatus)
+    # None in a build without a sign-in module: the panel then says nothing about it.
+    sign_in: Optional[ConnectorSignIn] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
 
@@ -5615,6 +5624,8 @@ class ChangePasswordResponse(BaseModel):
     api_keys_active: int = 0
     # Sign-ins from apps ended by this change; null when they could not be ended.
     apps_disconnected: Optional[int] = 0
+    # trinity-enterprise#1753: sign-ins from apps that still work; None when unknown.
+    apps_connected: Optional[int] = 0
 
 
 class UpdateMyEmailRequest(BaseModel):
