@@ -12,15 +12,15 @@
  * (c) A Build offered again at its deadline reads what the instance has before
  *     it builds again; a Build whose agent list is unreadable at the deadline
  *     says the result is unknown, with Check again.
- * (d) A person's own message whose answer was lost is offered again for the
- *     same 9 minutes as a lost press, and Send again re-sends it under its
- *     turn id.
+ * (d) A person's own message whose answer was lost is offered again for as
+ *     long as a lost press, and Send again sends the step that was lost again
+ *     under its own turn id.
  *
- * The fake instance follows the hold contract: every turn id is held for ten
- * minutes from its latest write; while its run goes on a repeat answers 409
- * turn_running; once it has an answer a repeat gets that answer (the latest
- * step, an error included) without running anything. A response lost on the
- * way back (`drops`) is lost after the instance did the work.
+ * The fake instance follows the per-step hold contract (trinity-enterprise#1615):
+ * every step (the message, and each continue) has a turn id of its own, held
+ * for a day; while its run goes on a repeat answers 409 turn_running; once it
+ * has an answer a repeat gets that answer without running anything. A response
+ * lost on the way back (`drops`) is lost after the instance did the work.
  *
  * Mounted through the real AssistantWidget and the real store; two tabs are two
  * mounted panels, each with its own store, over this browser's localStorage.
@@ -32,13 +32,13 @@ import { createPinia, setActivePinia } from 'pinia'
 const ALLOWANCE = { plan: 'free', period_hours: 24, messages_left: 20, messages_limit: 25, builds_left: 1, builds_limit: 1, reached: null, resets_at: null }
 const DESIGN_ID = '11111111-2222-3333-4444-555555555555'
 const DESIGN = ['agency-front', 'agency-research']
-const HOLD_MS = 600000
+const HOLD_MS = 24 * 3600 * 1000
 const calls = []
 let script       // what the instance does for each NEW turn id: an answer, a failure, 'hang' or 'running'
 let more         // what each continue moves the turn on to
 let holds        // turn id -> { at, running, answer }
 let drops        // responses lost on the way back, one per turn request, after the instance handled it
-let dropContinue // the next continue's response is lost after the instance moved the turn on
+let dropContinue // how many continue responses in a row are lost on the way back, after the instance moved the turn on
 let ran          // turns the instance actually ran
 let present      // agents on the instance
 let agentsDown   // GET /api/agents unreadable
@@ -101,10 +101,19 @@ vi.mock('@/api', () => {
       return drop || out
     }
     if (url === '/api/enterprise/assistant/turn/continue') {
-      const out = more.length ? more.shift() : final('Ok.')
-      holds.set(body.turn_id, { at: Date.now(), answer: out })
-      if (dropContinue) {
-        dropContinue = false
+      const held = holds.get(body.turn_id)
+      let out
+      if (held && Date.now() - held.at < HOLD_MS) out = held.running ? RUNNING : held.answer
+      else {
+        out = more.length ? more.shift() : final('Ok.')
+        if (out === 'running') {
+          holds.set(body.turn_id, { at: Date.now(), running: true })
+          return NO_RESPONSE
+        }
+        holds.set(body.turn_id, { at: Date.now(), answer: out })
+      }
+      if (dropContinue > 0) {
+        dropContinue -= 1
         return NO_RESPONSE
       }
       return out
@@ -182,7 +191,9 @@ const PRESS_KEY = 'trinity-assistant-press:'
 const TURN = '/api/enterprise/assistant/turn'
 const CONTINUE = '/api/enterprise/assistant/turn/continue'
 const BUILD = `/api/enterprise/assistant/designs/${DESIGN_ID}/build`
-const WINDOW_MS = 9 * 60000
+const WINDOW_MS = 24 * 3600 * 1000
+// How long the panel follows a step still running (trinity-enterprise#1615).
+const FOLLOW_MS = 50 * 60000
 const BUILD_MS = 10 * 60000
 const UNREADABLE = "The page reloaded before this answered and couldn't read whether it took, so it may already have run."
 const TOO_LATE = 'Too long has passed to press that choice again safely. Ask what happened before choosing again.'
@@ -249,7 +260,7 @@ beforeEach(() => {
   localStorage.clear()
   sessionStorage.clear()
   calls.length = 0
-  script = []; more = []; holds = new Map(); drops = []; dropContinue = false; ran = 0
+  script = []; more = []; holds = new Map(); drops = []; dropContinue = 0; ran = 0
   present = []; agentsDown = false; agentsDelay = 0; readBack = true; emailOn = false; schedulesDown = false; emailRefused = false; emailHang = false; finishEmail = null; off = false; agentsBad = false; jobDone = false; buildMode = 'report'; buildProblem = {}
 })
 afterEach(() => {
@@ -618,11 +629,11 @@ describe('(b) the same card pressed in two tabs', () => {
     const { a, b } = await offerInTwoTabs()
     drops = [BAD_GATEWAY]
     await click(card(a, 'Which one first?'), 'Inbox helper')
-    vi.setSystemTime(Date.now() + 5 * 60000)
+    vi.setSystemTime(Date.now() + WINDOW_MS / 2)
     drops = [BAD_GATEWAY]
     await click(card(b, 'Which one first?'), 'Inbox helper')
     const sent = posts(TURN).length
-    vi.setSystemTime(Date.now() + 4.5 * 60000)    // past the first press's 9 minutes, inside the second tab's own
+    vi.setSystemTime(Date.now() + WINDOW_MS / 2 + 60000)    // past the first press's window, inside one counted from the second tab's own press
     await click(card(b, 'Which one first?'), 'Inbox helper')
     expect(posts(TURN)).toHaveLength(sent)
     expect(b.text()).toContain(TOO_LATE)
@@ -683,6 +694,73 @@ describe('(b) the same card pressed in two tabs', () => {
     await click(card(b, 'Email each result'), 'Email it to me')
     expect(posts('/api/agents/mine/schedules/s1/email-me')).toHaveLength(2)
     expect(card(b, 'Email each result').text()).toContain('Done.')
+  })
+
+  it('a press that did not take is taken over inside the lock, never written outside it', async () => {
+    const { a, b } = await offerInTwoTabs([EMAIL])
+    emailRefused = true
+    await click(card(a, 'Email each result'), 'Email it to me')
+    emailRefused = false
+    await click(card(b, 'Email each result'), 'Email it to me')
+    await check(card(b, 'Email each result')).trigger('click')
+    await flushPromises()
+    let held = false
+    const outside = []
+    navigator.locks = { request: async (name, cb) => { held = true; try { return await cb() } finally { held = false } } }
+    const set = Storage.prototype.setItem
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (k, v) {
+      if (String(k).startsWith(PRESS_KEY) && !held && JSON.parse(v).settled === false) outside.push(k)   // a claim, not its answer
+      return set.call(this, k, v)
+    })
+    await click(card(b, 'Email each result'), 'Email it to me')
+    expect(posts('/api/agents/mine/schedules/s1/email-me')).toHaveLength(2)
+    expect(outside).toEqual([])
+  })
+
+  it('a press adopted while the first tab\'s step still runs: the second tab follows that step and shows its answer, run once', async () => {
+    const { a, b } = await offerInTwoTabs()
+    script = ['hang']                                     // the first tab's request never answers; the instance runs it
+    await click(card(a, 'Which one first?'), 'Inbox helper')
+    const id = posts(TURN).at(-1).turn_id
+    await click(card(b, 'Which one first?'), 'Inbox helper')
+    expect(posts(TURN).at(-1).turn_id).toBe(id)
+    expect(useAssistantStore().activity).toBe('Still working on it')
+    finish(id, final('Building the inbox helper.'))
+    await vi.advanceTimersByTimeAsync(4000)
+    await flushPromises()
+    expect(b.text()).toContain('Building the inbox helper.')
+    expect(ran).toBe(2)                                   // the offer, and the press
+    expect(new Set(turnIds().slice(1)).size).toBe(1)
+  })
+
+  it('a press adopted after the first tab moved on to a continue: the second tab asks for that continue by its id, never runs a step again', async () => {
+    const { a, b } = await offerInTwoTabs()
+    script = [working(0)]
+    more = ['running']                                    // the first tab's continue runs on the instance; its answer does not come back
+    await click(card(a, 'Which one first?'), 'Inbox helper')
+    await vi.advanceTimersByTimeAsync(2000)
+    const step = posts(CONTINUE).at(-1)
+    const turns = posts(TURN).length
+    await click(card(b, 'Which one first?'), 'Inbox helper')
+    expect(posts(TURN)).toHaveLength(turns)               // the message is not sent from the second tab
+    expect(posts(CONTINUE).at(-1)).toEqual(step)
+    finish(step.turn_id, final('Building the inbox helper.'))
+    await vi.advanceTimersByTimeAsync(4000)
+    await flushPromises()
+    expect(b.text()).toContain('Building the inbox helper.')
+    expect(new Set(posts(CONTINUE).map((x) => x.turn_id)).size).toBe(1)
+    expect(ran).toBe(2)                                   // the offer, and the press
+  })
+
+  it('a Build the first tab\'s press was refused for (every name already there) is refused in the second too, never read as built', async () => {
+    const { a, b } = await offerInTwoTabs([designCard])
+    present = [...DESIGN]                                 // agents of these names were there before any build
+    await click(card(a, 'Build "Agency"'), 'Build')
+    expect(heading(card(a, 'Build "Agency"'))).toBe("Couldn't create")
+    await click(card(b, 'Build "Agency"'), 'Build')
+    const c = card(b, 'Build "Agency"')
+    expect(heading(c)).toBe("Couldn't create")
+    expect(c.text()).not.toContain('It was already built')
   })
 })
 
@@ -815,7 +893,7 @@ describe('(d) a message whose answer was lost', () => {
     ['a proxy timeout (504)', () => { drops = [GATEWAY_TIMEOUT] }, 0, 'Trinity took too long to answer (error 504), so the answer was lost on the way.'],
     ['a browser timeout', () => { drops = [TIMEOUT] }, 0, "The assistant didn't answer within 4 minutes, so this panel stopped waiting."],
     ['no response after the automatic re-sends', () => { drops = Array.from({ length: 6 }, () => NO_RESPONSE) }, 31000, 'The connection dropped before the answer arrived.'],
-    ['still running when the panel stopped waiting', () => { script = ['running'] }, 270000, 'This panel stopped waiting while Trinity was still working on it.'],
+    ['still running when the panel stopped following it', () => { script = ['running'] }, FOLLOW_MS + 60000, 'This panel stopped waiting while Trinity was still working on it.'],
   ])('%s: says why, then Send again re-sends it under its turn id, and the instance runs it once', async (_, arrange, wait, cause) => {
     const w = await panel()
     arrange()
@@ -864,29 +942,48 @@ describe('(d) a message whose answer was lost', () => {
     expect(w.text()).toContain(MESSAGE_TOO_LATE)
   })
 
-  it('a re-send whose preparation runs past the window posts nothing', async () => {
+  it('a re-send still running when the window ends stops there: closed, said so, nothing more sent', async () => {
     const w = await panel()
     drops = [BAD_GATEWAY]
     await say(w, 'hello there')
-    const sent = posts(TURN).length
-    vi.setSystemTime(Date.now() + WINDOW_MS - 1000)
-    agentsDelay = 5000                // the fleet read before the turn takes longer than what is left
+    const id = posts(TURN)[0].turn_id
+    holds.set(id, { at: Date.now(), running: true })      // the instance still runs it
+    vi.setSystemTime(Date.now() + WINDOW_MS - 2000)
+    holds.set(id, { at: Date.now(), running: true })
     await sendAgain(w).trigger('click')
     await vi.advanceTimersByTimeAsync(8000)
     await flushPromises()
-    expect(posts(TURN)).toHaveLength(sent)
+    expect(posts(TURN)).toHaveLength(2)                   // the re-send, and no poll after the window
     expect(sendAgain(w).exists()).toBe(false)
     expect(w.text()).toContain(MESSAGE_TOO_LATE)
   })
 
-  it('a reload while it was being answered, inside the window: offered again with its id, shown once', async () => {
+  it('a reload while it was being answered: the step is asked for again by its id, shown once, run once', async () => {
     let w = await panel()
     script = ['hang']
     await say(w, 'hello there')
     const id = posts(TURN)[0].turn_id
     w = await reload(w)
-    expect(sendAgain(w).exists()).toBe(true)
+    expect(posts(TURN).at(-1).turn_id).toBe(id)           // picked up on the reload (ent#1615)
     finish(id, final('Hi.'))
+    await vi.advanceTimersByTimeAsync(4000)
+    await flushPromises()
+    expect(w.text()).toContain('Hi.')
+    expect(bubbles('hello there')).toBe(1)
+    expect(ran).toBe(1)
+    expect(sendAgain(w).exists()).toBe(false)
+  })
+
+  it('a reload while it was being answered, lost again on the reload: offered with its id', async () => {
+    let w = await panel()
+    script = ['hang']
+    await say(w, 'hello there')
+    const id = posts(TURN)[0].turn_id
+    holds.set(id, { at: Date.now(), answer: final('Hi.') })
+    drops = [BAD_GATEWAY]
+    w = await reload(w)
+    expect(sendAgain(w).exists()).toBe(true)
+    expect(w.text()).toContain(`Trinity answered with an error (error 502) instead of a reply. ${MESSAGE_LOST}`)
     await sendAgain(w).trigger('click')
     await flushPromises()
     expect(posts(TURN).at(-1).turn_id).toBe(id)
@@ -900,9 +997,11 @@ describe('(d) a message whose answer was lost', () => {
     drops = [BAD_GATEWAY]
     await say(w, 'hello there')
     const sent = posts(TURN).length
+    vi.setSystemTime(Date.now() + WINDOW_MS / 2)
+    useAssistantStore().keep()                            // something else in the conversation was kept later on
     w.unmount()
     mounted.splice(mounted.indexOf(w), 1)
-    vi.setSystemTime(Date.now() + WINDOW_MS + 60000)
+    vi.setSystemTime(Date.now() + WINDOW_MS / 2 + 60000)
     w = await panel({ sameTab: true })
     expect(sendAgain(w).exists()).toBe(false)
     expect(w.text()).toContain(MESSAGE_TOO_LATE)
@@ -922,10 +1021,11 @@ describe('(d) a message whose answer was lost', () => {
   })
 
   it('a kept message is offered from its record alone, never from a stale flag', async () => {
-    const record = (over) => ({ id: `turn-${Math.random().toString(36).slice(2, 10)}`, message: 'x', conversationId: 'c1', pressedAt: Date.now(), counted: true, answered: false, closed: false, ...over })
+    const record = (over) => ({ id: `turn-${Math.random().toString(36).slice(2, 10)}`, at: Date.now(), step: null, closed: false, ...over })
+    const step = { path: '/turn', body: { turn_id: 'turn-kept', conversation_id: 'c1', message: 'x' }, at: Date.now() }
     seed([
-      { id: 'm1', role: 'user', content: 'closed one', lost: true, record: record({ closed: true }) },
-      { id: 'm2', role: 'user', content: 'answered one', lost: true, record: record({ answered: true }) },
+      { id: 'm1', role: 'user', content: 'closed one', lost: true, record: record({ closed: true, step }) },
+      { id: 'm2', role: 'user', content: 'no step kept', lost: true, record: record() },
     ])
     const w = await panel()
     expect(sendAgain(w).exists()).toBe(false)
@@ -963,7 +1063,7 @@ describe('(d) a message whose answer was lost', () => {
     await say(w, 'delete mine')
     script = ['running']
     await click(card(w, 'Delete'), 'Not now')
-    await vi.advanceTimersByTimeAsync(270000)
+    await vi.advanceTimersByTimeAsync(FOLLOW_MS + 60000)
     await flushPromises()
     expect(useAssistantStore().sendError).toBe('Trinity is still working on that message, and this panel stopped waiting for it. '
       + `Wait a minute, then ask what it did. ${NEW_MESSAGE}`)
@@ -990,25 +1090,31 @@ describe('(d) a message whose answer was lost', () => {
     expect(sendAgain(w).exists()).toBe(true)
     script = ['running']
     await click(card(w, 'Delete'), 'Not now')              // the page tells the assistant: a note, not the person
-    await vi.advanceTimersByTimeAsync(270000)
+    await vi.advanceTimersByTimeAsync(FOLLOW_MS + 60000)
     await flushPromises()
     expect(sendAgain(w).exists()).toBe(true)
     expect(w.text()).toContain('Trinity is still working on that message')
     expect(w.text()).not.toContain(NEW_MESSAGE)
   })
 
-  it('lost while it continued: Send again goes on from the step the instance hands over', async () => {
+  it('lost while it continued: Send again sends that continue again under its own id, and goes on from its answer', async () => {
     const w = await panel()
     script = [working(0)]
     more = [working(1)]
-    dropContinue = true
+    dropContinue = 6                                  // the continue and its five automatic re-sends
     await say(w, 'hello there')
+    await vi.advanceTimersByTimeAsync(31000)
+    await flushPromises()
     expect(sendAgain(w).exists()).toBe(true)
-    const id = posts(TURN)[0].turn_id
+    const lost = posts(CONTINUE).at(-1)
+    const before = posts(CONTINUE).length
     more = [final('All done.')]
     await sendAgain(w).trigger('click')
     await flushPromises()
-    expect(posts(CONTINUE).at(-1)).toEqual({ conversation_id: 'c1', turn_id: id, step: 1 })
+    expect(posts(TURN)).toHaveLength(1)                   // the message is not sent again
+    const [again, next] = posts(CONTINUE).slice(before)
+    expect(again).toEqual(lost)                           // the lost step, as it was
+    expect(next.turn_id).not.toBe(lost.turn_id)           // the step after it has an id of its own
     expect(w.text()).toContain('All done.')
     expect(ran).toBe(1)
   })
