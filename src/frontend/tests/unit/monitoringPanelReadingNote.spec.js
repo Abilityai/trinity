@@ -69,4 +69,16 @@ describe('#4893 a reading kept while monitoring is off', () => {
     expect(w.text()).toMatch(/1 issue(?!s)/)
     expect(w.text()).toContain('unreachable')
   })
+
+  it('still gives the age of a kept reading that has issues', async () => {
+    // A days-old `unhealthy` reading must not show its issue as if it were current.
+    const note = 'Last checked 3d ago (reported unhealthy). Monitoring is off, so this reading is not refreshed.'
+    stubApi([agent('charlie', 'unhealthy', { issues: ['unreachable'], reading_note: note })])
+    const w = await mountPanel()
+
+    expect(w.text()).toMatch(/1 issue(?!s)/)
+    expect(w.text()).toContain('unreachable')
+    expect(w.find('[data-testid="reading-note"]').exists()).toBe(true)
+    expect(w.find('[data-testid="reading-note"]').text()).toBe(note)
+  })
 })
