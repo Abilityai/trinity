@@ -9,16 +9,23 @@ name: backend-unit-nightly
 # Architecture (Codex finding 5 — untrusted PR code must never share a job
 # with a write-capable token):
 #
-#   discover (RO, lists open PRs)
+#   discover (RO, lists open PRs, then pins one `dev` commit)
+#       ├─> base (RO, no creds, no cache, runs that `dev` commit, never PR code)
 #       └─> test (RO, no creds, no cache, runs untrusted PR code)
 #               └─> verdict (RO, no cache, never fetches or runs PR code)
 #                       └─> comment (write, reads only the verdict artifact)
 #
-# `test` uploads raw data (its JUnit XMLs and a status with the merge
-# result). Everything in that artifact was produced by the code under test, so
-# `verdict` treats it as untrusted input and recomputes the regression verdict
-# itself, with the trusted script from this workflow's own commit
-# (abilityai/trinity-enterprise#1125). `comment` downloads only the artifact
+# `base` runs the suite once per seed on the pinned `dev` commit: the base side
+# of every PR's diff. `test` runs one suite per (PR, seed) on the PR merged
+# into that commit and uploads raw data (its JUnit XML and a status with the
+# merge result). Everything in that artifact was produced by the code under
+# test, so `verdict` (which waits for both) treats it as untrusted input and
+# recomputes the regression verdict itself, with the trusted script from this
+# workflow's own commit (abilityai/trinity-enterprise#1125). PR code in a
+# `test` leg can also upload, delete or replace artifacts of this run, so
+# `verdict` downloads each base run by the exact name `base` reported and
+# uses it only if its SHA-256 equals the digest `base` reported as a job
+# output, which no `test` leg can set. `comment` downloads only the artifact
 # `verdict` uploaded, by ID.
 
 on:
@@ -65,6 +72,8 @@ jobs:
       pull-requests: read
     outputs:
       matrix: ${{ steps.list.outputs.matrix }}
+      seeds: ${{ steps.list.outputs.seeds }}
+      base_sha: ${{ steps.list.outputs.base_sha }}
       has_prs: ${{ steps.list.outputs.has_prs }}
     steps:
       - id: list
@@ -112,11 +121,22 @@ jobs:
             echo 'matrix={"include":[]}' >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          # ONE `dev` commit for the whole sweep: `base` runs it and every leg
+          # of `test` merges into it, so the two sides of a diff differ only
+          # by the PR. The legs start over several hours and `dev` moves in
+          # that time (three `dev` commits in one sweep on 2026-12-18), so
+          # `ref: dev` per leg would not be one commit. Resolved AFTER the PR
+          # list, never before: a head listed here then cannot carry `dev`
+          # commits newer than this one, whose failures the base never saw.
+          base_sha=$(gh api "repos/${{ github.repository }}/commits/dev" --jq .sha)
+          if ! printf '%s' "$base_sha" | grep -Eqx '[0-9a-f]{40}'; then
+            echo "::error::could not resolve dev to a commit SHA"
+            exit 1
+          fi
+          seeds=$(jq -cn --arg seeds "$NIGHTLY_SEEDS" '$seeds | split(" ")')
           # #2462: one leg per (PR, seed), not one leg per PR running all six
-          # suites. A leg is now base+head for ONE seed — two suites, which fits
-          # a budget; six never did. Keeping base and head for the same seed in
-          # the SAME leg means one artifact holds both XMLs the verdict job
-          # diffs for that leg.
+          # suites. A leg runs ONE suite, the merge commit; the base side of
+          # its diff comes from the `base` job (see the note on `test`).
           matrix=$(echo "$prs" | jq -c --arg seeds "$NIGHTLY_SEEDS" \
             '{include: [.[] | . as $pr
               | (($seeds | split(" ")) | map({
@@ -127,10 +147,119 @@ jobs:
                 }))] | flatten}')
           {
             echo "has_prs=true"
+            echo "base_sha=$base_sha"
+            echo "seeds=$seeds"
             echo "matrix<<MATRIX_EOF"
             echo "$matrix"
             echo "MATRIX_EOF"
           } >> "$GITHUB_OUTPUT"
+
+  # The base side of every PR's diff: plain `dev` at the commit `discover`
+  # pinned, one leg per seed. It is the same work for every PR, so it runs
+  # once a night instead of once per PR (see the note on `test`).
+  #
+  # Its own job on purpose: it never fetches, merges or runs PR code, so its
+  # job outputs are a channel no `test` leg can write. Each leg reports the
+  # SHA-256 of its JUnit XML there and uploads the XML under a name carrying
+  # that digest, which nothing can know before the suite has run. `verdict`
+  # uses a downloaded base run only if its bytes hash to the reported digest.
+  #
+  # Every PR leg is diffed against ALL the seeds' base runs together, one
+  # union of known failures (scripts/ci/nightly-leg-verdict.py), so a failure
+  # `dev` shows under any seed or on any one runner is not charged to a PR.
+  # The cost: a PR that breaks a test is not flagged if that same test also
+  # failed on plain `dev` under another seed that night.
+  #
+  # What a lost base run costs (one that timed out, failed, or was deleted):
+  #   - a clean verdict still stands, since fewer base runs can only add
+  #     failures. A regression does not: it may be a failure `dev` shows only
+  #     under the lost seed, so that leg gets no verdict and its PR is
+  #     unverified, its sticky comment left as it was. The `verdict` log
+  #     warns and names the lost seed. A real regression made on such a night
+  #     is reported on the next night that has every base run;
+  #   - all lost: every PR that needs a diff is unverified;
+  #   - one whose bytes do not match its digest (replaced after upload): no
+  #     PR gets a pass or a regression that night, and the `verdict` job
+  #     fails after uploading the verdicts it could write, so the run is red.
+  # A merge conflict needs no base and is reported in every case. PR code
+  # with this run's artifact access can delete or replace a base run, which
+  # lands in one of the cases above: unverified PRs, never a false pass or a
+  # false regression through the base side.
+  #
+  # Runner, cap, Python, install and suite command match `test`'s, so the two
+  # sides differ only in the code they run (a test pins this, and that the
+  # outputs name exactly the NIGHTLY_SEEDS: a matrix job's outputs combine
+  # across its legs only when each leg sets a different name).
+  base:
+    name: pytest (dev base, seed ${{ matrix.seed }})
+    needs: discover
+    if: needs.discover.outputs.has_prs == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: ${{ fromJSON(needs.discover.outputs.seeds) }}
+    outputs:
+      sha256_12345: ${{ steps.digest.outputs.sha256_12345 }}
+      sha256_67890: ${{ steps.digest.outputs.sha256_67890 }}
+      sha256_99999: ${{ steps.digest.outputs.sha256_99999 }}
+    steps:
+      - name: Checkout the pinned dev commit (no creds)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ needs.discover.outputs.base_sha }}
+          # Full history, as in `test`: a test that reads git history must
+          # see the same history on both sides of the diff.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r tests/requirements-test.txt \
+            'pytest-randomly>=3.15.0' 'pytest-xdist>=3.5.0'
+
+      # The flags and `|| true` are `test`'s, for `test`'s reasons.
+      - name: Run unit suite (pinned dev commit)
+        run: |
+          set -euo pipefail
+          ( cd tests && python -m pytest unit/ -m "not slow" \
+              --timeout=300 --timeout-method=signal \
+              -n logical --dist loadfile \
+              -p randomly --randomly-seed=${{ matrix.seed }} \
+              --junit-xml="$GITHUB_WORKSPACE/junit-base-${{ matrix.seed }}.xml" \
+              --tb=no -q || true )
+
+      - name: Digest of the base run
+        id: digest
+        env:
+          SEED: ${{ matrix.seed }}
+        run: |
+          set -euo pipefail
+          xml="junit-base-$SEED.xml"
+          if [ ! -f "$xml" ]; then
+            echo "::warning::seed $SEED: the suite wrote no JUnit XML, so tonight's PR legs are judged without this base run"
+            exit 0
+          fi
+          digest=$(sha256sum "$xml" | cut -d ' ' -f 1)
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+          echo "sha256_$SEED=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the base run
+        if: steps.digest.outputs.sha256 != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: nightly-base-seed-${{ matrix.seed }}-${{ steps.digest.outputs.sha256 }}
+          path: junit-base-${{ matrix.seed }}.xml
+          if-no-files-found: error
+          retention-days: 14
 
   test:
     name: pytest (PR #${{ matrix.pr_number }}, seed ${{ matrix.seed }})
@@ -158,10 +287,24 @@ jobs:
     #   2. the suites run under xdist, the #2461 change, measured at ~9 min per
     #      suite on these runners against ~15 min serial.
     #
-    # So a leg is ~18 minutes of suite plus ~4 of full-history checkout, merge
-    # and install: ~22. 60 is ~2.7x that, which clears the worst runner
-    # starvation actually measured on this repo's runners (1.94x, from #2461's
-    # 17.5m shard beside its 9.0m siblings).
+    # That budget assumed a ~9-minute suite. By December 2026 the suite had
+    # ~50,000 tests, and one run of it took 20-31 minutes depending on the
+    # runner: on 2026-12-18 the same `dev` commit and seed took 20:18 on one
+    # runner and 30:48 on another. A leg ran base and head back to back. That
+    # night 29 legs were cut at 60, the head suite at 97-99% and no test hung,
+    # and the legs that finished took up to 59.6 minutes. From 2026-11-30 the
+    # longest leg of every night was already at 55-59.6 minutes. Two legs were
+    # cut on 2026-12-07, none on 2026-12-08 and five on 2026-12-09, those two
+    # nights on the same `dev` commit, workflow and runner image: which legs
+    # drew a slow runner decided it, not a change. (Legs were cut every night
+    # from 1 to 16 November too; that stopped the night #4096's `-n logical`
+    # reached `main`'s copy of this file.)
+    #
+    # The base half of every leg was the same work, plain `dev` at one seed,
+    # repeated for every open PR (38 on 2026-12-18), so it now runs once per
+    # seed in the `base` job. A leg here runs ONE suite, the PR merged into
+    # the `dev` commit `discover` pinned: about 21-32 minutes a leg today, and
+    # this cap is reached when a single suite nears an hour, not two.
     #
     # Residual, stated rather than discovered later: a pathological ~3x runner
     # still reaches this cap. The difference from before is blast radius and
@@ -169,6 +312,12 @@ jobs:
     # verdict, the PR is reported as unverified rather than silently skipped
     # (see the all-seeds rule in `comment`), and a sweep that dies wholesale
     # fails the run loudly instead of ending `cancelled`.
+    #
+    # Also residual: base and head run on different runners, as in the per-PR
+    # `backend-unit-test.yml` diff. A timing-sensitive test that fails on a
+    # slow head runner can still show as new on one PR; diffing against the
+    # union of all the seeds' base runs (see `base`) absorbs a failure any one
+    # base runner showed. The three-seed rule in `comment` is unchanged.
     timeout-minutes: 60
     permissions:
       contents: read
@@ -176,10 +325,10 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.discover.outputs.matrix) }}
     steps:
-      - name: Checkout origin/dev (no PR creds)
+      - name: Checkout the pinned dev commit (no PR creds)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          ref: dev
+          ref: ${{ needs.discover.outputs.base_sha }}
           # #1941: MUST be full history. With `fetch-depth: 1` on both sides,
           # the merge below has no common ancestor to work from and git exits
           # `fatal: refusing to merge unrelated histories` — which the `if !`
@@ -211,10 +360,22 @@ jobs:
 
       - name: Attempt merge into dev
         id: merge
+        env:
+          HEAD_SHA: ${{ matrix.head_sha }}
         run: |
           git config user.email "ci@trinity.local"
           git config user.name  "trinity-ci"
-          if git merge --no-edit --no-ff pr-head; then
+          # The head `discover` listed (and this leg's verdict is labelled
+          # with), not whatever the PR points at when this leg starts. The base
+          # is pinned to the `dev` of that same moment; a PR that merged a
+          # newer `dev` since would carry commits the base run never had, and
+          # their failures would be charged to the PR. A head that is gone
+          # (force-pushed since) fails here: no status, PR unverified tonight.
+          if ! git cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null; then
+            echo "::error::PR head $HEAD_SHA is no longer reachable from the PR — it was rewritten after discover; not judged tonight"
+            exit 1
+          fi
+          if git merge --no-edit --no-ff "$HEAD_SHA"; then
             echo "merge_conflict=false" >> "$GITHUB_OUTPUT"
           else
             # #1941: a non-zero exit is not automatically "the PR conflicts".
@@ -246,12 +407,12 @@ jobs:
           pip install -r tests/requirements-test.txt \
             'pytest-randomly>=3.15.0' 'pytest-xdist>=3.5.0'
 
-      - name: Run unit suite (base = origin/dev, head = merge commit)
+      - name: Run unit suite (merge commit; the base side is the `base` job)
         id: suite
         if: steps.merge.outputs.merge_conflict == 'false'
-        # #2462: ONE seed per leg — the loops that ran all three are gone. Base
-        # and head for that seed are uploaded together; the `verdict` job diffs
-        # them (abilityai/trinity-enterprise#1125).
+        # #2462: ONE seed per leg — the loops that ran all three are gone. ONE
+        # suite per leg, too: the merge commit. The `verdict` job diffs it
+        # against the `base` job's runs (abilityai/trinity-enterprise#1125).
         #
         # -n logical --dist loadfile is #2461's change (logical, not auto: #4096), for #2461's reasons —
         # see backend-unit-test.yml, where the flags, the loadfile rationale
@@ -272,20 +433,6 @@ jobs:
         # The `verdict` job is what decides this leg's verdict.
         run: |
           set -euo pipefail
-          # Snapshot the merge commit so we can come back to it.
-          MERGE_SHA=$(git rev-parse HEAD)
-
-          # Base run = origin/dev tip, before merge.
-          git switch --detach origin/dev
-          ( cd tests && python -m pytest unit/ -m "not slow" \
-              --timeout=300 --timeout-method=signal \
-              -n logical --dist loadfile \
-              -p randomly --randomly-seed=${{ matrix.seed }} \
-              --junit-xml="$GITHUB_WORKSPACE/junit-base-pr${{ matrix.pr_number }}-${{ matrix.seed }}.xml" \
-              --tb=no -q || true )
-
-          # Head run = merge commit.
-          git switch --detach "$MERGE_SHA"
           ( cd tests && python -m pytest unit/ -m "not slow" \
               --timeout=300 --timeout-method=signal \
               -n logical --dist loadfile \
@@ -362,7 +509,7 @@ jobs:
             if [ "${{ steps.merge.outputs.merge_conflict }}" = "true" ]; then
               echo "- merge conflict against \`dev\` — suite deliberately not run"
             elif [ "${{ steps.merge.outputs.merge_conflict }}" = "false" ]; then
-              echo "- suite step: ${{ steps.suite.outcome || 'unknown' }} (base + head, seed ${{ matrix.seed }})"
+              echo "- suite step: ${{ steps.suite.outcome || 'unknown' }} (merge commit, seed ${{ matrix.seed }}; base side from the \`base\` job)"
               echo "- regression verdict: computed by the \`verdict\` job"
             else
               echo "- no merge verdict — leg failed before the suite could run"
@@ -376,7 +523,6 @@ jobs:
           name: nightly-pr-${{ matrix.pr_number }}-seed-${{ matrix.seed }}
           path: |
             status-pr${{ matrix.pr_number }}-${{ matrix.seed }}.json
-            junit-base-pr${{ matrix.pr_number }}-${{ matrix.seed }}.xml
             junit-head-pr${{ matrix.pr_number }}-${{ matrix.seed }}.xml
           if-no-files-found: warn
           retention-days: 14
@@ -389,10 +535,11 @@ jobs:
   # any `regression` claim ignored, the diff recomputed from the XMLs. A crash
   # of the diff leaves that leg without a status (unverified), never a
   # regression. Its single artifact reaches `comment` by ID, through a job
-  # output PR code cannot set.
+  # output PR code cannot set. The base side comes the same way: a downloaded
+  # base run counts only if it hashes to the digest `base` reported.
   verdict:
     name: compute verdicts (trusted)
-    needs: [discover, test]
+    needs: [discover, base, test]
     if: always() && needs.discover.outputs.has_prs == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -423,17 +570,57 @@ jobs:
           pattern: nightly-pr-*
           path: ${{ runner.temp }}/untrusted
 
+      # The base runs, each by the exact name `base` reported (the action takes
+      # one name per step), into a directory of that name. Never by pattern:
+      # a `test` leg can upload any number of artifacts under one. Untrusted
+      # like the rest, since PR code can delete or replace an artifact of this
+      # run: the script reads a file only if its SHA-256 is the one the `base`
+      # job reported (BASE_DIGESTS). A run that is gone fails its download,
+      # and the script counts it as lost.
+      - name: Download a base run by its reported name (untrusted data)
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: nightly-base-seed-12345-${{ needs.base.outputs.sha256_12345 }}
+          path: ${{ runner.temp }}/untrusted-base/nightly-base-seed-12345-${{ needs.base.outputs.sha256_12345 }}
+      - name: Download a base run by its reported name (untrusted data)
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: nightly-base-seed-67890-${{ needs.base.outputs.sha256_67890 }}
+          path: ${{ runner.temp }}/untrusted-base/nightly-base-seed-67890-${{ needs.base.outputs.sha256_67890 }}
+      - name: Download a base run by its reported name (untrusted data)
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: nightly-base-seed-99999-${{ needs.base.outputs.sha256_99999 }}
+          path: ${{ runner.temp }}/untrusted-base/nightly-base-seed-99999-${{ needs.base.outputs.sha256_99999 }}
+
       # Moved here from `test` with the diff itself (#1125): the script's own
       # correctness cases, run by the interpreter that will run the diff.
       - name: Diff-script self-test (trusted copy)
         run: python -I scripts/ci/diff-pytest-failures.py --self-test
 
       - name: Compute per-leg verdicts
+        id: compute
         env:
           MATRIX: ${{ needs.discover.outputs.matrix }}
+          # `base`'s outputs, `{"sha256_<seed>": "<hex>"}`, set only by
+          # `base` legs: the one statement of what a base run should hash to.
+          BASE_DIGESTS: ${{ toJSON(needs.base.outputs) }}
+        # Exit 3: every leg was judged, but a base run failed its digest
+        # check. The verdicts are still uploaded for `comment`; the last step
+        # of this job then fails it.
         run: |
+          rc=0
           python -I scripts/ci/nightly-leg-verdict.py --kind unit --matrix "$MATRIX" \
-            --artifacts "$RUNNER_TEMP/untrusted" --out "$RUNNER_TEMP/verdicts"
+            --artifacts "$RUNNER_TEMP/untrusted" --base-artifacts "$RUNNER_TEMP/untrusted-base" \
+            --base-digests "$BASE_DIGESTS" --out "$RUNNER_TEMP/verdicts" || rc=$?
+          if [ "$rc" -eq 3 ]; then
+            echo "base_mismatch=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          exit "$rc"
 
       # `overwrite`: an artifact of this name uploaded earlier in the run (by
       # a `test` leg) is replaced, and `comment` downloads by the ID of THIS
@@ -447,6 +634,15 @@ jobs:
           overwrite: true
           if-no-files-found: ignore
           retention-days: 14
+
+      # After the upload, so `comment` (which runs after a failed `verdict`)
+      # still posts what was verified. Without this the run stays green
+      # whenever any leg wrote a status, a merge conflict for instance.
+      - name: Fail on a base run that failed its digest check
+        if: steps.compute.outputs.base_mismatch == 'true'
+        run: |
+          echo "::error::a base run does not match the digest the base job reported (see 'Compute per-leg verdicts'); every PR that needed a diff is unverified tonight"
+          exit 1
 
   comment:
     name: post sticky comments

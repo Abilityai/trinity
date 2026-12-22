@@ -22,7 +22,14 @@ export function useAgentLifecycle(agentRef, agentsStore, router, showNotificatio
     try {
       const result = await agentsStore.startAgent(agentRef.value.name)
       agentRef.value.status = 'running'
-      showNotification(result.message, 'success')
+      // #5118: a start on an assumed runtime is not a plain success. The
+      // message says what to do, so it stays until dismissed.
+      if (result.runtime_assumed) {
+        agentRef.value.runtime_assumed = true
+        showNotification(result.message, 'warning')
+      } else {
+        showNotification(result.message, 'success')
+      }
     } catch (err) {
       showNotification(err.message || 'Failed to start agent', 'error')
     } finally {

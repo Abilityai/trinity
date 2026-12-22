@@ -106,7 +106,7 @@ A model without a provider prefix is refused with a 400 that says what a valid i
 **OpenRouter.** Give the agent an OpenRouter key in one of two ways:
 
 - set `OPENROUTER_API_KEY` in the agent's `.env`, or
-- have an admin save a platform key with `PUT /api/settings/api-keys/openrouter` (body `{"api_key": "..."}`; `DELETE` on the same path removes it). Trinity stores it encrypted as the `openrouter_api_key` setting and passes it to OpenCode agents only, as `OPENROUTER_API_KEY`, when the container is created or recreated. `OPENROUTER_API_KEY` in the platform's own `.env` is the fallback when no key is saved; a saved key wins.
+- have an admin save a platform key with `PUT /api/settings/api-keys/openrouter` (body `{"api_key": "..."}`; `DELETE` on the same path removes it). Trinity stores it encrypted as the `openrouter_api_key` setting and passes it to OpenCode agents only, as `OPENROUTER_API_KEY`, when the container is created or recreated. An existing OpenCode agent gets a new or changed key when it is restarted (a stop and start, not a start of a running agent). `OPENROUTER_API_KEY` in the platform's own `.env` is the fallback when no key is saved; a saved key wins.
 
 With no key anywhere, an `openrouter/…` turn is refused before OpenCode starts. The turn fails with a 400 and this message:
 
@@ -123,7 +123,7 @@ OpenCode model 'openrouter/<model>' is on provider 'openrouter' but no key is co
 | `OPENCODE_PROVIDER_<ID>_MODELS` | Extra models a turn may switch to, comma-separated (the agent's own model is always included) |
 | `OPENCODE_PROVIDER_<ID>_IMAGES` | `true` or `false`: whether the provider's models accept images (see below) |
 
-For example, `OPENCODE_PROVIDER_LMSTUDIO_BASE_URL=http://your-host:1234/v1` makes `lmstudio/<model>` usable. For Ollama, the base URL is taken from `OPENCODE_PROVIDER_OLLAMA_BASE_URL` in `.env`, then from the platform's default (`PUT /api/settings/opencode-provider/base-url` with `{"base_url": "..."}`, or `OPENCODE_DEFAULT_PROVIDER_BASE_URL` in the platform's `.env` when nothing is saved; an empty value clears a saved one), then from the container's network gateway. The platform default reaches an agent on its next recreate. `GET /api/settings/opencode-provider` (admin) shows whether an OpenRouter key is configured, masked, and where it comes from, plus the default base URL. `.env` changes apply on the next turn, without a restart.
+For example, `OPENCODE_PROVIDER_LMSTUDIO_BASE_URL=http://your-host:1234/v1` makes `lmstudio/<model>` usable. For Ollama, the base URL is taken from `OPENCODE_PROVIDER_OLLAMA_BASE_URL` in `.env`, then from the platform's default (`PUT /api/settings/opencode-provider/base-url` with `{"base_url": "..."}`, or `OPENCODE_DEFAULT_PROVIDER_BASE_URL` in the platform's `.env` when nothing is saved; an empty value clears a saved one), then from the container's network gateway. The platform default reaches an existing agent when it is restarted (a stop and start). `GET /api/settings/opencode-provider` (admin) shows whether an OpenRouter key is configured, masked, and where it comes from, plus the default base URL. `.env` changes apply on the next turn, without a restart.
 
 **Default model.** A turn that names no model runs on the platform's OpenCode default, the `platform_default_model_opencode` setting (a `provider/model` id). It never falls back to the fleet's Claude default. With the setting unset, the agent's own `runtime.model` applies.
 
@@ -173,7 +173,7 @@ There is no API or MCP endpoint to switch an agent's runtime after creation. See
 - **Codex vision/image input and SSE streaming are out of scope** for the current release (planned).
 - **OpenCode needs the rebuilt base image.** The pinned OpenCode CLI ships in the agent base image; rebuild it and recreate the agent. On the Agent Detail page, the runtime badge shows the plain text `opencode`.
 - **No guardrail hooks on OpenCode.** Its safety rests on the platform controls and on the read-only and disallowed-tools denials in the table above.
-- **Known issues in this release.** An agent recovered after deletion comes back on Claude Code when its runtime was set at creation and not by a template. OpenCode turns do not read the prompt cache, so every turn pays the cache-write price. A Gemini CLI turn fails with "not available in this container" when `gemini --version` takes more than 5 seconds to answer.
+- **Known issues in this release.** OpenCode turns do not read the prompt cache, so every turn pays the cache-write price. A Gemini CLI turn fails with "not available in this container" when `gemini --version` takes more than 5 seconds to answer.
 
 ## See Also
 
