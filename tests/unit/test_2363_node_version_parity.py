@@ -80,8 +80,13 @@ _WORKFLOW_IMAGE = {
     "frontend-e2e.yml": (_FRONTEND_IMAGE, "drives the same frontend toolchain against a booted stack"),
 }
 
-# Workflows that pin Node but answer to no `FROM node:` image, with the reason.
+# Workflows that pin Node but answer to no image, with the reason. Empty on
+# purpose: every entry is a job whose runtime nothing checks.
 _EXEMPT: dict[str, str] = {
+    "opencode-managed-real-binary.yml": (
+        "answers to docker/base-image/Dockerfile, which installs Node from NodeSource and has no "
+        "`FROM node:` line; the job's own pins step fails when the two majors differ"
+    ),
     "opencode-real-binary.yml": (
         "stands for docker/base-image/Dockerfile, which installs Node 24 from NodeSource "
         "and has no `FROM node:` line to compare against; pinned to 24 by hand"

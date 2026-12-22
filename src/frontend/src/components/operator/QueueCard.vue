@@ -105,6 +105,13 @@
         data-testid="queue-approval-run"
       >{{ runNotice }}</p>
 
+      <!-- trinity-enterprise#1749: the answer this person may not give, and why. -->
+      <p
+        v-if="withheld"
+        class="mx-4 mb-4 rounded-lg bg-status-info-50 dark:bg-status-info-900/20 px-3 py-2 text-sm text-status-info-700 dark:text-status-info-300"
+        data-testid="queue-not-approvable"
+      >{{ withheld.text }}</p>
+
       <!-- trinity-enterprise#980: an approval addressed to someone else — said
            up front, with no controls, rather than learned from a refusal. -->
       <p
@@ -271,7 +278,7 @@ import { webLink } from '../../utils/webLink'
 import {
   queueTypeLabel, queueResponseKind, queueSyncBadge, queueReaskBadges, queueSeenLine,
   SOMETHING_ELSE, SOMETHING_ELSE_LABEL, offeredChips, decidedByOptions, buildQueueResponse,
-  approvalRunNotice,
+  approvalRunNotice, notApprovable, answerableChips,
 } from '../../utils/operatorQueue'
 import AgentAvatar from '../AgentAvatar.vue'
 import BaseBadge from '../base/BaseBadge.vue'
@@ -303,6 +310,8 @@ const notAddressee = computed(() => store.notAddresseeItemId === props.item.id)
 // trinity-enterprise#1437: the platform's per-viewer `approval_run`.
 const runNotice = computed(() => approvalRunNotice(props.item))
 const runLifts = computed(() => props.item?.approval_run?.code === 'approver')
+// trinity-enterprise#1749: what THIS person may not answer and why (per viewer).
+const withheld = computed(() => notApprovable(props.item))
 
 const isExpanded = computed(() => store.expandedItemId === props.item.id)
 const agentAvatarUrl = computed(() => {
@@ -332,7 +341,7 @@ watch(isExpanded, (val) => {
 // sends only after an explicit pick, so a note never silently becomes an
 // instruction.
 const CHIP_IDLE_CLASS = 'border-gray-200 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:border-gray-300 dark:hover:border-gray-500'
-const chips = computed(() => offeredChips(props.item))
+const chips = computed(() => answerableChips(props.item))
 const offersSomethingElse = computed(() => !decidedByOptions(props.item))
 const decision = computed(() => selectedOption.value
   ?? (offersSomethingElse.value && responseText.value.trim() ? SOMETHING_ELSE : null))

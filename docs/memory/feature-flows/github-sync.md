@@ -20,9 +20,22 @@ reservation:
 | `kind=agent`, probe unverifiable | source | fail safe |
 | `kind=agent`, no token | source | nothing pushes anonymously (ent#123) |
 | `kind=agent`, only the platform-wide token (tier `global`) | source, never probed | being able to push is not owning the repo — the admin's token can write shared template repos (ent#162 class) |
+| `kind=agent`, a repo the registered repo-token provider covers (tier `app`, trinity-enterprise#1279), installation grants `contents: write`, no other agent bound to the repo, not a catalog template, probe `ok` | **working branch**, container in broker mode | `GET /user` answers 403 for an installation token, and the owner always equals the installation account, so what the installation grants and whether the repo is shared decide |
+| `kind=agent`, tier `app`, installation read-only / repo shared / catalog / probe refused | source | named reason; another agent's name is never shown |
+| explicit `source_mode=false`, tier `app`, catalog or shared repo | 400 `GITHUB_APP_SHARED_REPO` | the provider needs no credential from the creator |
+| explicit `source_mode=false`, tier `app`, installation without `contents: write` | 400 `GITHUB_APP_NO_WRITE` | every push would fail |
+| tier `app` working branch, another agent bound to the repo once the row is inserted | 409 `GITHUB_APP_SHARED_REPO` | two creates at once both pass the first check |
 | ephemeral ghost | source | its workspace is throwaway (ent#69) |
 | `kind=deployment` | source | a deployment of a codebase |
 | fork-to-own | fork's own trio | it owns its fork |
+
+Create-time GitHub reads (template, access and ref checks, push probe, avatar,
+copy snapshot) use `crud._create_time_token`: the PAT ladder, with the provider
+between the per-user and the platform tier. A covered repo whose token cannot
+be produced fails the create with 503 `GITHUB_APP_TOKEN_UNAVAILABLE` and never
+falls back to the platform PAT. An app installed on "All repositories" fails it
+with 400 `GITHUB_APP_ALL_REPOSITORIES`. A provider that does not report the
+selection is not used for the create, which gets the PAT ladder's answer. Requirements: `requirements/github.md` §11.22.
 
 The decision is logged (`[ent#705] git mode for …`) and returned as
 `git_mode` on the create response only, never on the `/ws` broadcast (#918).
@@ -993,6 +1006,11 @@ back the PAT save.
 short-lived token per git operation, so the platform PAT is never written to it.
 A container that cannot be read may be one of these: it is listed under `failed`
 and gets no token.
+
+**`skipped_app_working_branch`** (trinity-enterprise#1279): a working branch
+created through the GitHub App (`agent_git_config.via_token_provider`) never
+holds the platform PAT, including while its repo is not covered. A running agent
+whose git config cannot be read is listed under `failed` and gets no token.
 
 **`skipped_env_unreadable`** (trinity-enterprise#1073): the agent did not hand
 `.env` back as text (non-UTF-8 bytes, a read error, or an image too old to

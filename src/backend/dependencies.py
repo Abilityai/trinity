@@ -17,6 +17,7 @@ from config import SECRET_KEY, ALGORITHM
 from database import db
 from redis_breaker_util import get_breaker_redis
 from utils import read_narrowing
+from utils.sign_in_token import SIGN_IN_SCOPE, looks_like_sign_in_token
 
 logger = logging.getLogger(__name__)
 
@@ -944,6 +945,14 @@ async def _resolve_platform_credential(request: Request, token: str) -> User:
         headers={"WWW-Authenticate": "Bearer"},
     )
 
+    # trinity-enterprise#1752: a sign-in token is neither a JWT nor a key. It is
+    # decided here, whole, and opens only the routes of its permissions.
+    if looks_like_sign_in_token(token):
+        from services import mcp_sign_in_gate
+        user, permissions = mcp_sign_in_gate.resolve_principal(request, token)
+        mcp_sign_in_gate.enforce_routes(request, user.username, permissions)
+        return user
+
     # Try JWT token first
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
@@ -1030,6 +1039,8 @@ async def _resolve_platform_credential(request: Request, token: str) -> User:
         if user and not user.get("suspended_at"):  # #995 — suspended users blocked here too
             # For agent-scoped keys, include the agent_name
             scope = mcp_key_info.get("scope")
+            if scope == SIGN_IN_SCOPE:  # trinity-enterprise#1752: a sign-in's, never a key's
+                raise credentials_exception
             agent_name = mcp_key_info.get("agent_name") if scope == "agent" else None
             # Connector-scoped keys: consumption-only principal fenced to one
             # agent (see _enforce_connector_scope). The key is minted by an
@@ -1369,6 +1380,10 @@ def enforce_operator_floor(request: Request, user: User) -> None:
         # A connector key serves the external consumers of one agent, as a
         # public link does, and the ent#46 fence (already applied by the
         # resolver) confines it to that agent's chat and playbook list.
+        return
+    from services import mcp_sign_in_gate
+    if mcp_sign_in_gate.is_sign_in_principal(user):
+        # trinity-enterprise#1752: likewise, the sign-in fence has already run.
         return
     if user.agent_name:
         if _is_own_runtime_route(request, user.agent_name, _AGENT_SELF_ROUTES):
@@ -3603,10 +3618,32 @@ def _enforce_standing_work_fence(request, principal: User) -> None:
     from services import route_tier_service
     method = (getattr(request, "method", "") or "").upper()
     refused = route_tier_service.refused_in_restricted_turn(method, request)
-    if refused is None or not restricted_agent_turn(principal, standing_work=refused == "standing_work"):
+    if refused is None:
+        return
+    # trinity-enterprise#1623: a schedule set up in a seated person's turn is
+    # recorded as that person, never as the key's owner, and only while their
+    # seated turn is the one restricted turn running (`seat_turn_schedule_person`).
+    # On the agent's own schedules only: a sibling the key may reach keeps the 403.
+    if (refused == "standing_work"
+            and _path_agent(request) == getattr(principal, "agent_name", None)
+            and route_tier_service.records_seat_turn_person(method, request)):
+        from services import turn_tier_service
+        person = turn_tier_service.seat_turn_schedule_person(db, principal)
+        if person is not None:
+            principal._seat_turn_person = person
+            return
+    if not restricted_agent_turn(principal, standing_work=refused == "standing_work"):
         return
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                         detail=_turn_refusal_detail(principal, refused))
+
+
+def seat_turn_schedule_person(current_user) -> Optional[int]:
+    """The seated person the auth entry point let this agent key create a
+    schedule as (trinity-enterprise#1623), or None: the route records that
+    person, never the key's owner. Decided once, at the fence, so the route
+    cannot reach a different answer after a turn ends."""
+    return getattr(current_user, "_seat_turn_person", None)
 
 
 def agent_viewer_tier(current_user: User, agent_name: str) -> str:

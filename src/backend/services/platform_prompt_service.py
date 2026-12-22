@@ -24,6 +24,7 @@ from models import (
 from services import user_memory_guard
 from services.prompt_tier import PromptTier, resolve_prompt_tier
 from utils.helpers import iso_cutoff
+from utils.sign_in_token import is_sign_in_grant
 
 logger = logging.getLogger(__name__)
 
@@ -642,7 +643,33 @@ _OPENCODE_MCP_ORIENTATION = (
 )
 
 
-def _adapt_instructions_for_runtime(instructions: str, runtime: str) -> str:
+# trinity-enterprise#1859: an OpenCode agent on the core tool list sees a short
+# list of Trinity tools plus a finder. Texts written outside this prompt (wake
+# messages, turn lines, task starts, tool descriptions) name other tools, so
+# the agent is told once that a named tool outside its list still exists.
+OPENCODE_CORE_LIST_SENTENCE = (
+    "Your list of Trinity tools is short: the ones you use most, plus "
+    "`trinity_find_tools` and `trinity_call_tool`. A Trinity tool named to you "
+    "that is not in your list still exists: run it with `trinity_call_tool` "
+    "(`tool`: its name without the `trinity_` prefix, `arguments`: its "
+    "arguments), or look it up with `trinity_find_tools`."
+)
+
+
+def _core_tool_list_on() -> bool:
+    """Whether OpenCode agents are on the core list (the key check's switch).
+    False when it cannot be read: the key check then answers the full list."""
+    try:
+        from services import mcp_tool_list
+        return bool(mcp_tool_list._switch_on())
+    except Exception:  # noqa: BLE001
+        logger.warning("[platform_prompt] core tool list switch unreadable; sentence left out", exc_info=True)
+        return False
+
+
+def _adapt_instructions_for_runtime(
+    instructions: str, runtime: str, core_tool_list: bool = False
+) -> str:
     """Rewrite the MCP-tool references in ``instructions`` for ``runtime``.
 
     Codex → strip the Claude-only ``mcp__trinity__`` prefix and prepend a short
@@ -666,7 +693,11 @@ def _adapt_instructions_for_runtime(instructions: str, runtime: str) -> str:
     if runtime_key in _CODEX_RUNTIMES:
         return _CODEX_MCP_ORIENTATION + instructions.replace("mcp__trinity__", "")
     if runtime_key in _OPENCODE_RUNTIMES:
-        return _OPENCODE_MCP_ORIENTATION + instructions.replace(
+        orientation = _OPENCODE_MCP_ORIENTATION
+        if core_tool_list:
+            orientation = orientation.replace(
+                "\n\n---\n\n", " " + OPENCODE_CORE_LIST_SENTENCE + "\n\n---\n\n", 1)
+        return orientation + instructions.replace(
             "mcp__trinity__", _OPENCODE_MCP_PREFIX
         )
     return instructions
@@ -696,6 +727,7 @@ def format_agent_memory_block(retrieved: Optional[Sequence[str]]) -> Optional[st
 
 def format_user_memory_block(
     memory_record: dict, *, retrieved: Optional[Sequence[str]] = None,
+    decisions_as_reference: bool = False,
 ) -> Optional[str]:
     """Format a user-memory record into a system-prompt block for injection.
 
@@ -719,6 +751,12 @@ def format_user_memory_block(
     caller composes through here, so no caller can inject them raw. A failure
     to render drops the memory for this turn; it is never injected raw (the
     public-link caller does not catch).
+
+    ``decisions_as_reference`` is for a run addressed to the seat
+    (`schedule_seat_memory`): the seat's decisions enter inside the envelope
+    as its remembered material, and only the autonomy dial's lines stay
+    standing text after it. Every other caller is the seat's own turn and
+    keeps the standing block.
     """
     if not isinstance(memory_record, dict):
         return None
@@ -727,24 +765,31 @@ def format_user_memory_block(
     # read-into-context path that makes a criterion reusable and `cites`
     # non-zero. Read here, keyed off the record's own seat, so no caller can
     # forget it; fail-open, bounded, no person emails.
-    decisions = _seat_decisions_block(memory_record)
+    # `standing` is what follows the envelope: the decisions block, or in a
+    # run addressed to the seat only the dial (the decisions go inside).
+    framed_decisions = ""
+    if decisions_as_reference:
+        framed_decisions, standing = _seat_decision_parts(memory_record) or ("", None)
+    else:
+        standing = _seat_decisions_block(memory_record)
     try:
         memory = user_memory_guard.envelope(
             memory_record.get("agent_notes") or "",
             memory_record.get("conversation_summary") or "",
             retrieved=retrieved or (),
+            **({"decisions": framed_decisions} if framed_decisions else {}),
         )
     except Exception:  # noqa: BLE001 — leave the memory out, never inject it raw
         logger.warning("[ent#419] memory envelope failed; memory left out of this turn", exc_info=True)
         memory = None
-    if not memory and not decisions:
+    if not memory and not standing:
         return None
 
     lines = [user_memory_guard.BLOCK_HEADING, ""]
     if memory:
         lines.extend([memory, ""])
-    if decisions:
-        lines.extend([decisions])
+    if standing:
+        lines.extend([standing])
     lines.append("---")
     return "\n".join(lines)
 
@@ -758,6 +803,22 @@ def _seat_decisions_block(memory_record: dict) -> Optional[str]:
         from database import db
         from services import seat_decision_service
         return seat_decision_service.prompt_block(db, agent_name, seat_email)
+    except Exception:  # noqa: BLE001 — a prompt never breaks on the decision record
+        logger.debug("[ent#638] decisions block skipped", exc_info=True)
+        return None
+
+
+def _seat_decision_parts(memory_record: dict) -> Optional[tuple]:
+    """`(decisions, dial)` for a run addressed to the seat, or None — the
+    halves of `_seat_decisions_block`, with its fail-open rule."""
+    agent_name = memory_record.get("agent_name")
+    seat_email = memory_record.get("user_email")
+    if not agent_name or not seat_email:
+        return None
+    try:
+        from database import db
+        from services import seat_decision_service
+        return seat_decision_service.prompt_parts(db, agent_name, seat_email)
     except Exception:  # noqa: BLE001 — a prompt never breaks on the decision record
         logger.debug("[ent#638] decisions block skipped", exc_info=True)
         return None
@@ -912,7 +973,8 @@ def get_platform_system_prompt(
         Combined system prompt string
     """
     instructions = render_platform_instructions(resolve_prompt_tier(model))
-    parts = [_adapt_instructions_for_runtime(instructions, runtime)]
+    core = (runtime or "").lower() in _OPENCODE_RUNTIMES and _core_tool_list_on()
+    parts = [_adapt_instructions_for_runtime(instructions, runtime, core_tool_list=core)]
 
     # Append custom prompt from database setting (operator-configurable)
     custom_prompt = db.get_setting_value("trinity_prompt", default=None)
@@ -974,6 +1036,8 @@ class ExecutionContext:
     source_user_email: Optional[str] = None
     source_agent_name: Optional[str] = None
     source_mcp_key_name: Optional[str] = None
+    # Never rendered: it tells an MCP key from a sign-in, whose name is the app's host.
+    source_mcp_key_id: Optional[str] = None
     model: Optional[str] = None
     timeout_seconds: Optional[int] = None
     attempt: Optional[int] = None
@@ -1047,7 +1111,8 @@ def _render_triggered_by(ctx: ExecutionContext) -> Optional[str]:
     if ctx.source_mcp_key_name:
         key = _sanitize_field(ctx.source_mcp_key_name)
         if key:
-            extras.append(f"mcp key: '{key}'")
+            signed_in = is_sign_in_grant(ctx.source_mcp_key_id)
+            extras.append(f"{'signed in from' if signed_in else 'mcp key'}: '{key}'")
     if ctx.source_user_email:
         email = _sanitize_field(ctx.source_user_email)
         if email:

@@ -237,6 +237,10 @@ class ScheduleQueueMixin:
                 # ent#1225: a continuation's auto-memory follows the turn it
                 # continues (`memory_subject.keeps_shared_auto_memory`).
                 schedule_executions.c.continues_execution_id,
+                # The account a door matched (abilityai/trinity-enterprise#1625):
+                # the auto-memory rule rates the row with every column
+                # `turn_tier_service.LEDGER_COLUMNS` names.
+                schedule_executions.c.source_matched_user_id,
             )
         )
         # A lost race on one conversation (#2843) raises IntegrityError on the
