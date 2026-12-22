@@ -480,7 +480,12 @@ class ScheduleExecutionsMixin:
     def resume_session_belongs_to_user(
         self, agent_name: str, claude_session_id: str, user_id: int
     ) -> bool:
-        """Does an execution on ``agent_name`` carry ``claude_session_id`` and belong to ``user_id``?
+        """Is ``claude_session_id`` on ``agent_name`` a conversation of ``user_id`` alone?
+
+        Yes when at least one execution on the agent carries the id and every
+        execution that carries it belongs to ``user_id``. A row that names
+        nobody counts as someone else's: who drove it cannot be told (a
+        connector key, a visitor, a schedule).
 
         The authorization primitive behind EXEC-023 "Continue as Chat" (#1672).
         ``resume_session_id`` becomes ``claude --resume <id>`` inside the container,
@@ -488,28 +493,42 @@ class ScheduleExecutionsMixin:
         (``accessible_agent_names``), not user-scoped, and the row's
         ``claude_session_id`` is returned in the execution payload — so on a *shared*
         agent one operator can read another's session id and resume their private
-        conversation (IDOR). The caller gates on this: no owning row → 404 (uniform
-        with the Session tab's per-user 404 in ``routers/sessions.py``, which
-        deliberately does not leak session-id existence).
+        conversation (IDOR). The caller gates on this: not theirs alone → 404
+        (uniform with the Session tab's per-user 404 in ``routers/sessions.py``,
+        which deliberately does not leak session-id existence).
+
+        "Alone" is trinity-enterprise#1837. One row of the caller used to be
+        enough, and the plain chat route gave every caller a row under the one
+        conversation the agent kept, so each of them could resume what the
+        others wrote. The same rule decides whether the chat route sends a
+        person the conversation id kept for them
+        (``chat_conversation.resume_id_for``).
 
         Matches a session id a turn actually ran under (Claude ``str(uuid4())`` or a
         Codex ``thread_id``) — the ``'dispatched'`` / ``'dispatched_async'`` dispatch
         sentinels are also stored in this column but are never a resumable session, so
         the caller rejects them before ever reaching here.
         """
-        stmt = (
+        carries = and_(
+            schedule_executions.c.agent_name == agent_name,
+            schedule_executions.c.claude_session_id == claude_session_id,
+        )
+        theirs = schedule_executions.c.source_user_id == user_id
+        own = select(schedule_executions.c.id).where(and_(carries, theirs)).limit(1)
+        # The NULL arm is spelled out: `!=` alone is NULL for a row that names
+        # nobody, and would skip exactly those rows.
+        other = (
             select(schedule_executions.c.id)
-            .where(
-                and_(
-                    schedule_executions.c.agent_name == agent_name,
-                    schedule_executions.c.claude_session_id == claude_session_id,
-                    schedule_executions.c.source_user_id == user_id,
-                )
-            )
+            .where(and_(carries, or_(
+                schedule_executions.c.source_user_id.is_(None),
+                schedule_executions.c.source_user_id != user_id,
+            )))
             .limit(1)
         )
         with get_engine().connect() as conn:
-            return conn.execute(stmt).first() is not None
+            if conn.execute(own).first() is None:
+                return False
+            return conn.execute(other).first() is None
 
     def update_execution_status(
         self,

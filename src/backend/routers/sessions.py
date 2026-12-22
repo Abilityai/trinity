@@ -29,6 +29,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from database import db
 from services import turn_tier_service  # ent#926: a dispatched turn is no higher than its parent
 from db_models import WebFileUpload, SessionMessageInsert
+import dependencies
 from dependencies import AuthorizedAgent, get_current_user
 from models import CreateSessionRequest, SessionMessageRequest, User
 from services import dispatch_admission_service
@@ -302,7 +303,9 @@ async def send_session_message(
     # Abilityai/lilu#652: runtime-aware — an OpenCode agent takes `provider/model`.
     try:
         body.model = model_source_provider.validate_dispatch(
-            name, body.model, get_agent_runtime(name)
+            name, body.model, get_agent_runtime(name),
+            # trinity-enterprise#1350: only a person at the owner tier may name a dearer level.
+            owner_tier=lambda: dependencies.agent_viewer_tier(current_user, name) == dependencies.VIEWER_OWNER,
         )
     except InvalidModelError as e:
         raise HTTPException(status_code=422, detail=str(e))

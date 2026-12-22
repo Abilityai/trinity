@@ -219,13 +219,15 @@
             ><span class="sr-only">Loading funding…</span></span>
             <div v-else class="relative inline-flex items-center" data-testid="agent-header-funding">
               <BaseBadge
-                :variant="authStatus.auth_mode === 'subscription' ? 'autonomous' : authStatus.auth_mode === 'api_key' ? 'neutral' : 'danger'"
+                :variant="authStatus.auth_mode === 'subscription' ? 'autonomous' : ['api_key', 'managed'].includes(authStatus.auth_mode) ? 'neutral' : 'danger'"
                 size="sm"
                 :title="authStatus.auth_mode === 'subscription'
                   ? `Using subscription: ${authStatus.subscription_name}`
                   : authStatus.auth_mode === 'api_key'
                     ? 'Using platform API key'
-                    : 'No auth configured'"
+                    : authStatus.auth_mode === 'managed'
+                      ? 'Uses the models included with this instance'
+                      : 'No auth configured'"
               >
                 <span v-if="subscriptionChanging" class="inline-block w-2 h-2 border border-current border-t-transparent rounded-full animate-spin motion-reduce:animate-none mr-0.5" aria-hidden="true"></span>
                 {{ fundingLabel }}
@@ -241,7 +243,7 @@
                 data-testid="agent-header-funding-select"
                 @change="$emit('change-subscription', $event.target.value)"
               >
-                <option value="">API Key</option>
+                <option value="">{{ authStatus.auth_mode === 'managed' ? 'Included models' : 'API Key' }}</option>
                 <option v-for="sub in subscriptions" :key="sub.id" :value="sub.name">{{ sub.name }}</option>
               </select>
             </div>
@@ -654,7 +656,8 @@ function saveLabel() {
 const fundingLabel = computed(() => {
   const a = props.authStatus
   if (!a) return ''
-  return a.auth_mode === 'subscription' ? a.subscription_name : a.auth_mode === 'api_key' ? 'API Key' : 'No Auth'
+  if (a.auth_mode === 'subscription') return a.subscription_name
+  return { api_key: 'API Key', managed: 'Included models' }[a.auth_mode] || 'No Auth'
 })
 
 // uPlot strokes take a colour value, not a class; the palette module states
@@ -677,9 +680,11 @@ function loadClass(pct) {
 const isSubscriptionFunded = computed(() => props.authStatus?.auth_mode === 'subscription')
 const costPrefix = computed(() => (isSubscriptionFunded.value ? '≈' : ''))
 // A subscription that never reports cost would render `≈$0.00` — a meaningless
-// number — so an honest dash instead (the Step-0 fork, unchanged).
+// number — so an honest dash instead (the Step-0 fork, unchanged). The models
+// included with the instance report no cost either (trinity-enterprise#1350):
+// a $0 there would read as free.
 const costUnreported = computed(() =>
-  isSubscriptionFunded.value
+  (isSubscriptionFunded.value || props.authStatus?.auth_mode === 'managed')
   && (props.tokenStats?.lifetime_executions || 0) > 0
   && !(props.tokenStats?.lifetime_cost > 0)
 )

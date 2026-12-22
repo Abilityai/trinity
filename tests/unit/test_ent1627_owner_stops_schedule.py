@@ -233,6 +233,8 @@ def test_a_creators_switch_authorized_before_a_take_over_cannot_land_after_it(cl
     update route now makes: bound to the creator it authorized."""
     sid = created(client, world)
 
+    # The live module dict, not `import db.schedules.crud`: after a test that
+    # evicts `sys.modules` (test_1595) that names a module `db` does not use.
     fired = _land_a_take_over_inside(monkeypatch, _globals_of("switch_schedule"),
                                      "utc_now_iso", world, sid, "switch_schedule")
 
@@ -383,6 +385,82 @@ def test_the_fleet_resume_restores_a_stopped_webhook(client, world, mail):
     assert db.set_schedule_enabled(sid, True) is True
 
     assert stored(sid)["webhook_enabled"] == 1
+
+
+# Switching off a schedule its creator already switched off (decided for
+# abilityai/trinity-enterprise#1623): the creator's own switch keeps the webhook
+# on (a webhook-only schedule), and the owner's or an admin's switch off stops
+# it then too, so they have a stop short of deleting it.
+_ALREADY_OFF = [("owner", "The agent's owner"), ("admin", "An admin")]
+
+
+@pytest.mark.parametrize("who,actor", _ALREADY_OFF)
+def test_switching_off_a_schedule_its_creator_already_switched_off_stops_its_webhook(
+        client, world, mail, who, actor):
+    sid, token = _with_webhook(client, world)
+    assert call(client, world, "mate", "PUT", f"/{sid}", json={"enabled": False}).status_code == 200
+    assert (stored(sid)["enabled"], stored(sid)["webhook_enabled"]) == (0, 1)
+
+    assert call(client, world, who, "POST", f"/{sid}/disable").status_code == 200
+
+    row = stored(sid)
+    assert (row["enabled"], row["webhook_token"], row["webhook_enabled"]) == (0, token, 0)
+    resp, reached = _webhook_call(token)
+    assert resp.status_code == 403 and reached == []
+
+
+@pytest.mark.parametrize("who,actor", _ALREADY_OFF)
+def test_stopping_the_webhook_of_a_switched_off_schedule_is_recorded_and_told_once(
+        client, world, audit, mail, who, actor):
+    """Only the webhook changed, and that stops the schedule: one audit row and
+    the creator's notice, as for any switch off. A second switch off changes
+    nothing, so it records and tells nothing."""
+    sid, _ = _with_webhook(client, world)
+    call(client, world, "mate", "PUT", f"/{sid}", json={"enabled": False})
+
+    call(client, world, who, "POST", f"/{sid}/disable")
+    call(client, world, who, "POST", f"/{sid}/disable")
+
+    rows = [r for r in actions(audit, "schedule_disabled") if r["actor_user"].id != world.mate.id]
+    assert len(rows) == 1
+    assert rows[0]["actor_user"].id == getattr(world, who).id
+    assert rows[0]["details"]["webhook_stopped"] is True
+    (n,) = notices(world.agent)
+    assert n.message == DISABLE_NOTICE.format(actor=actor)
+    assert len(mail) == 1
+
+
+def test_two_stops_of_the_same_webhook_stop_it_once(client, world, monkeypatch):
+    """Another switch off stops the webhook between this call's read and its
+    write: this call then changes nothing and says so, so the stop is one
+    audit row and one notice, not two."""
+    live = _globals_of("switch_schedule")   # not `import db.schedules.crud`: see _globals_of
+    sid, _ = _with_webhook(client, world)
+    call(client, world, "mate", "PUT", f"/{sid}", json={"enabled": False})
+    original = live["utc_now_iso"]
+
+    def the_other_stop_lands_first():
+        if sys._getframe(1).f_code.co_name == "switch_schedule":
+            sql("UPDATE agent_schedules SET webhook_enabled = 0 WHERE id = :sid", sid=sid)
+        return original()
+
+    monkeypatch.setitem(live, "utc_now_iso", the_other_stop_lands_first)
+    outcome = db.switch_schedule(sid, False, actor_id=world.owner.id)
+
+    assert (outcome["outcome"], outcome["webhook_stopped"]) == ("unchanged", False)
+    assert stored(sid)["webhook_enabled"] == 0
+
+
+def test_saving_the_form_of_a_switched_off_schedule_leaves_its_webhook_on(client, world, mail):
+    """The edit form sends `enabled` with every save, so a save that leaves the
+    switch where it is changes nothing: the webhook stops only by a switch off."""
+    sid, token = _with_webhook(client, world)
+    call(client, world, "mate", "PUT", f"/{sid}", json={"enabled": False})
+
+    assert call(client, world, "admin", "PUT", f"/{sid}", json={"enabled": False}).status_code == 200
+
+    assert (stored(sid)["enabled"], stored(sid)["webhook_enabled"]) == (0, 1)
+    assert notices(world.agent) == [] and mail == []
 
 
 # ---- the record -------------------------------------------------------------------------
@@ -550,13 +628,15 @@ def test_a_failing_notification_never_fails_the_action(client, world, audit, mai
     assert len(actions(audit, "schedule_disabled")) == 1
 
 
-def test_a_suspended_creator_is_not_mailed(client, world, mail):
+def test_a_suspended_creator_is_not_told(client, world, mail):
+    """A suspended creator can no longer open the agent, so neither channel
+    tells them (trinity-enterprise#1623)."""
     sid = created(client, world)
     sql("UPDATE users SET suspended_at = '2026-12-17T00:00:00Z' WHERE id = :id", id=world.mate.id)
 
     assert call(client, world, "owner", "POST", f"/{sid}/disable").status_code == 200
 
-    assert len(notices(world.agent)) == 1 and mail == []
+    assert notices(world.agent) == [] and mail == []
 
 
 def test_toggling_cannot_flood_the_creator(client, world, mail):

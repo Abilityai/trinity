@@ -566,21 +566,25 @@ async def stop_fleet_impl(
 
         # Stop the agent
         try:
-            container = get_agent_container(agent_name)
-            if container:
-                await container_stop(container, timeout=30)
-                results.append({
-                    "agent": agent_name,
-                    "result": "success"
-                })
-                successes += 1
-            else:
-                results.append({
-                    "agent": agent_name,
-                    "result": "failed",
-                    "error": "container not found"
-                })
-                failures += 1
+            # core-agent.md §9.3 FR-4: the shared-folder sweep is held off this
+            # agent until the stop ends, so a platform rebuild never undoes it.
+            from services.shared_folder_mount_sweep import hold_for_person_action
+            async with hold_for_person_action(agent_name):
+                container = get_agent_container(agent_name)
+                if container:
+                    await container_stop(container, timeout=30)
+                    results.append({
+                        "agent": agent_name,
+                        "result": "success"
+                    })
+                    successes += 1
+                else:
+                    results.append({
+                        "agent": agent_name,
+                        "result": "failed",
+                        "error": "container not found"
+                    })
+                    failures += 1
         except Exception as e:
             logger.warning(
                 f"Fleet stop: {agent_name} failed: {e}", exc_info=True

@@ -70,6 +70,13 @@ MATRIX = [
      False, MATE_ID),
     ("user/owner-on-share-schedule", _run(uid=OWNER_ID, sid="s-mate", trigger="manual"), OWNER_ROW,
      True, OWNER_ID),
+    ("user/share-on-own-schedule-run-now", _run(uid=MATE_ID, sid="s-mate", trigger="manual"),
+     ("share", "person", MATE_ID), False, MATE_ID),
+    # -- a retry is its schedule's run: the person on the row is attribution only -------
+    ("schedule/share-creator/retry-with-person", _run(uid=OWNER_ID, sid="s-mate", trigger="retry"),
+     ("share", "person", MATE_ID), False, MATE_ID),
+    ("schedule/owner-creator/retry-with-person", _run(uid=MATE_ID, sid="s-owner", trigger="retry"),
+     OWNER_ROW, True, OWNER_ID),
     # -- a Workspace turn: the signed-in person's account -------------------------------
     ("portal/owner", _portal("olga@example.com"), OWNER_ROW, True, OWNER_ID),
     ("portal/admin", _portal("ada@example.com"), OWNER_ROW, True, ADMIN_ID),

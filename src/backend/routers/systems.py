@@ -1,3 +1,4 @@
+# mcp: systems.ts (deploy_system, list_systems, restart_system, get_system_manifest, teardown_system, apply_system); one system's detail and the bundled manifest catalogue have no tool
 """
 System deployment routes for the Trinity backend.
 

@@ -21,6 +21,15 @@ logger = logging.getLogger(__name__)
 _DEFAULT_HISTORY_LIMIT = 1000
 
 
+def _initial_model() -> Optional[str]:
+    """The model a turn that names none runs on. An OpenCode agent on a managed
+    model source starts on its level (trinity-enterprise#1350): a pin left from
+    before the move names another provider."""
+    if os.getenv("TRINITY_MODEL_SOURCE") and normalize_runtime(os.getenv("AGENT_RUNTIME")) == "opencode":
+        return os.getenv("TRINITY_MODEL_SOURCE_MODEL") or None
+    return os.getenv("AGENT_RUNTIME_MODEL", None) or os.getenv("CLAUDE_MODEL", None)
+
+
 def _resolve_history_limit() -> int:
     raw = os.getenv("AGENT_HISTORY_LIMIT")
     if not raw:
@@ -79,7 +88,7 @@ class AgentState:
         # window so the [1m]-aware catalog resolver can see it at init (#1521);
         # otherwise a 1M ([1m]) agent would report a 200K window until its first
         # turn overwrites session_context_window from the runtime value.
-        self.current_model: Optional[str] = os.getenv("AGENT_RUNTIME_MODEL", None) or os.getenv("CLAUDE_MODEL", None)
+        self.current_model: Optional[str] = _initial_model()
         self.session_context_window: int = self._get_default_context_window()
         # Session activity tracking (for real-time monitoring)
         self.session_activity = self._create_empty_activity()

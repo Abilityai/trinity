@@ -535,8 +535,9 @@ class SharedFolderMount(BaseModel):
     """A mounted shared folder from another agent."""
     source_agent: str  # The agent exposing the folder
     mount_path: str    # Where it's mounted in the consuming agent
-    access_mode: str = "rw"  # "rw" or "ro"
-    currently_mounted: bool = False
+    access_mode: str = "rw"  # "rw" or "ro": the mode the folder is given (§9.3 FR-1)
+    currently_mounted: bool = False  # mounted in the running container, in any mode
+    mode_differs: bool = False  # mounted with the other mode until the next start
 
 
 class SharedFolderInfo(BaseModel):
@@ -1088,7 +1089,7 @@ class SubscriptionWithAgents(SubscriptionCredential):
 class AgentAuthStatus(BaseModel):
     """Auth status for an agent."""
     agent_name: str
-    auth_mode: str  # "subscription", "api_key", "not_configured"
+    auth_mode: str  # "subscription", "managed", "api_key", "not_configured"
     subscription_name: Optional[str] = None
     subscription_id: Optional[str] = None
     has_api_key: bool = False

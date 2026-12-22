@@ -799,6 +799,9 @@ OPS_SETTINGS_DEFAULTS = {
     # trinity-enterprise#1068: a system apply unassigns a skill the member
     # already holds when the gate the manifest declares on it fails to write.
     "apply_unassign_on_failed_gate": "true",
+    # trinity-enterprise#1859: an OpenCode agent's key is shown a core set of
+    # Trinity tools plus a finder instead of every tool.
+    "opencode_core_tool_list": "true",
     # RETENTION DEFAULTS — READ THIS BEFORE CHANGING A NUMBER BELOW (#1638).
     #
     # These are the fallback used at PRUNE time for an install with no
@@ -916,6 +919,7 @@ OPS_SETTINGS_VALIDATION = {
     "ops_health_check_interval": ("int", 1, 86400),
     "ssh_access_enabled": ("bool", None, None),
     "apply_unassign_on_failed_gate": ("bool", None, None),
+    "opencode_core_tool_list": ("bool", None, None),
     # The row-retention windows (RETENTION_OPS_KEYS, minus #2216's backup key
     # below). `0` is a documented, meaningful value on every one of THESE —
     # "disable this sweep" — so the lower bound is 0 and NOT the community floor. Clamping to the floor here would be
