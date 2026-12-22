@@ -347,8 +347,10 @@ export const useNetworkStore = defineStore('network', () => {
     }
   }
 
-  async function fetchHistoricalCollaborations(hours = null) {
-    isLoadingHistory.value = true
+  // `quiet`: a re-read that follows a live event (trinity-enterprise#1856). It
+  // swaps the rows in place and leaves the Refresh spinner alone.
+  async function fetchHistoricalCollaborations(hours = null, { quiet = false } = {}) {
+    if (!quiet) isLoadingHistory.value = true
 
     try {
       const hoursToQuery = hours || timeRangeHours.value
@@ -442,7 +444,7 @@ export const useNetworkStore = defineStore('network', () => {
         console.error('Authentication required for historical data')
       }
     } finally {
-      isLoadingHistory.value = false
+      if (!quiet) isLoadingHistory.value = false
     }
   }
 
@@ -1038,19 +1040,51 @@ export const useNetworkStore = defineStore('network', () => {
     }
   }
 
+  // trinity-enterprise#1856: the live event is a trigger. It says which activity
+  // changed state and carries no text of the run, so the hover text, the error
+  // text and the duration are re-read over HTTP, which gives each person what
+  // their tier may read. One pending re-read covers a burst of events.
+  const TIMELINE_REREAD_DELAY_MS = 5000
+  let timelineRereadTimer = null
+  let activityEventsSeen = 0
+
+  // The timeline is on screen: the Dashboard's fallback poll runs only then.
+  const timelineIsLive = () => Boolean(activityRefreshInterval.value) && isTimelineMode.value
+
+  function scheduleTimelineReread() {
+    if (timelineRereadTimer || !timelineIsLive()) return
+    timelineRereadTimer = setTimeout(async () => {
+      timelineRereadTimer = null
+      if (document.hidden || !timelineIsLive()) return  // PERF-269, as the poll
+      const seenBefore = activityEventsSeen
+      await fetchHistoricalCollaborations(null, { quiet: true })
+      // The read replaces the list. An event that arrived while it was on its
+      // way may be missing from it: read once more.
+      if (activityEventsSeen !== seenBefore) scheduleTimelineReread()
+    }, TIMELINE_REREAD_DELAY_MS)
+  }
+
+  function cancelTimelineReread() {
+    if (timelineRereadTimer) {
+      clearTimeout(timelineRereadTimer)
+      timelineRereadTimer = null
+    }
+  }
+
   // Handle activity status changes (completion, failure) from WebSocket
   function handleActivityStatusChange(event) {
     _updateWorkingState(event)
+    activityEventsSeen++
     // Update activity in historicalCollaborations
     const activity = historicalCollaborations.value.find(
       a => a.activity_id === event.activity_id
     )
+    // A run that ended has an answer, a duration and maybe an error to read.
+    if (event.activity_state !== 'started') scheduleTimelineReread()
 
     if (activity) {
       // Update status - this is the key fix for timeline bars not completing
       activity.status = event.activity_state
-      activity.duration_ms = event.details?.duration_ms || activity.duration_ms
-      activity.error = event.error
 
       console.log(`[Collaboration] Activity ${event.activity_id} updated to ${event.activity_state}`)
 
@@ -1068,7 +1102,7 @@ export const useNetworkStore = defineStore('network', () => {
         duration_ms: null,
         activity_type: event.activity_type,
         triggered_by: event.details?.triggered_by || 'system',
-        schedule_name: event.details?.schedule_name || null,
+        schedule_name: null,
         error: null
       }
 
@@ -1587,6 +1621,7 @@ export const useNetworkStore = defineStore('network', () => {
 
   // Stop polling activity data
   function stopActivityRefresh() {
+    cancelTimelineReread()
     if (activityRefreshInterval.value) {
       clearInterval(activityRefreshInterval.value)
       activityRefreshInterval.value = null

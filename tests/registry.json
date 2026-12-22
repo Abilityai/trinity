@@ -12651,6 +12651,28 @@
         "schedules"
       ],
       "description": "Mounted Schedules tab: a seated person's schedule names whose seat its runs use, with no warning badge, and only when the read names the creator; disabling or deleting a schedule whose creator lost access says so and promises no notice, while one who keeps access keeps the earlier texts; such a schedule shows Does not run with Run now switched off, and a refusal that beats the list shows its message, not already running, in the row and inside the Run now review, and the list then reloads; the take-over dialog says it does not run, or names the seat switch."
+    },
+    {
+      "file": "unit/test_ent1856_event_stream_no_turn_text.py",
+      "feature": "abilityai/trinity-enterprise#1856",
+      "added": "2026-12-22",
+      "categories": [
+        "unit",
+        "security",
+        "websocket"
+      ],
+      "description": "The live event streams carry no turn text: through the real ActivityService, EventBus.publish, fan-out and replay, with slots from the two doors' own identity resolvers, a person the agent is only shared with on /ws, their user key and an agent's key on /ws/events receive an agent_activity event with identifiers, a label made from type and state and at most five details keys, never a prompt, an answer, an error, a cost or a duration; the owner and an admin get the same trigger with the execution id and read the text through the timeline route, which gives the share holder none of it; an entry stored with text is cut on replay and on live delivery, and nothing published keeps the text in the stream; hand-built activity and share broadcasts build no text in (AST); watchdog_recovery carries no reason and agent_shared / agent_unshared no email."
+    },
+    {
+      "file": "../src/frontend/tests/unit/networkActivityThinTrigger1856.spec.js",
+      "feature": "abilityai/trinity-enterprise#1856",
+      "added": "2026-12-22",
+      "categories": [
+        "unit",
+        "frontend",
+        "dashboard"
+      ],
+      "description": "Dashboard timeline store: an activity event changes the row's state at once and no text is taken from it (error, duration, schedule name), also when an older backend still sends them; an ended activity schedules one quiet re-read of the timeline route (no Refresh spinner, rows kept when it fails, one read for a burst, once more when an event arrived during the read); no read for a started activity, on another page, in the grid view or in a background tab; leaving the timeline drops the pending read."
     }
   ]
 }
