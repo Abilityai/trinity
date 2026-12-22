@@ -67,7 +67,7 @@ template.yaml `metrics:`
 | The reader (`services/template_metrics.py`) is a stdlib-only leaf and **never raises** | The creation path sits inside the destructive rollback fence; `template_service` imports the sibling leaves, so an import back would close a cycle |
 | An entry with **any** error is dropped and named | The registry must never hold a half-valid definition — ent#478 validates points against these rows |
 | An **unreadable** template changes nothing | A failed exec is absence of evidence, not "the author removed the block" (#2196). Only a template that *parsed* and carries no `metrics:` retires rows |
-| A **`type` change is refused** | Points are stored by name; a shape flip makes prior points uninterpretable. `type_conflict` records the refusal and the definitions read surfaces it |
+| A **`type` change is refused** | Points are stored by name; a shape flip makes prior points uninterpretable. `type_conflict` records the refusal; the definitions and metrics reads carry it, the refresh and form write responses name it in `message`, the declarations read shows `stored_type` beside the file's type, and the tile shows "Type change refused" (#4585) |
 | Rows are retired, never deleted | Points recorded under a name still need a definition to interpret them |
 | The live read uses `execute_command_in_container`, never the volume path | The stopped-agent read spawns a throwaway container, and no request-triggered route may create one as a side effect of a read (409 instead) |
 
@@ -130,6 +130,7 @@ services/metric_declaration_service.py
 |---|---|
 | Only the target item's lines change | A re-dump would drop comments and the author's key order; the verify step refuses any result that changed another key |
 | Name and type are immutable on edit | Points are stored by name and read in the type's units — the same reason the registry refuses a type change |
+| A revive under another type is refused before anything is written | The registry would bring the row back with its stored type, so writing the new type would leave the file, the repo and any agent created from it disagreeing with the platform (#4585) |
 | Cadence is required in the form | Every metric declared from the UI is stale-checkable from day one; a hand edit may still omit it |
 | `template.yaml` is an instruction file | Without it, a share holder or an agent key without `instructions.manage` could write the same block through the generic Files route |
 | No MCP tool | An agent edits its own template in-container and calls `refresh_metric_definitions` |

@@ -21,6 +21,7 @@ here:
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -142,6 +143,7 @@ MODEL_SOURCE_REFUSED_ERROR_CODE = "model_source_refused"
 MODEL_SOURCE_CODES_ENV = "TRINITY_MODEL_SOURCE_CODES"
 _MODEL_SOURCE_CODE_RE = re.compile(r"[a-z0-9_]{1,64}")
 _MODEL_SOURCE_BRACKET_RE = re.compile(r" \[([a-z0-9_]{1,64})\](?=\s|$)")
+_MODEL_SOURCE_END_RE = re.compile(r" \[([a-z0-9_]{1,64})\]$")
 _MODEL_SOURCE_STATUS_RE = re.compile(r"API Error: (?:Request rejected \((\d{3})\)|(\d{3})\b)")
 _MODEL_SOURCE_PREFIX_RE = re.compile(
     r"^.*?API Error:\s*(?:Request rejected \(\d{3}\)\s*·?\s*|\d{3}\s+)?")
@@ -212,6 +214,36 @@ def model_source_refusal(
                     "source_code": MODEL_SOURCE_UNREACHABLE_CODE,
                     "message": _MODEL_SOURCE_UNREACHABLE,
                 }
+    return None
+
+
+def model_source_error_refusal(data: Any) -> Optional[Dict[str, Any]]:
+    """The same triple from the ``error.data`` of an OpenCode ``error`` event
+    (trinity-enterprise#1350), or None. The source's sentence ends in its code:
+    read in ``message``, else in the provider's own JSON (``responseBody``).
+    Only a listed code counts; anything else is classified as before."""
+    codes = model_source_codes()
+    if not codes or not isinstance(data, dict):
+        return None
+    texts = [data.get("message")]
+    try:
+        body = json.loads(data.get("responseBody") or "")
+        inner = body.get("error") if isinstance(body, dict) else None
+        texts.append(inner.get("message") if isinstance(inner, dict) else None)
+    except (TypeError, ValueError, RecursionError):
+        pass
+    for text in texts:
+        if not isinstance(text, str):
+            continue
+        text = text[:_MODEL_SOURCE_LINE_MAX].strip()
+        hit = _MODEL_SOURCE_END_RE.search(text)
+        if hit and hit.group(1) in codes:
+            status = data.get("statusCode")
+            return {
+                "source_status": status if type(status) is int else None,
+                "source_code": hit.group(1),
+                "message": sanitize_text(text[:hit.start()].strip())[:400],
+            }
     return None
 
 

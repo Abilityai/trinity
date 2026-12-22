@@ -7155,6 +7155,17 @@
       "description": "trinity-enterprise#1382: a denied MCP tool in Claude form is denied on OpenCode. mcp__<server>__<tool> maps to <server>_<tool> and mcp__<server> / mcp__<server>__* to <server>_* with OpenCode 1.18.32's character rule; a name with __ inside denies every split; an empty half or an inner * stays unmapped and logged by name; the Claude-name table maps as before; every Tool access profile's Trinity tool maps to trinity_<tool>; the per-turn config's tools block carries them; the Claude spawn list is unchanged. Mutation-proven (mapping removed). No Docker."
     },
     {
+      "file": "unit/test_ent1859_core_tools.py",
+      "feature": "abilityai/trinity-enterprise#1859",
+      "added": "2026-12-21",
+      "categories": [
+        "agent",
+        "security",
+        "unit"
+      ],
+      "description": "trinity-enterprise#1859: OpenCode agents are shown a core set of Trinity tools plus a finder. Every tool a prompt names is in the core set (source scan and the composed OpenCode prompt); the key check marks only an OpenCode agent's own key, with its denied Trinity tools from the stored guardrails and the model source's denies (* for the whole server); Claude Code, Codex, Gemini, other scopes and the switch off get no mark; an error answers the full list; the switch defaults on and is a validated bool; the validate endpoint carries the mark; the agent server sends the turn's denied Trinity tools as a header on the Trinity MCP entry (empty when none); a trinity_call_tool call is recorded under the tool it ran only when it names a registered tool (vendored list), else as the wrapper; the key check's answer is cached 5 s per agent and read off the event loop; every string literal the platform writes (backend, private modules when present, agent server, scheduler, MCP server source) is scanned for tool names, which must be registered, and a named tool outside the core set requires the OpenCode core-list sentence in the prompt (present only while the switch is on). Mutation-proven per check. No Docker."
+    },
+    {
       "file": "unit/test_ent815_broad_list_agent_scope.py",
       "feature": "abilityai/trinity-enterprise#815",
       "added": "2026-10-07",
@@ -12329,7 +12340,7 @@
         "schedules",
         "security"
       ],
-      "description": "The agent's owner stops a schedule someone else created, without a take-over, over the real schedule routes on a real database: the owner (signed in or with their user key) and an admin delete it; another share holder and an agent key may not (the key's refusal is named, on an admin-owned agent too), while the key still edits and deletes its owner's own; a creator who lost access is a 404 on PUT and DELETE; the owner's edit is refused with or without the take-over offer; a disable by someone else stops the webhook (token kept, the real webhook route refuses it) and an enable, by the owner or by the creator's PUT, restores it; each change is one audit row with the key id and scope and no prompt; the creator is told in-app and by mail (own provider only, not when suspended, at most five an hour), never about their own change or an enable, and a failing mail or notification never fails the action; a hostile name stays bounded and out of the subject."
+      "description": "The agent's owner stops a schedule someone else created, without a take-over, over the real schedule routes on a real database: the owner (signed in or with their user key) and an admin delete it; another share holder and an agent key may not (the key's refusal is named, on an admin-owned agent too), while the key still edits and deletes its owner's own; a creator who lost access is a 404 on PUT and DELETE; the owner's edit is refused with or without the take-over offer; a disable by someone else stops the webhook (token kept, the real webhook route refuses it) and an enable, by the owner or by the creator's PUT, restores it; each change is one audit row with the key id and scope and no prompt; the creator is told in-app and by mail (own provider only, at most five an hour; by neither when they can no longer open the agent), never about their own change or an enable, and a failing mail or notification never fails the action; a hostile name stays bounded and out of the subject."
     },
     {
       "file": "../src/frontend/tests/unit/scheduleStop1627.mount.spec.js",
@@ -12552,6 +12563,183 @@
         "agent-server"
       ],
       "description": "A Gemini CLI agent keeps each person's conversation: the platform's settings writer turns the CLI's own session cleanup off (`general.sessionRetention.enabled: false`), keeps every other key (also under `general` and beside the switch), sets it off again when an agent wrote it back, on the MCP injection write, at startup, and each time a chat turn (the agent's own and a person's, through the real `/api/chat` handler) or a task spawns the CLI."
+    },
+    {
+      "file": "unit/test_ent1350_seam_opencode.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-18",
+      "categories": [
+        "backend",
+        "unit",
+        "agent-lifecycle"
+      ],
+      "description": "The model source seam carries OpenCode: with no provider the env of create, recreate, rebuild and the matcher equals a golden captured from dev for both runtimes; on the source the other payers' keys are empty and the instance provider env is not written back; the three sites agree and the matcher does not loop; a leave restores the provider env; Claude Code rows stay refused; would_manage is false on any failure."
+    },
+    {
+      "file": "unit/test_ent1350_create_path.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-18",
+      "categories": [
+        "backend",
+        "unit",
+        "agent-lifecycle"
+      ],
+      "description": "Derived default runtime hook (admin row wins, no answer or a failure leaves Claude Code); an OpenCode create with nothing connected proceeds only when the source will pay; a managed OpenCode agent's blank turn runs at its level."
+    },
+    {
+      "file": "unit/test_ent1350_true_screens.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "backend",
+        "unit",
+        "agent-lifecycle"
+      ],
+      "description": "The runtime list agrees with the create: OpenCode is available with nothing to add when a registered model source would pay, unchanged when it would not, and every Settings, dialog and MCP reader gets the same answer."
+    },
+    {
+      "file": "unit/test_ent1350_true_screens_2.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "backend",
+        "unit",
+        "agent-lifecycle"
+      ],
+      "description": "An agent on the managed model source keeps its first-message title with no credential notice; first-run setup counts the included models through the create's predicate; a managed OpenCode turn's zero cost is stored as not reported."
+    },
+    {
+      "file": "unit/test_ent1350_level_by_caller.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "backend",
+        "unit",
+        "security"
+      ],
+      "description": "Who may name a dearer level for one turn on the chat, task and session routes: the agent's owner or an admin as a person; every key and shared person is refused before anything is claimed or written, and an unmanaged agent is never asked."
+    },
+    {
+      "file": "unit/test_ent1350_agent_unmanaged.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "Agent server: an agent on no managed model source is unchanged. Spawn env, argv, per-turn file, top layer, refused names and failure answers compared byte for byte with a golden captured before the change, for OpenCode on each other payer and for the other runtimes."
+    },
+    {
+      "file": "unit/test_ent1350_agent_provider.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "Agent server: an OpenCode agent on a managed model source runs on one provider built from the container baseline; the key is a reference in both config layers and never its value; an incomplete source refuses the turn by name."
+    },
+    {
+      "file": "unit/test_ent1350_agent_level.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "Agent server: a managed OpenCode agent takes its level as a bare name and refuses every provider/model id before a process starts; the model endpoint offers the levels; an unmanaged agent keeps the provider/model rule."
+    },
+    {
+      "file": "unit/test_ent1350_agent_one_payer.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "Agent server: one payer on a managed OpenCode agent. Every payer, provider and source name in .env, a hot-reloaded credential, a stale baseline or a workspace provider block changes nothing or refuses the turn; a marker the image cannot read refuses every turn and leaves no other payer's key in the spawn env."
+    },
+    {
+      "file": "unit/test_ent1350_agent_refusal.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "Agent server: a managed model source's coded refusal in OpenCode's error event is a typed 400 with the same status, code and sentence the Claude Code path gives, never a 503 or 429; unlisted codes, model text and unmanaged agents read as before."
+    },
+    {
+      "file": "unit/test_ent1350_agent_from_seam.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "The two halves together: the env the real create, recreate and rebuild build for a managed OpenCode agent is the baseline of a real agent-server turn. The refusal codes reach it and a coded refusal is recognised; an agent off the source carries no source name."
+    },
+    {
+      "file": "unit/test_ent1350_agent_redaction.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "Agent server: a managed OpenCode agent's source key is in nothing a turn returns, publishes, logs or says when it fails, wherever the event stream carries it, a field's name and two-piece text included."
+    },
+    {
+      "file": "unit/test_ent1350_opencode_real_binary.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "Real pinned OpenCode against a local stand-in for a managed model source: the key reference resolves, the level and header arrive, denied tools are not offered, a coded refusal is a typed 400 after one call, and a printed key is redacted. Skipped without the binary."
+    },
+    {
+      "file": "unit/test_ent1350_agent_key_reference.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "How a managed OpenCode agent's source key gets into OpenCode: the platform's provider block holds the one live reference and no agent-writable text becomes another; the name it reads is always in the child env and read by that provider alone; the value is in no config and no file."
+    },
+    {
+      "file": "unit/test_ent1623_seat_schedules.py",
+      "feature": "abilityai/trinity-enterprise#1623",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "schedules",
+        "security"
+      ],
+      "description": "A seated person's schedules and a creator who lost access, over the real routes on a real database: the agent's key in a seated person's turn creates a schedule recorded as that person (the owner's own turn may run beside it), and every other case keeps the standing-work 403 (no header, a manual run, the owner's turn named, another seated, shared or visitor turn, a finished turn, no seat), with no Workspace delivery; only the schedule create carries the route-tier marker; reads say runs_as seat with its reason, seat_reach_off when the owner's switch is off, owner for a member; the switch raises one alert at once and clears it when back on, and an ended seat alerts at the next dispatch; a creator removed, suspended or gone has every run refused at dispatch (timer, Run now, webhook, retry) with a failed row, one alert, the schedule unchanged, and Run now refused up front; a schedule with no creator, the owner's own and an admin's keep running, and a failed access read refuses nothing; the owner can take such a schedule over and it runs again; the creator's stop notice is withheld by both channels (failing closed) and the read says whether the creator still has access; the fleet read fills that answer in one query that agrees with the database."
+    },
+    {
+      "file": "../src/frontend/tests/unit/scheduleSeat1623.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1623",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "frontend",
+        "schedules"
+      ],
+      "description": "Mounted Schedules tab: a seated person's schedule names whose seat its runs use, with no warning badge, and only when the read names the creator; disabling or deleting a schedule whose creator lost access says so and promises no notice, while one who keeps access keeps the earlier texts; such a schedule shows Does not run with Run now switched off, and a refusal that beats the list shows its message, not already running, in the row and inside the Run now review, and the list then reloads; the take-over dialog says it does not run, or names the seat switch."
     }
   ]
 }

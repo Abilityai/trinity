@@ -375,9 +375,27 @@ def protect_substitutions(text: str) -> str:
     return text.replace("{env:", "{\\u0065nv:").replace("{file:", "{\\u0066ile:")
 
 
+# trinity-enterprise#1350: the one reference OpenCode is meant to resolve. The
+# marker is random per process and never written anywhere, so no text a person
+# or an agent supplies can carry it.
+_REFERENCE_MARK = f"trinity-env-reference-{secrets.token_hex(16)}:"
+_REFERENCE_NAME_RE = re.compile(r"[A-Z][A-Z0-9_]*")
+_REFERENCE_RE = re.compile(re.escape(_REFERENCE_MARK) + f"({_REFERENCE_NAME_RE.pattern})")
+
+
+def env_reference(name: str) -> str:
+    """A value that :func:`dumps` writes as OpenCode's live ``{env:name}``, so a
+    config can point at a secret without holding it."""
+    if not _REFERENCE_NAME_RE.fullmatch(name):
+        raise ValueError("not an environment variable name")
+    return _REFERENCE_MARK + name
+
+
 def dumps(document: Mapping[str, object], **kwargs) -> str:
-    """``json.dumps`` followed by :func:`protect_substitutions`."""
-    return protect_substitutions(json.dumps(document, **kwargs))
+    """``json.dumps`` followed by :func:`protect_substitutions`; only an
+    :func:`env_reference` value is then written as a live reference."""
+    text = protect_substitutions(json.dumps(document, **kwargs))
+    return _REFERENCE_RE.sub(r"{env:\1}", text)
 
 
 # ---------------------------------------------------------------------------
@@ -472,11 +490,16 @@ def top_layer(
     commands: Optional[Mapping[str, object]],
     env: Mapping[str, str],
     command_name: Optional[str] = None,
+    managed: Optional[Mapping[str, object]] = None,
 ) -> Dict[str, object]:
     """The ``OPENCODE_CONFIG_CONTENT`` document for one attempt.
 
     OpenCode validates each config layer on its own, so a command entry here
     carries its template; only the command this turn runs is pinned.
+
+    ``managed`` (trinity-enterprise#1350), on a managed model source only: its
+    ``provider``, ``model`` and ``small_model``. That provider is then the whole
+    provider map and the only one enabled, so no other payer can be reached.
     """
     providers = provider_config if isinstance(provider_config, Mapping) else {}
     agent: Dict[str, object] = {"mode": "primary"}
@@ -494,6 +517,10 @@ def top_layer(
         "agent": {turn_agent: agent, TITLE_AGENT: {"disable": True}},
         "shell": TURN_SHELL,
     }
+    if managed is not None:
+        document["enabled_providers"] = sorted(managed["provider"])
+        document["disabled_providers"] = []  # a workspace value would stop every turn
+        document.update(managed)
     # No turn takes workspace snapshots (trinity-enterprise#1387). OpenCode
     # hashes and stores every untracked workspace file before the first model
     # call and again after every step, for an undo Trinity never offers, so the

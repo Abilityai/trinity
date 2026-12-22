@@ -1383,12 +1383,15 @@ class _FakeModel(BaseHTTPRequestHandler):
     # then answers.
     tool_steps = None
     status = None
+    delay = 0.0  # seconds before answering a request that offers tools (a slow model)
 
     def log_message(self, *a):
         pass
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if type(self).delay and body.get("tools"):
+            time.sleep(type(self).delay)
         if type(self).status:
             code, msg = type(self).status
             self.send_response(code)
@@ -1430,6 +1433,7 @@ def fake_model():
     _FakeModel.loop = False
     _FakeModel.tool_steps = None
     _FakeModel.status = None
+    _FakeModel.delay = 0.0
     _FakeModel.tool = ("write", {"filePath": "rw-probe.txt", "content": "x"})
     server = ThreadingHTTPServer(("127.0.0.1", 0), _FakeModel)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -1597,6 +1601,48 @@ async def test_real_binary_max_turns_counts_model_calls_as_claude_code_does(
         assert exc.value.status_code == 422
         await asyncio.sleep(1)
         assert len(_FakeModel.calls) == max_turns, len(_FakeModel.calls)
+
+
+@_needs_binary
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dot_opencode", [None, {}, {"dependencies": {"left-pad": "1.3.0"}}])
+async def test_real_binary_a_turn_asks_the_npm_registry_for_nothing(
+    monkeypatch, tmp_path, real_runtime, dot_opencode
+):
+    """trinity-enterprise#1387: OpenCode installs its plugin with npm as a turn
+    starts, and a turn whose model is still answering when that install ends
+    hangs. Whether it ends in time depends on the network, so this asserts the
+    cause: no turn starts an install, in its own config folder or in
+    ``~/.opencode``. A local server stands in for the registry."""
+    if not os.path.isdir(os.path.join(opencode_runtime._SEEDED_PROVIDER_DIR, "node_modules/@opencode-ai/plugin")):
+        (pytest.fail if _OPENCODE_BIN_REQUIRED else pytest.skip)("the image's OpenCode provider seed is not installed")
+    asked = []
+
+    class _Registry(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            asked.append(self.path)
+            self.send_error(404)
+
+    registry = ThreadingHTTPServer(("127.0.0.1", 0), _Registry)
+    threading.Thread(target=registry.serve_forever, daemon=True).start()
+    runtime, home = real_runtime
+    _read_only(monkeypatch, tmp_path, enabled=False)
+    monkeypatch.setattr(opencode_runtime, "_load_guardrails", lambda: {})
+    from agent_server.services import execution_env
+    monkeypatch.setitem(execution_env.INITIAL_ENV, "npm_config_registry", f"http://127.0.0.1:{registry.server_address[1]}/")
+    if dot_opencode is not None:
+        (home / ".opencode").mkdir()
+        (home / ".opencode" / "package.json").write_text(json.dumps(dot_opencode))
+    _FakeModel.delay = 2.0  # long enough for an install to reach the registry
+    try:
+        await runtime.execute_headless("create a file named rw-probe.txt", model="fake/m", timeout_seconds=60)
+    finally:
+        registry.shutdown()
+    assert (home / "rw-probe.txt").exists()
+    assert asked == []
 
 
 @_needs_binary

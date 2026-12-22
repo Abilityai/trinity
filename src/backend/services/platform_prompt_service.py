@@ -644,7 +644,33 @@ _OPENCODE_MCP_ORIENTATION = (
 )
 
 
-def _adapt_instructions_for_runtime(instructions: str, runtime: str) -> str:
+# trinity-enterprise#1859: an OpenCode agent on the core tool list sees a short
+# list of Trinity tools plus a finder. Texts written outside this prompt (wake
+# messages, turn lines, task starts, tool descriptions) name other tools, so
+# the agent is told once that a named tool outside its list still exists.
+OPENCODE_CORE_LIST_SENTENCE = (
+    "Your list of Trinity tools is short: the ones you use most, plus "
+    "`trinity_find_tools` and `trinity_call_tool`. A Trinity tool named to you "
+    "that is not in your list still exists: run it with `trinity_call_tool` "
+    "(`tool`: its name without the `trinity_` prefix, `arguments`: its "
+    "arguments), or look it up with `trinity_find_tools`."
+)
+
+
+def _core_tool_list_on() -> bool:
+    """Whether OpenCode agents are on the core list (the key check's switch).
+    False when it cannot be read: the key check then answers the full list."""
+    try:
+        from services import mcp_tool_list
+        return bool(mcp_tool_list._switch_on())
+    except Exception:  # noqa: BLE001
+        logger.warning("[platform_prompt] core tool list switch unreadable; sentence left out", exc_info=True)
+        return False
+
+
+def _adapt_instructions_for_runtime(
+    instructions: str, runtime: str, core_tool_list: bool = False
+) -> str:
     """Rewrite the MCP-tool references in ``instructions`` for ``runtime``.
 
     Codex → strip the Claude-only ``mcp__trinity__`` prefix and prepend a short
@@ -668,7 +694,11 @@ def _adapt_instructions_for_runtime(instructions: str, runtime: str) -> str:
     if runtime_key in _CODEX_RUNTIMES:
         return _CODEX_MCP_ORIENTATION + instructions.replace("mcp__trinity__", "")
     if runtime_key in _OPENCODE_RUNTIMES:
-        return _OPENCODE_MCP_ORIENTATION + instructions.replace(
+        orientation = _OPENCODE_MCP_ORIENTATION
+        if core_tool_list:
+            orientation = orientation.replace(
+                "\n\n---\n\n", " " + OPENCODE_CORE_LIST_SENTENCE + "\n\n---\n\n", 1)
+        return orientation + instructions.replace(
             "mcp__trinity__", _OPENCODE_MCP_PREFIX
         )
     return instructions
@@ -944,7 +974,8 @@ def get_platform_system_prompt(
         Combined system prompt string
     """
     instructions = render_platform_instructions(resolve_prompt_tier(model))
-    parts = [_adapt_instructions_for_runtime(instructions, runtime)]
+    core = (runtime or "").lower() in _OPENCODE_RUNTIMES and _core_tool_list_on()
+    parts = [_adapt_instructions_for_runtime(instructions, runtime, core_tool_list=core)]
 
     # Append custom prompt from database setting (operator-configurable)
     custom_prompt = db.get_setting_value("trinity_prompt", default=None)

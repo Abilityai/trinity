@@ -57,7 +57,9 @@ Architecture: [agent-runtime.md](../architecture/agent-runtime.md#agent-runtimes
    and stdin closed (see **B2**). `/name args` runs as `--command name -- args`.
 5. **Parse.** JSON lines; the response is the last step's concatenated `text`
    parts. Cost is native (`step_finish.cost`); `input_tokens` is the last step's
-   (each step re-sends the session). An empty final text is a failed turn.
+   (each step re-sends the session). A turn on the managed model source is given
+   no price, so its reported 0 is stored as not reported (`cost_usd: null`) and
+   the agent header shows "—" (trinity-enterprise#1350). An empty final text is a failed turn.
 6. **Side effects.** Session id recorded for chat continuity (`--session`), the
    Session tab resumes via `resume_session_id`, and the #1083 async 202 path is
    open (`async_dispatch=True`).
@@ -81,6 +83,57 @@ model whose capabilities include image input. Config-only providers (Ollama, any
 URL-declared endpoint) therefore default to **no** images; models.dev providers
 default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 `capabilities().image_input` reports the configured model's provider.
+
+## An agent on a managed model source (trinity-enterprise#1350)
+
+A registered provider can pay for an agent's model use
+([agent-lifecycle.md](../architecture/agent-lifecycle.md), Model Source Provider
+Seam). The backend writes the source into the container baseline under generic
+names (`TRINITY_MODEL_SOURCE=managed` and `TRINITY_MODEL_SOURCE_*`); the agent
+server is their only reader and takes them from the baseline, never from `.env`.
+
+- **One provider.** `opencode_provider.managed_source` reads the values and
+  `build_managed_provider` builds `provider.managed` on `@ai-sdk/anthropic`. It
+  is the whole provider map of the per-turn file and of the top layer, and
+  `enabled_providers` is `["managed"]` and `disabled_providers` empty, so a
+  workspace `model`, `small_model`, agent `model:` or provider list moves
+  nothing. The address ends in exactly one `/v1`, however it was written. The
+  key is written as OpenCode's
+  reference `{env:TRINITY_MODEL_SOURCE_API_KEY}`, never its value; every other
+  `{env:` in either layer stays escaped (`opencode_authority.env_reference`), so
+  a layer must not be parsed and written again after `top_layer_content`: the
+  reference would be escaped too, and sent as the key.
+  Each level declares its window, output limit and image input, since the model
+  catalog is off. A missing or unusable value refuses the turn (400) by name.
+- **The level is the model.** The platform sends the bare level; the agent
+  server adds the provider (`managed_turn_model`). A `provider/model` id, or a
+  level the container does not list, is refused. An unmanaged agent keeps the
+  `provider/model` rule. The provider lists only the agent's own level, its
+  small one and the turn's, so a workspace agent that names a dearer level does
+  not start.
+- **One payer.** On such a container every payer key (`ANTHROPIC_API_KEY`,
+  `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPENROUTER_API_KEY`), every
+  `OPENCODE_PROVIDER_*` and Ollama name, and the source's own names are refused
+  from `.env` and removed from every spawn, and the source's names are then put
+  back from the baseline (`execution_env.is_source_fenced_key`). The owner is
+  told which `.env` names were ignored. A marker this image cannot read keeps
+  the fence and refuses every turn.
+- **Its refusals.** An `error` event whose sentence ends in a code listed in
+  `TRINITY_MODEL_SOURCE_CODES` is a 400 `model_source_refused` with the status,
+  code and sentence, before the rate-limit and auth reading. An unlisted code
+  reads as before.
+- **Its key in output.** Removed from every event before it is stored or
+  published, a field's name included, and from what a failed turn says.
+- **Its image says so.** The base image carries the label
+  `trinity.opencode-model-source`, the capability a provider reads before it
+  puts an agent on the source: an image without it refuses every managed turn.
+- **Tools.** The source denies none here: OpenCode's web tools run in the
+  container. The owner's own guardrails apply as on any agent.
+
+An agent on no source is unchanged, byte for byte: `test_ent1350_agent_unmanaged.py`
+compares spawn env, argv, per-turn file, top layer and failure answers with a
+golden captured before the change. The rest: `test_ent1350_agent_*.py`, and
+`test_ent1350_opencode_real_binary.py` against the pinned binary.
 
 ## Controls delivered through env (review blockers B1, B2)
 
@@ -253,6 +306,7 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 | CLI missing in the container | 503 |
 | `-m` not `provider/model`, or a provider config / missing key (`OpenCodeProviderConfigError`, `OpenCodeProviderCredentialError`) | 400, named |
 | An agent-writable source the turn cannot keep in check, or a skill too long for the env (`OpenCodeConfigAuthorityError`) | 400, named |
+| A managed model source refused the call with a listed code | 400 `model_source_refused` |
 | OpenCode ran another agent than the turn agent | 500, named |
 | Provider auth failure | 503 |
 | Model refused by the provider | 400 |
@@ -262,6 +316,98 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 | Pipe dropped | 502 |
 | Empty response (`reasoning_only`, `empty_response`), generic | 500 |
 
+## Core tools and the finder (trinity-enterprise#1859)
+
+- **Why.** Every Trinity MCP tool was in every OpenCode request: on a first turn
+  measured with OpenCode 1.18.32, 171 tool definitions were 268,307 of 329,504
+  request characters (81%, about 97k of about 120k input tokens). The Trinity
+  MCP server now shows an OpenCode agent's own key a core set in full plus a
+  finder, and every other key exactly what it saw before.
+- **Who.** The key check (`POST /api/mcp/validate`, `routers/mcp_keys.py`) adds
+  `tool_list: "core"` and `denied_tools` for a key of scope `agent` whose agent
+  runs OpenCode (the `trinity.agent-runtime` label, cached 60 s) while the ops
+  switch `opencode_core_tool_list` is on (default; Settings → Access, beside the
+  SSH toggle). `services/mcp_tool_list.py`. The answer is kept per agent for
+  5 seconds and read in a worker thread (synchronous DB and Docker reads), so a
+  tool denied, or the switch turned off, applies from the first request after
+  at most 5 seconds. Claude Code, Codex and Gemini agents,
+  people's keys, connector, portal and ops keys and outside clients get no mark.
+  Any error answers no mark: the full list, where each tool is called by its own
+  name and every name-based control applies as before.
+- **The core set** (`CORE_TOOLS`, `src/mcp-server/src/tool-finder.ts`, 25 tools):
+  every tool the platform prompt names, which is what agents are told to use
+  (delegation, results, asks, reports, reminders, canvas, memory, files,
+  credential asks, voice reply, events, git pull, metric definitions).
+  Texts written outside the platform prompt (project wake messages, turn
+  lines, task starts, tool descriptions) name other tools, so the OpenCode
+  prompt carries one more sentence while the switch is on: a Trinity tool named
+  to the agent that is not in its list still exists, run it with
+  `trinity_call_tool` or look it up with `trinity_find_tools`
+  (`OPENCODE_CORE_LIST_SENTENCE`; left out when the switch is off or cannot be
+  read). `tests/unit/test_ent1859_core_tools.py` scans every string literal with
+  whitespace in the backend, the private modules when checked out, the agent
+  server, the scheduler and the MCP server's source, and fails when a tool
+  named there is outside the core set while the sentence is missing, or when an
+  `mcp__trinity__` name is no registered tool.
+- **The finder.** `find_tools` answers a `query` with at most 15 names and
+  one-line descriptions, and `describe` with full definitions (JSON Schema of
+  the input); its description carries an index of tool groups (about 1,000
+  characters). `call_tool` runs any tool by name with `arguments`, because
+  OpenCode cannot be given a new tool in the middle of a turn. Both are shown
+  only to a marked key.
+- **Same checks as a direct call.** `call_tool` runs the target's own
+  registered `execute` (the copy `server.ts` built with its permission-edge gate
+  and audit wrapper, so the audit row names the real tool), after asking the
+  target's own `canAccess` for this session (tools hidden from agent keys,
+  person-only tools) and validating `arguments` with the target's own schema.
+  Backend refusals (reach and grants, standing work, a shared person's or
+  visitor's turn, gated skills, send tools) apply because the same backend
+  route is called. A tool the finder would refuse is never listed or described.
+- **Denied tools by name.** OpenCode's permissions match `trinity_<tool>`, so
+  they cannot see the tool a `trinity_call_tool` call names. The MCP server
+  refuses a tool named on either list, and every tool for `*` (the whole server
+  denied): the backend's `denied_tools` (the stored guardrails with the model
+  source's denied tools, `model_source_provider.container_guardrails`, the build
+  the container's `AGENT_GUARDRAILS` comes from), and the
+  `X-Trinity-Denied-Tools` header the agent server puts on the Trinity MCP entry
+  of every turn's config (`opencode_mcp.apply_trinity_denied_header`, from the
+  turn's own deny list). A marked key with no list from the backend is refused
+  every tool. A workspace `opencode.json` may redeclare the `mcp` entry without
+  the header; the backend's list still applies. A refusal writes an audit row
+  under the real tool's name with `denied: true`.
+- **Records.** The agent server records a `trinity_call_tool` call as
+  `trinity_<tool>` with its `arguments` as the input
+  (`opencode_runtime._through_call_tool`), so the execution log, activity and
+  tool summaries name the real tool. Only an exact registered name
+  (`[A-Za-z0-9_-]+`, in the vendored `agent_server/services/trinity_tool_names.py`,
+  which `src/mcp-server/src/tool-names-parity.test.ts` holds to the MCP
+  server's registered tools) is used; anything else, and the `chat_with_<agent>`
+  tools registered at run time, is recorded as the `trinity_call_tool` call it
+  was.
+- **The switch turned off mid-session.** FastMCP re-runs the key check on
+  every request and re-filters the session's tools: the next request (within
+  the 5-second cache) shows the full list and the finder is gone. OpenCode keeps
+  the list it read at the start of the turn, so for the rest of that turn the
+  core tools work and a finder call answers that the tool does not exist; the
+  next turn reads the full list.
+- **Measured** (OpenCode 1.18.32, stub model, the MCP server against a stub
+  backend; tokens estimated from characters at the ratio of the measured 119.5k
+  first call): full list 329,504 characters (about 119.6k tokens); core list
+  136,965 characters (about 46.6k to 49.7k tokens). Tools 268,307 → 75,768
+  characters (171 → 27).
+- **First-call cache.** OpenCode marks the end of its single system block and
+  the last message for caching, and no tool. Tools render first, so the
+  definitions, identical across turns and agents, are cached only as part of
+  the prefix up to the system block, which holds the per-turn Execution ID and
+  date. Every session's first call therefore reads nothing from the cache; later
+  calls of the same session read the prefix. A cache mark after the last tool
+  (in OpenCode or in the model source) would let every first call read the tool
+  definitions.
+- Tests: `src/mcp-server/src/tool-finder.test.ts` (real transport: who is shown
+  what, each refusal, audit rows, a non-agent key marked core, the switch off
+  mid-session), `src/mcp-server/src/tool-names-parity.test.ts`, `tests/unit/test_ent1859_core_tools.py`,
+  `src/frontend/tests/unit/openCodeCoreToolListSetting.spec.js`.
+
 ## Key files
 
 | File | Role |
@@ -269,7 +415,9 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 | `docker/base-image/agent_server/services/opencode_runtime.py` | The runtime: per-turn config, spawn, parse, errors |
 | `docker/base-image/agent_server/services/opencode_authority.py` | The top layer (`OPENCODE_CONFIG_CONTENT`), `check_sources`, `PROGRAM_STARTS` |
 | `docker/base-image/agent_server/services/opencode_provider.py` | Env → `provider:` blocks, OpenRouter key check, images |
-| `docker/base-image/agent_server/services/opencode_mcp.py` | `.mcp.json` → `mcp:` translation |
+| `docker/base-image/agent_server/services/opencode_mcp.py` | `.mcp.json` → `mcp:` translation, the denied-tools header |
+| `src/mcp-server/src/tool-finder.ts` | The core set, `find_tools`, `call_tool` |
+| `src/backend/services/mcp_tool_list.py` | Which key is shown the core list, and its denied tools |
 | `docker/base-image/agent_server/services/_runtime_config.py` | Images defaults, disallowed-tool mapping |
 | `docker/base-image/startup.sh` | `AGENTS.md`, provider tree, OpenCode env switches |
 | `src/backend/services/settings_service.py` | `openrouter_api_key`, `opencode_default_provider_base_url`, `platform_default_model_opencode` |
@@ -303,6 +451,8 @@ A template's `runtime:` block is no longer the only way in. `services/runtime_ca
 | Readiness | `runtime_catalog.require_ready` | OpenCode not declared by the template, and no platform key for the model's provider → `400 runtime_not_configured`, before anything is reserved |
 
 The catalog is read by `GET /api/agents/runtimes` (MCP `list_runtimes`) and by `GET /api/settings/opencode-provider` (`ready`, `reason`, `fix`, `effective_model`). The admin routes are `PUT /api/settings/agent-defaults/runtime`, `PUT /api/settings/opencode-provider/default-model` and `POST /api/settings/api-keys/openrouter/test`. `OPENCODE_IMAGE_DEFAULT_MODEL` copies the image's `DEFAULT_OPENCODE_MODEL`; a test holds the two equal.
+
+The list agrees with the create on an instance whose managed model source would pay (trinity-enterprise#1350): `list_runtimes` asks `model_source_provider.would_manage` once, about a create naming only OpenCode, and the row reads available with no reason, no fix and no `model`. The dialog, the Settings default, the provider panel, the first-run step and MCP `list_runtimes` all read that row. `tests/unit/test_ent1350_true_screens.py`.
 
 Frontend: `stores/runtimes.js` is the one reader of both routes. `components/settings/OpenCodeProviderPanel.vue` (Settings → Integrations) checks a key before it saves it and never shows a saved key back. `components/settings/DefaultRuntimePanel.vue` (Settings → Agents) sets the instance default. `CreateAgentModal.vue` offers the runtimes, names what the chosen one needs, and sends `runtime` only when the person picked one; the server's `runtime_not_configured` refusal is shown in the dialog.
 

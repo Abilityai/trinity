@@ -83,6 +83,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -97,6 +98,7 @@ from ..models import ExecutionLogEntry, ExecutionMetadata
 from ..model_context import resolve_context_window
 from ..state import agent_state
 from ..utils.credential_sanitizer import (
+    REDACTION_PLACEHOLDER,
     sanitize_dict,
     sanitize_subprocess_line,
     sanitize_text,
@@ -115,22 +117,35 @@ from ._runtime_config import (
 )
 from .activity_tracking import complete_tool_execution, start_tool_execution
 from .agents_md_mirror import refresh_agents_md
-from .error_classifier import _model_rejection_detail
+from .error_classifier import (
+    _model_rejection_detail,
+    model_source_error_refusal,
+    model_source_refusal_detail,
+)
+from . import execution_env
 from .execution_env import build_execution_env, refused_env_names
 from .opencode_authority import (
     AGENT_FALLBACK_MARKER,
     check_sources,
     dumps as _dumps_protected,
+    env_reference,
     new_turn_agent_name,
     shared_config_ignored_keys,
     top_layer_content,
     turn_deny_ids,
     turn_notice,
 )
-from .opencode_mcp import apply_mcp_config
+from .opencode_mcp import apply_mcp_config, apply_trinity_denied_header
+from .trinity_tool_names import TRINITY_TOOL_NAMES
 from .opencode_provider import (
+    ENV_SOURCE_API_KEY,
+    ENV_SOURCE_MODEL,
+    MANAGED_PROVIDER_ID,
+    ManagedSource,
     OpenCodeProviderConfigError,
     apply_provider_config,
+    build_managed_provider,
+    managed_source,
     model_provider,
     provider_env_name,
     require_ollama_base_url,
@@ -333,6 +348,49 @@ def validate_provider_model(model: Optional[str]) -> Optional[str]:
             "contain only letters, digits, '.', '_' and '-'."
         )
     return candidate
+
+
+# ---------------------------------------------------------------------------
+# A managed model source (trinity-enterprise#1350)
+# ---------------------------------------------------------------------------
+
+def current_managed_source() -> Optional[ManagedSource]:
+    """This container's managed model source, None when it is on none. Raises
+    :class:`OpenCodeProviderConfigError` (a named 400) when the baseline marks
+    the container but does not describe the source: never another payer."""
+    if not execution_env.model_source_managed():
+        if execution_env.model_source_marked():
+            raise OpenCodeProviderConfigError(
+                "This agent's container is marked for a managed model source in a way this "
+                "image cannot read, so the turn did not run. Restart the agent."
+            )
+        return None
+    return managed_source(execution_env.INITIAL_ENV)
+
+
+def managed_turn_model(source: ManagedSource, model: Optional[str]) -> str:
+    """The ``-m`` value of a managed turn: the platform sends the bare level (or
+    nothing, for the agent's own) and it gets its provider here. A
+    ``provider/model`` id is refused, whatever provider it names."""
+    level = (model or "").strip() or source.model
+    if level not in source.models:
+        raise OpenCodeModelShapeError(
+            f"This agent runs on a managed model source, which does not take the model {model!r}. "
+            f"Use one of: {', '.join(source.models)}."
+        )
+    return f"{MANAGED_PROVIDER_ID}/{level}"
+
+
+def without_source_key(value):
+    """``value`` (text or a parsed event) with the source's key removed. The
+    sanitizer has already run; this covers what it does not walk, a key used
+    as a field's name or put together from two events."""
+    key = (execution_env.INITIAL_ENV.get(ENV_SOURCE_API_KEY) or "").strip()
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    if not key or key not in text:
+        return value
+    text = text.replace(key, REDACTION_PLACEHOLDER)
+    return text if isinstance(value, str) else json.loads(text)
 
 
 # ---------------------------------------------------------------------------
@@ -733,6 +791,65 @@ def with_instructions_fd(cmd: List[str], fd: Optional[int]) -> List[str]:
     return [*_fd_wrapper(), str(fd), *cmd]
 
 
+def _settle_plugin_install(config_dir: str) -> None:
+    """Leave OpenCode nothing to install in ``config_dir`` (trinity-enterprise#1387).
+
+    As a turn starts, OpenCode runs an npm install of ``@opencode-ai/plugin`` in
+    the background in every config directory it reads: the turn's own and
+    ``~/.opencode``. When that install finishes while the model is still
+    answering, the turn stops emitting events and runs to its timeout (pinned
+    1.18.32). It skips the install when ``node_modules`` exists and the
+    lockfile's root names the plugin and every package ``package.json`` declares
+    (``packages/core/src/npm.ts``). The turn's own directory gets that from the
+    image's seed; this gives it to an existing ``~/.opencode``. Nothing there
+    needs the packages: plugin and tool files in it are refused. OpenCode writes
+    and git-ignores these same files itself.
+    """
+    if not os.path.isdir(config_dir):
+        return
+
+    def read(name: str) -> Dict:
+        path = os.path.join(config_dir, name)
+        try:
+            if os.path.isfile(path):
+                with open(path, "r", encoding="utf-8") as fh:
+                    data = json.load(fh)
+                return data if isinstance(data, dict) else {}
+        except (OSError, ValueError, RecursionError):
+            pass
+        return {}
+
+    def names(package: Dict) -> set:
+        found: set = set()
+        for key in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
+            if isinstance(package.get(key), dict):
+                found.update(package[key])
+        return found
+
+    lock = read("package-lock.json")
+    packages = lock.get("packages") if isinstance(lock.get("packages"), dict) else {}
+    lock_root = packages.get("") if isinstance(packages.get(""), dict) else {}
+    missing = (names(read("package.json")) | {"@opencode-ai/plugin"}) - names(lock_root)
+    try:
+        os.makedirs(os.path.join(config_dir, "node_modules"), exist_ok=True)
+        if not missing:
+            return
+        listed = lock_root.get("dependencies")
+        lock_root["dependencies"] = {
+            **(listed if isinstance(listed, dict) else {}), **{name: "*" for name in sorted(missing)},
+        }
+        packages[""] = lock_root
+        lock["packages"] = packages
+        lock.setdefault("lockfileVersion", 3)
+        # Replaced, never written through: a link planted at this name is dropped.
+        fd, tmp = tempfile.mkstemp(dir=config_dir, prefix=".package-lock-")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(lock, fh, indent=2)
+        os.replace(tmp, os.path.join(config_dir, "package-lock.json"))
+    except OSError as exc:
+        logger.warning("[OpenCode] could not stop the plugin install in %s: %s", config_dir, exc)
+
+
 def _prepare_turn_config(
     execution_id: str,
     system_prompt: Optional[str],
@@ -742,6 +859,7 @@ def _prepare_turn_config(
     commands: Optional[Dict[str, Dict[str, str]]] = None,
     read_only: Optional[bool] = None,
     instructions_path: Optional[str] = None,
+    managed_provider: Optional[Dict[str, object]] = None,
 ) -> str:
     """Build this turn's private ``XDG_CONFIG_HOME`` and return its path.
 
@@ -826,7 +944,10 @@ def _prepare_turn_config(
     # (Abilityai/lilu#653): the provider block must read the same layers the
     # `opencode` child does, or a `.env` declaration reaches the child but
     # not the config that routes its model.
-    apply_provider_config(config, model=model, env=env)
+    if managed_provider is not None:
+        config["provider"] = managed_provider
+    else:
+        apply_provider_config(config, model=model, env=env)
 
     # Trinity MCP (and any template-declared server) — translated from the
     # agent's `.mcp.json` into OpenCode's own `mcp:` shape, on the SAME seam
@@ -852,6 +973,8 @@ def _prepare_turn_config(
         read_only = _is_read_only()
     apply_tool_policy(config, read_only=read_only, disallowed_tools=disallowed_tools)
     apply_guard_plugin(config)
+    # trinity-enterprise#1859: the same list, for the tool `call_tool` names.
+    apply_trinity_denied_header(config, disallowed_tools)
 
     config_path = os.path.join(config_dir, "opencode.json")
     with open(config_path, "w", encoding="utf-8") as fh:
@@ -1283,6 +1406,12 @@ class _OpenCodeParseState:
     step_tool_uses: int = 0
     error_name: Optional[str] = None
     error_status: Optional[int] = None
+    # trinity-enterprise#1350: the managed model source's own refusal.
+    source_refusal: Optional[Dict[str, object]] = None
+    # trinity-enterprise#1350: a turn on the managed model source. OpenCode is
+    # given no price for it, so the 0 it reports is not a cost: it stays None
+    # ("not reported"), never a $0.00 that reads as free.
+    unpriced: bool = False
 
     def current_step(self) -> List[str]:
         if not self.step_texts:
@@ -1341,6 +1470,27 @@ def _tool_id(event: dict) -> str:
     return str(uuid.uuid4())
 
 
+# trinity-enterprise#1859: the Trinity finder's call-by-name tool, as OpenCode
+# names it. A call through it is recorded under the tool it ran.
+_CALL_TOOL_ID = "trinity_call_tool"
+_TOOL_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def _through_call_tool(name: str, tool_input: dict) -> tuple:
+    """``(trinity_<tool>, arguments)`` for a ``trinity_call_tool`` call that
+    names a tool; the name and input unchanged otherwise."""
+    if name != _CALL_TOOL_ID:
+        return name, tool_input
+    target = tool_input.get("tool")
+    # Only a registered tool's exact name: the string is the model's own, and a
+    # log must not carry a tool name nothing registered.
+    if (not isinstance(target, str) or not _TOOL_NAME_RE.fullmatch(target)
+            or target not in TRINITY_TOOL_NAMES):
+        return name, tool_input
+    args = tool_input.get("arguments")
+    return "trinity_" + target, args if isinstance(args, dict) else {}
+
+
 def _record_tool(state: _OpenCodeParseState, event: dict) -> None:
     event = _payload(event)
     tool_id = _tool_id(event)
@@ -1351,6 +1501,7 @@ def _record_tool(state: _OpenCodeParseState, event: dict) -> None:
     tool_input = tool_input or {}
     if not isinstance(tool_input, dict):
         tool_input = {"value": tool_input}
+    name, tool_input = _through_call_tool(name, tool_input)
 
     if tool_id not in state.seen_tool_ids:
         state.seen_tool_ids.add(tool_id)
@@ -1418,7 +1569,8 @@ def _accumulate_usage(state: _OpenCodeParseState, event: dict) -> None:
     A reported ``cost: 0`` (Ollama, free OpenRouter models) is kept as
     ``0.0``, not ``None``: it is the binary's own native figure, and ``None``
     stays reserved for a stream that carried no cost field at all
-    (Abilityai/lilu#659).
+    (Abilityai/lilu#659) — and for a managed turn's 0 (``state.unpriced``,
+    trinity-enterprise#1350), which OpenCode reports for want of a price.
     """
     event = _payload(event)
     for key in ("modelID", "model", "modelId"):
@@ -1450,7 +1602,7 @@ def _accumulate_usage(state: _OpenCodeParseState, event: dict) -> None:
     cost = event.get("cost")
     if cost is None and isinstance(event.get("usage"), dict):
         cost = event["usage"].get("cost")
-    if isinstance(cost, (int, float)):
+    if isinstance(cost, (int, float)) and not (state.unpriced and not cost):
         state.metadata.cost_usd = (state.metadata.cost_usd or 0.0) + float(cost)
 
 
@@ -1509,6 +1661,7 @@ def _process_opencode_event(event: dict, state: _OpenCodeParseState) -> None:
         status = data.get("statusCode")
         if isinstance(status, int):
             state.error_status = status
+        state.source_refusal = model_source_error_refusal(data) or state.source_refusal
         message = data.get("message") or event.get("message") or error or "OpenCode error"
         state.metadata.error_message = (
             message if isinstance(message, str) else json.dumps(message, default=str)
@@ -1564,7 +1717,7 @@ def finalize_response(state: _OpenCodeParseState) -> Tuple[str, str]:
 
 
 def parse_opencode_jsonl(
-    lines: List[str], model: Optional[str] = None
+    lines: List[str], model: Optional[str] = None, *, unpriced: bool = False
 ) -> Tuple[str, List[ExecutionLogEntry], ExecutionMetadata, List[Dict], str]:
     """Parse a full ``--format json`` line stream (unit-test entrypoint).
 
@@ -1572,7 +1725,7 @@ def parse_opencode_jsonl(
     """
     metadata = ExecutionMetadata()
     metadata.context_window = resolve_context_window(model)
-    state = _OpenCodeParseState(execution_log=[], metadata=metadata, model=model)
+    state = _OpenCodeParseState(execution_log=[], metadata=metadata, model=model, unpriced=unpriced)
     raw_messages: List[Dict] = []
     for line in lines:
         line = line.strip()
@@ -1715,6 +1868,8 @@ class OpenCodeRuntime(AgentRuntime):
             return False
 
     def get_default_model(self) -> str:
+        if execution_env.model_source_managed():
+            return execution_env.INITIAL_ENV.get(ENV_SOURCE_MODEL) or ""
         return os.environ.get("AGENT_RUNTIME_MODEL") or DEFAULT_OPENCODE_MODEL
 
     def get_context_window(self, model: Optional[str] = None) -> int:
@@ -1790,7 +1945,11 @@ class OpenCodeRuntime(AgentRuntime):
         images: Optional[List[Dict]] = None,
     ) -> Tuple[str, List[ExecutionLogEntry], ExecutionMetadata, List[Dict], Optional[str]]:
         execution_id = execution_id or str(uuid.uuid4())
-        model = validate_provider_model(model)
+        source = current_managed_source()
+        if source is not None:
+            model = managed_turn_model(source, model)
+        else:
+            model = validate_provider_model(model)
         # `-m ollama/…` with no reachable base URL is unrunnable. Refuse it
         # HERE, next to the other `-m` validation and before any subprocess:
         # once OpenCode owns the turn the operator's only diagnosis is its
@@ -1891,12 +2050,22 @@ class OpenCodeRuntime(AgentRuntime):
         instructions_path = (
             INSTRUCTIONS_FD_PATH if instructions_text and memfd_supported() else None
         )
+        managed: Optional[Dict[str, object]] = None
+        if source is not None:
+            managed = {
+                "provider": {MANAGED_PROVIDER_ID: build_managed_provider(
+                    source, env_reference(ENV_SOURCE_API_KEY), model.partition("/")[2])},
+                "model": model,
+                "small_model": f"{MANAGED_PROVIDER_ID}/{source.small_model}",
+            }
         turn_dir = _prepare_turn_config(
             execution_id, instructions_text, model, env=env, commands=commands,
             disallowed_tools=disallowed_tools, read_only=read_only,
             instructions_path=instructions_path,
+            managed_provider=managed["provider"] if managed else None,
         )
         env["XDG_CONFIG_HOME"] = turn_dir
+        _settle_plugin_install(os.path.join(_AGENT_HOME, ".opencode"))
         # B1 (review of the first OpenCode PR): the per-turn global config is
         # the LOWEST-precedence layer — a workspace `opencode.json` or
         # `.opencode/opencode.json` merges over it. Two settings are therefore
@@ -1938,6 +2107,7 @@ class OpenCodeRuntime(AgentRuntime):
                 commands=commands,
                 command_name=command_name,
                 env=env,
+                managed=managed,
             ),
             turn_agent,
         )
@@ -1984,7 +2154,10 @@ class OpenCodeRuntime(AgentRuntime):
             or self.get_context_window(model)
         )
         metadata.execution_id = execution_id
-        state = _OpenCodeParseState(execution_log=[], metadata=metadata, model=model)
+        # The person sees the level, not the provider name Trinity gives it.
+        reported = model.partition("/")[2] if source is not None else model
+        state = _OpenCodeParseState(execution_log=[], metadata=metadata, model=reported,
+                                     unpriced=source is not None)
         raw_messages: List[Dict] = []
         stderr_lines: List[str] = []
 
@@ -2078,6 +2251,8 @@ class OpenCodeRuntime(AgentRuntime):
                             continue
                         if isinstance(event, dict):
                             event = sanitize_dict(event)
+                            if source is not None:
+                                event = without_source_key(event)
                             if event.get("type") == "step_start":
                                 step_seen.set()
                             raw_messages.append(event)
@@ -2322,6 +2497,18 @@ class OpenCodeRuntime(AgentRuntime):
                     )
                 raise _guard_not_loaded(execution_id, marker)
 
+            if state.source_refusal is not None and (
+                return_code != 0 or finalize_response(state)[1] in _FAILED_FINALS
+            ):
+                # trinity-enterprise#1350: outranks the rate-limit and auth
+                # reading below, as on Claude Code (trinity-enterprise#1597).
+                logger.error(
+                    "[OpenCode] Model source refused the call: status=%s code=%s",
+                    state.source_refusal.get("source_status"), state.source_refusal.get("source_code"),
+                )
+                raise HTTPException(
+                    status_code=400, detail=model_source_refusal_detail(state.source_refusal))
+
             if return_code != 0:
                 status_code, detail = classify_opencode_failure(
                     return_code, stderr_output, metadata,
@@ -2341,9 +2528,10 @@ class OpenCodeRuntime(AgentRuntime):
                 # Exit code 0 is NOT proof of a completed turn (#520). A
                 # provider that answers in `reasoning` with `content: ""` —
                 # measured live on qwen3.6:27b via Ollama — reports success.
+                detail = _empty_turn_detail(outcome, state, model)
                 raise HTTPException(
                     status_code=500,
-                    detail=_empty_turn_detail(outcome, state, model),
+                    detail=without_source_key(detail) if source is not None else detail,
                 )
 
             response_text = sanitize_text(response_text)
@@ -2543,6 +2731,12 @@ class OpenCodeRuntime(AgentRuntime):
             return response, log, metadata, raw
 
         # -- continuity hygiene (claude_code.py:796-814 pattern) --
+        if model and execution_env.model_source_marked():
+            # trinity-enterprise#1350: refused before it is kept for the turns after.
+            try:
+                managed_turn_model(current_managed_source(), model)
+            except (OpenCodeModelShapeError, OpenCodeProviderConfigError) as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
         if model:
             agent_state.current_model = model
         # Abilityai/lilu#652: a turn with nothing resolved used to hand `None`

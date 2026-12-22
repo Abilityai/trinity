@@ -142,6 +142,14 @@ export interface McpAuthContext extends Record<string, unknown> {
   // #2392: X-Trinity-Execution-Id of THIS request (turn id or "manual"); wins over an agent-supplied execution_id.
   executionId?: string;
 
+  // --- abilityai/trinity-enterprise#1859: the core tool list ---------------
+  /** "core" when the backend's key check says this agent key gets the core list and the finder. */
+  toolList?: "core";
+  /** The agent's denied Trinity tools, bare names, from the backend's key check (`*` = all). */
+  deniedTools?: string[];
+  /** The same, as the agent's container enforces them (the agent server's header). */
+  agentDeniedTools?: string[];
+
   // --- #848 inline email auth (anonymous scope only) ---------------------
   // Mutated IN PLACE by verify_login. FastMCP hands every tool the same auth
   // object by reference, so an in-place upgrade is observed by all subsequent
@@ -308,14 +316,18 @@ export interface Schedule {
   // conversation with the agent. Absent = no delivery.
   deliver_to_workspace_email?: string;
   // #4281: the tier this schedule's runs get, computed live from its creator.
-  // `shared_person` runs have no shell and no owner-added tools; null means
-  // the backend could not compute it (never a guessed "owner").
-  runs_as?: "owner" | "shared_person" | null;
+  // `shared_person` runs have no shell and no owner-added tools; `seat` runs
+  // have the creator's seat access (trinity-enterprise#1623); null means the
+  // backend could not compute it (never a guessed "owner").
+  runs_as?: "owner" | "seat" | "shared_person" | null;
   runs_as_reason?: { code: string; message: string } | null;
   created_by_you?: boolean;
   // The creator's display name, else username: only for the agent's owner
   // tier and for an agent key that is not acting for a shared person.
   created_by?: string | null;
+  // trinity-enterprise#1623: beside `created_by`, whether that creator can
+  // still open the agent; false = the schedule does not run. Null = not told.
+  created_by_has_access?: boolean | null;
   // #4902: whether this schedule will fire, and when not, why — never true
   // for a schedule held by a fixed, readable reason. `next_run_at` is null
   // whenever `will_fire` is not true. `will_fire` null = not computed.
@@ -606,7 +618,7 @@ export interface SubscriptionWithAgents extends Subscription {
 
 export interface AgentAuthStatus {
   agent_name: string;
-  auth_mode: "subscription" | "api_key" | "not_configured";
+  auth_mode: "subscription" | "managed" | "api_key" | "not_configured";
   subscription_name?: string;
   subscription_id?: string;
   has_api_key: boolean;

@@ -856,7 +856,10 @@ async def refresh_agent_metric_definitions(
             headers={"X-Refresh-Unavailable": e.reason},
         )
 
-    return {"success": True, **summary.to_dict()}
+    # `message` names a refused type change in words (#4585); it is added here,
+    # not to `to_dict()`, whose key set is the documented summary.
+    return {"success": True, **summary.to_dict(),
+            "message": metric_registry.type_refusal_message(summary.type_change_refused)}
 
 
 # ============================================================================
