@@ -859,7 +859,8 @@ describe("ent#1101 off-box requests are refused while external access is off (st
       });
       const about = lines.filter((l) => /Cloudflare/.test(l));
       assert.equal(about.length, 1, `one line, got: ${JSON.stringify(lines)}`);
-      assert.match(about[0], /cf-connecting-ip/);
+      // "Cloudflare header" is the phrase the docs tell an operator to grep the log for.
+      assert.match(about[0], /Cloudflare header cf-connecting-ip/);
       assert.match(about[0], /External MCP access/);
       assert.match(about[0], /First occurrence only/);
       for (const value of ["203.0.113.77", "8f0a1b2c3d4e5f60", "loops=1"]) assert.ok(!about[0].includes(value), `the line carries no header value (${value})`);
