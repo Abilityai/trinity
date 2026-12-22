@@ -397,6 +397,120 @@ def test_a_connector_scope_key_with_no_agent_still_starts_fresh(w, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# 8b. What the turn stores is not read into a person's later turn
+# ---------------------------------------------------------------------------
+
+OWN_WORDS, ASKED, ANSWERED = "the owner's own words", "the visitor's words", "the reply to the visitor"
+
+
+@pytest.fixture
+def stored(w, monkeypatch):
+    """The minting user's own chat, then a connector key's turn: its message
+    stored by the real row setup, its reply where every writer puts it (the
+    turn's session)."""
+    from routers import chat as chat_router
+    monkeypatch.setattr(chat_router, "get_agent_container",
+                        lambda _name: SimpleNamespace(status="running"))
+    person = _owners_session(w)
+    own = _prepare(person, message=OWN_WORDS).session
+    key = _connector(w)
+    ctx = _prepare(key, message=ASKED)
+    db.add_chat_message(ctx.session.id, FIN, key.id, OWNER_EMAIL, "assistant", ANSWERED)
+    return SimpleNamespace(person=person, own=own, key=key, ctx=ctx, router=chat_router)
+
+
+def _contents(messages):
+    return [m["content"] if isinstance(m, dict) else m.content for m in messages]
+
+
+def test_the_chat_tab_does_not_open_a_connector_keys_turn(stored):
+    """The Chat tab lists the person's sessions, opens the newest active one and
+    puts its messages before the next one. No listed session holds the turn, and
+    its own id opens nothing there."""
+    from fastapi import HTTPException
+    r = stored.router
+    listed = asyncio.run(r.get_agent_chat_sessions(status=None, name=FIN, current_user=stored.person))
+    assert [x["id"] for x in listed["sessions"]] == [stored.own.id]
+    opened = asyncio.run(r.get_chat_session_detail(
+        listed["sessions"][0]["id"], limit=100, name=FIN, current_user=stored.person))
+    assert _contents(opened["messages"]) == [OWN_WORDS]
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(r.get_chat_session_detail(
+            stored.ctx.session.id, limit=100, name=FIN, current_user=stored.person))
+    assert e.value.status_code == 404
+
+
+def test_the_voice_summary_does_not_read_a_connector_keys_turn(stored):
+    """A call with no session named continues the person's active one."""
+    from routers import voice as voice_router
+    active = db.get_or_create_chat_session(FIN, stored.person.id, OWNER_EMAIL)
+    assert voice_router._build_context_summary(active.id) == f"User: {OWN_WORDS}"
+    assert voice_router._build_context_summary(stored.ctx.session.id) == ""
+
+
+def test_chat_history_on_a_pull_agent_does_not_read_a_connector_keys_turn(stored, monkeypatch):
+    monkeypatch.setattr(stored.router, "is_pull_pilot_agent", lambda _name: True)
+    history = asyncio.run(stored.router.get_agent_chat_history(name=FIN, current_user=stored.person))
+    assert _contents(history) == [OWN_WORDS]
+
+
+def test_the_persistent_history_does_not_read_a_connector_keys_turn(stored):
+    answer = asyncio.run(stored.router.get_persistent_chat_history(
+        limit=100, user_filter=True, name=FIN, current_user=stored.person))
+    assert _contents(answer["messages"]) == [OWN_WORDS]
+
+
+def test_a_public_links_past_chats_do_not_list_a_connector_keys_turn(stored, monkeypatch):
+    from fastapi import HTTPException
+    from routers import public as public_router
+    monkeypatch.setattr(public_router, "_validate_public_link", lambda _token: {"agent_name": FIN})
+    listed = asyncio.run(public_router.get_public_link_sessions("t", limit=20, current_user=stored.person))
+    assert [x["id"] for x in listed["sessions"]] == [stored.own.id]
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(public_router.get_public_link_session_detail(
+            "t", stored.ctx.session.id, limit=100, current_user=stored.person))
+    assert e.value.status_code == 404
+
+
+def test_a_task_that_names_the_keys_session_writes_to_the_persons_own(stored):
+    from models import ParallelTaskRequest
+    from services import chat_persistence_service
+    request = ParallelTaskRequest(message="x", chat_session_id=stored.ctx.session.id)
+    session = chat_persistence_service._resolve_session(FIN, request, stored.person.id, OWNER_EMAIL)
+    assert session.id == stored.own.id
+
+
+def test_the_record_is_kept_and_opens_when_asked_for(stored):
+    """`status=connector` lists the record and opens it; the run's row, read on
+    the agent's Executions, holds the same question."""
+    r = stored.router
+    listed = asyncio.run(r.get_agent_chat_sessions(
+        status="connector", name=FIN, current_user=stored.person))
+    assert [x["id"] for x in listed["sessions"]] == [stored.ctx.session.id]
+    opened = asyncio.run(r.get_chat_session_detail(
+        stored.ctx.session.id, limit=100, status="connector", name=FIN, current_user=stored.person))
+    assert _contents(opened["messages"]) == [ASKED, ANSWERED]
+    row = db.get_execution(stored.ctx.task_execution_id)
+    assert (row.message, row.source_mcp_key_id) == (ASKED, stored.key.mcp_key_id)
+
+
+def test_a_recovered_reply_still_lands_in_the_record(stored):
+    """The watchdog writes a reply it recovered into the session on the run's row."""
+    from services import cleanup_service
+    _hrun("UPDATE schedule_executions SET status = 'success', response = 'recovered' WHERE id = :i",
+          i=stored.ctx.task_execution_id)
+    assert cleanup_service._write_recovered_chat_reply(FIN, stored.ctx.task_execution_id) is True
+    kept = db.get_chat_messages(stored.ctx.session.id, connector_record=True)
+    assert _contents(kept) == [ASKED, ANSWERED, "recovered"]
+    assert _contents(db.get_chat_messages(stored.own.id)) == [OWN_WORDS]
+
+
+def test_the_next_ask_uses_the_same_record_and_the_person_keeps_their_own(stored):
+    assert _prepare(stored.key).session.id == stored.ctx.session.id
+    assert _prepare(stored.person).session.id == stored.own.id
+
+
+# ---------------------------------------------------------------------------
 # 9. The admission names no person: the queued item and the audit row
 # ---------------------------------------------------------------------------
 
@@ -413,6 +527,15 @@ def _audit_rows(action):
         return [dict(r._mapping) for r in conn.execute(text(
             "SELECT actor_type, actor_id, actor_email, mcp_key_id, mcp_key_name, mcp_scope "
             "FROM audit_log WHERE event_action = :a"), {"a": action})]
+
+
+@HEADERS
+def test_the_chat_start_activity_says_mcp(w, via):
+    """The activity's trigger is the row's, with or without `X-Via-MCP`."""
+    ctx = _prepare(_connector(w), via=via)
+    [call] = _CE.activity_service.track_activity.call_args_list
+    assert call.kwargs["triggered_by"] == "mcp"
+    assert db.get_execution(ctx.task_execution_id).triggered_by == "mcp"
 
 
 def _the_key_as_actor(principal):
