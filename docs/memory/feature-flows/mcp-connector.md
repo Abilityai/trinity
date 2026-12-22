@@ -390,8 +390,17 @@ prompt (the key's name, no `user:`), the queued capacity item, and the `chat_sta
 `idempotent_replay` audit rows (`mcp_client`, the key's id, no email). The turn runs with
 `isolated_session`, so each `ask` starts a fresh conversation.
 The result read of Part C decides by the key on the row and is unchanged. Rows written before
-the upgrade keep the minting user; the transcript is still stored in the minting user's chat
-session.
+the upgrade keep the minting user.
+
+**Where the turn is stored.** Its message and reply go to a `chat_sessions` row of their own,
+status `connector` (`db/chat.py::CONNECTOR_RECORD`), one per agent and minting user, never to
+that person's active session: the Chat tab, a voice call and `/chat/history` on a pull agent
+build the person's next turn from their session, and a visitor's words must not get there.
+`db/chat.py` leaves the record out of every read (the lists, one session by id, its messages,
+the persistent history) unless the caller asks for it. `GET …/chat/sessions?status=connector`
+lists the records and `GET …/chat/sessions/{id}?status=connector` opens one, for the minting
+user and an admin; the agent's owner sees each run under Executions. Messages stored before
+the upgrade stay in the minting user's session.
 
 - **The answer is built from named fields**: `run_id`, `agent`, `status`, `response`, `started_at`, `completed_at`, `message`
   (`models.ConnectorChatAnswer`). Nothing is copied from the turn's answer by default, so a
