@@ -5,6 +5,7 @@ MCP API Key management routes for the Trinity backend.
 import logging
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 
 from models import User
 from database import db, McpApiKeyCreate, McpApiKey, McpApiKeyWithSecret
@@ -21,8 +22,9 @@ from dependencies import (
     require_interactive,
     require_person,
 )
-from services import live_connections
+from services import live_connections, mcp_sign_in_gate, mcp_tool_list
 from services.platform_audit_service import platform_audit_service, AuditEventType
+from utils.sign_in_token import looks_like_sign_in_token
 
 logger = logging.getLogger(__name__)
 
@@ -304,6 +306,9 @@ async def validate_mcp_api_key_http_endpoint(request: Request):
         - key_name: Name of the API key
         - agent_name: Agent name if scope is 'agent' (for agent-to-agent auth)
         - scope: 'user' or 'agent'
+
+    A person's sign-in token (trinity-enterprise#1752) is answered the same way,
+    with scope 'oauth' and the grant as `key_id`; 503 when it cannot be checked.
     """
     auth_header = request.headers.get("Authorization")
     if not auth_header or not auth_header.startswith("Bearer "):
@@ -314,12 +319,15 @@ async def validate_mcp_api_key_http_endpoint(request: Request):
 
     api_key = auth_header[7:]  # Remove "Bearer " prefix
 
+    if looks_like_sign_in_token(api_key):
+        return mcp_sign_in_gate.validate(request, api_key)
+
     result = db.validate_mcp_api_key(api_key)
 
     if not result:
         raise HTTPException(status_code=401, detail="Invalid or inactive API key")
 
-    return {
+    answer = {
         "valid": True,
         "key_id": result.get("key_id"),  # MCP API key ID (AUDIT-001)
         "user_id": result.get("user_id"),
@@ -329,3 +337,11 @@ async def validate_mcp_api_key_http_endpoint(request: Request):
         "scope": result.get("scope", "user"),  # 'user' or 'agent'
         "user_role": result.get("user_role", "user"),
     }
+    # trinity-enterprise#1859: an OpenCode agent's own key is shown the core
+    # tool list and the finder, with the tools it is denied.
+    # Synchronous DB and Docker reads: off the event loop (cached briefly).
+    marked = await run_in_threadpool(
+        mcp_tool_list.tool_list_for, answer["scope"], answer["agent_name"])
+    if marked:
+        answer.update(marked)
+    return answer

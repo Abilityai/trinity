@@ -479,16 +479,17 @@ def seated(world, monkeypatch):
     return world
 
 
-def test_a_seated_persons_turn_with_reach_on_has_the_shell_and_sets_up_no_standing_work(client, seated):
+def test_a_seated_persons_turn_with_reach_on_has_the_shell_and_sets_up_schedules_as_themselves(client, seated):
     """Reach on (not stored, so on): owner tier with the kind `seat` and the
-    shell, and still refused standing work with `standing_work_refused` and
-    the owner-tier routes with their plain-string refusal."""
+    shell. A schedule set up in the turn is recorded as the seated person,
+    never as the owner (trinity-enterprise#1623); the owner-tier routes keep
+    their plain-string refusal."""
     answer = _turn_tier_answer(seated, seated.seat_turn)
     assert (answer["tier"], answer["kind"], answer["shell"]) == (turn_tier_service.OWNER, "seat", True)
-    detail = _refusal(_send(client, seated, "POST", f"/api/agents/{seated.agent}/schedules",
-                            turn=seated.seat_turn,
-                            json=dict(_SCHEDULE, name=f"seat-{uuid.uuid4().hex[:6]}")))
-    assert detail == {"code": REFUSED, "message": dep.STANDING_WORK_REFUSED}
+    resp = _send(client, seated, "POST", f"/api/agents/{seated.agent}/schedules",
+                 turn=seated.seat_turn, json=dict(_SCHEDULE, name=f"seat-{uuid.uuid4().hex[:6]}"))
+    assert resp.status_code == 201, resp.text
+    assert db.get_schedule(resp.json()["id"]).owner_id == seated.mate.id
     assert _refusal(_send(client, seated, "GET", f"/api/agents/{seated.agent}/uncensused",
                           turn=seated.seat_turn)) == dep.OWNER_TIER_TURN_REFUSED
 

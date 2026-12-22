@@ -1015,7 +1015,7 @@ export function createChatTools(
       // delegation-contract.test.ts pins the published length.
       description:
         "Delegate a task to another agent and get back its reply or a receipt." +
-        "\n\n**Modes:** `parallel=false` (default) continues the agent's own chat session; `parallel=true` runs " +
+        "\n\n**Modes:** `parallel=false` (default) continues a conversation with the agent; `parallel=true` runs " +
         "a stateless task; `async=true` answers with a receipt at once.\n\n" +
         DELEGATION_CONTRACT,
       parameters: z.object({
@@ -1033,12 +1033,16 @@ export function createChatTools(
             "If true, run in parallel task mode (stateless, no queue). " +
             "Use for independent tasks that don't need conversation history. " +
             "Multiple parallel=true calls can run simultaneously. " +
-            "If false (default), the message continues this agent's own chat session — shared by every " +
-            "caller of this agent, never a scheduled or other headless run's — through its execution queue. " +
+            "If false (default), the message goes through the agent's execution queue and continues a " +
+            "conversation, never a scheduled or other headless run's: the agent's own chat session when the " +
+            "call serves the agent's owner, or the caller's own conversation with the agent when another " +
+            "person calls with their own key or sign-in (on Codex and OpenCode that person's call starts " +
+            "fresh each time). When you are an agent, a call made for someone other than the agent's owner " +
+            "starts a fresh conversation each time, so put everything the agent needs in the message. " +
             "A turn that crosses the context limit can pay a one-off auto-compaction: it is recorded as " +
             "`compact_metadata`, readable via `get_execution_result`, and is not a sign the agent is degraded. " +
-            "The session restarts after a model change or a `/api/chat/history` reset. " +
-            "On a pull-pilot agent each calling user has their own session instead."
+            "The agent's own session restarts after a model change or a `/api/chat/history` reset; the " +
+            "reset also ends every person's conversation."
           ),
         model: z
           .string()

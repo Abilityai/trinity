@@ -307,6 +307,44 @@ async def accept(user: Any, version: str, *, actor_ip: Optional[str],
     }
 
 
+async def accept_in_request(user: Any, version: str, request: Any, background: Any) -> dict:
+    """One acceptance, whole: the door, the record, the consumers. Every page a
+    person accepts on calls this (``POST /api/terms/accept``, and the MCP sign-in
+    of trinity-enterprise#1752), so none of the three can be left out of one."""
+    from services import terms_gate
+
+    # W2: the door the person came through must still be open — a provider
+    # naming a closed invitation refuses here with the same code the gate
+    # would, so the OSS route is not a way around the module's door.
+    terms_gate.assert_door_open(user)
+    out = await accept(
+        user, version,
+        actor_ip=request.client.host if request.client else None,
+        request_id=getattr(request.state, "request_id", None),
+        endpoint=request.scope["path"],
+        door=terms_gate.provider_door(user),
+    )
+    if out["created"]:
+        # trinity-enterprise#1111 (T1): the INLINE consumers first, awaited
+        # here, before the response — for work the person is about to look for
+        # (a share that has to be on their roster when the Workspace re-reads
+        # it at the redirect, which it does once, right after this call).
+        # Bounded by `TERMS_INLINE_HOOK_BUDGET_S` and never a cancellation: a
+        # consumer past the ceiling finishes in the background and this answers
+        # anyway. Never raises. A hook that put something in front of the
+        # person may name where it is (trinity-enterprise#1170); the door only
+        # checks it is a same-origin path.
+        landing = await run_inline_acceptance_hooks(
+            out["user_id"], out["email"], out["version"], out["accepted_at"])
+        if landing:
+            out = {**out, "landing": landing}
+        # After the response, inside this request: the consumers (an invite
+        # door, a member's agent) never hold the acceptance up, once per new row.
+        background.add_task(run_acceptance_hooks, out["user_id"], out["email"],
+                            out["version"], out["accepted_at"])
+    return out
+
+
 def list_acceptances(limit: int = 200, email: Optional[str] = None) -> List[Dict]:
     if email:
         return db.terms_acceptances_for_email(email)[:limit]

@@ -269,6 +269,107 @@ def test_an_exact_name_refused_after_the_flood_is_still_recorded(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# A managed model source (trinity-enterprise#1350) refuses more names
+# ---------------------------------------------------------------------------
+
+def _load_on_source():
+    """OpenCode on a managed model source: the baseline holds the source's own
+    names, which only the platform sets."""
+    mod = _load("opencode")
+    mod.INITIAL_ENV = {
+        "AGENT_RUNTIME": "opencode",
+        "TRINITY_MODEL_SOURCE": "managed",
+        "TRINITY_MODEL_SOURCE_BASE_URL": "https://source.example.com",
+        "TRINITY_MODEL_SOURCE_API_KEY": "platform-key-4e1d",
+    }
+    return mod
+
+
+_SOURCE_REFUSED = (
+    # exact names
+    "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENCODE_OLLAMA_BASE_URL",
+    "OPENCODE_OLLAMA_MODELS",
+    # family members
+    "OPENCODE_PROVIDER_ACME_BASE_URL", "OPENCODE_PROVIDER_ACME_NPM",
+    "TRINITY_MODEL_SOURCE_BASE_URL", "TRINITY_EXTRA_SECRET_PREFIXES",
+)
+
+
+@pytest.mark.parametrize("name", _SOURCE_REFUSED)
+def test_a_name_the_source_refuses_is_reported_to_the_owner(tmp_path, name):
+    """The list shows what a run left out, so the names only the platform sets
+    on a managed source are on it too, and stay after the line is removed."""
+    mod = _load_on_source()
+    env_file = tmp_path / ".env"
+    env_file.write_text(f'{name}="{_SECRET}"\nCANARY="kept"\n')
+
+    env = mod.build_execution_env(env_file=env_file)
+    assert env.get(name) != _SECRET
+    assert name in mod.refused_env_names(env_file)
+
+    env_file.write_text('CANARY="kept"\n')
+    row = _rows(mod, env_file)[name]
+    assert row["refused_for_spawn"] is True
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z", row["last_refused_at"])
+
+
+@pytest.mark.parametrize("name", ["OPENCODE_PROVIDER_ACME_BASE_URL", "OPENROUTER_API_KEY"])
+def test_off_a_source_the_same_name_is_taken_and_not_reported(tmp_path, name):
+    mod = _load("opencode")
+    env_file = tmp_path / ".env"
+    env_file.write_text(f'{name}="{_SECRET}"\n')
+
+    assert mod.build_execution_env(env_file=env_file)[name] == _SECRET
+    row = _rows(mod, env_file)[name]
+    assert row["refused_for_spawn"] is False
+    assert row["last_refused_at"] is None
+
+
+def test_the_sources_own_names_put_back_by_the_platform_are_not_reported(tmp_path):
+    """The last step of a run on a source removes every source name and puts
+    the platform's own back from the baseline. None of that came from `.env`,
+    so none of it is on the list."""
+    mod = _load_on_source()
+    env_file = tmp_path / ".env"
+    env_file.write_text('CANARY="kept"\n')
+
+    env = mod.build_execution_env(env_file=env_file)
+    assert env["TRINITY_MODEL_SOURCE_API_KEY"] == "platform-key-4e1d"
+    assert mod.refused_at_spawn() == {}
+    assert not any(row["refused_for_spawn"] for row in mod.env_drift_report(env_file))
+
+
+def test_the_sources_family_counts_against_the_cap_and_its_exact_names_are_kept(tmp_path):
+    mod = _load_on_source()
+    cap = mod.REFUSED_FAMILY_NAMES_MAX
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "".join(f'OPENCODE_PROVIDER_JUNK{i}_BASE_URL="x"\n' for i in range(cap * 3))
+        + f'OPENROUTER_API_KEY="{_SECRET}"\nOPENCODE_OLLAMA_BASE_URL="{_SECRET}"\n'
+    )
+    mod.build_execution_env(env_file=env_file)
+
+    recorded = mod.refused_at_spawn()
+    assert len([n for n in recorded if n.startswith("OPENCODE_PROVIDER_")]) == cap
+    assert {"OPENROUTER_API_KEY", "OPENCODE_OLLAMA_BASE_URL"} <= set(recorded)
+    assert mod.refused_names_truncated() is True
+
+
+def test_a_crafted_name_the_source_refuses_is_logged_in_the_shown_form(tmp_path, caplog):
+    mod = _load_on_source()
+    name = "OPENCODE_PROVIDER_\x1b[31mRED\x1b[0m_BASE_URL"
+    env_file = tmp_path / ".env"
+    env_file.write_text(f'{name}="{_SECRET}"\n', encoding="utf-8")
+    caplog.set_level(logging.DEBUG)
+    mod.build_execution_env(env_file=env_file)
+
+    assert mod.display_env_name(name) in mod.refused_at_spawn()
+    logged = "\n".join(record.getMessage() for record in caplog.records)
+    assert "\x1b" not in logged
+    assert mod.display_env_name(name) in logged
+
+
+# ---------------------------------------------------------------------------
 # Crafted names cannot break or spoof the surface
 # ---------------------------------------------------------------------------
 
