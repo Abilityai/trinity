@@ -413,6 +413,9 @@ Note: Container is NOT auto-restarted, and its env and labels are unchanged. Vol
 | Name too long | 400 | "Agent name too long (max 63 characters)" |
 | Invalid after sanitize | 400 | "Invalid agent name after sanitization" |
 | Name taken | 409 | "Agent with name '{name}' already exists" |
+| Volume base claimed | 409 | "Name '{name}' is unavailable: its data volumes still belong to another agent ..." (#1671) |
+| Folder volume in use | 409 | "Name '{name}' is unavailable: a folder volume under that name is still in use ({volume}). Pick a different name." A shared or public volume exists under the new name and is neither under this agent's pinned name nor mounted by its container (#1669) |
+| Docker cannot say | 503 | "Could not check the new name's volumes; nothing was changed. Retry." (#1669) |
 | Agent not found | 404 | "Agent not found" |
 | Database failure | 500 | "Failed to update database" |
 | Docker failure | 500 | "Failed to rename agent ({ExceptionClass} — details in backend logs)" (the full exception is logged with its traceback) |

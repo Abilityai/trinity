@@ -117,7 +117,7 @@ async def get_agent_folders_logic(
         "exposed_path": "/home/developer/shared-out",
         # #1669: volumes a rename left behind, for whoever manages the agent.
         "older_volumes": (await folder_volumes.left_behind_for(
-            current_user.username, agent_name, folder_volumes.SHARED, db_ops=db) if expose_enabled else []),
+            current_user, agent_name, folder_volumes.SHARED, db_ops=db) if expose_enabled else []),
         "consumed_folders": consumed_folders,
         "restart_required": restart_required,
         "status": container.status

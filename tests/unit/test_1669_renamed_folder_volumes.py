@@ -403,6 +403,115 @@ def test_the_pages_show_no_notice_when_docker_cannot_be_read(world):
     _already_hit(world)
     manager = MagicMock(wraps=__import__("database").db)
     manager.can_user_share_agent.return_value = True
-    assert asyncio.run(folder_volumes.left_behind_for("u", "b", "public", db_ops=manager)) == ["agent-a-public"]
+    assert asyncio.run(folder_volumes.left_behind_for(SimpleNamespace(username="u"), "b", "public", db_ops=manager)) == ["agent-a-public"]
     world.docker.down = True
-    assert asyncio.run(folder_volumes.left_behind_for("u", "b", "public", db_ops=manager)) == []
+    assert asyncio.run(folder_volumes.left_behind_for(SimpleNamespace(username="u"), "b", "public", db_ops=manager)) == []
+
+
+def test_another_agent_renamed_into_a_middle_name_is_not_followed(world):
+    """a -> b -> c, then another agent x -> b. The newest rename row for `b` is
+    x's. Its old name is not one of c's, and its volume is x's own folder."""
+    _already_hit(world)
+    _renamed_in_the_trail("a", "b")
+    world.rename("b", "c")
+    _renamed_in_the_trail("b", "c", at="2026-07-01T00:00:00Z")
+    world.docker.put("c", {"/home/developer": "agent-a-workspace", PUBLIC: "agent-a-public"})
+    del world.docker.volumes["agent-b-public"]
+    world.agent("x", share=True)
+    world.rename("x", "b")
+    _renamed_in_the_trail("x", "b", at="2026-08-01T00:00:00Z")
+    assert _left("c") == []
+
+
+def test_a_middle_name_another_agent_keeps_its_volumes_under_is_not_named(world):
+    """a -> b -> c, then a new agent created as `b` and renamed away. Nobody is
+    named `b`, and `agent-b-public` is that agent's folder."""
+    world.agent("a", share=True)
+    world.rename("a", "b")
+    _renamed_in_the_trail("a", "b")
+    world.rename("b", "c")
+    _renamed_in_the_trail("b", "c", at="2026-07-01T00:00:00Z")
+    world.agent("b", share=True)
+    world.rename("b", "d")
+    _renamed_in_the_trail("b", "d", at="2026-08-01T00:00:00Z")
+    assert _left("c") == []
+
+
+# --------------------------------------------------------------------------- #
+# A free name whose folder volume is another agent's
+# --------------------------------------------------------------------------- #
+def _taken(agent, new_name):
+    from database import db
+    from services.agent_service import folder_volumes
+    return asyncio.run(folder_volumes.folder_volume_of_another(agent, new_name, db_ops=db))
+
+
+def test_a_name_whose_folder_volume_is_in_use_is_not_free_for_another_agent(world):
+    """a -> b before the fix wrote to `agent-b-public`; b -> c keeps it. The
+    name `b` is free, and an agent renamed into it would mount that folder."""
+    _already_hit(world)
+    world.rename("b", "c")
+    world.rebuild("c")
+    assert world.docker.source("c", PUBLIC) == "agent-b-public"
+    world.agent("x")
+    assert _taken("x", "b") == "agent-b-public"
+    assert _taken("x", "free") is None
+
+
+def test_an_agent_may_be_renamed_back_to_a_name_it_keeps_volumes_under(world):
+    _already_hit(world)
+    world.rename("b", "c")
+    world.rebuild("c")
+    assert _taken("c", "b") is None    # the volume its container mounts
+    assert _taken("c", "a") is None    # the name its volumes are pinned to
+
+
+@pytest.mark.parametrize("docker_down, status", [(False, 409), (True, 503)])
+def test_the_rename_route_refuses_before_anything_is_touched(world, monkeypatch, docker_down, status):
+    import routers.agent_rename as mod
+    from fastapi import HTTPException
+    _already_hit(world)
+    world.rename("b", "c")
+    world.rebuild("c")
+    world.agent("x")
+    world.docker.down = docker_down
+    rename = AsyncMock()
+    monkeypatch.setattr(mod, "rename_agent_now", rename)
+    monkeypatch.setattr(mod, "get_agent_container", lambda n: None)
+    from db_harness import seed_user
+    seed_user(1, "owner")
+    user = SimpleNamespace(agent_name=None, scope="user", username="owner", role="user",
+                           id=1, mcp_scope=None, email=None)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(mod.rename_agent_endpoint("x", SimpleNamespace(new_name="b"), MagicMock(), user))
+    assert exc.value.status_code == status
+    rename.assert_not_awaited()
+
+
+def test_a_later_rename_into_a_middle_name_is_not_followed(world):
+    """a -> b -> c. Later an agent since purged was renamed z -> b: no row
+    holds `z` any more, and its volume is not one of c's."""
+    world.agent("a", share=True)
+    world.rename("a", "b")
+    _renamed_in_the_trail("a", "b")
+    world.rename("b", "c")
+    _renamed_in_the_trail("b", "c", at="2026-07-01T00:00:00Z")
+    _renamed_in_the_trail("z", "b", at="2026-08-01T00:00:00Z")
+    world.docker.volumes["agent-z-public"] = {"labels": {}, "files": {"theirs.html"}}
+    assert _left("c") == []
+
+
+def test_an_agent_key_outside_its_reach_is_not_told(world):
+    """An agent's key carries its owner's name. The owner manages `b`; the key
+    of another of the owner's agents does not."""
+    from models import User
+    from services.agent_service import folder_volumes
+    _already_hit(world)
+    manager = MagicMock(wraps=__import__("database").db)
+    manager.can_user_share_agent.return_value = True
+    def told(**who):
+        user = User(id=1, username="owner", role="user", **who)
+        return asyncio.run(folder_volumes.left_behind_for(user, "b", "public", db_ops=manager))
+    assert told() == ["agent-a-public"]
+    assert told(agent_name="other", mcp_scope="agent") == []
+    assert told(agent_name="b", mcp_scope="agent") == ["agent-a-public"]
