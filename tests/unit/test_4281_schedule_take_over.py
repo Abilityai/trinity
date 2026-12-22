@@ -641,7 +641,7 @@ def test_a_creators_delete_authorized_before_the_take_over_cannot_land_after_it(
     import utils.helpers as helpers
 
     fired = _land_a_take_over_inside(
-        monkeypatch, helpers, "utc_now_iso", world, sid, "delete_schedule"
+        monkeypatch, helpers, "utc_now_iso", world, sid, "delete_schedule_with_outcome"
     )
 
     resp = call(client, world, "mate", "DELETE", f"/{sid}")

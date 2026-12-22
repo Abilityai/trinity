@@ -15,6 +15,7 @@ from ..models import ChatRequest, ModelRequest, ParallelTaskRequest
 from ..state import agent_state
 from ..runtime_names import normalize_runtime
 from ..services.claude_code import get_execution_lock
+from ..services import execution_env
 from ..services.execution_env import AUTH_OVERRIDE_HEADER, auto_memory_spawn_kwargs
 from ..services.runtime_adapter import get_runtime
 from ..services.process_registry import get_process_registry, PENDING_CHAT_TIMEOUT_SECONDS
@@ -34,6 +35,10 @@ def _accept_auth_override(request, runtime):
         return None
     if not getattr(runtime, "supports_auth_override", False):
         logger.info("[#3470] auth_override ignored: runtime does not take a Claude credential")
+        return None
+    if execution_env.model_source_managed():
+        # trinity-enterprise#1597 (D6a): not applied, so not reported as honoured.
+        logger.info("[#3470] auth_override ignored: the agent is on a managed model source")
         return None
     add_credential_value(override.secret())
     return override
@@ -110,6 +115,10 @@ async def chat(request: ChatRequest, response: Response = None):
             execute_kwargs = {"auth_override": auth_override} if auth_override is not None else {}
             # #4156: a turn serving someone other than the owner (Claude only).
             execute_kwargs.update(auto_memory_spawn_kwargs(runtime, getattr(request, "disable_auto_memory", False)))
+            # trinity-enterprise#1837: the conversation an isolated turn
+            # continues. Handed over only with `isolated_session`, so an id
+            # can never replace the agent's own conversation.
+            execute_kwargs.update(_isolated_resume_kwargs(runtime, request))
             # #1020: feed the richer /health signal — count this execution and
             # record success/failure (drives consecutive_failures).
             agent_state.record_task_start()
@@ -185,18 +194,48 @@ async def chat(request: ChatRequest, response: Response = None):
                 "execution_log": raw_messages,  # Full Claude Code stream-json format for UI
                 "execution_log_simplified": [entry.model_dump() for entry in execution_log],  # For activity tracking
                 "metadata": metadata.model_dump(),
-                "session": {
-                    "total_cost_usd": agent_state.session_total_cost,
-                    "context_tokens": agent_state.session_context_tokens,
-                    "context_window": agent_state.session_context_window,
-                    "message_count": len(agent_state.conversation_history),
-                    "model": agent_state.current_model
-                },
+                "session": _session_block(request, metadata, effective_model),
                 "timestamp": datetime.now().isoformat()
             }
     finally:
         # Promoted at spawn; this only drops an entry that never spawned.
         registry.discard_pending(request.execution_id)
+
+
+def _isolated_resume_kwargs(runtime, request) -> dict:
+    """`resume_session_id` for a runtime that continues a given conversation
+    (trinity-enterprise#1837), or ``{}``: for a turn in the agent's own
+    conversation whatever the request carries, for a request with no id, and
+    for a runtime without it (the turn is fresh there)."""
+    resume = getattr(request, "resume_session_id", None)
+    if (
+        request.isolated_session
+        and resume
+        and getattr(runtime, "supports_isolated_resume", False)
+    ):
+        return {"resume_session_id": resume}
+    return {}
+
+
+def _session_block(request, metadata, effective_model) -> dict:
+    """The `session` numbers of a chat answer. For a turn outside the agent's
+    own conversation (trinity-enterprise#1837) they are that turn's own: the
+    cost and context size of the agent's own conversation are its owner's."""
+    if request.isolated_session:
+        return {
+            "total_cost_usd": metadata.cost_usd or 0.0,
+            "context_tokens": metadata.input_tokens,
+            "context_window": metadata.context_window,
+            "message_count": 2,  # this turn's message and its reply
+            "model": effective_model,
+        }
+    return {
+        "total_cost_usd": agent_state.session_total_cost,
+        "context_tokens": agent_state.session_context_tokens,
+        "context_window": agent_state.session_context_window,
+        "message_count": len(agent_state.conversation_history),
+        "model": agent_state.current_model,
+    }
 
 
 @router.post("/api/task")
@@ -407,6 +446,8 @@ def _model_surface(runtime: str) -> dict:
             "validate": lambda m: None if (m and not m.startswith("-"))
             else f"Invalid Codex model: {m!r}. Expected an OpenAI model id.",
         }
+    if runtime == "opencode" and execution_env.model_source_managed():
+        return _managed_opencode_surface()
     if runtime == "opencode":
         return {
             "available_models": _opencode_available_models(),
@@ -425,6 +466,34 @@ def _model_surface(runtime: str) -> dict:
                   "sonnet[1m]", "opus[1m]", "haiku[1m]", "fable[1m]"]
             or m.startswith("claude-")
         ) else f"Invalid Claude model: {m}. Use aliases (sonnet, opus, haiku, fable) or full model names.",
+    }
+
+
+def _managed_opencode_surface() -> dict:
+    """The levels of a managed model source (trinity-enterprise#1350)."""
+    from ..services.opencode_provider import OpenCodeProviderConfigError
+    from ..services.opencode_runtime import (
+        OpenCodeModelShapeError,
+        current_managed_source,
+        managed_turn_model,
+    )
+
+    def refused(model: str):
+        try:
+            managed_turn_model(current_managed_source(), model)
+        except (OpenCodeModelShapeError, OpenCodeProviderConfigError) as exc:
+            return str(exc)
+        return None
+
+    try:
+        levels = list(current_managed_source().models)
+    except OpenCodeProviderConfigError as exc:
+        logger.warning("[OpenCode] available_models: %s", exc)
+        levels = []
+    return {
+        "available_models": levels,
+        "note": "This agent runs on a managed model source. Listed: the levels it offers.",
+        "validate": refused,
     }
 
 

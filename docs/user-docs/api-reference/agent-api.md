@@ -11,7 +11,7 @@ Core REST API endpoints for agent lifecycle management, configuration, files, an
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/agents` | GET | List the agents the caller may see — an admin every agent, anyone else their owned and shared agents, an agent-scoped key only its reach (itself, the agents it may call, the agents it spawned; see [Agent Permissions](../collaboration/agent-permissions.md)). Each row carries `readiness` (`{status, changed_at, source}` for an agent whose owner stamped it `ready` or `calibrating`, otherwise `null`) and `brief_held` — see [Dashboard](../operations/dashboard.md#grid-view) |
-| `/api/agents` | POST | Create agent. On a `github:` template, optional `kind` (`agent` default, or `deployment`); the response's `git_mode` says whether the agent pushes and why — see [GitHub Sync](../integrations/github-sync.md#creating-an-agent-with-sync) |
+| `/api/agents` | POST | Create agent. On a `github:` template, optional `kind` (`agent` default, or `deployment`); the response's `git_mode` says whether the agent pushes and why — see [GitHub Sync](../integrations/github-sync.md#creating-an-agent-with-sync). Also optional: `runtime` and `runtime_model` ([Agent Runtimes](../agents/agent-runtimes.md)), a `run_limits` map ([Agent Guardrails](../agents/agent-guardrails.md#available-overrides)) and `custom_instructions` ([Creating Agents](../agents/creating-agents.md)) |
 | `/api/agents/{name}` | GET | Get agent details |
 | `/api/agents/{name}` | DELETE | Delete agent |
 | `/api/agents/{name}/start` | POST | Start container |
@@ -54,6 +54,7 @@ See [Dynamic Dashboards → Declared Metrics](../advanced/dynamic-dashboards.md#
 | `/api/agents/{name}/autonomy` | GET/PUT | Autonomy mode |
 | `/api/agents/{name}/read-only` | GET/PUT | Read-only mode |
 | `/api/agents/{name}/timeout` | GET/PUT | Execution timeout (PUT rejects a cap below any active schedule's timeout with 400) |
+| `/api/agents/{name}/run-limits` | PUT | Set the agent's turn and time limits (`max_turns_task`, `max_turns_chat`, `execution_timeout_sec`) and keep every other guardrail; `GET /api/agents/{name}/guardrails` reads them in its `run_limits` block — see [Agent Guardrails](../agents/agent-guardrails.md#available-overrides) |
 | `/api/agents/{name}/ssh-access` | POST | Generate SSH credentials |
 | `/api/agents/{name}/circuit-breaker` | GET/PUT | Circuit breaker state / per-agent enable-disable (owner-only) — see [Agent Configuration](../agents/agent-configuration.md) |
 | `/api/agents/{name}/circuit-breaker/reset` | POST | Reset both breakers to closed (admin-only) |

@@ -146,6 +146,8 @@ def _put(router, updates):
     return asyncio.run(
         router.update_schedule(
             name="alice", schedule_id="sched-1", updates=updates, current_user=user,
+            # ent#1627: read only when a switch or delete is recorded.
+            request=None, background_tasks=None,
         )
     )
 

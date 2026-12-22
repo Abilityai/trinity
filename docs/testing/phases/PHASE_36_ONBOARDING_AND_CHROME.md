@@ -180,7 +180,7 @@ curl -s -H "Authorization: Bearer $TOKEN" http://localhost:8000/api/users/me
 
 **Expected**:
 - [ ] URL becomes `/?onboarding=1` and a dialog covers the Dashboard; the page behind it does not move
-- [ ] The left rail shows a progress line "`N` of `M` done", a step list and "Finish later". The list is a subset, in this order, of: "Secure this instance", "Sign-in email", "Connect Claude", "Other keys", "Your first agent", "Usage sharing" — record which appear and which read "Done"
+- [ ] The left rail shows a progress line "`N` of `M` done", a step list and "Finish later". The list is a subset, in this order, of: "Secure this instance", "Sign-in email", "Connect a model", "Other keys", "Your first agent", "Usage sharing" — record which appear and which read "Done"
 - [ ] The footer's main button reads "Get started"; there is no "← Back" on this first screen and no X to close
 - [ ] Clicking the dimmed backdrop does not close it
 

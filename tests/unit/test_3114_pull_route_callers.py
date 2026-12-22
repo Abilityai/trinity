@@ -273,6 +273,13 @@ async def test_mcp_inline_chat_maps_the_adapter_failure(monkeypatch, adapter, er
     from fastapi import HTTPException
 
     mas = _mcp(monkeypatch)
+    # The run is over. A timeout on a run that may still answer is not mapped
+    # to a status at all: it keeps the claim on that run
+    # (trinity-enterprise#1412, test_848 pins each verdict). The stubbed db
+    # holds no row to read that from.
+    idem = mas.idempotency_service
+    monkeypatch.setattr(idem, "execution_liveness",
+                        lambda *a, **k: idem.Liveness(idem.LIVENESS_ENDED))
     adapter.return_value = _result(status="failed", response="", error=error)
     with pytest.raises(HTTPException) as exc:
         await mas.dispatch_chat("u@example.com", AGENT, "hi")
@@ -290,6 +297,8 @@ async def test_validation_goes_through_the_adapter_with_its_own_service(monkeypa
 
     db = MagicMock()
     db.create_validation_execution.return_value = SimpleNamespace(id="v1")
+    # The run being validated is the schedule's own (it carries no person).
+    db.get_execution.return_value = None
     monkeypatch.setattr(vs, "db", db)
     monkeypatch.setattr(vs, "get_referee", lambda: None)
     svc = MagicMock()
@@ -552,6 +561,10 @@ async def _public_stream(monkeypatch, pilot):
     from routers import public
 
     row, client = _stream_env(monkeypatch, public, pilot)
+    # ent#1436: the route answers only for the link's own turns
+    row.triggered_by = "public"
+    row.source_channel = None
+    monkeypatch.setattr(public.public_chat_service, "agent_requires_email", lambda name: False)
     monkeypatch.setattr(public.db, "get_execution", lambda eid: row)
     monkeypatch.setattr(public, "check_public_link_rate_limit", lambda ip: None)
     monkeypatch.setattr(public, "_validate_public_link", lambda t: {"agent_name": AGENT})

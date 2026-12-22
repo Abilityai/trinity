@@ -98,6 +98,9 @@ class ScheduleExecution:
     validated_at: Optional[datetime] = None  # When validation completed
     validation_execution_id: Optional[str] = None  # FK to validation execution
     validates_execution_id: Optional[str] = None  # FK to execution being validated
+    # #1512: set on a script playbook run (JSON text). Such a run is never
+    # retried — a script need not be idempotent; the next tick is its retry.
+    script_run: Optional[str] = None
 
 
 # SQLite stores INTEGER as a signed 64-bit value and RAISES on anything wider

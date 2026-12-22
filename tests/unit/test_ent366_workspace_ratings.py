@@ -617,8 +617,9 @@ def test_the_rating_route_is_bounded_in_two_tiers_like_chat():
     hour against the 300 the same client gets through chat. Both tiers are
     env-tunable for the same reason `portal_chat`'s are."""
     from client_portal import router as mod
+    from services import person_chat_limit
 
-    assert mod.PORTAL_RATING_HOURLY_LIMIT == mod.PORTAL_CHAT_HOURLY_LIMIT
+    assert mod.PORTAL_RATING_HOURLY_LIMIT == person_chat_limit.PORTAL_CHAT_HOURLY_LIMIT
     src = __import__("inspect").getsource(mod)
     assert "portal_rating_hourly:" in src
     # Burst is enforced BEFORE the hourly window records a hit.

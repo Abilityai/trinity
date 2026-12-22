@@ -162,8 +162,8 @@ def _apply_enterprise_sqlite_migrations(snapshot: str) -> None:
 
     enterprise = importlib.import_module("enterprise.backend")
     # A module's register() imports `database`, whose SQLite branch refuses
-    # inside the image unless SQLite is allowed.
-    overrides = {"DATABASE_URL": "", "TRINITY_DB_PATH": snapshot, "TRINITY_ALLOW_SQLITE": "1"}
+    # inside the image while TRINITY_REQUIRE_POSTGRES=1.
+    overrides = {"DATABASE_URL": "", "TRINITY_DB_PATH": snapshot, "TRINITY_REQUIRE_POSTGRES": "0"}
     saved_env = {key: os.environ.get(key) for key in overrides}
     saved_path = connection.DB_PATH
     os.environ.update(overrides)

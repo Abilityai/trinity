@@ -10,8 +10,8 @@
  *
  * trinity-enterprise#1415: a press whose answer did not come back may have run
  * (ent#1463), so only the option that was pressed comes back, and pressing it
- * again sends the same press (same turn id, same message): the instance hands
- * over what it already did instead of running it twice.
+ * again sends the step whose answer was lost again (same path, same body, same
+ * turn id): the instance hands over what it already did instead of running it twice.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
@@ -185,14 +185,18 @@ describe('a choice that failed to send can be pressed again (ent#1406)', () => {
     expect(wrapper.text()).toContain('It had run')
   })
 
-  it('a choice that failed mid-turn is pressed again through the turn, under the same id', async () => {
+  it('a choice that failed mid-turn is pressed again as the step that was lost, under its id', async () => {
     await offerChoice()
     turns = [{ status: 'working', conversation_id: 'c1', activity: ['Reading'] }, NETWORK]
     await press('Research scout')
     expect(enabled()).toEqual(['Research scout'])
-    const first = turnIds().at(-1)
+    const continues = () => calls.filter((c) => c.url === `${TURN}/continue` && c.method === 'post').map((c) => c.body)
+    const lost = continues().at(-1)
+    const sent = sentTurns().length
     turns = [final('Done.')]
     await press('Research scout')
-    expect(turnIds().slice(-2)).toEqual([first, first])
+    expect(sentTurns()).toHaveLength(sent)              // the message itself is not sent again
+    expect(continues().slice(-2)).toEqual([lost, lost])
+    expect(wrapper.text()).toContain('Done.')
   })
 })

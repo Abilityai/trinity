@@ -1,8 +1,10 @@
+# mcp: systems.ts (deploy_system, list_systems, restart_system, get_system_manifest, teardown_system, apply_system); one system's detail and the bundled manifest catalogue have no tool
 """
 System deployment routes for the Trinity backend.
 
 Provides endpoints for deploying multi-agent systems from YAML manifests.
 """
+import asyncio
 import logging
 from typing import Optional
 
@@ -584,8 +586,9 @@ async def get_system_manifest(
         # Export manifest. trinity-enterprise#1030: `?naming=prefixed|bare`
         # overrides; absent, the exporter infers it from the members' names.
         try:
-            yaml_content = export_manifest(
-                system_name, system_agents, naming=naming, viewer=current_user)
+            # Off the loop: it reads each member's container (ent#1383).
+            yaml_content = await asyncio.to_thread(
+                export_manifest, system_name, system_agents, naming=naming, viewer=current_user)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
 

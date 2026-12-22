@@ -210,13 +210,18 @@ NOT_GRANT_GUARDS: Dict[str, Tuple[str, FrozenSet[str]]] = {
         "continued (trinity#4302). A gated request held in a room posts its "
         "approved run's reply the same way (`post_gate_run_reply`, an agent "
         "reply under a gate `Waker`, no `tags`), from the run's terminal on any "
-        "route that runs a turn (trinity#4549). The person routes that do tag "
-        "are in REVIEWED_CREDITS",
+        "route that runs a turn (trinity#4549). An agent that asked for a gated "
+        "skill from its room turn is continued there when the request ends "
+        "(`return_gate_to_room`, a gate `Waker`, no `tags`), on any route that "
+        "ends one, deleting an agent included (its pending requests are "
+        "cancelled and their requesters told, trinity#4977). The person routes "
+        "that do tag are in REVIEWED_CREDITS",
         frozenset(
             {
                 "client_portal/router.py::portal_chat",
                 "client_portal/router.py::portal_chat_stream",
                 "routers/a2a.py::a2a_jsonrpc",
+                "routers/agents.py::delete_agent_endpoint",
                 "routers/agents.py::start_agent_endpoint",
                 "routers/chat.py::chat_with_agent",
                 "routers/internal.py::execute_task_internal",

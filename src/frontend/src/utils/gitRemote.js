@@ -1,3 +1,5 @@
+import { webLink } from './webLink'
+
 /**
  * trinity-enterprise#950 — turn an agent's git `remote_url` into what the agent
  * header shows: a short `owner/repo` label and, only when it is safe, a link.
@@ -47,5 +49,5 @@ export function repoFromRemote(remoteUrl) {
   if (!host.includes('.')) return { label, href: null }
 
   const cleanPath = path.replace(/\.git\/?$/, '').replace(/^\/+|\/+$/g, '')
-  return { label, href: `${scheme}://${host}/${cleanPath}` }
+  return { label, href: webLink(`${scheme}://${host}/${cleanPath}`) || null }
 }

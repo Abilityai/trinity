@@ -336,7 +336,7 @@ async def reserve_and_generate_instance_id(
     github_repo: str,
     source_branch: str = "main",
     source_mode: bool = False,
-    sync_paths: Optional[List[str]] = None,
+    sync_paths: Optional[List[str]] = None, via_token_provider: bool = False,
 ) -> Tuple[str, str]:
     """Atomically reserve a fresh working branch for an agent.
 
@@ -387,7 +387,7 @@ async def reserve_and_generate_instance_id(
                 instance_id=instance_id,
                 sync_paths=sync_paths,
                 source_branch=source_branch,
-                source_mode=source_mode,
+                source_mode=source_mode, via_token_provider=via_token_provider,
             )
         except IntegrityError as exc:
             last_error = exc

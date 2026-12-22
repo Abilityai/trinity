@@ -133,4 +133,48 @@ describe("ent#1101 ExternalAccessGate", () => {
     const gate = new ExternalAccessGate({ trinityApiUrl: "http://b", internalSecret: "s", fetch, now: () => 0 });
     assert.equal((await gate.verdict()).kind, "unverified");
   });
+
+  describe("where a person may sign in (trinity-enterprise#1752)", () => {
+    const at = (host: string, metadata_url = `https://${host}/.well-known/oauth-protected-resource/mcp`) =>
+      ({ host, resource: `https://${host}/mcp`, metadata_url });
+    const said = (sign_in: unknown) => ({ status: 200, body: { enabled: true, source: "settings", sign_in } });
+    const make = (answers: any[], now: () => number = () => 0) =>
+      new ExternalAccessGate({ trinityApiUrl: "http://b", internalSecret: "s", fetch: fakeFetch(answers), now, ttlMs: 10, log: () => {} });
+
+    it("the Host header only chooses from the offer, whatever its port or case", async () => {
+      const gate = make([said([at("a.example.com"), at("::1", "https://[::1]/meta")])]);
+      await gate.verdict();
+      for (const host of ["a.example.com", "A.Example.com:8080"]) {
+        assert.equal(gate.signInAt(host), "https://a.example.com/.well-known/oauth-protected-resource/mcp", host);
+      }
+      assert.equal(gate.signInAt("[::1]:8080"), "https://[::1]/meta");
+      for (const host of [undefined, "", "b.example.com", "a.example.com.evil.com", "x@a.example.com", "a.example.com/..", "::"]) {
+        assert.equal(gate.signInAt(host), undefined, String(host));
+      }
+    });
+
+    it("tells not offered from not known", async () => {
+      for (const none of [[], undefined]) {
+        const gate = make([said(none)]);
+        await gate.verdict();
+        assert.equal(gate.signInAt("a.example.com"), undefined);
+      }
+      for (const unknown of [null, "x", [{ host: "a.example.com" }], [at("a.example.com", 'https://a.example.com/"x')], [at("a.example.com", "nope")]]) {
+        const gate = make([said(unknown)]);
+        await gate.verdict();
+        assert.equal(gate.signInAt("a.example.com"), "unknown", JSON.stringify(unknown));
+      }
+      assert.equal(make([said([])]).signInAt("a.example.com"), "unknown", "the backend was never asked");
+    });
+
+    it("keeps the last known offer through a fault", async () => {
+      let t = 0;
+      const gate = make([said([at("a.example.com")]), said(null), new Error("socket hang up"), said([])], () => t);
+      for (const want of [true, true, true, false]) {
+        await gate.verdict();
+        assert.equal(gate.signInAt("a.example.com") !== undefined && gate.signInAt("a.example.com") !== "unknown", want, `at ${t}`);
+        t += 11;
+      }
+    });
+  });
 });

@@ -157,6 +157,20 @@ describe('recoveryFor', () => {
     expect(recoveryFor('delegation_not_found', 422, 'bind')).toBe('new_mandate')
     expect(recoveryFor('delegation_inactive', 422, 'bind')).toBe('new_mandate')
     expect(recoveryFor('email_required', 422, 'mint')).toBe('none')
+    // trinity-enterprise#1454: the server's record of the card step is gone;
+    // the mandate is not — renew the record, keep the ids.
+    expect(recoveryFor('enrollment_required', 409, 'bind')).toBe('renew_enrollment')
+    expect(recoveryFor('enrollment_unavailable', 503, 'bind')).toBe('retry_bind')
+    expect(recoveryFor('enrollment_unavailable', 503, 'mint')).toBe('retry_mint')
+  })
+
+  it('a reader below owner tier is funded, not "Nevermined unreachable"', () => {
+    const body = { configured: true, funded: true, restricted: true, delegation: null, live: null, history: [] }
+    const v = spendingView({ data: body, hasLoaded: true, error: null, canEdit: false, agentStatus: 'running' })
+    expect(v.state).toBe('funded')
+    expect(v.restricted).toBe(true)
+    expect(v.canRevoke).toBe(false)
+    expect(view({ configured: true, funded: false, restricted: true }, { canEdit: false }).restricted).toBe(false)
   })
   it('upstream trouble retries the step it happened in', () => {
     for (const code of ['nevermined_busy', 'nevermined_unreachable', 'nevermined_rejected', 'agent_unreachable']) {

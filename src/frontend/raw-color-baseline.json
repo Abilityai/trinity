@@ -33,6 +33,7 @@
     "_3164_note": "#3164: two entries move DOWN, scoped by hand. BindRepoPanel.vue raw_gray 46 -> 41 and CreateAgentModal.vue raw_gray 135 -> 126: each hand-rolled GitHub-token input moved into the shared SavedGithubTokenField.vue (new, 0 raw_nongray, off the baseline where the guard holds it to zero). Not regenerated: a wholesale run drops this block and absorbs unrelated drift.",
     "_3738_note": "#3738: components/portal/PortalConversation.vue raw_gray 90 -> 85 (-5, a shrink). Its attachment chip moved into the shared components/portal/PortalAttachmentChip.vue (new; 0 raw_nongray, off the baseline where the guard holds it to zero). The chip's new \u00d7 adds no colour: its glyph is text-current and its hover ground is a black/white overlay, which the scanner does not count. components/portal/PortalRoom.vue raw_gray 47 -> 42 (-5) for the same reason, in the room composer's checkpoint. Edited by hand for these two entries, not regenerated.",
     "_ent1317_note": "2026-11-20, trinity-enterprise#1317: components/OverviewPanel.vue raw_gray 150 -> 0, scoped by hand. The Agent Detail Overview was rebuilt; the panel is layout and wiring only now and its markup moved into seven new files under components/overview/ (0 raw_nongray, 0 hardcoded colours each; gray ink only, which is not held to zero for new files).",
+    "_ent1383_note": "2026-12-04, trinity-enterprise#1383: components/CreateAgentModal.vue raw_gray 62 -> 58 (-4, a shrink), scoped by hand. The read-only runtime row became a BaseSelect. The new files (components/settings/OpenCodeProviderPanel.vue, DefaultRuntimePanel.vue) carry 0 raw_nongray and stay off the baseline. Not regenerated: a wholesale run drops this block and absorbs unrelated drift.",
     "_ent754_note": "2026-10-08, trinity-enterprise#754: components/PlaybooksPanel.vue (4 raw_nongray, 48 raw_gray) and components/SkillsPanel.vue (0 / 63) are DELETED \u2014 the two tabs merged into one Skills tab. Their entries are removed by hand (a missing file would read as a stale ceiling); totals are left as they were, since the ratchet never reads them. The new files (components/skills/SkillsTab.vue, SkillCard.vue, SkillAssignModal.vue, SkillDetailsModal.vue, ExecutionGateMarker.vue) carry 0 raw_nongray and stay off the baseline, where the guard holds them to zero. Not regenerated: a wholesale run drops this block and absorbs unrelated drift."
   },
   "files": {
@@ -138,7 +139,7 @@
     },
     "src/frontend/src/components/CreateAgentModal.vue": {
       "raw_nongray": 0,
-      "raw_gray": 62,
+      "raw_gray": 58,
       "hardcoded_colors": 0
     },
     "src/frontend/src/components/CredentialSetupChecklist.vue": {

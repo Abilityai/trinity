@@ -708,8 +708,26 @@ export function firstLoadLayout(agents, widgetKeys = [], meta = null, core = [],
  * measured (before the first paint, or under jsdom). They are corners, not
  * bands: the org toolbar and the Tiles button top-right, the zoom controls and
  * their readout bottom-left, the legend bottom-right (clear of the help button).
+ *
+ * `phone` (#5126): the window is narrower than 768 px (`GRID_PHONE_QUERY`, asked
+ * of the window, never of `vw`: the canvas is also narrow beside an open
+ * assistant panel, and nothing moves there). The zoom controls are then
+ * top-left with the readout under them and the legend has its own row above
+ * the app's corner button (`PHONE_CORNER`).
  */
-export function firstViewObstacles(vw, vh) {
+export function firstViewObstacles(vw, vh, { phone = false } = {}) {
+  if (phone) {
+    const P = PHONE_CORNER
+    const legendW = Math.min(LEGEND_FULL_W, vw - 2 * P.inset)
+    const legendH = legendHeight(legendW < LEGEND_FULL_W ? 2 : 1)
+    return [
+      { x: vw - 16 - 295, y: 14, w: 295, h: 36 },   // .gv-orgctl (295: measured at 390)
+      { x: vw - 16 - 60, y: 58, w: 60, h: 30 },     // .gv-tilesctl
+      { x: P.inset, y: P.zoomTop, w: ZOOM_BOX.w, h: ZOOM_BOX.h },             // .gv-zoomctl
+      { x: P.inset, y: P.zoomLevelTop, w: READOUT_BOX.w, h: READOUT_BOX.h },  // .gv-zoomlvl
+      { x: P.inset, y: vh - P.legendBottom - legendH, w: legendW, h: legendH },   // .gv-legend
+    ]
+  }
   return [
     { x: vw - 16 - 270, y: 14, w: 270, h: 36 },   // .gv-orgctl
     { x: vw - 16 - 60, y: 58, w: 60, h: 30 },     // .gv-tilesctl
@@ -718,6 +736,66 @@ export function firstViewObstacles(vw, vh) {
     { x: vw - 84 - 320, y: vh - 14 - 30, w: 320, h: 30 },   // .gv-legend
   ]
 }
+
+/**
+ * The Grid's corner at phone width (#5126).
+ *
+ * Below 768 px the app's own corner element (the assistant's button, or the
+ * getting-started steps) has the bottom-left of the screen, so the Grid's
+ * controls leave it. The query is Tailwind's `max-md:`, the width at which the
+ * assistant's button leaves the top bar. It asks "not wide", so where it
+ * cannot be answered (no `matchMedia`, a test stub answering no to everything)
+ * the layout is the wide one.
+ */
+export const GRID_PHONE_QUERY = 'not all and (min-width: 768px)'
+
+const ZOOM_BOX = { w: 30, h: 86 }       // three 28 px buttons, two rules, the border (measured)
+const READOUT_BOX = { w: 33, h: 20 }    // "100%" (measured)
+
+/**
+ * Where the controls are drawn on a phone, in canvas pixels. One home: the
+ * fit math above reads it, and FleetGrid hands it to its scoped CSS as
+ * variables (`phoneCornerVars`), so the two cannot disagree.
+ */
+export const PHONE_CORNER = Object.freeze({
+  inset: 14,                                        // left edge of the column, the legend and the banners
+  zoomTop: 14,
+  zoomLevelTop: 14 + ZOOM_BOX.h + 6,                // under the buttons
+  bannerTop: 14 + ZOOM_BOX.h + 6 + READOUT_BOX.h + 8,   // under the readout too, and so under the org toolbar and Tiles
+  legendBottom: 88,                                 // above the assistant's button (top edge 76) and the help button (80)
+  legendRowGap: 4,
+})
+
+export function phoneCornerVars() {
+  const P = PHONE_CORNER
+  return {
+    '--phone-inset': `${P.inset}px`,
+    '--phone-zoom-top': `${P.zoomTop}px`,
+    '--phone-zoomlvl-top': `${P.zoomLevelTop}px`,
+    '--phone-banner-top': `${P.bannerTop}px`,
+    '--phone-legend-bottom': `${P.legendBottom}px`,
+    '--phone-legend-row-gap': `${P.legendRowGap}px`,
+  }
+}
+
+// The legend: all four entries on one row measure 341 px. A row is the text's
+// line (10.5 px at the page's 1.5 line height: 16) and the chrome is 6 + 6 of
+// padding and the border: 30 px for one row, as measured.
+const LEGEND_FULL_W = 341
+const LEGEND_LINE = 16
+const LEGEND_CHROME = 14
+/** The legend's height when its entries take `rows` rows on a phone. */
+export function legendHeight(rows = 1) {
+  return LEGEND_CHROME + rows * LEGEND_LINE + (rows - 1) * PHONE_CORNER.legendRowGap
+}
+
+/**
+ * Where the assistant's first-visit greeting sits on the Grid on a phone, from
+ * the bottom of the screen: above the legend's row, with the legend wrapped to
+ * two rows (every 360 px phone while reporting lines are shown), so its place
+ * never depends on how the legend wrapped.
+ */
+export const PHONE_GREETING_BOTTOM = PHONE_CORNER.legendBottom + legendHeight(2) + 8
 
 /** The zoom a new person can read the cards at (trinity-enterprise#1416). */
 export const FIRST_VIEW_MIN_ZOOM = 0.7
