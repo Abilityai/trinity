@@ -7155,6 +7155,17 @@
       "description": "trinity-enterprise#1382: a denied MCP tool in Claude form is denied on OpenCode. mcp__<server>__<tool> maps to <server>_<tool> and mcp__<server> / mcp__<server>__* to <server>_* with OpenCode 1.18.32's character rule; a name with __ inside denies every split; an empty half or an inner * stays unmapped and logged by name; the Claude-name table maps as before; every Tool access profile's Trinity tool maps to trinity_<tool>; the per-turn config's tools block carries them; the Claude spawn list is unchanged. Mutation-proven (mapping removed). No Docker."
     },
     {
+      "file": "unit/test_ent1859_core_tools.py",
+      "feature": "abilityai/trinity-enterprise#1859",
+      "added": "2026-12-21",
+      "categories": [
+        "agent",
+        "security",
+        "unit"
+      ],
+      "description": "trinity-enterprise#1859: OpenCode agents are shown a core set of Trinity tools plus a finder. Every tool a prompt names is in the core set (source scan and the composed OpenCode prompt); the key check marks only an OpenCode agent's own key, with its denied Trinity tools from the stored guardrails and the model source's denies (* for the whole server); Claude Code, Codex, Gemini, other scopes and the switch off get no mark; an error answers the full list; the switch defaults on and is a validated bool; the validate endpoint carries the mark; the agent server sends the turn's denied Trinity tools as a header on the Trinity MCP entry (empty when none); a trinity_call_tool call is recorded under the tool it ran only when it names a registered tool (vendored list), else as the wrapper; the key check's answer is cached 5 s per agent and read off the event loop; every string literal the platform writes (backend, private modules when present, agent server, scheduler, MCP server source) is scanned for tool names, which must be registered, and a named tool outside the core set requires the OpenCode core-list sentence in the prompt (present only while the switch is on). Mutation-proven per check. No Docker."
+    },
+    {
       "file": "unit/test_ent815_broad_list_agent_scope.py",
       "feature": "abilityai/trinity-enterprise#815",
       "added": "2026-10-07",
