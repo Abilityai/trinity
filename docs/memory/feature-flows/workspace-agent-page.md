@@ -106,12 +106,25 @@ GET /api/enterprise/client-portal/agents/{name}/page?window=7d
   │                                agent's 5s-per-phase HTTP, so a wedged agent hung
   │                                its OWN page; a trip reports briefing_state
   │                                "unavailable" rather than an empty briefing)
-  └─ agent_page.build_page
-       ├─ _health ............... last persisted health check
-       ├─ _stats ................ db.get_agent_analytics (#1107) + first_try_stats
-       └─ _recent_work .......... executions, projected to shape
-            └─ _schedule_names .. ONE query, id → name only (#2161)
+  ├─ agent_page.build_page
+  │    ├─ _health ............... last persisted health check
+  │    ├─ _stats ................ db.get_agent_analytics (#1107) + first_try_stats
+  │    ├─ _recent_work .......... executions, projected to shape
+  │    │    └─ _schedule_names .. ONE query, id → name only (#2161)
+  │    └─ works_in_full ......... the reader's own seat reach (trinity-enterprise#1621):
+  │                               turn_tier_service.seat_reach_view → true / false / null
+  └─ agent_page.turn_runs ....... only beside works_in_full = false, else null, no read
+       └─ managed_hooks_check_service.restricted_turn_runs
+            ├─ read_agent_runtime .. the container's runtime label; not Claude Code → false
+            └─ GET agent /health ... Claude Code only, capped at 3 s: hooks skipped → false
 ```
+
+**Your access (trinity-enterprise#1621).** `works_in_full` and `turn_runs` say what the
+reader's seat gives them here; `PortalAgentReach.vue` shows them in the details panel, and
+`null` in `works_in_full` shows nothing. The values and how each fails are in
+`architecture/workspace.md` (the reader's own reach). `turn_runs` is the one read on this page
+that asks the running agent besides the briefing; a stopped or silent agent gives `null`, and
+the page still renders.
 
 One call rather than five, because the page is one screen: fetching header,
 stats, asks and work separately renders it in pieces, and a stats call that
@@ -598,6 +611,9 @@ destination" is finally true.
 | Service | `client_portal/agent_page.py` | `_client_scope()`; `viewer_email` threaded through `_recent_work`, `_stats`, `_last_active` from `build_page` (#3139) |
 | Router | `client_portal/router.py` | forwards `principal.is_platform` into the page build (#2423) |
 | Router | `client_portal/router.py` | `rows_offset`/`rows_limit` on the existing detail route, rate-limited (#2162) |
+| Service | `client_portal/agent_page.py`, `services/managed_hooks_check_service.py` | `works_in_full`, `turn_runs`; `restricted_turn_runs` (trinity-enterprise#1621) |
+| Router | `client_portal/router.py` | passes `is_person` and `user_id` into the page build, adds `turn_runs` (trinity-enterprise#1621) |
+| UI | `components/portal/PortalAgentReach.vue` | **new** — **Your access**; `usePortalAgentPage` exposes `worksInFull` and `turnRuns` (trinity-enterprise#1621) |
 | UI | `components/reports/ReportSummary.vue` | **new** — the CLIENT-FACING human-readable fallback; no raw escape hatch (#2162) |
 | UI | `components/reports/reportSummary.js` | **new** — the bounded, redacting summariser (pure) (#2162) |
 | UI | `components/reports/ReportRenderer.vue` | `fallbackComponent` override, default `ReportJson` (operator unchanged); `shapeOk` untouched (#2162) |
