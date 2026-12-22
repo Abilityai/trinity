@@ -1,0 +1,33 @@
+{
+  "_comment": "Read by tests/unit/test_sign_in_token.py and src/mcp-server/src/sign-in-token.test.ts. Both languages must give the same answer for every row. The secrets are made up.",
+  "tokens": [
+    {"why": "an access token", "token": "trinity_sit_a_0123456789abcdef0123456789abcdef_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "kind": "access", "grant": "0123456789abcdef0123456789abcdef"},
+    {"why": "a refresh token", "token": "trinity_sit_r_0123456789abcdef0123456789abcdef_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", "kind": "refresh", "grant": "0123456789abcdef0123456789abcdef"},
+    {"why": "a secret may hold - and _", "token": "trinity_sit_a_ffffffffffffffffffffffffffffffff_A-_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA__", "kind": "access", "grant": "ffffffffffffffffffffffffffffffff"},
+    {"why": "empty", "token": "", "kind": null, "grant": null},
+    {"why": "an MCP key", "token": "trinity_mcp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "kind": null, "grant": null},
+    {"why": "unknown kind", "token": "trinity_sit_x_0123456789abcdef0123456789abcdef_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "kind": null, "grant": null},
+    {"why": "upper-case grant", "token": "trinity_sit_a_0123456789ABCDEF0123456789ABCDEF_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "kind": null, "grant": null},
+    {"why": "short grant", "token": "trinity_sit_a_0123456789abcdef_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "kind": null, "grant": null},
+    {"why": "short secret", "token": "trinity_sit_a_0123456789abcdef0123456789abcdef_AAAA", "kind": null, "grant": null},
+    {"why": "long secret", "token": "trinity_sit_a_0123456789abcdef0123456789abcdef_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "kind": null, "grant": null},
+    {"why": "trailing newline", "token": "trinity_sit_a_0123456789abcdef0123456789abcdef_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n", "kind": null, "grant": null},
+    {"why": "leading space", "token": " trinity_sit_a_0123456789abcdef0123456789abcdef_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "kind": null, "grant": null},
+    {"why": "digits outside ASCII", "token": "trinity_sit_a_٠123456789abcdef0123456789abcdef_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "kind": null, "grant": null}
+  ],
+  "looks_like": [
+    {"why": "a whole token", "token": "trinity_sit_a_0123456789abcdef0123456789abcdef_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "yes": true},
+    {"why": "a damaged token still belongs to this sign-in, never to the key branch", "token": "trinity_sit_a_damaged", "yes": true},
+    {"why": "an MCP key", "token": "trinity_mcp_AAAA", "yes": false},
+    {"why": "a session token", "token": "eyJhbGciOiJIUzI1NiJ9.e30.x", "yes": false},
+    {"why": "empty", "token": "", "yes": false}
+  ],
+  "grant_refs": [
+    {"why": "a grant in a run row", "value": "signin:0123456789abcdef0123456789abcdef", "yes": true},
+    {"why": "an MCP key id", "value": "Zk3v9-QpX_1aBcDeFgHiJk", "yes": false},
+    {"why": "the bare grant", "value": "0123456789abcdef0123456789abcdef", "yes": false},
+    {"why": "the prefix alone is not a grant, and is still not a key id", "value": "signin:", "yes": true},
+    {"why": "empty", "value": "", "yes": false},
+    {"why": "upper-case prefix", "value": "SIGNIN:0123456789abcdef0123456789abcdef", "yes": false}
+  ]
+}

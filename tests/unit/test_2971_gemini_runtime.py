@@ -568,5 +568,9 @@ async def test_4847_chat_session_totals(chat_runtime_4847, isolated, monkeypatch
     assert metadata["output_tokens"] == 40
     expected_cost = 2.0 if isolated else 2.0 + metadata["cost_usd"]
     expected_tokens = 100 if isolated else 140
-    assert reply["session"]["total_cost_usd"] == pytest.approx(expected_cost)
+    assert agent_state.session_total_cost == pytest.approx(expected_cost)
     assert agent_state.session_total_output_tokens == expected_tokens
+    # trinity-enterprise#1837: the answer of a turn outside the agent's own
+    # conversation carries that turn's own numbers, not the agent's totals.
+    assert reply["session"]["total_cost_usd"] == pytest.approx(
+        metadata["cost_usd"] if isolated else expected_cost)

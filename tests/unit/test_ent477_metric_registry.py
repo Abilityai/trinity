@@ -498,3 +498,41 @@ def test_changed_is_false_only_when_nothing_moved(db_backend):
     assert _reconcile([_entry()]).changed is True
     assert _reconcile([_entry()], source="pull").changed is False
     assert _reconcile([], source="pull").changed is True
+
+
+# ---------------------------------------------------------------------------
+# #4585 — a revive under another type keeps the stored type
+# ---------------------------------------------------------------------------
+# These characterise the store rule as it stands (they pass before and after
+# #4585): reviving a retired row brings back the SAME row, and its stored type
+# with it. Whether a revive may change type is an open product question; if it
+# is ever answered yes, these are the tests that change.
+
+def test_a_revive_under_another_type_keeps_the_stored_type(db_backend):
+    _reconcile([_entry(type="counter")])
+    original = _rows()["cycles"]
+    _reconcile([], source="pull")
+
+    summary = _reconcile([_entry(type="gauge")], source="ui")
+
+    assert summary.revived == ["cycles"]
+    assert summary.type_change_refused == [
+        {"name": "cycles", "from": "counter", "to": "gauge"}]
+    row = _rows()["cycles"]
+    assert (row["id"], row["first_declared_at"]) == (original["id"], original["first_declared_at"])
+    assert (row["status"], row["retired_at"]) == ("active", None)
+    assert (row["type"], row["type_conflict"]) == ("counter", "gauge")
+
+
+def test_a_status_metric_revived_as_a_number_keeps_its_values(db_backend):
+    _reconcile([_entry(name="mood", type="status", values=[
+        {"value": "ok"}, {"value": "degraded"}])])
+    declared = _rows()["mood"]["values"]
+    _reconcile([], source="pull")
+
+    summary = _reconcile([_entry(name="mood", type="counter")], source="ui")
+
+    assert summary.revived == ["mood"]
+    row = _rows()["mood"]
+    assert (row["type"], row["type_conflict"]) == ("status", "counter")
+    assert row["values"] == declared

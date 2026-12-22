@@ -23,7 +23,9 @@ Scopes. ``(agent_name, user_email)``; ``user_email = ''`` is the AGENT scope,
 which the agent's OWNER shares (``scope_for`` folds the owner's own turns into
 it, because a schedule run must be able to recall what the owner said in the
 Workspace and vice versa). Every other person has their own scope and never
-sees the agent's. Recall never crosses scopes.
+sees the agent's. Recall never crosses scopes. Only a turn that may set up
+standing work uses the agent scope (``turn_scope``): a turn rated below the
+owner uses its person's scope, or none.
 
 Default OFF (``trinity_memory_enabled``), per-agent opt-out, and fail-open at
 every step: when off, unavailable or erroring, the prompt is byte-identical to
@@ -32,6 +34,7 @@ today's and the turn is never affected.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import json
 import logging
@@ -224,6 +227,100 @@ def scope_for(agent_name: str, user_email: Optional[str]) -> str:
     return AGENT_SCOPE if email == owner_email(agent_name) else email
 
 
+# Why a turn whose subject names a scope still uses none (`turn_scope` → None):
+# the platform could not tell whose turn it is, or its signals disagree.
+REASON_UNATTRIBUTED = "unattributed_turn"
+# A turn rated below the owner that remembers in its person's own scope.
+REASON_RATED_PERSON = "rated_person"
+
+
+def _person_email(user_id: Any) -> Optional[str]:
+    """The platform account's address, lower-cased, or None."""
+    if user_id is None:
+        return None
+    user = db.get_user_by_id(int(user_id))
+    if not user:
+        return None
+    get = user.get if isinstance(user, dict) else (lambda k: getattr(user, k, None))
+    email = (get("email") or get("username") or "").strip().lower()
+    return email if memory_subject.looks_like_email(email) else None
+
+
+def _rated_as_the_addressee(execution: Any, scope: str) -> bool:
+    """Whether a turn whose subject names ``scope`` (a person's address) is
+    rated as that person, or as no one in particular (a visitor, the owner's
+    own work). A rating that names a different account is a disagreement."""
+    person = memory_subject.shared_memory_turn(execution).person
+    if person is None:
+        return True
+    user = db.get_user_by_id(int(person))
+    if not user:
+        return False
+    get = user.get if isinstance(user, dict) else (lambda k: getattr(user, k, None))
+    return scope in {(get("email") or "").strip().lower(), (get("username") or "").strip().lower()}
+
+
+def turn_scope(execution: Any, subject: Optional[memory_subject.MemorySubject] = None) -> Optional[str]:
+    """The scope a turn's memory lives in, or None for no memory at all.
+
+    The ONE place a turn's scope is chosen, for writing and for reading:
+    capture (and its reconcile), every recall into a turn's prompt
+    (`recall_for_turn`, `task_memory_block`), the live-turn check and the
+    agent's search door. The subject comes from `memory_subject.resolve`; a
+    person who is not the owner keeps their own scope, as before. The agent
+    scope, which the owner's own turns share, is used only by a turn that may
+    set up standing work (`memory_subject.shared_memory_turn`, the line
+    Claude Code's auto-memory follows too: the owner, an admin, a schedule the
+    owner created, a same-owner or delegated agent call). A turn rated below
+    that uses the scope of the person it is rated as. None — no memory in
+    either direction — when the turn names no one, cannot be rated, or its
+    stamped address and its rating name different people (a person's address
+    on a turn rated as another account included)."""
+    subject = subject or memory_subject.resolve(execution)
+    if subject.kind == memory_subject.SKIP:
+        return None
+    agent_name = getattr(execution, "agent_name", None) or ""
+    if subject.is_person:
+        scope = scope_for(agent_name, subject.user_email)
+        if scope != AGENT_SCOPE:
+            try:
+                return scope if _rated_as_the_addressee(execution, scope) else None
+            except Exception as e:  # noqa: BLE001 — fail closed: an unrated turn uses no memory
+                logger.warning("[memory] turn not rated for %s: %s", agent_name, type(e).__name__)
+                return None
+    shared = memory_subject.shared_memory_turn(execution)
+    if shared.allowed:
+        return AGENT_SCOPE
+    try:
+        email = _person_email(shared.person)
+        owner = owner_email(agent_name)
+    except Exception as e:  # noqa: BLE001 — fail closed: an unrated turn uses no memory
+        logger.warning("[memory] turn not rated for %s: %s", agent_name, type(e).__name__)
+        return None
+    stamped = (getattr(execution, "source_user_email", None) or "").strip().lower()
+    # The row's stamped address and the rated person must agree, and a turn
+    # whose subject named the owner but is rated as someone else (a run of a
+    # colleague's schedule addressed to the owner) uses none. The owner's own
+    # address here is defence in depth: the owner always rates owner.
+    if not email or email == owner or subject.is_person or (stamped and stamped != email):
+        return None
+    return email
+
+
+def pending_turn(agent_name: str, triggered_by: str, **fields: Any) -> Any:
+    """A turn about to be written, for a door that reads memory before its row
+    exists: the columns `turn_scope` reads, with ``fields`` set exactly as the
+    door then writes them (``source_user_email``, ``source_channel``,
+    ``source_channel_client``, ``source_matched_user_id``)."""
+    from types import SimpleNamespace
+
+    from services import turn_tier_service
+    row = {column: None for column in turn_tier_service.LEDGER_COLUMNS}
+    row.update(source_channel_client=None, agent_name=agent_name, triggered_by=triggered_by)
+    row.update(fields)
+    return SimpleNamespace(**row)
+
+
 def another_live_scope(agent_name: str, execution_id: str, scope: str) -> bool:
     """Whether a live turn on ``agent_name`` other than ``execution_id`` resolves
     to a scope other than ``scope``. Read from the ledger (only ``running`` rows,
@@ -239,9 +336,7 @@ def another_live_scope(agent_name: str, execution_id: str, scope: str) -> bool:
             other = db.get_execution(row["id"])
             if other is None:
                 continue
-            other_subject = memory_subject.resolve(other)
-            other_scope = scope_for(agent_name, other_subject.user_email) if other_subject.kind != memory_subject.SKIP else None
-            if other_scope != scope:
+            if turn_scope(other) != scope:
                 return True
         return False
     except Exception as e:  # noqa: BLE001 — fail closed: an unreadable ledger is an unknown neighbour
@@ -488,6 +583,32 @@ async def recall(
             await recall_records(agent_name, user_email, query, k=k, max_chars=max_chars, execution_id=execution_id)]
 
 
+async def recall_for_turn(turn: Any, query: Optional[str], *, k: int = RECALL_K,
+                          max_chars: int = RECALL_MAX_CHARS, execution_id: Optional[str] = None) -> List[str]:
+    """The facts for a turn's prompt, rendered as ``recall`` renders them, from
+    the scope ``turn_scope`` gives the turn: the same answer capture uses, so a
+    turn never reads a store it would not be written into. ``turn`` is the
+    execution row, or ``pending_turn`` for a door whose row is written after
+    the prompt. ``[]`` when off, when the turn has no scope, or on any error."""
+    agent_name = getattr(turn, "agent_name", None)
+    if not agent_name or not query or not str(query).strip():
+        return []
+    # The switch, the scope and the recall each read the database: all three
+    # run in a thread, off the event loop (#4674).
+    if not await asyncio.to_thread(is_enabled, agent_name):
+        return []
+    try:
+        scope = await asyncio.to_thread(turn_scope, turn)
+        if scope is None:
+            return []
+        records = await asyncio.to_thread(_recall_sync, agent_name, scope, str(query), k=k, max_chars=max_chars,
+                                          execution_id=execution_id)
+    except Exception as e:  # noqa: BLE001 — fail-open: no memory this turn
+        logger.warning("[memory] recall failed for %s: %s", agent_name, type(e).__name__)
+        return []
+    return [render_fact_line(r) for r in records]
+
+
 async def task_memory_block(agent_name: str, execution_id: Optional[str], message: Optional[str]) -> Optional[str]:
     """The agent-scope block for a headless run, or None.
 
@@ -509,6 +630,10 @@ async def task_memory_block(agent_name: str, execution_id: Optional[str], messag
             return None
         firer = (getattr(execution, "source_user_email", None) or "").strip().lower()
         if firer and firer != (await asyncio.to_thread(owner_email, agent_name)):
+            return None
+        # Only a run that may use the agent scope reads it: a run of a schedule
+        # a shared person created is that person's (`turn_scope`).
+        if await asyncio.to_thread(turn_scope, execution, subject) != AGENT_SCOPE:
             return None
         retrieved = await recall(agent_name, None, message, execution_id=execution_id)
         if not retrieved:
@@ -776,7 +901,14 @@ def _prepare(execution_id: str) -> Optional[Dict[str, Any]]:
     if subject.kind == memory_subject.SKIP:
         logger.debug("[memory] %s skipped: %s", execution_id, subject.reason)
         return None
-    scope = scope_for(agent_name, subject.user_email) if subject.is_person else AGENT_SCOPE
+    scope = turn_scope(execution, subject)
+    if scope is None:
+        logger.debug("[memory] %s skipped: %s", execution_id, REASON_UNATTRIBUTED)
+        return None
+    if scope != AGENT_SCOPE and not subject.is_person:
+        # A turn rated below the owner is remembered as its person's exchange.
+        subject = dataclasses.replace(subject, kind=memory_subject.PERSON, user_email=scope,
+                                      reason=REASON_RATED_PERSON)
     transcript = build_transcript(execution, subject)
     if not transcript:
         return None

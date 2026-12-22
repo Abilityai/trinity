@@ -340,9 +340,42 @@ AES-256-GCM envelopes. What changed is how git *reads* one.
     a `credential` ask (`context.credential_name`), addressed to the reader the
     platform picks (below), never one the agent names. No options;
     the name is a variable name of at most 64
-    characters and never one the platform or the agent runtime writes itself
+    characters, never one the platform or the agent runtime writes itself
     (`services/credential_ask_policy.py`, mirrored from the agent image and held
-    in parity by test). With no single person to ask it is refused (422
+    in parity by test; the names the platform injects at creation included),
+    never one that the agent's runtime or a program the platform runs for the
+    agent (git, gh, npm, the MCP client, telemetry) reads to choose the
+    account, identity or endpoint it uses (every name in such a program's own
+    namespace, such as `ANTHROPIC_*`, `CLAUDE_*`, `CODEX_*`, `GEMINI_*`,
+    `npm_config_*`, gh's token names, and on the agent's own runtime its
+    model key and the namespaces of the services its own tools sign in to,
+    such as OpenCode's web search `EXA_*` and `PARALLEL_*`; the runtime is
+    read from the agent's container, off the event loop and within 5 s,
+    when the ask is raised and again when it is answered; the
+    Nevermined payment key the platform writes at a bind),
+    and the name of a secret: it ends in `_API_KEY`, `_KEY`, `_TOKEN`,
+    `_SECRET`, `_PASSWORD`, `_PASSPHRASE`, `_PAT` or `_CREDENTIAL` (any case).
+    A variable that is not a secret (a URL, a path, a program option) is the
+    owner's to set in the agent's Credentials, and the refusal (422
+    `invalid_credential_name`, reason `not_a_credential_name`) says so. One
+    named exception: the OpenCode runtime's documented `.env` settings that
+    are not a secret (its model lists, image and context switches, stall
+    watchdog) may be asked for; a provider's key is the owner's to set.
+    Asked for, such a setting is stored only if its value passes the secret
+    field's minimum length (8 characters, the identity scrub's floor), so in
+    practice a model list can be filled from an ask and a number or a yes/no
+    setting cannot: the owner sets those. The
+    same rule holds when the ask is answered and on the receiving side of a
+    delivery (`mode: "merge"`). It is the ask's rule only: the assistant
+    panel's credential card (the platform's assistant proposes the variable's
+    name and a person who manages the agent types the value) keeps the rule
+    that card had before, refusing
+    only a name the platform writes into every agent or one the agent does
+    not take from its `.env` (`credential_ask_policy.credential_name_problem`;
+    the ask's is `ask_name_problem`, never looser), and the runtime is not
+    read for it. A value stored while the agent ran one
+    runtime stays in `.env` if the agent is later recreated on another; the
+    answer-time check covers pending asks only. With no single person to ask it is refused (422
     `no_person`).
   - The reader must be able to open the secret field, the only way a
     credential ask is answered (#4579): the agent's primary person when the
@@ -502,7 +535,12 @@ AES-256-GCM envelopes. What changed is how git *reads* one.
     Workspace projection carries `credential_destination: {agent_name, host}` —
     never the key's name. The agent's receipt carries the same view.
   - On Send the sink (`services/credential_sink.py`) stages the value in the
-    scrub as before, then (key_env form): reads the asking agent's key BY NAME from its own
+    scrub as before, then (key_env form): holds `key_env` to the credential
+    ask's rule with the asking agent's runtime, read off the loop for a name
+    some runtime reserves (422 `destination_key_env_invalid`, 409
+    `runtime_unreadable`; nothing read or sent; a pending ask raised before
+    the rule lands here, and its card still shows where the value was to
+    go), reads the asking agent's key BY NAME from its own
     `.env` through the agent's read endpoint (`destination_key_missing`, 409,
     when the agent holds no such variable; `destination_key_invalid`, 409,
     when it cannot travel as a header; the asking agent must be running),
@@ -516,7 +554,7 @@ AES-256-GCM envelopes. What changed is how git *reads* one.
     nothing rests on the hub after delivery. Audit
     `credentials` / `credential_delivered` with the name, the ask id and the
     destination (host + agent), never the value or the key.
-  - Delivery failures are plain retries, each named: `destination_outbound_disabled`
+  - Delivery failures are named, and each but `destination_name_refused` is a plain retry: `destination_outbound_disabled`
     / `destination_not_approved` (422, the switch or the registry changed since
     the ask), `destination_url_invalid` (422, the URL no longer validates),
     `destination_unreachable` (503 — connect failure: nothing was written; a
@@ -525,10 +563,19 @@ AES-256-GCM envelopes. What changed is how git *reads* one.
     `destination_agent_missing` (409, 404 there — no such agent, or one the key
     cannot reach), `destination_unconfirmed` (503, a 5xx or an unreadable
     answer — "may or may not have been stored", the value stays staged: the
-    receiving route's own 503 means exactly that), `destination_refused` (409,
-    any other non-2xx or a redirect, with the status). A refusal that cannot
-    have written unstages the value, so "nothing was stored" holds for the
-    scrub too.
+    receiving route's own 503 means exactly that), `destination_name_refused`
+    (422, the receiving route refused the name: sending it again cannot change
+    that, so the words say to dismiss the ask and the Workspace field turns
+    off), `destination_refused` (409, any other non-2xx or a redirect, with
+    the status). A refusal that cannot have written unstages the value, so
+    "nothing was stored" holds for the scrub too. The receiving route keeps
+    its 5xx for "may or may not": a runtime it cannot read is a 409
+    `runtime_unreadable` (nothing written), which the sending side reads as a
+    plain retry. Its 422 is a name it will not set, so a file with no room
+    (`env_too_large`) is a 409 there too. The sending side reads only the
+    status: a receiving Trinity without this change answers 422 for a full
+    file, and a request it cannot parse is 422 too; both are shown as a
+    refused name, and nothing was stored in either case.
   - The receiving instance's `POST /api/agents/{name}/credentials/inject` gains
     `mode: "merge"` with `env: {NAME: value}`: read `.env` through the agent
     (only a file the agent proves absent is empty), set the named lines in
@@ -541,6 +588,10 @@ AES-256-GCM envelopes. What changed is how git *reads* one.
   - A system manifest member may declare `credentials: [NAME, ...]` (variable
     names, validated); the parsed manifest carries it and the dry-run preview
     lists it per member. The platform prompts for nothing — that is the agent's.
+    The list is read, never written from, so its names are held to the
+    owner's own fill rule (§3.10), not the ask's: a name the owner sets (a
+    connection string, a tool's own token) is listed as before, and a refused
+    entry is named by position with the rule it breaks.
   - The wake for a delivered credential says the name was delivered to that
     agent on that instance and is NOT in the asking agent's environment.
 - **Not in scope**: a vault as the hub's resting place (the scrub staging is

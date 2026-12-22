@@ -8,6 +8,11 @@
 # every start, and FastAPI 0.142 then stopped every OTEL-enabled agent's
 # server. A newer FastAPI is safe now (agent_server/fastapi_options.py).
 #
+# A MISSING package is installed at its exact pin from
+# agent-image-requirements.txt (startup.sh passes those pins as constraints for
+# packages not yet installed), so a fresh agent's empty home volume gets the
+# image's tested set, not PyPI's newest release above the floor.
+#
 # Floors must stay at or below the exact pins in agent-image-requirements.txt,
 # so a fresh container's repair is a no-op (tested).
 fastapi>=0.141.1
