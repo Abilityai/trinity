@@ -83,12 +83,12 @@ tools advertised: request_login, verify_login, list_playbooks, run_playbook, ask
   ▼
 request_login({email})               tools/auth.ts
   │  POST /api/internal/mcp-auth/request   (X-Internal-Secret)
-  │  backend: known-address check → create_login_code → fire-and-forget email
+  │  backend: email-login switch → known-address check → create_login_code → fire-and-forget email
   │  ALWAYS one constant 202 body; no audit row
   ▼
 verify_login({code})                 tools/auth.ts
   │  POST /api/internal/mcp-auth/verify
-  │  backend: rate limits → verify_login_code → get_or_create_email_user (role=user, #314)
+  │  backend: rate limits → email-login switch → verify_login_code → get_or_create_email_user (role=user, #314)
   │           → resolve_accessible_agents → audit login_success/failed
   │  returns {verified, username, agents[]} — NO credential
   ▼

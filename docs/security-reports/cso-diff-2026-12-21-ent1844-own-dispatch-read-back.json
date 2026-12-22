@@ -1,0 +1,101 @@
+{
+  "version": "1.2.3",
+  "date": "2026-12-21",
+  "mode": "daily",
+  "scope": "diff",
+  "branch": "fix/1844-agent-key-viewer-tier",
+  "merge_base": "d16fe16d2 (the read-back commits only, to 276e91c60)",
+  "issue": "abilityai/trinity-enterprise#1844",
+  "counts_as_full_run": false,
+  "docker_available": true,
+  "docker_note": "not used: no image or compose change in this diff",
+  "phases_run": [
+    0,
+    1,
+    2,
+    6,
+    7,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14
+  ],
+  "phases_skipped_no_overlap": [
+    3,
+    4,
+    5,
+    8
+  ],
+  "stack_cve_quicklist": [
+    {
+      "component": "Starlette (BadHost)",
+      "verdict": "not reachable from this diff: no route fence or path comparison changed"
+    }
+  ],
+  "attack_surface": {
+    "routes_added": 0,
+    "routes_changed": 4,
+    "routes_changed_list": [
+      "GET /api/agents/{name}/executions/{id}",
+      "GET /api/agents/{name}/executions/{id}/log",
+      "GET /api/agents/{name}/executions/{id}/stream",
+      "GET /api/agents/{name}/fan-out/{fan_out_id}"
+    ],
+    "new_agent_context_ingress": 0
+  },
+  "accepted_by_ruling": [
+    "lists stay at the key owner's rows; the read-back is by id only",
+    "a run dispatched before the agent's key was replaced is not read back (stated limit)",
+    "a run dispatched before the agent was renamed is not read back (stated limit, found in this run)"
+  ],
+  "findings": [
+    {
+      "id": 1,
+      "severity": "LOW",
+      "confidence": 9,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "state": "fixed on branch",
+      "category": "credential-id-read-without-grant-check",
+      "owasp_2025": "A01",
+      "asi": "ASI03",
+      "llm": null,
+      "phase": 9,
+      "file": "src/backend/dependencies.py",
+      "title": "three new readers of a run's key column were outside the sign-in census",
+      "exploit": "none reachable: a grant (signin:<hex>) never equals a key id; it would need a key row whose id is a grant string, which the key table refuses",
+      "fix": "the reach, the row compare and the fan-out WHERE refuse a grant; the three readers are listed in the census with a grant test (276e91c60)"
+    }
+  ],
+  "hypotheses": [],
+  "coverage_gaps": [
+    "full pinned-guard set (366 files) and the full unit run with CI's flags wait for the heavy-run turn; 140 guard files that read what the diff touches were run"
+  ],
+  "supply_chain_summary": {
+    "scanner": "none needed: no dependency or lockfile change",
+    "changed": []
+  },
+  "checks": {
+    "red_first": "32 of the first 57 new tests failed before the fix; 61 pass after",
+    "mutations": "12 hand changes at the lines that apply the rule, each red, each undone from a copy; the share-tier condition is equivalent by construction through the routes",
+    "pinned_guards": "140 guard files in one process: all reds environmental (venv modules, macOS timeout, mounted private module), compared with an untouched copy of the base; the census red was real and is fixed",
+    "secrets": "added lines scanned for key prefixes and emails: none"
+  },
+  "filter_stats": {
+    "candidates": 7,
+    "reported": 1,
+    "dropped": 6
+  },
+  "totals": {
+    "critical": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 1,
+    "open": 0,
+    "fixed_on_branch": 1
+  },
+  "verifier": "independent fresh-context read of the code and the invariants, not the producer's conclusions; could not refute the claim",
+  "trend": "Diff run: no trend."
+}
