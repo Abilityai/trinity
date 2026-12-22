@@ -37,7 +37,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 from test_ent751_skill_gate_enforce import (  # noqa: E402,F401 — `gate` is a fixture
     OWNER, _agent_requester, _enforce, _gated, _person, gate,
 )
-from test_ent848_role_id_seam import FakeProvider  # noqa: E402
+from test_ent848_role_id_seam import FakeProvider, _Holder  # noqa: E402
 
 from services import assignment_provider  # noqa: E402
 
@@ -211,6 +211,48 @@ class TestRefusals:
         assert "Finance" in str(info.value) and info.value.extra["role"] == FINANCE
         assert gate.db.count_pending_gate_requests(agent) == 0
         assert gate.state["fp_calls"] == []
+
+    @pytest.mark.parametrize("holder, sentence", [
+        ("self", "{agent} holds the Finance seat itself, and no person fills that role for it, "
+                 "so this gated request can't be approved. Ask the agent's owner to seat a "
+                 "person in the role."),
+        ("agent", "An agent holds the Finance seat, and no person fills that role for {agent}, "
+                  "so this gated request can't be approved. Ask the agent's owner to seat a "
+                  "person in the role."),
+        (None, "Nobody fills the Finance role for {agent}, so this gated request can't be "
+               "approved. Ask the agent's owner to assign one."),
+    ])
+    async def test_a_seat_only_an_agent_holds_refuses_in_words_that_say_so(self, gate, holder, sentence):
+        """A seat an agent holds approves nothing, and "nobody fills it" reads
+        as an empty seat. Same code and status; the sentence says an agent
+        holds the seat and that a person is needed. No agent's name crosses."""
+        provider = _Holder({"holder": holder, "agent_name": "sibling-bot"},
+                           role_people={"finance": {"emails": []}})
+        assignment_provider.register_provider(provider)
+        _role_gate(gate)
+        agent = f"fin-848-held-{holder}"
+        with pytest.raises(gate.svc.SkillGateRefused) as info:
+            await _enforce(gate, agent, "/pay-invoice 1", _agent_requester(gate.svc))
+        assert (info.value.status_code, info.value.code) == (422, "role_unassigned")
+        assert str(info.value) == sentence.format(agent=agent)
+        assert info.value.detail()["message"] == sentence.format(agent=agent)
+        assert "sibling-bot" not in str(info.value)
+        assert ("role_holder_for", agent, "finance") in provider.calls
+        assert gate.db.count_pending_gate_requests(agent) == 0
+
+    async def test_a_kind_gate_or_a_filled_role_never_asks_who_holds_the_seat(self, gate):
+        """A kind (`primary`, `approver`) is not a seat an agent can hold, and a
+        role people fill needs no wording: the holder read is not made."""
+        provider = _Holder({"holder": "self"}, role_people={"finance": {"emails": [DANA]}})
+        assignment_provider.register_provider(provider)
+        _role_gate(gate)
+        with pytest.raises(gate.svc.SkillApprovalRequired):
+            await _enforce(gate, "fin-848-held-filled", "/pay-invoice 1", _agent_requester(gate.svc))
+        _gated(gate, approver="approver")
+        with pytest.raises(gate.svc.SkillGateRefused) as info:
+            await _enforce(gate, "fin-848-held-kind", "/pay-invoice 1", _agent_requester(gate.svc))
+        assert info.value.code == "role_unassigned"
+        assert not [c for c in provider.calls if c[0] == "role_holder_for"]
 
     async def test_a_seated_person_cannot_self_approve_an_unfilled_role_either(self, gate):
         _seat(role_people={"finance": {"emails": []}})

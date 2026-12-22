@@ -403,6 +403,33 @@ def _can_open(agent_name: str, email: str) -> bool:
     return role_addressing.agent_reach(agent_name, email)
 
 
+def _unassigned_message(agent_name: str, role: str) -> str:
+    """The `role_unassigned` sentence for a gate whose approver names nobody.
+
+    A canon role an AGENT holds is not an empty seat, and an agent approves
+    nothing: the sentence then says an agent holds the seat and that a person
+    is needed, as the ask refusal does (`role_addressing`). Asked only for a
+    role id (a kind is not a seat an agent can hold), and only here, after the
+    people list came back empty. The provider's answer carries no agent's
+    name, so the sentence names only the gated agent, as it always did."""
+    label = role_addressing.role_label(role)
+    tail = "so this gated request can't be approved."
+    role_id = role_addressing.parse_role_id(role)
+    if role_id:
+        from services import assignment_provider
+
+        holder = assignment_provider.resolve_role_holder(agent_name, role_id)
+        seat = "Ask the agent's owner to seat a person in the role."
+        if holder == assignment_provider.ROLE_HOLDER_SELF:
+            return (f"{agent_name} holds the {label} seat itself, and no person fills "
+                    f"that role for it, {tail} {seat}")
+        if holder == assignment_provider.ROLE_HOLDER_AGENT:
+            return (f"An agent holds the {label} seat, and no person fills that role "
+                    f"for {agent_name}, {tail} {seat}")
+    return (f"Nobody fills the {label} role for {agent_name}, {tail} "
+            "Ask the agent's owner to assign one.")
+
+
 def _approvers(agent_name: str, role: str) -> List[str]:
     """The casefolded emails `role` reaches on `agent_name`: the people it names
     who can open the agent (trinity-enterprise#881). Refuses when it reaches
@@ -420,11 +447,8 @@ def _approvers(agent_name: str, role: str) -> List[str]:
     outage clears by itself, so it must be one a room delivers again."""
     people = _resolved_people(agent_name, role)
     if not people:
-        raise SkillGateRefused(
-            422, "role_unassigned",
-            f"Nobody fills the {role_addressing.role_label(role)} role for {agent_name}, "
-            "so this gated request can't be approved. Ask the agent's owner to assign one.",
-            role=role)
+        raise SkillGateRefused(422, "role_unassigned", _unassigned_message(agent_name, role),
+                               role=role)
     reach = {p: _can_open(agent_name, p) for p in people}
     reachable = [p for p in people if reach[p]]
     if not reachable:
