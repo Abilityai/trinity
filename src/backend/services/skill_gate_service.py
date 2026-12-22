@@ -2251,8 +2251,15 @@ async def _dispatch_approved(record: Dict[str, Any], execution_id: str) -> str:
 # Telling the requester — mechanically, on every ending (AC5)
 # ---------------------------------------------------------------------------
 
+# trinity#5053: an approved run the executor had no slot for. Not a record
+# state: the record is `dispatched` and the run's own row says `queued`, so the
+# notices and the card read the row. One clause for every surface.
+QUEUED = "queued"
+_QUEUED_CLAUSE = "is queued and will run when a slot frees"
+
 _OUTCOME = {
     "approved": "was approved{by} and is running as execution {eid}",
+    QUEUED: "was approved{by} and " + _QUEUED_CLAUSE + " (execution {eid})",
     "denied": "was rejected{by}; nothing was run{reason}",
     "expired": "expired before anyone decided; nothing was run",
     "cancelled": "was cancelled{by}; nothing was run",
@@ -2413,6 +2420,7 @@ async def _report_correction(execution_id: str) -> Optional[str]:
 # … was approv…", so "is running" and "finished" read identically until opened.
 _HEADLINE = {
     "approved": "Approved, now running",
+    QUEUED: "Approved, queued",
     "succeeded": "Finished successfully",
     "failed": "Failed",
     "denied": "Rejected",
@@ -2460,6 +2468,19 @@ def outcome_text(record: Dict[str, Any], outcome: str, *, decider: Optional[str]
             f"on {record['agent_name']} {body}.{tail}")
 
 
+def _is_queued(execution_id: Optional[str]) -> bool:
+    """Whether the approved run is still waiting for a slot. A failed read says
+    no: it must never cost the requester the notice."""
+    if not execution_id:
+        return False
+    try:
+        row = db.get_execution_gate_state(execution_id)
+    except Exception:  # noqa: BLE001
+        logger.warning("[SkillGate] could not read the state of run %s", execution_id, exc_info=True)
+        return False
+    return bool(row) and row[1] == TaskExecutionStatus.QUEUED
+
+
 def request_status(request_id: str, agent_name: str) -> Dict[str, Optional[str]]:
     """Where a request stands, for the conversation it was made in
     (trinity#3526): `pending` with no text while it waits, else the outcome and
@@ -2493,8 +2514,11 @@ def request_status(request_id: str, agent_name: str) -> Dict[str, Optional[str]]
             logger.warning("[SkillGate] could not read the run of %s", request_id, exc_info=True)
             execution = None
         detail, headline = _completion_parts(detail, execution)
+    shown = outcome
+    if outcome == "approved" and _is_queued(record.get("dispatched_execution_id")):
+        shown = QUEUED
     return {"request_id": request_id, "state": outcome, "text": outcome_text(
-        record, outcome, execution_id=record.get("dispatched_execution_id"),
+        record, shown, execution_id=record.get("dispatched_execution_id"),
         detail=detail, for_person=True, reason=reason, headline=headline)}
 
 
@@ -2628,6 +2652,7 @@ def _spawn_chat_post(record: Mapping[str, Any], chat: Mapping[str, Optional[str]
 # identity only (`shared_sessions.service.gate_decider`, security §26.12).
 _ROOM_OUTCOME = {
     "approved": ("Approved", "was approved{by}; {agent} will run it now"),
+    QUEUED: ("Approved", "was approved{by} and " + _QUEUED_CLAUSE),
     "denied": ("Rejected", "was rejected{by}; nothing was run"),
     "expired": ("Expired", "expired before anyone decided; nothing was run"),
     "cancelled": ("Cancelled", "was cancelled{by}; nothing was run"),
@@ -2657,6 +2682,7 @@ def room_outcome_text(record: Mapping[str, Any], outcome: str, *, decider: Optio
 # the rest is the room's own wording (`_ROOM_OUTCOME`), decider included.
 _AGENT_ROOM_OUTCOME = {
     "approved": ("Approved", "was approved{by} and is running now"),
+    QUEUED: ("Approved", "was approved{by} and " + _QUEUED_CLAUSE),
     "denied": ("Rejected", "was rejected{by}; nothing was run"),
     "expired": ("Expired", "expired before anyone decided; nothing was run"),
     "cancelled": ("Cancelled", "was cancelled{by}; nothing was run"),
@@ -2892,7 +2918,8 @@ def card_view(item: Mapping[str, Any], *, viewer_email: Optional[str] = None,
         # owner or an admin) or `seat` (a seated decider's own turn); None
         # when this viewer's Approve replays the request as its requester.
         "runs_as_reach": runs_as_reach,
-        "state": record.get("state"),
+        "state": (QUEUED if record.get("state") == "dispatched"
+                  and _is_queued(record.get("dispatched_execution_id")) else record.get("state")),
         "execution_id": _openable_run(run_viewer, record["agent_name"],
                                       record.get("dispatched_execution_id")),
         "waiting_on": [_person_label(p) for p in people] if name_approvers else [],
@@ -2977,7 +3004,9 @@ async def _notify(record: Dict[str, Any], outcome: str, *, decider: Optional[str
     if not db.mark_gate_request_notified(record["request_id"]):
         return
     await _audit_outcome(record, outcome, decider=decider, execution_id=execution_id)
-    text = outcome_text(record, outcome, decider=_decider_label(record, decider),
+    # trinity#5053: the words only; delivery and audit stay `approved`.
+    shown = QUEUED if outcome == "approved" and _is_queued(execution_id) else outcome
+    text = outcome_text(record, shown, decider=_decider_label(record, decider),
                         execution_id=execution_id, detail=detail, for_person=True, reason=reason)
     delivery = _record_delivery(record)
     asker = (record.get("requester_email") or "").strip().casefold() \
@@ -2992,23 +3021,23 @@ async def _notify(record: Dict[str, Any], outcome: str, *, decider: Optional[str
             # in that room on the room's wording — never the reason or an id —
             # and the room reads one line of its own.
             await _wake_requester_agent(record, outcome_text(
-                record, outcome, execution_id=execution_id, detail=detail, reason=reason),
+                record, shown, execution_id=execution_id, detail=detail, reason=reason),
                 to_chat=outcome != "approved",
                 room_text=lambda room_id: room_outcome_text(
-                    record, outcome, decider=_room_decider(room_id, decider)),
+                    record, shown, decider=_room_decider(room_id, decider)),
                 room_line=lambda room_id: agent_room_outcome_text(
-                    record, outcome, decider=_room_decider(room_id, decider)))
+                    record, shown, decider=_room_decider(room_id, decider)))
         elif delivery == OUTCOME_DELIVERY_ROOM:
             from shared_sessions import service as rooms
             room_id = _record_room(record)
             rooms.post_gate_line(room_id, room_outcome_text(
-                record, outcome, decider=_room_decider(room_id, decider)))
+                record, shown, decider=_room_decider(room_id, decider)))
         elif delivery == OUTCOME_DELIVERY_CHANNEL:
             # trinity#4977: one post in the Slack/Telegram chat it came from, on
             # the room's wording — a chat has no seats, so the decider is never
             # named, and never the reason or an execution id.
             _spawn_chat_post(record, _record_channel(record), room_outcome_text(
-                record, outcome, decider=APPROVER_LABEL if decider else None))
+                record, shown, decider=APPROVER_LABEL if decider else None))
         elif asker and not (decided_own and outcome in _SELF_EVIDENT_OUTCOMES):
             _note_to_person(record, record["requester_email"], outcome, text)
         if notify_decider and decider and not decided_own:   # one notice per person

@@ -160,6 +160,7 @@ describe('the card itself', () => {
 
   it.each([
     ['dispatched', 'Approved', true],
+    ['queued', 'Approved', true],
     ['succeeded', 'Ran', true],
     ['failed', 'Ran', true],
     ['denied', 'Rejected', false],

@@ -147,7 +147,7 @@ When the owner marks a skill on an agent **Requires approval** (see [Skills and 
 
 **The approver asking for it.** When the approver themselves asks — signed in, or with their own `user` key — the skill runs at once and is marked *Ran without approval*. A Workspace session that a trusted backend opened on someone's behalf (a delegate session) does not count: its gated requests wait for approval like anyone else's.
 
-**What the requester hears.** Notices lead with the outcome in a few words — *Approved, now running*, *Finished successfully*, *Failed*, *Cancelled*, *Rejected*, *Expired*, *Not run* or *Not confirmed* — so they read apart even when clipped to two lines.
+**What the requester hears.** Notices lead with the outcome in a few words — *Approved, now running*, *Approved, queued* (the agent had no free slot), *Finished successfully*, *Failed*, *Cancelled*, *Rejected*, *Expired*, *Not run* or *Not confirmed* — so they read apart even when clipped to two lines.
 
 - **An agent** that asked through MCP (`chat_with_agent`, a fan-out) reads `pending_approval` with the request id and is told not to retry. It then gets a platform task (trigger `skill_gate`) when the request is decided, and a second one when an approved run ends, naming the execution, its status and a short quote of the run's reply or error (at most 1,000 characters, marked as the run's output). The quote shows whether a run that ended "successful" actually did the work.
 - **A person** gets the same two notices in their Workspace **Inbox**. A person who decided their own request is not told of that decision. A rejection's notice, to an agent or a person, ends with the approver's reason when one was given (*Reason given: “…”*).
