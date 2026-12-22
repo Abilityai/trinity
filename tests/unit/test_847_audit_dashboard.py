@@ -18,102 +18,37 @@ e2e suite, not here.
 
 from __future__ import annotations
 
-import importlib.util
 import inspect
-import sqlite3
-import sys
 from pathlib import Path
 
 import pytest
+from db_harness import db_backend, run  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
 _BACKEND = Path(__file__).resolve().parent.parent.parent / "src" / "backend"
 
 
-def _load(monkeypatch, name: str, path: Path):
-    """Load a module from `path` and route its sys.modules insert through
-    monkeypatch so the sys-modules-pollution lint doesn't flag this file."""
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, name, module)
-    spec.loader.exec_module(module)
-    return module
-
-
-_AUDIT_LOG_DDL = """
-CREATE TABLE audit_log (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    event_id TEXT UNIQUE NOT NULL,
-    event_type TEXT NOT NULL,
-    event_action TEXT NOT NULL,
-    actor_type TEXT NOT NULL,
-    actor_id TEXT,
-    actor_email TEXT,
-    actor_ip TEXT,
-    mcp_key_id TEXT,
-    mcp_key_name TEXT,
-    mcp_scope TEXT,
-    target_type TEXT,
-    target_id TEXT,
-    timestamp TEXT NOT NULL,
-    details TEXT,
-    request_id TEXT,
-    source TEXT NOT NULL,
-    endpoint TEXT,
-    previous_hash TEXT,
-    entry_hash TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-)
-"""
-
-
 @pytest.fixture
-def audit_ops(tmp_path, monkeypatch):
-    """Build a tmp DB with a fresh audit_log table; return PlatformAuditOperations."""
-    db_path = tmp_path / "trinity.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_path))
+def audit_ops(db_backend):
+    """A fresh schema (empty audit_log); return PlatformAuditOperations."""
+    from db.audit import PlatformAuditOperations
+    return PlatformAuditOperations()
 
-    conn = sqlite3.connect(str(db_path))
-    conn.row_factory = sqlite3.Row
-    conn.executescript(_AUDIT_LOG_DDL)
-    conn.commit()
-    conn.close()
 
-    # Force-reload db/connection.py so it picks up the new TRINITY_DB_PATH.
-    monkeypatch.delitem(sys.modules, "_audashb_db_connection", raising=False)
-    _load(monkeypatch, "_audashb_db_connection", _BACKEND / "db" / "connection.py")
-
-    db_pkg = type(sys)("db")
-    db_pkg.__path__ = [str(_BACKEND / "db")]
-    monkeypatch.setitem(sys.modules, "db", db_pkg)
-    monkeypatch.setitem(
-        sys.modules, "db.connection", sys.modules["_audashb_db_connection"]
-    )
-
-    audit_mod = _load(monkeypatch, "db.audit", _BACKEND / "db" / "audit.py")
-    return audit_mod.PlatformAuditOperations()
+_INSERT = (
+    "INSERT INTO audit_log (event_id, event_type, event_action, actor_type, "
+    "timestamp, source, created_at) VALUES (:id, :et, 'noop', :at, :ts, 'api', :ts)"
+)
 
 
 def _insert(
-    db_path: Path,
     *,
     event_id: str,
     event_type: str = "test",
     actor_type: str = "system",
 ) -> None:
-    conn = sqlite3.connect(str(db_path))
-    conn.execute(
-        """
-        INSERT INTO audit_log
-            (event_id, event_type, event_action, actor_type,
-             timestamp, source)
-        VALUES (?, ?, ?, ?, datetime('now'), 'api')
-        """,
-        (event_id, event_type, "noop", actor_type),
-    )
-    conn.commit()
-    conn.close()
+    run(_INSERT, id=event_id, et=event_type, at=actor_type, ts="2026-01-01T00:00:00Z")
 
 
 # ---------------------------------------------------------------------------
@@ -127,15 +62,13 @@ def test_distinct_event_types_empty_table_returns_empty_list(audit_ops):
     assert result == []
 
 
-def test_distinct_event_types_returns_sorted_unique_list(audit_ops, tmp_path):
-    db_path = tmp_path / "trinity.db"
-
+def test_distinct_event_types_returns_sorted_unique_list(audit_ops):
     # Seed in non-sorted order with duplicates.
-    _insert(db_path, event_id="e1", event_type="agent_lifecycle")
-    _insert(db_path, event_id="e2", event_type="authentication")
-    _insert(db_path, event_id="e3", event_type="agent_lifecycle")  # dup
-    _insert(db_path, event_id="e4", event_type="credentials")
-    _insert(db_path, event_id="e5", event_type="authentication")  # dup
+    _insert(event_id="e1", event_type="agent_lifecycle")
+    _insert(event_id="e2", event_type="authentication")
+    _insert(event_id="e3", event_type="agent_lifecycle")  # dup
+    _insert(event_id="e4", event_type="credentials")
+    _insert(event_id="e5", event_type="authentication")  # dup
 
     result = audit_ops.get_distinct_event_types()
 
@@ -156,14 +89,12 @@ def test_distinct_actor_types_empty_table_returns_empty_list(audit_ops):
     assert result == []
 
 
-def test_distinct_actor_types_returns_sorted_unique_list(audit_ops, tmp_path):
-    db_path = tmp_path / "trinity.db"
-
-    _insert(db_path, event_id="a1", actor_type="user")
-    _insert(db_path, event_id="a2", actor_type="agent")
-    _insert(db_path, event_id="a3", actor_type="mcp_client")
-    _insert(db_path, event_id="a4", actor_type="user")  # dup
-    _insert(db_path, event_id="a5", actor_type="system")
+def test_distinct_actor_types_returns_sorted_unique_list(audit_ops):
+    _insert(event_id="a1", actor_type="user")
+    _insert(event_id="a2", actor_type="agent")
+    _insert(event_id="a3", actor_type="mcp_client")
+    _insert(event_id="a4", actor_type="user")  # dup
+    _insert(event_id="a5", actor_type="system")
 
     result = audit_ops.get_distinct_actor_types()
 
@@ -270,7 +201,6 @@ def test_heatmap_endpoint_registered_before_catch_all():
 
 
 def _insert_at(
-    db_path: Path,
     *,
     event_id: str,
     timestamp: str,
@@ -278,33 +208,21 @@ def _insert_at(
     actor_type: str = "system",
 ) -> None:
     """Insert an audit row with an explicit timestamp (heatmap fixtures)."""
-    conn = sqlite3.connect(str(db_path))
-    conn.execute(
-        """
-        INSERT INTO audit_log
-            (event_id, event_type, event_action, actor_type, timestamp, source)
-        VALUES (?, ?, ?, ?, ?, 'api')
-        """,
-        (event_id, event_type, "noop", actor_type, timestamp),
-    )
-    conn.commit()
-    conn.close()
+    run(_INSERT, id=event_id, et=event_type, at=actor_type, ts=timestamp)
 
 
-def test_heatmap_buckets_by_dow_and_hour(audit_ops, tmp_path):
-    """SQLite strftime buckets the audit_log timestamps into a 7×24 grid.
+def test_heatmap_buckets_by_dow_and_hour(audit_ops):
+    """The audit_log timestamps bucket into a 7×24 grid.
 
     Seeded rows pick known ISO timestamps so the test is independent of
     "now". 2026-05-25 was a Monday (dow=1); 2026-05-24 was a Sunday
     (dow=0). Each row's hour-of-day is the second strftime axis.
     """
-    db_path = tmp_path / "trinity.db"
-
     # Monday 09:00 UTC × 2, Monday 14:00 UTC × 1, Sunday 23:00 UTC × 1.
-    _insert_at(db_path, event_id="m1", timestamp="2026-05-25T09:15:00Z")
-    _insert_at(db_path, event_id="m2", timestamp="2026-05-25T09:45:00Z")
-    _insert_at(db_path, event_id="m3", timestamp="2026-05-25T14:02:00Z")
-    _insert_at(db_path, event_id="s1", timestamp="2026-05-24T23:59:00Z")
+    _insert_at(event_id="m1", timestamp="2026-05-25T09:15:00Z")
+    _insert_at(event_id="m2", timestamp="2026-05-25T09:45:00Z")
+    _insert_at(event_id="m3", timestamp="2026-05-25T14:02:00Z")
+    _insert_at(event_id="s1", timestamp="2026-05-24T23:59:00Z")
 
     result = audit_ops.get_audit_heatmap()
 
@@ -316,27 +234,22 @@ def test_heatmap_buckets_by_dow_and_hour(audit_ops, tmp_path):
     assert cells[(0, 23)] == 1  # Sunday 23:00
 
 
-def test_heatmap_honors_time_and_event_type_filter(audit_ops, tmp_path):
+def test_heatmap_honors_time_and_event_type_filter(audit_ops):
     """Time-window and event_type filters narrow the heatmap aggregation —
     must match the table view's filter semantics so the dashboard stays
     coherent when a user drills down by clicking a stats tile.
     """
-    db_path = tmp_path / "trinity.db"
-
     _insert_at(
-        db_path,
         event_id="a1",
         timestamp="2026-05-25T09:00:00Z",
         event_type="agent_lifecycle",
     )
     _insert_at(
-        db_path,
         event_id="a2",
         timestamp="2026-05-25T10:00:00Z",
         event_type="authentication",
     )
     _insert_at(
-        db_path,
         event_id="a3",
         timestamp="2026-05-26T11:00:00Z",
         event_type="agent_lifecycle",
@@ -399,18 +312,16 @@ def test_calendar_endpoint_registered_before_catch_all():
     )
 
 
-def test_calendar_buckets_per_day(audit_ops, tmp_path):
+def test_calendar_buckets_per_day(audit_ops):
     """Per-day GROUP BY collapses same-date timestamps into one cell.
 
     Three rows on 2026-05-25 + one row on 2026-05-26 → two days with
     counts 3 and 1, ordered ascending by date.
     """
-    db_path = tmp_path / "trinity.db"
-
-    _insert_at(db_path, event_id="d1", timestamp="2026-05-25T01:00:00Z")
-    _insert_at(db_path, event_id="d2", timestamp="2026-05-25T09:00:00Z")
-    _insert_at(db_path, event_id="d3", timestamp="2026-05-25T23:00:00Z")
-    _insert_at(db_path, event_id="d4", timestamp="2026-05-26T11:00:00Z")
+    _insert_at(event_id="d1", timestamp="2026-05-25T01:00:00Z")
+    _insert_at(event_id="d2", timestamp="2026-05-25T09:00:00Z")
+    _insert_at(event_id="d3", timestamp="2026-05-25T23:00:00Z")
+    _insert_at(event_id="d4", timestamp="2026-05-26T11:00:00Z")
 
     result = audit_ops.get_audit_calendar()
 
@@ -422,26 +333,21 @@ def test_calendar_buckets_per_day(audit_ops, tmp_path):
     ]
 
 
-def test_calendar_honors_time_and_event_type_filters(audit_ops, tmp_path):
+def test_calendar_honors_time_and_event_type_filters(audit_ops):
     """Filters narrow the per-day aggregation the same way the dow×hour
     heatmap does — keeps the two visualizations coherent under drill-down.
     """
-    db_path = tmp_path / "trinity.db"
-
     _insert_at(
-        db_path,
         event_id="f1",
         timestamp="2026-05-25T09:00:00Z",
         event_type="agent_lifecycle",
     )
     _insert_at(
-        db_path,
         event_id="f2",
         timestamp="2026-05-26T09:00:00Z",
         event_type="authentication",
     )
     _insert_at(
-        db_path,
         event_id="f3",
         timestamp="2026-05-27T09:00:00Z",
         event_type="agent_lifecycle",

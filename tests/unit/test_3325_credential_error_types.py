@@ -16,7 +16,8 @@ Pins:
 * ``main.py`` registers the handler, so the router-only harness below cannot
   pass while production lacks it.
 
-No DB writes reach a row (the write is refused before it), no network, no Docker.
+The route test reads a fresh PostgreSQL schema (`db_backend`); no DB writes
+reach a row (the write is refused before it), no network, no Docker.
 """
 from __future__ import annotations
 
@@ -39,6 +40,7 @@ from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 import routers.settings as sr  # noqa: E402
+from db_harness import db_backend  # noqa: E402,F401
 from dependencies import get_current_user  # noqa: E402
 from error_handlers import secret_setting_value_error  # noqa: E402
 from services.secret_settings import (  # noqa: E402
@@ -136,7 +138,7 @@ def _put(client, method, path, body):
     pytest.param("POST", "/api/settings/slack/connect", {"app_token": _SECRET},
                  "slack_app_token", id="slack-connect-no-try"),
 ])
-def test_route_answers_a_value_free_422(key, caplog, method, path, body, setting):
+def test_route_answers_a_value_free_422(db_backend, key, caplog, method, path, body, setting):
     caplog.set_level(logging.DEBUG)
     r = _put(_client(), method, path, body)
     assert r.status_code == 422, r.text

@@ -14,12 +14,12 @@ stage runs) so a seeded *naive* row comes back UTC-normalized:
 """
 from __future__ import annotations
 
-import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 
 _BACKEND = Path(__file__).resolve().parent.parent.parent / "src" / "backend"
@@ -65,100 +65,25 @@ def _assert_utc_normalized(value: str):
     assert parsed == INSTANT
 
 
-def _make_exec_schema(conn: sqlite3.Connection) -> None:
-    conn.execute(
-        """
-        CREATE TABLE schedule_executions (
-            id TEXT PRIMARY KEY,
-            schedule_id TEXT NOT NULL,
-            agent_name TEXT NOT NULL,
-            status TEXT NOT NULL,
-            started_at TEXT NOT NULL,
-            completed_at TEXT,
-            duration_ms INTEGER,
-            message TEXT NOT NULL DEFAULT '',
-            response TEXT,
-            error TEXT,
-            triggered_by TEXT NOT NULL DEFAULT 'schedule',
-            context_used INTEGER,
-            context_max INTEGER,
-            cost REAL,
-            tool_calls TEXT,
-            execution_log TEXT,
-            claude_session_id TEXT,
-            source_user_id INTEGER,
-            source_user_email TEXT,
-            source_agent_name TEXT,
-            source_mcp_key_id TEXT,
-            source_mcp_key_name TEXT,
-            model_used TEXT,
-            fan_out_id TEXT,
-            business_status TEXT,
-            validation_execution_id TEXT,
-            turn_integrity TEXT,
-            queued_at TEXT,
-            lease_expires_at TEXT,
-            source_channel TEXT,
-            source_channel_chat_id TEXT,
-            loop_id TEXT
-        )
-        """
-    )
-    conn.execute(
-        """
-        CREATE TABLE agent_schedules (
-            id TEXT PRIMARY KEY,
-            agent_name TEXT NOT NULL,
-            name TEXT NOT NULL,
-            cron_expression TEXT NOT NULL,
-            message TEXT NOT NULL,
-            enabled INTEGER DEFAULT 1,
-            created_at TEXT NOT NULL,
-            deleted_at TEXT
-        )
-        """
-    )
-    conn.execute(
-        """
-        CREATE TABLE users (
-            id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL,
-            password_hash TEXT, role TEXT DEFAULT 'user',
-            auth0_sub TEXT, name TEXT, picture TEXT, email TEXT,
-            created_at TEXT, updated_at TEXT, last_login TEXT
-        )
-        """
-    )
-    conn.execute("INSERT INTO users(id, username, role) VALUES (1, 'owner', 'user')")
-
-
 @pytest.fixture
-def tmp_db(tmp_path, monkeypatch):
-    db_path = tmp_path / "trinity.db"
-    conn = sqlite3.connect(str(db_path))
-    _make_exec_schema(conn)
-    # One execution row with a NAIVE started_at + completed_at (the bug shape).
-    conn.execute(
-        "INSERT INTO schedule_executions(id, schedule_id, agent_name, status, "
-        "started_at, completed_at, queued_at, duration_ms, message, triggered_by) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?)",
-        ("e1", "s1", "agent-1", "success", NAIVE, NAIVE, NAIVE, 100, "m", "schedule"),
-    )
-    # A schedule + its most-recent run (drives last_run_at in the summary).
-    conn.execute(
-        "INSERT INTO agent_schedules(id, agent_name, name, cron_expression, message, "
-        "enabled, created_at) VALUES (?,?,?,?,?,?,?)",
-        ("s1", "agent-1", "S", "*/5 * * * *", "/do-it", 1, NAIVE),
-    )
-    conn.commit()
-    conn.close()
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_path))
-    monkeypatch.delitem(sys.modules, "db.connection", raising=False)
-    try:
-        import db.connection as connection_mod
-    except ImportError:
-        pytest.skip("backend venv required")
-    monkeypatch.setattr(connection_mod, "DB_PATH", str(db_path))
-    return str(db_path)
+def tmp_db(db_backend):
+    from sqlalchemy import text
+    from db.engine import get_engine
+
+    with get_engine().begin() as conn:
+        conn.execute(text("INSERT INTO users(id, username, role, created_at, updated_at) VALUES (1, 'owner', 'user', 't', 't')"))
+        # One execution row with a NAIVE started_at + completed_at (the bug shape).
+        conn.execute(text(
+            "INSERT INTO schedule_executions(id, schedule_id, agent_name, status, "
+            "started_at, completed_at, queued_at, duration_ms, message, triggered_by) "
+            "VALUES ('e1', 's1', 'agent-1', 'success', :n, :n, :n, 100, 'm', 'schedule')"
+        ), {"n": NAIVE})
+        # A schedule + its most-recent run (drives last_run_at in the summary).
+        conn.execute(text(
+            "INSERT INTO agent_schedules(id, agent_name, name, cron_expression, message, "
+            "enabled, owner_id, created_at, updated_at) "
+            "VALUES ('s1', 'agent-1', 'S', '*/5 * * * *', '/do-it', 1, 1, :n, :n)"
+        ), {"n": NAIVE})
 
 
 @pytest.fixture

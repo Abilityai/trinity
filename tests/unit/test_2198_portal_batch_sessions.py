@@ -26,7 +26,7 @@ OWNS (ent#357), an external client must see exactly what was shared with them.
 precisely why this test asserts it in both directions rather than inheriting
 that function's shape.
 
-Runs against a throwaway sqlite carrying the real table, so the expanding
+Runs against the PostgreSQL test harness carrying the real table, so the expanding
 bindparam and the ORDER BY are the code under test rather than a mock of them.
 """
 from __future__ import annotations
@@ -34,6 +34,7 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
@@ -42,16 +43,9 @@ BOB = "bob@example.com"
 
 
 @pytest.fixture()
-def portal_db(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-batch-sessions.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
+def portal_db(db_backend):
     from db.engine import get_engine
-    from db.tables import metadata as oss_metadata, enterprise_portal_sessions
-    oss_metadata.create_all(get_engine(), tables=[enterprise_portal_sessions])
+
     yield get_engine()
 
 

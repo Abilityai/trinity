@@ -21,7 +21,7 @@ obvious build gets wrong:
   * **The read side is a parameter of the principal.** A platform user reads
     every canvas audience in the Workspace; a client stays `roster`.
 
-Runs the persistence tests against a throwaway sqlite carrying the real
+Runs the persistence tests against the test database's real
 `enterprise_portal_messages` / `enterprise_portal_sessions` tables (with the
 new columns), so the invariant under test is the schema's own.
 """
@@ -34,6 +34,8 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+
+from db_harness import db_backend  # noqa: E402,F401
 
 pytestmark = pytest.mark.unit
 
@@ -52,24 +54,13 @@ def _run(coro):
 
 
 # ---------------------------------------------------------------------------
-# Harness — the real portal tables on a throwaway sqlite (ent#523's pattern)
+# Harness — the real portal tables on the test database (ent#523's pattern)
 # ---------------------------------------------------------------------------
 
 @pytest.fixture()
-def portal_db(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-ent534.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
+def portal_db(db_backend):  # noqa: F811
     from db.engine import get_engine
-    from db.tables import (
-        metadata as oss_metadata,
-        enterprise_portal_messages,
-        enterprise_portal_sessions,
-    )
-    engine = get_engine()
-    oss_metadata.create_all(engine, tables=[enterprise_portal_messages, enterprise_portal_sessions])
-    yield engine
+    yield get_engine()
 
 
 class _Session(types.SimpleNamespace):

@@ -31,6 +31,8 @@ import pytest
 from services import agent_model_seed, model_catalog
 from services import settings_service as ss
 
+from db_harness import db_backend  # noqa: F401
+
 pytestmark = pytest.mark.unit
 
 OPUS = "claude-opus-5-5"
@@ -39,18 +41,10 @@ CURRENT_CLI = "2.1.322"
 
 
 @pytest.fixture()
-def ops(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-4922.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-    from db.engine import get_engine
-    from db.tables import agent_ownership, metadata
-    metadata.create_all(get_engine(), tables=[agent_ownership])
-    from sqlalchemy import insert
-    with get_engine().begin() as conn:
-        for name in ("fresh", "existing"):
-            conn.execute(insert(agent_ownership).values(agent_name=name, owner_id=1))
+def ops(db_backend):
+    from db_harness import seed_agent
+    for name in ("fresh", "existing"):
+        seed_agent(name, owner_id=1)
     from db.agents import AgentOperations
     return AgentOperations.__new__(AgentOperations)
 

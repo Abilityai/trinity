@@ -7,38 +7,27 @@ page they received had already dropped the asks that had waited longest.
 
 Pending now sorts oldest first (`created_at` ascending), so the cap cuts the
 newest. Ended rows keep their order (#627 AC6): newest-ended first, after every
-pending row. Real SQLite, ages set explicitly.
+pending row. Real database, ages set explicitly.
 """
 from __future__ import annotations
 
-import sqlite3
-
 import pytest
+
+from db_harness import db_backend, run  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
 
 @pytest.fixture()
-def queue(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-3679.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-    from db.schema import init_schema
-    raw = sqlite3.connect(db_file)
-    init_schema(raw.cursor(), raw)
-    raw.commit()
-    raw.close()
-
+def queue(db_backend):  # noqa: F811
     from database import db
 
     def seed(req_id, created, priority="medium", ended=None):
         item_id = db.create_operator_queue_item("scout", {"id": req_id, "title": "t", "question": "q", "priority": priority})
-        with sqlite3.connect(db_file) as c:
-            c.execute("UPDATE operator_queue SET created_at=? WHERE id=?", (created, item_id))
-            if ended:
-                c.execute("UPDATE operator_queue SET status='responded', responded_at=?, disposed_at=? WHERE id=?",
-                          (ended, ended, item_id))
+        run("UPDATE operator_queue SET created_at = :c WHERE id = :i", c=created, i=item_id)
+        if ended:
+            run("UPDATE operator_queue SET status = 'responded', responded_at = :e, disposed_at = :e "
+                "WHERE id = :i", e=ended, i=item_id)
         return item_id
 
     return db, seed

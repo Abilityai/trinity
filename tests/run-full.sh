@@ -28,7 +28,7 @@
 # Usage:
 #   tests/run-full.sh                 # everything
 #   tests/run-full.sh --tier unit     # one tier (repeatable)
-#   tests/run-full.sh --no-pg         # skip the disposable-Postgres tier
+#   tests/run-full.sh --no-pg         # use TEST_POSTGRES_URL instead of a disposable PostgreSQL
 #   tests/run-full.sh -k pattern      # extra args are passed to pytest
 
 set -uo pipefail   # deliberately NOT -e: see the tier loop below.
@@ -59,7 +59,7 @@ RECORDED=" "        # " name name " — every row name that reached record()
 # (`--tier`, `--no-pg`); anything else is a tier the control flow never
 # reached, and that FAILS the run. Add a tier here when you add a `run_tier`
 # line — `tests/unit/test_2080_harness_contract.py` fails if the two drift.
-DECLARED_TIERS=(unit integration git-sync security scheduler agent-server journeys api standalone postgres)
+DECLARED_TIERS=(unit integration git-sync security scheduler agent-server journeys api standalone)
 
 # Anything that ends the script before the summary is an ABORT, and an abort
 # must be loud: it names the tiers it left unrun and exits non-zero even if
@@ -213,6 +213,39 @@ run_tier() {  # name timeout_s paths...
     esac
 }
 
+# ---------------------------------------------------------------------------
+# PostgreSQL for the unit tier (#4175)
+# ---------------------------------------------------------------------------
+# The unit tier runs on PostgreSQL only: tests/unit/conftest.py creates each
+# test process's databases on the server TEST_POSTGRES_URL names. Without
+# --no-pg this starts a disposable postgres:16-alpine and points the variable
+# at it; with --no-pg the caller's TEST_POSTGRES_URL is used.
+if [ "$RUN_PG" = 1 ]; then
+    log "postgres (disposable container for the unit tier)"
+    PG_PORT="${TRINITY_TEST_PG_PORT:-55433}"
+    # Reap a container leaked by an earlier run that was killed before its trap
+    # fired. Matched by LABEL, so it only removes containers this script created.
+    leaked="$(docker ps -aq --filter label=trinity-tests-pg=1 2>/dev/null)"
+    if [ -n "$leaked" ]; then
+        note "removing leaked postgres container(s) from an earlier run"
+        docker rm -f $leaked >/dev/null 2>&1 || true
+    fi
+    # PG_NAME is global: the EXIT trap (on_exit) removes the container.
+    _pg_name="trinity-tests-pg-${TIMESTAMP}"
+    if docker run -d --rm --name "$_pg_name" --label trinity-tests-pg=1 \
+            -e POSTGRES_PASSWORD=trinity_test -e POSTGRES_DB=trinity_test \
+            -p "${PG_PORT}:5432" postgres:16-alpine >/dev/null 2>"${LOG_DIR}/pg.log"; then
+        PG_NAME="$_pg_name"
+        for _ in $(seq 1 30); do
+            docker exec "$PG_NAME" pg_isready -U postgres -q 2>/dev/null && break
+            sleep 1
+        done
+        export TEST_POSTGRES_URL="postgresql://postgres:trinity_test@localhost:${PG_PORT}/trinity_test"
+    else
+        note "could not start postgres:16-alpine (see ${LOG_DIR}/pg.log); the unit tier will refuse to run"
+    fi
+fi
+
 # unit/ is its own invocation: it imports the backend's `utils` package, and a
 # separate process is the only way to keep that free of the live-backend
 # fixtures the root conftest installs.
@@ -283,74 +316,6 @@ if wants standalone; then
 fi
 
 # ---------------------------------------------------------------------------
-# Postgres / Alembic tier — a disposable container, locally, not just in CI
-# ---------------------------------------------------------------------------
-# The dual-track migration contract (Invariant #3) is the one thing a
-# SQLite-only run cannot exercise at all: on SQLite these tests skip with "no
-# PostgreSQL configured", which reads as green.
-if [ "$RUN_PG" = 1 ] && wants postgres; then
-    log "tier: postgres (disposable container + alembic upgrade head)"
-    PG_PORT="${TRINITY_TEST_PG_PORT:-55433}"
-    # Reap a container leaked by an earlier run that was killed before its trap
-    # fired (Ctrl-C, a `timeout`, a crashed shell). Without this the next run
-    # dies on "port is already allocated" and reports it as a Postgres failure —
-    # a harness artifact wearing a tier failure's clothes. Matched by LABEL, so
-    # it can only ever remove containers this script created.
-    leaked="$(docker ps -aq --filter label=trinity-tests-pg=1 2>/dev/null)"
-    if [ -n "$leaked" ]; then
-        note "removing leaked postgres container(s) from an earlier run"
-        docker rm -f $leaked >/dev/null 2>&1 || true
-    fi
-    # PG_NAME is global: the EXIT trap (on_exit) removes the container on any
-    # exit path, so it is set only once `docker run` has succeeded and cleared
-    # again once the tier has removed it itself.
-    _pg_name="trinity-tests-pg-${TIMESTAMP}"
-    if ! docker run -d --rm --name "$_pg_name" --label trinity-tests-pg=1 \
-            -e POSTGRES_PASSWORD=trinity_test -e POSTGRES_DB=trinity_test \
-            -p "${PG_PORT}:5432" postgres:16-alpine >/dev/null 2>"${LOG_DIR}/pg.log"; then
-        record postgres FAIL "could not start postgres:16-alpine (see ${LOG_DIR}/pg.log)"
-    else
-        PG_NAME="$_pg_name"
-        for _ in $(seq 1 30); do
-            docker exec "$PG_NAME" pg_isready -U postgres -q 2>/dev/null && break
-            sleep 1
-        done
-        # TWO variables, deliberately: the backend engine reads DATABASE_URL,
-        # while the PG-gated tests gate on TEST_POSTGRES_URL (db_harness). The
-        # first run of this tier exported only DATABASE_URL — alembic upgraded
-        # a real database and every PG test still skipped with "no PostgreSQL
-        # reachable", i.e. the tier passed while proving nothing. That is the
-        # exact shape of the problem #2080 is about, so it is worth the comment.
-        export DATABASE_URL="postgresql+psycopg2://postgres:trinity_test@localhost:${PG_PORT}/trinity_test"
-        export TEST_POSTGRES_URL="postgresql://postgres:trinity_test@localhost:${PG_PORT}/trinity_test"
-
-        note "alembic upgrade head"
-        # config.py raises at import without Redis credentials (#589), and
-        # revision 0041 imports `services` — which imports config — so the
-        # upgrade needs the same dummies pg-migrations.yml sets. Migrations
-        # never touch Redis. Scoped to this subshell: the pytest tier below
-        # gets its own via unit/conftest.py. Found the day the postgres tier
-        # first ran again (#2888) — it had been broken since 0041 landed, a
-        # week before the guard stopped the tier from running at all.
-        if (cd "${REPO_ROOT}/src/backend" \
-                && REDIS_URL="${REDIS_URL:-redis://test:test@localhost:6379}" \
-                   REDIS_PASSWORD="${REDIS_PASSWORD:-test}" \
-                   REDIS_BACKEND_PASSWORD="${REDIS_BACKEND_PASSWORD:-test}" \
-                   CREDENTIAL_ENCRYPTION_KEY="${CREDENTIAL_ENCRYPTION_KEY:-0000000000000000000000000000000000000000000000000000000000000000}" \
-                   python -m alembic upgrade head) \
-                >"${LOG_DIR}/alembic.log" 2>&1; then
-            run_tier postgres 600 unit/ -k "postgres or alembic or migration or dual_backend"
-        else
-            record postgres FAIL "alembic upgrade head failed (see ${LOG_DIR}/alembic.log)"
-            tail -15 "${LOG_DIR}/alembic.log" | sed 's/^/     /'
-        fi
-        unset DATABASE_URL TEST_POSTGRES_URL
-        docker rm -f "$PG_NAME" >/dev/null 2>&1 || true
-        PG_NAME=""
-    fi
-fi
-
-# ---------------------------------------------------------------------------
 # Skip audit — an unexplained skip is a failure, not a green
 # ---------------------------------------------------------------------------
 log "skip audit"
@@ -370,8 +335,6 @@ for _t in "${DECLARED_TIERS[@]}"; do
     case "$RECORDED" in *" ${_t} "*) continue ;; esac
     if ! wants "$_t"; then
         record_deselected "$_t" "deselected by --tier"
-    elif [ "$_t" = postgres ] && [ "$RUN_PG" = 0 ]; then
-        record_deselected postgres "deselected by --no-pg"
     else
         record "$_t" FAIL "tier NEVER RAN — the script did not reach it; not a full-suite result"
     fi
@@ -396,7 +359,7 @@ if [ "$PY_MISMATCH" = 1 ]; then
     echo "        (TRINITY_TEST_ALLOW_PY_MISMATCH=1) — not a clean full-suite result"
 fi
 if [ "$FAILED" = 0 ]; then
-    if [ ${#WANTED_TIERS[@]} -gt 0 ] || [ "$RUN_PG" = 0 ]; then
+    if [ ${#WANTED_TIERS[@]} -gt 0 ]; then
         # Green, but by request less than everything: say so on the verdict
         # line, so this run cannot be quoted as a full-suite result.
         echo "  RESULT: PASS (partial — see SKIP rows; not a full-suite result)"

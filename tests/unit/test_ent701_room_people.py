@@ -1,8 +1,8 @@
 """trinity-enterprise#701 — the edition-agnostic half of seating a second person.
 
 The seat itself (who may be seated, by whom) is the entitled module's. What
-every edition gets, and what this file pins over a real SQLite built from the
-platform's own DDL:
+every edition gets, and what this file pins over the harness PostgreSQL database
+built from the platform's own DDL:
 
 * a person's READ FLOOR (`visible_from_seq`): seated mid-conversation, they read
   from their join point unless the floor is moved (a backscroll grant);
@@ -21,6 +21,7 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
@@ -30,17 +31,9 @@ def _run(coro):
 
 
 @pytest.fixture()
-def rooms_db(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-ent701.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
+def rooms_db(db_backend, monkeypatch):
     from db.engine import get_engine
-    from db.tables import metadata as m, agent_ownership, users, schedule_executions
-    m.create_all(get_engine(), tables=[agent_ownership, users, schedule_executions])
-    from conftest import ensure_schema_tables
-    ensure_schema_tables("enterprise_rooms", "enterprise_room_participants", "enterprise_room_messages")
+    from db.tables import agent_ownership, users
 
     from sqlalchemy import insert
     with get_engine().begin() as conn:

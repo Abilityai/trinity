@@ -48,6 +48,7 @@ if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
 import pytest  # noqa: E402
+from db_harness import db_backend  # noqa: E402,F401
 from fastapi.routing import APIRoute  # noqa: E402
 
 try:
@@ -302,11 +303,7 @@ def test_the_bootstrap_helper_owns_no_ddl():
     assert "from db.schema import" in src
 
 
-def test_schema_helper_is_idempotent(tmp_path, monkeypatch):
-    monkeypatch.setenv("TRINITY_DB_PATH", str(tmp_path / "rooms.db"))
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(tmp_path / "rooms.db"))
-
+def test_schema_helper_is_idempotent(db_backend):
     from sqlalchemy import inspect as sa_inspect
 
     from conftest import ensure_schema_tables
@@ -361,9 +358,7 @@ def test_room_tables_are_registered_with_a_kind_predicate():
     assert messages.extra_filter == "sender_kind = 'agent'"
 
 
-def test_rename_rekeys_the_agent_participant_and_leaves_humans_alone(
-    tmp_path, monkeypatch
-):
+def test_rename_rekeys_the_agent_participant_and_leaves_humans_alone(db_backend):
     """The behaviour behind the registration above.
 
     The human rows are the point of the test, not padding: a workspace client
@@ -371,17 +366,11 @@ def test_rename_rekeys_the_agent_participant_and_leaves_humans_alone(
     the failure mode of an unscoped rename is that one of them silently becomes
     the new agent name.
     """
-    monkeypatch.setenv("TRINITY_DB_PATH", str(tmp_path / "rename.db"))
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(tmp_path / "rename.db"))
-
     from sqlalchemy import text
 
-    from conftest import ensure_schema_tables
     from db.agent_cleanup import cascade_rename
     from db.engine import get_engine
 
-    ensure_schema_tables("enterprise_rooms", "enterprise_room_participants", "enterprise_room_messages")
     engine = get_engine()
 
     with engine.begin() as conn:

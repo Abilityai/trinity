@@ -443,19 +443,18 @@ def test_the_root_conftest_accepts_a_marked_database():
 
 
 # ---------------------------------------------------------------------------
-# 6. db_harness: only a marked URL adds the backend; the reset refuses last
+# 6. db_harness: PostgreSQL only; an unmarked URL is refused before any change
 # ---------------------------------------------------------------------------
 
 
-def test_db_harness_adds_postgres_only_for_a_marked_url(clean_env):
+def test_db_harness_refuses_an_unmarked_url_before_cloning(clean_env):
     import db_harness
 
-    assert db_harness.available_backends() == ["sqlite"]
-    clean_env.setenv("TEST_POSTGRES_URL", _url("ent1130_test"))
-    assert db_harness.available_backends() == ["sqlite", "postgres"]
+    assert db_harness.available_backends() == ["postgres"]
     clean_env.setenv("TEST_POSTGRES_URL", _url("trinity"))
-    with pytest.raises(pytest.UsageError):
-        db_harness.available_backends()
+    with pytest.raises(pytest.UsageError) as exc:
+        db_harness._clone_from_template()
+    _assert_no_secret(str(exc.value))
 
 
 class _RecordingEngine:
@@ -520,7 +519,12 @@ _URL_ASSIGNMENT = re.compile(
 _CI_SOURCES = [
     (".github/workflows/schema-parity.yml", {"TEST_POSTGRES_URL"}),
     (".github/workflows/pg-migrations.yml", {"DATABASE_URL"}),
-    ("tests/run-full.sh", {"TEST_POSTGRES_URL", "DATABASE_URL"}),
+    # #4175: the unit tier's server; conftest derives each process's
+    # DATABASE_URL from it, so these name TEST_POSTGRES_URL only.
+    (".github/workflows/backend-unit-test.yml", {"TEST_POSTGRES_URL"}),
+    (".github/workflows/backend-unit-nightly.yml", {"TEST_POSTGRES_URL"}),
+    (".github/workflows/dev-nightly.yml", {"TEST_POSTGRES_URL"}),
+    ("tests/run-full.sh", {"TEST_POSTGRES_URL"}),
 ]
 
 
@@ -616,8 +620,16 @@ def test_the_pin_ignores_a_plain_read():
     )
 
 
+# The harness module that derives each process's own database URLs from the
+# one the run was given; it writes them into the environment by design.
+_SETS_PROCESS_URLS = _TESTS / "pg_test_target.py"
+
+
 def test_no_test_file_gives_a_postgres_url_variable_a_default():
-    files = [p for p in _TESTS.rglob("*.py") if p.resolve() != Path(__file__).resolve()]
+    files = [
+        p for p in _TESTS.rglob("*.py")
+        if p.resolve() not in {Path(__file__).resolve(), _SETS_PROCESS_URLS.resolve()}
+    ]
     assert len(files) > 1000
     offenders = {}
     for path in files:

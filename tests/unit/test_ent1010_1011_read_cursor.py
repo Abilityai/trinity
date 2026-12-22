@@ -17,8 +17,8 @@ cursor now lives in a row per identity space (``room:<participant kind>``). The
 legacy ``room`` row (which also carries the star) is read as the floor for both
 spaces until that space writes its own, so no viewer's count moves on upgrade.
 
-Runs against a throwaway sqlite carrying the real tables, so the SQL is the code
-under test.
+Runs against the harness database carrying the real tables, so the SQL is the
+code under test.
 """
 
 from __future__ import annotations
@@ -26,6 +26,8 @@ from __future__ import annotations
 import uuid
 
 import pytest
+
+from db_harness import db_backend  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
@@ -36,42 +38,9 @@ PLATFORM_READER = ("user", "alice")
 
 
 @pytest.fixture()
-def cursor_db(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-ent1010.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-
-    import db.connection as conn_mod
-
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
+def cursor_db(db_backend):
     from db.engine import get_engine
-    from db.tables import (
-        agent_reports,
-        enterprise_portal_chat_state,
-        enterprise_portal_messages,
-        enterprise_portal_sessions,
-        enterprise_room_messages,
-        enterprise_room_participants,
-        enterprise_rooms,
-        room_gate_holds,
-        schedule_executions,
-    )
-    from db.tables import metadata as oss_metadata
 
-    oss_metadata.create_all(
-        get_engine(),
-        tables=[
-            agent_reports,
-            enterprise_portal_chat_state,
-            enterprise_portal_messages,
-            enterprise_portal_sessions,
-            enterprise_rooms,
-            enterprise_room_participants,
-            enterprise_room_messages,
-            schedule_executions,
-            room_gate_holds,
-        ],
-    )
     yield get_engine()
 
 

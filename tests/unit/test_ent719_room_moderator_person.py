@@ -12,17 +12,13 @@ agent stays refused, as before (ent#220).
 Everything goes through the real rooms router and its real door,
 `get_room_principal`: signed platform JWTs, a real Workspace session token,
 and MCP keys whose row lookup is stubbed so the scope -> principal mapping in
-`resolve_platform_user_unfloored` runs for real. The room tables are real
-SQLite. Two principal shapes cannot be presented as a credential, so they are
+`resolve_platform_user_unfloored` runs for real. The room tables are real,
+in a fresh harness database (`db_backend`). Two principal shapes cannot be presented as a credential, so they are
 handed to the router through a dependency override of the door: a loopback
 principal carrying a vouched source agent, and a principal with no `mcp_scope`
 at all. A real, signed loopback JWT with no source agent goes through the real
 entry fence with no override. The Workspace cases use a real session token
 through the real door, but stub the portal's block check and roster lookup.
-
-The room tables come from their canonical DDL (`db.schema`), applied here
-rather than through a bare `from conftest import ...`, which binds whichever
-`conftest` module was imported last and so depends on test order.
 
 Sync throughout (`tests/unit/pytest.ini` runs pytest-asyncio in strict mode).
 """
@@ -35,6 +31,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from db_harness import db_backend  # noqa: F401
+
 pytestmark = pytest.mark.unit
 
 ADMIN_EMAIL = "admin@example.com"
@@ -46,53 +44,16 @@ OPS = ("close", "add", "remove")
 
 
 # --------------------------------------------------------------------------- #
-# Fixtures: real SQLite, the real router, real credentials
+# Fixtures: the real database, the real router, real credentials
 # --------------------------------------------------------------------------- #
 
 
-ROOM_TABLES = (
-    "enterprise_rooms",
-    "enterprise_room_participants",
-    "enterprise_room_messages",
-)
-
-
-def _seed(tmp_path, monkeypatch, users_rows, agents_rows) -> str:
-    """Fresh SQLite: the OSS tables the room ACL reads, plus the room tables,
-    seeded with `users_rows` (id, username, role, email) and `agents_rows`
-    (agent_name, owner_id)."""
-    db_file = tmp_path / "trinity-rooms.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-
-    import db.connection as conn_mod
-
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
+def _seed(users_rows, agents_rows) -> None:
+    """Seed the fresh harness database with `users_rows` (id, username, role,
+    email) and `agents_rows` (agent_name, owner_id)."""
     from db.engine import get_engine
-    from db.tables import (
-        agent_ownership,
-        agent_sharing,
-        operator_queue,
-        schedule_executions,
-        users,
-    )
-    from db.tables import metadata as m
-
-    m.create_all(
-        get_engine(),
-        tables=[agent_ownership, agent_sharing, operator_queue, users, schedule_executions],
-    )
-
-    from db.schema import INDEXES, TABLES
-    from sqlalchemy import insert, text
-
-    markers = tuple(f"{name}(" for name in ROOM_TABLES)
-    with get_engine().begin() as conn:
-        for name in ROOM_TABLES:
-            conn.execute(text(TABLES[name]))
-        for stmt in INDEXES:
-            if any(marker in stmt for marker in markers):
-                conn.execute(text(stmt))
+    from db.tables import agent_ownership, users
+    from sqlalchemy import insert
 
     with get_engine().begin() as conn:
         for user_id, username, role, email in users_rows:
@@ -112,28 +73,23 @@ def _seed(tmp_path, monkeypatch, users_rows, agents_rows) -> str:
                     agent_name=name, owner_id=owner_id, created_at="t"
                 )
             )
-    return str(db_file)
 
 
 @pytest.fixture()
-def rooms_db(tmp_path, monkeypatch):
+def rooms_db(db_backend):
     """`admin` (role admin) owns agent-a/b/c; `carol` (role creator) owns carol-a/b."""
     yield _seed(
-        tmp_path,
-        monkeypatch,
         [(1, "admin", "admin", ADMIN_EMAIL), (2, "carol", "creator", CAROL_EMAIL)],
         [("agent-a", 1), ("agent-b", 1), ("agent-c", 1), ("carol-a", 2), ("carol-b", 2)],
     )
 
 
 @pytest.fixture()
-def fresh_db(tmp_path, monkeypatch):
+def fresh_db(db_backend):
     """A fresh install: its one admin, who signs in with a password and so has
     no email, and the two agents that admin made. No other user, no share, no
     permission edge, no room."""
     yield _seed(
-        tmp_path,
-        monkeypatch,
         [(1, "admin", "admin", None)],
         [("agent-a", 1), ("agent-b", 1)],
     )
@@ -618,10 +574,8 @@ def _edge(source: str, target: str) -> None:
     """An `agent_permissions` edge, so the agent key can reach `target` (ent#629)."""
     from db.engine import get_engine
     from db.tables import agent_permissions
-    from db.tables import metadata as m
     from sqlalchemy import insert
 
-    m.create_all(get_engine(), tables=[agent_permissions])
     with get_engine().begin() as conn:
         conn.execute(insert(agent_permissions).values(
             source_agent=source, target_agent=target, created_at="t", created_by="admin"))

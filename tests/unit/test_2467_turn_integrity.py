@@ -28,6 +28,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 from unit._write_params import flat_kwargs
 
 _BACKEND = Path(__file__).resolve().parents[2] / "src" / "backend"
@@ -461,57 +462,16 @@ class TestListReadersCarryTheColumn:
     `get_agent_executions_summary` (SQLAlchemy select with an enumerated column
     list, which shipped WITHOUT the column on the first pass of #2467; caught
     in review — the 2026-08-21 'every existing reader' learnings class).
-    Drives the REAL ScheduleOperations against a temp SQLite file (the
-    test_1474_read_boundary_z harness shape)."""
+    Drives the REAL ScheduleOperations against the PostgreSQL test harness."""
 
     pytestmark = pytest.mark.unit
 
     _TI = '{"background_tasks_killed": [{"task_id": "bg1"}]}'
 
     @pytest.fixture
-    def ops(self, tmp_path, monkeypatch):
-        import sqlite3
+    def ops(self, db_backend):
+        from db_harness import run
 
-        db_path = tmp_path / "trinity.db"
-        conn = sqlite3.connect(str(db_path))
-        conn.execute(
-            """
-            CREATE TABLE schedule_executions (
-                id TEXT PRIMARY KEY,
-                schedule_id TEXT NOT NULL,
-                agent_name TEXT NOT NULL,
-                status TEXT NOT NULL,
-                started_at TEXT NOT NULL,
-                completed_at TEXT,
-                duration_ms INTEGER,
-                message TEXT NOT NULL DEFAULT '',
-                response TEXT,
-                error TEXT,
-                triggered_by TEXT NOT NULL DEFAULT 'schedule',
-                context_used INTEGER,
-                context_max INTEGER,
-                cost REAL,
-                tool_calls TEXT,
-                execution_log TEXT,
-                claude_session_id TEXT,
-                source_user_id INTEGER,
-                source_user_email TEXT,
-                source_agent_name TEXT,
-                source_mcp_key_id TEXT,
-                source_mcp_key_name TEXT,
-                model_used TEXT,
-                fan_out_id TEXT,
-                business_status TEXT,
-                validation_execution_id TEXT,
-                turn_integrity TEXT,
-                queued_at TEXT,
-                lease_expires_at TEXT,
-                source_channel TEXT,
-                source_channel_chat_id TEXT,
-                loop_id TEXT
-            )
-            """
-        )
         # Relative, never a literal date: `get_fleet_executions` defaults to a
         # 24h `hours` window, so a fixed `started_at` is a time bomb — this
         # fixture shipped with "2026-09-01T10:00:00Z", passed every run until
@@ -519,23 +479,15 @@ class TestListReadersCarryTheColumn:
         # 33634096378) with `assert 0 == 1` and no code change anywhere.
         started = datetime.now(timezone.utc) - timedelta(minutes=5)
         fmt = "%Y-%m-%dT%H:%M:%S.%fZ"  # the utc_now_iso() shape the readers parse
-        conn.execute(
+        run(
             "INSERT INTO schedule_executions(id, schedule_id, agent_name, status, "
             "started_at, completed_at, message, triggered_by, turn_integrity) "
-            "VALUES (?,?,?,?,?,?,?,?,?)",
-            ("e-ti", "s1", "agent-ti", "success",
-             started.strftime(fmt), (started + timedelta(minutes=1)).strftime(fmt),
-             "m", "schedule", self._TI),
+            "VALUES (:id, :sid, :agent, :status, :started, :completed, :msg, :tb, :ti)",
+            id="e-ti", sid="s1", agent="agent-ti", status="success",
+            started=started.strftime(fmt),
+            completed=(started + timedelta(minutes=1)).strftime(fmt),
+            msg="m", tb="schedule", ti=self._TI,
         )
-        conn.commit()
-        conn.close()
-        monkeypatch.setenv("TRINITY_DB_PATH", str(db_path))
-        monkeypatch.delitem(sys.modules, "db.connection", raising=False)
-        try:
-            import db.connection as connection_mod
-        except ImportError:
-            pytest.skip("backend venv required")
-        monkeypatch.setattr(connection_mod, "DB_PATH", str(db_path))
         try:
             from db.schedules import ScheduleOperations
             from db.users import UserOperations

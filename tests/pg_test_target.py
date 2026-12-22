@@ -46,12 +46,15 @@ neither tree can import the other; the enterprise tests check the two match.
 
 from __future__ import annotations
 
+import atexit
 import os
 import re
 from collections.abc import Mapping
 
 import pytest
+from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL, make_url
+from sqlalchemy.pool import NullPool
 
 #: The variables the test trees use to name a PostgreSQL database for tests.
 TEST_URL_VARIABLES = ("TEST_POSTGRES_URL", "TRINITY_TEST_PG_URL")
@@ -219,3 +222,80 @@ def require_postgres_test_url(var: str = "TEST_POSTGRES_URL") -> str:
         pytest.skip(skip_reason(var), allow_module_level=True)
     probe_postgres(url, var)
     return url
+
+
+# --- Per-process databases for the unit tier (#4175) -------------------------
+#
+# The unit tier runs on PostgreSQL only. ``TEST_POSTGRES_URL`` names a server
+# and a database marked for tests (``pg_test_target``); each test process
+# (the xdist controller and every worker) gets two databases of its own on
+# that server, created at conftest load and dropped at exit:
+#
+# * ``<db>_<pid>_boot_test`` -> ``DATABASE_URL``. The ``import database``
+#   preload runs ``init_database()`` (Alembic to head, seeds, admin) here.
+# * ``<db>_<pid>_test`` -> ``TEST_POSTGRES_URL``. ``db_harness.db_backend``
+#   and every test that reads ``TEST_POSTGRES_URL`` drop and rebuild its
+#   ``public`` schema, so it must never be the boot database, and no two
+#   processes may share it.
+#
+# The URL the run started with is kept in ``TRINITY_TEST_PG_BASE_URL``, so a
+# worker that inherits the controller's environment derives its own pair.
+
+BASE_VAR = "TRINITY_TEST_PG_BASE_URL"
+
+MISSING = (
+    "TEST_POSTGRES_URL is not set. The unit tier runs on PostgreSQL only (#4175). "
+    "Start one and point the variable at it, for example:\n"
+    "  docker run -d --name trinity-test-pg -e POSTGRES_USER=trinity -e POSTGRES_PASSWORD=t "
+    "-e POSTGRES_DB=trinity_test -p 55432:5432 postgres:16-alpine\n"
+    "  export TEST_POSTGRES_URL=postgresql://trinity:t@localhost:55432/trinity_test"
+)
+
+
+def base_url() -> str | None:
+    """The server URL this run was started with, or None when none was given."""
+    value = (os.environ.get(BASE_VAR) or os.environ.get("TEST_POSTGRES_URL") or "").strip()
+    return value or None
+
+
+def _admin(base: str):
+    return create_engine(make_url(base), isolation_level="AUTOCOMMIT", poolclass=NullPool)
+
+
+def _drop(base: str, name: str) -> None:
+    engine = _admin(base)
+    try:
+        with engine.connect() as conn:
+            conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+    except Exception:  # exit-time cleanup must never mask the run's result
+        pass
+    finally:
+        engine.dispose()
+
+
+def create_database(base: str, name: str) -> str:
+    """Create (or recreate) ``name`` beside ``base``'s database; drop it at exit."""
+    engine = _admin(base)
+    try:
+        with engine.connect() as conn:
+            conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+            conn.execute(text(f'CREATE DATABASE "{name}"'))
+    finally:
+        engine.dispose()
+    atexit.register(_drop, base, name)
+    url = make_url(base).set(database=name).render_as_string(hide_password=False)
+    validate_postgres_test_url(url, "per-process test database")
+    return url
+
+
+def setup_process_databases() -> None:
+    """Give this process its own boot and harness databases (see module doc)."""
+    base = base_url()
+    if base is None:
+        raise RuntimeError(MISSING)
+    validate_postgres_test_url(base, "TEST_POSTGRES_URL")
+    probe_postgres(base, "TEST_POSTGRES_URL")
+    os.environ[BASE_VAR] = base
+    stem = f"{make_url(base).database}_{os.getpid()}"
+    os.environ["DATABASE_URL"] = create_database(base, f"{stem}_boot_test")
+    os.environ["TEST_POSTGRES_URL"] = create_database(base, f"{stem}_test")

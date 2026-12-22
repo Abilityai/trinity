@@ -7,18 +7,19 @@ index served that predicate, so SQLite's plan was `SCAN m`: the cost of every
 poll grew with the whole install's Workspace message volume.
 
 The plan is read off the REAL query: the SQL `count_unread_by_session` actually
-sends is captured at the cursor and EXPLAINed, against a throwaway sqlite built
-from the real `db/schema.py` DDL (the fresh-install track) and, separately,
-against a database upgraded by the real SQLite migration (the upgrade track).
+sends is captured at the cursor and EXPLAINed on the PostgreSQL test harness.
 Pinning the SQL text by hand would let the test and the query drift apart.
+Sequential and bitmap scans are switched off for the EXPLAIN so the plan on
+near-empty test tables names an index whenever one serves the predicate; with
+no usable index PostgreSQL still answers with a Seq Scan.
 """
 from __future__ import annotations
 
-import sqlite3
 import sys
 from pathlib import Path
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
@@ -27,32 +28,10 @@ if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
 INDEX = "idx_portal_messages_unread"
-# ent#610 (D3): the unread count also counts reports addressed to the viewer and
-# stamped to their chat, so the real query reads `agent_reports` too — the
-# fresh track builds every table that query touches, or it cannot run at all.
-TABLES = ("enterprise_portal_messages", "enterprise_portal_chat_state", "enterprise_portal_sessions",
-          "agent_reports")
 
 
-def _fresh(db_file, *, with_indexes=True):
-    """The fresh-install track: the three tables + their indexes from schema.py."""
-    from db import schema
-    conn = sqlite3.connect(db_file)
-    for t in TABLES:
-        conn.execute(schema.TABLES[t])
-    if with_indexes:
-        for ddl in schema.INDEXES:
-            if any(f" {t}(" in ddl or f" {t} (" in ddl for t in TABLES):
-                conn.execute(ddl)
-    conn.commit()
-    return conn
-
-
-def _captured_unread_sql(db_file, monkeypatch):
+def _captured_unread_sql():
     """Run the real `count_unread_by_session` and return the SQL + params it sent."""
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
     from sqlalchemy import event
     from db.engine import get_engine
     from client_portal import db as pdb
@@ -71,53 +50,47 @@ def _captured_unread_sql(db_file, monkeypatch):
     return seen[0]
 
 
-def _plan(db_file, sql, params):
-    conn = sqlite3.connect(db_file)
-    try:
-        return [row[-1] for row in conn.execute(f"EXPLAIN QUERY PLAN {sql}", params)]
-    finally:
-        conn.close()
+def _plan(sql, params):
+    from db.engine import get_engine
+    with get_engine().connect() as conn:
+        cur = conn.connection.cursor()
+        cur.execute("SET enable_seqscan = off")
+        cur.execute("SET enable_bitmapscan = off")
+        cur.execute(f"EXPLAIN {sql}", params)
+        plan = [row[0] for row in cur.fetchall()]
+        conn.rollback()
+    return plan
+
+
+def _message_steps(plan):
+    return [p for p in plan if " on enterprise_portal_messages" in p]
 
 
 def _scans_messages(plan):
-    """A full scan of the messages table (alias `m`), as opposed to a SEARCH/covering index."""
-    return [p for p in plan if p.startswith("SCAN m") or p.startswith("SCAN enterprise_portal_messages")]
+    """A full scan of the messages table, as opposed to an index scan."""
+    return [p for p in _message_steps(plan) if "Seq Scan" in p]
 
 
-def test_the_unread_message_arm_uses_the_index_not_a_scan(tmp_path, monkeypatch):
-    db_file = tmp_path / "fresh.db"
-    _fresh(db_file).close()
-    sql, params = _captured_unread_sql(db_file, monkeypatch)
-    plan = _plan(db_file, sql, params)
+def _uses_index(plan):
+    return [p for p in _message_steps(plan) if INDEX in p]
+
+
+def test_the_unread_message_arm_uses_the_index_not_a_scan(db_backend):
+    sql, params = _captured_unread_sql()
+    plan = _plan(sql, params)
+    assert _message_steps(plan), plan
     assert not _scans_messages(plan), f"message table full-scanned: {plan}"
-    assert any(INDEX in p for p in plan), f"{INDEX} not used: {plan}"
+    assert _uses_index(plan), f"{INDEX} not used: {plan}"
 
 
-def test_without_the_index_the_same_query_scans(tmp_path, monkeypatch):
-    """Negative control: the assertion above can fail. Drop only the new index and
-    the planner falls back to the scan #3064 reported."""
-    db_file = tmp_path / "control.db"
-    conn = _fresh(db_file)
-    conn.execute(f"DROP INDEX IF EXISTS {INDEX}")
-    conn.commit(); conn.close()
-    sql, params = _captured_unread_sql(db_file, monkeypatch)
-    assert _scans_messages(_plan(db_file, sql, params))
-
-
-def test_the_sqlite_migration_adds_the_index_to_an_existing_install(tmp_path):
-    """The upgrade track: an install that predates the index gets it from the
-    versioned migration, idempotently."""
-    from db import migrations
-    db_file = tmp_path / "upgrade.db"
-    conn = _fresh(db_file, with_indexes=False)
-    fn = dict(migrations.MIGRATIONS)["portal_messages_unread_index"]
-    for _ in range(2):  # re-running is a no-op
-        fn(conn.cursor(), conn)
-        conn.commit()
-    names = {r[0] for r in conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='enterprise_portal_messages'")}
-    conn.close()
-    assert INDEX in names
+def test_without_the_index_the_same_query_scans(db_backend):
+    """Negative control: the index assertion above can fail. Drop only the new
+    index and the message arm stops using it."""
+    from db_harness import run
+    run(f"DROP INDEX IF EXISTS {INDEX}")
+    sql, params = _captured_unread_sql()
+    plan = _plan(sql, params)
+    assert _message_steps(plan) and not _uses_index(plan), plan
 
 
 def test_the_alembic_revision_creates_the_same_index_on_the_current_head():

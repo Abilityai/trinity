@@ -5,8 +5,8 @@ the queue-item ledger (the store behind the Inbox's four doors, ent#610),
 addressed to them, kind *Unread* — never *Action* — carrying who tagged them,
 which conversation and which message. It grants no membership and no access.
 
-Every test runs against a real SQLite file built by the platform's own
-`init_schema`, because the properties under test live in the rows: one row per
+Every test runs against the PostgreSQL test harness, built by the platform's own
+schema, because the properties under test live in the rows: one row per
 (message, person), the row's type and status, what it is addressed to, and the
 operator door's predicate that keeps it out of everyone else's queue.
 
@@ -27,9 +27,9 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sqlite3
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
@@ -47,20 +47,7 @@ def _run(coro):
 
 
 @pytest.fixture()
-def mention_db(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-ent631.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
-    from db.schema import init_schema
-
-    raw = sqlite3.connect(db_file)
-    init_schema(raw.cursor(), raw)
-    raw.commit()
-    raw.close()
-
+def mention_db(db_backend):
     from db.engine import get_engine
     from sqlalchemy import text
     eng = get_engine()

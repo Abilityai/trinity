@@ -1004,12 +1004,12 @@ def ensure_schema_tables(*names: str) -> None:
     from sqlalchemy import text
 
     from db.engine import get_engine
-    from db.schema import INDEXES, TABLES
+    from db.schema import INDEXES, TABLES, to_postgres_table_ddl
 
     markers = tuple(f"{name}(" for name in names)
     with get_engine().begin() as conn:
         for name in names:
-            conn.execute(text(TABLES[name]))
+            conn.execute(text(to_postgres_table_ddl(TABLES[name])))
         for stmt in INDEXES:
             if any(marker in stmt for marker in markers):
                 conn.execute(text(stmt))

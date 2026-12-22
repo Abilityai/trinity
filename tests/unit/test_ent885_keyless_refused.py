@@ -7,9 +7,9 @@ it arrives from. #3361 (ent#838) had added exactly that door: an agent whose
 row said ``a2a_scope='internal', a2a_keyless_internal=1`` ran tasks for any
 peer inside an admin-declared CIDR, keyed on the peer's address.
 
-These tests drive the REAL router over the REAL unit-island SQLite database
-(``tests/unit/conftest.py`` pins a per-process tmp DB built from the full
-``schema.py`` DDL, so the 0096 columns exist) with a row seeded by raw SQL —
+These tests drive the REAL router over the harness PostgreSQL database
+(``db_backend`` builds a fresh schema from the full ``schema.py`` DDL, so the
+0096 columns exist) with a row seeded by raw SQL —
 the shape a database that ran rc1–rc3 still carries. The columns stay (binding:
 no drop-column migration in freeze week); they must be UNREAD:
 
@@ -30,9 +30,7 @@ Related flow: docs/memory/feature-flows/a2a-inbound-server.md
 from __future__ import annotations
 
 import json
-import os
 import re
-import sqlite3
 import sys
 import types
 from pathlib import Path
@@ -40,6 +38,7 @@ from pathlib import Path
 import pytest
 
 import dependencies as deps
+from db_harness import db_backend, run, scalar  # noqa: F401
 from routers import a2a
 from services import a2a_gate
 
@@ -54,50 +53,37 @@ BACKEND_SRC = Path(__file__).resolve().parents[2] / "src" / "backend"
 def _seed_legacy_row() -> None:
     """A row exactly as rc1–rc3's migration 0096 + the enterprise setter that
     never shipped (ent#845) would have left it, plus a trusted CIDR."""
-    conn = sqlite3.connect(os.environ["TRINITY_DB_PATH"])
-    try:
-        # The island seeds no admin without ADMIN_PASSWORD; a plain admin row is
-        # enough for the real `can_user_access_agent` to admit the keyed caller.
-        conn.execute(
-            "INSERT OR IGNORE INTO users (username, role, created_at, updated_at) "
-            "VALUES ('ent885-admin', 'admin', '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z')"
-        )
-        admin = conn.execute("SELECT id FROM users WHERE username = 'ent885-admin'").fetchone()
-        conn.execute("DELETE FROM agent_ownership WHERE agent_name = ?", (LEGACY,))
-        conn.execute(
-            "INSERT INTO agent_ownership (agent_name, owner_id, created_at, a2a_exposed, "
-            "a2a_scope, a2a_keyless_internal) VALUES (?, ?, '2026-10-01T00:00:00Z', 1, 'internal', 1)",
-            (LEGACY, admin[0]),
-        )
-        conn.execute(
-            "INSERT OR REPLACE INTO system_settings (key, value, updated_at) VALUES (?, ?, '2026-10-01T00:00:00Z')",
-            ("a2a_trusted_networks", json.dumps(["100.64.0.0/10"])),
-        )
-        conn.commit()
-    finally:
-        conn.close()
+    # The island seeds no admin without ADMIN_PASSWORD; a plain admin row is
+    # enough for the real `can_user_access_agent` to admit the keyed caller.
+    run(
+        "INSERT INTO users (username, role, created_at, updated_at) "
+        "VALUES ('ent885-admin', 'admin', '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z')"
+    )
+    admin = scalar("SELECT id FROM users WHERE username = 'ent885-admin'")
+    run(
+        "INSERT INTO agent_ownership (agent_name, owner_id, created_at, a2a_exposed, "
+        "a2a_scope, a2a_keyless_internal) VALUES (:a, :o, '2026-10-01T00:00:00Z', 1, 'internal', 1)",
+        a=LEGACY, o=admin,
+    )
+    run(
+        "INSERT INTO system_settings (key, value, updated_at) VALUES (:k, :v, '2026-10-01T00:00:00Z')",
+        k="a2a_trusted_networks", v=json.dumps(["100.64.0.0/10"]),
+    )
 
 
 def _unseed() -> None:
-    """Undo ``_seed_legacy_row``. The unit DB is shared by the whole island, and
-    the outbound validator DOES read ``a2a_trusted_networks``: a CGNAT entry left
-    behind makes a later file's "CGNAT is refused" test admit the address."""
-    conn = sqlite3.connect(os.environ["TRINITY_DB_PATH"])
-    try:
-        conn.execute("DELETE FROM system_settings WHERE key = 'a2a_trusted_networks'")
-        conn.execute("DELETE FROM agent_ownership WHERE agent_name = ?", (LEGACY,))
-        conn.commit()
-    finally:
-        conn.close()
-    # Never imported here (this file must outlive the module), but if another
-    # test loaded it, drop its per-worker cache of the row just deleted.
+    """The outbound validator DOES read ``a2a_trusted_networks``. The rows go
+    with the per-test database; if another test loaded the trusted-networks
+    module, drop its per-worker cache of the row too, or a later file's "CGNAT
+    is refused" test admits the address."""
+    # Never imported here (this file must outlive the module).
     tn = sys.modules.get("services.a2a_trusted_networks")
     if tn is not None:
         tn._entries_cache.update(at=float("-inf"), entries=[])
 
 
 @pytest.fixture()
-def door(monkeypatch):
+def door(db_backend, monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 

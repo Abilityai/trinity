@@ -8,7 +8,7 @@ screen, and the block (anchored at the call's first row IN THE WINDOW) rendered
 first. The window is now counted in TYPED turns; the spoken rows of the calls
 among them ride along; a row ceiling bounds the payload and says so.
 
-Runs against a throwaway sqlite carrying the real portal tables, driven by the
+Runs against the test database's real portal tables, driven by the
 REAL writers (`add_portal_message`, `persist_voice_turn`,
 `persist_voice_call_end`) — the invariant under test is the schema's own.
 """
@@ -27,29 +27,20 @@ _BACKEND = Path(__file__).resolve().parent.parent.parent / "src" / "backend"
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
+from db_harness import db_backend  # noqa: E402,F401
+
 ALICE = "alice@example.com"
 AGENT = "scribe"
 THREAD = "thread-2694"
 
 
 @pytest.fixture()
-def portal_db(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-2694.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
+def portal_db(db_backend):  # noqa: F811
     from db.engine import get_engine
-    from db.tables import (
-        metadata as oss_metadata,
-        enterprise_portal_messages,
-        enterprise_portal_sessions,
-    )
-    engine = get_engine()
-    oss_metadata.create_all(engine, tables=[enterprise_portal_messages, enterprise_portal_sessions])
     from client_portal import db as pdb
     from utils.helpers import utc_now_iso
     pdb.create_portal_session(THREAD, AGENT, ALICE, utc_now_iso())
-    yield engine
+    yield get_engine()
 
 
 def _typed(role: str, text: str) -> None:

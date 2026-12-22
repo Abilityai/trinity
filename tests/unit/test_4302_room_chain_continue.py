@@ -18,7 +18,7 @@ plain system line ("Mention chain stopped at depth 8 ...") and a dead end. Now:
   once-per-stop guard.
 
 Everything below runs through the real rooms router, service, db layer and
-idempotency service over a temp SQLite file; the agent turn itself is a fake
+idempotency service on the test database; the agent turn itself is a fake
 `execute_task`, as in `test_ent169_shared_sessions.py`. Sync throughout
 (`tests/unit/pytest.ini` runs pytest-asyncio in strict mode).
 """
@@ -31,12 +31,14 @@ import types
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, insert, select, text
+from sqlalchemy import delete, insert, select
 
 import shared_sessions.router as rooms_router
 from models import User
 from shared_sessions import db as rooms_db
 from shared_sessions import service as rooms_service
+
+from db_harness import db_backend  # noqa: F401
 
 NOW = "2026-11-07T10:00:00.000000Z"
 GHOST_ROOM = "room_doesnotexist0"
@@ -90,27 +92,9 @@ CAROL = lambda: _person(3, "carol")                   # noqa: E731 — not seate
 # --------------------------------------------------------------------------- #
 
 @pytest.fixture
-def env(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-4302-rooms.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
+def env(db_backend, monkeypatch):  # noqa: F811
     from db.engine import get_engine
-    from db.tables import (
-        agent_ownership, idempotency_keys, metadata, operator_queue, schedule_executions, users)
-    metadata.create_all(get_engine(), tables=[
-        agent_ownership, users, schedule_executions, idempotency_keys, operator_queue])
-    from db.schema import INDEXES, TABLES
-    room_tables = ("enterprise_rooms", "enterprise_room_participants",
-                   "enterprise_room_messages", "room_gate_holds")
-    markers = tuple(f"{name}(" for name in room_tables)
-    with get_engine().begin() as conn:
-        for name in room_tables:
-            conn.execute(text(TABLES[name]))
-        for stmt in INDEXES:
-            if any(marker in stmt for marker in markers):
-                conn.execute(text(stmt))
+    from db.tables import agent_ownership, idempotency_keys, users
     with get_engine().begin() as conn:
         for uid, name, role in ((1, "admin", "admin"), (2, "bob", "creator"),
                                 (3, "carol", "creator")):

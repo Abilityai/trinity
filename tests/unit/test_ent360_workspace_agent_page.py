@@ -19,6 +19,7 @@ an agent check any rostered agent's page would read any report in the install.
 from __future__ import annotations
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
@@ -172,14 +173,8 @@ def test_capabilities_come_from_the_roster_briefing(monkeypatch):
 # ---------------------------------------------------------------------------
 
 @pytest.fixture()
-def exec_db(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-agent-page.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
+def exec_db(db_backend):
     from db.engine import get_engine
-    from db.tables import metadata as oss_metadata, schedule_executions
-    oss_metadata.create_all(get_engine(), tables=[schedule_executions])
     yield get_engine()
 
 

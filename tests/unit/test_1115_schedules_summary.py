@@ -1,9 +1,8 @@
 """Tests for per-schedule performance rollups (#1115).
 
-Exercises `ScheduleOperations.get_agent_schedules_summary` against an
-ephemeral SQLite. Same fixture machinery as `test_agent_analytics.py` (#1107)
-and `test_schedule_analytics.py` (#868) — `db.connection.DB_PATH` monkeypatched
-at a tmp file, stale sibling `db.*` stubs popped from `sys.modules`.
+Exercises `ScheduleOperations.get_agent_schedules_summary` against the
+harness database (`db_backend`, a fresh schema per test). Stale sibling `db.*`
+stubs are popped from `sys.modules`.
 
 Locked behaviour (from the issue's AC):
   * ONE rollup row per non-deleted schedule; a zero-run schedule still appears.
@@ -16,12 +15,13 @@ Locked behaviour (from the issue's AC):
 from __future__ import annotations
 
 import json
-import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+
+from db_harness import db_backend, run, seed_user  # noqa: F401
 
 
 _BACKEND = Path(__file__).resolve().parent.parent.parent / "src" / "backend"
@@ -49,68 +49,10 @@ def _restore_sys_modules():
                 sys.modules[name] = value
 
 
-def _make_db_schema(conn: sqlite3.Connection) -> None:
-    cur = conn.cursor()
-    cur.execute(
-        """
-        CREATE TABLE users (
-            id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL,
-            password_hash TEXT, role TEXT DEFAULT 'user',
-            auth0_sub TEXT, name TEXT, picture TEXT, email TEXT,
-            created_at TEXT, updated_at TEXT, last_login TEXT
-        )
-        """
-    )
-    cur.execute(
-        """
-        CREATE TABLE agent_schedules (
-            id TEXT PRIMARY KEY,
-            agent_name TEXT NOT NULL,
-            name TEXT NOT NULL,
-            cron_expression TEXT NOT NULL,
-            message TEXT NOT NULL,
-            enabled INTEGER DEFAULT 1,
-            created_at TEXT NOT NULL,
-            deleted_at TEXT
-        )
-        """
-    )
-    cur.execute(
-        """
-        CREATE TABLE schedule_executions (
-            id TEXT PRIMARY KEY,
-            schedule_id TEXT NOT NULL,
-            agent_name TEXT NOT NULL,
-            status TEXT NOT NULL,
-            started_at TEXT NOT NULL,
-            completed_at TEXT,
-            duration_ms INTEGER,
-            cost REAL,
-            context_used INTEGER,
-            tool_calls TEXT,
-            triggered_by TEXT NOT NULL DEFAULT 'schedule',
-            message TEXT NOT NULL DEFAULT ''
-        )
-        """
-    )
-    cur.execute("INSERT INTO users(id, username, role) VALUES (1, 'owner', 'user')")
-    conn.commit()
-
-
 @pytest.fixture
-def tmp_db(tmp_path, monkeypatch):
-    db_path = tmp_path / "trinity.db"
-    conn = sqlite3.connect(str(db_path))
-    _make_db_schema(conn)
-    conn.close()
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_path))
-    monkeypatch.delitem(sys.modules, "db.connection", raising=False)
-    try:
-        import db.connection as connection_mod
-    except ImportError:
-        pytest.skip("backend venv required")
-    monkeypatch.setattr(connection_mod, "DB_PATH", str(db_path))
-    return str(db_path)
+def tmp_db(db_backend):
+    seed_user(1, "owner")
+    return db_backend
 
 
 @pytest.fixture
@@ -133,14 +75,13 @@ def _iso_ago(minutes: int = 0, hours: int = 0, days: int = 0) -> str:
 
 def _add_schedule(db_path, sid, agent="agent-1", name="S", message="/do-it",
                   cron="*/5 * * * *", enabled=1, deleted_at=None):
-    conn = sqlite3.connect(db_path)
-    conn.execute(
+    created = _iso_ago(days=1)
+    run(
         "INSERT INTO agent_schedules(id, agent_name, name, cron_expression, message, "
-        "enabled, created_at, deleted_at) VALUES (?,?,?,?,?,?,?,?)",
-        (sid, agent, name, cron, message, enabled, _iso_ago(days=1), deleted_at),
+        "enabled, owner_id, created_at, updated_at, deleted_at) "
+        "VALUES (:id, :a, :n, :c, :m, :e, 1, :t, :t, :d)",
+        id=sid, a=agent, n=name, c=cron, m=message, e=enabled, t=created, d=deleted_at,
     )
-    conn.commit()
-    conn.close()
 
 
 _seq = [0]
@@ -151,15 +92,13 @@ def _add_exec(db_path, sid, agent="agent-1", *, status="success", started_at=Non
     if started_at is None:
         started_at = _iso_ago(minutes=5)
     _seq[0] += 1
-    conn = sqlite3.connect(db_path)
-    conn.execute(
+    run(
         "INSERT INTO schedule_executions(id, schedule_id, agent_name, status, started_at, "
-        "duration_ms, cost, context_used, tool_calls) VALUES (?,?,?,?,?,?,?,?,?)",
-        (f"x-{_seq[0]}", sid, agent, status, started_at, duration_ms, cost,
-         context_used, tool_calls),
+        "duration_ms, cost, context_used, tool_calls, triggered_by, message) "
+        "VALUES (:id, :sid, :a, :st, :sa, :du, :co, :cu, :tc, 'schedule', '')",
+        id=f"x-{_seq[0]}", sid=sid, a=agent, st=status, sa=started_at, du=duration_ms,
+        co=cost, cu=context_used, tc=tool_calls,
     )
-    conn.commit()
-    conn.close()
 
 
 # ----------------------------------------------------------------------

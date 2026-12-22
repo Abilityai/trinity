@@ -21,7 +21,7 @@ a cursor for one; a participant who left is a non-member. The one exception is a
 platform admin, who lists every room anyway: their own starred rows survive,
 with no count.
 
-Runs against a throwaway sqlite carrying the real tables, so the SQL is the
+Runs against the PostgreSQL test harness carrying the real tables, so the SQL is the
 code under test.
 """
 
@@ -30,6 +30,7 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
@@ -39,44 +40,9 @@ WS = "workspace_user"
 
 
 @pytest.fixture()
-def room_db(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-ent959.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-
-    import db.connection as conn_mod
-
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
+def room_db(db_backend):
     from db.engine import get_engine
-    from db.tables import (
-        agent_reports,
-        enterprise_portal_chat_state,
-        enterprise_portal_messages,
-        enterprise_portal_sessions,
-        enterprise_room_messages,
-        enterprise_room_participants,
-        enterprise_rooms,
-        room_gate_holds,
-        schedule_executions,
-    )
-    from db.tables import (
-        metadata as oss_metadata,
-    )
 
-    oss_metadata.create_all(
-        get_engine(),
-        tables=[
-            agent_reports,
-            enterprise_portal_chat_state,
-            enterprise_portal_messages,
-            enterprise_portal_sessions,
-            enterprise_rooms,
-            enterprise_room_participants,
-            enterprise_room_messages,
-            schedule_executions,  # `get_room`'s cost read joins it
-            room_gate_holds,  # trinity#3402: an agent's room read leaves out its holds
-        ],
-    )
     yield get_engine()
 
 
