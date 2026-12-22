@@ -281,6 +281,7 @@ class _FakeDb:
         sync_paths=None,
         source_branch="main",
         source_mode=False,
+        via_token_provider=False,
     ):
         self.created.append(
             {

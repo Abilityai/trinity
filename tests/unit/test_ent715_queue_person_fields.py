@@ -229,9 +229,13 @@ class TestTheMachineView:
         # waits on and whether this person may decide it (None on any other row).
         # trinity-enterprise#1437: and `approval_run`, what THIS person's answer
         # will do (None unless they are the agent's owner or an admin).
+        # trinity-enterprise#1749: and `not_approvable`, the answer THIS person
+        # may not give on a pending platform request and why (None on any other
+        # row); worked out per reader, never a column, never on the machine view.
         assert set(row) == MACHINE_ROW_KEYS | WITHHELD | {"decided_by_options", "gate", "agent_ending",
-                                                          "addressed", "approval_run"}
+                                                          "addressed", "approval_run", "not_approvable"}
         assert row["gate"] is None
+        assert row["not_approvable"] is None
         assert row["agent_ending"] is None
         assert row["addressed"] is None
         assert (row["responded_by_email"], row["responded_by_id"], row["addressed_to_email"],
@@ -241,6 +245,7 @@ class TestTheMachineView:
     def test_the_two_sides_do_not_overlap_and_the_readback_sits_inside_the_machine_view(self):
         from routers import operator_queue as r
         assert not MACHINE_ROW_KEYS & WITHHELD
+        assert "not_approvable" not in MACHINE_ROW_KEYS and "not_approvable" not in r._MACHINE_ROW_FIELDS
         assert set(r._READBACK_FIELDS) <= MACHINE_ROW_KEYS
 
 

@@ -1025,7 +1025,7 @@
                         Failed: {{ githubPatPropagation.failed.map(a => a.agent_name).join(', ') }}
                       </div>
                       <div v-if="githubPatPropagation.skipped.length" class="mt-1 text-gray-500 dark:text-gray-400">
-                        Skipped: {{ githubPatPropagation.skipped.map(a => `${a.agent_name} (${a.status === 'skipped_per_agent_pat' ? 'per-agent PAT' : a.status === 'skipped_env_unreadable' ? '.env not readable as text — not rewritten' : a.status === 'skipped_token_broker' ? 'fetches its own token' : 'no GITHUB_PAT'})`).join(', ') }}
+                        Skipped: {{ githubPatPropagation.skipped.map(a => `${a.agent_name} (${a.status === 'skipped_per_agent_pat' ? 'per-agent PAT' : a.status === 'skipped_env_unreadable' ? '.env not readable as text — not rewritten' : a.status === 'skipped_token_broker' ? 'fetches its own token' : a.status === 'skipped_app_working_branch' ? 'GitHub App working branch, never gets the platform PAT' : 'no GITHUB_PAT'})`).join(', ') }}
                       </div>
                     </template>
                   </div>
@@ -2040,6 +2040,8 @@ Example:
               <!-- trinity-enterprise#1068: a system apply's failed gate on a held
                    skill unassigns it; its own component, same reason. -->
               <ApplyUnassignOnFailedGateSetting />
+              <!-- trinity-enterprise#1859: OpenCode agents' core tool list; its own component, same reason. -->
+              <OpenCodeCoreToolListSetting />
             </div>
           </div>
 
@@ -2376,6 +2378,7 @@ import {
 } from '../utils/retentionFields'
 import OperatorQueueAgingSetting from '../components/settings/OperatorQueueAgingSetting.vue'
 import ApplyUnassignOnFailedGateSetting from '../components/settings/ApplyUnassignOnFailedGateSetting.vue'
+import OpenCodeCoreToolListSetting from '../components/settings/OpenCodeCoreToolListSetting.vue'
 import { describeSttCapability, describeSttLastFailure } from '../utils/sttCapability'
 import { useEnterpriseStore } from '../stores/enterprise'
 import NavBar from '../components/NavBar.vue'

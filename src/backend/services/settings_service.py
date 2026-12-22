@@ -88,6 +88,7 @@ OPS_SETTINGS_DESCRIPTIONS = {
     "ops_health_check_interval": "Seconds between automated health checks (default: 60)",
     "ssh_access_enabled": "Enable ephemeral SSH access to agent containers via MCP tool (default: false)",
     "apply_unassign_on_failed_gate": "When a system apply cannot write the gate a manifest declares on a skill the agent already holds, unassign that skill instead of leaving it running with no approval gate (default: true)",
+    "opencode_core_tool_list": "Show OpenCode agents a core set of Trinity tools plus a tool finder instead of every tool, which keeps their first request small (default: true)",
     "execution_log_retention_days": "Days to retain the JSONL transcript on schedule_executions (default: 30, 0 = disabled, #772)",
     "execution_row_retention_days": "Days to retain finished schedule_execution rows; rows older than this are deleted (default: 90, 0 = disabled, #772)",
     "health_check_retention_days": "Days to retain agent_health_checks rows (default: 7, 0 = disabled, #772)",
@@ -1154,6 +1155,12 @@ def apply_opencode_provider_env(env_vars: dict, runtime) -> None:
     without this feature, and must not grow a second provider's key.
     """
     if (runtime or '').strip().lower() != 'opencode':
+        return
+    # trinity-enterprise#1350: an agent on the managed model source has one
+    # payer; the seam owns these names there (blanked / removed), so the
+    # instance provider is not written back over them.
+    from services import model_source_provider
+    if model_source_provider.has_leftover(env_vars):
         return
     for key in OPENCODE_PROVIDER_ENV_KEYS:
         env_vars.pop(key, None)

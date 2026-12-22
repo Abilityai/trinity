@@ -206,9 +206,10 @@ async def get_opencode_provider_settings(current_user: User = Depends(get_curren
             },
             "default_provider_base_url": settings_service.get_opencode_default_provider_base_url() or None,
             # trinity-enterprise#1383: the model an OpenCode agent runs when nothing
-            # names one, and whether a new OpenCode agent could run it today.
+            # names one (None where the managed model source would pay, ent#1350),
+            # and whether a new OpenCode agent could run it today.
             "default_model": settings_service.get_platform_default_model("opencode"),
-            "effective_model": runtime_catalog.opencode_model(),
+            "effective_model": opencode["model"],
             "ready": opencode["available"],
             "reason": opencode["reason"],
             "fix": opencode["fix"],

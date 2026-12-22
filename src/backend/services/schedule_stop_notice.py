@@ -20,6 +20,11 @@ of the mail subject.
 At most `NOTICE_LIMIT` notices per schedule per `NOTICE_WINDOW_SECONDS`, so
 switching a schedule off and on cannot flood its creator. Past the limit the
 action still happens and is still an audit row.
+
+A creator who can no longer open the agent is told nothing, by neither
+channel (trinity-enterprise#1623): a mail would tell a person outside the
+agent about it, and the notification is the agent's, read only by people who
+can open it. An access read that fails tells nobody either.
 """
 from __future__ import annotations
 
@@ -76,6 +81,21 @@ def actor_words(db, agent_name: str, *, is_person: bool, username: Optional[str]
     return OWNER
 
 
+def _creator_can_open(db, agent_name: str, creator_id: int) -> bool:
+    """Can the creator still open the agent? False for a missing or suspended
+    account, and when the read fails: a notice reaches only a person the
+    platform can place on the agent."""
+    try:
+        user = db.get_user_by_id(int(creator_id))
+        if not user or user.get("suspended_at") or not user.get("username"):
+            return False
+        return db.can_user_access_agent(user["username"], agent_name) is True
+    except Exception:  # noqa: BLE001 - fail closed: tell nobody
+        logger.warning("[ent#1623] could not tell whether the creator can open %s", agent_name,
+                       exc_info=True)
+        return False
+
+
 def _address(db, creator_id: int) -> Optional[str]:
     """The creator's account address now, or None (no account, suspended, no address)."""
     user = db.get_user_by_id(int(creator_id))
@@ -96,6 +116,10 @@ def _notify(*, agent_name: str, schedule_id: str, schedule_name: Optional[str], 
     from services.email_service import email_service
     from services.turn_tier_service import bounded_label
 
+    if not _creator_can_open(db, agent_name, creator_id):
+        logger.info("[ent#1623] schedule %s %s: its creator can no longer open %s, so they are "
+                    "not told", schedule_id, action, agent_name)
+        return None
     allowed = rate_limiter.check(f"schedule_stop_notice:{schedule_id}", NOTICE_LIMIT,
                                  NOTICE_WINDOW_SECONDS).allowed
     if not allowed:
