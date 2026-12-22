@@ -1,7 +1,7 @@
 /**
  * Per-agent MCP connector tools (ent#46, + #848 inline email auth).
  *
- * Two kinds of caller reach these tools, and they resolve BOTH the agent and
+ * Three kinds of caller reach these tools, and they resolve BOTH the agent and
  * the backend credential differently:
  *
  *   1. **Connector key** (ent#46) — bound to exactly one agent server-side.
@@ -17,6 +17,12 @@
  *      re-gates every one of them on that email's own access — the tool
  *      argument is a selection among already-authorized agents, never a way to
  *      reach an unauthorized one.
+ *
+ *   3. **A person signed in from an app** (trinity-enterprise#1753), with a token
+ *      of that sign-in. They may use several agents, so these tools take the
+ *      `agent` argument too; which ones is asked only when a call names none.
+ *      Every call goes to the same backend routes as a connector key's, where
+ *      the backend decides, and a refusal is answered in one sentence.
  *
  * An anonymous session that has NOT verified an email is advertised these
  * tools — the surface is deliberately static across login (see server.ts) — and
@@ -50,7 +56,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { ChatWaitEnded, TrinityClient, isGateResult, isRateLimitedRun, noDeliveryHint } from "../client.js";
+import { ApiError, ChatWaitEnded, NO_ACCESS_CODE, NoRunIdYet, TrinityClient, isGateResult, isRateLimitedRun, noDeliveryHint } from "../client.js";
 import type { ConnectorClaim, ConnectorResultRead, GateResult } from "../client.js";
 import type { McpAuthContext } from "../types.js";
 import { isWellFormedExecutionId } from "./execution_id.js";
@@ -149,6 +155,35 @@ export class ConnectorRetryKeys {
  */
 export const TOO_MANY_MESSAGES = "too_many_messages";
 
+/** What an app is told, for a person signed in from it (approved texts). */
+const SAY = {
+  noAccess: "You can't use this agent. It may not be shared with you, or its connector may be off.",
+  terms: "The terms changed. Reconnect Trinity to accept them.",
+  signedOut: "You are signed out of Trinity. Reconnect to continue.",
+  unavailable: "Trinity is not answering right now. Try again in a minute.",
+  several: 'You can use several agents. Call this tool again with "agent" set to one of them.',
+  none:
+    "There is no agent you can use yet. Ask the person who shared an agent with you to turn on its connector. " +
+    "If the agent is yours, turn it on in the agent's settings.",
+  notFinished: "The run did not finish. It may have done part of the work, so check before you ask again.",
+} as const;
+
+/**
+ * One sentence for a refusal, from the backend's NAME for it. A status is not
+ * enough: 503 is a stopped agent, a check that could not be made, and a run that
+ * started and failed. So "try again" is said only where nothing can have run: a
+ * check that was not made, or a call that only reads (`starts` false).
+ */
+export function signInRefusal(err: unknown, starts: boolean): { error: string; message: string } {
+  const { status, code } = err instanceof ApiError ? err : { status: undefined, code: undefined };
+  if (code === NO_ACCESS_CODE || code === "sign_in_route_not_allowed") return { error: "no_access", message: SAY.noAccess };
+  if (code === "terms_required") return { error: "terms_required", message: SAY.terms };
+  // The token check's own 401 has no name; one with a name is somebody else's.
+  if (status === 401 && code === undefined) return { error: "signed_out", message: SAY.signedOut };
+  if (code === "sign_in_unavailable" || !starts) return { error: "trinity_unavailable", message: SAY.unavailable };
+  return { error: "run_failed", message: SAY.notFinished };
+}
+
 /** Run states after which a result will not change (the route's own words). */
 const ENDED_RUN_STATES = new Set(["finished", "failed", "timed_out", "cancelled", "not_run"]);
 
@@ -204,6 +239,8 @@ export function createConnectorTools(
   const verifiedEmail = (auth?: McpAuthContext): string | undefined =>
     isAnonymous(auth) ? (auth?.verifiedEmail as string | undefined) : undefined;
 
+  const isSignedIn = (auth?: McpAuthContext): boolean => auth?.scope === "oauth";
+
   const getClient = (authContext?: McpAuthContext): TrinityClient => {
     if (requireApiKey) {
       // #848: an email-verified anonymous session legitimately has no key. It
@@ -228,8 +265,25 @@ export function createConnectorTools(
    * believe it targeted one agent while reaching another.
    *
    * Anonymous session → the requested agent, or the sole available one.
+   *
+   * Signed-in person → the requested agent as it is (the backend judges it), or
+   * the sole one they may use now.
    */
-  const resolveAgent = (auth: McpAuthContext | undefined, requested?: string): string => {
+  const resolveAgent = async (auth: McpAuthContext | undefined, requested?: string): Promise<string> => {
+    if (isSignedIn(auth)) {
+      if (requested) return requested;
+      let names: string[];
+      try {
+        names = await getClient(auth).getSignInAgents();
+      } catch (err) {
+        const { error, message } = signInRefusal(err, false);
+        throw new NeedsLoginError(message, error);
+      }
+      if (names.length === 1) return names[0];
+      if (names.length === 0) throw new NeedsLoginError(SAY.none, "no_agents_available");
+      throw new NeedsLoginError(SAY.several, "agent_required", names);
+    }
+
     const email = verifiedEmail(auth);
     if (email) {
       const available = (auth?.agents as string[] | undefined) ?? [];
@@ -302,6 +356,18 @@ export function createConnectorTools(
     );
   };
 
+  /**
+   * What a failed call answers. A signed-in person's app gets one sentence;
+   * every other caller gets the error it got before.
+   */
+  const failed = (err: unknown, auth: McpAuthContext | undefined, agent: string | undefined, starts: boolean): string => {
+    const structured = asError(err);
+    if (structured) return structured;
+    // Our own words for a run with no id yet: "call again" there starts nothing.
+    if (!isSignedIn(auth) || err instanceof NoRunIdYet) throw err;
+    return JSON.stringify({ ...signInRefusal(err, starts), ...(agent ? { agent } : {}) }, null, 2);
+  };
+
   const keyInfo = (authContext?: McpAuthContext) => ({
     keyId: authContext?.keyId,
     keyName: authContext?.keyName,
@@ -326,7 +392,8 @@ export function createConnectorTools(
 
   /** How a caller names the run to `get_result`: with the agent when it has several. */
   const resultCall = (auth: McpAuthContext | undefined, agent: string, runId: string): string => {
-    const several = !!verifiedEmail(auth) && ((auth?.agents as string[] | undefined)?.length ?? 0) > 1;
+    const several =
+      isSignedIn(auth) || (!!verifiedEmail(auth) && ((auth?.agents as string[] | undefined)?.length ?? 0) > 1);
     return `get_result(run_id="${runId}"${several ? `, agent="${agent}"` : ""})`;
   };
 
@@ -397,7 +464,7 @@ export function createConnectorTools(
         ? await client.getInlineConnectorReceipt(email, agent, key)
         : await getClient(auth).getConnectorReceipt(agent, key);
       if (!claim?.execution_id || !isWellFormedExecutionId(claim.execution_id)) {
-        throw new Error(
+        throw new NoRunIdYet(
           `"${agent}" did not answer within ${Math.round(err.waitedMs / 1000)}s and the run has no id yet. ` +
             "Call this tool again with the same arguments: that reads this request and starts no second run."
         );
@@ -420,6 +487,11 @@ export function createConnectorTools(
         agent,
         message: result.error ?? "Too many messages to this agent. Try again later.",
       };
+    }
+    if (isRateLimitedRun(result) && isSignedIn(auth)) {
+      // Any other limit: its words send an operator to tools this app has not.
+      retryKeys.drop(caller, agent, message, key);
+      return { error: "run_failed", agent, message: SAY.notFinished };
     }
     const answer = result as { status?: unknown; execution_id?: unknown; idempotent_replay?: unknown } | null;
     if (
@@ -474,14 +546,13 @@ export function createConnectorTools(
         { agent: requested }: { agent?: string },
         context?: { session?: McpAuthContext }
       ) => {
+        let agent: string | undefined;
         try {
-          const agent = resolveAgent(context?.session, requested);
+          agent = await resolveAgent(context?.session, requested);
           const playbooks = await fetchPlaybooks(context?.session, agent);
           return JSON.stringify({ agent, playbooks }, null, 2);
         } catch (err) {
-          const structured = asError(err);
-          if (structured) return structured;
-          throw err;
+          return failed(err, context?.session, agent, false);
         }
       },
     },
@@ -507,8 +578,10 @@ export function createConnectorTools(
         { name, input, agent: requested }: { name: string; input?: string; agent?: string },
         context?: { session?: McpAuthContext }
       ) => {
+        let agent: string | undefined;
+        let started = false;
         try {
-          const agent = resolveAgent(context?.session, requested);
+          agent = await resolveAgent(context?.session, requested);
 
           // Server-side enforcement: only run a playbook the connector actually
           // exposes (allow-list ∩ user_invocable). Never trust the client to
@@ -527,12 +600,11 @@ export function createConnectorTools(
           // the Playbooks tab does, so a gated one is recognised by the skill
           // gate (a prose request would pass it unread).
           const message = input ? `/${name} ${input}` : `/${name}`;
+          started = true;
           const result = await dispatchChat(context?.session, agent, message);
           return JSON.stringify(result, null, 2);
         } catch (err) {
-          const structured = asError(err);
-          if (structured) return structured;
-          throw err;
+          return failed(err, context?.session, agent, started);
         }
       },
     },
@@ -555,14 +627,13 @@ export function createConnectorTools(
         { message, agent: requested }: { message: string; agent?: string },
         context?: { session?: McpAuthContext }
       ) => {
+        let agent: string | undefined;
         try {
-          const agent = resolveAgent(context?.session, requested);
+          agent = await resolveAgent(context?.session, requested);
           const result = await dispatchChat(context?.session, agent, message);
           return JSON.stringify(result, null, 2);
         } catch (err) {
-          const structured = asError(err);
-          if (structured) return structured;
-          throw err;
+          return failed(err, context?.session, agent, true);
         }
       },
     },
@@ -574,7 +645,8 @@ export function createConnectorTools(
         "`run_id` from the receipt run_playbook or ask returned. Answers `running` " +
         "(wait at least 30 seconds before asking again), `finished` with the agent's response, or `failed`, " +
         "`timed_out`, `cancelled` or `not_run`. Only the caller that started a run " +
-        "can read it: people who share one connector key are one caller. A result " +
+        "can read it: people who share one connector key are one caller, and a person " +
+        "signed in from an app reads the runs they started, also after reconnecting. A result " +
         "stays readable for as long as the instance keeps its run history.",
       parameters: z.object({
         run_id: z.string().describe("The run id from a run_playbook or ask receipt"),
@@ -587,8 +659,9 @@ export function createConnectorTools(
         { run_id: runId, agent: requested }: { run_id: string; agent?: string },
         context?: { session?: McpAuthContext }
       ) => {
+        let agent: string | undefined;
         try {
-          const agent = resolveAgent(context?.session, requested);
+          agent = await resolveAgent(context?.session, requested);
           const notFound = JSON.stringify(
             {
               error: "run_not_found",
@@ -624,9 +697,7 @@ export function createConnectorTools(
           }
           return JSON.stringify({ ...read.body, agent, run_id: runId, execution_id: runId }, null, 2);
         } catch (err) {
-          const structured = asError(err);
-          if (structured) return structured;
-          throw err;
+          return failed(err, context?.session, agent, false);
         }
       },
     },

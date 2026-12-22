@@ -122,6 +122,7 @@ def test_a_block_that_cannot_be_read_signs_nobody_out(world, monkeypatch):  # no
     monkeypatch.setattr(portal_db, "is_client_blocked", lambda _e: (_ for _ in ()).throw(OSError("away")))
     answer = world.call()
     assert answer.status_code == 503 and answer.headers["Retry-After"]
+    assert answer.json()["detail"]["code"] == "sign_in_unavailable", "nothing ran, so trying again is safe"
 
 
 # --------------------------------------------------------------------------- #

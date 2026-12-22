@@ -57,6 +57,7 @@ logger = logging.getLogger(__name__)
 
 ROUTE_NOT_ALLOWED = "sign_in_route_not_allowed"
 NO_ACCESS = "sign_in_no_access"
+UNAVAILABLE = "sign_in_unavailable"
 CHAT_LIMIT_CODE = "too_many_messages"
 RETRY_AFTER_SECONDS = "5"
 METADATA_PATH = "/.well-known/oauth-protected-resource"
@@ -253,7 +254,7 @@ def _signed_out() -> HTTPException:
 
 def _cannot_say() -> HTTPException:
     return HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                         detail="Sign-in cannot be checked right now",
+                         detail={"code": UNAVAILABLE, "message": "Sign-in cannot be checked right now"},
                          headers={"Retry-After": RETRY_AFTER_SECONDS})
 
 
