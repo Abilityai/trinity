@@ -3,12 +3,13 @@
  * trinity-enterprise#1415 — one press is one turn. A choice pressed again after
  * its answer was lost gets the run that already happened, never a second run.
  *
- * The panel records each press (its id, the exact message it sends and the
- * conversation) before sending it, and sends every request of the press under
- * that id: the turn, and each continue with the step of the answer it
- * continues. When no answer comes back and the press may have arrived, only the
- * picked option can be pressed again, for 9 minutes from the press, and that
- * sends the recorded press again; the instance hands over what it already did.
+ * Every step of a turn (the message, and each continue after it) goes under a
+ * turn id of its own, and the instance holds each step's answer under that id
+ * for a day (trinity-enterprise#1615). When a press's answer does not come back
+ * and the press may have arrived, only the picked option can be pressed again,
+ * and that sends the step whose answer was lost again: the same path, the same
+ * body, the same id. The instance hands over what it already did. The offer
+ * lasts as long as the instance holds that step.
  *
  * Mounted through the real AssistantWidget and the real store; each failure
  * carries the shape axios gives it.
@@ -78,9 +79,12 @@ const OPTIONS = ['Inbox helper', 'Research scout', 'Weekly writer']
 const LOST = 'Trinity may already have your choice. Press it again to get its answer.'
 const TOO_LATE = 'Too long has passed to press that choice again safely. Ask what happened before choosing again.'
 const RELOADED = 'The page reloaded before this answered, so it may have run. Check before doing it again.'
-const WINDOW_MS = 9 * 60000
+// As long as the instance holds a step's answer (held.HELD_SECONDS), counted from the step's start.
+const WINDOW_MS = 24 * 3600 * 1000
+// How long the panel follows a step still running (trinity-enterprise#1615).
+const FOLLOW_MS = 50 * 60000
 const final = (text, cards = []) => ({ status: 'final', conversation_id: 'c1', text, cards, allowance: ALLOWANCE })
-const working = (step) => ({ status: 'working', conversation_id: 'c1', activity: ['Reading'], text: '', cards: [], step })
+const working = () => ({ status: 'working', conversation_id: 'c1', activity: ['Reading'], text: '', cards: [] })
 const CHOICE = { action: 'choice', question: 'Which one first?', options: OPTIONS }
 const posts = (url) => calls.filter((c) => c.url === url && c.method === 'post').map((c) => c.body)
 
@@ -174,11 +178,11 @@ describe('one press is one turn (ent#1415)', () => {
       expect(wrapper.text()).toContain(LOST)
     })
 
-    it('still running when the panel stopped waiting (409 turn_running): the same', async () => {
+    it('still running when the panel stopped following it (409 turn_running): the same', async () => {
       await offer()
-      turns = Array.from({ length: 100 }, () => RUNNING)
+      turns = Array.from({ length: 1100 }, () => RUNNING)
       await press('Research scout')
-      await vi.advanceTimersByTimeAsync(270000)
+      await vi.advanceTimersByTimeAsync(FOLLOW_MS + 60000)
       await flushPromises()
       expect(enabled()).toEqual(['Research scout'])
       turns = [final('It was done.')]
@@ -187,31 +191,22 @@ describe('one press is one turn (ent#1415)', () => {
       expect(wrapper.text()).toContain('It was done.')
     })
 
-    it('lost mid-press: the re-press asks again through the turn, never re-sends the continue, and goes on from the step it is handed', async () => {
+    it('lost on a continue: the re-press sends that continue again under its own id, never the message again, and goes on from its answer', async () => {
       await offer()
-      turns = [working(0), NO_RESPONSE]
+      turns = [working(), BAD_GATEWAY]
       await press('Research scout')
       expect(enabled()).toEqual(['Research scout'])
-      const id = posts(TURN).at(-1).turn_id
-      expect(posts(CONTINUE)).toHaveLength(1)
+      expect(posts(TURN)).toHaveLength(2)
+      const lost = posts(CONTINUE).at(-1)
 
-      turns = [working(1), final('All done.')]
+      turns = [working(), final('All done.')]
       await press('Research scout')
-      expect(posts(TURN).at(-1).turn_id).toBe(id)
-      expect(posts(CONTINUE)).toHaveLength(2)
-      expect(posts(CONTINUE).at(-1)).toEqual({ conversation_id: 'c1', turn_id: id, step: 1 })
+      expect(posts(TURN)).toHaveLength(2)                     // the message is not sent again
+      expect(posts(CONTINUE)).toHaveLength(3)
+      expect(posts(CONTINUE)[1]).toEqual(lost)                // the lost step, as it was
+      expect(posts(CONTINUE)[2].turn_id).not.toBe(lost.turn_id)   // the next step has an id of its own
       expect(wrapper.text()).toContain('All done.')
-    })
-
-    it('every continue of a press carries its id and the step it continues from', async () => {
-      await offer()
-      turns = [working(0), working(1), final('Done it.')]
-      await press('Research scout')
-      const id = posts(TURN).at(-1).turn_id
-      expect(posts(CONTINUE)).toEqual([
-        { conversation_id: 'c1', turn_id: id, step: 0 },
-        { conversation_id: 'c1', turn_id: id, step: 1 },
-      ])
+      expect(enabled()).toEqual([])
     })
 
     it('several questions: the re-press sends exactly the message the press sent', async () => {
@@ -249,17 +244,37 @@ describe('one press is one turn (ent#1415)', () => {
   })
 
   describe('reloads and the window', () => {
-    it('a reload while the press was being answered: it comes back as a press to repeat, with its id', async () => {
+    it('a reload while the press was being answered: the step is asked for again by its id, and a lost answer there leaves the press to repeat', async () => {
       await offer()
       turns = ['hang']
       await press('Research scout')
       const id = posts(TURN).at(-1).turn_id
+      turns = [BAD_GATEWAY]
       await reload()
+      expect(posts(TURN).at(-1).turn_id).toBe(id)             // picked up on the reload (ent#1615)
       expect(enabled()).toEqual(['Research scout'])
+      expect(wrapper.text()).toContain(LOST)
       turns = [final('Here it is.')]
       await press('Research scout')
       expect(posts(TURN).at(-1).turn_id).toBe(id)
       expect(said().filter((m) => m === 'Research scout')).toHaveLength(1)
+      expect(wrapper.text()).toContain('Here it is.')
+      await reload()
+      expect(enabled()).toEqual([])
+    })
+
+    it('a reload while the press was being answered, answered on the reload: settled, never offered again', async () => {
+      await offer()
+      turns = ['hang']
+      await press('Research scout')
+      turns = [final('Here it is.')]
+      await reload()
+      expect(wrapper.text()).toContain('Here it is.')
+      expect(enabled()).toEqual([])
+      const sent = posts(TURN).length
+      await reload()
+      expect(enabled()).toEqual([])
+      expect(posts(TURN)).toHaveLength(sent)
     })
 
     it('a reload after the answer was lost, inside the window: still the same press, shown once', async () => {
@@ -281,8 +296,10 @@ describe('one press is one turn (ent#1415)', () => {
       turns = [BAD_GATEWAY]
       await press('Research scout')
       const sent = posts(TURN).length
+      vi.setSystemTime(Date.now() + WINDOW_MS / 2)
+      useAssistantStore().keep()                         // something else in the conversation was kept later on
       wrapper.unmount()
-      vi.setSystemTime(Date.now() + WINDOW_MS + 60000)
+      vi.setSystemTime(Date.now() + WINDOW_MS / 2 + 60000)
       await open()
       expect(enabled()).toEqual([])
       expect(wrapper.text()).toContain(TOO_LATE)
@@ -334,7 +351,7 @@ describe('one press is one turn (ent#1415)', () => {
       await press('Research scout')
       await vi.advanceTimersByTimeAsync(300000)
       await flushPromises()
-      expect(posts(TURN).length - before).toBeLessThanOrEqual(5)   // 10 s of 3 s polls, not the 260 s step limit
+      expect(posts(TURN).length - before).toBeLessThanOrEqual(5)   // 10 s of 3 s polls, not the 50 minutes a step is followed
       expect(enabled()).toEqual([])
     })
 
@@ -376,6 +393,21 @@ describe('one press is one turn (ent#1415)', () => {
       await flushPromises()
       expect(posts(TURN)).toHaveLength(before)
       expect(enabled()).toEqual(['Research scout'])
+    })
+
+    it('a fault in this page before the press was sent: nothing went, so the answers stand as clicked and one click sends them', async () => {
+      await offer()
+      const store = useAssistantStore()
+      const before = posts(TURN).length
+      vi.spyOn(store, 'refreshFleet').mockRejectedValueOnce(new TypeError('broken'))   // the page fails before it sends
+      await press('Research scout')
+      expect(posts(TURN)).toHaveLength(before)
+      expect(enabled()).toEqual(OPTIONS)
+      expect(wrapper.text()).not.toContain(LOST)
+      turns = [final('Noted.')]
+      await press('Research scout')
+      expect(posts(TURN)).toHaveLength(before + 1)
+      expect(said().filter((x) => x === 'Research scout')).toHaveLength(1)
     })
 
     it('writing instead closes a lost press and leaves it out of what is sent', async () => {
