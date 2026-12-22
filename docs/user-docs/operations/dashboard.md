@@ -63,7 +63,7 @@ A magnetic tile canvas. It holds two kinds of occupant on one lattice: **agent t
 2. **Tidy up** re-packs the tiles into a compact arrangement without losing your ordering.
 3. **Arrange as org chart** lays the agents out as a top-down tree read from their reporting lines: each agent stands one row under the one it reports to, siblings stay grouped by department, and agents with no reporting line get a row of their own below the tree. The result is saved as your layout, and you can keep editing it by hand.
 4. **Reset** restores the default auto-generated layout, then re-seeds your enabled info tiles above the fleet.
-5. Pan by dragging the background; zoom with the scroll wheel or pinch, or use the zoom controls bottom-left (**Zoom in**, **Zoom out**, **Fit view**). Tiles are keyboard-navigable.
+5. Pan by dragging the background; zoom with the scroll wheel or pinch, or use the zoom controls bottom-left, or top-left on a phone (**Zoom in**, **Zoom out**, **Fit view**). Tiles are keyboard-navigable.
 6. Tile metrics hydrate lazily as they scroll into view, so large fleets stay responsive. Each chart zone plays a scanline sweep while its data loads and wipes the chart in once; a background refresh never replays it.
 
 Everything in that list applies to info tiles too — they drag, swap, tidy, and take keyboard focus exactly like agent tiles.

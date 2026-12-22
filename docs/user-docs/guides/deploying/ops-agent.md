@@ -181,14 +181,14 @@ Open the repo in Claude Code and use the slash commands it ships with. The repo'
 
 ## Minimum Server Requirements
 
-| Resource | Minimum (ops agent) | Recommended (ops agent) |
+| Resource | Minimum | Recommended |
 |----------|---------|---------|
-| CPU | 1 vCPU | 2 vCPU |
-| RAM | 2 GB | 4 GB |
+| CPU | 2 vCPU | 4 vCPU |
+| RAM | 4 GB (one or two agents) | 8 GB |
 | Disk | 20 GB | 50 GB |
 | OS | Ubuntu 22.04+ | Ubuntu 24.04 |
 
-These are the ops repo's figures for the smallest instance it can manage. They are not Trinity's: for the Trinity server itself, start at **4 vCPU / 8 GB RAM** — see [Sizing Your Server](capacity-planning.md). Supported providers: Hetzner Cloud, GCP, AWS, DigitalOcean, Vultr, any Linux VM, localhost.
+These are the figures the ops repo provisions with. Disk fills as you add agents, so give a fleet more than the minimum: see [Sizing Your Server](capacity-planning.md). Supported providers: Hetzner Cloud, GCP, AWS, DigitalOcean, Vultr, any Linux VM, localhost.
 
 ## See Also
 

@@ -36,7 +36,7 @@ The verify step re-checks the email allow-list before redeeming a code. An addre
 
 A sign-in email belongs to at most one account, compared case-insensitively. Every sign-in path finds the account by its email, so whoever holds an address holds that identity — which is why changing it needs proof (see [Changing your sign-in email](#changing-your-sign-in-email)).
 
-The same email code can sign you in from inside an MCP client without any key — see [MCP Server → Signing in with an email code](../integrations/mcp-server.md#signing-in-with-an-email-code-instead-of-a-key).
+The same email code can sign you in from inside an MCP client without any key — see [MCP Server → Signing in with an email code](../integrations/mcp-server.md#signing-in-with-an-email-code-instead-of-a-key). Switching email sign-in off closes that path too.
 
 ### Second Factor Pending
 
@@ -132,9 +132,11 @@ Every MCP key carries a scope. The scope is fixed at creation and decides what t
 | `agent` | Its own agent (heartbeats, reports, result callbacks), the agents it is permitted to call, and the agents it spawned — see [What an agent key reaches](#what-an-agent-key-reaches). **Never satisfies an admin gate.** | Minted automatically when an agent is created and injected into the container |
 | `system` | The platform's own system agent; bypasses agent permission checks | Minted for `trinity-system` only |
 | `connector` | Consumption-only, bound to one agent: its exposed skills and chat, nothing else | Minted from the agent's **Expose via MCP** panel (`POST /api/agents/{name}/connector/key`, owner only); the secret is shown once |
-| `portal_delegate` | Exactly one route — exchanging an end-user email for a Workspace session, so a trusted backend can act as that person. Every other path is refused. | Admin, human-only — the **Portal delegate** choice on the create-key form; the exchange endpoint requires an entitlement |
+| `portal_delegate` | Exactly one route — exchanging an end-user email for a Workspace session, so a trusted backend can act as that person. Every other path is refused. | Admin, from an interactive browser session only — the **Portal delegate** choice on the create-key form; the exchange endpoint requires an entitlement |
 | `ops` | **Read-only, route-fenced**: `GET /api/version`, fleet status/health/schedules/alerts/costs/auth-report under `/api/ops/`, `GET /api/monitoring/status`, host and container telemetry, the agent roster, execution stats and slots, execution history and the live log stream, subscription usage. Every write and every other endpoint is refused; it gets no MCP tools and cannot open the event stream. | Admin, from an interactive browser session only — the **Ops (read-only)** choice on the create-key form. No key of any scope can mint one |
 | `ops_write` | **Four writes, route-fenced**: `POST /api/agents/{name}/circuit-breaker/reset`, `POST /api/agents/{name}/start`, `POST /api/agents/{name}/stop` and `POST /api/agents/{name}/executions/{id}/terminate`. It cannot start or stop the system agent or an ephemeral agent (403 `ops_write_protected_target`), and it cannot start an agent when that would issue the agent a new platform key (409 `ops_write_would_mint_key`). It cannot read: pair it with an `ops` key. Every other operation is refused (403); it gets no MCP tools and cannot open the event stream. `POST /api/mcp/validate` still reports it valid — that call only describes a key and grants nothing. | Admin, from an interactive browser session only — the **Ops (operational writes)** choice on the create-key form. No key of any scope can mint one |
+
+**A sign-in token is not a key.** Where an app can sign a person in to the MCP server (requires an entitlement), the token it holds opens four things only: listing an agent's exposed skills, chatting with it, and reading a message's receipt and result. It works only through the MCP server, and only on agents the person can access that have **Expose via MCP** on. Every other route answers `403 sign_in_route_not_allowed`. The token stops working when the account is suspended or removed.
 
 Scope fences match the path the request was actually routed to, never a URL rebuilt from the `Host` header. Separately, any request whose `Host` header contains `/`, `?`, `#`, `\`, `@`, whitespace or a control character is refused with `400 Invalid Host header` (a WebSocket handshake is closed with code 1008), so a crafted header cannot make a forbidden route look like an allowed one.
 
@@ -155,27 +157,33 @@ An MCP key resolves to the user who owns it, **carrying that user's role**. On a
 Three gates stop that:
 
 - **Admin gates are an allowlist over scopes.** Only a browser session, a `user` key, and the `system` key can pass an admin-only endpoint; `agent`, `connector`, `portal_delegate`, `ops`, `ops_write` and any scope invented later are refused. An individual endpoint may opt a bounded scope in — the `ops` reads above do, and circuit-breaker reset opts `ops_write` in — but the owner's admin role is still checked afterwards.
-- **Endpoints whose blast radius is operator-scale require a human caller** in addition to an admin role — API keys are rejected there regardless of the owner's role.
+- **Some routes take a signed-in session only** and refuse every key, an admin's own included.
 - **Grant and identity routes require a person.** Some owner-level routes grant an agent new power or change who you are. They reject agent-scoped keys even when the owner is an admin (see the lists below).
 
-The human-only gate applies to:
+An agent's key is refused on these; an admin's own `user` key works:
 
 - Approving an oversized data-retention deletion
 - Turning usage sharing on or off, or dismissing its consent ask
 - Restarting or reinitializing the system agent
 - Registering, editing, or syncing a skill source
-- Reading an agent's credential checklist
-- Reading, verifying, or rotating an agent's own MCP key (these additionally require an interactive browser session)
-- Minting an `ops` or `ops_write` key (interactive browser session) or a `portal_delegate` key
-- Binding an agent to a GitHub repository
 - Writing an agent evaluation
+
+These take a person who owns the agent, or an admin; the person's own `user` key works:
+
+- Reading an agent's credential checklist
 - Adding or removing organizational (`dept-*` / `reports-to-*`) tags
 
-Two more sets of routes are human-only for any owner, not only admins:
+These take a signed-in session, so no key works:
+
+- Reading, verifying, or rotating an agent's own MCP key
+- Creating an `ops`, `ops_write` or `portal_delegate` key (admin)
+- Binding an agent to a GitHub repository
+
+Three more sets of routes are fenced for any owner, not only admins:
 
 - **A person only** — a browser session or the person's own `user` key. Agent-scoped keys (on their own agent or any other), the system key, and every other scope get a 403 with code `person_required`. This covers `PUT /api/agents/{name}/autonomy`, `capabilities`, `capacity` and `api-key-setting`, plus turning an agent's git pull sync on or off (`PUT /api/agents/{name}/git/pull-sync`). The refusal comes before the owner check, so it reveals nothing about whether the agent exists. An agent's own key can still create, enable and disable its schedules; autonomy decides whether they fire.
 - **A person, or an agent an admin granted the permission** — `PUT /api/agents/{name}/read-only`, `resources`, `timeout`, `public-channel-model` and `guardrails` accept an agent key only while that agent holds **Manage other agents**, only on an agent its owner owns, and never its own read-only mode or guardrails. Without the grant the agent gets a named 403 (`agent_management_not_permitted`). Other agent writes are fenced the same way: another agent's schedules, instruction files, creating and deleting agents, and skills. See [Agent Configuration → Permissions to Change Itself](../agents/agent-configuration.md#permissions-to-change-itself).
-- **A signed-in session only** — no MCP key of any scope, your own included. This covers creating or listing MCP keys, changing your sign-in email (`POST /api/users/me/email/code` and `PUT /api/users/me/email`), setting or clearing your personal GitHub token (`PUT` / `DELETE /api/users/me/github-pat`), your stored UI preferences (`/api/users/me/preferences`), and adding an email to the login whitelist (`POST /api/settings/email-whitelist`). The whitelist add needs an admin's session for every role it can select, `user` included, because the entry gives the person a signed-in session at that role; no MCP-key scope can add entries.
+- **A signed-in session only** — no MCP key of any scope, your own included. This covers creating or listing MCP keys, sharing an agent or deciding an access request, changing a person's role, changing your sign-in email (`POST /api/users/me/email/code` and `PUT /api/users/me/email`), setting or clearing your personal GitHub token (`PUT` / `DELETE /api/users/me/github-pat`), your stored UI preferences (`/api/users/me/preferences`), and adding an email to the login whitelist (`POST /api/settings/email-whitelist`). The whitelist add needs an admin's session for every role it can select, `user` included, because the entry gives the person a signed-in session at that role; no MCP-key scope can add entries.
 
 If you hit a 403 on one of these from an automation, that is the gate working as intended — perform the action from the UI or with a user session.
 
@@ -184,7 +192,7 @@ If you hit a 403 on one of these from an automation, that is the gate working as
 An agent-scoped key carries its owner's role, but on the backend's own routes it reaches only:
 
 - **Its own agent.**
-- **Agents it may call** — those its owner allowed on its [Permissions](../collaboration/agent-permissions.md) tab. It can chat with them, give them tasks and loops, and read their history and logs. Being allowed to call an agent never lets it manage that agent.
+- **Agents it may call** — those its owner allowed on its [Permissions](../collaboration/agent-permissions.md) tab. It can chat with them and give them tasks and loops. It reads all their executions, history and logs only when the same person owns both agents. On an agent someone else owns it sees only the runs its own owner started and those it started itself, and no logs, activity or full chat history. Being allowed to call an agent never lets it manage that agent.
 - **Agents it spawned** with its current key. It can call and manage those.
 - **The owner's other agents, on the routes a granted permission covers** — for example another agent's schedule routes for an agent holding **Change other agents' schedules**. See [Permissions to Change Itself](../agents/agent-configuration.md#permissions-to-change-itself).
 

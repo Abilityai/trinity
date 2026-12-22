@@ -1,6 +1,6 @@
 # trinity Plugin
 
-Connect, deploy, operate, and sync agents on Trinity — the operating system for the AI-native company: open source, self-hosted, that you own. Seven skills (trinity v2.12.1) covering the complete lifecycle — from a guided first journey through connection, deployment, remote loops, and instance provisioning.
+Connect, deploy, operate, and sync agents on Trinity — the operating system for the AI-native company: open source, self-hosted, that you own. Seven skills (trinity v2.15.0) covering the complete lifecycle — from a guided first journey through connection, deployment, remote loops, and instance provisioning.
 
 > 🧭 **New to Trinity? Start with `/trinity:start-here`** — a guided, resumable walkthrough that takes you from "what is Trinity?" to your first agent running on your own instance. [Jump to the section](#the-guided-journey-trinitystart-here).
 
@@ -65,13 +65,13 @@ This:
 3. Provisions an MCP API key
 4. Writes `.mcp.json` pointing at `<instance-url>/mcp` — the production frontend serves that path, so it works on installs that expose only ports 80/443; it falls back to the MCP server's own port 8080 when the route is not served
 
-The connection works only while the instance has **External MCP access** on. A fresh install starts with it off and answers `403 external_mcp_access_off`; an admin turns it on once under **Settings → MCP Keys**. See [MCP Server](../integrations/mcp-server.md#external-mcp-access).
+The connection works only while the instance has **External MCP access** on. A fresh install starts with it off and answers `403 external_mcp_access_off`; an admin turns it on once under **Settings → MCP Keys**. The skill stops there and does not try the raw port 8080. See [MCP Server](../integrations/mcp-server.md#external-mcp-access).
 
 An account that requires a second factor stops after step 2: complete the sign-in in the web UI, create the key under **Settings → MCP Keys**, then re-run `/trinity:connect --force`.
 
 **The account needs the `operator` role or above.** A `user` account works in the Workspace only and is refused MCP access (`403 workspace_only`), so the skill stops and tells you an admin must raise it under **Settings → Access → User Management**. The email whitelist's role picker defaults to `user`, so whitelist a developer as `operator`; self-signup and sharing an agent only ever create `user` accounts. Two other stops are explained up front: when a login policy turns email-code sign-in off (`403 email_code_disabled`), sign in with SSO in the web UI and mint the key under **Settings → MCP Keys**; when the instance has no email provider, the skill says no code will arrive (it goes to the backend log). See [Roles and Permissions](../getting-started/roles-and-permissions.md).
 
-After the instance upgrades and its backend restarts, sign in again in the browser and reconnect MCP clients (`/mcp` in Claude Code).
+After the instance upgrades and its backend restarts, sign in again in the browser. A client connected with an API key resumes its MCP session on the next call; run `/mcp` in Claude Code only if it still shows as disconnected.
 
 No instance yet? `/trinity:connect` hands you to `/trinity:deploy-new-instance`. Trinity is self-hosted; there is no hosted instance to sign up for. See [Authentication](../api-reference/authentication.md).
 
@@ -111,7 +111,9 @@ Run it in the agent's directory. It analyzes the current state, then:
 5. **Reconciles declared schedules** onto the instance, matching on schedule name
 6. **Verifies** with the platform's own compatibility report — the report, not the skill's checklist, is the definition of "compatible"
 
-Two things it will tell you and you cannot skip: declared schedules arm only on a literal `enabled: true`, and a newly created agent's **autonomy toggle is off** — until you turn it on in the UI, the scheduler skips every cron trigger for that agent. Turning autonomy on is a person's act; an agent's own key cannot do it.
+Two things it will tell you and you cannot skip: declared schedules arm only on a literal `enabled: true`, and a newly created agent's **autonomy toggle is off** — until you turn it on, the scheduler skips every cron trigger for that agent. Turn it on in the UI, or with `set_agent_autonomy` using the owner's or an admin's own key; an agent's key is refused. `list_agent_schedules` says whether each schedule will fire, and what holds it when it will not. See [Will this schedule fire?](../automation/scheduling.md#will-this-schedule-fire).
+
+`template.yaml` can also declare [run limits](../agents/creating-agents.md#declared-run-limits) and [library skills](../agents/creating-agents.md#declared-library-skills). Trinity reads both once, when the agent is created.
 
 The files it scaffolds follow current platform rules: `.gitignore` excludes `.trinity/` runtime state with the star form (`.trinity/*`) and re-includes the files you author there (`pre-check`, `post-check`, `pre-snapshot`, `setup.sh`, `persistent-processes.allow`, `brain-orb/`, `pipelines/`, `plugins.yaml`), which the platform's hard compatibility check requires; it no longer ignores `.claude/settings.json` (project settings may be committed; Trinity keeps a copy out of a commit only when it carries platform hook paths or credential-bearing keys), a skill that needs a person raises an ask with `ask_operator` and reads the result with `get_my_ask` (one decision per ask; when the facts change while it is pending, the agent replaces its own ask rather than repeating it, and when the ask goes moot it ends it with `withdraw_ask`; see [Approvals](../automation/approvals.md)), and a call refused for exceeding the instance's chain-depth limit is never retried.
 
@@ -122,7 +124,7 @@ There are three ways an agent gets onto Trinity:
 | Path | When | What happens |
 |------|------|--------------|
 | **From the GitHub repo** (default) | The agent is adapted and pushed | Trinity clones the repo — onto a working branch with auto-sync, or pull-only on the tracked branch, depending on the token (Step 2) — and materializes declared schedules and plugins at creation |
-| **From local files** (fallback) | No repo yet, air-gapped instance, or a throwaway | A snapshot of your directory is deployed; promote it onto the repo path with `initialize_github_sync` before it becomes long-lived |
+| **From local files** (fallback) | No repo yet, air-gapped instance, or a throwaway | A snapshot of your directory is deployed; promote it onto the repo path with `initialize_github_sync` before it becomes long-lived (a person's act: an agent cannot promote itself) |
 | **Deploy as-is, then onboard in place** | A repo you can't or shouldn't adapt locally — someone else's agent, a bare repo with no `template.yaml` | Create the agent from the bare repo first (Trinity tolerates a missing `template.yaml`), then run `/trinity:onboard` *inside* that agent — see [below](#onboarding-a-deployed-agent-in-place) |
 
 ### Step 4: Sync (Ongoing)
@@ -140,6 +142,8 @@ There are three ways an agent gets onto Trinity:
 Sync is git-based and multi-remote — a `.trinity-remote.yaml` registry lets one repo serve several instances (production, staging), each tracking its own branch. `push` advances the deployed agent to your new commit; `pull` brings the agent's own commits back; `deploy` switches a remote to another branch.
 
 An agent created from your own repo with your own token runs on its own **working branch** (`trinity/<agent>/<id>`), which merges `main` in on every pull. Sync verifies such an agent by checking that its branch *contains* your local HEAD, not that the two are equal, and never checks that clone out onto another branch: `push @remote <branch>` and `deploy` refuse it and tell you to recreate the agent from `github:owner/repo@<branch>` instead.
+
+An agent created from a release tag (`github:owner/repo@<tag>`) is pinned: `git_pull` refuses it. Recreate it at the new tag to move it.
 
 `schedules` and `plugins` treat `template.yaml` as the design truth and the operator as owner of the live extras: they **create or install what is declared but missing, and report what is live but undeclared — never delete, never uninstall**. Both also run automatically after `push`, `pull`, and `deploy`, and read-only in `status`. `plugins` reads what is installed from the platform's compatibility report first, and only falls back to the CLI inside the container. A plugin installed by reconciliation loads on the agent's *next* execution.
 
@@ -198,7 +202,7 @@ After firing, the skill starts a lightweight local watch by default — it polls
 
 **A denial is a permission, not a typo.** The loop tools enforce the same agent-to-agent permissions as `chat_with_agent`. An agent-scoped key can loop itself and the agents it has been granted, nothing else; your own user key is unaffected. A refused status or stop call answers `Loop '<id>' not found or not accessible`, whether or not the loop exists. Do not retry under another name: ask the agent's owner to grant the permission.
 
-**A peer loop runs only the target's declared skills.** A loop one agent starts on another is a peer request: if its message invokes a skill the target got from the skills library rather than declaring it in its own repo, every iteration is refused `skill_not_granted` and nothing runs, unless an admin granted that skill to the caller. A loop on the agent itself, or one a person starts, is unaffected. See [Agent Permissions](../collaboration/agent-permissions.md).
+**A peer loop runs only the target's declared skills.** A loop one agent starts on another is a peer request: if its message invokes a skill the target got from the skills library rather than declaring it in its own repo, every iteration is refused `skill_not_granted` and nothing runs, unless an admin granted that skill to the caller. A message that only mentions such a skill as `/name` is refused too; write the name without the slash. A loop on the agent itself, or one a person starts, is unaffected. See [Agent Permissions](../collaboration/agent-permissions.md).
 
 `local` runs the same Fixed or Until loop natively in your Claude Code session — no Trinity connection, no `loop_id`. Use it when the task lives on this machine or Trinity is unreachable; if the loop must outlive your session, it is remote.
 
@@ -221,7 +225,7 @@ The loop mechanics — modes, template variables, stop signals, capacity, costs 
 
 Analyzes the agent's purpose and data sources, proposes a set of metrics, and — after your approval — scaffolds an agent-specific `/update-dashboard` skill that keeps `dashboard.yaml` current. Declare that skill's cron in `template.yaml` `schedules:` to keep the agent's dashboard live.
 
-It also proposes which of those numbers to **declare** as business metrics, and writes or extends the `metrics:` block in `template.yaml` (name, type, label, a `cadence` that matches the schedule). The generated skill then records the same numbers as points with the `record_metrics` MCP tool after it writes the dashboard. That step is guarded: off Trinity it is skipped silently. A point for an undeclared metric comes back `metric_undeclared`. On an agent that is already deployed, an edit it makes to its own `template.yaml` is not seen by Trinity until you call `refresh_metric_definitions` or restart the agent, because auto-sync pushes and never pulls. Widgets can bind to a declared metric with `metric: <name>` and read the recorded series instead of a hand-typed value.
+It also proposes which of those numbers to **declare** as business metrics, and writes or extends the `metrics:` block in `template.yaml` (name, type, label, a `cadence` that matches the schedule). The generated skill then records the same numbers as points with the `record_metrics` MCP tool after it writes the dashboard. That step is guarded: off Trinity it is skipped silently. A point for an undeclared metric comes back `metric_undeclared`. On an agent that is already deployed, an edit it makes to its own `template.yaml` is not seen by Trinity until you call `refresh_metric_definitions` or restart the agent, because auto-sync pushes and never pulls. The owner can also declare a metric from the agent's **Dashboard** tab ([Declared Metrics](../advanced/dynamic-dashboards.md#declaring-a-metric-from-the-ui)). Widgets can bind to a declared metric with `metric: <name>` and read the recorded series instead of a hand-typed value.
 
 The generated skill writes only widget types Trinity renders — `metric`, `status`, `progress`, `text`, `markdown`, `table`, `list`, `link`, `image`, `divider`, `spacer`; anything else is stripped by the agent. There is no chart type: trend lines and sparklines come from the platform, which records each `metric` and `progress` widget's value on every fetch, keyed by the widget's stable `id:` — so the skill gives those widgets an `id` (reordering unkeyed widgets orphans their history) and never emits YAML anchors, which Trinity's hardened loader rejects. See [Dynamic Dashboards](../advanced/dynamic-dashboards.md).
 
@@ -231,7 +235,7 @@ The generated skill writes only widget types Trinity renders — `metric`, `stat
 /trinity:deploy-new-instance
 ```
 
-Deploys a complete Trinity instance — through the DigitalOcean guided installer (which you run in your own terminal, so your password never passes through the session), a Marketplace image (DigitalOcean 1-Click, the AWS Marketplace AMI or Vultr, launched from your cloud console and claimed in the browser), on any server you can reach over SSH (AWS EC2 included), or on local Docker; fresh installs and existing instances both — and scaffolds a dedicated ops agent with 13 skills to manage it (health checks, updates, rollbacks, provisioning). It builds from source or pulls prebuilt images (`start.sh --hosted` with a pinned `TRINITY_IMAGE_TAG`), seeds the admin account from `.env` so there is no first-run setup screen, and needs only the frontend port opened in the firewall — the MCP server is reachable through it at `/mcp` once an admin turns on External MCP access (Settings → MCP Keys). See [Deploying Trinity](../guides/deploying-trinity.md) and the [Trinity Ops Agent](../guides/deploying/ops-agent.md).
+Deploys a complete Trinity instance — through the DigitalOcean guided installer (which you run in your own terminal; it asks for a region and a Droplet name), a Marketplace image (DigitalOcean 1-Click, the AWS Marketplace AMI or Vultr, launched from your cloud console and claimed in the browser), on any server you can reach over SSH (AWS EC2 included), or on local Docker; fresh installs and existing instances both — and scaffolds a dedicated ops agent with 13 skills to manage it (health checks, updates, rollbacks, provisioning). It builds from source or pulls prebuilt images (`start.sh --hosted` with a pinned `TRINITY_IMAGE_TAG`), sets up the admin account — from `.env` on your own server or local Docker, or in the browser on the DigitalOcean and Marketplace paths, where the first visitor claims it, so open the address as soon as it answers — and needs only the frontend port opened in the firewall — the MCP server is reachable through it at `/mcp` once an admin turns on External MCP access (Settings → MCP Keys). See [Deploying Trinity](../guides/deploying-trinity.md) and the [Trinity Ops Agent](../guides/deploying/ops-agent.md).
 
 ## Alternative: Trinity CLI
 

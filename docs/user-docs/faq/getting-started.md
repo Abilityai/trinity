@@ -105,7 +105,7 @@ An AWS install created without a password uses an instance-ID claim. The install
 
 ## Where does the `trinity-system` agent come from?
 
-It is the system agent, a platform orchestrator Trinity deploys for you. It is deployed when the backend starts. On an install whose admin is created in the browser at `/setup`, it is deployed right after that account exists, because the admin owns it; the first-run agents are seeded right after. You do not create it yourself. See [Overview](../getting-started/overview.md).
+It is the system agent, a platform orchestrator Trinity deploys for you. It is deployed when the backend starts. On an install whose admin is created in the browser at `/setup`, it is deployed right after that account exists, because the admin owns it; the first-run agents are seeded right after. You do not create it yourself. If its Trinity access key is missing or no longer recognised, an admin restarts it with `POST /api/system-agent/restart`, which issues a new one. See [Overview](../getting-started/overview.md).
 
 ## Which database does a new install use?
 

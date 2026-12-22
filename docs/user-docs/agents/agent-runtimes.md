@@ -22,7 +22,7 @@ You can also pick the runtime when you create an agent: the **Runtime** field in
 
 An OpenCode agent chosen this way is refused when the instance has no key for the provider of the model it would run; the answer names what is missing and where an admin adds it. It is never created on Claude Code instead. A template that declares OpenCode itself is created as before, since it carries its own credentials.
 
-This applies to a template from GitHub (`github:owner/repo`) and to a bundled one alike. An unknown runtime is refused with a 400. The runtime is fixed when the agent is created. To change it, recreate the agent from a template that declares a different runtime — there is no post-creation switch.
+This applies to a template from GitHub (`github:owner/repo`) and to a bundled one alike. An unknown runtime is refused with a 400. The runtime is fixed when the agent is created. To change it, recreate the agent from a template that declares a different runtime — there is no post-creation switch. A deleted agent that is recovered comes back on the runtime it had; when Trinity cannot tell which that was, the badge reads **assumed** (see [Managing Agents → Delete](managing-agents.md#delete)).
 
 On the Agent Detail page, a runtime badge shows which runtime the agent is using. Chat works on every runtime, and each continues its **own** chat session from turn to turn. Claude Code and OpenCode resume a session in the [Workspace](../sharing-and-access/workspace.md): a Codex agent's Workspace turns replay the visible history as text instead, and Gemini's headless turns never resume (see Limitations).
 
@@ -74,7 +74,7 @@ Codex keeps its login and MCP configuration in `~/.tmp/codex/`. The Files tab ca
 
 ### Gemini authentication
 
-A Gemini agent uses the platform's Gemini key. Trinity reads the key saved in **Settings** first, then `GEMINI_API_KEY` or `GOOGLE_API_KEY` on the backend, and passes it to the container as `GEMINI_API_KEY` when the container is created. Settings accepts Google AI Studio keys that start with `AIza` or `AQ.` — see [Platform Keys](../credentials/platform-keys.md). With no key configured, the agent is still created, but its turns fail with "GEMINI_API_KEY not configured".
+A Gemini agent uses the platform's Gemini key. Trinity reads the key saved in **Settings** first, then `GEMINI_API_KEY` or `GOOGLE_API_KEY` on the backend, and passes it to the container as `GEMINI_API_KEY` when the agent is created, or when its container is rebuilt after a recovery. Settings accepts Google AI Studio keys that start with `AIza` or `AQ.` — see [Platform Keys](../credentials/platform-keys.md). With no key configured, the agent is still created, but its turns fail with "GEMINI_API_KEY not configured".
 
 ### Gemini CLI turns
 

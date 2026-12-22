@@ -251,6 +251,16 @@ an error event, because a status code cannot be sent once the stream has opened.
 > than as a clean success — Trinity never claims it charged you when it didn't,
 > or that it delivered for free when it is still reconciling.
 
+An unsettled result names the reason in the task metadata, under
+`x402.payment.error`:
+
+| `code` | Meaning |
+|---|---|
+| `settle_retry_needed` | Not settled. Re-send the identical message with the same token to settle it; the work does not run again. |
+| `settle_in_progress` | Another settlement of this payment is still running. |
+| `settle_unknown` | You may have been charged. Trinity does not settle it again; the operator checks it. |
+| `settle_refused` | Not settled, and re-sending with this token will not settle it. |
+
 ---
 
 ## Outbound endpoints

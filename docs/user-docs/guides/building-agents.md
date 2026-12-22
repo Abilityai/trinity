@@ -1,8 +1,8 @@
 # Building Agents with Claude Code
 
-Trinity is the operating system for the AI-native company — open source, self-hosted, that you own. It deploys, orchestrates, and governs fleets of AI agents on your own hardware, and it is model-agnostic: each agent runs on Claude Code, Gemini CLI, or OpenAI Codex (see [Agent Runtimes](../agents/agent-runtimes.md)).
+Trinity is the operating system for the AI-native company — open source, self-hosted, that you own. It deploys, orchestrates, and governs fleets of AI agents on your own hardware, and it is model-agnostic: each agent runs on Claude Code, Gemini CLI, OpenAI Codex or OpenCode (see [Agent Runtimes](../agents/agent-runtimes.md)).
 
-This guide covers the Claude Code path. The **abilities** plugins are Claude Code tooling: you run them in a Claude Code session to create, develop, and deploy Claude Code agents to Trinity — all from your terminal. For a Gemini CLI or Codex agent, declare the runtime in `template.yaml` and create it as described in [Creating Agents](../agents/creating-agents.md).
+This guide covers the Claude Code path. The **abilities** plugins are Claude Code tooling: you run them in a Claude Code session to create, develop, and deploy Claude Code agents to Trinity — all from your terminal. For a Gemini CLI, Codex or OpenCode agent, declare the runtime in `template.yaml` and create it as described in [Creating Agents](../agents/creating-agents.md).
 
 > 📺 **Watch:** [Build an AI Recruiter Agent](https://youtu.be/K7hFWyFIf-Y) *(Jun 2026)* · [Build and Deploy Agents in Cursor](https://youtu.be/amqiysdlEWY) *(Apr 2026)* · [From Zero to Deployed](https://youtu.be/-TSZyekDS6o) *(Apr 2026)* · [all videos](../videos.md)
 
@@ -63,7 +63,7 @@ git push                # the wizard already initialized and committed the repo
 /trinity:onboard
 ```
 
-Checks compatibility, fills in anything missing in `template.yaml` (declared credentials, schedules, plugins), verifies the repo is pushed and readable, and deploys from it. Your agent is now running 24/7 — turn on its **autonomy** toggle in the UI when you want its schedules to start firing.
+Checks compatibility, fills in anything missing in `template.yaml` (declared credentials, schedules, plugins), verifies the repo is pushed and readable, and deploys from it. Your agent is now running 24/7 — turn on its **autonomy** toggle when you want its schedules to start firing.
 
 ## Path B: Onboarding an Existing Agent
 
@@ -107,14 +107,14 @@ Add capabilities and keep your agent in sync.
 
 # Add GitHub Issues task management — pick the one that fits the work
 /agent-dev:add-backlog             # the agent's own dev backlog: /backlog, /claim, /autoplan, /commit, /close, /groom, /roadmap, /sprint, /work-loop
-/agent-dev:add-project-management  # cross-actor projects: /project-init, /project-task, /project-steward, /project-reconcile, /project-intake, /project-status
+/agent-dev:add-project-management  # cross-actor projects: /project-init, /project-plan, /project-task, /project-steward, /project-reconcile, /project-intake, /project-status
 
 # Push changes to Trinity
 git push
 /trinity:sync          # advances the deployed agent; also reconciles schedules + plugins
 ```
 
-Both task-management installers copy standalone agent-dev runtime skills into `.claude/skills/`, and the same skills ship in Trinity's bundled community skills catalog (`trinity-skills` v0.2.0 and later) — so an agent that is already deployed can be given them by [assignment](../automation/skills-and-playbooks.md) from the Library page instead, with no local install and no push. `/project-init` creates the project standard itself on first run if the installer never ran.
+Both task-management installers copy standalone agent-dev runtime skills into `.claude/skills/`, and the same skills, except `/project-plan`, ship in Trinity's bundled community skills catalog (`trinity-skills`) — so an agent that is already deployed can be given them by [assignment](../automation/skills-and-playbooks.md) from the Library page instead, with no local install and no push. `/project-init` creates the project standard itself on first run if the installer never ran.
 
 ## What Gets Created
 

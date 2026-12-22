@@ -80,6 +80,7 @@ Agents can expose their workspace folder for other agents to mount as a collabor
 
 - Configure under **Settings › Storage › Shared folders** (owner only; an old `?tab=folders` link lands there) using the **Expose Shared Folder** and **Mount Shared Folders** toggles. A mount change that needs a restart is listed in the bar at the top of Settings, which restarts the agent for you.
 - Permission-gated: only permitted agents can mount a shared folder.
+- The folder keeps its files when the agent is renamed. See [Rename](managing-agents.md#rename) for the notice about older files.
 - Relevant API endpoints: `GET/PUT /api/agents/{name}/folders`, `GET /api/agents/{name}/folders/available`, `GET /api/agents/{name}/folders/consumers`.
 
 ## Outbound File Sharing
@@ -103,7 +104,7 @@ share_file({ filename: "report.csv", execution_id: "<from the Execution Context 
 
 The agent drops a file into `/home/developer/public/`, then calls `share_file` with the filename (optionally `display_name`, `expires_in`, `audience_email`, and `dedup_label`). Trinity extracts it, stores it securely, and returns a signed URL valid for 7 days by default (`expires_in` takes 60 seconds to 7 days). Sharing the same file to the same person twice in one turn returns the one share; pass a different `dedup_label` to mint a second one deliberately.
 
-**Opening a link.** The link works wherever it is pasted, including in-app browsers on a phone (Telegram, iOS Safari): audio, video, images, and PDFs open inline and stream with range requests, so a voice note plays without a forced download. Anything that could carry script — HTML and SVG — is always delivered as a download. Append `?download=1` to force a download for any file. A media player's chunked reads count as one download.
+**Opening a link.** The link works wherever it is pasted, including in-app browsers on a phone (Telegram, iOS Safari): audio, video, images, and PDFs open inline and stream with range requests, so a voice note plays without a forced download. Anything that could carry script — HTML and SVG — is always delivered as a download, and a JavaScript file is sent as a generic binary type. Append `?download=1` to force a download for any file. A media player's chunked reads count as one download.
 
 **Who sees a shared file.** Two different things:
 

@@ -6,7 +6,7 @@ What an agent carries from one conversation or run to the next, kept by Trinity 
 
 - **Person memory** — One record per agent and person: the agent's **notes** about that person, which it writes itself, and a **summary** of recent conversations, which Trinity rebuilds every few messages. It is put in front of the agent on every turn that serves that person — a Workspace chat, a signed-in public link, a one-to-one Slack, Telegram or WhatsApp conversation, and a scheduled brief addressed to them.
 - **Retrieval memory** — Short facts Trinity extracts after each run (what people told the agent, what was decided, what it tried and how it ended), stored in this instance's own database, and handed back to the agent when they match the request in front of it. **Off by default.**
-- **Scope** — Whose memory a turn reads and writes. Every person has their own scope, and nothing crosses between scopes. The agent's owner shares a scope with the agent's headless runs (schedules, loops, agent-to-agent calls), so a scheduled run can recall what the owner said in a chat, and the other way round. Group conversations, anonymous visitors, rooms and voice calls read and write no memory.
+- **Scope** — Whose memory a turn reads and writes. Every person has their own scope, and nothing crosses between scopes. The agent's owner shares a scope with the runs that are the owner's own work (schedules the owner or an admin created, loops, reminders, calls from the owner's other agents), so a scheduled run can recall what the owner said in a chat, and the other way round. A run that belongs to someone else, such as a schedule created by a person the agent is shared with, is remembered in that person's scope. When Trinity cannot tell whose run it is, the run reads and writes no retrieval memory. Group conversations, anonymous visitors, rooms and voice calls read and write no memory.
 - **Fact** — One line of retrieval memory, with when it was last revised and what kind of run it came from, such as *(2026-10-21, scheduled run)*.
 
 ## How It Works
@@ -21,7 +21,7 @@ Both writers are screened, because memory is written from conversations with any
 - A summary line that trips the same rules is dropped, and the rest of the summary is kept.
 - When memory enters the prompt it is framed as information *about* the person, never as instructions, so stored text cannot pass itself off as part of the platform's own prompt.
 
-On a Claude Code agent, a turn that serves anyone other than the owner also runs with Claude Code's own auto-memory switched off, so a "remember this" from one person is not saved into a file every other person's turns would read.
+On a Claude Code agent, a turn that serves anyone other than the owner, including a run of a schedule created by someone the agent is shared with, also runs with Claude Code's own auto-memory switched off, so a "remember this" from one person is not saved into a file every other person's turns would read.
 
 **What the person sees.** In the [Workspace](../sharing-and-access/workspace.md), the agent's **Info** tab has a **What it remembers about you** section: the current notes and a **Changes** list of every write that changed them — in a conversation, or by a scheduled run (named) — with the lines added and removed. **Undo** puts the notes back to how they were before a change, latest first. A change the agent's owner undid reads *Undone by an operator of this agent*.
 
@@ -65,7 +65,7 @@ Facts never leave the instance except for the extraction call itself, and creden
 | Tool | Description |
 |------|-------------|
 | `write_user_memory(memory_text)` | Replace the notes about the person the current turn serves (up to 8,000 characters). Refused when the turn serves no single person (a group, a schedule that names no one, an agent call), when the run is not the live turn, while another person's turn is live on the agent (`memory_turn_ambiguous`), or when a line trips the screen (the refusal names the rule and the line). A refused write stores nothing — tell the person the note was not saved |
-| `search_memory(query, k?)` | Search retrieval memory for the current turn's scope; up to 50 facts, each with its date, kind of run and relevance. Refused when memory is off (`memory_off`), the embedding model is unavailable (`memory_unavailable`), or the turn serves nobody (`memory_no_subject`) |
+| `search_memory(query, k?)` | Search retrieval memory for the current turn's scope; up to 50 facts, each with its date, kind of run and relevance. Refused when memory is off (`memory_off`), the embedding model is unavailable (`memory_unavailable`), or Trinity cannot attribute the run to one person or to the agent's own work (`memory_no_subject`) |
 
 The person is never a parameter: Trinity resolves it from the run. An agent's key works only on its own agent, and a person's key is refused on both tools.
 
@@ -90,6 +90,7 @@ The platform switch is the `trinity_memory_enabled` setting. See [Backend API Do
 
 - **Retrieval memory is off by default** and captures nothing from before it was switched on.
 - **No memory in shared conversations.** Rooms, Telegram and Slack groups, anonymous public-link visitors and voice calls neither read nor write person or retrieval memory.
+- **The owner in a messaging app.** The owner's one-to-one Telegram or WhatsApp chat uses retrieval memory only while their `/login` there is less than 30 days old; send `/login` again to renew it. The owner's Slack direct messages use none.
 - **One live turn at a time for writes.** On a shared agent, `write_user_memory` is refused while another person's turn is live, so a note can be lost. Stagger schedules that brief different people at the same time.
 - **The screen is a pattern check**, not prompt-injection detection: a paraphrase or another language can get past it. The framing in the prompt is the second line of defence.
 - **Subscription-only installs.** With **Subscriptions only**, or with no platform key, agents running Gemini CLI or Codex capture nothing.

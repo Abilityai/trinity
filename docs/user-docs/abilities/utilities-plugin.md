@@ -1,6 +1,6 @@
 # utilities Plugin
 
-General-purpose ops and productivity skills for SSH-accessible services and daily workflows (utilities v1.2.2, 7 skills).
+General-purpose ops and productivity skills for SSH-accessible services and daily workflows (utilities v1.2.3, 7 skills).
 
 ## Installation
 
@@ -86,6 +86,8 @@ Useful for:
 - Processing multiple files
 - Running the same analysis across repos
 - Automated code review
+
+It is for your own workstation. Inside a deployed Trinity agent use [`fan_out`](../automation/fan-out.md) or `chat_with_agent` with `parallel=true` instead: runs started from a nested Claude Code session are invisible to Trinity.
 
 ## See Also
 

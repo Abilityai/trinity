@@ -102,6 +102,10 @@ The correction replaces the stored point. A point's identity is its metric, time
 
 No point has arrived within twice the metric's declared `cadence`. The tile keeps its last value and adds a warning chip naming the cadence it missed, so an old number is never shown as current. Record a fresh point to clear it. A metric with no `cadence` is never stale — it shows a neutral **No cadence declared** chip instead — and one that was declared but never recorded shows no value yet. See [Dynamic Dashboards → Freshness](../advanced/dynamic-dashboards.md#freshness).
 
+## Why does my metric tile say "Type change refused"?
+
+The agent's `template.yaml` now declares a different `type` for a metric that was already declared. Trinity keeps the original type, so recorded points keep their meaning; hover the badge to see both types. Change the type in the file back, or declare the new kind of number under a new metric name. The same rule applies when you bring back a retired metric. See [Dynamic Dashboards → Declaring a metric](../advanced/dynamic-dashboards.md#declaring-a-metric-from-the-ui).
+
 ## What's the difference between Source mode and Working Branch mode in GitHub sync?
 
 Source mode (the default) is pull-only: the agent pulls from the repo but never pushes — used for deploying agent code from a canonical source. Working Branch mode is bidirectional: the agent gets its own branch and pushes changes back, which suits agents that modify their own code; each working branch is ownership-locked to a single agent so concurrent pushes can't clobber each other. In both modes the container can also pull on its own: with **Pull changes from GitHub on every sync cycle** on (agent **Settings → Git sync**; on by default for new GitHub agents), it pulls origin about every 15 minutes, never while a run is in progress, and a working branch also merges in the source branch. To sync from a specific branch, use the `github:owner/repo@branch` syntax at creation or the `source_branch` parameter in MCP. See [GitHub Sync](../integrations/github-sync.md).

@@ -17,7 +17,7 @@ Monetize agents with per-request payments using the Nevermined x402 payment prot
 1. Open the agent detail page and select the **Payments** tab. Anyone with access to the agent can read it; changing it needs the owner or an admin.
 2. Enter the **NVM API Key**, **Environment** (`sandbox` by default; `live`, `staging_sandbox`, `staging_live` or `custom`), **Agent ID**, and **Plan ID** from Nevermined, and the **Credits per Request** to charge (default 1; `0` for a time-based plan, below). Click **Save Configuration**.
 3. Flip the **Enabled** toggle to switch payments on; **Remove** deletes the configuration and disables paid access.
-4. The agent now has a paid chat endpoint, shown as **Paid Endpoint** on the tab: `POST /api/paid/{agent_name}/chat`. The **Payment Log** below lists settled and failed payments.
+4. The agent now has a paid chat endpoint, shown as **Paid Endpoint** on the tab: `POST /api/paid/{agent_name}/chat`. The **Payment Log** below lists settled and failed payments, and those whose [outcome is unknown](#when-a-settlement-does-not-complete).
 
 ### Payment Flow
 
@@ -38,6 +38,28 @@ Client -> POST /api/paid/{agent}/chat (payment-signature header)
 | 4 | Client retries the request with `payment-signature` header containing the access token |
 | 5 | Trinity verifies payment, deducts the configured credits, routes to agent |
 | 6 | Trinity asks Nevermined to settle the transaction; Nevermined settles it |
+
+### When a settlement does not complete
+
+The agent's reply is delivered even when the settlement after it fails. The response then has `status: "success_unsettled"` and a `payment` block with `settled: false`, the `settle_outcome`, and `settle_retry_needed`.
+
+Trinity never sends a settlement again when the first one may have charged the buyer. When the buyer sends the identical request again within 24 hours (same token, same message), Trinity returns the stored reply without running the agent again. Whether it also tries the settlement again depends on the outcome:
+
+| `settle_outcome` | Meaning | Does an identical request settle again? |
+|---|---|---|
+| `not_charged` | The settlement never went through. Nothing was charged | Yes |
+| `failed` | Nevermined refused the settlement | Yes, unless the token is single-use |
+| `unknown` | A timeout, a network error or a Nevermined error: the buyer may have been charged | No |
+| `token_spent` | The buyer sent a single-use token that was already used | No |
+
+If another settlement of the same payment is still running, the block carries `settle_in_progress: true` instead of `settle_retry_needed`.
+
+**Reconcile an `unknown` settlement.** Trinity files one high-priority **Payment settlement outcome unknown** item per agent on the [Operations page](../operations/operating-room.md).
+
+1. Find the `settle_unknown` rows in the agent's **Payment Log**, or call `GET /api/nevermined/settlement-failures` as an admin.
+2. Look for each payment in your plan's redemptions in the Nevermined dashboard, around the row's time.
+3. If it is there, the buyer was charged and nothing is left to do. If it is not, the reply was delivered unpaid: collect it outside Trinity or write it off.
+4. End the item on the Operations page.
 
 ### Payment Info (Public)
 
@@ -218,8 +240,8 @@ Every payment verify and settle is a call to the Nevermined facilitator, and eve
 | `/api/nevermined/agents/{name}/config` | DELETE | Remove payment configuration |
 | `/api/nevermined/agents/{name}/config/toggle` | PUT | Enable or disable payments |
 | `/api/nevermined/agents/{name}/payments` | GET | Payment history |
-| `/api/nevermined/settlement-failures` | GET | Failed settlements (admin) |
-| `/api/nevermined/retry-settlement/{log_id}` | POST | Retry failed settlement (admin) |
+| `/api/nevermined/settlement-failures` | GET | Settlements that failed (`settle_failed`) or whose outcome is unknown (`settle_unknown`), across all agents (admin) |
+| `/api/nevermined/retry-settlement/{log_id}` | POST | Not supported: answers `501` for a failed settlement, because Trinity does not store the buyer's token (admin) |
 | `/api/nevermined/organization` | GET / PUT / DELETE | The instance's Nevermined organization (admin) |
 | `/api/nevermined/agents/{agent_name}/widget-session` | POST | Open the Nevermined card widget (owner) |
 | `/api/nevermined/agents/{agent_name}/delegation` | POST / GET / DELETE | Bind, read (live from Nevermined) or revoke the agent's card mandate |
@@ -238,7 +260,7 @@ Every payment verify and settle is a call to the Nevermined facilitator, and eve
 ## Limitations
 
 - Only one Nevermined plan per agent.
-- Settlement failures must be retried manually via the admin endpoint.
+- Trinity cannot settle a failed payment on its own: it does not store the buyer's token. Only the buyer can, by sending the identical request again, and only when that cannot charge twice (see [When a settlement does not complete](#when-a-settlement-does-not-complete)).
 - The `payment-signature` header is required on every paid request to `/api/paid/{agent}/chat`; there is no session persistence. (On the A2A door the token travels in the message metadata instead.)
 - The A2A paid door needs the agent's A2A exposure turned on; a price alone does not open it.
 

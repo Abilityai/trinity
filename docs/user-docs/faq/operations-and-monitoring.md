@@ -54,6 +54,10 @@ Agents can publish **reports** — a titled, typed payload rendered as a table, 
 
 No. Completion means the run finished cleanly — the process exited without error. Quality is a separate axis recorded as an **evaluation**, written by the platform or a human admin and never by the agent being graded. An ungraded run has no quality score at all, which is different from scoring zero. That is also why the fleet stat card now reads "Completion" rather than "Success rate". See [Executions](../operations/executions.md).
 
+## Why does my agent show a dash instead of a success rate?
+
+No run in that window has finished yet. The success rate is successful runs divided by successful plus failed runs, so runs that are queued, running, skipped, cancelled or waiting to retry count neither way. The rate appears once a run succeeds or fails. See [Executions](../operations/executions.md#what-the-success-rate-counts).
+
 ## What is the Operations page and what do its tabs show?
 
 The Operations page at `/operations` is the single fleet-operations surface, with six tabs: **Needs Response** (pending operator-queue items — approval requests, questions, and heads-ups from agents, plus alerts the platform files itself), **Notifications** (agent notifications with filters and bulk actions), **Health** (fleet health monitoring, admin-only), **Executions** (all task runs across the fleet), **Reports** (structured results published by every agent you can access), and **Resolved** (terminal operator-queue items). Tabs are addressable via `?tab=`, and the old `/monitoring`, `/executions`, `/events`, and `/operating-room` routes redirect here. See [Operations](../operations/operating-room.md).
