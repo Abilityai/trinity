@@ -668,6 +668,22 @@ last. What it costs: OpenCode sessions keep OpenCode's default title
 a new chat session, a headless turn and a playbook call each make exactly one
 model call (three title calls before the change).
 
+**FR-8f — no turn installs OpenCode's plugin package (trinity-enterprise#1387).**
+As a turn starts, OpenCode installs `@opencode-ai/plugin` with npm, in the
+background, in every config directory it reads: the turn's own and
+`~/.opencode`. When that install finishes while the model is still answering,
+the turn stops emitting events and runs until the turn timeout (pinned
+1.18.32), so whether a turn hangs depends on the model's and the network's
+speed. OpenCode skips the install when `node_modules` exists and the lockfile's
+root names the plugin and every package `package.json` declares. The image's
+provider seed, copied into each turn's own directory, therefore carries the
+plugin at the OpenCode pin, and the runtime gives an existing `~/.opencode` a
+`node_modules` folder and those lockfile names before each turn. Packages an
+agent's `~/.opencode/package.json` declares are for that reason no longer
+installed by OpenCode; plugin and tool files there are refused anyway. This
+silent mid-turn hang is not shown to be the `message=init` stall in FR-8a. Test:
+`test_real_binary_a_turn_asks_the_npm_registry_for_nothing`.
+
 **FR-8b — bounded retries, and a retried turn says so.** The retry count is
 `OPENCODE_STALL_RETRIES`, **default 2** (3 attempts), clamped to 0–5; a junk
 value falls back to the default and a negative one means "stop retrying". One
