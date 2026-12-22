@@ -22,7 +22,7 @@ Every Files action is decided per path and per caller, by one policy. Callers fa
 |------|-----|
 | **Owner** | The agent's owner or an admin, as a person (signed in, or with their own user-scoped key) |
 | **Share** | Any other person the agent is shared with |
-| **Key** | An agent, system, connector or ops API key — an agent's own injected key included |
+| **Key** | An agent, system, connector or ops API key — an agent's own injected key included. An agent's key that names another agent counts as Key only when both agents have the same owner and it may call that agent; otherwise it counts as Share |
 
 Paths fall into classes, and the tier × verb table is:
 

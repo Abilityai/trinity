@@ -362,8 +362,10 @@ def _caller_tier(current_user, agent_name: str) -> str:
     """The Files tier (trinity-enterprise#820): OWNER is a person who passes the
     owner gate (owner or admin), SHARE any other person (a share holder, by JWT
     or by their own user-scope key), KEY every agent, system, connector or ops
-    key."""
-    from dependencies import is_person_principal, restricted_agent_turn
+    key. An agent's key that names an agent its owner does not own is SHARE
+    (trinity-enterprise#1844); the share tier is never wider than the key tier
+    for any verb (`file_path_policy._decide`), so that only narrows."""
+    from dependencies import agent_key_is_share_viewer, is_person_principal, restricted_agent_turn
     if _passes_owner_tier(current_user, agent_name):
         return _policy.OWNER
     if is_person_principal(current_user):
@@ -372,6 +374,10 @@ def _caller_tier(current_user, agent_name: str) -> str:
     # is that person's tier, so its `instructions.manage` / `skills.manage`
     # grants do not rewrite instructions on their behalf.
     if restricted_agent_turn(current_user):
+        return _policy.SHARE
+    # trinity-enterprise#1844: the same rule as the viewer tier, so the hidden
+    # half of the listing and the instruction files follow whose key it is.
+    if agent_key_is_share_viewer(current_user, agent_name):
         return _policy.SHARE
     return _policy.KEY
 
