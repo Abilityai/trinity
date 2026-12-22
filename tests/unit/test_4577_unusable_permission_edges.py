@@ -471,6 +471,25 @@ def test_g6_a_failing_owner_lookup_fails_closed(fleet, monkeypatch):
     assert fleet.owner_usable_targets(S, [U, T]) == set()
 
 
+def test_g6_a_failing_owner_lookup_is_logged_with_its_cause(fleet, monkeypatch, caplog):
+    # A read error answers "no", so the log is the only place that tells it
+    # from a real "no": it must carry the exception, not only the agent names.
+    def boom(*a, **k):
+        raise RuntimeError("owner read failed: pool exhausted")
+
+    monkeypatch.setattr(fleet._agent_ops, "get_agent_owner", boom)
+    monkeypatch.setattr(fleet._agent_ops, "get_agent_owners", boom)
+    for call in (lambda: fleet.owner_can_use_edge(S, U),
+                 lambda: fleet.owner_usable_targets(S, [U, T])):
+        caplog.clear()
+        with caplog.at_level("WARNING", logger="db.permissions"):
+            call()
+        records = [r for r in caplog.records if r.name == "db.permissions"]
+        assert len(records) == 1, caplog.text
+        assert records[0].exc_info and records[0].exc_info[0] is RuntimeError
+        assert "pool exhausted" in caplog.text
+
+
 def test_g6_the_batch_does_not_scale_with_the_names(fleet):
     for i in range(6):
         seed_agent(f"x-{i}", owner_id=3)
