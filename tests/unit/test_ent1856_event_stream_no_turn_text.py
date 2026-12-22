@@ -341,10 +341,17 @@ def _person(user_id: int, username: str, email: str, role: str = "creator") -> U
 
 
 @pytest.mark.asyncio
-async def test_the_text_is_read_through_the_timeline_route_which_narrows_by_tier(fleet):
+async def test_the_text_is_read_through_the_timeline_route_which_narrows_by_tier(fleet, monkeypatch):
     """What the event no longer carries, the owner re-reads over HTTP. The same
     route gives the person the agent is only shared with none of it."""
     from routers.activities import get_activity_timeline
+    from services.agent_service import helpers
+
+    # The route's roster is read from Docker: both agents have a container here,
+    # whatever this host runs.
+    monkeypatch.setitem(helpers.get_accessible_agents.__globals__, "list_all_agents_fast",
+                        lambda: [{"name": TARGET}, {"name": CALLER}])
+    assert TARGET in helpers.accessible_agent_names(_person(2, HOLDER, HOLDER_EMAIL))
 
     async with _Wire() as wire:
         await wire.owners_turns()
