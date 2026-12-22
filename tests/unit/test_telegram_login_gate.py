@@ -13,9 +13,7 @@ Related flow: docs/memory/feature-flows/unified-channel-access-control.md
 import asyncio
 import os
 import sys
-import types
-from datetime import datetime
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -25,39 +23,6 @@ _backend_path = os.path.abspath(
 )
 if _backend_path not in sys.path:
     sys.path.insert(0, _backend_path)
-
-# Stub utils.helpers (tests/utils shadows src/backend/utils in this env).
-if "utils.helpers" not in sys.modules:
-    _helpers = types.ModuleType("utils.helpers")
-    _helpers.utc_now = lambda: datetime.utcnow()
-    _helpers.utc_now_iso = lambda: datetime.utcnow().isoformat() + "Z"
-    _helpers.to_utc_iso = lambda v: str(v)
-    _helpers.parse_iso_timestamp = lambda s: datetime.fromisoformat(s.rstrip("Z"))
-    sys.modules["utils.helpers"] = _helpers
-
-# Stub the `database` module so importing telegram_adapter doesn't try to
-# initialize /data/trinity.db on the host. Tests replace individual attrs
-# of this stub per-case via patch("adapters.telegram_adapter.db", ...).
-if "database" not in sys.modules:
-    _database_stub = types.ModuleType("database")
-    _database_stub.db = MagicMock()
-    sys.modules["database"] = _database_stub
-
-# Stub routers.auth.get_redis_client so the pending-login helpers don't
-# try to talk to Redis; tests patch the helpers directly anyway.
-if "routers" not in sys.modules:
-    _routers_pkg = types.ModuleType("routers")
-    _routers_pkg.__path__ = []  # mark as package
-    sys.modules["routers"] = _routers_pkg
-if "routers.auth" not in sys.modules:
-    _routers_auth = types.ModuleType("routers.auth")
-    _routers_auth.get_redis_client = lambda: None
-    # `/login <code>` charges the address's sign-in budget; with no Redis the
-    # real limiter allows every attempt and records nothing, as these do.
-    _routers_auth.check_login_rate_limit_account_only = lambda account: True
-    _routers_auth.record_login_attempt_account_only = lambda account, success: None
-    sys.modules["routers.auth"] = _routers_auth
-    sys.modules["routers"].auth = _routers_auth
 
 
 @pytest.fixture

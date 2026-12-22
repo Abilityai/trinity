@@ -96,6 +96,7 @@ def _import_backend_modules():
     # import under the stub below binds its `db` to the fake for every later
     # test file in the process.
     from services import settings_service, skill_gate_service   # noqa: F401
+    from services import memory_service, task_execution_service  # noqa: F401
     from services.backlog_service import BacklogService
 
     return ParallelTaskRequest, BacklogService
