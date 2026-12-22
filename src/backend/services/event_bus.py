@@ -305,7 +305,8 @@ def thin_event(payload: Any) -> Any:
             {key: details[key] for key in ACTIVITY_DETAIL_KEYS if key in details}
             if isinstance(details, dict) else {}
         )
-        if thin["details"].get("triggered_by") in _ID_IS_A_KEY_FOR:
+        trigger = thin["details"].get("triggered_by")
+        if isinstance(trigger, str) and trigger in _ID_IS_A_KEY_FOR:
             for key in _EXECUTION_ID_KEYS:
                 thin["details"].pop(key, None)
     elif kind in _WORD_ACTION_EVENT_KEYS:

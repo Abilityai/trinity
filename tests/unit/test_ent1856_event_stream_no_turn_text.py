@@ -965,6 +965,19 @@ def test_only_a_public_links_run_loses_its_id():
             "execution_id": "e-1", "related_execution_id": "e-1", "triggered_by": trigger}
 
 
+@pytest.mark.parametrize("trigger", [["public"], {"public": 1}, 7, True],
+                         ids=["a list", "an object", "a number", "a boolean"])
+def test_a_trigger_that_is_not_a_string_does_not_stop_the_cut(trigger):
+    """A stored entry can hold any JSON value. The cut must not raise on one:
+    a raise in the fan-out stalls delivery for every client."""
+    thin = event_bus_mod.thin_event({
+        "type": "agent_activity", "agent_name": TARGET, "activity_type": "chat_start",
+        "activity_state": "started",
+        "details": {"execution_id": "e-1", "triggered_by": trigger,
+                    "message_preview": PROMPT[:100]}})
+    assert thin["details"] == {"execution_id": "e-1", "triggered_by": trigger}
+
+
 # ---------------------------------------------------------------------------
 # Review rows: control events, enum members, entries that are not events
 # ---------------------------------------------------------------------------
