@@ -29,6 +29,8 @@ import { useNetworkStore } from '@/stores/network'
 
 const TIMELINE = '/api/activities/timeline'
 const REREAD_MS = 5000
+const GAP_MS = 15000 // after one re-read, the next waits this long
+const POLL_MS = 60000
 const ERROR_TEXT = 'Traceback: the tool printed a file'
 
 let rows
@@ -160,10 +162,72 @@ describe('an activity that ends', () => {
     axiosMock.get.mockImplementation(async (url) => (
       url === TIMELINE ? { data: { activities: rows } } : { data: [] }
     ))
-    await vi.advanceTimersByTimeAsync(REREAD_MS)
+    await vi.advanceTimersByTimeAsync(GAP_MS)
 
     expect(timelineReads()).toBe(2)
     expect(activity('act-2').status).toBe('started')
+  })
+
+  it('on a busy fleet reads at most once in fifteen seconds', async () => {
+    // A run ends every second, for just under a minute.
+    for (let second = 0; second < 59; second++) { // the minute poll is not due yet
+      store.handleActivityStatusChange(event(`act-busy-${second}`, 'completed'))
+      await vi.advanceTimersByTimeAsync(1000)
+    }
+
+    // The first read 5 s after the first event, then one each 15 s: 5, 20, 35, 50.
+    expect(timelineReads()).toBe(4)
+  })
+
+  it('reads 5 s after an event again once the fleet has been quiet', async () => {
+    store.handleActivityStatusChange(event('act-1', 'completed'))
+    await vi.advanceTimersByTimeAsync(REREAD_MS)
+    expect(timelineReads()).toBe(1)
+
+    await vi.advanceTimersByTimeAsync(GAP_MS)
+    store.handleActivityStatusChange(event('act-2', 'completed'))
+    await vi.advanceTimersByTimeAsync(REREAD_MS)
+
+    expect(timelineReads()).toBe(2)
+  })
+
+  it('leaves the Refresh spinner on when it ends during a manual Refresh', async () => {
+    const answers = []
+    axiosMock.get.mockImplementation((url) => (
+      url === TIMELINE ? new Promise((resolve) => { answers.push(resolve) }) : Promise.resolve({ data: [] })
+    ))
+    store.handleActivityStatusChange(event('act-1', 'completed'))
+    await vi.advanceTimersByTimeAsync(REREAD_MS) // the quiet read is on its way
+    const manual = store.fetchHistoricalCollaborations() // the person clicks Refresh
+    await flushPromises()
+    expect(store.isLoadingHistory).toBe(true)
+
+    answers[0]({ data: { activities: [row('act-1', 'completed')] } }) // the quiet read ends first
+    await flushPromises()
+
+    expect(store.isLoadingHistory).toBe(true) // the manual one is still on its way
+    answers[1]({ data: { activities: [row('act-1', 'completed')] } })
+    await manual
+    expect(store.isLoadingHistory).toBe(false)
+  })
+})
+
+describe('the fallback poll', () => {
+  it('reads every minute without the Refresh spinner', async () => {
+    let answer
+    axiosMock.get.mockImplementation((url) => (
+      url === TIMELINE ? new Promise((resolve) => { answer = resolve }) : Promise.resolve({ data: [] })
+    ))
+
+    await vi.advanceTimersByTimeAsync(POLL_MS)
+
+    expect(timelineReads()).toBe(1)
+    expect(store.isLoadingHistory).toBe(false) // on its way, the rows stay as they are
+    expect(activity('act-1').status).toBe('started')
+    answer({ data: { activities: [row('act-1', 'completed')] } })
+    await flushPromises()
+    expect(activity('act-1').status).toBe('completed')
+    expect(store.isLoadingHistory).toBe(false)
   })
 })
 
@@ -202,6 +266,14 @@ describe('when the timeline is not on screen', () => {
     store.setViewMode('grid', { persist: false })
 
     store.handleActivityStatusChange(event('act-1', 'completed'))
+    await vi.advanceTimersByTimeAsync(REREAD_MS * 2)
+
+    expect(timelineReads()).toBe(0)
+  })
+
+  it('does not read when the view is switched before the read is due', async () => {
+    store.handleActivityStatusChange(event('act-1', 'completed'))
+    store.setViewMode('grid', { persist: false })
     await vi.advanceTimersByTimeAsync(REREAD_MS * 2)
 
     expect(timelineReads()).toBe(0)

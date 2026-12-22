@@ -1045,7 +1045,11 @@ export const useNetworkStore = defineStore('network', () => {
   // text and the duration are re-read over HTTP, which gives each person what
   // their tier may read. One pending re-read covers a burst of events.
   const TIMELINE_REREAD_DELAY_MS = 5000
+  // On a busy fleet a run ends every few seconds. After one re-read the next
+  // waits this long, so an open timeline reads at most four times a minute.
+  const TIMELINE_REREAD_MIN_GAP_MS = 15000
   let timelineRereadTimer = null
+  let timelineRereadEndedAt = null
   let activityEventsSeen = 0
 
   // The timeline is on screen: the Dashboard's fallback poll runs only then.
@@ -1053,15 +1057,22 @@ export const useNetworkStore = defineStore('network', () => {
 
   function scheduleTimelineReread() {
     if (timelineRereadTimer || !timelineIsLive()) return
+    const sinceLastRead = timelineRereadEndedAt === null
+      ? TIMELINE_REREAD_MIN_GAP_MS
+      : Date.now() - timelineRereadEndedAt
+    const delay = Math.max(TIMELINE_REREAD_DELAY_MS, TIMELINE_REREAD_MIN_GAP_MS - sinceLastRead)
     timelineRereadTimer = setTimeout(async () => {
       timelineRereadTimer = null
-      if (document.hidden || !timelineIsLive()) return  // PERF-269, as the poll
+      // Leaving the timeline cancels this timer (stopActivityRefresh), so here
+      // it is on screen. PERF-269, as the poll: no read in a background tab.
+      if (document.hidden) return
       const seenBefore = activityEventsSeen
       await fetchHistoricalCollaborations(null, { quiet: true })
+      timelineRereadEndedAt = Date.now()
       // The read replaces the list. An event that arrived while it was on its
       // way may be missing from it: read once more.
       if (activityEventsSeen !== seenBefore) scheduleTimelineReread()
-    }, TIMELINE_REREAD_DELAY_MS)
+    }, delay)
   }
 
   function cancelTimelineReread() {
@@ -1612,7 +1623,9 @@ export const useNetworkStore = defineStore('network', () => {
       // Only refresh if we're in timeline mode (to avoid unnecessary API calls)
       if (isTimelineMode.value) {
         console.log('[Collaboration] Activity refresh polling triggered')
-        fetchHistoricalCollaborations()
+        // A scheduled refresh: no spinner, the rows stay on screen until the
+        // answer replaces them (design-system contract, data-loading motion).
+        fetchHistoricalCollaborations(null, { quiet: true })
       }
     }, 60000) // Every 60 seconds
 
