@@ -83,6 +83,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -633,6 +634,65 @@ def with_instructions_fd(cmd: List[str], fd: Optional[int]) -> List[str]:
     if fd is None:
         return cmd
     return [*_fd_wrapper(), str(fd), *cmd]
+
+
+def _settle_plugin_install(config_dir: str) -> None:
+    """Leave OpenCode nothing to install in ``config_dir`` (trinity-enterprise#1387).
+
+    As a turn starts, OpenCode runs an npm install of ``@opencode-ai/plugin`` in
+    the background in every config directory it reads: the turn's own and
+    ``~/.opencode``. When that install finishes while the model is still
+    answering, the turn stops emitting events and runs to its timeout (pinned
+    1.18.32). It skips the install when ``node_modules`` exists and the
+    lockfile's root names the plugin and every package ``package.json`` declares
+    (``packages/core/src/npm.ts``). The turn's own directory gets that from the
+    image's seed; this gives it to an existing ``~/.opencode``. Nothing there
+    needs the packages: plugin and tool files in it are refused. OpenCode writes
+    and git-ignores these same files itself.
+    """
+    if not os.path.isdir(config_dir):
+        return
+
+    def read(name: str) -> Dict:
+        path = os.path.join(config_dir, name)
+        try:
+            if os.path.isfile(path):
+                with open(path, "r", encoding="utf-8") as fh:
+                    data = json.load(fh)
+                return data if isinstance(data, dict) else {}
+        except (OSError, ValueError, RecursionError):
+            pass
+        return {}
+
+    def names(package: Dict) -> set:
+        found: set = set()
+        for key in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
+            if isinstance(package.get(key), dict):
+                found.update(package[key])
+        return found
+
+    lock = read("package-lock.json")
+    packages = lock.get("packages") if isinstance(lock.get("packages"), dict) else {}
+    lock_root = packages.get("") if isinstance(packages.get(""), dict) else {}
+    missing = (names(read("package.json")) | {"@opencode-ai/plugin"}) - names(lock_root)
+    try:
+        os.makedirs(os.path.join(config_dir, "node_modules"), exist_ok=True)
+        if not missing:
+            return
+        listed = lock_root.get("dependencies")
+        lock_root["dependencies"] = {
+            **(listed if isinstance(listed, dict) else {}), **{name: "*" for name in sorted(missing)},
+        }
+        packages[""] = lock_root
+        lock["packages"] = packages
+        lock.setdefault("lockfileVersion", 3)
+        # Replaced, never written through: a link planted at this name is dropped.
+        fd, tmp = tempfile.mkstemp(dir=config_dir, prefix=".package-lock-")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(lock, fh, indent=2)
+        os.replace(tmp, os.path.join(config_dir, "package-lock.json"))
+    except OSError as exc:
+        logger.warning("[OpenCode] could not stop the plugin install in %s: %s", config_dir, exc)
 
 
 def _prepare_turn_config(
@@ -1794,6 +1854,7 @@ class OpenCodeRuntime(AgentRuntime):
             managed_provider=managed["provider"] if managed else None,
         )
         env["XDG_CONFIG_HOME"] = turn_dir
+        _settle_plugin_install(os.path.join(_AGENT_HOME, ".opencode"))
         # B1 (review of the first OpenCode PR): the per-turn global config is
         # the LOWEST-precedence layer — a workspace `opencode.json` or
         # `.opencode/opencode.json` merges over it. Two settings are therefore
