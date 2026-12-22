@@ -3181,6 +3181,9 @@ async def portal_chat(agent_name: str, message: str, email: str,
                       # #3404 — which credential the route saw
                       # (`PortalPrincipal.credential`), for the self-approval audit.
                       gate_credential: str | None = None,
+                      # The platform account (`PortalPrincipal.username`; None for a
+                      # portal token), to word a gate refusal for the agent's owner.
+                      gate_username: str | None = None,
                       # #3265 — the turn's attachments, already resolved by
                       # `resolve_turn_attachments` (JSON). Stored on the user row.
                       attachments: str | None = None,
@@ -3589,7 +3592,7 @@ async def portal_chat(agent_name: str, message: str, email: str,
             # The quoted message is part of the request: a reply to the client's
             # own held `/x` would otherwise send it to the agent unread.
             request_text=reply_prefix + client_text,
-            gate_requester=_gate_requester(email, gate_is_person, gate_credential),
+            gate_requester=_gate_requester(email, gate_is_person, gate_credential, gate_username),
             # #3166: a second message on this thread queues behind the first
             # for as long as the first can hold the lock, instead of a 429
             # after 30s. The wait budget below covers it.
@@ -3858,15 +3861,18 @@ def _persist_reply(agent_name: str, email: str, session_id: str, reply: str, cos
             "gate_self_approved_by_viewer": turn["gate_self_approved_by_viewer"]}
 
 
-def _gate_requester(email: str, is_person: bool, credential: str | None = None):
+def _gate_requester(email: str, is_person: bool, credential: str | None = None,
+                    username: str | None = None):
     """trinity-enterprise#751: who asked, for the skill gate — the Workspace
     caller is a person; `is_person` says whether the route proved it, and
-    `credential` (#3404) which credential it saw."""
+    `credential` (#3404) which credential it saw, `username` the platform
+    account (None for a portal token)."""
     from services import skill_gate_service
     return skill_gate_service.Requester(kind=skill_gate_service.KIND_PERSON,
                                         key=f"person:{email.casefold()}",
                                         email=email, is_person=is_person,
-                                        credential=credential)
+                                        credential=credential,
+                                        username=username if is_person else None)
 
 
 def _mark_gate_hold(message_ids, exc) -> None:
@@ -4548,6 +4554,7 @@ async def start_portal_turn(agent_name: str, message: str, email: str,
                             gate_is_person: bool = False,
                             # #3404 — see `portal_chat`.
                             gate_credential: str | None = None,
+                            gate_username: str | None = None,   # see `portal_chat`
                             # #3265 — see `portal_chat`.
                             attachments: str | None = None,
                             # trinity-enterprise#631 — see `portal_chat`.
@@ -4667,6 +4674,7 @@ async def start_portal_turn(agent_name: str, message: str, email: str,
                               reply_context=reply_context,
                               gate_is_person=gate_is_person,
                               gate_credential=gate_credential,
+                              gate_username=gate_username,
                               person_tags=person_tags,
                               voice_call_id=voice_call_id)
         except ClientPortalError as e:
