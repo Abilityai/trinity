@@ -126,6 +126,14 @@ reader's seat gives them here; `PortalAgentReach.vue` shows them in the details 
 that asks the running agent besides the briefing; a stopped or silent agent gives `null`, and
 the page still renders.
 
+**One person's view ends with their session (trinity-enterprise#1621).** The browser keeps the
+page for 30 seconds and the panel's other parts (memory, role card, decisions, suggestions,
+autonomy, reports) by agent name. `clientPortal.js::dropPersonViews` forgets all of it on every
+way out (`signOut`, which `endSession` and a platform login also call), on a client sign-in, and
+when another account's token is adopted from a sibling tab; there an open panel is read again.
+It moves `personEpoch`, which the page cache follows, and an answer still in flight for the
+previous person is dropped.
+
 One call rather than five, because the page is one screen: fetching header,
 stats, asks and work separately renders it in pieces, and a stats call that
 outruns the header shows numbers above a nameless card. Reports and Files are
@@ -614,6 +622,7 @@ destination" is finally true.
 | Service | `client_portal/agent_page.py`, `services/managed_hooks_check_service.py` | `works_in_full`, `turn_runs`; `restricted_turn_runs` (trinity-enterprise#1621) |
 | Router | `client_portal/router.py` | passes `is_person` and `user_id` into the page build, adds `turn_runs` (trinity-enterprise#1621) |
 | UI | `components/portal/PortalAgentReach.vue` | **new** — **Your access**; `usePortalAgentPage` exposes `worksInFull` and `turnRuns` (trinity-enterprise#1621) |
+| Store | `stores/clientPortal.js`, `stores/auth.js`, `composables/usePortalAgentPage.js` | `dropPersonViews`, `personEpoch`: one person's page and panel parts end with their session (trinity-enterprise#1621) |
 | UI | `components/reports/ReportSummary.vue` | **new** — the CLIENT-FACING human-readable fallback; no raw escape hatch (#2162) |
 | UI | `components/reports/reportSummary.js` | **new** — the bounded, redacting summariser (pure) (#2162) |
 | UI | `components/reports/ReportRenderer.vue` | `fallbackComponent` override, default `ReportJson` (operator unchanged); `shapeOk` untouched (#2162) |
