@@ -30,6 +30,7 @@ from services.agent_auth import derive_agent_token, merge_auth_headers
 from services.settings_service import get_anthropic_api_key, get_github_pat, get_agent_full_capabilities, settings_service
 from utils.helpers import sanitize_agent_name
 from services import tool_access_profiles
+from services.agent_service import folder_volumes  # #1669
 from services import model_source_provider  # trinity-enterprise#1597
 
 logger = logging.getLogger(__name__)
@@ -821,10 +822,10 @@ async def check_shared_folder_mounts_match(container, agent_name: str, *, strict
     if config.consume_enabled:
         for source_agent, mode in consumed_shared_folders(agent_name):
             mount_path = db.get_shared_mount_path(source_agent)
-            source_volume = db.get_shared_volume_name(source_agent)
             # Check if volume exists (async to avoid blocking)
             try:
-                await volume_get(source_volume)
+                await volume_get(await folder_volumes.folder_volume(
+                    source_agent, folder_volumes.SHARED, db_ops=db))
             except docker.errors.NotFound:
                 continue  # Volume doesn't exist yet, OK to skip
             except Exception:

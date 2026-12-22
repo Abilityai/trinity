@@ -28,6 +28,7 @@ from services.docker_utils import (
     agent_volume_labels
 )
 from services.agent_service.helpers import validate_base_image
+from services.agent_service import folder_volumes  # #1669
 from services.agent_runtime_state import clear_agent_breakers
 from services.agent_ssh_binding import agent_ssh_port_binding, raise_for_ssh_bind_failure
 from services.settings_service import apply_opencode_provider_env, get_anthropic_api_key, get_github_pat, get_agent_full_capabilities, get_agent_default_resources
@@ -1515,6 +1516,7 @@ async def recreate_container_with_updated_config(
             env_vars=env_vars,
             labels=labels,
             base_volumes=volumes,
+            old_mounts=old_mounts,
             ssh_port=ssh_port,
             cpu=cpu,
             memory=memory,
@@ -1592,6 +1594,7 @@ async def _provision_folders_and_run_agent_container(
     cpu,
     memory,
     full_capabilities: bool,
+    old_mounts: Optional[list] = None,
 ):
     """Shared tail for every container (re)build: add DB-driven shared/public
     folder mounts onto ``base_volumes`` then run the container with the full
@@ -1612,6 +1615,9 @@ async def _provision_folders_and_run_agent_container(
     unconditionally, like every other property below, which serves #1816's
     intent (``trinity-system`` must not lose ``unless-stopped`` on recreate) as
     a fleet-wide guarantee rather than a carry-forward.
+
+    ``old_mounts`` (#1669): the mounts of the container this one replaces. They
+    say which volumes a renamed agent's shared and public folders are in.
     """
     volumes = dict(base_volumes)
 
@@ -1619,14 +1625,19 @@ async def _provision_folders_and_run_agent_container(
     shared_config = db.get_shared_folder_config(agent_name)
     if shared_config:
         if shared_config.expose_enabled:
-            shared_volume_name = db.get_shared_volume_name(agent_name)
+            shared_volume_name = await folder_volumes.folder_volume(
+                agent_name, folder_volumes.SHARED, db_ops=db, mounts=old_mounts)
+            await folder_volumes.note_left_behind(
+                agent_name, folder_volumes.SHARED, shared_volume_name, db_ops=db)
             volume_created = False
             try:
                 await volume_get(shared_volume_name)
             except docker.errors.NotFound:
                 await volume_create(
                     name=shared_volume_name,
-                    labels=agent_volume_labels(agent_name, 'agent-shared'),
+                    labels=agent_volume_labels(
+                        folder_volumes.volume_base_of(shared_volume_name, folder_volumes.SHARED),
+                        'agent-shared'),
                 )
                 volume_created = True
 
@@ -1647,7 +1658,8 @@ async def _provision_folders_and_run_agent_container(
         if shared_config.consume_enabled:
             # §9.3 FR-1: the mode follows the consumer owner's authority on the source.
             for source_agent, mode in consumed_shared_folders(agent_name):
-                source_volume = db.get_shared_volume_name(source_agent)
+                source_volume = await folder_volumes.folder_volume(
+                    source_agent, folder_volumes.SHARED, db_ops=db)
                 mount_path = db.get_shared_mount_path(source_agent)
                 try:
                     await volume_get(source_volume)
@@ -1658,14 +1670,19 @@ async def _provision_folders_and_run_agent_container(
     # Add public folder mount based on current file_sharing_enabled flag
     # (FILES-001 Step 2). Mirrors the shared-folders expose pattern.
     if db.get_file_sharing_enabled(agent_name):
-        public_volume_name = db.get_public_volume_name(agent_name)
+        public_volume_name = await folder_volumes.folder_volume(
+            agent_name, folder_volumes.PUBLIC, db_ops=db, mounts=old_mounts)
+        await folder_volumes.note_left_behind(
+            agent_name, folder_volumes.PUBLIC, public_volume_name, db_ops=db)
         public_volume_created = False
         try:
             await volume_get(public_volume_name)
         except docker.errors.NotFound:
             await volume_create(
                 name=public_volume_name,
-                labels=agent_volume_labels(agent_name, 'agent-public'),
+                labels=agent_volume_labels(
+                    folder_volumes.volume_base_of(public_volume_name, folder_volumes.PUBLIC),
+                    'agent-public'),
             )
             public_volume_created = True
 

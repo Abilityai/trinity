@@ -1295,6 +1295,9 @@ class DatabaseManager:
     def get_volume_base_name(self, agent_name: str):
         return self._agent_ops.get_volume_base_name(agent_name)
 
+    def get_volume_base_pin(self, agent_name: str):
+        return self._agent_ops.get_volume_base_pin(agent_name)
+
     # #4889: who holds a name, and moving a deleted agent off it.
     def get_name_holder(self, agent_name: str):
         return self._agent_ops.get_name_holder(agent_name)

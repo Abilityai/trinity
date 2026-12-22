@@ -15,6 +15,7 @@ from models import RenameAgentRequest, User
 from database import db
 from dependencies import get_current_user, reject_agent_principal, require_person
 from services.docker_service import get_agent_container
+from services.agent_service import folder_volumes  # #1669
 from services.agent_service.rename import (
     AgentContainerMissing,
     RenameRefused,
@@ -137,6 +138,28 @@ async def rename_agent_endpoint(
                 f"Name '{sanitized_name}' is unavailable: its data volumes still "
                 f"belong to another agent (that agent was renamed and kept them). "
                 f"Pick a different name."
+            ),
+        )
+
+    # #1669: a free name whose shared or public volume exists. An agent renamed
+    # before that fix wrote to a volume under the name it had then and keeps it
+    # through later renames, with no row naming it. The folders are found under
+    # the current name first, so an agent renamed into this name would mount
+    # that agent's folder. Create has refused such a name since #4889.
+    try:
+        taken_volume = await folder_volumes.folder_volume_of_another(
+            agent_name, sanitized_name, db_ops=db)
+    except Exception as e:  # noqa: BLE001 — Docker could not say; nothing was changed
+        logger.warning("[#1669] volumes under %s not checked: %s", sanitized_name, type(e).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="Could not check the new name's volumes; nothing was changed. Retry.")
+    if taken_volume:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Name '{sanitized_name}' is unavailable: a folder volume under that "
+                f"name is still in use ({taken_volume}). Pick a different name."
             ),
         )
 

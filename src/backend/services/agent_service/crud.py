@@ -71,6 +71,7 @@ from .fork_to_own import (
 )
 from . import snapshot_import
 from . import custom_instructions  # #4890
+from . import folder_volumes  # #1669
 from .helpers import validate_base_image, is_claude_runtime, validate_runtime, validate_runtime_model, consumed_shared_folders
 from utils.template_runtime import template_runtime
 from services import runtime_catalog
@@ -3281,7 +3282,8 @@ async def _shared_folder_mounts(
         # If agent consumes shared folders, mount available shared volumes
         if shared_folder_config.consume_enabled:
             for source_agent, mode in consumed_shared_folders(config.name, owner_username):
-                source_volume = db.get_shared_volume_name(source_agent)
+                source_volume = await folder_volumes.folder_volume(
+                    source_agent, folder_volumes.SHARED, db_ops=db)
                 mount_path = db.get_shared_mount_path(source_agent)
                 # Only mount if the source volume exists
                 try:
