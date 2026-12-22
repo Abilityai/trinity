@@ -34,6 +34,7 @@ const RUNNING = () => failure({ response: { status: 409, data: { detail: { code:
 const CODED_502 = () => failure({ response: { status: 502, data: { detail: { code: 'gateway_interrupted', message: "Trinity didn't finish answering." } } } })
 const SERVER_ERROR = () => failure({ response: { status: 500, data: 'Internal Server Error' } })
 const NAMED_403 = () => failure({ response: { status: 403, data: { detail: { code: 'not_allowed', message: 'Not for you.' } } } })
+const OUTCOME_UNKNOWN = () => failure({ response: { status: 409, data: { detail: { code: 'turn_outcome_unknown', message: 'Trinity stopped before it finished answering this, so some of it may already have run.' } } } })
 const BUILD_RUNNING = () => failure({ response: { status: 409, data: { detail: { code: 'build_running', message: 'That design is still being built.' } } } })
 
 vi.mock('@/api', () => {
@@ -310,6 +311,7 @@ describe('one press is one turn (ent#1415)', () => {
       ["Trinity's own coded 502", CODED_502],
       ['a plain 500', SERVER_ERROR],
       ['a named refusal (403)', NAMED_403],
+      ['a refusal held for a step that stopped after Trinity answered it (409 turn_outcome_unknown)', OUTCOME_UNKNOWN],
     ])('a press Trinity answered with %s stays closed, also after a reload inside the window', async (_, refusal) => {
       await offer()
       turns = [refusal]
