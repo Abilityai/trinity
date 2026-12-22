@@ -223,6 +223,7 @@ class TestMcpInline:
         from services import mcp_auth_service as svc
         policy(allowed=False)
         db = MagicMock()
+        db.get_setting_value.return_value = "true"  # email login on: the policy alone refuses
         db.count_recent_code_requests.return_value = 0
         with patch.object(svc, "db", db), patch.object(svc, "_email_is_known", return_value=True):
             assert svc._resolve_and_create_code("member@example.com", "s1") is None
@@ -232,6 +233,7 @@ class TestMcpInline:
         from services import mcp_auth_service as svc
         policy(allowed=False)
         db = MagicMock()
+        db.get_setting_value.return_value = "true"  # email login on: the policy alone refuses
         with patch.object(svc, "db", db):
             assert svc.verify_login_code("member@example.com", "123456") is None
         db.verify_login_code.assert_not_called()
@@ -241,6 +243,7 @@ class TestMcpInline:
         from services import mcp_auth_service as svc
         policy(allowed=True)
         db = MagicMock()
+        db.get_setting_value.return_value = "true"  # email login on
         db.count_recent_code_requests.return_value = 0
         db.create_login_code.return_value = {"code": "654321"}
         with patch.object(svc, "db", db), patch.object(svc, "_email_is_known", return_value=True):

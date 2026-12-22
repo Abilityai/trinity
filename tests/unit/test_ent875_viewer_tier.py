@@ -44,6 +44,9 @@ def _db(monkeypatch):
     # unless a test narrows it.
     monkeypatch.setattr(dep.db, "can_user_share_agent", lambda u, a: u in ("owner", "admin"))
     monkeypatch.setattr(dep, "agent_may_reach", lambda *a, **k: True)
+    # trinity-enterprise#1844: an agent's key is rated by whose key it is, so the
+    # world records who owns the agent.
+    monkeypatch.setattr(dep.db, "get_agent_owner", lambda name: {"owner_username": "owner", "is_system": False})
 
 
 # ---- principal kind -------------------------------------------------------------
@@ -85,6 +88,11 @@ def test_a_principal_with_no_mcp_scope_attribute_fails_closed():
     (_p("teammate"), dep.VIEWER_SHARE),
     (_p("teammate", scope="user"), dep.VIEWER_SHARE),
     (_p("owner", scope="agent", agent_name="sibling"), dep.VIEWER_KEY),
+    # trinity-enterprise#1844: an agent's key keeps the key tier only on an agent
+    # its owner is the recorded owner of. The admin role does not count.
+    (_p("teammate", scope="agent", agent_name="mates-agent"), dep.VIEWER_SHARE),
+    (_p("admin", role="admin", scope="agent", agent_name="admins-agent"), dep.VIEWER_SHARE),
+    (_p("teammate", scope="agent", agent_name=AGENT), dep.VIEWER_KEY),   # the agent's own key
     (_p("owner", scope="ops"), dep.VIEWER_KEY),
     (_p("owner", scope="ops_write"), dep.VIEWER_KEY),
     (_p("owner", scope="connector", connector_agent="shared-agent"), dep.VIEWER_KEY),
@@ -131,6 +139,11 @@ def test_a_share_holder_is_scoped_to_their_own_id():
 ])
 def test_owner_admin_and_key_tiers_see_every_row(principal):
     assert dep.viewer_row_scope(principal, AGENT) is None
+
+
+def test_an_agent_key_of_another_owner_is_scoped_to_its_owners_id():
+    """trinity-enterprise#1844: the runs its owner started, its own delegations included."""
+    assert dep.viewer_row_scope(_p("teammate", uid=7, scope="agent", agent_name="mates-agent"), AGENT) == 7
 
 
 @pytest.mark.parametrize("uid", [None, 0, -3, True, "7", 7.0])
