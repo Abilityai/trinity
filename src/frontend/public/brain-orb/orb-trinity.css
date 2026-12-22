@@ -88,6 +88,13 @@ body.ambient-on #amLabels { display: block; position: fixed; inset: 0; pointer-e
 .am-used { right: 3.6vmin; top: 14vmin; text-align: right; min-height: 12em; }
 .am-n { padding: .4em 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .am-dim { color: var(--am-dim); }
+/* #5071 — most phones held sideways are wider than 760 px and get this layout. Under
+ * about 500 px of height, 14vmin would start the status panel and "notes used" on the name
+ * and the clock (4.4em tall from 3.2vmin), so they start 1em below them. At 500 px both give
+ * the same top, so nothing jumps there. */
+@media (min-width: 761px) and (max-height: 500px) {
+  .am-stats, .am-used { top: calc(3.2vmin + 5.4em); }
+}
 
 .am-mood { right: 3.6vmin; bottom: 9vmin; text-align: right; width: 24vw; max-width: 30em; }
 .am-moodword { font: 200 2.6em/1.15 -apple-system, 'SF Pro Display', sans-serif; letter-spacing: .14em; margin: .3em 0 .25em;

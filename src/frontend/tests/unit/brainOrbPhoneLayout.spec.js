@@ -45,6 +45,8 @@ function mediaMatches(params, width, pointer = 'fine', height = 1000) {
     if (m) return width <= +m[1]
     m = p.match(/^\(\s*min-width\s*:\s*([\d.]+)px\s*\)$/)
     if (m) return width >= +m[1]
+    m = p.match(/^\(\s*max-height\s*:\s*([\d.]+)px\s*\)$/)
+    if (m) return height <= +m[1]
     if (/^(screen|all)$/.test(p)) return true
     throw new Error(`media query this spec does not model: ${p}`)
   })
@@ -420,6 +422,33 @@ describe.each([[667, 324], [568, 320], [740, 360], [640, 360], [667, 375]])('#50
   it('the verb sits at the foot of its column, under the mood, aligned with it', () => {
     expect(css('.am-status', 'align-self')).toBe('end')
     expect(css('.am-status', 'text-align')).toBe(css('.am-mood', 'text-align'))
+  })
+})
+
+// Most phones held sideways are wider than 760 px (844 × 390, 852 × 393, 896 × 414,
+// 915 × 412, 932 × 430), so they get the wide layout, where the name block and the clock
+// are 4.4em tall from 3.2vmin (measured in Chromium: the 2.5em title, its .36em margin and
+// the caption) and the status panel and "notes used" start at 14vmin. Under about 407 px
+// of height 14vmin is above the end of those blocks, and the caption was drawn over the
+// panel's numbers (97 px² at 844 × 390) and the date over "notes used" (126 px²).
+// `len` turns a value of vmin and em terms (or a calc() of them) into px at that size.
+const len = (v, H, W) => {
+  const vmin = Math.min(W, H) / 100, em = 10   // #ambientHud's font-size is clamp(10px, 1.05vmin, 22px): 10px under 952 px
+  const terms = String(v).replace(/^calc\((.*)\)$/, '$1').split('+').map((t) => t.trim())
+  return terms.reduce((sum, t) => {
+    const m = t.match(/^([\d.]+)(vmin|em|px)$/)
+    if (!m) throw new Error(`length this spec does not model: ${v}`)
+    return sum + +m[1] * { vmin, em, px: 1 }[m[2]]
+  }, 0)
+}
+describe.each([[844, 390], [852, 393], [896, 414], [915, 412], [932, 430]])('#5071 a %s × %s phone held sideways gets the wide layout', (W, H) => {
+  beforeEach(() => document.body.classList.add('ambient-on'))
+  const css = (sel, prop) => cascaded(document.querySelector(sel), prop, W, { height: H, pointer: 'coarse' })
+  it('the status panel and "notes used" start a line below the name and the clock, not on them', () => {
+    expect(css('#ambientHud', 'display')).toBe('block')
+    const blockEnd = len(css('.am-id', 'top'), H, W) + 4.4 * 10
+    expect(len(css('.am-clock', 'top'), H, W)).toBe(len(css('.am-id', 'top'), H, W))
+    for (const p of ['.am-stats', '.am-used']) expect(len(css(p, 'top'), H, W), p).toBeGreaterThanOrEqual(blockEnd + 8)
   })
 })
 
