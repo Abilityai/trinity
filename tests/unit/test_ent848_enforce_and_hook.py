@@ -61,6 +61,9 @@ def _role_gate(gate, approver=FINANCE):
 # --- who asked, for the wording of a held seat ---
 
 HELD = "fin-848-held"
+# An approval IS raised on this one, so it never shares a name with the tests
+# that say none was: the database outlives a test, and CI runs them in any order.
+FILLED = "fin-848-filled"
 HELD_SENTENCES = {
     "self": f"{HELD} holds the Finance seat itself, and no person fills that role for it, so this "
             "gated request can't be approved. Ask the agent's owner to seat a person in the role.",
@@ -80,7 +83,7 @@ def _held_by(holder):
 
 @pytest.fixture()
 def accounts(gate, monkeypatch):
-    """`HELD` belongs to `olga`. The real owner check reads these two."""
+    """`HELD` and `FILLED` belong to `olga`. The real owner check reads these two."""
     users = {
         "olga": {"id": 71, "username": "olga", "role": "creator", "email": OWNER},
         "root": {"id": 72, "username": "root", "role": "admin", "email": None},
@@ -89,7 +92,7 @@ def accounts(gate, monkeypatch):
     }
     monkeypatch.setattr(gate.db, "get_user_by_username", lambda name: users.get(name))
     monkeypatch.setattr(gate.db, "get_agent_owner",
-                        lambda name: {"owner_username": "olga"} if name == HELD else None)
+                        lambda name: {"owner_username": "olga"} if name in (HELD, FILLED) else None)
     return users
 
 
@@ -331,7 +334,7 @@ class TestRefusals:
         assignment_provider.register_provider(provider)
         _role_gate(gate)
         with pytest.raises(gate.svc.SkillApprovalRequired):
-            await _enforce(gate, HELD, "/pay-invoice 1", _asker(gate.svc, "owner"))
+            await _enforce(gate, FILLED, "/pay-invoice 1", _asker(gate.svc, "owner"))
         _gated(gate, approver="approver")
         with pytest.raises(gate.svc.SkillGateRefused) as info:
             await _enforce(gate, HELD, "/pay-invoice 1", _asker(gate.svc, "owner"))
