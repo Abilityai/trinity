@@ -533,6 +533,7 @@ class CredentialCycle:
         self.agent_name = agent_name
         self.held: dict = {hold: [] for hold in CREDENTIAL_HOLDS}
         self._reader: Optional[Tuple[Optional[str], Optional[str]]] = None
+        self._runtime: Tuple[Optional[str], ...] = ()
         self._destination_checks = 0
         # True once an entry was held because the platform could not check:
         # this cycle cannot say which credential holds stand, so the poller
@@ -560,22 +561,41 @@ class CredentialCycle:
                 self._reader = (None, HOLD_UNCHECKED)
         return self._reader
 
-    def judge(self, req: dict) -> Tuple[Optional[Tuple[str, dict]], Optional[str]]:
+    async def _runtime_read(self) -> Optional[str]:
+        """The agent's runtime, read ONCE per cycle as the native raise reads
+        it (`credential_sink.read_runtime_off_loop`: on the Docker executor,
+        never on the event loop, within its limit), or None when it cannot be
+        read in time — then the answer decides, as on the native raise."""
+        if not self._runtime:
+            from services import credential_sink
+            try:
+                self._runtime = (await credential_sink.read_runtime_off_loop(self.agent_name),)
+            except Exception:  # noqa: BLE001 — a runtime nobody could read decides nothing
+                self._runtime = (None,)
+        return self._runtime[0]
+
+    async def judge(self, req: dict) -> Tuple[Optional[Tuple[str, dict]], Optional[str]]:
         """`((reader, stored context), None)` for an entry to create, or
         `(None, hold)` for one to hold."""
         ask = deps.ask_service
         try:
-            ask.file_credential_entry_checks(req)
+            context = req.get("context")
+            lands_here = isinstance(context, dict) and _DESTINATION_KEY not in context
+            # the older destination form names a variable in this agent's
+            # own environment for its key, which this agent's runtime decides
+            key_here = (isinstance(context, dict) and isinstance(context.get(_DESTINATION_KEY), dict)
+                        and "key_env" in context[_DESTINATION_KEY])
+            runtime = await self._runtime_read() if lands_here or key_here else None
+            ask.file_credential_entry_checks(req, runtime=runtime if lands_here else None)
             reader, hold = self._reader_verdict()
             if hold:
                 self.unchecked = self.unchecked or hold == HOLD_UNCHECKED
                 return None, hold
-            context = req.get("context")
             if isinstance(context, dict) and _DESTINATION_KEY in context:
                 if self._destination_checks >= _MARKER_MAX_IDS:
                     return None, HOLD_NOT_JUDGED
                 self._destination_checks += 1
-            return (reader, ask.file_credential_context(self.agent_name, req)), None
+            return (reader, ask.file_credential_context(self.agent_name, req, runtime=runtime)), None
         except ask.AskRejected:
             return None, HOLD_INVALID_CREDENTIAL
         except Exception:  # noqa: BLE001 — never break the sync; an unjudged entry is held

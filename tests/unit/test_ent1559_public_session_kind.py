@@ -104,7 +104,7 @@ def world(db_backend, monkeypatch):
     monkeypatch.setattr(pcs, "get_agent_container", lambda name: SimpleNamespace(status="running"))
     monkeypatch.setattr(pcs, "build_public_channel_caller_prompt", lambda *a, **k: None)
     monkeypatch.setattr(pcs, "_execute_public_chat_background", _background)
-    monkeypatch.setattr(pcs.memory_service, "recall", _no_recall)
+    monkeypatch.setattr(pcs.memory_service, "recall_for_turn", _no_recall)
     monkeypatch.setattr(gate, "gate_hold_on_write", lambda agent, text: {})
     monkeypatch.setattr(router, "_get_client_ip", lambda request: IP)
     monkeypatch.setattr(router, "check_public_link_rate_limit", lambda ip: None)
