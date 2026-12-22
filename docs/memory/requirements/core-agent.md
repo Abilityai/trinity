@@ -3731,7 +3731,14 @@ to localStorage in the clear.
   (the template's readiness claim, #511); the role file `<canon>/roles/<id>.yaml`
   where `<id>` is **the seat on record** — the seat this agent serves for the
   viewer (`assignment_provider.resolve_served_seat`: held → the viewer's own →
-  the primary's), never `x-role.role`. `seat_source` (holds / person / primary /
+  the primary's), never `x-role.role`. **A role declared under `x-role` is said, never
+  silently ignored:** when `template.yaml` names a role there, as a mapping
+  (`x-role: {role: <id>}`) or plain (`x-role: <id>`), the card carries
+  `template_role_unread` and one neutral line says the template declares a role,
+  the platform does not read it, and the seat on record is what counts. The plain
+  form shows a card too. `role_id_invalid` is about the seat on record (the id is
+  not a valid role id), and its sentence says so: it never points at `template.yaml`.
+  `seat_source` (holds / person / primary /
   none) is rendered as words, never a person. No seat → `role.error = no_seat`
   with the supported objectives still listed. **Your relationship** is the
   viewer's assignment kind (`kinds_for` on the provider; primary / approver /
@@ -3744,7 +3751,7 @@ to localStorage in the clear.
   `lifecycle-observability.md`), called in process with the template and the agent
   client the card already holds (trinity-enterprise#676). Nothing is cached or
   copied platform-side. Every read is fail-soft and **named**: no seat, no canon
-  and no `x-role` → no card at all (the panel is unchanged, AC 5); a role file that cannot be read or
+  and no `x-role` (neither form) → no card at all (the panel is unchanged, AC 5); a role file that cannot be read or
   parsed → the card says so (`role.error`), never an empty role; a stopped agent
   → "the agent is stopped; the card reads its files when it runs"; objectives
   that could not be read → one line saying so (`objectives_error`), never an

@@ -25,6 +25,11 @@
         <p v-if="card.role.path" class="mt-1 text-[11px] text-gray-400 font-mono break-all">{{ card.role.path }}</p>
         <!-- ent#814: where this seat comes from, for you — never a person. -->
         <p v-if="seatSourceText" class="mt-1 text-[11px] text-gray-400" data-testid="portal-role-seat-source">{{ seatSourceText }}</p>
+        <!-- A role named under x-role in template.yaml is not read: said, never
+             ignored without a word. Neutral ink: it is a fact, not a fault. -->
+        <p v-if="card.template_role_unread" class="mt-1 text-[12.5px] text-gray-500 dark:text-gray-400" data-testid="portal-role-template-unread">
+          {{ TEMPLATE_ROLE_UNREAD_TEXT }}
+        </p>
       </div>
 
       <!-- Objectives — the portal projection of the ONE objective ↔ metric
@@ -210,6 +215,10 @@ const SEAT_SOURCE_TEXT = {
 }
 const seatSourceText = computed(() => SEAT_SOURCE_TEXT[card.value?.seat_source] || '')
 
+// The role on the card is the seat on record; a role named in the template is not read.
+const TEMPLATE_ROLE_UNREAD_TEXT =
+  'template.yaml declares a role under x-role. Trinity does not read it: the seat on record is what counts.'
+
 // ent#638 kinds — the viewer's assignment on this agent.
 const RELATIONSHIP_TEXT = {
   primary: 'primary — it works for you',
@@ -228,7 +237,8 @@ function roleErrorText(code) {
     role_file_not_found: "The role file is not in the agent's canon yet — it will show once the file exists.",
     role_file_unreadable: 'The role file could not be read from the agent. Try again in a moment.',
     role_file_invalid: 'The role file is not valid YAML (or not a role) — fix the file; nothing is edited here.',
-    role_id_invalid: 'The role id in template.yaml is not a valid id.',
+    // The id comes from the seat on record, never from template.yaml.
+    role_id_invalid: "The seat on record for this agent is not a valid role id, so its role file can't be read. The agent's owner or an admin can record the seat again.",
     // trinity-enterprise#812: owned objectives come from the seat on record.
     no_seat: 'This agent neither holds a seat nor serves someone who holds one, so it owns no objective yet.',
     canon_path_invalid: 'The canon path in template.yaml is not a valid path.',

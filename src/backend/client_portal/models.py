@@ -780,6 +780,9 @@ class PortalRoleCard(BaseModel):
     # holds (the agent's own) | person (the viewer's own) | primary | none.
     # Never a person: the old `seat` carried x-role's email.
     seat_source: Optional[Literal["holds", "person", "primary", "none"]] = None
+    # `template.yaml` names a role under `x-role` (mapping or plain form). It is
+    # not read: the seat on record is the role. A flag, never the declared text.
+    template_role_unread: bool = False
     objectives: list[PortalRoleObjective] = Field(default_factory=list)
     # ent#676 — why `objectives` is empty when that is NOT simply true:
     # objectives_rate_limited | agent_unreachable | objectives_timeout |

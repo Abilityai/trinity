@@ -328,6 +328,42 @@ describe('PortalAgentRole (mounted)', () => {
     expect(w.findAll('[data-testid="portal-role-objective"]').length).toBe(1)
   })
 
+  it('says when template.yaml declares a role under x-role that is not read, and stays quiet otherwise', async () => {
+    const sentence = 'template.yaml declares a role under x-role. Trinity does not read it: the seat on record is what counts.'
+    const declared = await mountWith(card({ template_role_unread: true }))
+    const line = declared.get('[data-testid="portal-role-template-unread"]')
+    expect(line.text()).toBe(sentence)
+    // Neutral ink with both theme halves: a fact about the template, not a fault.
+    expect(line.classes()).toEqual(expect.arrayContaining(['text-gray-500', 'dark:text-gray-400']))
+    expect(line.classes().some((c) => c.includes('status-'))).toBe(false)
+    // The role on the card is still the seat on record.
+    expect(declared.get('[data-testid="portal-role-title"]').text()).toBe('Sales Lead')
+
+    const plain = await mountWith(card({ template_role_unread: false }))
+    expect(plain.find('[data-testid="portal-role-template-unread"]').exists()).toBe(false)
+    const older = await mountWith(card())      // a backend that predates the field
+    expect(older.find('[data-testid="portal-role-template-unread"]').exists()).toBe(false)
+  })
+
+  it('a template role with no seat on record shows both lines: no seat, and why the template does not count', async () => {
+    const w = await mountWith(card({
+      template_role_unread: true, seat_source: 'none', finding_codes: ['no_seat'], objectives: [],
+      role: { id: null, title: null, error: 'no_seat', path: null },
+    }))
+    expect(w.get('[data-testid="portal-role-error"]').text()).toContain('neither holds a seat')
+    expect(w.get('[data-testid="portal-role-template-unread"]').text()).toContain('the seat on record is what counts')
+  })
+
+  it('an invalid role id is about the seat on record, never template.yaml', async () => {
+    const w = await mountWith(card({
+      seat_source: 'primary', objectives: [],
+      role: { id: null, title: null, error: 'role_id_invalid', path: null },
+    }))
+    const text = w.get('[data-testid="portal-role-error"]').text()
+    expect(text).toBe("The seat on record for this agent is not a valid role id, so its role file can't be read. The agent's owner or an admin can record the seat again.")
+    expect(text).not.toContain('template.yaml')
+  })
+
   it('a stopped agent says the files live in the container', async () => {
     const w = await mountWith(card({ role: null, unavailable: 'agent_stopped', objectives: [] }))
     expect(w.get('[data-testid="portal-role-unavailable"]').text()).toContain('stopped')
