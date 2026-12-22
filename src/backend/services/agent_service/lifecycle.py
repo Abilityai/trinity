@@ -33,13 +33,13 @@ from services.agent_runtime_state import clear_agent_breakers
 from services.agent_ssh_binding import agent_ssh_port_binding, raise_for_ssh_bind_failure
 from services.settings_service import apply_opencode_provider_env, get_anthropic_api_key, get_github_pat, get_agent_full_capabilities, get_agent_default_resources
 from services import agent_run_state  # #4891
+from services import agent_runtime_record  # #5118
 from services import model_source_provider  # trinity-enterprise#1597
 from services import skill_packaging
 from services.skill_service import skill_service
 from .helpers import check_shared_folder_mounts_match, consumed_shared_folders, check_api_key_env_matches, check_github_pat_env_matches, check_resource_limits_match, check_full_capabilities_match, check_guardrails_env_matches, check_agent_auth_token_env_matches, check_agent_name_env_matches, check_opencode_provider_env_matches, check_pull_mode_env_matches, check_agent_mcp_key_matches, check_base_image_matches, is_claude_runtime, is_system_agent_name
 from services.agent_auth import derive_agent_token
 from utils.helpers import utc_now_iso
-from utils.template_runtime import template_runtime
 from .file_sharing import check_public_folder_mount_matches
 from .read_only import inject_read_only_hooks, remove_read_only_hooks
 
@@ -433,6 +433,7 @@ async def start_agent_internal(
         HTTPException: If agent not found or start fails
     """
     container = get_agent_container(agent_name)
+    runtime_assumed = False
     if not container and only_if_running:
         raise AgentNotRunning(agent_name)
     if not container:
@@ -447,6 +448,9 @@ async def start_agent_internal(
         if not allow_key_mint:
             _refuse_key_mint("container_missing")
         container = await recreate_missing_container(agent_name)
+        # #5118: read now, off the container this call rebuilt: a later start of
+        # the same container has nothing new to say.
+        runtime_assumed = agent_runtime_record.was_assumed(container)
 
     # Check if container needs recreation for shared folders, API key, resource limits, or capabilities
     await container_reload(container)
@@ -798,8 +802,17 @@ async def start_agent_internal(
             e,
         )
 
+    message = f"Agent {agent_name} started"
+    if runtime_assumed:
+        notice = agent_runtime_record.assumed_notice(agent_name)
+        message = f"{message}. {notice}"
+        # Logged here, not by a caller: a start nobody waits on (the automatic
+        # subscription switch, a fleet restart, the system agent) says it too.
+        logger.warning("[#5118] %s", notice)
+
     return {
-        "message": f"Agent {agent_name} started",
+        "message": message,
+        "runtime_assumed": runtime_assumed,
         "credentials_injection": credentials_status,
         "credentials_result": credentials_result,
         "skills_injection": skills_status,
@@ -1809,15 +1822,6 @@ def _reconstruct_template_id(agent_name: str, tmpl: dict) -> str:
     return f"local:{name}" if name else ""
 
 
-def recovered_runtime(template_data) -> tuple:
-    """`(AGENT_RUNTIME, AGENT_RUNTIME_MODEL)` for a container rebuilt from the
-    template on its volume (#4723). Read through the same `template_runtime`
-    agent creation uses, so a recreated agent comes back on the runtime and
-    model it was created with."""
-    declared_type, declared_model = template_runtime(template_data)
-    return (declared_type or "claude-code").lower(), declared_model or ""
-
-
 async def _read_template_yaml_from_volume(agent_name: str) -> dict:
     """Read the agent's `template.yaml` off its persisted workspace volume
     without a running container (#1559).
@@ -1913,7 +1917,10 @@ async def recreate_missing_container(agent_name: str):
 
     tmpl = await _read_template_yaml_from_volume(agent_name)
     # #2104: template.yaml `type:` is parsed but ignored — the taxonomy is retired.
-    runtime, runtime_model = recovered_runtime(tmpl)
+    # #5118: the recorded runtime first; the template only knows what it declares,
+    # not what the create request named.
+    runtime, runtime_model, runtime_assumed = agent_runtime_record.runtime_for_rebuild(
+        agent_name, tmpl, db_ops=db)
     # #1811: the original template id (`local:scout`, `github:Org/repo@main`)
     # lived ONLY in the destroyed container's TEMPLATE_NAME env and
     # `trinity.template` label — the workspace `template.yaml` carries `name:`
@@ -2030,6 +2037,8 @@ async def recreate_missing_container(agent_name: str):
         "trinity.agent-runtime": runtime,
         "trinity.full-capabilities": str(full_capabilities).lower(),
     }
+    if runtime_assumed:
+        labels[agent_runtime_record.RUNTIME_ASSUMED_LABEL] = "true"
 
     # #1664/#1665: resolve the workspace volume through the ownership row, NOT
     # f"agent-{agent_name}-workspace". Rename keeps the agent's volumes under
@@ -2128,6 +2137,11 @@ def _apply_persisted_auth_env(
     key, per-agent GitHub PAT, guardrails, stall-limit, derived agent token)."""
     apply_claude_auth_env(agent_name, env_vars, runtime, non_claude_drops_api_key=True)
     apply_opencode_provider_env(env_vars, runtime)  # Abilityai/lilu#653
+    # #5118: create gives a Gemini agent the platform key, and there is no old
+    # container here to take it from. Lazy: harnesses that load this module
+    # beside a stand-in settings module must not need the name.
+    from services.settings_service import apply_gemini_api_key_env
+    apply_gemini_api_key_env(env_vars, runtime)
 
     # Per-agent GitHub PAT (opt-in), plus GITHUB_REPO / GIT_SYNC from git config.
     # ent#123: gate on the REPO, not the PAT (see `_apply_git_env_from_db`).

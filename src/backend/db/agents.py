@@ -1025,6 +1025,40 @@ class AgentOperations(
             )
             return result.rowcount > 0
 
+    # #5118: the runtime its container was created with. The container is the
+    # only other place that holds it, and a soft delete removes the container.
+
+    def get_recorded_runtime(self, agent_name: str) -> Optional[tuple]:
+        """``(runtime, model)`` on record for a live agent, or None. The model
+        is ``""`` when the container was given none."""
+        stmt = select(agent_ownership.c.runtime, agent_ownership.c.runtime_model).where(
+            agent_ownership.c.agent_name == agent_name,
+            agent_ownership.c.deleted_at.is_(None),
+        )
+        with get_engine().connect() as conn:
+            row = conn.execute(stmt).mappings().first()
+        return (row["runtime"], row["runtime_model"] or "") if row and row["runtime"] else None
+
+    def set_recorded_runtime(self, agent_name: str, runtime: str, model: str,
+                             *, only_if_blank: bool = False) -> bool:
+        """Record both values together. ``only_if_blank`` leaves a row that has
+        a runtime alone. True when this call wrote the row."""
+        stmt = update(agent_ownership).where(agent_ownership.c.agent_name == agent_name)
+        if only_if_blank:
+            stmt = stmt.where(agent_ownership.c.runtime.is_(None))
+        with get_engine().begin() as conn:
+            return conn.execute(
+                stmt.values(runtime=runtime, runtime_model=model or None)).rowcount > 0
+
+    def list_agents_without_recorded_runtime(self) -> list:
+        """Names of live agents whose runtime is not on record."""
+        stmt = select(agent_ownership.c.agent_name).where(
+            agent_ownership.c.runtime.is_(None),
+            agent_ownership.c.deleted_at.is_(None),
+        )
+        with get_engine().connect() as conn:
+            return [r[0] for r in conn.execute(stmt).all()]
+
     # =========================================================================
     # Public/Channel System Prompt (#1205)
     # Custom instructions injected into public-facing conversations only
