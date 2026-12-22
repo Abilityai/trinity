@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import functools
 import json
 import re
 from pathlib import Path
@@ -799,6 +800,212 @@ def test_how_an_agent_key_is_read(source, expected):
     payload = function.body[0].value
     values = [v for k, v in _dict_keys(payload) if k in _PAYLOAD_AGENT_KEYS]
     assert _site_keying(values, function, _model_fields()) == expected
+
+
+# ---------------------------------------------------------------------------
+# No payload carries a turn's text (trinity-enterprise#1856)
+# ---------------------------------------------------------------------------
+#
+# `thin_event` cuts the kinds it knows and passes every other kind whole, so a
+# new event, or a new key on another kind, could carry a prompt or an answer and
+# nothing would fail. This census reads the keys of every payload handed to a
+# broadcast, on both streams, at any depth.
+#
+# Walking `src/backend` is enough: only the backend publishes to the bus. An
+# agent cannot reach Redis (the two-network rule, #589), and the scheduler, the
+# MCP server and the agent server have no publisher.
+
+TEXT_KEY = re.compile(
+    r"(^|_)(preview|message|prompt|response|output|error|reason|text|content)s?($|_)")
+
+# Text-shaped keys reviewed by hand: (file, event, key) -> what the value is.
+TEXT_KEYS_REVIEWED = {
+    ("services/loop_service.py", "loop_completed", "stop_reason"): (
+        "a word the loop engine chose (`max_runs_reached`, `error`, ...); the error text is "
+        "stored on the loop row and is not sent"),
+    ("shared_sessions/service.py", "room_closed", "stop_reason"): (
+        "why a room closed: a platform word, or up to 50 characters its moderator typed when "
+        "closing it. Never a message of the room; its text is read through the room's members-only route"),
+}
+
+# Payloads the census cannot read to the end, by the function that sends them.
+UNREAD_REVIEWED = {
+    ("main.py", "broadcast"): "the /ws manager itself: its callers are what this census reads",
+    ("main.py", "broadcast_filtered"): "the /ws/events manager itself, the same",
+    ("main.py", "_publish_live_connection_control"): "a control event for the workers, never sent to a client",
+    ("services/activity_service.py", "_broadcast_activity_event"): (
+        "`details` is built at run time and cut by `thin_event`'s allowlist "
+        "(test_ent1856_event_stream_no_turn_text.py)"),
+    ("services/ask_service.py", "_announce"): (
+        "its trigger is a `_broadcast_payload({...})` dict, which this census reads where it is built"),
+    ("services/loop_service.py", "_broadcast"): "a wrapper: the dict is read at each of its calls",
+    ("shared_sessions/service.py", "_broadcast"): "a wrapper: the dict is read at each of its calls",
+}
+# The wrappers above. A call to one must itself hand over a dict the census can read.
+_WRAPPERS = {("services/loop_service.py", "_broadcast"), ("shared_sessions/service.py", "_broadcast")}
+_SENDS = {"broadcast", "broadcast_filtered", "publish"}
+_OPEN_KEYS = {"data", "details", "payload"}  # a value here that is not a literal hides keys
+
+
+def _called(call) -> str:
+    return (call.func.attr if isinstance(call.func, ast.Attribute)
+            else call.func.id if isinstance(call.func, ast.Name) else "")
+
+
+def _is_send(call) -> bool:
+    """A call that hands its payload straight to a manager or to the bus."""
+    if not isinstance(call.func, ast.Attribute) or call.func.attr not in _SENDS:
+        return False
+    return call.func.attr != "publish" or "event_bus" in ast.unparse(call.func.value)
+
+
+def _keys_of(node, assigns, prefix="") -> tuple:
+    """(every key at any depth, whether some key cannot be read)."""
+    keys, opaque = [], False
+    for key, value in zip(node.keys, node.values):
+        if not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
+            opaque = True  # a `**spread` or a computed key
+            continue
+        keys.append(prefix + key.value)
+        inner = _resolve_payload(value, assigns)
+        if inner is not None:
+            more, hidden = _keys_of(inner, assigns, f"{prefix}{key.value}.")
+            keys, opaque = keys + more, opaque or hidden
+        elif key.value in _OPEN_KEYS and not isinstance(value, ast.Constant):
+            opaque = True
+    return keys, opaque
+
+
+def _text_census(rel: str, source: str) -> tuple:
+    """(text-shaped keys as (file, event, key, line), unread senders as (file, function, line))."""
+    tree = ast.parse(source)
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    wrappers = {fn for path, fn in _WRAPPERS if path == rel}
+    hits, unread = set(), set()
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call):
+            continue
+        name = _called(call)
+        if "broadcast" not in name and not _is_send(call):
+            continue
+        scope = call
+        while scope is not tree and not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            scope = parents[scope]
+        body = list(ast.walk(scope)) if scope is not tree else tree.body
+        assigns = {n.targets[0].id: n.value for n in body
+                   if isinstance(n, ast.Assign) and len(n.targets) == 1
+                   and isinstance(n.targets[0], ast.Name)}
+        values = [*call.args, *(kw.value for kw in call.keywords)]
+        dicts = [d for d in (_resolve_payload(v, assigns) for v in values) if d is not None]
+        keys, opaque = [], False
+        for payload in dicts:
+            more, hidden = _keys_of(payload, assigns)
+            keys, opaque = keys + more, opaque or hidden
+        # `event["error"] = ...` and `event.update({...})` on a dict this call sends.
+        sent = {n.id for v in values for n in ast.walk(v) if isinstance(n, ast.Name)}
+        for node in body:
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    root, path = target, []
+                    while isinstance(root, ast.Subscript):
+                        part = root.slice
+                        path.insert(0, part.value if isinstance(part, ast.Constant) else None)
+                        root = root.value
+                    if path and isinstance(root, ast.Name) and root.id in sent:
+                        opaque = opaque or not isinstance(path[-1], str)
+                        keys.append(".".join(str(p) for p in path))
+            elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                  and node.func.attr == "update" and isinstance(node.func.value, ast.Name)
+                  and node.func.value.id in sent):
+                extra = _resolve_payload(node.args[0], assigns) if node.args else None
+                more, hidden = _keys_of(extra, assigns) if extra is not None else ([], True)
+                keys, opaque = keys + more, opaque or hidden
+        event = next((v.value for d in dicts for k, v in _dict_keys(d)
+                      if k in ("event", "type") and isinstance(v, ast.Constant)), None)
+        if event is None:  # a wrapper called as `_broadcast("room_closed", {...})`
+            event = next((a.value for a in call.args
+                          if isinstance(a, ast.Constant) and isinstance(a.value, str)), "<dynamic>")
+        hits |= {(rel, event, key, call.lineno) for key in keys if TEXT_KEY.search(key.split(".")[-1])}
+        if (_is_send(call) or name in wrappers) and (opaque or not dicts):
+            unread.add((rel, getattr(scope, "name", "<module>"), call.lineno))
+    return hits, unread
+
+
+@functools.lru_cache(maxsize=1)
+def _whole_text_census() -> tuple:
+    hits, unread = set(), set()
+    for path in sorted(_BACKEND.rglob("*.py")):
+        rel = path.relative_to(_BACKEND).as_posix()
+        if rel.startswith(("enterprise/", "venv/")):
+            continue  # the private submodule owns its own twin (the #1677 convention)
+        source = path.read_text(encoding="utf-8")
+        if "broadcast" in source or "event_bus" in source:
+            more_hits, more_unread = _text_census(rel, source)
+            hits, unread = hits | more_hits, unread | more_unread
+    return hits, unread
+
+
+def test_no_broadcast_payload_carries_a_text_shaped_key():
+    hits, _ = _whole_text_census()
+    new = sorted(f"{rel}:{line} ({event}) carries `{key}`" for rel, event, key, line in hits
+                 if (rel, event, key) not in TEXT_KEYS_REVIEWED)
+    assert new == [], (
+        "a live event is a trigger, not the turn (trinity-enterprise#1856): " + "; ".join(new)
+        + ". Send the identifier and let the listener read the text over HTTP, which narrows it "
+        "by tier. If the value is a word the code chose, add it to TEXT_KEYS_REVIEWED with that reason.")
+
+
+def test_every_broadcast_payload_can_be_read_or_was_reviewed():
+    _, unread = _whole_text_census()
+    new = sorted(f"{rel}:{line} in {fn}" for rel, fn, line in unread
+                 if (rel, fn) not in UNREAD_REVIEWED)
+    assert new == [], (
+        "this census cannot see which keys these payloads carry: " + "; ".join(new)
+        + ". Build the payload as a dict literal at the call, or add the function to "
+        "UNREAD_REVIEWED with what makes it safe.")
+
+
+def test_every_text_census_entry_still_names_a_real_site():
+    hits, unread = _whole_text_census()
+    assert set(TEXT_KEYS_REVIEWED) == {hit[:3] for hit in hits}
+    assert set(UNREAD_REVIEWED) == {site[:2] for site in unread}
+
+
+@pytest.mark.parametrize("body, found", [
+    ("await m.broadcast(json.dumps({'type': 'x', 'message_preview': p, 'error': e}))",
+     {"message_preview", "error"}),
+    ("await _broadcast({'type': 'x', 'response_preview': p})", {"response_preview"}),
+    ("await m.broadcast_filtered({'type': 'x', 'details': {'prompt': p}})", {"details.prompt"}),
+    ("await m.broadcast({'type': 'x', 'data': {'items': {'content': p}}})", {"data.items.content"}),
+    ("event = {'type': 'x'}\n    event['output'] = p\n    await m.broadcast(json.dumps(event))", {"output"}),
+    ("event = {'type': 'x', 'data': {}}\n    event['data']['text'] = p\n    await m.broadcast(event)", {"data.text"}),
+    ("event = {'type': 'x'}\n    event.update({'reason': p})\n    await m.broadcast(event)", {"reason"}),
+    ("await event_bus.publish({'type': 'x', 'errors': p}, scope=S)", {"errors"}),
+    ("_broadcast('room_message', {'room_id': r, 'message': p})", {"message"}),
+    ("await m.broadcast({'type': 'x', 'id': i, 'context_id': c, 'title': t})", set()),
+])
+def test_how_the_text_census_reads_a_payload(body, found):
+    hits, unread = _text_census("services/new_service.py", f"async def f():\n    {body}\n")
+    assert {hit[2] for hit in hits} == found
+    assert unread == set()
+
+
+@pytest.mark.parametrize("body", [
+    "await m.broadcast(json.dumps(build()))",
+    "await m.broadcast({'type': 'x', **extra})",
+    "await m.broadcast({'type': 'x', 'data': row})",
+    "event = {'type': 'x'}\n    event[k] = p\n    await m.broadcast(event)",
+    "event = {'type': 'x'}\n    event.update(extra)\n    await m.broadcast_filtered(event)",
+])
+def test_a_payload_the_text_census_cannot_read_is_reported(body):
+    _, unread = _text_census("services/new_service.py", f"async def f():\n    {body}\n")
+    assert {site[:2] for site in unread} == {("services/new_service.py", "f")}
+
+
+def test_a_call_to_a_wrapper_must_hand_over_a_dict_the_census_can_read():
+    for rel, wrapper in _WRAPPERS:
+        _, unread = _text_census(rel, f"async def f(event):\n    await {wrapper}(event)\n")
+        assert {site[:2] for site in unread} == {(rel, "f")}
 
 
 # ---------------------------------------------------------------------------
