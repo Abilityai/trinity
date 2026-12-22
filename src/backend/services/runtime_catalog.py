@@ -12,18 +12,29 @@ expected to supply the credential (the request or the instance default chose
 it). A template that declares its own runtime carries its own credentials, so
 its create is left as it was.
 """
-from typing import Dict, List, Optional
+import asyncio
+import logging
+from typing import Callable, Dict, List, Optional
 
 from fastapi import HTTPException
 
 from database import db
+from models import AgentConfig
+from services import model_source_provider
 from services.settings_service import (
     get_anthropic_api_key,
     get_gemini_api_key,
     settings_service,
 )
 
+logger = logging.getLogger(__name__)
+
 DEFAULT_AGENT_RUNTIME_KEY = "default_agent_runtime"
+
+#: An instance-default answer a registered module derives at read time
+#: (trinity-enterprise#1350), asked only when no admin row is stored. Never
+#: written anywhere; None registered (the open-source default) changes nothing.
+_default_runtime_provider: Optional[Callable[[], Optional[str]]] = None
 
 #: What a create with no runtime named gets when no admin has chosen one.
 FALLBACK_RUNTIME = "claude-code"
@@ -60,11 +71,47 @@ def canonical(runtime: Optional[str]) -> Optional[str]:
     return value if value in RUNTIME_IDS else None
 
 
-def get_default_runtime() -> str:
-    """The instance default for new agents. A stored value this build does not
-    know (written past the route, or left by a newer build) reads as Claude
-    Code, so a bad row can never choose a runtime."""
-    return canonical(db.get_setting_value(DEFAULT_AGENT_RUNTIME_KEY, None)) or FALLBACK_RUNTIME
+def register_default_runtime_provider(provider: Callable[[], Optional[str]]) -> None:
+    """Register a derived instance default (trinity-enterprise#1350). Last wins."""
+    global _default_runtime_provider
+    _default_runtime_provider = provider
+
+
+def clear_default_runtime_provider() -> None:
+    """Drop it. Used by tests to restore the open-source default."""
+    global _default_runtime_provider
+    _default_runtime_provider = None
+
+
+def _derived_default() -> Optional[str]:
+    """The registered provider's runtime, or None: no provider, no answer, an
+    unknown runtime, or a failure (logged) all leave the public default."""
+    if _default_runtime_provider is None:
+        return None
+    try:
+        return canonical(_default_runtime_provider())
+    except Exception as e:  # noqa: BLE001 — an unreadable answer is no answer, never a 500
+        logger.warning("[runtime_catalog] default runtime provider failed: %s", type(e).__name__)
+        return None
+
+
+async def warm_derived_default() -> None:
+    """Ask the registered provider off the event loop, so a create's own
+    synchronous reads find an answer it may have had to fetch
+    (trinity-enterprise#1350). Nothing is asked with no provider."""
+    if _default_runtime_provider is not None:
+        await asyncio.to_thread(_derived_default)
+
+
+def get_default_runtime(*, derived: bool = True) -> str:
+    """The instance default for new agents: the admin's stored row, then a
+    registered provider's derived answer, then Claude Code. A stored value
+    this build does not know (written past the route, or left by a newer
+    build) reads as no row, so a bad row can never choose a runtime.
+    ``derived=False`` skips the provider's answer (a ghost agent's create,
+    ent#1350: it gets what it got before the hook existed)."""
+    return (canonical(db.get_setting_value(DEFAULT_AGENT_RUNTIME_KEY, None))
+            or (_derived_default() if derived else None) or FALLBACK_RUNTIME)
 
 
 def set_default_runtime(runtime: str) -> str:
@@ -117,17 +164,23 @@ def claude_ready() -> bool:
 
 def model_source() -> Optional[str]:
     """What new agents on this instance can think with: "claude",
-    "openrouter", "local", or None (trinity-enterprise#1388).
+    "openrouter", "local", "included", or None (trinity-enterprise#1388).
 
     A source other than Claude counts only once new agents default to the
     runtime that runs on it. A key saved while the default is still Claude Code
     leaves the next agent idle, so it does not finish setup. An address the
     agent would have to guess (`ollama/…` with none saved) does not count.
+
+    "included" (trinity-enterprise#1350): the managed model source would pay
+    for a plain create on the default runtime, asked through the predicate the
+    create itself asks.
     """
     if claude_ready():
         return "claude"
     if get_default_runtime() != "opencode":
         return None
+    if _included():
+        return "included"
     provider = opencode_model().split("/", 1)[0].lower()
     if provider == "openrouter" and settings_service.get_openrouter_api_key():
         return "openrouter"
@@ -153,17 +206,31 @@ def _gap(runtime: str, model: Optional[str] = None) -> Optional[Dict[str, str]]:
     return None
 
 
+#: What an OpenCode agent needs where the managed model source pays for it.
+_INCLUDED = "Nothing to add. It runs on the models included with this instance."
+
+
+def _included() -> bool:
+    """Would a plain OpenCode create run on the managed model source
+    (trinity-enterprise#1350)? The question the create asks, with the request a
+    create naming only the runtime carries. False with no provider."""
+    return model_source_provider.would_manage(
+        "new-agent", "opencode", AgentConfig(name="new-agent", runtime="opencode"))
+
+
 def list_runtimes() -> List[Dict]:
     """Every runtime with what it needs and whether this instance has it.
     Carries no key, masked or otherwise."""
     default = get_default_runtime()
+    included = _included()
     rows = []
     for runtime_id, label, needs in RUNTIMES:
-        gap = _gap(runtime_id)
+        paid = included and runtime_id == "opencode"
+        gap = None if paid else _gap(runtime_id)
         row = {
             "id": runtime_id,
             "label": label,
-            "needs": needs,
+            "needs": _INCLUDED if paid else needs,
             "available": gap is None,
             "reason": gap["reason"] if gap else None,
             "fix": gap["fix"] if gap else None,
@@ -173,16 +240,19 @@ def list_runtimes() -> List[Dict]:
             "refused_when_unavailable": runtime_id == "opencode",
         }
         if runtime_id == "opencode":
-            row["model"] = opencode_model()
+            # No one model to name there: the source picks it.
+            row["model"] = None if paid else opencode_model()
         rows.append(row)
     return rows
 
 
-def require_ready(runtime: Optional[str], model: Optional[str] = None) -> None:
+def require_ready(runtime: Optional[str], model: Optional[str] = None, *, managed: bool = False) -> None:
     """Refuse (400) an OpenCode create the platform cannot supply a provider
     for. Never changes the runtime: an agent asked to run on OpenCode is not
-    quietly created on Claude Code."""
-    if canonical(runtime) != "opencode":
+    quietly created on Claude Code. ``managed``: the create will run on the
+    managed model source (trinity-enterprise#1350), which is its provider, so
+    there is no gap to refuse."""
+    if canonical(runtime) != "opencode" or managed:
         return
     gap = _opencode_gap(opencode_model(model))
     if gap is None:

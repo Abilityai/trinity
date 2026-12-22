@@ -3618,10 +3618,32 @@ def _enforce_standing_work_fence(request, principal: User) -> None:
     from services import route_tier_service
     method = (getattr(request, "method", "") or "").upper()
     refused = route_tier_service.refused_in_restricted_turn(method, request)
-    if refused is None or not restricted_agent_turn(principal, standing_work=refused == "standing_work"):
+    if refused is None:
+        return
+    # trinity-enterprise#1623: a schedule set up in a seated person's turn is
+    # recorded as that person, never as the key's owner, and only while their
+    # seated turn is the one restricted turn running (`seat_turn_schedule_person`).
+    # On the agent's own schedules only: a sibling the key may reach keeps the 403.
+    if (refused == "standing_work"
+            and _path_agent(request) == getattr(principal, "agent_name", None)
+            and route_tier_service.records_seat_turn_person(method, request)):
+        from services import turn_tier_service
+        person = turn_tier_service.seat_turn_schedule_person(db, principal)
+        if person is not None:
+            principal._seat_turn_person = person
+            return
+    if not restricted_agent_turn(principal, standing_work=refused == "standing_work"):
         return
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                         detail=_turn_refusal_detail(principal, refused))
+
+
+def seat_turn_schedule_person(current_user) -> Optional[int]:
+    """The seated person the auth entry point let this agent key create a
+    schedule as (trinity-enterprise#1623), or None: the route records that
+    person, never the key's owner. Decided once, at the fence, so the route
+    cannot reach a different answer after a turn ends."""
+    return getattr(current_user, "_seat_turn_person", None)
 
 
 def agent_viewer_tier(current_user: User, agent_name: str) -> str:
