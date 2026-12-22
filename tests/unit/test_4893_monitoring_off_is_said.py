@@ -17,8 +17,8 @@ setting (never by stubbing `is_running`):
     staleness bound; an unreadable time still fails closed;
   * on: #3950's expiry is unchanged, and the bound follows the saved interval;
   * every worker's supervisor follows the saved setting each cycle: a disable or
-    an interval change answered by another worker reaches it within one cycle,
-    an enable starts it, a lost lease fails over, and a setting it cannot read
+    an interval change answered by another worker reaches it within one cycle
+    (within 60 s when the interval is longer), an enable starts it, a lost lease fails over, and a setting it cannot read
     keeps the last good one;
   * `main._schedule_watch_loops` starts the supervisor whatever the setting;
   * an upgrade keeps the saved value; a fresh install reads off and says so.
@@ -535,7 +535,83 @@ def test_a_config_change_answered_by_another_worker_reaches_the_prober(
         assert probed_with.docker_check_interval == 600
         assert probed_with.enabled is True  # an omitted `enabled` kept the saved ON
         assert w.redis.ttls[-1] == 1800  # that cycle's lease used the same snapshot
-        assert a_steps.slept[-1] == 600  # and so did its wait
+        assert sum(await _slept_until_next_probe(w, a, a_steps)) == 600  # and its wait
+
+    _run(scenario, ms, monkeypatch)
+
+
+async def _slept_until_next_probe(w, svc, steps, limit=200):
+    """Step `svc` until it probes again; the seconds it slept on the way."""
+    start, probes = len(steps.slept) - 1, len(w.probes_by(svc))
+    for _ in range(limit):
+        if len(w.probes_by(svc)) > probes:
+            return steps.slept[start:-1]
+        await steps.step()
+    raise AssertionError("the worker never probed again")
+
+
+def test_a_long_interval_still_probes_once_per_interval(db, ms, monkeypatch):
+    """A long wait is taken in slices so the saved setting can be re-read during
+    it; the slices add up to the interval, and nothing extra is probed."""
+    _save(db, True, interval=600)
+
+    async def scenario(w):
+        a, a_steps = await w.worker()
+        assert len(w.probes_by(a)) == 1
+        slept = await _slept_until_next_probe(w, a, a_steps)
+        assert sum(slept) == 600
+        assert max(slept) <= 60
+        assert len(w.probes_by(a)) == 2
+
+    _run(scenario, ms, monkeypatch)
+
+
+def test_a_disable_answered_by_another_worker_ends_the_probers_long_wait(
+    db, ms, mon, monkeypatch
+):
+    """With a one-hour interval, a disable answered by another worker reaches the
+    prober within one recheck, not at the end of its hour."""
+    _save(db, True, interval=3600)
+
+    async def scenario(w):
+        a, a_steps = await w.worker()
+        b, _ = await w.worker()
+        assert len(w.probes_by(a)) == 1
+        in_wait = len(a_steps.slept) - 1  # the sleep A is parked in
+
+        w.answered_by(b)
+        await mon.disable_monitoring(current_user=SimpleNamespace(role="admin"))
+        await a_steps.step()
+
+        assert a_steps.slept[in_wait] <= 60, "A slept out its whole hour"
+        assert a.is_probing is False
+        assert ms._LEADER_KEY not in w.redis.store
+        assert len(w.probes_by(a)) == 1
+
+    _run(scenario, ms, monkeypatch)
+
+
+def test_a_shorter_interval_answered_by_another_worker_ends_the_probers_long_wait(
+    db, ms, mon, monkeypatch
+):
+    """3600 s to 30 s, saved by a non-leader: the leader probes on the new
+    interval within one recheck instead of sleeping out the old hour."""
+    _save(db, True, interval=3600)
+
+    async def scenario(w):
+        a, a_steps = await w.worker()
+        b, _ = await w.worker()
+        assert len(w.probes_by(a)) == 1
+
+        w.answered_by(b)
+        await mon.update_monitoring_config(
+            ms.MonitoringConfig(docker_check_interval=30),
+            current_user=SimpleNamespace(role="admin"),
+        )
+        slept = await _slept_until_next_probe(w, a, a_steps)
+
+        assert sum(slept) <= 60, f"A slept {sum(slept)} s on the old interval"
+        assert w.probes_by(a)[-1].docker_check_interval == 30
 
     _run(scenario, ms, monkeypatch)
 

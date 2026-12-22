@@ -473,13 +473,14 @@ path, including the empty-fleet, aggregation-failed and fresh-check returns;
 `reading_note` = `Last checked {age} ago (reported {status}). Monitoring is
 off, so this reading is not refreshed.` until retention deletes the row. The
 note is information, not an issue: it is never added to `issues`, so the
-Operations › Health row shows it in place of an issue line and never counts
-it. An unreadable timestamp still reads `unknown`. If the setting read raises,
+Operations › Health row shows it under the issue line (or alone, when there
+are no issues) and never counts it. An unreadable timestamp still reads `unknown`. If the setting read raises,
 the answer comes from the last setting this worker's supervisor read (every
 worker adopts it each cycle, leader or not), never from whether it holds the
 lease. The Agent Detail Overview shows the age next to the verdict and names
 who can turn monitoring on. Every worker's
-supervisor follows the saved setting each cycle (see
+supervisor follows the saved setting each cycle, and re-reads it every 60 s
+during a longer wait (see
 [background-services.md](../architecture/background-services.md)). MCP passes
 `monitoring_notice` / `monitoring_enabled` through. Pinned by
 `tests/unit/test_4893_monitoring_off_is_said.py`.

@@ -64,7 +64,7 @@ It's a single unified count: pending operator-queue items plus pending notificat
 
 ## How do I turn on fleet health monitoring?
 
-The periodic health-check loop is disabled by default. On the Health tab of the Operations page, a status badge shows "Monitoring Active" or "Monitoring Disabled" with an **Enable monitoring** / **Disable monitoring** button next to it (admin only); the same control exists at `POST /api/monitoring/enable` and `/disable`. The choice is saved and every backend worker follows it within one check interval, so it survives a restart or an update; new installs start with monitoring off. While it is off, `get_fleet_health` and `get_agent_health` say so and name where it is turned on. The check interval (30 seconds by default) and other options are configured via `GET`/`PUT /api/monitoring/config`. See [Monitoring](../operations/monitoring.md).
+The periodic health-check loop is disabled by default. On the Health tab of the Operations page, a status badge shows "Monitoring Active" or "Monitoring Disabled" with an **Enable monitoring** / **Disable monitoring** button next to it (admin only); the same control exists at `POST /api/monitoring/enable` and `/disable`. The choice is saved and every backend worker follows it within one check interval (a minute at most when the interval is longer), so it survives a restart or an update; new installs start with monitoring off. While it is off, `get_fleet_health` and `get_agent_health` say so and name where it is turned on. The check interval (30 seconds by default) and other options are configured via `GET`/`PUT /api/monitoring/config`. See [Monitoring](../operations/monitoring.md).
 
 ## Why is my agent shown as unhealthy?
 

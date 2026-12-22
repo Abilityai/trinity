@@ -81,6 +81,12 @@ DEFAULT_CONFIG = MonitoringConfig()
 MONITORING_CONFIG_KEY = "monitoring_config"
 
 
+# #4893: how often a supervisor in a long wait re-reads the saved setting, so a
+# change saved by another worker reaches it within this many seconds even when
+# the check interval is longer. At the default 30 s interval no extra read runs.
+SAVED_SETTING_RECHECK_SECONDS = 60
+
+
 def read_saved_config() -> MonitoringConfig:
     """Read the saved monitoring config (#1121, #4893).
 
@@ -1272,15 +1278,42 @@ class MonitoringService:
     async def _wait_next_cycle(self, seconds: float) -> None:
         """Sleep until the next cycle, or until `wake()` (#4893). A wake that
         lands during a cycle ends the next wait at once, so rapid changes
-        converge on the last saved state rather than replaying each one."""
+        converge on the last saved state rather than replaying each one.
+
+        A wait longer than `SAVED_SETTING_RECHECK_SECONDS` is taken in slices,
+        re-reading the saved setting between them: `wake()` reaches only the
+        worker that saved a change, so without this a lease holder on a one-hour
+        interval would sleep out the hour after another worker saved a disable
+        or a shorter interval. A turn on or off ends the wait; a shorter
+        interval shortens it; a failed read keeps waiting.
+        """
+        waited = 0.0
+        while waited < seconds:
+            chunk = min(seconds - waited, SAVED_SETTING_RECHECK_SECONDS)
+            if await self._sleep_or_wake(chunk):
+                return
+            waited += chunk
+            if waited >= seconds:
+                return
+            try:
+                saved = await asyncio.to_thread(read_saved_config)
+            except Exception:
+                continue  # the next cycle's read logs a failure streak
+            if saved.enabled != self.config.enabled:
+                return
+            seconds = min(seconds, max(1, saved.docker_check_interval))
+
+    async def _sleep_or_wake(self, seconds: float) -> bool:
+        """Sleep `seconds`; True if `wake()` ended the sleep first."""
         wake = self._wake
         if wake is None:
             await asyncio.sleep(seconds)
-            return
+            return False
         sleeper = asyncio.ensure_future(asyncio.sleep(seconds))
         woken = asyncio.ensure_future(wake.wait())
         try:
             await asyncio.wait({sleeper, woken}, return_when=asyncio.FIRST_COMPLETED)
+            return woken.done() and not woken.cancelled()
         finally:
             sleeper.cancel()
             woken.cancel()

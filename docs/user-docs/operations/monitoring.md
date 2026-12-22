@@ -55,7 +55,7 @@ The card also lists agents that had events, loudest first. Click a name to open 
 
 ### Enabling Monitoring
 
-The periodic health-check loop is **disabled by default**, on new installs and after an update alike; an update keeps whatever an instance had saved. A status badge at the top of the Health tab shows the current state: "Monitoring Active" or "Monitoring Disabled", with an **Enable monitoring** / **Disable monitoring** button next to it (admin only) — no API call needed. The choice applies to every backend worker within one check interval.
+The periodic health-check loop is **disabled by default**, on new installs and after an update alike; an update keeps whatever an instance had saved. A status badge at the top of the Health tab shows the current state: "Monitoring Active" or "Monitoring Disabled", with an **Enable monitoring** / **Disable monitoring** button next to it (admin only) — no API call needed. The choice applies to every backend worker within one check interval, or within a minute when the interval is longer.
 
 The same control is available via the API (admin only):
 
