@@ -8,7 +8,7 @@ import json
 import logging
 import re
 import asyncio
-from typing import Optional, List, Callable, Any, Literal
+from typing import Optional, List, Callable, Any, Literal, Tuple
 
 import docker
 import httpx
@@ -664,6 +664,92 @@ def get_latest_version(base_name: str) -> Optional[AgentStatus]:
 _SHARED_IN_PREFIX = "/home/developer/shared-in/"
 
 
+def shared_folder_mount_mode(owner_username: Optional[str], source_agent: str) -> Optional[str]:
+    """The mode a consumer owned by ``owner_username`` mounts ``source_agent``'s
+    shared folder with (core-agent.md §9.3 FR-1), read live: ``"rw"`` when the
+    owner may manage the source (its owner or an admin), ``"ro"`` when the owner
+    can only open it (a share), ``None`` when the owner cannot open it or there
+    is no owner. The edge is checked by the caller (`consumed_shared_folders`).
+    """
+    if not owner_username:
+        return None
+    if db.can_user_share_agent(owner_username, source_agent):
+        return "rw"
+    if db.can_user_access_agent(owner_username, source_agent):
+        return "ro"
+    return None
+
+
+def consumed_shared_folders(agent_name: str, owner_username: Optional[str] = None) -> List[Tuple[str, str]]:
+    """``(source agent, mode)`` for every shared folder ``agent_name`` mounts.
+
+    The one rule the create path, the rebuild tail, the start-time drift check
+    and the folder routes read: a source that exposes, that this agent holds the
+    permission edge to, with the mode `shared_folder_mount_mode` gives its owner.
+    ``owner_username`` is passed only by the create path, which builds mounts
+    before the ownership row exists; everyone else reads the live owner, and an
+    agent with no owner mounts nothing.
+    """
+    if owner_username is None:
+        owner = db.get_agent_owner(agent_name)
+        owner_username = owner.get("owner_username") if owner else None
+    if not owner_username:
+        return []
+    out = []
+    for source_agent in db.get_available_shared_folders(agent_name):
+        mode = shared_folder_mount_mode(owner_username, source_agent)
+        if mode:
+            out.append((source_agent, mode))
+    return out
+
+
+def _current_source_name(mounted_as: str) -> Optional[str]:
+    """The live agent whose shared folder is mounted at ``shared-in/<mounted_as>``:
+    the agent of that name, or the agent renamed away from that name that still
+    keeps its volumes under it (`db.get_volume_base_holder`). None when there
+    is neither."""
+    if not mounted_as:
+        return None
+    if db.get_agent_owner(mounted_as) is not None:
+        return mounted_as
+    holder = db.get_volume_base_holder(mounted_as) or {}
+    renamed = holder.get("agent_name")
+    return renamed if renamed and db.get_agent_owner(renamed) is not None else None
+
+
+def shared_folder_mounts_beyond_authority(container, agent_name: str) -> List[Tuple[str, Optional[str]]]:
+    """``(source, mode)`` for each ``shared-in`` mount on ``container`` that gives
+    more than the consumer owner's current authority on that source allows
+    (core-agent.md §9.3 FR-4): read-write where `shared_folder_mount_mode` says
+    ``"ro"``, or any mount where it says ``None``.
+
+    Authority only: the edge and the source's Expose toggle are not read here,
+    so an owner who removes their own edge or turns Expose off keeps the
+    next-start rule (ent#739). A source renamed since the container was built
+    is reported under its current name: the mount keeps the name it was built
+    with, and a rename keeps the source's volumes (#1664), so the mounted
+    folder is still that agent's. Nothing is reported for an agent with no
+    owner row (mid-creation, or orphaned) or for a source that no longer
+    exists: both are left to the consumer's next start, as before.
+    """
+    owner = db.get_agent_owner(agent_name)
+    owner_username = owner.get("owner_username") if owner else None
+    if not owner_username:
+        return []
+    out = []
+    for m in (container.attrs or {}).get("Mounts", []) or []:
+        dest = m.get("Destination") or ""
+        if not dest.startswith(_SHARED_IN_PREFIX):
+            continue
+        source_agent = _current_source_name(dest[len(_SHARED_IN_PREFIX):])
+        if not source_agent:
+            continue
+        mode = shared_folder_mount_mode(owner_username, source_agent)
+        if mode is None or (mode == "ro" and bool(m.get("RW", True))):
+            out.append((source_agent, mode))
+    return sorted(out)
+
+
 async def check_shared_folder_mounts_match(container, agent_name: str, *, strict: bool = False) -> bool:
     """
     Check if container's shared folder mounts match the current config.
@@ -688,6 +774,7 @@ async def check_shared_folder_mounts_match(container, agent_name: str, *, strict
 
     mounts = container.attrs.get("Mounts", [])
     mount_dests = {m.get("Destination") for m in mounts}
+    mount_writable = {m.get("Destination"): bool(m.get("RW", True)) for m in mounts}
 
     # Check expose mount
     if config.expose_enabled:
@@ -705,8 +792,7 @@ async def check_shared_folder_mounts_match(container, agent_name: str, *, strict
     # grant's mount survive every restart.
     expected = set()
     if config.consume_enabled:
-        available = db.get_available_shared_folders(agent_name)
-        for source_agent in available:
+        for source_agent, mode in consumed_shared_folders(agent_name):
             mount_path = db.get_shared_mount_path(source_agent)
             # Check if volume exists (async to avoid blocking)
             try:
@@ -725,6 +811,11 @@ async def check_shared_folder_mounts_match(container, agent_name: str, *, strict
                 continue
             if mount_path not in mount_dests:
                 return False  # Should be mounted but isn't
+            # The mode is part of the mount (§9.3 FR-1): a container built under
+            # an older rule, or before the consumer owner's authority changed,
+            # holds the wrong one and is rebuilt like any other drift.
+            if mount_writable[mount_path] != (mode == "rw"):
+                return False
             expected.add(mount_path)
     for dest in mount_dests:
         if dest and dest.startswith(_SHARED_IN_PREFIX) and dest not in expected:

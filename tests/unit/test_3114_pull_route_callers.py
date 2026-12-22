@@ -297,6 +297,8 @@ async def test_validation_goes_through_the_adapter_with_its_own_service(monkeypa
 
     db = MagicMock()
     db.create_validation_execution.return_value = SimpleNamespace(id="v1")
+    # The run being validated is the schedule's own (it carries no person).
+    db.get_execution.return_value = None
     monkeypatch.setattr(vs, "db", db)
     monkeypatch.setattr(vs, "get_referee", lambda: None)
     svc = MagicMock()

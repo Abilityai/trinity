@@ -357,6 +357,12 @@ const LOOP_RESOLVE =
  * `registerDynamicTool` explicitly.
  */
 export const TOOL_ACCESS_POLICY: Readonly<Record<string, ToolAccessPolicy>> = {
+  // --- tool-finder.ts (abilityai/trinity-enterprise#1859) ---
+  find_tools: { kind: "none", why: "no agent target; lists only tools the session may call" },
+  call_tool: {
+    kind: "in-tool",
+    how: "runs the target tool's own registered execute (its enforce gate and audit row) after its own canAccess, the agent's denied tools and its own schema",
+  },
   // --- agents.ts ---
   list_agents: { kind: "in-tool", how: AGENTS_INLINE },
   get_agent: { kind: "enforce", param: "name" },

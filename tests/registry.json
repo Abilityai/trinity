@@ -7155,6 +7155,17 @@
       "description": "trinity-enterprise#1382: a denied MCP tool in Claude form is denied on OpenCode. mcp__<server>__<tool> maps to <server>_<tool> and mcp__<server> / mcp__<server>__* to <server>_* with OpenCode 1.18.32's character rule; a name with __ inside denies every split; an empty half or an inner * stays unmapped and logged by name; the Claude-name table maps as before; every Tool access profile's Trinity tool maps to trinity_<tool>; the per-turn config's tools block carries them; the Claude spawn list is unchanged. Mutation-proven (mapping removed). No Docker."
     },
     {
+      "file": "unit/test_ent1859_core_tools.py",
+      "feature": "abilityai/trinity-enterprise#1859",
+      "added": "2026-12-21",
+      "categories": [
+        "agent",
+        "security",
+        "unit"
+      ],
+      "description": "trinity-enterprise#1859: OpenCode agents are shown a core set of Trinity tools plus a finder. Every tool a prompt names is in the core set (source scan and the composed OpenCode prompt); the key check marks only an OpenCode agent's own key, with its denied Trinity tools from the stored guardrails and the model source's denies (* for the whole server); Claude Code, Codex, Gemini, other scopes and the switch off get no mark; an error answers the full list; the switch defaults on and is a validated bool; the validate endpoint carries the mark; the agent server sends the turn's denied Trinity tools as a header on the Trinity MCP entry (empty when none); a trinity_call_tool call is recorded under the tool it ran only when it names a registered tool (vendored list), else as the wrapper; the key check's answer is cached 5 s per agent and read off the event loop; every string literal the platform writes (backend, private modules when present, agent server, scheduler, MCP server source) is scanned for tool names, which must be registered, and a named tool outside the core set requires the OpenCode core-list sentence in the prompt (present only while the switch is on). Mutation-proven per check. No Docker."
+    },
+    {
       "file": "unit/test_ent815_broad_list_agent_scope.py",
       "feature": "abilityai/trinity-enterprise#815",
       "added": "2026-10-07",
@@ -9623,7 +9634,7 @@
         "security",
         "unit"
       ],
-      "description": "#4281: the frozen rating matrix of turn_actor over a spec'd fake built from one table of users and one ownership map (_turn_tier_world.World): a user id, the Workspace branch, every owner-configured trigger plus __manual__ and '', schedule-backed runs (live, soft-deleted, read raises, another agent's, no recorded creator), creator admin/owner/share/dangling, and an agent whose owner user row is gone. Each row x visitor_shell on/off asserts the full triple (no person id on an owner row), shell_allowed, restricts_standing_work and turn_person. Characterization: green at the base (35041e532) and after; mutants leaking the creator on an owner row (14 cases), swapping PERSON->VISITOR (8 and 18 cases) and reading the tier through get_agent_owner (4 cases) each turn it red. Since abilityai/trinity-enterprise#1735 a row with nobody on it is a visitor only on a visitor door (every VISITOR_TRIGGERS entry and an upper-case label are visitor/ rows) and a shared person with nobody behind it on any other trigger (the nobody/ rows: every continuation trigger, the agent-sent triggers, '', None and an unknown label), and a coverage test holds both lists to the service's sets."
+      "description": "#4281: the frozen rating matrix of turn_actor over a spec'd fake built from one table of users and one ownership map (_turn_tier_world.World): a user id, the Workspace branch, every owner-configured trigger plus __manual__ and '', schedule-backed runs (live, soft-deleted, read raises, another agent's, no recorded creator), creator admin/owner/share/dangling, and an agent whose owner user row is gone. Each row x visitor_shell on/off asserts the full triple (no person id on an owner row), shell_allowed, restricts_standing_work and turn_person. Characterization: green at the base (35041e532) and after; mutants leaking the creator on an owner row (14 cases), swapping PERSON->VISITOR (8 and 18 cases) and reading the tier through get_agent_owner (4 cases) each turn it red. Since abilityai/trinity-enterprise#1735 a row with nobody on it is a visitor only on a visitor door (every VISITOR_TRIGGERS entry and an upper-case label are visitor/ rows) and a shared person with nobody behind it on any other trigger (the nobody/ rows: every continuation trigger, the agent-sent triggers, '', None and an unknown label), and a coverage test holds both lists to the service's sets. A person on a schedule's row (abilityai/trinity-enterprise#1762): the owner's Run now of a shared person's schedule is the owner's, a share holder's Run now of their own schedule is theirs, and a retry is rated by its schedule whoever is copied onto it."
     },
     {
       "file": "unit/test_4281_schedule_run_tier.py",
@@ -9708,6 +9719,16 @@
         "unit"
       ],
       "description": "#4281, MOUNTED SchedulesPanel: badge, server reason and creator name on a shared_person row; none on null; a share holder sees 'you created this' and no Take over; a failed refresh keeps the badge; the create dialog notice below owner tier and a named save refusal shown as its message; Take over only on can_take_over; the review shows full prompt, tools, model, validation, delivery and webhook state; the POST echoes exactly the reviewed version (not a refetch), clears another person's delivery by default, keeps with the address, leaves the owner's own delivery alone; 409 changed_since_review shows the current version and the next confirm sends it; 409 run_in_progress in the dialog; webhook read failure said; initial focus not on Take over; Run-now confirm; restricted-run badge in the history and the sentence in the detail modal."
+    },
+    {
+      "file": "../src/frontend/tests/unit/scheduleRunNowKeyboardReach.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1762",
+      "added": "2026-12-17",
+      "categories": [
+        "frontend",
+        "unit"
+      ],
+      "description": "abilityai/trinity-enterprise#1762, MOUNTED ScheduleRunNowDialog in the real BaseModal: the review opens with focus on Cancel (also when reopened); Tab and Shift+Tab cycle Run, the scrolling body and the prompt (a region named by its Prompt heading) and never leave the dialog; with the changed notice up focus rests on Cancel, the run button is disabled and the cycle is body, prompt, the notice's two controls, Cancel; when the notice arrives the footer holding the focused Cancel is scrolled into view, and a notice moves nothing while focus is in the prompt. How much fits at a given window size is measured in a real browser, not here."
     },
     {
       "file": "../src/frontend/tests/unit/restrictedRunMarker4281.mount.spec.js",
@@ -11592,6 +11613,41 @@
       "description": "abilityai/trinity#5111: an agent stopped through the stop route's own helper writes no health alert row, from the health check or the heartbeat watch, and the start after it writes none either. A crash, an OOM kill, a failed start, a crash loop, a silent running agent, a crash right after a start and an unreadable Docker still alert. Real SQLite or PostgreSQL rows; only Docker, Redis and the HTTP health layers are doubles."
     },
     {
+      "file": "unit/test_schedule_run_now_version.py",
+      "feature": "abilityai/trinity-enterprise#1762",
+      "added": "2026-12-16",
+      "categories": [
+        "backend",
+        "scheduler",
+        "security",
+        "unit"
+      ],
+      "description": "Run now carries the caller's access only for the version they reviewed. Scheduler half (real aiohttp handler and real SchedulerService on SQLite, dispatch recorded): expected_updated_at at another instant is 409 schedule_changed_since_review with no row and nothing dispatched; the same instant as Z, +00:00, +02:00 or naive runs the reviewed text; one microsecond off is another version; an unreadable value is 400 invalid_expected_updated_at; an edit between the start and the dispatch fails the pre-created row and sends nothing; no version runs as before; reviewed_by_user_id becomes the row's person only once a version is confirmed (the answer then says reviewed_version), never without a version or on another version. Backend half (real schedules router, get_current_user, JWTs and keys on SQLite, scheduler hop recorded): an owner, admin or the owner's user key with no version on a shared person's schedule is forwarded with no source_user_id (email kept) and the real turn_actor rates that run as the creator, run_access schedule; with the reviewed updated_at the instant is forwarded with the caller in reviewed_by_user_id (no source_user_id), the real scheduler handler on a copy of the stored schedule records the caller as the run's person and the real turn_actor rates it the caller's, run_access caller; a scheduler that does not answer reviewed_version leaves that run the schedule's own (no person through ExecutionOrigin.from_payload), run_access schedule; the owner's Run now of an admin's schedule (same rating, no review) carries the owner and the stored updated_at, so after the creator loses admin a later edit gets 409 or fails the row and nothing runs; an agent key's version lifts nothing; the owner's own schedule is unchanged with or without a version; the scheduler's coded 409 is relayed; an unreadable version is 422; schedule reads carry run_now_lifts (true for the owner tier on a shared person's schedule, false on the owner's own and for a share holder). The decision compares the whole rating: on a provider member's or seated person's schedule (owner tier, but theirs) the owner's read says run_now_lifts and an unreviewed Run now is the schedule's own; an agent key that sends the version still runs the schedule's own run; a caller rating that cannot be computed counts as lifting on the read and on the trigger. The schedule's history lists such an unreviewed run (and its retry) for the creator without who started it (source_user_email, source_agent_name, source_mcp_key_id, source_mcp_key_name cleared on rows not the share holder's own), while the owner and an admin still read them, and the creator's own runs keep their own attribution."
+    },
+    {
+      "file": "unit/test_schedule_run_now_validation.py",
+      "feature": "abilityai/trinity-enterprise#1762",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "security",
+        "unit"
+      ],
+      "description": "A schedule run that had the access of the person who started it (a reviewed Run now by the owner or an admin on a shared person's or provider member's schedule) is not validated: through the real ValidationService.validate_execution and the real rater on SQLite, no validation turn is dispatched, no referee is asked, no validation row is linked, and the row records business_status not_validated_caller_access; a rating or row read that fails gives the same, and so does a schedule that cannot be read. Cron, webhook and unreviewed Run now runs, the creator's own Run now, a retry carrying the owner, and Run nows on owner- or admin-created schedules are validated as before. The check's row read, rating and status write run in a thread, off the event loop (#4674)."
+    },
+    {
+      "file": "unit/test_schedule_retry_rating.py",
+      "feature": "abilityai/trinity-enterprise#1762",
+      "added": "2026-12-16",
+      "categories": [
+        "backend",
+        "scheduler",
+        "security",
+        "unit"
+      ],
+      "description": "A schedule's retry (triggered_by retry) is rated by the schedule's creator rule, never by the person copied onto the row from the run it retries: over the spec'd _turn_tier_world, turn_actor, turn_person, run_schedule, schedule_backed_run_tier and turn_schedule_detail agree for shared, owner, admin, no-creator and unreadable schedules; the Run now row itself keeps its person; a retry row with no schedule is rated by its person; is_own_turn takes a retry as its schedule creator's own turn, whoever started the first attempt. Through the real scheduler, _maybe_schedule_retry and _recover_pending_retries into _execute_retry create a row that still names the owner as attribution and that the real turn_actor rates as the creator, after the schedule's prompt changed."
+    },
+    {
       "file": "unit/test_ent1579_run_folder_scan.py",
       "feature": "abilityai/trinity-enterprise#1579",
       "added": "2026-12-16",
@@ -12154,6 +12210,39 @@
       "description": "#1669: a renamed agent keeps its shared and public files. Renames in a real database and drives the real container rebuild over a fake Docker that keeps what each volume holds: the files are there after a rename, with and without the old container; an agent reading the shared folder still sees it and is not rebuilt on every start; an agent the bug already reached keeps its newer files, also through a second rename and a rename back, and the volume with the older ones is named in the log; a folder enabled after a rename gets a volume whose label matches its name; a never-renamed agent costs no extra Docker call; the volumes a rename left behind are named for whoever manages the agent, including one under a name in between found through the rename audit rows, and never one another agent holds."
     },
     {
+      "file": "unit/test_shared_folder_mount_authority.py",
+      "feature": "abilityai/trinity-enterprise#1763 (core-agent.md §9.3 FR-1/FR-2, shared-folder mount mode)",
+      "added": "2026-12-16",
+      "categories": [
+        "security",
+        "backend",
+        "unit"
+      ],
+      "description": "A shared-folder consume mount's mode follows the consumer owner's live authority on the source: rw for a same-owner and an admin-owned consumer, ro when the owner holds a share, no mount when the owner cannot open the source or the consumer has no owner, none without the edge. Drives the real rebuild tail (lifecycle._provision_folders_and_run_agent_container) and the real create step (crud._shared_folder_mounts, given the creator) and asserts they agree; the start-time drift check reads a mount with the wrong RW flag, or one the rule no longer gives, as drift; GET folders reports access_mode, keeps currently_mounted as 'mounted in any mode', adds mode_differs, and counts a mode mismatch as restart_required; the consumers and available lists carry the mode and drop a pair with no mount; a shared-in mount the rule no longer gives (edge withdrawn, consuming turned off) counts as restart_required. Each case that expects no mount proves the rebuild tail reached the container run. Real SQLite/PostgreSQL rows through db_harness; only Docker is a double. The Files routes answer 409 read_only_folder for a write, folder creation or delete inside a folder the container mounts read-only (and a delete of a folder holding one) without asking the agent, and pass the same change through when the mount is read-write. Beside the Files path rules (the real path table, tier refusal, image check and agent-refusal audit): a path that takes the owner tier, and a caller without access, get the same answer whatever is mounted at the path; every tier the path rules let through gets the read-only answer before the image check and before the agent is asked; the agent server's own refusals elsewhere still pass on and are audited under their rule; inside a read-only folder the read-only answer comes before the agent server's own rules (a folder the agent runs scripts from included) and leaves no audit row, for every tier. The Files-route cases reset every image probe the routes cache, found by name."
+    },
+    {
+      "file": "unit/test_shared_folder_mount_convergence.py",
+      "feature": "abilityai/trinity-enterprise#1763 (core-agent.md §9.3 FR-4, running consumer converges at its first idle moment)",
+      "added": "2026-12-17",
+      "categories": [
+        "security",
+        "backend",
+        "unit"
+      ],
+      "description": "The leader-leased shared-folder sweep rebuilds a running consumer whose mount rests on a share that has ended (edge gone, owner can no longer open the source; the rule reads that state, so a permission granted without a share and later removed meets it too), through the start path, once it is idle; the full scan finds it from the container's mounts in the Docker list summary whether or not consuming is still turned on (also after a backend restart, and with the consume setting alone when the mounts cannot be listed), and a source renamed since the mount was built is found under its new name (renamed and then deleted: left as before); every other mount difference, including a container built before the rule, waits for the next start and the sweep writes no setting. A consumer kept busy for days is not rebuilt while busy and never given up on; a fresh sweep finds a withdrawal from state; one rebuild per pass; the lease is confirmed before each rebuild and two workers never rebuild the same agent (per-agent claim, kept alive with the lease during a long rebuild, released after); an agent being started, claimed elsewhere, announced by a person's stop/delete/rename, stopped or removed after the check is not rebuilt; the start refuses an agent that is no longer running (no rebuild of a removed container, no cold start); a person arriving during a rebuild waits for it (bounded, not when Redis is down) and the rebuilt agent is left stopped for them; the stop route waits and stops the rebuilt container; five person paths announce themselves before reading the container; a start that leaves the mount is not_applied, not rebuilt, and an agent is tried at most MAX_ATTEMPTS times; Docker or Redis unreadable rebuilds nothing. A person's stop, delete or rename holds the sweep off from before it reads the container until it is stopped or removed, and the hold ends with the action (also when it fails; overlapping actions each hold it; it stays to its time limit only when a rebuild was still under way), so a share that ends right after a stop and start is applied at once. Every database and Docker read the pass itself makes runs in a thread, never on the event loop (the start path it calls is stubbed here) (#4674: asserted per read by thread, by a loop that keeps running during a slow pass, and by the sync-on-loop scan of the module), and a person acting in the same worker while one of those reads runs is held, waited for and left the stopped or rebuilt container as before. After the start, a hold Redis cannot read is read again (bounded, inside the claim's remaining time): a short outage leaves the rebuilt agent running, a hold read once Redis answers again still leaves it stopped, and one that stays unreadable leaves it stopped, audited with hold: unreadable. main.py starts the sweep with its watch loops and stops it on shutdown (source-text pin)."
+    },
+    {
+      "file": "unit/test_unshare_withdraws_edges.py",
+      "feature": "abilityai/trinity-enterprise#1763 (core-agent.md §9.3 FR-3/FR-4, share end withdraws edges)",
+      "added": "2026-12-16",
+      "categories": [
+        "security",
+        "backend",
+        "unit"
+      ],
+      "description": "Removing a share deletes, in the same transaction, the permission edges from that person's agents to the agent with their per-skill grants, and keeps edges resting on other authority (another agent's share, another person's share, an admin's agent, an admin whose share is removed); a refused unshare withdraws nothing; sharing again restores nothing; db.unshare_agent keeps its boolean. After it, metric reads, event delivery, the mount rule and the reach endpoint all answer no. A share holder can still grant a call edge and mounts read-only. Soft-deleted agents of the person lose their edge too, and recovering one does not restore it; the agent's own owner keeps their edges when a share to them ends. Both share-ending routes (unshare, client revoke) audit withdrawn_edges and hand the agents that lost an edge to the shared-folder sweep only when edges went; the client-revoke answer to the agent's owner keeps its earlier shape and names none of the client's agents. Real rows through db_harness; Docker and the audit sink are doubles."
+    },
+    {
       "file": "unit/test_ent1749_withheld_answer.py",
       "feature": "abilityai/trinity-enterprise#1749",
       "added": "2026-12-18",
@@ -12175,7 +12264,7 @@
         "schedules",
         "security"
       ],
-      "description": "The agent's owner stops a schedule someone else created, without a take-over, over the real schedule routes on a real database: the owner (signed in or with their user key) and an admin delete it; another share holder and an agent key may not (the key's refusal is named, on an admin-owned agent too), while the key still edits and deletes its owner's own; a creator who lost access is a 404 on PUT and DELETE; the owner's edit is refused with or without the take-over offer; a disable by someone else stops the webhook (token kept, the real webhook route refuses it) and an enable, by the owner or by the creator's PUT, restores it; each change is one audit row with the key id and scope and no prompt; the creator is told in-app and by mail (own provider only, not when suspended, at most five an hour), never about their own change or an enable, and a failing mail or notification never fails the action; a hostile name stays bounded and out of the subject."
+      "description": "The agent's owner stops a schedule someone else created, without a take-over, over the real schedule routes on a real database: the owner (signed in or with their user key) and an admin delete it; another share holder and an agent key may not (the key's refusal is named, on an admin-owned agent too), while the key still edits and deletes its owner's own; a creator who lost access is a 404 on PUT and DELETE; the owner's edit is refused with or without the take-over offer; a disable by someone else stops the webhook (token kept, the real webhook route refuses it) and an enable, by the owner or by the creator's PUT, restores it; each change is one audit row with the key id and scope and no prompt; the creator is told in-app and by mail (own provider only, at most five an hour; by neither when they can no longer open the agent), never about their own change or an enable, and a failing mail or notification never fails the action; a hostile name stays bounded and out of the subject."
     },
     {
       "file": "../src/frontend/tests/unit/scheduleStop1627.mount.spec.js",
@@ -12367,6 +12456,214 @@
         "security"
       ],
       "description": "A backend restart does not take the shell from a turn already running (#5173). The turn-tier hook is driven as Claude Code drives it against a real HTTP backend the test stops, starts, slows and cuts off, with the note folder and log in a temp dir (runs anywhere). An owner's turn goes on through a restart after the short wait on the shell, an owner-added MCP tool, an owner-only path and a search, and logs turn_tier_reused locally only; every owner-tier answer with the shell carries over and no other answer leaves a note; any later answer that is not the owner's ends it (share, a visitor with the shell, owner without the shell, 404, 403, a broken body); a busy backend is asked again before a note is used; a note counts only when recent, not from the future, for this run and agent, whole, small, with one name, not a link and not in a linked folder (each with its twin), and a reuse does not extend it; old notes are pruned; the first check of an outage waits for the backend; the full wait is paid once per outage; every kind of no answer (stopped, 503, hung, cut off, name gone, a name lookup that never returns) is bounded with and without a note; a container that cannot ask is refused at once; the words keep the classifier's clause; the registered timeout (90 s) outlasts the longest wait; the hook always leaves with 0 or 2 through os._exit, also with a blocked name lookup in a real subprocess. Mutations: no delete on a later answer, a share writing a note, no age, future, run or agent check, 403 or 5xx misread, a cut-off reply as an answer, no attempt limit, no hard exit, exit codes passed through, no waited mark, the full wait with a note, no retry, a folder or note link followed, a second name or no size cap accepted, no pruning, one text for every verb, no reuse log, a reuse refreshing the note, the 30 s timeout and a bad port waiting each turn it red."
+    },
+    {
+      "file": "unit/test_ent1837_chat_conversation.py",
+      "feature": "abilityai/trinity-enterprise#1837",
+      "added": "2026-12-19",
+      "categories": [
+        "unit",
+        "security"
+      ],
+      "description": "Whose conversation a `/chat` turn continues, through the real route handler, admission, row setup, payload and finalizer on a real database, against a stand-in agent that keeps conversations by id: a shared person cannot read the owner's turn and the owner's next turn does not continue theirs; the owner's path sends no new field; a person continues their own conversation and two people who are not the owner do not read each other; a turn an agent hands over for someone other than the owner is fresh on each call and stores nothing, also from another owner's agent on a cron run; the pull pilot no longer resumes the key owner's conversation for such a turn; an unreadable row is fresh; the owner's clear ends a person's conversation; an id that also sits on another person's row is never sent (an old Gemini CLI image); and `/task` with a resume id is refused unless every row that carries the id is the caller's."
+    },
+    {
+      "file": "unit/test_ent1837_agent_conversation.py",
+      "feature": "abilityai/trinity-enterprise#1837",
+      "added": "2026-12-19",
+      "categories": [
+        "unit",
+        "agent-server",
+        "security"
+      ],
+      "description": "The agent's half, through its real `/api/chat` handler and the real runtimes: on Claude Code (the fake `claude` of test_2958) and Gemini CLI (the captured Popen of test_2971) an isolated turn continues only the conversation id it is given, never reads or moves the agent's own, and retries cold once when the given one is gone; an id without `isolated_session` is ignored by the route and by the runtime; a value that is not an id is not resumed; Codex and OpenCode run such a turn fresh and move nothing; and the answer's `session` numbers are the turn's own."
+    },
+    {
+      "file": "unit/test_ent1837_gemini_session_retention.py",
+      "feature": "abilityai/trinity-enterprise#1837",
+      "added": "2026-12-20",
+      "categories": [
+        "unit",
+        "agent-server"
+      ],
+      "description": "A Gemini CLI agent keeps each person's conversation: the platform's settings writer turns the CLI's own session cleanup off (`general.sessionRetention.enabled: false`), keeps every other key (also under `general` and beside the switch), sets it off again when an agent wrote it back, on the MCP injection write, at startup, and each time a chat turn (the agent's own and a person's, through the real `/api/chat` handler) or a task spawns the CLI."
+    },
+    {
+      "file": "unit/test_ent1350_seam_opencode.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-18",
+      "categories": [
+        "backend",
+        "unit",
+        "agent-lifecycle"
+      ],
+      "description": "The model source seam carries OpenCode: with no provider the env of create, recreate, rebuild and the matcher equals a golden captured from dev for both runtimes; on the source the other payers' keys are empty and the instance provider env is not written back; the three sites agree and the matcher does not loop; a leave restores the provider env; Claude Code rows stay refused; would_manage is false on any failure."
+    },
+    {
+      "file": "unit/test_ent1350_create_path.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-18",
+      "categories": [
+        "backend",
+        "unit",
+        "agent-lifecycle"
+      ],
+      "description": "Derived default runtime hook (admin row wins, no answer or a failure leaves Claude Code); an OpenCode create with nothing connected proceeds only when the source will pay; a managed OpenCode agent's blank turn runs at its level."
+    },
+    {
+      "file": "unit/test_ent1350_true_screens.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "backend",
+        "unit",
+        "agent-lifecycle"
+      ],
+      "description": "The runtime list agrees with the create: OpenCode is available with nothing to add when a registered model source would pay, unchanged when it would not, and every Settings, dialog and MCP reader gets the same answer."
+    },
+    {
+      "file": "unit/test_ent1350_true_screens_2.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "backend",
+        "unit",
+        "agent-lifecycle"
+      ],
+      "description": "An agent on the managed model source keeps its first-message title with no credential notice; first-run setup counts the included models through the create's predicate; a managed OpenCode turn's zero cost is stored as not reported."
+    },
+    {
+      "file": "unit/test_ent1350_level_by_caller.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "backend",
+        "unit",
+        "security"
+      ],
+      "description": "Who may name a dearer level for one turn on the chat, task and session routes: the agent's owner or an admin as a person; every key and shared person is refused before anything is claimed or written, and an unmanaged agent is never asked."
+    },
+    {
+      "file": "unit/test_ent1350_agent_unmanaged.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "Agent server: an agent on no managed model source is unchanged. Spawn env, argv, per-turn file, top layer, refused names and failure answers compared byte for byte with a golden captured before the change, for OpenCode on each other payer and for the other runtimes."
+    },
+    {
+      "file": "unit/test_ent1350_agent_provider.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "Agent server: an OpenCode agent on a managed model source runs on one provider built from the container baseline; the key is a reference in both config layers and never its value; an incomplete source refuses the turn by name."
+    },
+    {
+      "file": "unit/test_ent1350_agent_level.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "Agent server: a managed OpenCode agent takes its level as a bare name and refuses every provider/model id before a process starts; the model endpoint offers the levels; an unmanaged agent keeps the provider/model rule."
+    },
+    {
+      "file": "unit/test_ent1350_agent_one_payer.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "Agent server: one payer on a managed OpenCode agent. Every payer, provider and source name in .env, a hot-reloaded credential, a stale baseline or a workspace provider block changes nothing or refuses the turn; a marker the image cannot read refuses every turn and leaves no other payer's key in the spawn env."
+    },
+    {
+      "file": "unit/test_ent1350_agent_refusal.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "Agent server: a managed model source's coded refusal in OpenCode's error event is a typed 400 with the same status, code and sentence the Claude Code path gives, never a 503 or 429; unlisted codes, model text and unmanaged agents read as before."
+    },
+    {
+      "file": "unit/test_ent1350_agent_from_seam.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "The two halves together: the env the real create, recreate and rebuild build for a managed OpenCode agent is the baseline of a real agent-server turn. The refusal codes reach it and a coded refusal is recognised; an agent off the source carries no source name."
+    },
+    {
+      "file": "unit/test_ent1350_agent_redaction.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "Agent server: a managed OpenCode agent's source key is in nothing a turn returns, publishes, logs or says when it fails, wherever the event stream carries it, a field's name and two-piece text included."
+    },
+    {
+      "file": "unit/test_ent1350_opencode_real_binary.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "Real pinned OpenCode against a local stand-in for a managed model source: the key reference resolves, the level and header arrive, denied tools are not offered, a coded refusal is a typed 400 after one call, and a printed key is redacted. Skipped without the binary."
+    },
+    {
+      "file": "unit/test_ent1350_agent_key_reference.py",
+      "feature": "abilityai/trinity-enterprise#1350",
+      "added": "2026-12-21",
+      "categories": [
+        "agent-server",
+        "unit",
+        "runtime"
+      ],
+      "description": "How a managed OpenCode agent's source key gets into OpenCode: the platform's provider block holds the one live reference and no agent-writable text becomes another; the name it reads is always in the child env and read by that provider alone; the value is in no config and no file."
+    },
+    {
+      "file": "unit/test_ent1623_seat_schedules.py",
+      "feature": "abilityai/trinity-enterprise#1623",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "schedules",
+        "security"
+      ],
+      "description": "A seated person's schedules and a creator who lost access, over the real routes on a real database: the agent's key in a seated person's turn creates a schedule recorded as that person (the owner's own turn may run beside it), and every other case keeps the standing-work 403 (no header, a manual run, the owner's turn named, another seated, shared or visitor turn, a finished turn, no seat), with no Workspace delivery; only the schedule create carries the route-tier marker; reads say runs_as seat with its reason, seat_reach_off when the owner's switch is off, owner for a member; the switch raises one alert at once and clears it when back on, and an ended seat alerts at the next dispatch; a creator removed, suspended or gone has every run refused at dispatch (timer, Run now, webhook, retry) with a failed row, one alert, the schedule unchanged, and Run now refused up front; a schedule with no creator, the owner's own and an admin's keep running, and a failed access read refuses nothing; the owner can take such a schedule over and it runs again; the creator's stop notice is withheld by both channels (failing closed) and the read says whether the creator still has access; the fleet read fills that answer in one query that agrees with the database."
+    },
+    {
+      "file": "../src/frontend/tests/unit/scheduleSeat1623.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1623",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "frontend",
+        "schedules"
+      ],
+      "description": "Mounted Schedules tab: a seated person's schedule names whose seat its runs use, with no warning badge, and only when the read names the creator; disabling or deleting a schedule whose creator lost access says so and promises no notice, while one who keeps access keeps the earlier texts; such a schedule shows Does not run with Run now switched off, and a refusal that beats the list shows its message, not already running, in the row and inside the Run now review, and the list then reloads; the take-over dialog says it does not run, or names the seat switch."
     }
   ]
 }
