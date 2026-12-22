@@ -87,10 +87,12 @@ def _create(ops, monkeypatch, runtime, model):
                          {}, None, None, declared_model=None)
 
 
-def _rebuild(ops, monkeypatch, template):
-    """The real rebuild; returns the container it asked Docker for."""
+def _rebuild(ops, monkeypatch, template, *, built=None, real_auth_env=False):
+    """The real rebuild; returns the container it asked Docker for. ``built``
+    receives what Docker was asked for; ``real_auth_env`` runs the real
+    `_apply_persisted_auth_env` over a database with nothing set."""
     from services.agent_service import lifecycle as lc
-    built = {}
+    built = {} if built is None else built
 
     async def _provision(name, **kw):
         built.update(kw)
@@ -98,14 +100,21 @@ def _rebuild(ops, monkeypatch, template):
 
     monkeypatch.setattr(lc, "_provision_folders_and_run_agent_container", _provision)
     monkeypatch.setattr(lc, "_read_template_yaml_from_volume", AsyncMock(return_value=template))
-    monkeypatch.setattr(lc, "_apply_persisted_auth_env", Mock())
+    if not real_auth_env:
+        monkeypatch.setattr(lc, "_apply_persisted_auth_env", Mock())
     monkeypatch.setattr(lc, "_git_token_coverage", AsyncMock(return_value=False))
     monkeypatch.setattr(lc, "validate_base_image", Mock())
     monkeypatch.setattr(lc, "get_next_available_port", Mock(return_value=2245))
     monkeypatch.setattr(lc, "get_agent_full_capabilities", Mock(return_value=False))
     monkeypatch.setattr(lc, "get_agent_default_resources",
                         Mock(return_value={"cpu": "2", "memory": "4g"}))
-    monkeypatch.setattr(lc, "db", _db(ops))
+    db = _db(ops)
+    if real_auth_env:
+        for name in ("get_agent_subscription_id", "get_guardrails_config", "get_agent_github_pat",
+                     "get_execution_timeout", "get_stall_limit"):
+            getattr(db, name).return_value = None
+        db.get_use_platform_api_key.return_value = False
+    monkeypatch.setattr(lc, "db", db)
     asyncio.run(lc.recreate_missing_container("a1"))
     env, labels = built["env_vars"], built["labels"]
     assert env["AGENT_RUNTIME"] == labels["trinity.agent-runtime"]
@@ -387,3 +396,37 @@ def test_the_alembic_revision_chains_on_the_previous_head():
     spec.loader.exec_module(mod)
     assert mod.down_revision == "0131_git_config_via_token_provider"
     assert mod._COLUMNS == ("runtime", "runtime_model")
+
+
+# --------------------------------------------------------------------------- #
+# The recovered agent can answer: it has the key create gave it
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("runtime, key, expected", [
+    ("gemini-cli", "platform-gemini-key", "platform-gemini-key"),
+    ("gemini-cli", "", None),                     # no key configured: none invented
+    ("codex", "platform-gemini-key", None),       # another runtime gets no Gemini key
+], ids=["gemini", "gemini-no-key", "codex"])
+def test_a_recovered_gemini_agent_comes_back_with_the_platform_key(
+        ops, monkeypatch, runtime, key, expected):
+    """Create gives a Gemini agent the platform key. The rebuild of an agent
+    with no container left runs the real auth-env step here, not a stand-in."""
+    from services import settings_service
+    monkeypatch.setattr(settings_service, "get_gemini_api_key", lambda: key)
+    _create(ops, monkeypatch, runtime, "m1")
+    _delete_and_recover(ops)
+    built = {}
+    assert _rebuild(ops, monkeypatch, {}, built=built, real_auth_env=True)[0] == runtime
+    assert built["env_vars"].get("GEMINI_API_KEY") == expected
+
+
+def test_create_and_the_rebuild_write_the_gemini_key_through_one_function(monkeypatch):
+    from services import settings_service
+    from services.agent_service import crud
+    monkeypatch.setattr(settings_service, "get_gemini_api_key", lambda: "k")
+    monkeypatch.setenv("OTEL_ENABLED", "0")
+    env = {}
+    crud._apply_gemini_and_otel_env(SimpleNamespace(runtime="gemini-cli"), env)
+    assert env == {"GEMINI_API_KEY": "k"}
+    env = {}
+    crud._apply_gemini_and_otel_env(SimpleNamespace(runtime="claude-code"), env)
+    assert env == {}

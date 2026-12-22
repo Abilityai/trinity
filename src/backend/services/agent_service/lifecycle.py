@@ -2106,6 +2106,11 @@ def _apply_persisted_auth_env(
     key, per-agent GitHub PAT, guardrails, stall-limit, derived agent token)."""
     apply_claude_auth_env(agent_name, env_vars, runtime, non_claude_drops_api_key=True)
     apply_opencode_provider_env(env_vars, runtime)  # Abilityai/lilu#653
+    # #5118: create gives a Gemini agent the platform key, and there is no old
+    # container here to take it from. Lazy: harnesses that load this module
+    # beside a stand-in settings module must not need the name.
+    from services.settings_service import apply_gemini_api_key_env
+    apply_gemini_api_key_env(env_vars, runtime)
 
     # Per-agent GitHub PAT (opt-in), plus GITHUB_REPO / GIT_SYNC from git config.
     # ent#123: gate on the REPO, not the PAT (see `_apply_git_env_from_db`).
