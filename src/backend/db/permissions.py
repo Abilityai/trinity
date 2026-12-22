@@ -175,9 +175,11 @@ class PermissionOperations:
             if not owner:
                 return False
             return bool(self._agent_ops.can_user_access_agent(owner, target_agent))
-        except Exception:
-            logger.warning("[#4577] owner bound %s -> %s could not be read; treating as unusable",
-                           source_agent, target_agent)
+        except Exception as e:
+            # Fails closed, so this line is what tells a read error from a
+            # real "no": it carries the exception.
+            logger.warning("[#4577] owner bound %s -> %s could not be read (%s: %s); treating as unusable",
+                           source_agent, target_agent, type(e).__name__, e, exc_info=True)
             return False
 
     def owner_usable_targets(self, source_agent: str, target_agents: Iterable[str],
@@ -203,9 +205,9 @@ class PermissionOperations:
             shared = self._agent_ops.agents_shared_with_user(
                 [n for n in live if n not in owned], owner)
             return usable | owned | (set(shared) & set(live))
-        except Exception:
-            logger.warning("[#4577] owner bound for %s could not be read; treating its edges as unusable",
-                           source_agent)
+        except Exception as e:
+            logger.warning("[#4577] owner bound for %s could not be read (%s: %s); treating its edges as unusable",
+                           source_agent, type(e).__name__, e, exc_info=True)
             return {source_agent} & set(names)
 
     def add_permission(self, source_agent: str, target_agent: str, created_by: str) -> Optional[AgentPermission]:
