@@ -850,7 +850,7 @@ describe("ent#1101 off-box requests are refused while external access is off (st
       assert.equal(seen.length, 1);
     });
 
-    it("warns once per start, naming the header and never its value", async () => {
+    it("warns once per inside address, naming the header and never its value", async () => {
       const lines = await warnings(async () => {
         await boot({ verdict: off, peer: "on-box" });
         await hit("POST", "/mcp", { "cf-connecting-ip": "203.0.113.77" }, undefined, REFUSAL_BOUND_MS);
@@ -862,8 +862,26 @@ describe("ent#1101 off-box requests are refused while external access is off (st
       // "Cloudflare header" is the phrase the docs tell an operator to grep the log for.
       assert.match(about[0], /Cloudflare header cf-connecting-ip/);
       assert.match(about[0], /External MCP access/);
-      assert.match(about[0], /First occurrence only/);
+      assert.match(about[0], /Logged once per address, for the first 8 addresses after a start/);
       for (const value of ["203.0.113.77", "8f0a1b2c3d4e5f60", "loops=1"]) assert.ok(!about[0].includes(value), `the line carries no header value (${value})`);
+    });
+
+    it("warns for each distinct inside address, for the first 8 after a start, then stays silent and still refuses", async () => {
+      const peerAt = (req: http.IncomingMessage): PeerClass => {
+        Object.defineProperty(req.socket, "remoteAddress", { value: String(req.headers["x-test-addr"]), configurable: true });
+        return "on-box";
+      };
+      const send = (n: number) => hit("POST", "/mcp", { "x-test-addr": `172.28.0.${n}`, "cf-ray": "x" }, undefined, REFUSAL_BOUND_MS);
+      const statuses: number[] = [];
+      const lines = await warnings(async () => {
+        await boot({ verdict: off, peer: peerAt });
+        // An agent's health probe comes first: it must not use up the line of a route that is set up wrong.
+        await hit("GET", "/health", { "x-test-addr": "172.28.0.10", "cf-ray": "x" });
+        for (const n of [11, 11, 10, 12, 13, 14, 15, 16, 17, 18, 19, 11]) statuses.push((await send(n)).status);
+      });
+      const named = lines.filter((l) => /Cloudflare header/.test(l)).map((l) => /inside address \(([^)]*)\)/.exec(l)?.[1]);
+      assert.deepEqual(named, [10, 11, 12, 13, 14, 15, 16, 17].map((n) => `172.28.0.${n}`));
+      assert.deepEqual(new Set(statuses), new Set([403]), "the refusal does not depend on the line");
     });
 
     it("does not warn for an inside caller without the headers, nor for an off-box peer that carries them", async () => {

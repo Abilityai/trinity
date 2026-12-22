@@ -54,6 +54,8 @@ type Listener = (req: IncomingMessage, res: ServerResponse) => void;
 const HEADER = "mcp-session-id";
 /** ent#1101 — set by `front()` on every forwarded request; an incoming copy is stripped. No consumer yet. */
 export const PEER_CLASS_HEADER = "x-trinity-peer-class";
+/** Inside addresses named in the Cloudflare-header warning after a start; later ones are refused or served without a line. */
+const MAX_EDGE_WARNINGS = 8;
 /**
  * ent#1101 — the ONLY off-box requests that pass while the switch is off (or
  * unverified): the fastmcp health path (default `/health`, no `basePath` set
@@ -275,7 +277,9 @@ export async function startWithSessionFront(
 
   const classify = opts.classifyPeer ?? ((req: IncomingMessage) => classifyPeer(req.socket?.remoteAddress));
   let warnedBridgePeer = false;
-  let warnedEdgeHeader = false;
+  // One line per distinct inside address, so one caller cannot use up the line
+  // of a tunnel route that is set up wrong. Bounded, so it cannot flood the log.
+  const warnedEdgeAddrs = new Set<string>();
 
   // ent#1101: the listener is captured UNCONDITIONALLY — the external-access
   // gate must front every request whether or not a secret enables revival —
@@ -473,9 +477,10 @@ export async function startWithSessionFront(
     const edge = peer === "on-box" ? edgeHeader(req.headers) : undefined;
     if (edge) {
       peer = "off-box";
-      if (!warnedEdgeHeader) {
-        warnedEdgeHeader = true;
-        console.warn(`[external-access] a request from an inside address (${req.socket?.remoteAddress ?? "unknown"}) carries the Cloudflare header ${edge}: it is treated as an outside caller, so External MCP access applies to it. A tunnel route that reaches the MCP server over the agent network looks like this; the bundled tunnel reaches it through the frontend or as http://trinity-mcp-server:8080. First occurrence only.`);
+      const addr = req.socket?.remoteAddress ?? "unknown";
+      if (warnedEdgeAddrs.size < MAX_EDGE_WARNINGS && !warnedEdgeAddrs.has(addr)) {
+        warnedEdgeAddrs.add(addr);
+        console.warn(`[external-access] a request from an inside address (${addr}) carries the Cloudflare header ${edge}: it is treated as an outside caller, so External MCP access applies to it. A tunnel route that reaches the MCP server over the agent network looks like this; the bundled tunnel reaches it through the frontend or as http://trinity-mcp-server:8080. Logged once per address, for the first ${MAX_EDGE_WARNINGS} addresses after a start.`);
       }
     }
     setRequestHeader(req, PEER_CLASS_HEADER, peer);
