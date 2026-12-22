@@ -36,6 +36,7 @@ from typing import Callable, List, Optional, Tuple
 
 from fastapi import BackgroundTasks, HTTPException
 
+import config
 from database import db
 from db.write_params import TaskExecutionFields
 from models import (
@@ -77,6 +78,19 @@ CHAT_TRIGGERED_BY = "mcp"
 
 def normalize_email(email: str) -> str:
     return (email or "").strip().lower()
+
+
+def _email_login_on() -> bool:
+    """The administrator's email-login switch, read as the web login reads it
+    (`routers/auth.py::_require_email_login_open`): the `email_auth_enabled`
+    setting, else `EMAIL_AUTH_ENABLED`. A setting that cannot be read counts
+    as off: no code is sent and none is accepted."""
+    try:
+        setting = db.get_setting_value("email_auth_enabled", str(config.EMAIL_AUTH_ENABLED).lower())
+        return str(setting).lower() == "true"
+    except Exception:
+        logger.exception("[#848] email-login switch unreadable; email login counts as off")
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -129,6 +143,12 @@ def _resolve_and_create_code(email: str, session_id: Optional[str]) -> Optional[
     # ent#849: SSO-only policy. Silent like every other suppression here.
     if not login_policy_gate.email_code_allowed():
         logger.info("[ent#849] inline login code suppressed: email-code sign-in disabled")
+        return None
+
+    # The administrator's email-login switch closes this door as it closes the
+    # web login. Silent too: the caller already has its 202.
+    if not _email_login_on():
+        logger.info("[#848] inline login code suppressed: email login is switched off")
         return None
 
     # ent#1253: the per-address budget shared with the web login and the
@@ -243,6 +263,11 @@ def verify_login_code(email: str, code: str) -> Optional[dict]:
     # ent#849: checked before redeeming, so the code is not consumed and the
     # refusal is the router's uniform 401.
     if not login_policy_gate.email_code_allowed():
+        return None
+
+    # Email login switched off: refused before redeeming, so the code is not
+    # spent, no account is made, and the refusal is the router's uniform 401.
+    if not _email_login_on():
         return None
 
     if not db.verify_login_code(email, code):
