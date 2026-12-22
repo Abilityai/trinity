@@ -5,7 +5,9 @@ name: opencode-real-binary
 # `opencode` on PATH. Here the job installs the version the base image pins
 # (ARG OPENCODE_VERSION in docker/base-image/Dockerfile) the way the Dockerfile
 # does, and fails when any of those tests is skipped, so a missing binary can
-# never pass as green.
+# never pass as green. The container-start check's turn runs here too, on an
+# agent with its own provider and on one on a managed model source, with the
+# image's provider seed in place as in an agent container.
 
 on:
   pull_request:
@@ -14,6 +16,7 @@ on:
       - 'docker/base-image/**'
       - 'tests/unit/test_lilu257_opencode_runtime.py'
       - 'tests/unit/test_ent1387_opencode_real_binary.py'
+      - 'tests/unit/test_ent1387_opencode_start_check.py'
       - '.github/workflows/opencode-real-binary.yml'
   push:
     branches: [dev, main]
@@ -21,6 +24,7 @@ on:
       - 'docker/base-image/**'
       - 'tests/unit/test_lilu257_opencode_runtime.py'
       - 'tests/unit/test_ent1387_opencode_real_binary.py'
+      - 'tests/unit/test_ent1387_opencode_start_check.py'
       - '.github/workflows/opencode-real-binary.yml'
 
 permissions:
@@ -83,7 +87,9 @@ jobs:
         env:
           TRINITY_REQUIRE_OPENCODE_BIN: '1'
         run: |
-          python -m pytest tests/unit/test_lilu257_opencode_runtime.py tests/unit/test_ent1387_opencode_real_binary.py -k "real_binary or ent1387" \
+          python -m pytest tests/unit/test_lilu257_opencode_runtime.py tests/unit/test_ent1387_opencode_real_binary.py \
+            tests/unit/test_ent1387_opencode_start_check.py::test_ent1387_opencode_start_check_real_binary \
+            -k "real_binary or ent1387" \
             -rs --timeout=300 --junitxml=junit-opencode.xml
 
       - name: Fail if any real-binary test was skipped or none ran

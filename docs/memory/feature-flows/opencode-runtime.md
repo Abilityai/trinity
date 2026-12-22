@@ -94,7 +94,10 @@ Architecture: [agent-runtime.md](../architecture/agent-runtime.md#agent-runtimes
    → `_execute_opencode`): the agent's workspace,
    state folder, `.mcp.json`, guardrails and read-only mode, the authority
    checks, platform instructions through the sealed descriptor and an
-   Execution Context block, the pinned binary, the stall watchdog. The stall
+   Execution Context block, the image's provider seed copied into the turn's
+   config folder and an existing `~/.opencode` settled
+   (`_settle_plugin_install`), so OpenCode starts no plugin install during the
+   turn (FR-8f), the pinned binary, the stall watchdog. The stall
    window is the one a real turn on this agent gets
    (`check_window_seconds()`: `OPENCODE_STALL_TIMEOUT_SEC`, 300 s, never more
    than the agent's turn timeout), plus `AFTER_FIRST_OUTPUT_SEC` (60 s) to

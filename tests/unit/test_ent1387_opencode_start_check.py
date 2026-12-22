@@ -173,6 +173,8 @@ def turn_path(monkeypatch, tmp_path):
     monkeypatch.setattr(execution_env, "ENV_FILE", tmp_path / "no.env")
     monkeypatch.setitem(execution_env.INITIAL_ENV, "PROBE_OUT", str(tmp_path / "probe.json"))
     monkeypatch.setenv("HOME", str(tmp_path))
+    # The turn's own HOME is the agent home, as in the image, never the runner's.
+    monkeypatch.setitem(execution_env.INITIAL_ENV, "HOME", str(home))
     # What a real container has: on a runtime whose turns run through a
     # guardrail bridge, the bridge's root-owned files are intact and its plugin
     # loads. A test tree has neither, so where the runtime checks them, they
@@ -230,6 +232,22 @@ async def test_a_container_that_can_run_a_turn_passes(turn_path, tmp_path):
     assert list(probe["instructions"]) == [opencode_runtime.INSTRUCTIONS_FD_PATH]
     assert probe["instructions"][opencode_runtime.INSTRUCTIONS_FD_PATH].strip()
     assert probe["message"].startswith("<trinity-turn-context>")
+
+
+@pytest.mark.asyncio
+async def test_the_check_turn_leaves_opencode_no_plugin_install(turn_path, tmp_path):
+    """A turn whose model is still answering when OpenCode's own plugin install
+    ends hangs (FR-8f); every turn first gives an existing `~/.opencode` what
+    makes OpenCode skip that install. The check's turn takes the same step."""
+    rt, use = turn_path
+    use(_program(tmp_path, "answers", _ANSWERS))
+    folder = tmp_path / "home" / ".opencode"
+    folder.mkdir()
+    (folder / "package.json").write_text(json.dumps({"dependencies": {"left-pad": "1.3.0"}}))
+    assert await _start_check().run_check(rt, timeout_seconds=30) == "ok"
+    assert (folder / "node_modules").is_dir()
+    root = json.loads((folder / "package-lock.json").read_text())["packages"][""]
+    assert {"@opencode-ai/plugin", "left-pad"} <= set(root["dependencies"])
 
 
 # What the platform writes into the container baseline of an agent on a

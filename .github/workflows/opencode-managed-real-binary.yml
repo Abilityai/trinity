@@ -4,8 +4,6 @@ name: OpenCode managed turn (real binary)
 # the pinned OpenCode binary is absent, which is every other lane. This one
 # installs the version the agent base image pins and fails when it is missing,
 # so the config the agent server writes is read by the real binary on Linux.
-# trinity-enterprise#1387: the container-start check's turn runs here too, on
-# an agent with its own provider and on one on a managed model source.
 #
 # Runs on pull requests only, with a read-only token, no secret and no cache.
 
@@ -16,7 +14,6 @@ on:
       # Holds the OpenCode and Node versions this job installs.
       - 'docker/base-image/Dockerfile'
       - 'tests/unit/test_ent1350_opencode_real_binary.py'
-      - 'tests/unit/test_ent1387_opencode_start_check.py'
       - 'tests/unit/_ent1350_agent.py'
       - 'tests/unit/conftest.py'
       - 'tests/requirements-test.txt'
@@ -85,6 +82,4 @@ jobs:
           set -euo pipefail
           export CREDENTIAL_ENCRYPTION_KEY="$(openssl rand -hex 32)"
           cd tests
-          python -m pytest unit/test_ent1350_opencode_real_binary.py \
-            unit/test_ent1387_opencode_start_check.py::test_ent1387_opencode_start_check_real_binary \
-            -v --timeout=180
+          python -m pytest unit/test_ent1350_opencode_real_binary.py -v --timeout=180
