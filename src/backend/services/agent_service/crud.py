@@ -50,6 +50,7 @@ from services.template_plugins import normalize_declared_plugins
 from services.template_skills import normalize_declared_library_skills
 from services import metric_registry
 from services import agent_model_seed
+from services import agent_runtime_record
 from services import git_service
 from services import github_token_provider
 from services import model_source_provider  # trinity-enterprise#1597
@@ -2933,13 +2934,10 @@ def _apply_gemini_and_otel_env(config: AgentConfig, env_vars: dict) -> None:
     if config.runtime == 'gemini-cli' or config.runtime == 'gemini':
         # ent#582: the saved Settings key first, then GEMINI_API_KEY/GOOGLE_API_KEY
         # env — the resolver every other Gemini reader uses. Lazy: the creation
-        # harnesses stub `services.*` selectively at load.
-        from services.settings_service import get_gemini_api_key
-        google_api_key = get_gemini_api_key()
-        if google_api_key:
-            env_vars['GEMINI_API_KEY'] = google_api_key  # Gemini CLI expects this name
-        else:
-            logger.warning("Gemini runtime selected but no Gemini key configured (Settings or GEMINI_API_KEY/GOOGLE_API_KEY)")
+        # harnesses stub `services.*` selectively at load. #5118: one writer,
+        # shared with the rebuild of an agent that has no container left.
+        from services.settings_service import apply_gemini_api_key_env
+        apply_gemini_api_key_env(env_vars, config.runtime)
 
     # OpenTelemetry Configuration (enabled by default)
     # Claude Code has built-in OTel support - these vars enable metrics export
@@ -3732,6 +3730,14 @@ def _register_agent(
             agent_model_seed.seed_default_model(config.name, _own_model, config.runtime, db_ops=db)
     except Exception as e:
         logger.warning(f"Could not seed the model of {config.name}: {type(e).__name__}")
+
+    # #5118: the runtime its container was just given, so a rebuild after the
+    # container is lost does not have to guess. The boot fill retries a miss.
+    try:
+        agent_runtime_record.record_created(
+            config.name, config.runtime, config.runtime_model, db_ops=db)
+    except Exception as e:
+        logger.warning(f"Could not record the runtime of {config.name}: {type(e).__name__}")
 
     # trinity-enterprise#69 Part 2: auto-grant the parent→child
     # permission edge so the spawning agent can immediately

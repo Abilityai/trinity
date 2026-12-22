@@ -1896,6 +1896,15 @@ class DatabaseManager:
     def set_default_model_if(self, agent_name: str, expected, model):
         return self._agent_ops.set_default_model_if(agent_name, expected, model)
 
+    def get_recorded_runtime(self, agent_name: str):
+        return self._agent_ops.get_recorded_runtime(agent_name)
+
+    def set_recorded_runtime(self, agent_name: str, runtime: str, model: str, *, only_if_blank: bool = False):
+        return self._agent_ops.set_recorded_runtime(agent_name, runtime, model, only_if_blank=only_if_blank)
+
+    def list_agents_without_recorded_runtime(self):
+        return self._agent_ops.list_agents_without_recorded_runtime()
+
     # =========================================================================
     # MCP API Key Management (delegated to db/mcp_keys.py)
     # =========================================================================
