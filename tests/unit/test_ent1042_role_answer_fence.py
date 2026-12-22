@@ -10,8 +10,9 @@ role's label, never a person.
 
 Rulings pinned here: an admin without the seat may cancel the ask, never answer
 it; cancel is NOT narrowed; the other kinds are unchanged (`to: approver` is
-fenced by ent#1053, `test_ent1053_approver_answer_fence.py`); an empty snapshot
-fails closed.
+fenced by ent#1053, `test_ent1053_approver_answer_fence.py`; an approval to a
+seated `primary` by ent#1629, `test_ent1629_primary_answer_fence.py`); an empty
+snapshot fails closed.
 
 Harness: the unit island's per-process SQLite, the real sink, the REAL
 operator-queue router; rows are raised through the sink with a fake assignments
@@ -217,14 +218,17 @@ class TestMayEnd:
         assert may_end(row, _actor(people["alice"])) is False
         assert may_end(row, _actor(people["alice"], role="admin")) is False
 
-    @pytest.mark.parametrize("kind_to", ["primary", "viewer"])
-    def test_the_four_kinds_are_unchanged(self, agent, people, kind_to):
+    @pytest.mark.parametrize("kind_to,kind", [("primary", "question"), ("viewer", "approval")])
+    def test_the_four_kinds_are_unchanged(self, agent, people, kind_to, kind):
         """The other kinds were never fenced: anyone the caller let through may
         answer, as before. `approver` left this list when ent#1053 fenced it to
-        its seat (pinned in test_ent1053_approver_answer_fence.py)."""
+        its seat (pinned in test_ent1053_approver_answer_fence.py), and an
+        APPROVAL to a seated primary when ent#1629 fenced it (pinned in
+        test_ent1629_primary_answer_fence.py) — a question to the primary
+        stays open."""
         from services.ask_service import may_end
         _provide(kinds={kind_to: [people["alice"]]})
-        row = _raise(agent, to=kind_to)
+        row = _raise(agent, to=kind_to, kind=kind)
         assert row["to_role"] == kind_to
         assert may_end(row, _actor(people["carol"])) is True
 
@@ -365,13 +369,24 @@ class TestRoute:
         assert res.status_code == 200, res.text
         assert routes.db.get_operator_queue_item(two)["disposition"] == "cancelled"
 
-    # `approver` dropped: fenced to its seat by ent#1053.
-    @pytest.mark.parametrize("kind_to", ["primary"])
-    def test_kind_addressed_asks_stay_open_to_anyone_shared(self, routes, agent, people, kind_to):
-        _provide(kinds={kind_to: [people["alice"]]})
-        uid = _raise(agent, to=kind_to)["id"]
+    # `approver` dropped: fenced to its seat by ent#1053. A primary APPROVAL a
+    # seat addressed is fenced by ent#1629; what stays open is a question to
+    # the seated primary and an approval no seat provider addressed (the
+    # owner default).
+    @pytest.mark.parametrize("seated,kind", [(True, "question"), (False, "approval")],
+                             ids=["seated-question", "unseated-approval"])
+    def test_kind_addressed_asks_stay_open_to_anyone_shared(self, routes, agent, people,
+                                                            monkeypatch, seated, kind):
+        from services import ask_service as svc
+        if seated:
+            _provide(kinds={"primary": [people["alice"]]})
+        else:
+            monkeypatch.setattr(svc, "_owner_email", lambda agent_name: people["alice"])
+        row = _raise(agent, to="primary", kind=kind)
+        assert row["to_role"] == "primary" and people["alice"] in row["resolved_to"]
         routes.as_(people["carol"])
-        res = routes.client.post(f"/api/operator-queue/{uid}/respond", json={"response": "approve"})
+        res = routes.client.post(f"/api/operator-queue/{row['id']}/respond",
+                                 json={"response": "approve"})
         assert res.status_code == 200, res.text
 
 
@@ -464,13 +479,22 @@ class TestProjection:
         item = {i["id"]: i for i in res.json()["items"]}[uid]
         assert item["addressed"]["can_decide"] is False
 
-    # `approver` dropped: a seated approver ask carries the view (ent#1053).
-    @pytest.mark.parametrize("kind_to", ["primary"])
-    def test_kind_addressed_asks_carry_none(self, routes, agent, people, kind_to):
-        _provide(kinds={kind_to: [people["alice"]]})
-        uid = _raise(agent, to=kind_to)["id"]
+    # `approver` dropped: a seated approver ask carries the view (ent#1053), and
+    # so does a primary approval a seat addressed (ent#1629). A question to the
+    # seated primary and an approval no seat provider addressed carry none.
+    @pytest.mark.parametrize("seated,kind", [(True, "question"), (False, "approval")],
+                             ids=["seated-question", "unseated-approval"])
+    def test_kind_addressed_asks_carry_none(self, routes, agent, people, monkeypatch,
+                                            seated, kind):
+        from services import ask_service as svc
+        if seated:
+            _provide(kinds={"primary": [people["alice"]]})
+        else:
+            monkeypatch.setattr(svc, "_owner_email", lambda agent_name: people["alice"])
+        row = _raise(agent, to="primary", kind=kind)
+        assert row["to_role"] == "primary" and people["alice"] in row["resolved_to"]
         routes.as_(people["carol"])
-        assert self._addressed(routes, uid) is None
+        assert self._addressed(routes, row["id"]) is None
 
     @pytest.mark.parametrize("snapshot", [None, "[]", "not json"])
     def test_an_empty_snapshot_reads_as_nobodys_never_as_open(self, agent, people, snapshot):

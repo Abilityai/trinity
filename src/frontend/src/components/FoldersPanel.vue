@@ -95,6 +95,7 @@
             <span class="text-gray-500 dark:text-gray-400">Path:</span>
             <code class="bg-gray-100 dark:bg-gray-700 px-2 py-1 rounded text-xs font-mono">{{ foldersData?.exposed_path }}</code>
           </div>
+          <OlderVolumeNotice :volumes="foldersData?.older_volumes || []" />
 
           <!-- Consumers List -->
           <div v-if="consumers.length > 0" class="mt-4">
@@ -209,6 +210,7 @@ import { ref, onMounted, watch } from 'vue'
 import { useAgentsStore } from '../stores/agents'
 import { useAgentRestartStore } from '../stores/agentRestart'
 import { agentNameTooltip } from '../utils/agentName'
+import OlderVolumeNotice from './OlderVolumeNotice.vue'
 
 const props = defineProps({
   agentName: {
