@@ -2370,7 +2370,12 @@ async def finalize_self_task(
                         "timestamp": utc_now_iso(),
                         # trinity-enterprise#1856: a trigger. The answer, its
                         # cost and its duration are read from the execution.
-                        "details": {"execution_id": execution_id},
+                        # It names the row's trigger: an event without one
+                        # sends no id (`event_bus.thin_event`).
+                        "details": {
+                            "execution_id": execution_id,
+                            "triggered_by": "self_task",
+                        },
                     }
                 )
             )
@@ -2570,7 +2575,10 @@ async def create_task_execution_and_activities(
                             "activity_state": "started",
                             "timestamp": utc_now_iso(),
                             # trinity-enterprise#1856: a trigger, never the prompt.
-                            "details": {"execution_id": execution_id},
+                            "details": {
+                                "execution_id": execution_id,
+                                "triggered_by": "self_task",
+                            },
                         }
                     )
                 )

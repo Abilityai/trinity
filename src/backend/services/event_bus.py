@@ -272,7 +272,9 @@ _EXECUTION_ID_KEYS = ("execution_id", "related_execution_id")
 # something done TO a run names the trigger of the one who did it: a stop
 # (``execution_cancelled``) is recorded as ``user`` with the id of the stopped
 # run, which may be a public link's. Every type not listed here sends neither
-# id, whatever its trigger, and a type added later starts without them. Add a
+# id, whatever its trigger, and a type added later starts without them. On a
+# listed type an event that names no trigger sends neither id: it may be about a
+# public link's run and have lost the word that says so. Add a
 # type only after reading each of its producers (the census in
 # ``tests/unit/test_ent1856_event_stream_no_turn_text.py``).
 _ID_ACTIVITY_TYPES = frozenset({"chat_start", "agent_collaboration", "self_task"})
@@ -320,7 +322,8 @@ def thin_event(payload: Any) -> Any:
         trigger = thin["details"].get("triggered_by")
         ids_may_go = (
             isinstance(activity_type, str) and activity_type in _ID_ACTIVITY_TYPES
-            and not (isinstance(trigger, str) and trigger in _ID_IS_A_KEY_FOR)
+            and isinstance(trigger, str) and trigger != ""
+            and trigger not in _ID_IS_A_KEY_FOR
         )
         if not ids_may_go:
             for key in _EXECUTION_ID_KEYS:

@@ -377,7 +377,7 @@ def _stored_with_text(scope: str, state: str = "started") -> dict:
         "activity_type": "chat_start", "activity_state": state,
         "action": f"Processing: {PROMPT[:50]}...", "timestamp": "2026-12-21T10:00:00Z",
         "details": {"message_preview": PROMPT[:100], "response_preview": ANSWER[:200],
-                    "execution_id": "exec-old", "cost_usd": 0.4,
+                    "execution_id": "exec-old", "triggered_by": "user", "cost_usd": 0.4,
                     "context": {"used": 1, "max": 2, "percentage": 50.0}},
         "error": ERROR if state == "failed" else None,
     }
@@ -399,7 +399,8 @@ async def test_replay_of_an_entry_stored_with_text_is_cut_the_same_way(fleet, wh
     received = _received(slot)
     assert [p["activity_state"] for p in received] == ["started", "failed"]
     _assert_thin(received)
-    assert [p["details"] for p in received] == [{"execution_id": "exec-old"}] * 2
+    assert [p["details"] for p in received] == [
+        {"execution_id": "exec-old", "triggered_by": "user"}] * 2
     assert [p["action"] for p in received] == ["Processing chat", "Completed: chat_start"]
 
 
@@ -439,7 +440,8 @@ async def test_nothing_published_keeps_the_text_in_the_stream(scope):
     ((_, fields),) = stream.entries
     assert WORD not in json.dumps(fields)
     assert fields["agent_name"] == (TARGET if scope == SCOPE_SCOPED else "")
-    assert json.loads(fields["payload"])["details"] == {"execution_id": "exec-old"}
+    assert json.loads(fields["payload"])["details"] == {
+        "execution_id": "exec-old", "triggered_by": "user"}
 
 
 # ---------------------------------------------------------------------------
@@ -539,22 +541,61 @@ async def test_a_hand_built_self_task_event_with_text_does_not_reach_a_shared_pe
             "type": "agent_activity", "agent_name": TARGET, "activity_type": "self_task",
             "activity_state": "started", "action": f"Background task: {PROMPT[:50]}...",
             "timestamp": "2026-12-22T10:00:00Z",
-            "details": {"execution_id": "exec-self", "chat_session_id": "chat-1",
+            "details": {"execution_id": "exec-self", "triggered_by": "self_task",
+                        "chat_session_id": "chat-1",
                         "message_preview": PROMPT[:100], "inject_result": True}}))
         await manager.broadcast(json.dumps({
             "type": "agent_activity", "agent_name": TARGET, "activity_type": "self_task",
             "activity_state": "completed", "action": "Background task completed",
             "timestamp": "2026-12-22T10:00:09Z",
-            "details": {"execution_id": "exec-self", "cost_usd": 0.2,
+            "details": {"execution_id": "exec-self", "triggered_by": "self_task",
+                        "cost_usd": 0.2,
                         "response_preview": ANSWER[:200], "result_injected": True}}))
         await wire.deliver()
 
         received = _received(slot)
         _assert_thin(received)
         assert [(p["action"], p["details"]) for p in received] == [
-            ("Background task", {"execution_id": "exec-self"}),
-            ("Completed: self_task", {"execution_id": "exec-self"}),
+            ("Background task", {"execution_id": "exec-self", "triggered_by": "self_task"}),
+            ("Completed: self_task", {"execution_id": "exec-self", "triggered_by": "self_task"}),
         ]
+
+
+@pytest.mark.asyncio
+async def test_a_self_tasks_own_events_name_their_trigger_and_keep_their_id(fleet, monkeypatch):
+    """Through the two real producers, start and end: each sends the service's
+    event and a hand-built one, and every one names the row's trigger."""
+    from types import SimpleNamespace
+
+    from models import ParallelTaskRequest
+    from services import chat_execution_service as chat
+
+    async with _Wire() as wire:
+        monkeypatch.setattr(chat, "activity_service", wire.service)
+        monkeypatch.setattr(chat, "_websocket_manager", _Ws(wire.bus))
+        slot = _ws_slot(OWNER)
+        wire.dispatcher._clients = {"listener": slot}
+        request = ParallelTaskRequest(message=PROMPT)
+
+        run_id, _, _, activity = await chat.create_task_execution_and_activities(
+            request=request, name=TARGET, current_user=_person(1, OWNER, OWNER_EMAIL),
+            x_source_agent=TARGET, triggered_by="self_task", is_self_task=True,
+            idem=SimpleNamespace(enabled=False))
+        assert run_id and activity
+        await chat.finalize_self_task(
+            is_self_task=True, self_task_activity_id=activity, agent_name=TARGET, request=request,
+            result=SimpleNamespace(status="success", response=ANSWER, error=None),
+            execution_id=run_id, user_id=1, user_email=OWNER_EMAIL, execution_time_ms=9)
+        await wire.deliver()
+
+        received = _received(slot)
+        _assert_thin(received)
+        assert [(p["activity_type"], p["activity_state"], "activity_id" in p) for p in received] == [
+            ("self_task", "started", True), ("self_task", "started", False),
+            ("self_task", "completed", True), ("self_task", "completed", False)]
+        for payload in received:
+            assert payload["details"]["triggered_by"] == "self_task"
+            assert payload["details"]["execution_id"] == run_id
 
 
 # ---------------------------------------------------------------------------
@@ -1098,22 +1139,37 @@ def test_only_a_public_links_run_loses_its_id():
                         "triggered_by": trigger}})["details"]
 
     assert details_for("public") == {"triggered_by": "public"}
-    for trigger in ("user", "schedule", "agent", "manual", "mcp", "webhook", "a2a", None):
+    for trigger in ("user", "schedule", "agent", "manual", "mcp", "webhook", "a2a"):
         assert details_for(trigger) == {
             "execution_id": "e-1", "related_execution_id": "e-1", "triggered_by": trigger}
+
+
+@pytest.mark.parametrize("state", ["started", "completed"])
+@pytest.mark.parametrize("activity_type", ID_TYPES)
+@pytest.mark.parametrize("named", [{}, {"triggered_by": None}, {"triggered_by": ""}],
+                         ids=["absent", "null", "empty"])
+def test_a_listed_type_that_names_no_trigger_sends_no_id(activity_type, named, state):
+    """The public-link rule reads the trigger. An event that lost it may be about
+    a visitor's run, so it sends no id."""
+    thin = event_bus_mod.thin_event({
+        "type": "agent_activity", "agent_name": TARGET, "activity_type": activity_type,
+        "activity_state": state,
+        "details": {"execution_id": "e-1", "related_execution_id": "e-1", **named}})
+    assert thin["details"] == named
 
 
 @pytest.mark.parametrize("trigger", [["public"], {"public": 1}, 7, True],
                          ids=["a list", "an object", "a number", "a boolean"])
 def test_a_trigger_that_is_not_a_string_does_not_stop_the_cut(trigger):
     """A stored entry can hold any JSON value. The cut must not raise on one:
-    a raise in the fan-out stalls delivery for every client."""
+    a raise in the fan-out stalls delivery for every client. Such a value names
+    no trigger, so no id goes with it."""
     thin = event_bus_mod.thin_event({
         "type": "agent_activity", "agent_name": TARGET, "activity_type": "chat_start",
         "activity_state": "started",
         "details": {"execution_id": "e-1", "triggered_by": trigger,
                     "message_preview": PROMPT[:100]}})
-    assert thin["details"] == {"execution_id": "e-1", "triggered_by": trigger}
+    assert thin["details"] == {"triggered_by": trigger}
 
 
 # ---------------------------------------------------------------------------
