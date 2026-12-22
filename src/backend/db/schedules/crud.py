@@ -803,9 +803,13 @@ class ScheduleCrudMixin:
         The webhook: switching off a schedule whose creator is not `actor_id`
         turns its webhook off too (`webhook_enabled = 0`; the token, the URL and
         the signing secret stay), so the URL starts nothing while it is off.
-        Switching on, by anyone, turns a kept webhook back on. The creator's own
-        switch leaves the webhook alone: a webhook-only schedule is a switched-off
-        schedule its creator triggers by URL.
+        That holds when the schedule is already off (trinity-enterprise#1623):
+        the call then changes only the webhook, `outcome` stays `unchanged` and
+        `webhook_stopped` says it stopped, compare-and-set on the webhook's state
+        so two such calls stop it once. Switching on, by anyone, turns a kept
+        webhook back on. The creator's own switch leaves the webhook alone: a
+        webhook-only schedule is a switched-off schedule its creator triggers by
+        URL.
         """
         live = and_(agent_schedules.c.id == schedule_id, agent_schedules.c.deleted_at.is_(None))
         with get_engine().begin() as conn:
@@ -836,11 +840,14 @@ class ScheduleCrudMixin:
             where = [live]
             if creator_pin is not None:
                 where.append(agent_schedules.c.owner_id == creator_pin)
+            stop = (not enabled and actor_id is not None and creator is not None
+                    and creator != actor_id and bool(row["webhook_token"]) and bool(row["webhook_enabled"]))
             if was != enabled:
                 where.append(agent_schedules.c.enabled == 1 if was
                              else or_(agent_schedules.c.enabled == 0, agent_schedules.c.enabled.is_(None)))
-            stop = (not enabled and was and actor_id is not None and creator is not None
-                    and creator != actor_id and bool(row["webhook_token"]) and bool(row["webhook_enabled"]))
+            elif stop:
+                # Already off: only the webhook changes, once (trinity-enterprise#1623).
+                where.append(agent_schedules.c.webhook_enabled == 1)
             if stop:
                 values["webhook_enabled"] = 0
             result = conn.execute(update(agent_schedules).where(and_(*where)).values(**values))

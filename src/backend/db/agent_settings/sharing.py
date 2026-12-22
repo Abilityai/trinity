@@ -373,6 +373,24 @@ class SharingMixin:
             self.is_agent_shared_with_user.prime(name, username, value=name in shared)
         return shared
 
+    def share_pairs(self, agent_names, emails) -> set:
+        """Which `(agent_name, email)` pairs among `agent_names` × `emails` are
+        shares, in ONE query (trinity-enterprise#1623: a fleet schedule read
+        says whether each creator can still open each agent). Emails are
+        matched lowercased, as every share is stored."""
+        names = [n for n in dict.fromkeys(agent_names or []) if isinstance(n, str) and n]
+        addresses = [e.lower() for e in dict.fromkeys(emails or []) if isinstance(e, str) and e]
+        if not names or not addresses:
+            return set()
+        stmt = select(agent_sharing.c.agent_name, agent_sharing.c.shared_with_email).where(
+            and_(
+                agent_sharing.c.agent_name.in_(names),
+                agent_sharing.c.shared_with_email.in_(addresses),
+            )
+        )
+        with get_engine().connect() as conn:
+            return {(row[0], row[1]) for row in conn.execute(stmt)}
+
     def can_user_share_agent(self, username: str, agent_name: str) -> bool:
         """Check if a user can share an agent (only owner or admin)."""
         user = self._user_ops.get_user_by_username(username)
