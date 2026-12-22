@@ -13,9 +13,9 @@
     <p v-if="worksInFull" class="text-sm text-gray-600 dark:text-gray-300" data-testid="portal-agent-reach-full">
       You have a seat on this agent, so it works in full for you: it does for you what it does
       for its owner. That includes the agent's secrets, such as its .env file, even though you
-      cannot open them yourself in Files. It cannot change its own settings, credentials or
-      sharing for you: ask the agent's owner for that. It can set up a schedule for you here; the
-      schedule is yours and ends with your seat.
+      cannot open them yourself in Files. Through Trinity, it cannot change its own settings,
+      credentials or sharing for you: ask the agent's owner for that. It can set up a schedule for
+      you here; the schedule is yours and ends with your seat.
     </p>
     <p v-else class="text-sm text-gray-600 dark:text-gray-300" data-testid="portal-agent-reach-off">{{ offText }}</p>
   </section>
