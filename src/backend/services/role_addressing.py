@@ -663,6 +663,34 @@ def resolve_approver_for_ask(agent_name: str) -> Resolution:
     return Resolution("approver", reachable, reachable[0] if len(reachable) == 1 else None, True)
 
 
+#: What a person must do when a role id an ask names reaches no person.
+_SEAT_A_PERSON = (
+    "An ask needs a person to answer it: ask this agent's owner to seat a "
+    "person in the role, or address the ask to primary or operator."
+)
+
+
+def _unassigned_role_id_message(label: str, holder: Optional[str]) -> str:
+    """The `role_unassigned` sentence for an ask to a canon role nobody fills.
+
+    A seat an AGENT holds fills no role: an agent never answers an ask. Saying
+    "nobody fills it" there reads as an empty seat, and seating the agent again
+    changes nothing, so the sentence says who holds the seat and that a person
+    is needed. ``holder`` is `assignment_provider.resolve_role_holder`'s answer:
+    it carries no agent's name, so neither does the sentence.
+    """
+    from services import assignment_provider
+
+    if holder == assignment_provider.ROLE_HOLDER_SELF:
+        return (f"This agent holds the {label} seat itself, and no person fills "
+                f"that role for it. {_SEAT_A_PERSON}")
+    if holder == assignment_provider.ROLE_HOLDER_AGENT:
+        return (f"An agent holds the {label} seat, and no person fills that role "
+                f"for this agent. {_SEAT_A_PERSON}")
+    return (f"Nobody fills the {label} role for this agent yet. Ask the agent's owner "
+            "to seat someone, or address the ask to primary or operator.")
+
+
 def resolve_role_id_for_ask(agent_name: str, role_id: str) -> Resolution:
     """Resolve canon role ``role_id`` (the parsed, lower-cased id) for an ASK
     raised by ``agent_name`` (trinity-enterprise#1007): the people seated in it
@@ -673,7 +701,9 @@ def resolve_role_id_for_ask(agent_name: str, role_id: str) -> Resolution:
     * ``role_unavailable`` — no assignments provider answers for the role
       (none registered, no answer, or it failed): address ``primary`` or
       ``operator`` instead.
-    * ``role_unassigned`` — the provider answered: nobody is seated.
+    * ``role_unassigned`` — the provider answered: no person is seated. When an
+      agent holds that seat the sentence says so (an agent never answers an
+      ask), see :func:`_unassigned_role_id_message`.
     * ``role_cannot_open_agent`` — everyone seated is outside the agent
       (:func:`can_open_agent`), so they would never see the ask; or the
       platform could not check (:func:`could_not_check`, #4599).
@@ -696,11 +726,8 @@ def resolve_role_id_for_ask(agent_name: str, role_id: str) -> Resolution:
             "or operator.",
         )
     if not people:
-        raise RoleRefused(
-            "role_unassigned", role,
-            f"Nobody fills the {label} role for this agent yet. Ask the agent's owner "
-            "to seat someone, or address the ask to primary or operator.",
-        )
+        raise RoleRefused("role_unassigned", role, _unassigned_role_id_message(
+            label, assignment_provider.resolve_role_holder(agent_name, role_id)))
     reach = reach_of(agent_name, people)
     reachable = [p for p in people if reach[p]]
     if not reachable:

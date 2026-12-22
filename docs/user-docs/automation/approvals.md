@@ -75,7 +75,7 @@ An item raised with `ask_operator` is addressed by role: `primary` (the default 
 **A canon role (`role:<id>`).** Where your install provides roles, an ask may name a role from the agent's canon, such as `role:finance-lead`. It reaches every person seated in that role on the agent's own roster who can open the agent, and nobody else: there is no fallback to the owner or the operators. When it cannot reach anyone, the ask is refused with a `422` that names the role (never a person) and the remedy:
 
 - `role_unavailable` — roles cannot be answered on this install right now. Address the ask to `primary` or `operator` instead.
-- `role_unassigned` — nobody is seated in the role for this agent yet. Ask the agent's owner to seat someone, or address the ask to `primary` or `operator`.
+- `role_unassigned` — no person is seated in the role for this agent yet. Ask the agent's owner to seat someone, or address the ask to `primary` or `operator`. When an agent holds that seat, the refusal says so: an agent never answers an ask, so a person has to be seated in the role.
 - `role_cannot_open_agent` — the people seated in the role cannot open the agent, so they would never see the ask. Ask the agent's owner or an admin to make sure the agent is shared with them and that they can sign in. The same code is returned when Trinity could not check who can open the agent; its message says to try again in a few minutes.
 
 Reports and messages cannot be addressed to a role id; they refuse it with `invalid_to`.
