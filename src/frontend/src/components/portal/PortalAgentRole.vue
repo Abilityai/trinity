@@ -41,7 +41,7 @@
         <!-- trinity-enterprise#812: owning nothing because nobody's seat is on
              record is a named state, with what to do — never a silent blank. -->
         <p v-if="noSeat && card.role.error !== 'no_seat'" class="mt-3 mb-1.5 text-[12.5px] text-status-warning-700 dark:text-status-warning-300" data-testid="portal-role-no-seat">
-          {{ roleErrorText('no_seat') }}
+          {{ noSeatText }}
         </p>
         <!-- Zero objectives for a NAMED reason: a read that did not happen is
              never shown as "this agent has none" (principle 15). -->
@@ -231,6 +231,15 @@ const relationshipText = computed(() =>
 
 // trinity-enterprise#812: the join's `no_seat` finding, carried on the card.
 const noSeat = computed(() => (card.value?.finding_codes || []).includes('no_seat'))
+
+// #3661: a role that comes from the viewer's OWN seat (an approver's, say) is on
+// the card, so "nobody holds a seat" would contradict the line above it.
+const YOUR_SEAT_OWNS_NOTHING_TEXT =
+  'This seat is yours. The agent works for nobody seated in it, so it owns no objective for it yet.'
+const noSeatText = computed(() =>
+  (card.value?.seat_source === 'person' && card.value?.role?.id)
+    ? YOUR_SEAT_OWNS_NOTHING_TEXT
+    : roleErrorText('no_seat'))
 
 function roleErrorText(code) {
   return {

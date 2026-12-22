@@ -3736,7 +3736,12 @@ to localStorage in the clear.
   (`x-role: {role: <id>}`) or plain (`x-role: <id>`), the card carries
   `template_role_unread` and one neutral line says the template declares a role,
   the platform does not read it, and the seat on record is what counts. The plain
-  form shows a card too. `role_id_invalid` is about the seat on record (the id is
+  form shows a card too. Both are for a signed-in platform session only: a client on
+  a portal link gets neither the line nor a card for the plain form alone (it can do
+  nothing about `template.yaml`). When the role comes from the viewer's own seat and
+  the agent works for nobody seated in it (`seat_source = person` with the `no_seat`
+  finding, #3661), the card says that seat owns no objective for the agent, not that
+  nobody holds a seat. `role_id_invalid` is about the seat on record (the id is
   not a valid role id), and its sentence says so: it never points at `template.yaml`.
   `seat_source` (holds / person / primary /
   none) is rendered as words, never a person. No seat → `role.error = no_seat`

@@ -265,12 +265,32 @@ describe('PortalAgentRole (mounted)', () => {
 
   it('an agent with no seat on record says so, and still lists the work it supports (ent#812)', async () => {
     const sentence = 'This agent neither holds a seat nor serves someone who holds one, so it owns no objective yet.'
-    const none = await mountWith(card({ objectives: [], objectives_error: null, finding_codes: ['no_seat'] }))
+    const none = await mountWith(card({ seat_source: 'primary', objectives: [], objectives_error: null, finding_codes: ['no_seat'] }))
     expect(none.get('[data-testid="portal-role-no-seat"]').text()).toBe(sentence)
     expect(none.find('[data-testid="portal-role-objectives-error"]').exists()).toBe(false)   // not a failed read
-    const supporting = await mountWith(card({ finding_codes: ['no_seat'] }))
+    const supporting = await mountWith(card({ seat_source: 'primary', finding_codes: ['no_seat'] }))
     expect(supporting.get('[data-testid="portal-role-no-seat"]').text()).toBe(sentence)
     expect(supporting.findAll('[data-testid="portal-role-objective"]')).toHaveLength(1)
+  })
+
+  it("a viewer's own seat that owns nothing for the agent tells one story, not two (#3661)", async () => {
+    const yours = 'This seat is yours. The agent works for nobody seated in it, so it owns no objective for it yet.'
+    const w = await mountWith(card({ seat_source: 'person', relationship: 'approver', objectives: [], finding_codes: ['no_seat'] }))
+    expect(w.get('[data-testid="portal-role-seat-source"]').text()).toBe('Your seat on this agent')
+    expect(w.get('[data-testid="portal-role-no-seat"]').text()).toBe(yours)
+    expect(w.text()).not.toContain('neither holds a seat')
+
+    // No role on the card from the viewer's seat: the sentence it always had.
+    const nobody = await mountWith(card({
+      seat_source: 'none', objectives: [], finding_codes: ['no_seat'],
+      role: { id: null, title: null, error: 'no_seat', path: null },
+    }))
+    expect(nobody.get('[data-testid="portal-role-error"]').text()).toContain('neither holds a seat')
+    expect(nobody.text()).not.toContain('This seat is yours')
+
+    // A seat that owns objectives says neither.
+    const owning = await mountWith(card({ seat_source: 'person' }))
+    expect(owning.find('[data-testid="portal-role-no-seat"]').exists()).toBe(false)
   })
 
   it('a list with objective files that failed to read says it may be incomplete', async () => {
