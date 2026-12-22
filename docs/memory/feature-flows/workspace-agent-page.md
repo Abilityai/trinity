@@ -134,7 +134,10 @@ when another account's token is adopted from a sibling tab; there an open panel 
 It moves `personEpoch`, which the page cache follows, and an answer still in flight for the
 previous person is dropped. The conversation's two caches end with it: the attachment pictures
 (`portalMessageAttachments.js::forgetThumbnails`) and the uploads that would go along into a room
-(`uploadCarryLog`).
+(`uploadCarryLog`). When another tab signs in as a different person, the shell itself (chat list,
+open chat, name) is the first person's too, so an open Workspace starts over with a full load of
+`/workspace` (`platformSession.js::startOverForNewPerson`); a new token of the same person, a
+client's own tab and the platform pages do not.
 
 One call rather than five, because the page is one screen: fetching header,
 stats, asks and work separately renders it in pieces, and a stats call that

@@ -20,6 +20,10 @@ export const useAuthStore = defineStore('auth', {
     // UI must require this flag, so the nav reflects a server answer rather
     // than a stored one.
     profileVerified: false,
+    // trinity-enterprise#1621: another tab signed this one in as someone else.
+    // Set by `adoptStoredSession`, read by `startOverForNewPerson`.
+    personReplaced: false,
+    _lastPerson: null,   // whose session a sibling tab ended, until the next one
     isAuthenticated: false,
     isLoading: true,
     authError: null,
@@ -194,6 +198,11 @@ export const useAuthStore = defineStore('auth', {
       }
     },
 
+    /** The account a token names, or null for one that cannot be read. */
+    _personOf(token) {
+      return (token && this.parseJwtPayload(token)?.sub) || null
+    },
+
     // Setup axios Authorization header for API calls.
     //
     // Issue #188 (UnderDefense pentest 3.3.5): the token used to be
@@ -258,6 +267,9 @@ export const useAuthStore = defineStore('auth', {
         if (stored) this.user = { ...this.user, ...stored }
         return true
       }
+      const before = this._personOf(this.token) || this._lastPerson
+      const now = this._personOf(token)
+      if (before && now && before !== now) this.personReplaced = true
       this.token = token
       if (stored) this.user = stored
       this.isAuthenticated = true
@@ -290,6 +302,7 @@ export const useAuthStore = defineStore('auth', {
       // Same belt as `adoptStoredSession`: a sibling tab's logout must not leave
       // this tab transmitting an in-memory copy of the revoked JWT.
       delete axios.defaults.headers.common['Authorization']
+      this._lastPerson = this._personOf(this.token) || this._lastPerson
       this.token = null
       this.user = null
       this.isAuthenticated = false
@@ -537,6 +550,8 @@ export const useAuthStore = defineStore('auth', {
       // Imported here, not at the top: the Workspace store imports this one.
       const { useClientPortalStore } = await import('./clientPortal')
       useClientPortalStore().signOut()
+      this.personReplaced = false
+      this._lastPerson = null
       this.token = token
       if (seedUser) this.user = seedUser
       this.isAuthenticated = true

@@ -161,6 +161,121 @@ describe('the Workspace drops one person\'s views when another account is adopte
   })
 })
 
+describe('a Workspace tab starts over when another tab signs in as someone else (trinity-enterprise#1621)', () => {
+  const jwt = (sub, n = 1) => `h.${btoa(JSON.stringify({ sub, n, mode: 'email' }))}.s`
+
+  /** Tab 1 as `person`, with the real store and the real reactions; `siblingTab`
+   *  writes what another tab writes and delivers the event for it. */
+  async function tab(person, { path = '/workspace/a/scout', portalToken = null, suppressed = false } = {}) {
+    const { useAuthStore } = await import('@/stores/auth')
+    const { useClientPortalStore } = await import('@/stores/clientPortal')
+    const { reactToStorageEvent, startOverForNewPerson } = await import('@/utils/platformSession')
+    const auth = useAuthStore()
+    const portal = useClientPortalStore()
+    auth.token = jwt(person)
+    auth.isAuthenticated = true
+    portal.portalToken = portalToken
+    portal.platformFallbackSuppressed = suppressed
+    const goTo = vi.fn()
+    const refreshProfile = vi.fn(async () => { localStorage.setItem('auth0_user', '{"email":"fresh@example.com"}') })
+    const deliver = async (key) => {
+      reactToStorageEvent({ key, storageArea: localStorage }, {
+        storage: localStorage,
+        adoptStoredSession: () => auth.adoptStoredSession(),
+        applySessionEndedElsewhere: () => auth.applySessionEndedElsewhere(),
+      })
+      await startOverForNewPerson({
+        personReplaced: auth.personReplaced,
+        clientSession: !!portal.portalToken || !!portal.platformFallbackSuppressed,
+        path, refreshProfile, goTo,
+      })
+      await vi.dynamicImportSettled()
+    }
+    const siblingTab = {
+      signOut: async () => { localStorage.clear(); await deliver('token') },
+      signIn: async (token, user = { email: 'x@example.com' }) => {
+        localStorage.setItem('token', token)
+        if (user) localStorage.setItem('auth0_user', JSON.stringify(user))
+        await deliver('token')
+      },
+    }
+    return { auth, goTo, refreshProfile, siblingTab, deliver }
+  }
+
+  it('signed out there, then someone else: one full load of the Workspace root', async () => {
+    const t = await tab('ana')
+    await t.siblingTab.signOut()
+    expect(t.goTo).not.toHaveBeenCalled()
+    await t.siblingTab.signIn(jwt('ben'))
+    expect(t.goTo).toHaveBeenCalledTimes(1)
+    expect(t.goTo).toHaveBeenCalledWith('/workspace')
+    expect(t.refreshProfile).not.toHaveBeenCalled()
+  })
+
+  it('replaced with no sign-out between: the same', async () => {
+    const t = await tab('ana')
+    await t.siblingTab.signIn(jwt('ben'))
+    expect(t.goTo).toHaveBeenCalledWith('/workspace')
+  })
+
+  it("the same person's new token changes nothing on screen", async () => {
+    const t = await tab('ana')
+    await t.siblingTab.signIn(jwt('ana', 2))
+    await t.siblingTab.signOut()
+    await t.siblingTab.signIn(jwt('ana', 3))
+    expect(t.auth.token).toBe(jwt('ana', 3))
+    expect(t.goTo).not.toHaveBeenCalled()
+  })
+
+  it('a sign-in that stored no profile yet: reads it first, or the load would find no session', async () => {
+    const t = await tab('ana')
+    await t.siblingTab.signIn(jwt('ben'), null)
+    expect(t.refreshProfile).toHaveBeenCalledTimes(1)
+    expect(t.goTo).toHaveBeenCalledWith('/workspace')
+  })
+
+  it('and stays put while the profile cannot be read, until it arrives', async () => {
+    const t = await tab('ana')
+    t.refreshProfile.mockImplementation(async () => {})
+    const axios = (await import('axios')).default
+    axios.get.mockRejectedValueOnce(new Error('offline'))   // the adoption's own read
+    await t.siblingTab.signIn(jwt('ben'), null)
+    expect(t.goTo).not.toHaveBeenCalled()
+    localStorage.setItem('auth0_user', '{"email":"ben@example.com"}')
+    await t.deliver('auth0_user')
+    expect(t.goTo).toHaveBeenCalledWith('/workspace')
+  })
+
+  it.each([['/'], ['/agents/scout'], ['/settings'], ['/m'], ['/login']])('a platform page (%s) is left as it was', async (path) => {
+    const t = await tab('ana', { path })
+    await t.siblingTab.signIn(jwt('ben'))
+    expect(t.auth.token).toBe(jwt('ben'))
+    expect(t.goTo).not.toHaveBeenCalled()
+  })
+
+  it.each([[{ portalToken: 'client' }], [{ suppressed: true }]])("a client's own tab is not the platform account's: %o", async (client) => {
+    const t = await tab('ana', client)
+    await t.siblingTab.signIn(jwt('ben'))
+    expect(t.goTo).not.toHaveBeenCalled()
+  })
+
+  it('a sign-in made in this tab settles it: the next event starts nothing over', async () => {
+    const t = await tab('ana', { path: '/login' })
+    await t.siblingTab.signIn(jwt('ben'))
+    expect(t.auth.personReplaced).toBe(true)
+    await t.auth._finalizeLogin(jwt('cy'), { email: 'cy@example.com' })
+    expect(t.auth.personReplaced).toBe(false)
+  })
+
+  it('main.js wires it', () => {
+    expect(MAIN).toContain('startOverForNewPerson({')
+    expect(MAIN).toContain('personReplaced: authStore.personReplaced,')
+    expect(MAIN).toContain('clientSession: !!portalStore.portalToken || !!portalStore.platformFallbackSuppressed,')
+    expect(MAIN).toContain('path: window.location.pathname,')
+    expect(MAIN).toContain('goTo: (path) => window.location.replace(path),')
+  })
+})
+
 describe('a sibling tab ending the session', () => {
   it('drops the in-memory mirror without a second server revoke', async () => {
     const axios = (await import('axios')).default
