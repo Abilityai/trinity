@@ -37,7 +37,7 @@ from models import (
     ConnectorPlaybook,
     ConnectorRunReceipt,
 )
-from services import idempotency_service
+from services import chat_isolation, idempotency_service
 from services.mcp_sign_in_gate import is_sign_in_principal
 from services.skill_packaging import clean_description
 
@@ -336,8 +336,11 @@ def chat_error_detail(detail, code: Optional[str] = None) -> dict:
 
     The status and the headers of the answer are the route's own and are not
     touched. ``detail`` is read for the retry hint alone; its text is the
-    agent's, and is not passed on."""
-    out = {"error": code or _ERROR_CODE, "message": _ERROR_MESSAGE}
+    agent's, and is not passed on. Two codes have a sentence of the platform's
+    own (``chat_isolation``, trinity-enterprise#1849): the caller must read what
+    to do, or they retry a turn that cannot run."""
+    message = chat_isolation.REFUSAL_MESSAGES.get(code, _ERROR_MESSAGE)
+    out = {"error": code or _ERROR_CODE, "message": message}
     if isinstance(detail, dict):
         for key in ("retry_after", "retry_after_seconds"):
             value = detail.get(key)

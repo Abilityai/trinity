@@ -12700,6 +12700,18 @@
         "database"
       ],
       "description": "abilityai/trinity-enterprise#1844: an agent's key narrowed by the tier rule reads back, by id, a run its own agent dispatched with that same key (row names the agent AND carries the key's id). Through the real /task and fan-out writers in a member's and a delegated turn: detail, log, stream and the fan-out batch open, the batch only for legs carrying both; the lists do not change. Stays closed: another agent's dispatch, a dispatch with no source agent, a row naming the agent with another key or none, a reused agent name, a replaced key and a rename (the stated limits), any read while a shared person's turn runs, and a turn header naming another person's finished turn. Decided before the row; only the by-id readers call it."
+    },
+    {
+      "file": "unit/test_ent1849_old_image_fresh_turn.py",
+      "feature": "abilityai/trinity-enterprise#1849",
+      "added": "2026-12-22",
+      "categories": [
+        "backend",
+        "unit",
+        "security",
+        "chat"
+      ],
+      "description": "abilityai/trinity-enterprise#1849: a chat turn outside the agent's own conversation is never sent to an agent whose image would run it inside. Real route, payload, dispatch loop and finalizer against a stand-in agent that publishes the schema of its image and keeps conversations as it does: fresh as a task on Gemini CLI and Codex from 1.0, refused on 0.9 and when the agent cannot be read, the reason through a connector key, cancel, time left on a re-issue, a kept id forgotten. The owner's own turn is unchanged and unchecked. Pins the two fields the real agent server publishes and its set of runtimes."
     }
   ]
 }

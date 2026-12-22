@@ -104,6 +104,7 @@ from services import caller_wake_service  # #4733: a /chat slot release drains a
 from services import dispatch_admission_service
 from services import chat_persistence_service
 from services import chat_conversation  # ent#1837: whose conversation a chat turn continues
+from services import chat_isolation  # ent#1849: can this agent run a turn outside its own conversation
 from services import skill_gate_service
 from services import script_playbook_service  # #1512
 from services.skill_gate_errors import SkillApprovalRequired
@@ -506,6 +507,7 @@ async def _finalize_chat_success(
     is_queued,
     idem,
     person_conversation: bool = False,
+    response_data: Optional[dict] = None,
 ) -> dict:
     """Success finalizer: persist the assistant message + observability, complete
     the chat/collaboration activities, write the terminal SUCCESS row (with a
@@ -514,8 +516,12 @@ async def _finalize_chat_success(
 
     ``person_conversation`` (trinity-enterprise#1837): the turn ran in the
     caller's own conversation, so its id is kept on their chat session for
-    their next turn. No other turn's id is kept anywhere."""
-    response_data = response.json()
+    their next turn. No other turn's id is kept anywhere.
+
+    ``response_data`` (trinity-enterprise#1849): the answer in a chat's shape,
+    when the turn was sent as a task. Default: the response's own body."""
+    if response_data is None:
+        response_data = response.json()
     # ent#279: scrub the RAW agent structure ONCE at the top -- before the derived
     # execution_log / tool_calls / sanitized_response and before the DB writes AND
     # the raw idempotency snapshot at the bottom (persisted verbatim and replayed
@@ -682,44 +688,113 @@ async def _finalize_budget_exhausted(
     if _staged:
         budget_msg = scrub_text(_staged, budget_msg)
     cancelled = isinstance(budget_exc, agent_call_limiter.BackendAgentCallCancelled)
+    await _close_unanswered_turn(
+        name=name, message=budget_msg, cancelled=cancelled,
+        task_execution_id=task_execution_id, chat_activity_id=chat_activity_id,
+        collaboration_activity_id=collaboration_activity_id,
+    )
+    raise ChatDispatchError(409 if cancelled else 503, budget_msg)
+
+
+async def _close_unanswered_turn(
+    *,
+    name,
+    message: str,
+    cancelled: bool,
+    task_execution_id,
+    chat_activity_id,
+    collaboration_activity_id,
+    cost: Optional[float] = None,
+) -> None:
+    """Close a turn that ends with no answer and no agent error: the row and
+    both activities, CANCELLED or FAILED with ``message``. A row somebody else
+    already cancelled is left as it is, and its activities close CANCELLED."""
     existing = db.get_execution(task_execution_id) if task_execution_id else None
     if cancelled:
-        budget_close_state = ActivityState.CANCELLED
+        close_state = ActivityState.CANCELLED
     else:
-        budget_close_state = (
+        close_state = (
             activity_state_for_terminal(existing.status)
             if existing
             else ActivityState.FAILED
         )
-    budget_close_error = (
-        budget_msg if budget_close_state == ActivityState.FAILED else None
-    )
+    close_error = message if close_state == ActivityState.FAILED else None
     await activity_service.complete_activity(
         activity_id=chat_activity_id,
-        status=budget_close_state,
-        error=budget_close_error,
+        status=close_state,
+        error=close_error,
     )
     if task_execution_id and (
         not existing or existing.status != TaskExecutionStatus.CANCELLED
     ):
-        budget_status = (
+        status = (
             TaskExecutionStatus.CANCELLED if cancelled else TaskExecutionStatus.FAILED
         )
         won = db.update_execution_status(
             execution_id=task_execution_id,
-            status=budget_status,
+            status=status,
             result=ExecutionResult(
-                error=budget_msg,
+                error=message,
+                cost=cost,
             ),
         )
-        _spawn_chat_terminal_report(won, name, task_execution_id, budget_status, budget_msg)
+        _spawn_chat_terminal_report(won, name, task_execution_id, status, message)
     if collaboration_activity_id:
         await activity_service.complete_activity(
             activity_id=collaboration_activity_id,
-            status=budget_close_state,
-            error=budget_close_error,
+            status=close_state,
+            error=close_error,
         )
-    raise ChatDispatchError(409 if cancelled else 503, budget_msg)
+
+
+async def _isolated_turn_form(name: str, task_execution_id, **activities) -> str:
+    """How a turn outside the agent's own conversation is sent
+    (trinity-enterprise#1849): ``chat_isolation.CHAT`` or ``TASK``. When
+    neither keeps it apart, the turn is closed FAILED and refused with the
+    reason; nothing reaches the agent, and no subscription is switched."""
+    try:
+        form = await chat_isolation.form_for(name)
+    except chat_isolation.IsolationRefused as refused:
+        await _close_unanswered_turn(
+            name=name, message=refused.message, cancelled=False,
+            task_execution_id=task_execution_id, **activities)
+        raise ChatDispatchError(
+            refused.status_code, refused.message,
+            headers=_error_code_headers(
+                refused.code,
+                {EXECUTION_ID_HEADER: task_execution_id} if task_execution_id else None),
+        )
+    # The check can wait for an agent that is starting. A cancel that landed
+    # meanwhile found no process to stop, so the turn must not start now.
+    try:
+        row = await asyncio.to_thread(db.get_execution, task_execution_id) if task_execution_id else None
+        stopped = row is not None and row.status == TaskExecutionStatus.CANCELLED
+    except Exception as e:  # noqa: BLE001 - as before this check: the turn runs
+        logger.warning(f"[Chat] reading {task_execution_id} before dispatch failed: {type(e).__name__}")
+        stopped = False
+    if stopped:
+        await _raise_cancelled(name, task_execution_id, **activities)
+    return form
+
+
+async def _raise_cancelled(name: str, task_execution_id, *, cost=None, **activities):
+    """Close a turn the user stopped, and answer 409 as a parked one does."""
+    message = "Execution cancelled by user"
+    await _close_unanswered_turn(
+        name=name, message=message, cancelled=True, cost=cost,
+        task_execution_id=task_execution_id, **activities)
+    raise ChatDispatchError(409, message)
+
+
+async def _forget_kept_conversation(name: str, session) -> None:
+    """Drop a person's kept conversation when their turn is sent as a task
+    (trinity-enterprise#1849): the turn does not continue it, and an id kept
+    from an image that ignored ``isolated_session`` names the conversation
+    everyone shared."""
+    try:
+        await asyncio.to_thread(db.set_chat_session_claude_id, session.id, None)
+    except Exception as e:  # noqa: BLE001 - the turn itself is fresh either way
+        logger.warning(f"[Chat] forgetting the conversation of {name} failed: {type(e).__name__}")
 
 
 def _parse_agent_http_error(e, name: str):
@@ -1128,6 +1203,7 @@ async def _walk_chat_dispatch(
     chat_timeout: int,
     task_execution_id,
     triggered_by: str,
+    as_task: bool = False,
 ):
     """Dispatch `/api/chat`, walking the subscription pool on a refusal (#3470).
 
@@ -1137,6 +1213,10 @@ async def _walk_chat_dispatch(
     it as a per-spawn `auth_override` — bounded by the chat's own HTTP budget.
     Returns ``(response, walk, last_failure_kind)``; the caller commits a
     served trial and raises the final refusal through `_finalize_http_failure`.
+
+    ``as_task`` (trinity-enterprise#1849): the turn goes to `/api/task`, the
+    one form an older image keeps apart. The agent then ends it itself, at
+    ``timeout_seconds``: what the turn has left, on every attempt.
     """
     from services.subscription_auto_switch import (
         advance_subscription_walk,
@@ -1175,9 +1255,11 @@ async def _walk_chat_dispatch(
         else:
             elapsed = (datetime.utcnow() - turn_started).total_seconds()
             attempt_timeout = max(1.0, http_budget - elapsed)
+        if as_task:
+            attempt_payload["timeout_seconds"] = max(1, int(attempt_timeout) - 10)
         response = await agent_post_with_retry(
             name,
-            "/api/chat",
+            "/api/task" if as_task else "/api/chat",
             attempt_payload,
             max_retries=3,
             retry_delay=1.0,
@@ -1343,6 +1425,16 @@ async def run_chat_turn(
         if script_response is not None:
             idem_done = True
             return script_response
+        activities = dict(chat_activity_id=chat_activity_id,
+                          collaboration_activity_id=collaboration_activity_id)
+        # ent#1849: an agent on an older image can ignore `isolated_session`,
+        # and answers as if all were well. Asked before the row is marked
+        # dispatched; the agent's own conversation needs no check.
+        as_task = isolated_session and (
+            await _isolated_turn_form(name, task_execution_id, **activities) == chat_isolation.TASK)
+        if as_task and person_conversation:
+            person_conversation = False
+            await _forget_kept_conversation(name, session)
         payload = build_chat_payload(
             name=name,
             request=request,
@@ -1356,6 +1448,8 @@ async def run_chat_turn(
                     chat_conversation.resume_id_for, name, session, current_user)
                 if person_conversation else None),
         )
+        if as_task:
+            payload = chat_isolation.task_payload(payload)
         start_time = datetime.utcnow()
         # #3470: the dispatch walks the subscription pool on a refusal instead
         # of switching once and asking the caller to retry.
@@ -1365,7 +1459,18 @@ async def run_chat_turn(
             chat_timeout=chat_timeout,
             task_execution_id=task_execution_id,
             triggered_by=triggered_by,
+            as_task=as_task,
         )
+        answer = None
+        if as_task and response.status_code < 400:
+            answer = response.json()
+            # A task answers a cancelled turn 200, with a label (#679). Read
+            # before the walk is committed: no credential served this turn.
+            if answer.get("status") == "cancelled":
+                await _raise_cancelled(
+                    name, task_execution_id,
+                    cost=(answer.get("metadata") or {}).get("cost_usd"), **activities)
+            answer = chat_isolation.chat_answer(answer, model=payload.get("model"))
         await _commit_chat_walk(name, walk, last_kind, response, task_execution_id)
         response.raise_for_status()
 
@@ -1384,6 +1489,7 @@ async def run_chat_turn(
             is_queued=is_queued,
             idem=idem,
             person_conversation=person_conversation,
+            response_data=answer,
         )
         idem_done = True
         return response_data
