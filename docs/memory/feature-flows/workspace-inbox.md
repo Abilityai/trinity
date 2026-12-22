@@ -658,7 +658,9 @@ fence instead: the platform chose the addressee; the roster was never its fence.
   note, a project consent card, a reach row) never moves. `readdress_item` is
   the one-row primitive beneath it (compare-and-set on the address columns
   and `status='pending'`; the Workspace chat keys dropped on a single-addressee
-  change and the new person's Main re-attached). Nobody filling `primary` →
+  change and the new person's Main re-attached). An agent's `primary`
+  approval is re-stamped with the seat that chose its new audience, so its
+  answer fence follows the seat (trinity-enterprise#1629). Nobody filling `primary` →
   NULL audience (the operators, as a fresh raise); an unfilled `approver` /
   `viewer` → rows untouched (ent#1053), and so is an `approver` seat nobody
   in it can open (#4501: an agent's `approver` ask records only the seated
