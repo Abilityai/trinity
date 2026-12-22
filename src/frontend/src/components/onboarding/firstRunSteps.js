@@ -66,7 +66,10 @@ const REGISTRY = [
     tag: 'Required',
     required: true, // the ONLY blocking step
     minutes: 2,
-    settingsPath: 'Settings → Integrations',
+    // Not Settings → Integrations: a key or address saved there does not make
+    // OpenCode the default runtime, so OpenRouter and a local model would not
+    // finish setup from it. Re-running setup works for every source.
+    settingsPath: 'Settings → General → Re-run setup',
     eligible: (c) => !!c.isAdmin,
     // trinity-enterprise#1388: any one working source finishes it. The server
     // names the source only when new agents would actually run on it.

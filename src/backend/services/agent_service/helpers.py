@@ -1044,6 +1044,33 @@ def check_agent_name_env_matches(container, agent_name: str) -> bool:
     return (env_name is None or env_name == agent_name) and (label is None or label == agent_name)
 
 
+def check_opencode_provider_env_matches(container) -> bool:
+    """trinity-enterprise#1388: an OpenCode container carries the platform's
+    current OpenRouter key and default provider address. ``False`` (→ recreate)
+    when either differs from what ``apply_opencode_provider_env`` would write
+    now, a removed setting included.
+
+    The two names reach a container only when it is created or recreated, so
+    without this a stop and start after a save brought the old values back.
+    Any other runtime matches: its env never carries these names. Unreadable
+    attrs or settings match, never a 500 on the start path.
+    """
+    try:
+        config = container.attrs.get("Config", {}) or {}
+        env_list = config.get("Env", []) or []
+        env_dict = {e.split("=", 1)[0]: e.split("=", 1)[1] for e in env_list if "=" in e}
+        runtime = env_dict.get("AGENT_RUNTIME") or (config.get("Labels") or {}).get("trinity.agent-runtime")
+        if (runtime or "").strip().lower() != "opencode":
+            return True
+        # Imported here: tests that load this module beside a stand-in settings
+        # module must not need the two names.
+        from services.settings_service import OPENCODE_PROVIDER_ENV_KEYS, get_opencode_provider_env
+        expected = get_opencode_provider_env()
+    except Exception:  # noqa: BLE001 — attrs absent or shaped differently, settings unreadable
+        return True
+    return all(env_dict.get(key) == expected.get(key) for key in OPENCODE_PROVIDER_ENV_KEYS)
+
+
 def check_agent_mcp_key_matches(container, agent_name: str) -> bool:
     """#1854: verify the container is configured with a LIVE agent-scoped MCP key.
 
