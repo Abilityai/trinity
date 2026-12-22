@@ -113,7 +113,8 @@ New request body fields:
   "activity_state": "started",
   "action": "Background task",
   "details": {
-    "execution_id": "exec-123"
+    "execution_id": "exec-123",
+    "triggered_by": "self_task"
   }
 }
 ```
@@ -126,7 +127,8 @@ New request body fields:
   "activity_type": "self_task",
   "activity_state": "completed",
   "details": {
-    "execution_id": "exec-123"
+    "execution_id": "exec-123",
+    "triggered_by": "self_task"
   }
 }
 ```
