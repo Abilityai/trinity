@@ -125,6 +125,14 @@ class _Upload:
 # it owns; a client's does not). These tests exercise the client side, so
 # is_platform=False, which is also the value that keeps the old expectations
 # meaningful: an off-roster agent must still 404 before the limiter runs.
+def _limits():
+    """The chat limits: one place for the Workspace door and for a person signed
+    in from an app (trinity-enterprise#1752). Imported when asked, as the door
+    imports it, so a file that reloads modules cannot leave a stale copy here."""
+    from services import person_chat_limit
+    return person_chat_limit
+
+
 def _principal(email):
     from client_portal.portal_auth import PortalPrincipal
     return PortalPrincipal(email=email, is_platform=False)
@@ -154,7 +162,7 @@ def _raises_429(fn, *args, **kwargs):
 
 def test_chat_rejects_past_the_burst_limit_with_a_retryable_429(portal):
     portal_router, calls = portal
-    limit = portal_router.PORTAL_CHAT_BURST_LIMIT
+    limit = _limits().PORTAL_CHAT_BURST_LIMIT
 
     for _ in range(limit):
         _chat(portal_router)
@@ -170,7 +178,7 @@ def test_chat_rejects_past_the_burst_limit_with_a_retryable_429(portal):
 def test_chat_budget_is_per_agent_not_global(portal):
     """Exhausting one agent must not silence the client's other agents."""
     portal_router, calls = portal
-    for _ in range(portal_router.PORTAL_CHAT_BURST_LIMIT):
+    for _ in range(_limits().PORTAL_CHAT_BURST_LIMIT):
         _chat(portal_router, agent="atlas")
     _raises_429(_chat, portal_router, agent="atlas")
 
@@ -181,7 +189,7 @@ def test_chat_budget_is_per_agent_not_global(portal):
 def test_chat_budget_is_per_client_not_shared(portal):
     """One noisy client must not lock every other client out of the agent."""
     portal_router, calls = portal
-    for _ in range(portal_router.PORTAL_CHAT_BURST_LIMIT):
+    for _ in range(_limits().PORTAL_CHAT_BURST_LIMIT):
         _chat(portal_router, email="bob@example.com")
     _raises_429(_chat, portal_router, email="bob@example.com")
 
@@ -197,7 +205,7 @@ def test_chat_is_never_tighter_than_the_voice_surfaces(portal):
     for a different surface.
     """
     portal_router, _ = portal
-    assert portal_router.PORTAL_CHAT_BURST_LIMIT >= _VOICE_SURFACE_LIMIT
+    assert _limits().PORTAL_CHAT_BURST_LIMIT >= _VOICE_SURFACE_LIMIT
 
 
 def test_the_sustained_tier_actually_binds(portal):
@@ -209,7 +217,7 @@ def test_the_sustained_tier_actually_binds(portal):
     """
     portal_router, _ = portal
     assert (
-        portal_router.PORTAL_CHAT_HOURLY_LIMIT < portal_router.PORTAL_CHAT_BURST_LIMIT * 60
+        _limits().PORTAL_CHAT_HOURLY_LIMIT < _limits().PORTAL_CHAT_BURST_LIMIT * 60
     ), "the hourly tier must bind before an hour of uninterrupted bursting"
     assert (
         portal_router.PORTAL_UPLOAD_HOURLY_LIMIT < portal_router.PORTAL_UPLOAD_BURST_LIMIT * 60
@@ -219,7 +227,7 @@ def test_the_sustained_tier_actually_binds(portal):
 def test_hourly_tier_rejects_once_its_ceiling_is_reached(monkeypatch, portal):
     """Drive the sustained tier directly by lowering it under the burst tier."""
     portal_router, calls = portal
-    monkeypatch.setattr(portal_router, "PORTAL_CHAT_HOURLY_LIMIT", 3)
+    monkeypatch.setattr(_limits(), "PORTAL_CHAT_HOURLY_LIMIT", 3)
 
     for _ in range(3):
         _chat(portal_router)
@@ -292,7 +300,7 @@ def test_off_roster_agent_is_404_before_the_limiter_runs(portal):
 
     portal_router, calls = portal
 
-    for i in range(portal_router.PORTAL_CHAT_BURST_LIMIT * 3):
+    for i in range(_limits().PORTAL_CHAT_BURST_LIMIT * 3):
         with pytest.raises(HTTPException) as exc:
             _chat(portal_router, agent=f"off-{i}")
         assert exc.value.status_code == 404
@@ -325,7 +333,7 @@ def test_a_rejected_burst_does_not_also_burn_the_hourly_budget(monkeypatch, port
     from services import rate_limiter
 
     portal_router, _ = portal
-    monkeypatch.setattr(portal_router, "PORTAL_CHAT_BURST_LIMIT", 2)
+    monkeypatch.setattr(_limits(), "PORTAL_CHAT_BURST_LIMIT", 2)
 
     _chat(portal_router)
     _chat(portal_router)

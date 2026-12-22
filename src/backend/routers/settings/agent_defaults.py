@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 
 from models import (
     A2AOutboundEndpointUpsert,
+    DefaultAgentRuntimeUpdate,
     AgentDefaultAccessPolicyUpdate,
     AgentDefaultResourcesUpdate,
     AgentQuotaUpdate,
@@ -44,6 +45,7 @@ from database import db, SystemSetting, SystemSettingUpdate
 from dependencies import get_current_user, assert_admin
 from services.platform_audit_service import platform_audit_service, AuditEventType
 from services import operator_intake_service, telemetry_sharing_service
+from services import runtime_catalog
 
 # Import from settings_service (these are re-exported for backward compatibility)
 from services.settings_service import (
@@ -189,6 +191,47 @@ async def update_agent_quotas(
         "success": True,
         "updated": updated
     }
+
+
+@router.get("/agent-defaults/runtime")
+async def get_default_agent_runtime(current_user: User = Depends(get_current_user)):
+    """The runtime a new agent gets when neither its template nor the create
+    request names one (trinity-enterprise#1383). Admin-only."""
+    assert_admin(current_user)
+    return {
+        "runtime": await asyncio.to_thread(runtime_catalog.get_default_runtime),
+        "fallback": runtime_catalog.FALLBACK_RUNTIME,
+        "runtimes": await asyncio.to_thread(runtime_catalog.list_runtimes),
+    }
+
+
+@router.put("/agent-defaults/runtime")
+async def update_default_agent_runtime(
+    body: DefaultAgentRuntimeUpdate,
+    request: Request,
+    current_user: User = Depends(get_current_user)
+):
+    """Set the instance default runtime for new agents. Admin-only.
+
+    Existing agents keep their runtime. A template's own `runtime:` block and
+    a runtime named on the create request both win over this.
+    """
+    assert_admin(current_user)
+    try:
+        runtime = await asyncio.to_thread(runtime_catalog.set_default_runtime, body.runtime)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    await platform_audit_service.log(
+        event_type=AuditEventType.CONFIGURATION,
+        event_action="settings_change",
+        source="api",
+        actor_user=current_user,
+        actor_ip=request.client.host if request.client else None,
+        endpoint=request.scope["path"],
+        request_id=getattr(request.state, "request_id", None),
+        details={"setting": runtime_catalog.DEFAULT_AGENT_RUNTIME_KEY, "action": "update", "value": runtime},
+    )
+    return {"success": True, "runtime": runtime, "runtimes": await asyncio.to_thread(runtime_catalog.list_runtimes)}
 
 
 @router.get("/agent-defaults/resources")

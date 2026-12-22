@@ -169,7 +169,7 @@ class TestTheServedPolicy:
     def test_nginx_serves_the_rendered_copy(self):
         body = (_ROOT / "src" / "frontend" / "nginx-server.conf").read_text()
         assert "include /etc/nginx/security-headers.conf;" not in body
-        assert body.count("include /etc/nginx/generated/security-headers.conf;") == 4
+        assert body.count("include /etc/nginx/generated/security-headers.conf;") == 5
 
 
 # --- the census ------------------------------------------------------------------

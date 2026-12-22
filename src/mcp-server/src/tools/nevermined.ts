@@ -167,7 +167,7 @@ export function createNeverminedTools(
       name: "get_nevermined_payments",
       description:
         "Get payment history for an agent. " +
-        "Shows verify, settle, settle_failed, and reject events. " +
+        "Shows verify, settle, settle_failed, settle_unknown (the payer may or may not have been charged; reconcile in Nevermined), and reject events. " +
         "Requires owner or admin access.",
       parameters: z.object({
         agent_name: z.string().describe("Agent name to query"),
