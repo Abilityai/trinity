@@ -1255,3 +1255,95 @@ class TestReceiptRead:
             r = client.post(_RECEIPT, json=body, headers=_HDR)
             assert r.status_code == 403
             assert r.json()["detail"] == "This address cannot access that agent."
+
+
+# ---------------------------------------------------------------------------
+# The administrator's email-login switch
+# ---------------------------------------------------------------------------
+
+def _switch_unreadable(monkeypatch):
+    """Make the `email_auth_enabled` setting raise when read; every other
+    setting reads as before. Patched through the router's live module, like
+    the fixtures above. Returns a function that makes it readable again."""
+    import routers.mcp_auth as router_mod
+    db = router_mod.mcp_auth_service.db
+    real = db.get_setting_value
+    broken = [True]
+
+    def _read(key, default=None):
+        if broken[0] and key == "email_auth_enabled":
+            raise RuntimeError("settings table unreadable")
+        return real(key, default)
+
+    monkeypatch.setattr(db, "get_setting_value", _read)
+    return lambda: broken.__setitem__(0, False)
+
+
+class TestEmailLoginSwitchedOff:
+    """The administrator's email-login switch closes this door too, as it
+    closes the web login: no code is sent and none is accepted."""
+
+    def test_no_code_is_sent(self, client, sent_emails):
+        from database import db
+        db.set_setting("email_auth_enabled", "false")
+        r = client.post("/api/internal/mcp-auth/request", json={"email": _SHARED}, headers=_HDR)
+        assert (r.status_code, r.json()) == (202, {"status": "ok"}), "the answer says nothing"
+        assert sent_emails == [] and _code_rows() == []
+
+    def test_a_code_from_before_is_refused_and_not_spent(self, client):
+        from database import db
+        code = _issue_code(_SHARED)
+        db.set_setting("email_auth_enabled", "false")
+        body = {"email": _SHARED, "code": code}
+        assert client.post("/api/internal/mcp-auth/verify", json=body, headers=_HDR).status_code == 401
+        assert db.get_user_by_email(_SHARED) is None, "no account was made"
+        db.set_setting("email_auth_enabled", "true")
+        assert client.post("/api/internal/mcp-auth/verify", json=body, headers=_HDR).status_code == 200
+
+    def test_unreadable_setting_sends_nothing(self, client, sent_emails, monkeypatch):
+        _switch_unreadable(monkeypatch)
+        r = client.post("/api/internal/mcp-auth/request", json={"email": _SHARED}, headers=_HDR)
+        assert (r.status_code, r.json()) == (202, {"status": "ok"})
+        assert sent_emails == [] and _code_rows() == []
+
+    def test_unreadable_setting_accepts_nothing(self, client, monkeypatch):
+        from database import db
+        code = _issue_code(_SHARED)
+        readable_again = _switch_unreadable(monkeypatch)
+        body = {"email": _SHARED, "code": code}
+        assert client.post("/api/internal/mcp-auth/verify", json=body, headers=_HDR).status_code == 401
+        assert db.get_user_by_email(_SHARED) is None, "no account was made"
+        readable_again()
+        assert client.post("/api/internal/mcp-auth/verify", json=body, headers=_HDR).status_code == 200, \
+            "the refused code was not spent"
+
+    def test_switched_on_changes_nothing(self, client, sent_emails):
+        from database import db
+        db.set_setting("email_auth_enabled", "true")
+        r = client.post("/api/internal/mcp-auth/request", json={"email": _SHARED}, headers=_HDR)
+        assert (r.status_code, r.json()) == (202, {"status": "ok"})
+        assert [e for e, _c in sent_emails] == [_SHARED]
+        body = {"email": _SHARED, "code": sent_emails[0][1]}
+        assert client.post("/api/internal/mcp-auth/verify", json=body, headers=_HDR).status_code == 200
+        assert db.get_user_by_email(_SHARED) is not None, "first sign-in makes the account"
+
+    def test_env_default_off_with_no_row(self, client, sent_emails, monkeypatch):
+        """No setting row: the env default decides, as on the web login."""
+        import routers.mcp_auth as router_mod
+        monkeypatch.setattr(router_mod.config, "EMAIL_AUTH_ENABLED", False)
+        r = client.post("/api/internal/mcp-auth/request", json={"email": _SHARED}, headers=_HDR)
+        assert (r.status_code, r.json()) == (202, {"status": "ok"})
+        assert sent_emails == [] and _code_rows() == []
+
+    def test_env_default_off_with_no_row_accepts_nothing(self, client, monkeypatch):
+        """No setting row: the env default closes the verify step too."""
+        from database import db
+        import routers.mcp_auth as router_mod
+        code = _issue_code(_SHARED)
+        body = {"email": _SHARED, "code": code}
+        monkeypatch.setattr(router_mod.config, "EMAIL_AUTH_ENABLED", False)
+        assert client.post("/api/internal/mcp-auth/verify", json=body, headers=_HDR).status_code == 401
+        assert db.get_user_by_email(_SHARED) is None, "no account was made"
+        monkeypatch.setattr(router_mod.config, "EMAIL_AUTH_ENABLED", True)
+        assert client.post("/api/internal/mcp-auth/verify", json=body, headers=_HDR).status_code == 200, \
+            "the refused code was not spent"

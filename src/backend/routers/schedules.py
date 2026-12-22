@@ -35,6 +35,7 @@ from models import (
 )
 from dependencies import (
     acting_turn_reach,
+    own_dispatch_reach,
     acting_turn_user_id,
     agent_may_reach,
     agent_principal_name,
@@ -50,6 +51,7 @@ from dependencies import (
     VIEWER_OWNER,
     VIEWER_SHARE,
     row_is_acting_turns,
+    row_is_own_agents_dispatch,
     row_is_persons_earlier_run,
     row_is_viewers,
     viewer_row_scope,
@@ -256,9 +258,10 @@ class _ScheduleView:
         # Who "you" is: the person an agent key is acting for, else the caller.
         acting = acting_turn_user_id(current_user)
         self.viewer_id = acting if acting is not None else getattr(current_user, "id", None)
-        # The creator is named to the owner tier and to an agent key outside a
-        # shared person's turn (whose tier reads as share, ent#926), not to a
-        # share holder (#4281).
+        # The creator is named to the owner tier and to a key at the key tier,
+        # not to a share holder (#4281). An agent key reads as share in a shared
+        # person's turn (ent#926) and on an agent its owner does not own
+        # (trinity-enterprise#1844).
         self.show_creator = self.tier in (VIEWER_OWNER, VIEWER_KEY)
         # Who may take a schedule over: a person at the owner tier (#4281).
         self.owner_tier_person = self.tier == VIEWER_OWNER and _is_person(current_user)
@@ -1788,12 +1791,16 @@ async def get_execution(
     # reads that turn's own row and the runs it started. Decided here, before
     # the row, for the same reason as the scope.
     reach = acting_turn_reach(current_user, scope)
+    # trinity-enterprise#1844: an agent's key narrowed by the tier rule also
+    # reads a run its own agent dispatched here with this key. Before the row too.
+    own = own_dispatch_reach(current_user, name, scope)
     execution = db.get_execution(execution_id)
     in_full = bool(
         execution
         and execution.agent_name == name
         and (row_is_viewers(scope, execution.source_user_id)
-             or row_is_acting_turns(reach, execution))
+             or row_is_acting_turns(reach, execution)
+             or row_is_own_agents_dispatch(own, execution))
     )
     # #4818: a later turn of the person reads the RESULT of a run the agent
     # dispatched for them, on this read only. A compare against the reach
@@ -1839,12 +1846,14 @@ async def get_execution_log(
     """
     scope = viewer_row_scope(current_user, name)  # before the row: see get_execution
     reach = acting_turn_reach(current_user, scope)  # #4173, also before the row
+    own = own_dispatch_reach(current_user, name, scope)  # trinity-enterprise#1844, before the row
     execution = db.get_execution(execution_id)
     if (
         not execution
         or execution.agent_name != name
         or not (row_is_viewers(scope, execution.source_user_id)
-                or row_is_acting_turns(reach, execution))
+                or row_is_acting_turns(reach, execution)
+                or row_is_own_agents_dispatch(own, execution))
     ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
