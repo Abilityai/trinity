@@ -476,19 +476,19 @@ export async function startWithSessionFront(
     if (peer === "off-box" && !offBoxAlwaysOpen(req.method, req.url)) {
       const fresh = opts.externalAccess.cached();
       if (fresh) {
-        if (fresh.kind !== "on") return refuse(req, res, fresh);
+        if (fresh.kind !== "on") return refuse(req, res, fresh, edge !== undefined);
         return outside(req, res);
       }
       req.pause();
       opts.externalAccess.verdict().then(
         (verdict) => {
-          if (verdict.kind !== "on") return refuse(req, res, verdict);
+          if (verdict.kind !== "on") return refuse(req, res, verdict, edge !== undefined);
           req.resume();
           outside(req, res);
         },
         (error) => {
           console.error("[ent#1101] external-access verdict failed:", error);
-          refuse(req, res, { kind: "unverified", reason: REASON_UNREACHABLE });
+          refuse(req, res, { kind: "unverified", reason: REASON_UNREACHABLE }, edge !== undefined);
         }
       );
       return;
@@ -532,10 +532,11 @@ export async function startWithSessionFront(
     };
   }
 
-  function refuse(req: IncomingMessage, res: ServerResponse, verdict: Verdict): void {
+  /** `byHeader`: the peer was on-box by its address and off-box by a Cloudflare header, so it is no bridge gateway. */
+  function refuse(req: IncomingMessage, res: ServerResponse, verdict: Verdict, byHeader: boolean): void {
     const refusal = refusalFor(verdict)!;
     const addr = req.socket?.remoteAddress ?? "";
-    if (!warnedBridgePeer && /^(::ffff:)?172\./.test(addr)) {
+    if (!byHeader && !warnedBridgePeer && /^(::ffff:)?172\./.test(addr)) {
       warnedBridgePeer = true;
       console.warn(`[ent#1101] refused an off-box MCP peer at ${addr} that looks like a Docker bridge address (a host-forwarded raw-port caller, or an IPv6-enabled daemon); agents on trinity-agent-network are never refused. First occurrence only.`);
     }

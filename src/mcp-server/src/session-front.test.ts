@@ -883,6 +883,42 @@ describe("ent#1101 off-box requests are refused while external access is off (st
       assert.equal(lines.filter((l) => /Cloudflare/.test(l)).length, 1);
     });
 
+    it("a refusal by the header is not reported as a Docker bridge peer, and leaves that warning for a real one", async () => {
+      // The socket address is given by a test header: the client is always loopback.
+      const peerAt = (req: http.IncomingMessage): PeerClass => {
+        const addr = String(req.headers["x-test-addr"] ?? "172.28.0.7");
+        Object.defineProperty(req.socket, "remoteAddress", { value: addr, configurable: true });
+        return addr === "172.28.0.1" ? "off-box" : "on-box";
+      };
+      const lines = await warnings(async () => {
+        await boot({ verdict: off, peer: peerAt });
+        assert.equal((await hit("POST", "/mcp", { "cf-ray": "x" }, undefined, REFUSAL_BOUND_MS)).status, 403);
+      });
+      assert.equal(lines.filter((l) => /Cloudflare/.test(l)).length, 1);
+      assert.match(lines.find((l) => /Cloudflare/.test(l))!, /172\.28\.0\.7/, "the line names the socket address");
+      assert.deepEqual(lines.filter((l) => /Docker bridge/.test(l)), [], "an agent-network address is not a bridge gateway");
+      const later = await warnings(async () => {
+        assert.equal((await hit("POST", "/mcp", { "x-test-addr": "172.28.0.1" }, undefined, REFUSAL_BOUND_MS)).status, 403);
+      });
+      assert.equal(later.filter((l) => /Docker bridge/.test(l)).length, 1, "the bridge warning is still there for a gateway peer");
+    });
+
+    it("on-box + a header with a stale cache: held until the verdict arrives, then refused or served by it", async () => {
+      let resolveVerdict!: (v: Verdict) => void;
+      await boot({ verdict: () => undefined, peer: "on-box", asyncVerdict: () => new Promise<Verdict>((r) => (resolveVerdict = r)) });
+      const refused = hit("POST", "/mcp", { "cf-ray": "x" });
+      await new Promise((r) => setTimeout(r, 50));
+      assert.equal(seen.length, 0, "held, not passed as an inside caller");
+      resolveVerdict(off);
+      assert.equal((await refused).status, 403);
+      const served = hit("POST", "/mcp", { "cf-ray": "x" }, '{"jsonrpc":"2.0","id":9,"method":"ping"}');
+      await new Promise((r) => setTimeout(r, 20));
+      resolveVerdict(on);
+      assert.equal((await served).status, 200);
+      assert.equal(seen[0].body, '{"jsonrpc":"2.0","id":9,"method":"ping"}');
+      assert.equal((await hit("POST", "/mcp")).status, 200, "without the header nothing is asked");
+    });
+
     it("gets the sign-in pointer of an outside caller: a call without a credential is answered 401 here", async () => {
       const pointer = "https://trinity.example.com/.well-known/oauth-protected-resource/mcp";
       await boot({ verdict: on, peer: "on-box", signIn: { signInAt: () => pointer } });
