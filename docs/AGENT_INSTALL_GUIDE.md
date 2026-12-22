@@ -131,8 +131,8 @@ Reproduce (don't just dump logs) a card like this, filling in the real values fr
   Log in: admin / <ADMIN_PASSWORD>    ← save this now; it's in .env and I won't show it again
 
   Next:
-    1. Open the UI — first‑run setup asks you to connect Claude (a subscription
-       token or an Anthropic API key). Bind a sign‑in email under Settings → General
+    1. Open the UI — first‑run setup asks you to connect a model (a Claude
+       subscription token, an API key, OpenRouter, or a local model). Bind a sign‑in email under Settings → General
        if you'd rather log in by email than as 'admin'.
     2. In Claude Code, install the agent toolkit:
          /plugin marketplace add abilityai/abilities
@@ -146,7 +146,7 @@ Reproduce (don't just dump logs) a card like this, filling in the real values fr
 
 - **The admin password:** if the installer generated one, it's the line the summary labels *auto‑generated*. Show it to the user verbatim and tell them to store it.
 - **Model API key:** if the install output warned that no model key is set, **ask the user for one now** (Anthropic API key, Claude subscription token, or Google API key), add it to `.env` (`ANTHROPIC_API_KEY=...`), and re‑run `./scripts/deploy/start.sh`. Explain: their agents can't run until this is set.
-- **First‑run setup:** the first time they open the UI, Trinity asks them to connect Claude (subscription token or API key) — the one required step. GitHub, email‑provider and Gemini keys are optional and live under **Settings → Integrations** later. Walk them through it if they're unsure.
+- **First‑run setup:** the first time they open the UI, Trinity asks them to connect a model (a Claude subscription token or API key, an OpenRouter key, or a local model) — the one required step. GitHub, email‑provider and Gemini keys are optional and live under **Settings → Integrations** later. Walk them through it if they're unsure.
 
 ---
 

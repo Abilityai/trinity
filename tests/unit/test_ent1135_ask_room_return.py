@@ -277,7 +277,8 @@ class TestReturnTurn:
         import services.rate_limiter as rl
         w = turn.w
         item = _room_ask(w, real_db, "t-6")
-        monkeypatch.setattr(rl, "check", lambda key, *a, **k: not key.startswith("room_wake:"))
+        monkeypatch.setattr(
+            rl, "check", lambda key, *a, **k: rl.RateLimitResult(not key.startswith("room_wake:"), 0, 0, 0))
         before = len(_lines(w))
         _answer(turn, item)
         assert _triggers(turn) == ["operator_response"]

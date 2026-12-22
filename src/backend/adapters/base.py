@@ -244,6 +244,25 @@ class ChannelAdapter(ABC):
         """
         return None
 
+    # abilityai/trinity-enterprise#1625: where a chat-link adapter records, on the
+    # message, when the link's address was last proven (`verified_at`), set by
+    # its `resolve_verified_email` only. The router hands it to `door_match`
+    # for every channel; a message without it is never matched.
+    CHAT_LINK_VERIFIED_AT_KEY = "_chat_link_verified_at"
+
+    def email_identifies_sender(
+        self, message: NormalizedMessage, email: Optional[str]
+    ) -> bool:
+        """
+        Whether ``email`` — what ``resolve_verified_email`` returned for this
+        message — proves who the sender is well enough for the turn to be
+        rated as the account it names (abilityai/trinity-enterprise#1625). The access
+        gate asks less of an address: it only lets a sender in.
+
+        Default: False. A channel that does not say so is never matched.
+        """
+        return False
+
     async def prompt_auth(
         self,
         message: NormalizedMessage,

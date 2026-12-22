@@ -31,7 +31,9 @@ from database import PublicChatResponse
 # Through the facade: the class the facade's own db module raises.
 from database import SessionIdentifierInUseError
 from services.docker_service import get_agent_container
+from services.execution_envelope import failure_words
 from services import memory_service
+from services import turn_tier_service
 from services.platform_prompt_service import (
     build_public_channel_caller_prompt,
     format_user_memory_block,
@@ -86,12 +88,13 @@ def raise_for_failed_public_result(agent_name: str, result) -> None:
     error = result.error or ""
     if is_turn_refused(getattr(result, "error_code", None), error):
         raise PublicChatError(status_code=403, detail=PUBLIC_TURN_REFUSED_MESSAGE)
-    if "at capacity" in error:
+    words = failure_words(result)  # #1512: never a script's own output
+    if "at capacity" in words:
         raise PublicChatError(
             status_code=429,
             detail="Agent is busy. Please try again later."
         )
-    if "timed out" in error:
+    if "timed out" in words:
         raise PublicChatError(
             status_code=504,
             detail="Request timed out. Please try again with a simpler question."
@@ -143,6 +146,41 @@ def agent_allows_open_access(agent_name: str) -> bool:
     return bool(db.get_access_policy(agent_name).get("open_access"))
 
 
+# trinity#5226: a public link identifies a person by a code sent to an address,
+# not by an account, so the account's `suspended_at` is read here, at the code's
+# redemption and on every request that carries a session (the channel doors'
+# rule, `adapters/message_router.py`). The refusals reuse the answers a wrong
+# code and an expired session already get, so they tell nobody the account's
+# state. Fails closed: a lookup that fails is an outage, never a wrong code.
+_UNAVAILABLE = "Agent is not available. Please try again later."
+
+
+def email_account_suspended(email: Optional[str]) -> bool:
+    """Is the account holding this address suspended? No account → False.
+    Raises `PublicChatError(503)` when the lookup fails."""
+    try:
+        return db.is_email_account_suspended((email or "").strip().lower())
+    except Exception:  # noqa: BLE001 — an outage refuses, never admits
+        logger.exception("[PublicChat] account lookup failed; refusing")
+        raise PublicChatError(status_code=503, detail=_UNAVAILABLE)
+
+
+def validate_public_session(link_id: str, session_token: str):
+    """`(valid, email)` for a public-link session: `db.validate_session`, and
+    not valid when the address now belongs to a suspended account, so a
+    session minted before the suspension is refused on its next request. The
+    one check every route that takes a session calls (pinned by
+    `tests/unit/test_5226_public_link_suspended_account.py`). Raises
+    `PublicChatError(503)` when the account lookup fails."""
+    valid, email = db.validate_session(link_id, session_token)
+    if not valid:
+        return False, None
+    if email_account_suspended(email):
+        logger.info("[PublicChat] session refused: account suspended (link=%s)", link_id)
+        return False, None
+    return True, email
+
+
 # An anonymous session id: the alphabet `secrets.token_urlsafe` mints from, up to
 # 128 characters. The public chat page only sends back an id the server minted.
 _ANONYMOUS_SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
@@ -175,6 +213,7 @@ async def _execute_public_chat_background(
     images: list = None,
     request_text: str = None,
     user_message_id: str = None,
+    source_matched_user_id: Optional[int] = None,
 ):
     """
     Background task for async public chat execution.
@@ -206,6 +245,9 @@ async def _execute_public_chat_background(
                     agent_name, memory_system_prompt
                 ),
                 images=images or [],
+                # abilityai/trinity-enterprise#1625: the row already carries it; passed so
+                # a request the skill gate holds replays as the same account.
+                source_matched_user_id=source_matched_user_id,
             )
         except SkillGateError as e:
             # trinity-enterprise#751: nothing ran — tell the visitor in the thread.
@@ -258,6 +300,7 @@ async def run_public_chat(link: dict, chat_request, client_ip: str):
     session_identifier = None
     identifier_type = None
     verified_email = None
+    source_matched_user_id = None
 
     agent_name = link["agent_name"]
     require_email = agent_requires_email(agent_name)
@@ -270,7 +313,7 @@ async def run_public_chat(link: dict, chat_request, client_ip: str):
                 detail="Session token required for this link"
             )
 
-        session_valid, email = db.validate_session(link["id"], chat_request.session_token)
+        session_valid, email = validate_public_session(link["id"], chat_request.session_token)
         if not session_valid:
             raise PublicChatError(
                 status_code=401,
@@ -297,6 +340,19 @@ async def run_public_chat(link: dict, chat_request, client_ip: str):
             raise PublicChatError(
                 status_code=403,
                 detail="Your access request is pending approval. You'll be notified once the agent owner responds."
+            )
+
+        # abilityai/trinity-enterprise#1625: the session's address was proven by a code
+        # sent to it, so the turn is rated as the account it matches (owner,
+        # admin, shared, or seated). Decided after the gate; a lookup that
+        # fails refuses the turn rather than guessing either way.
+        try:
+            source_matched_user_id = turn_tier_service.door_match(db, agent_name, verified_email)
+        except Exception:
+            logger.exception("[abilityai/trinity-enterprise#1625] account match failed for agent=%s", agent_name)
+            raise PublicChatError(
+                status_code=503,
+                detail="Agent is not available. Please try again later."
             )
     else:
         # Anonymous: continue the session the caller names, or start one under
@@ -433,7 +489,10 @@ async def run_public_chat(link: dict, chat_request, client_ip: str):
         user_memory = db.get_or_create_public_user_memory(agent_name, verified_email)
         # trinity-enterprise#1022: the facts most relevant to this message, off
         # the event loop; [] when memory is off or anything fails.
-        retrieved = await memory_service.recall(agent_name, verified_email, chat_request.message)
+        retrieved = await memory_service.recall_for_turn(memory_service.pending_turn(
+            agent_name, "public", source_user_email=verified_email,
+            source_matched_user_id=source_matched_user_id,
+        ), chat_request.message)
         memory_system_prompt = format_user_memory_block(user_memory, retrieved=retrieved)
 
     # EXEC-024: Execute via TaskExecutionService (unified execution path)
@@ -450,6 +509,7 @@ async def run_public_chat(link: dict, chat_request, client_ip: str):
             triggered_by="public",
             fields=TaskExecutionFields(
                 source_user_email=source_email,
+                source_matched_user_id=source_matched_user_id,
             ),
         )
         execution_id = execution.id if execution else None
@@ -468,6 +528,7 @@ async def run_public_chat(link: dict, chat_request, client_ip: str):
             images=_pub_image_data,
             request_text=chat_request.message,
             user_message_id=getattr(user_row, "id", None),
+            source_matched_user_id=source_matched_user_id,
         ))
 
         return {
@@ -499,6 +560,7 @@ async def run_public_chat(link: dict, chat_request, client_ip: str):
                 agent_name, memory_system_prompt
             ),
             images=_pub_image_data,
+            source_matched_user_id=source_matched_user_id,
         )
     except SkillGateError as e:
         # trinity-enterprise#751: nothing ran. The visitor gets the notice as

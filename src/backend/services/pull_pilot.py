@@ -163,7 +163,9 @@ PULL_REACHABLE_TRIGGERS = frozenset(
      "skill_gate", "caller_wake",
      # trinity-enterprise#1236: the project steward wake is dispatched through
      # `execute_task` like a loop iteration, so it reaches a pull pilot.
-     "project_steward"}
+     "project_steward",
+     # trinity-enterprise#1550: a step of a declared run, dispatched the same way.
+     "run_step"}
 )
 
 

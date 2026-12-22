@@ -255,7 +255,8 @@ def _continuation_of(items, actor_email: Optional[str] = None,
     """`{"continues_execution_id": …}` for the wake of `items`
     (trinity-enterprise#1225): the turn that raised them, as the platform
     recorded it at raise time (`_CONTINUES_TURN_KEY`). No item recorded one →
-    `{}`, the row is rated as before. Items that disagree (raised by different
+    `{}`: the wake names nobody and is rated a shared person with nobody
+    behind it, whoever answered. Items that disagree (raised by different
     turns, or some with no record) → `NO_SINGLE_ORIGIN`, which rates fail
     closed: one wake cannot stand as two turns.
 
@@ -297,6 +298,29 @@ def _continuation_of(items, actor_email: Optional[str] = None,
     if len(seen) == 1:
         return {"continues_execution_id": seen.pop()}
     return {"continues_execution_id": NO_SINGLE_ORIGIN}
+
+
+def _own_ask_link(item: Dict[str, Any]) -> Dict[str, str]:
+    """`{"continues_execution_id": …}` for a wake whose result goes to the
+    answerer's Workspace discussion chat, when the ask was raised in the
+    answerer's OWN turn (`turn_tier_service.is_own_turn`, by account): their
+    own turn goes on, with their own reach (trinity-enterprise#1675). Any other
+    answer from that chat keeps the Workspace rule: no link, a shared person
+    with nobody behind it. Fail-soft: any doubt is no link, today's
+    behaviour."""
+    from database import db
+    from services import approver_run_service, turn_tier_service
+    from services.operator_queue_service import _CONTINUES_TURN_KEY
+
+    try:
+        origin = approver_run_service._origin(db, item)
+        if origin is not None and turn_tier_service.is_own_turn(
+                db, item.get("agent_name"), origin, item.get("responded_by_id")):
+            return {"continues_execution_id": approver_run_service._context(item)[_CONTINUES_TURN_KEY]}
+    except Exception:  # noqa: BLE001 — never block a resume over its link
+        logger.warning("operator-resume: own-ask link of item=%s unreadable", item.get("id"),
+                       exc_info=True)
+    return {}
 
 
 def _return_room(item: Dict[str, Any]) -> Optional[str]:
@@ -456,13 +480,17 @@ async def maybe_dispatch_resume(
     # the agent proposed in a turn that cannot run it runs as the approver's own
     # turn instead of this wake — once, whatever re-offers this answer later.
     from services import approver_run_service
+    # trinity-enterprise#1675: an approval that did not run as its answerer's
+    # turn says why on this wake's audit row (an enum, never the answer).
+    lift_refused: Optional[str] = None
     if approver_run_service.may_lift({**item, "response": response}):
-        handled, run_id = await _approver_run(
+        handled, run_id, lift_refused = await _approver_run(
             item, response=response, response_text=response_text,
             responded_by_email=responded_by_email, idem=idem,
         )
         if handled:
             return run_id
+    wake_audit = {"lift_refused": lift_refused} if lift_refused else None
 
     # abilityai/trinity-enterprise#1135: an ask raised in a room is continued IN
     # that room, as a room turn. Declined (closed, departed, over budget, capped,
@@ -528,7 +556,10 @@ async def maybe_dispatch_resume(
                 # (`destination`): that person reads its reply and files, so it
                 # keeps the Workspace rule (a shared person with nobody behind
                 # them), never the asking turn's owner tier.
-                **({} if destination else _continuation_of([item], responded_by_email)),
+                # trinity-enterprise#1675: except the answerer's OWN ask, which
+                # continues their own turn at that door too (`_own_ask_link`).
+                **(_own_ask_link(item) if destination
+                   else _continuation_of([item], responded_by_email)),
                 **destination,
             )
     except Exception as exc:
@@ -565,6 +596,7 @@ async def maybe_dispatch_resume(
             platform_audit_service, AuditEventType,
             agent_name, item_id, responded_by_email,
             execution_id=result.execution_id, status=result.status, error=result.error,
+            extra=wake_audit,
         )
         return None
 
@@ -580,6 +612,7 @@ async def maybe_dispatch_resume(
         platform_audit_service, AuditEventType,
         agent_name, item_id, responded_by_email,
         execution_id=result.execution_id, status=result.status, error=result.error,
+        extra=wake_audit,
     )
     return result.execution_id
 
@@ -587,11 +620,12 @@ async def maybe_dispatch_resume(
 async def _approver_run(
     item: Dict[str, Any], *, response: str, response_text: Optional[str],
     responded_by_email: Optional[str], idem,
-) -> Tuple[bool, Optional[str]]:
+) -> Tuple[bool, Optional[str], Optional[str]]:
     """Dispatch an approval as the approver's own turn (trinity-enterprise#1437).
 
-    `(handled, execution id)`: handled False means the answer wakes the agent as
-    before (no lift, or a lapsed approval after the requester was told). Once:
+    `(handled, execution id, refused)`: handled False means the answer wakes the
+    agent as before (no lift, or a lapsed approval after the requester was
+    told), and `refused` is the decision's reason (trinity-enterprise#1675). Once:
     when the approval's run exists the answer is never dispatched again, as
     anything — it is reported if it ended. Never retried: a run that could not
     start is a FAILED row and the requester is told."""
@@ -610,22 +644,23 @@ async def _approver_run(
                        exc_info=True)
         await asyncio.to_thread(_release_claim, idem)
         await asyncio.to_thread(_set_wake_state, db, item_id, "pending")
-        return True, None
+        return True, None, None
     if existing is not None:
         await asyncio.to_thread(_complete_claim, idem, run_id)
         await asyncio.to_thread(_set_wake_state, db, item_id, "woken")
         await ars.report_on_terminal(run_id)
-        return True, None
+        return True, None, None
 
     decision = await asyncio.to_thread(ars.decide, item, response=response,
                                        responded_by_email=responded_by_email)
     if not decision.lift:
         if decision.reason == ars.TOO_OLD:
             await ars.report_lapse(item, decision)
-        return False, None
+        return False, None, decision.reason
 
     targets = await asyncio.to_thread(ars.reply_targets, item, decision.origin)
-    message = ars.frame(item, decision.option, response_text, targets, decision.origin)
+    message = ars.frame(item, decision.option, response_text, targets, decision.origin,
+                      fenced=decision.fenced)
     try:
         created = await asyncio.to_thread(ars.create_run, item, decision, message)
     except Exception:  # noqa: BLE001 — unknown whether it exists: dispatch nothing now
@@ -633,11 +668,11 @@ async def _approver_run(
                        exc_info=True)
         await asyncio.to_thread(_release_claim, idem)
         await asyncio.to_thread(_set_wake_state, db, item_id, "pending")
-        return True, None
+        return True, None, None
     if not created:
         await asyncio.to_thread(_complete_claim, idem, run_id)   # a concurrent dispatch created it
         await asyncio.to_thread(_set_wake_state, db, item_id, "woken")
-        return True, None
+        return True, None, None
     pilot = await asyncio.to_thread(is_pull_pilot_agent, agent_name)
     extra = {"run_as": "approver", "approved_by": f"user:{decision.approver}",
              "origin_execution_id": getattr(decision.origin, "id", None)}
@@ -666,7 +701,7 @@ async def _approver_run(
                      execution_id=run_id, status="dispatch_error", error=type(exc).__name__,
                      extra=extra)
         await ars.report_on_terminal(run_id)
-        return True, run_id
+        return True, run_id, None
 
     await asyncio.to_thread(_complete_claim, idem, run_id)
     await asyncio.to_thread(_set_wake_state, db, item_id, "woken")
@@ -674,7 +709,7 @@ async def _approver_run(
                  execution_id=run_id, status=result.status, error=result.error, extra=extra)
     # Reports now when the run already ended; the terminal fan-out covers the rest.
     await ars.report_on_terminal(run_id)
-    return True, run_id
+    return True, run_id, None
 
 
 def _release_claim(idem) -> None:

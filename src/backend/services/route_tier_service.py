@@ -105,6 +105,16 @@ def resolve(method: str, request) -> Tuple[Optional[str], Optional[dict]]:
     return None, None
 
 
+def records_seat_turn_person(method: str, request) -> bool:
+    """Does this standing-work route take a seated person's turn as theirs
+    (trinity-enterprise#1623)? Only a row marked `seat_turn_records_person`:
+    the schedule create, whose row carries a creator that rates its runs
+    (`dependencies._enforce_standing_work_fence` records that person). Every
+    other standing-work route stays refused in a seated turn."""
+    _template, row = resolve((method or "").upper(), request)
+    return bool(row and row.get("seat_turn_records_person") is True)
+
+
 def refused_in_restricted_turn(method: str, request) -> Optional[str]:
     """`"standing_work"` or `"owner_tier"` when an agent key acting in a
     restricted turn may not use this route, else None."""

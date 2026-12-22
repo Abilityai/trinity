@@ -552,24 +552,75 @@ export function validTool(raw) {
   return card
 }
 
+// ent#1756: the workflows card. Its own limit, not the tool card's 4000: the whole
+// card at most 140,000 characters, each change at most 64 KB (the instance's own
+// measure, UTF-8). Anything it cannot show is the line below, never silence.
+export const WORKFLOWS_CARD_MAX = 140000
+export const WORKFLOW_CHANGE_MAX = 64 * 1024
+export const MAX_WORKFLOW_CHANGES = 5
+export const WORKFLOW_KINDS = Object.freeze(['create', 'update', 'pause', 'resume', 'archive', 'restore'])
+export const UNSHOWN_LINE = 'The assistant proposed a change too large or malformed to show here, so nothing was done. Ask it to split the change.'
+const UNSHOWN = Object.freeze({ action: 'unshown', what: 'workflows' })
+const SET_KEYS = ['name', 'schedule', 'starters', 'stations_replace', 'stations_add', 'stations_remove']
+const plainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+const utf8Size = (v) => new TextEncoder().encode(JSON.stringify(v)).length
+
+function validWorkflowChange(c) {
+  if (!plainObject(c) || !WORKFLOW_KINDS.includes(c.kind)) return null
+  const allowed = { create: ['kind', 'definition'], update: ['kind', 'workflow', 'name', 'read_version', 'set'] }[c.kind] || ['kind', 'workflow', 'name']
+  if (Object.keys(c).some((k) => !allowed.includes(k))) return null
+  if (c.kind === 'create') {
+    const d = c.definition
+    if (!plainObject(d) || !Array.isArray(d.stations) || d.stations.length === 0) return null
+  } else {
+    if (typeof c.workflow !== 'string' || !c.workflow || c.workflow.length > 80) return null
+    if (c.name !== undefined && typeof c.name !== 'string') return null
+  }
+  if (c.kind === 'update') {
+    if (!Number.isInteger(c.read_version) || c.read_version < 1) return null
+    const s = c.set
+    if (!plainObject(s) || Object.keys(s).length === 0 || Object.keys(s).some((k) => !SET_KEYS.includes(k))) return null
+    if (s.name !== undefined && (typeof s.name !== 'string' || !s.name.trim())) return null
+    if (s.schedule !== undefined && s.schedule !== null && !plainObject(s.schedule)) return null
+    if (s.starters !== undefined && !Array.isArray(s.starters)) return null
+    for (const k of ['stations_replace', 'stations_add', 'stations_remove']) if (s[k] !== undefined && !Array.isArray(s[k])) return null
+    if ((s.stations_replace || []).some((r) => !plainObject(r) || typeof r.key !== 'string' || !plainObject(r.station))) return null
+    if ((s.stations_add || []).some((r) => !plainObject(r) || (r.after_key !== null && typeof r.after_key !== 'string') || !plainObject(r.station))) return null
+    if ((s.stations_remove || []).some((k) => typeof k !== 'string')) return null
+  }
+  let size
+  try {
+    size = utf8Size(c)
+  } catch {
+    return null
+  }
+  return size <= WORKFLOW_CHANGE_MAX ? JSON.parse(JSON.stringify(c)) : null
+}
+
+/** One to five workflow changes, each checked; a card that fails is `unshown`, never dropped. */
+export function validWorkflows(raw) {
+  if (!plainObject(raw) || raw.action !== 'workflows' || Object.keys(raw).some((k) => !['action', 'changes'].includes(k))) return { ...UNSHOWN }
+  const list = raw.changes
+  if (!Array.isArray(list) || list.length < 1 || list.length > MAX_WORKFLOW_CHANGES) return { ...UNSHOWN }
+  let size
+  try {
+    size = JSON.stringify(list).length
+  } catch {
+    return { ...UNSHOWN }
+  }
+  if (size > WORKFLOWS_CARD_MAX) return { ...UNSHOWN }
+  const changes = list.map(validWorkflowChange)
+  return changes.every(Boolean) ? { action: 'workflows', changes } : { ...UNSHOWN }
+}
+
 // A change the instance asks the person to confirm is not always one that
 // cannot be taken back: only reading runs without a click. These are the ones
 // that cannot (the instance holds the same list).
 const IRREVERSIBLE = /^(delete_|remove_|teardown_|revoke_|clear_|reset_|withdraw_|close_)|^(rename_agent|deploy_system|apply_system|restart_system|unassign_skill_set)$/
 export const irreversibleTool = (card) => card?.action === 'tool' && IRREVERSIBLE.test(card.tool || '')
 
-/**
- * A link Trinity's side supplied, if it is a plain web address; '' otherwise.
- * Nothing else (a `javascript:` or `data:` address) is ever put in an href or opened.
- */
-export function webLink(raw) {
-  try {
-    const url = new URL(String(raw || ''))
-    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : ''
-  } catch {
-    return ''
-  }
-}
+// The web-address rule lives in `utils/webLink.js`; re-exported for this module's importers.
+export { webLink } from './webLink'
 
 /** `delete_agent` as words, and each argument as the person would read it. */
 export function toolWords(card) {
@@ -583,14 +634,17 @@ export function toolWords(card) {
 
 /**
  * The cards of one reply. `raw` is what the gateway sent; every entry is
- * checked here and anything that does not pass is dropped, silently.
+ * checked here. A tool or workflows card that does not pass becomes one visible
+ * line (`unshown`, ent#1756); anything else that does not pass is dropped.
  */
 export function acceptCards(raw, fleet) {
   const cards = []
   for (const item of Array.isArray(raw) ? raw : []) {
     let card = null
     if (item?.action === 'build') card = validBuild(item)
-    else if (item?.action === 'tool') card = validTool(item)
+    else if (item?.action === 'tool') card = validTool(item) || { action: 'unshown', what: 'tool' }
+    // ent#1756: one card for one to five workflow changes; one that cannot be shown is a visible line.
+    else if (item?.action === 'workflows') card = validWorkflows(item)
     else if (item?.action === 'job') card = validJob(item)
     else if (item?.action === 'run') card = validRun(item, fleet)
     else if (item?.action === 'choice') card = validChoice(item)
@@ -691,6 +745,23 @@ function delivery(args, agent, { update = false } = {}) {
   return cleared ? ' Its results are no longer delivered to a Workspace chat.' : ''
 }
 
+const wfName = (n) => (typeof n === 'string' && n.trim() ? ` “${n.trim().slice(0, 120)}”` : '')
+
+const WF_VERB = Object.freeze({ update: 'change', pause: 'switch off', resume: 'switch on', archive: 'archive', restore: 'restore' })
+const clip = (n) => (typeof n === 'string' && n.trim() ? n.trim().slice(0, 120) : '')
+
+/**
+ * ent#1756: the workflows card's label. A create by the name it saves; every
+ * other kind by the name `read[i]` read from the instance, and plain words
+ * until it is read: never a name only the model supplied (Must 4).
+ */
+export function workflowsLabel(card, read = []) {
+  const parts = (card.changes || []).map((c, i) => (c.kind === 'create'
+    ? clip(c.definition?.name) || 'a new workflow'
+    : `${WF_VERB[c.kind] || 'change'} ${clip(read[i]) || 'a workflow'}`))
+  return `Workflows: ${parts.length ? parts.join(', ') : 'changes'}`
+}
+
 // Tools the page has its own words for. `sentence` is what happens; `button` names it.
 const TOOL_COPY = Object.freeze({
   chat_with_agent: (a, { firstSession, fills, fleet }) => (fills
@@ -732,6 +803,26 @@ const TOOL_COPY = Object.freeze({
   start_agent: (a, { fleet }) => ({ sentence: `Starts ${who(a.name, fleet)}.`, button: 'Start it' }),
   stop_agent: (a, { fleet }) => ({ sentence: `Stops ${who(a.name, fleet)}. It can be started again.`, button: 'Stop it' }),
   delete_agent: (a, { fleet }) => ({ sentence: `Deletes ${who(a.name, fleet)} from this instance. This cannot be undone.`, button: 'Delete it' }),
+  // ent#1756: every workflow tool in the page's words. The panel proposes saves on the workflows
+  // card; these are the backstop so no workflow tool ever reads as its own name. A run-time
+  // tool says "a workflow": `name` is not its parameter, so it could only be the model's text;
+  // the exact arguments sit behind the tool card's Details line.
+  declare_workflow: (a) => ({ sentence: `Saves a new workflow${wfName(a.definition?.name || a.name)}, as you.`, button: 'Save it' }),
+  save_workflow_version: (a) => ({ sentence: `Saves a new version of the workflow${wfName(a.definition?.name || a.name)}, as you.`, button: 'Save it' }),
+  start_workflow_run: () => ({ sentence: 'Starts a run of a workflow now, as you.', button: 'Start a run' }),
+  pause_workflow: (a) => ({ sentence: `Switches off the workflow${wfName(a.name)}: no new run starts until it is switched on again.`, button: 'Switch it off' }),
+  resume_workflow: (a) => ({ sentence: `Switches on the workflow${wfName(a.name)}: runs start again.`, button: 'Switch it on' }),
+  archive_workflow: (a) => ({ sentence: `Archives the workflow${wfName(a.name)}: its schedule stops and no run starts. Every run and version is kept; restored, it comes back switched off.`, button: 'Archive it' }),
+  restore_workflow: (a) => ({ sentence: `Restores the workflow${wfName(a.name)}. It comes back switched off.`, button: 'Restore it' }),
+  cancel_workflow_run: () => ({ sentence: 'Cancels a run of a workflow. Steps already done stay done.', button: 'Cancel the run' }),
+  retry_workflow_step: () => ({ sentence: 'Runs a failed step of a workflow again. It may already have done something: run it again only if that is safe.', button: 'Run the step again' }),
+  approve_workflow_step: () => ({ sentence: 'Says yes to a step of a workflow waiting for approval, as you.', button: 'Approve' }),
+  reject_workflow_step: () => ({ sentence: 'Says no to a step of a workflow waiting for approval. The run ends for good.', button: 'Reject' }),
+  set_workflow_limits: () => ({ sentence: 'Changes how many runs of a workflow may be open at once and start in an hour.', button: 'Change the limits' }),
+  approve_workflow_station: () => ({ sentence: 'Agrees, as the agent\'s owner, that a workflow may run this step on your agent.', button: 'Agree' }),
+  reject_workflow_station: () => ({ sentence: 'Refuses, as the agent\'s owner, to let a workflow run this step on your agent: that version cannot run.', button: 'Refuse' }),
+  withdraw_workflow_station: () => ({ sentence: 'Withdraws your agreement for a step on your agent: that version stops at its next step; a step already running finishes.', button: 'Withdraw' }),
+  record_workflow_step_output: () => ({ sentence: 'Records what a step of a workflow handed on, as you.', button: 'Record it' }),
 })
 
 /** What a tool card says will happen, and what its button says. Never the tool's parameters. */
@@ -756,6 +847,8 @@ export function cardLabel(card, fleet, { firstSession = false } = {}) {
   if (card.action === 'feedback') return `Send ${feedbackKind(card).toLowerCase()}: ${card.summary}`
   if (card.action === 'build') return `Build "${card.design.title}"`
   if (card.action === 'upgrade') return 'Subscribe to Trinity Pro'
+  if (card.action === 'unshown') return UNSHOWN_LINE
+  if (card.action === 'workflows') return workflowsLabel(card)
   if (card.action === 'local-move') return 'Bring in the agents you run in Claude Code'
   if (card.action === 'private-access') return PRIVATE_LABEL
   if (claudeCard(card)) return 'Connect Claude'
@@ -783,6 +876,9 @@ export function cardNote(card, { firstSession = false, fleet = [], brain = null,
   if (card.action === 'feedback') return 'Goes to the people who make Trinity, with the page you are on and your Trinity version. Nothing else is attached.'
   if (card.action === 'build') return 'Creates these agents on this instance, as you. Nothing is switched on.'
   if (card.action === 'tool') return toolCopy(card, { firstSession, fleet }).sentence
+  // ent#1756: the workflows card says its own; nothing to add under a line that could not be shown.
+  if (card.action === 'workflows') return 'Nothing is saved until you press the button. Each save is a new version, as you.'
+  if (card.action === 'unshown') return ''
   if (claudeCard(card)) {
     return 'The assistant cannot see what you paste. It is saved on this instance as its Claude credential, and the assistant is only told whether it was saved.'
   }

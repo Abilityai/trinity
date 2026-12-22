@@ -11,9 +11,9 @@
  *   main loop · boot
  */
 import * as THREE from './vendor/three.module.js';
-import { createAmbient } from './ambient-mode.js?v=2026-12-14';
-import { createView, showAgentName, VIEW } from './orb-view.js?v=2026-12-14';
-import { createPanels } from './orb-panels.js?v=2026-12-14';
+import { createAmbient } from './ambient-mode.js?v=2026-12-22';
+import { createView, showAgentName, VIEW } from './orb-view.js?v=2026-12-22';
+import { createPanels } from './orb-panels.js?v=2026-12-22';
 
 /* ============================ ambient mode — exit seam (trinity-enterprise#1302) ============================ */
 /* Registered FIRST, in the capture phase, so that the click / key / scroll that leaves
@@ -485,7 +485,7 @@ function surfaceTension(i){
   // fly to the midpoint so both poles are in view, and hold still
   const mid=pa.clone().add(pb).multiplyScalar(0.5);
   focusDir(mid,235); lastZoom=performance.now()/1000;
-  $('tenPair').innerHTML=`<span class="tn">${A.title}</span><span class="tx">⟷</span><span class="tn">${B.title}</span>`;
+  $('tenPair').innerHTML=`<span class="tn">${_esc(A.title)}</span><span class="tx">⟷</span><span class="tn">${_esc(B.title)}</span>`;
   $('tenBody').textContent=`A productive contradiction (similarity strength ${t.strength}). These two notes are highly related yet pull toward opposing conclusions — the kind of seam worth synthesising rather than collapsing.`
     + (t.demo?'  (demo seam — the live graph currently has 0 detected tensions.)':'');
   $('tensionBox').classList.add('show');
@@ -668,6 +668,8 @@ const $=id=>document.getElementById(id);
 /* render a note's markdown + [[wikilinks]] into an element; wikilinks jump if loaded */
 const _escHtml=s=>s.replace(/[&<>]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[m]));
 const _escAttr=s=>s.replace(/"/g,'&quot;').replace(/</g,'&lt;');
+// any value from the export (string, number, null) as literal text, for element content and quoted attributes
+const _esc=v=>String(v==null?'':v).replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 function renderNoteInto(el, md){
   if(!md){ el.innerHTML='<span style="opacity:.5">— no body text —</span>'; return; }
   // [[Target]] and [[Target|alias]] -> anchors (done before markdown so the parser leaves them alone)
@@ -711,7 +713,7 @@ function showInspector(i){
   const box=$('inspConns');
   box.innerHTML = cs.length? cs.map(c=>{
     const ti=idIndex.get(c.id); const t=NODES[ti]; if(!t) return '';
-    return `<div class="conn" data-node="${ti}"><span class="et">${c.type}</span><span>${t.title}</span></div>`;
+    return `<div class="conn" data-node="${ti}"><span class="et">${_esc(c.type)}</span><span>${_esc(t.title)}</span></div>`;
   }).join('') : '<div class="conn" style="opacity:.5">— none in the sampled view —</div>';
   box.querySelectorAll('[data-node]').forEach(d=>d.onclick=()=>focusNode(+d.getAttribute('data-node')));
   const ia=$('inspActions'); if(ia) ia.style.display = ACTIONS.enabled ? '' : 'none';   // connect needs the backend
@@ -907,12 +909,12 @@ function renderBriefing(data){
     <div class="bgrp">
       <div class="bh">◇ live pulse</div>
       <div class="pulse">
-        <div class="pmain"><span class="pdot"></span>${act[0]?act[0].kind:'idle'}</div>
-        <div class="psub">${act[0]?('last activity · '+act[0].ago):'no recent runs'}</div>
+        <div class="pmain"><span class="pdot"></span>${act[0]?_esc(act[0].kind):'idle'}</div>
+        <div class="psub">${act[0]?('last activity · '+_esc(act[0].ago)):'no recent runs'}</div>
       </div>
       <div class="feed">${act.slice(0,6).map(a=>
-        `<div class="frow"><span class="fk fk-${a.state}">${a.kind}</span>`+
-        `<span class="fl">${a.label}</span><span class="fa">${a.ago}</span></div>`).join('')}</div>
+        `<div class="frow"><span class="fk fk-${_esc(a.state)}">${_esc(a.kind)}</span>`+
+        `<span class="fl">${_esc(a.label)}</span><span class="fa">${_esc(a.ago)}</span></div>`).join('')}</div>
     </div>`;
 
   // Panel 2 — health
@@ -920,18 +922,18 @@ function renderBriefing(data){
     <div class="bgrp">
       <div class="bh">▦ health</div>
       <div class="chips">${cards.map(c=>
-        `<div class="mchip"><div class="mv">${fmt(c.value)}</div><div class="ml">${c.label}</div></div>`).join('')}</div>
+        `<div class="mchip"><div class="mv">${_esc(fmt(c.value))}</div><div class="ml">${_esc(c.label)}</div></div>`).join('')}</div>
       <div class="lcbar" title="lifecycle phases">
-        <span style="flex:${ph.reflective||1}" class="lc lc-r"></span>
-        <span style="flex:${ph.crystallizing||1}" class="lc lc-c"></span>
+        <span style="flex:${+ph.reflective||1}" class="lc lc-r"></span>
+        <span style="flex:${+ph.crystallizing||1}" class="lc lc-c"></span>
         <span style="flex:${Math.max(ph.generative||0,0.5)}" class="lc lc-g"></span>
       </div>
       <div class="lclegend">
         <span><i class="d lc-r"></i>refl ${pct(ph.reflective)}%</span>
-        <span><i class="d lc-c"></i>cryst ${pct(ph.crystallizing)}% <b>(${fmt(m.bottleneck||0)})</b></span>
-        <span><i class="d lc-g"></i>gen ${ph.generative||0}</span>
+        <span><i class="d lc-c"></i>cryst ${pct(ph.crystallizing)}% <b>(${_esc(fmt(m.bottleneck||0))})</b></span>
+        <span><i class="d lc-g"></i>gen ${_esc(ph.generative||0)}</span>
       </div>
-      <div class="callout">⚠ <b>${fmt(m.bottleneck||0)}</b> to synthesize · ✦ <b>${m.learned_7d!=null?m.learned_7d:'—'}</b> new/7d</div>
+      <div class="callout">⚠ <b>${_esc(fmt(m.bottleneck||0))}</b> to synthesize · ✦ <b>${m.learned_7d!=null?_esc(m.learned_7d):'—'}</b> new/7d</div>
     </div>`;
 
   // Panel 3 — converged conclusions + tensions + hubs (navigate / review). Scrolls.
@@ -940,7 +942,7 @@ function renderBriefing(data){
       <div class="bh bh-toggle" data-toggle="converged"><span class="caret">▾</span> ⬡ converged thinking <span class="cnt">${conv.length}</span></div>
       <div class="secbody">
         <div class="list" id="convList">${conv.map((c,i)=>
-          `<div class="li" data-conv="${i}"><span class="lidot amber"></span><span class="lit">${c.topic}</span></div>`).join('')}</div>
+          `<div class="li" data-conv="${i}"><span class="lidot amber"></span><span class="lit">${_esc(c.topic)}</span></div>`).join('')}</div>
         <div class="bnote membrane" id="membraneStat"></div>
       </div>
     </div>
@@ -948,14 +950,14 @@ function renderBriefing(data){
       <div class="bh bh-toggle" data-toggle="tensions"><span class="caret">▾</span> ⚡ tensions <span class="cnt">${TENSIONS.length}</span></div>
       <div class="secbody">
         <div class="list">${TENSIONS.map((t,i)=>
-          `<div class="li" data-tension="${i}"><span class="lidot red"></span><span class="lit">${NODES[t.a].title} <span style="opacity:.5">⟷</span> ${NODES[t.b].title}</span></div>`).join('')}</div>
+          `<div class="li" data-tension="${i}"><span class="lidot red"></span><span class="lit">${_esc(NODES[t.a].title)} <span style="opacity:.5">⟷</span> ${_esc(NODES[t.b].title)}</span></div>`).join('')}</div>
       </div>
     </div>`:''}
     <div class="bgrp" data-sec="hubs">
       <div class="bh bh-toggle" data-toggle="hubs"><span class="caret">▾</span> ★ hubs <span class="cnt">${HUBS.length}</span></div>
       <div class="secbody">
         <div class="list">${HUBS.map(h=>
-          `<div class="li" data-node="${h.i}"><span class="lidot blue"></span><span class="lit">${h.nd.title}</span><span class="lideg">${h.nd.degree}</span></div>`).join('')}</div>
+          `<div class="li" data-node="${h.i}"><span class="lidot blue"></span><span class="lit">${_esc(h.nd.title)}</span><span class="lideg">${_esc(h.nd.degree)}</span></div>`).join('')}</div>
       </div>
     </div>`;
 
@@ -1442,7 +1444,7 @@ function renderScopePanel(){
     const cls='scoperow'+(s.parent?' child':'')+(s.kind==='reference'?' ref':'');
     const tag = s.family ? '<span class="cnt">shelf</span>'
               : (()=>{ const c=_scopeCount(s.token); return `<span class="cnt">${c||'·'}</span>`; })();
-    return `<label class="${cls}"><input type="checkbox" data-token="${s.token}" data-parent="${s.parent||''}"${on?' checked':''}>${s.label}${tag}</label>`;
+    return `<label class="${cls}"><input type="checkbox" data-token="${_esc(s.token)}" data-parent="${_esc(s.parent||'')}"${on?' checked':''}>${_esc(s.label)}${tag}</label>`;
   };
   const sec=(title,items)=> items.length ? `<div class="scopegrp">${title}</div>`+items.map(row).join('') : '';
   l.innerHTML = sec('core', core)+sec('cognitive', cog)+sec('books', books)+sec('reference', ref);

@@ -86,6 +86,7 @@ MANIFEST_KEY_RE = re.compile(r"^[a-z0-9]([a-z0-9_.-]*[a-z0-9_.])?\Z")
 _KNOWN_AGENT_KEYS = frozenset({
     "template", "resources", "folders", "schedules", "tags",
     "kind",  # trinity-enterprise#704
+    "runtime", "runtime_model",  # trinity-enterprise#1383
     "skills", "skill_sets", "grants", "gates",  # trinity-enterprise#1030
     "seat", "person_seats",  # trinity-enterprise#1030 CP4
     "deploy",  # trinity-enterprise#1030 CP5
@@ -99,6 +100,7 @@ _KNOWN_AGENT_KEYS = frozenset({
 _UNLISTED_AGENT_KEYS = frozenset({"skills", "skill_sets", "grants", "gates",
                                   "seat", "person_seats", "deploy",
                                   "credentials",  # trinity-enterprise#1109
+                                  "runtime", "runtime_model",  # trinity-enterprise#1383
                                   "run_limits"})  # trinity-enterprise#1512
 
 # trinity-enterprise#1030 CP5 (T6 = A): nothing platform-side records a
@@ -112,7 +114,8 @@ DECLARED_ONLY_EXPORT_HEADER = ("# unobserved: declared-only members (deploy: fal
 # and `folders` / explicit `permissions` are refused outright.
 _DECLARED_ONLY_IGNORED_KEYS = ("skills", "skill_sets", "grants", "gates", "seat",
                                "person_seats", "schedules", "tags", "resources", "kind",
-                               "run_limits")  # trinity-enterprise#1512
+                               "run_limits",  # trinity-enterprise#1512
+                               "runtime", "runtime_model")  # trinity-enterprise#1383
 
 # trinity-enterprise#1030 CP3: the fields one `gates:` entry may carry — the
 # gate map's own write request (`SkillGateSetRequest`).
@@ -171,6 +174,31 @@ def _load_manifest_yaml(yaml_str: str):
         max_expanded_nodes=MANIFEST_MAX_EXPANDED_NODES,
         error_cls=ManifestError,
     )
+
+
+def _parse_member_text(agent_name, key: str, value) -> Optional[str]:
+    """A member key that is one short line of text, or absent."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip() or len(value) > 200:
+        raise ValueError(f"Agent '{agent_name}' {key} must be a non-empty text value")
+    return value.strip()
+
+
+def _parse_member_runtime(agent_name, value) -> Optional[str]:
+    """trinity-enterprise#1383: `runtime: opencode`. Refused by name here, so a
+    typo fails the manifest and not the third member of a half-built system."""
+    from services import runtime_catalog
+
+    text = _parse_member_text(agent_name, "runtime", value)
+    if text is None:
+        return None
+    runtime = runtime_catalog.canonical(text)
+    if runtime is None:
+        raise ValueError(
+            f"Agent '{agent_name}' runtime {text!r} is not a runtime this instance knows. "
+            f"Supported runtimes: {', '.join(runtime_catalog.RUNTIME_IDS)}.")
+    return runtime
 
 
 def _parse_gates(agent_name, value) -> Optional[Dict[str, Dict[str, Any]]]:
@@ -261,18 +289,21 @@ def parse_manifest(yaml_str: str) -> SystemManifest:
         if not isinstance(credentials, list):
             credentials = None  # the legacy map form: unknown, warned, dropped (above)
         if credentials is not None:
-            # trinity-enterprise#1109: names only, each one a variable a
-            # credential ask may fill (so a value pasted here is refused by
-            # shape, and a reserved name by policy).
+            # trinity-enterprise#1109: names only, each one a variable the
+            # platform can set in an agent (so a value pasted here is refused
+            # by shape, and a name the platform writes by policy). The list is
+            # read, never written from: a name the owner sets rather than a
+            # credential ask is listed like any other.
             from services import credential_ask_policy
             for position, entry in enumerate(credentials, start=1):
                 problem = credential_ask_policy.credential_name_problem(entry)
                 if problem is not None:
                     # Named by POSITION, never echoed: a value pasted where a
                     # name belongs would otherwise come back in the error.
+                    words = credential_ask_policy.fill_refusal_message(problem)
                     raise ValueError(
                         f"Agent '{agent_name}' credentials: entry {position} is not a variable "
-                        f"name the platform can set ({problem})")
+                        f"name the platform can set ({problem}): {words[0].lower()}{words[1:]}")
 
         # trinity-enterprise#1512: refused by name (field and bounds), the
         # same bounds the guardrails route enforces.
@@ -287,6 +318,8 @@ def parse_manifest(yaml_str: str) -> SystemManifest:
             schedules=agent_config.get("schedules"),
             tags=agent_config.get("tags"),  # ORG-001 Phase 4
             kind=agent_config.get("kind"),  # trinity-enterprise#704
+            runtime=_parse_member_runtime(agent_name, agent_config.get("runtime")),  # ent#1383
+            runtime_model=_parse_member_text(agent_name, "runtime_model", agent_config.get("runtime_model")),
             skills=agent_config.get("skills"),  # trinity-enterprise#1030
             skill_sets=agent_config.get("skill_sets"),
             grants=agent_config.get("grants"),  # trinity-enterprise#1030 CP2
@@ -563,7 +596,7 @@ async def _preview_member_names(
     """#4889: each member name as the real create will see it. A refused name
     is appended to `preview_failed` with create's own sentence; a deleted
     agent's name the caller will take back is returned as a warning."""
-    from services.agent_service import name_claims
+    from services.agent_service import crud, name_claims
 
     warnings: List[str] = []
     for short_name, final_name in agent_names.items():
@@ -586,6 +619,27 @@ async def _preview_member_names(
                 reason=claim.message, status_code=409))
         elif claim.reusable:
             warnings.append(f"{final_name}: {claim.message}")
+        else:
+            # #4918: create refuses a leftover volume through this function
+            # (#1667, #4889), as apply's snapshot already asks. A reused
+            # deleted name is not probed: its volumes move to the archive
+            # name before create looks.
+            try:
+                refusal = await crud.create_volume_refusal(final_name)
+            except Exception as e:  # noqa: BLE001 — unknown is never "free"
+                logger.warning("[#4918] volume check for %s failed: %s", final_name, e)
+                preview_failed.append(SystemDeployFailure(
+                    name=final_name, short_name=short_name,
+                    template=manifest.agents[short_name].template or "",
+                    reason=("Could not check whether the name has a leftover data volume "
+                            f"({type(e).__name__} — details in backend logs). Retry."),
+                    status_code=503))
+                continue
+            if refusal is not None:
+                preview_failed.append(SystemDeployFailure(
+                    name=final_name, short_name=short_name,
+                    template=manifest.agents[short_name].template or "",
+                    reason=refusal.detail, status_code=409))
     return warnings
 
 
@@ -1500,6 +1554,30 @@ def _export_resources(name: str, label_resources: Optional[Dict]) -> Optional[Di
     return merged or None
 
 
+def _export_runtime(agent: Dict) -> Dict[str, str]:
+    """A member's `runtime` / `runtime_model`, when a redeploy without them
+    would not get the same agent (trinity-enterprise#1383). A Claude Code member
+    on an install whose default is Claude Code writes neither, so its export
+    reads as it always has. Raises on what it cannot know: a runtime new to this
+    build, a member with no container (its row says Claude Code whatever it ran
+    on), a model that could not be read."""
+    from services import runtime_catalog
+    from services.docker_service import read_runtime_model
+
+    if agent.get("needs_start"):
+        raise LookupError("no container")
+    label = agent.get("runtime")
+    if not label:
+        return {}  # the caller's row names none: nothing to say
+    runtime = runtime_catalog.canonical(label)
+    if runtime is None:
+        raise ValueError("unknown runtime label")
+    if runtime == runtime_catalog.get_default_runtime() == runtime_catalog.FALLBACK_RUNTIME:
+        return {}
+    model = read_runtime_model(agent["name"], strict=True)
+    return {"runtime": runtime, **({"runtime_model": model} if model else {})}
+
+
 def export_manifest(system_name: str, agents: List[Dict], *,
                     naming: Optional[str] = None,
                     viewer: Optional[User] = None) -> str:
@@ -1614,6 +1692,13 @@ def export_manifest(system_name: str, agents: List[Dict], *,
         except Exception as e:
             logger.warning(f"Failed to get the resources of {full_name}: {e}")
             unobserved_reads.append(f"resources of {full_name}")
+
+        # trinity-enterprise#1383: what the member runs on. Create-only on apply.
+        try:
+            config.update(_export_runtime(agent))
+        except Exception as e:
+            logger.warning(f"Failed to get the runtime of {full_name}: {type(e).__name__}")
+            unobserved_reads.append(f"runtime of {full_name}")
 
         readable = _export_readable(viewer, full_name)
         withheld.extend(f"{group} of {full_name}" for group, ok in readable.items() if not ok)
@@ -2675,6 +2760,9 @@ async def deploy_manifest(
                     # trinity-enterprise#704: a composed fleet declares per member
                     # whether it is an agent or a deployment of a codebase.
                     kind=config.kind,
+                    # trinity-enterprise#1383: the member's runtime, when declared.
+                    runtime=config.runtime,
+                    runtime_model=config.runtime_model,
                     run_limits=config.run_limits,  # trinity-enterprise#1512
                 )
 
@@ -3797,6 +3885,9 @@ APPLY_FIELD_CLASSIFICATION: Dict[str, Tuple[str, str]] = {
     "SystemAgentConfig.schedules": ("reconciled", "matched by name; see schedule.*"),
     "SystemAgentConfig.tags": ("reconciled", "added, never replaced"),
     "SystemAgentConfig.kind": ("create-only", "nothing readable stores it"),
+    "SystemAgentConfig.runtime": ("create-only", "the container's runtime is fixed at create; "
+                                  "the template's own runtime block wins over it"),
+    "SystemAgentConfig.runtime_model": ("create-only", "the model the container is created with"),
     "SystemAgentConfig.skills": ("reconciled", "library skills assigned when missing; extras reported"),
     "SystemAgentConfig.skill_sets": ("reconciled", "skill sets assigned when missing; extras reported"),
     "SystemAgentConfig.grants": ("reconciled", "capabilities granted when missing, by an admin in a "
@@ -4834,6 +4925,8 @@ def _member_agent_config(name: str, cfg: SystemAgentConfig,
         template=cfg.template,
         resources=dict(cfg.resources) if cfg.resources else dict(default_resources),
         kind=cfg.kind,
+        runtime=cfg.runtime,
+        runtime_model=cfg.runtime_model,
         run_limits=cfg.run_limits,  # trinity-enterprise#1512
     )
 

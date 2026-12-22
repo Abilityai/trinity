@@ -124,7 +124,8 @@ def test_the_community_floor_is_not_enforced_as_a_clamp(cfg):
     ("yes", False), ("1", False), ("", False),
 ])
 @pytest.mark.parametrize("key", ["ssh_access_enabled",
-                                 "apply_unassign_on_failed_gate"])  # trinity-enterprise#1068
+                                 "apply_unassign_on_failed_gate",  # trinity-enterprise#1068
+                                 "opencode_core_tool_list"])  # trinity-enterprise#1859
 def test_bool_settings_are_validated(cfg, key, value, ok):
     if ok:
         assert cfg.validate_ops_setting(key, value) in ("true", "false")
