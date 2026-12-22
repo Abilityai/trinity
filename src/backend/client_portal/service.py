@@ -193,6 +193,11 @@ PORTAL_FAILURE_CATEGORIES = (
     # Not retryable: resending meets the same refusal. A request that WAS put up
     # for approval is not a failure at all — the turn answers with the notice.
     "gated",
+    # trinity-enterprise#1865 — a managed model source refused the call (the
+    # included models' credit limit, a dollar guard). The sentence is the one
+    # written for the owner: why, when it comes back, what to do now. Not
+    # retryable: resending is refused the same way until something changes.
+    "model_source_refused",
     "internal",            # anything uncategorised; copy is fixed, never raw
 )
 
@@ -717,6 +722,29 @@ def _usage_limit_detail(agent_name: str, subscription_ids=None) -> str:
         logger.debug("[#2638] could not resolve a reset time for %s", agent_name,
                      exc_info=True)
         return fallback
+
+
+_MODEL_SOURCE_REFUSAL_FALLBACK = (
+    "This agent's model source refused the message, so sending it again won't "
+    "help until its owner changes that."
+)
+
+
+def _model_source_refusal_detail(result) -> str:
+    """The refusal's own sentence (trinity-enterprise#1865), without the
+    `[model_source_refused]` tag or the agent's "Model source refused the call
+    (...):" prefix. Fixed words when there is none. Never raises."""
+    try:
+        from services.model_source_provider import parse_refusal, refusal_sentence
+
+        text = refusal_sentence(getattr(result, "error", None) or "")
+        parsed = parse_refusal(text)
+        if parsed is not None:
+            text = str(parsed.get("message") or "")
+        text = text.strip()[:500]
+        return text or _MODEL_SOURCE_REFUSAL_FALLBACK
+    except Exception:  # noqa: BLE001 — a nicer sentence is never worth a 500
+        return _MODEL_SOURCE_REFUSAL_FALLBACK
 
 
 def _turn_failed_detail(availability: str) -> str:
@@ -3658,6 +3686,16 @@ async def portal_chat(agent_name: str, message: str, email: str,
         # The substring tests stay as the fallback for a None code, so this is
         # additive — nothing that classified before stops classifying now.
         code = _error_code_name(result)
+        # trinity-enterprise#1865: a managed model source refused the call. Its
+        # sentence is written for the owner and says why and when it comes
+        # back; the generic arm below replaced it with "couldn't respond —
+        # try again", which is the one thing that cannot work. Before the model
+        # arms: a refusal is not the chosen model's fault.
+        if code == "MODEL_SOURCE_REFUSED":
+            raise ClientPortalError(
+                502, _model_source_refusal_detail(result),
+                category="model_source_refused", retryable=False,
+            )
         # #3012: the runtime refused the model. When the client picked it, the
         # generic branch below answers `invalid_model` and self-heals the stored
         # choice. When the agent's own default is the problem, only an operator
