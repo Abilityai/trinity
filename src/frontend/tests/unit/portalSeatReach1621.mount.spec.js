@@ -8,7 +8,7 @@
  * (anyone else, or a value the server could not read). Only true and false
  * render; null and an absent field render nothing, so a fault makes no claim.
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, shallowMount, flushPromises } from '@vue/test-utils'
 import { setActivePinia, createPinia } from 'pinia'
 import { createRouter, createMemoryHistory } from 'vue-router'
@@ -33,6 +33,8 @@ vi.mock('axios', () => {
 
 import PortalAgentReach from '@/components/portal/PortalAgentReach.vue'
 import PortalAgentDetails from '@/components/portal/PortalAgentDetails.vue'
+import PortalMessageAttachments from '@/components/portal/PortalMessageAttachments.vue'
+import { _resetThumbnails } from '@/components/portal/portalMessageAttachments'
 import { portalHttp, useClientPortalStore } from '@/stores/clientPortal'
 import { clearPortalAgentPageCache } from '@/composables/usePortalAgentPage'
 
@@ -181,6 +183,88 @@ describe('the next person in the same tab never sees the previous one\'s', () =>
     await flushPromises()
     expect(shown(b)).toBe(null)
     expect(store.fetchAgentPage).toHaveBeenCalledTimes(1)
+  })
+
+  // The conversation's two: a picture kept by agent and file name, and the files
+  // sent to an agent that would go along into a room.
+  const EVERY_WAY = [...WAYS_OUT, ['another account taken over from a second tab', () => store.dropPersonViews({ reload: true })]]
+
+  describe('in the conversation', () => {
+    const IMG = { filename: 'photo.png', mime_type: 'image/png' }
+    const realUrl = { create: URL.createObjectURL, revoke: URL.revokeObjectURL }
+    beforeEach(() => {
+      _resetThumbnails()
+      URL.createObjectURL = vi.fn((blob) => `blob:${blob.who}`)
+      URL.revokeObjectURL = vi.fn()
+    })
+    afterEach(() => { URL.createObjectURL = realUrl.create; URL.revokeObjectURL = realUrl.revoke })
+
+    const message = (loadBlob) => mount(PortalMessageAttachments, {
+      props: { attachments: [IMG], agentName: 'scout', loadBlob },
+    })
+    const picture = (w) => w.find('img').attributes('src')
+
+    it.each(EVERY_WAY)("%s: the same file name shows the new person's own picture", async (_way, leave) => {
+      const a = message(async () => ({ who: 'A' }))
+      await flushPromises()
+      expect(picture(a)).toBe('blob:A')
+      a.unmount()
+      await leave()
+      const ownRead = vi.fn(async () => ({ who: 'B' }))
+      const b = message(ownRead)
+      await flushPromises()
+      expect(picture(b)).toBe('blob:B')
+      expect(ownRead).toHaveBeenCalledTimes(1)
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:A')
+    })
+
+    it("the first person's failed read does not forget the next one's picture", async () => {
+      let fail
+      const a = message(() => new Promise((_resolve, reject) => { fail = reject }))
+      await flushPromises()
+      a.unmount()
+      store.signOut()
+      const b = message(async () => ({ who: 'B' }))
+      await flushPromises()
+      fail(new Error('401'))
+      await flushPromises()
+      const again = vi.fn(async () => ({ who: 'B2' }))
+      const reopened = message(again)
+      await flushPromises()
+      expect(picture(b)).toBe('blob:B')
+      expect(picture(reopened)).toBe('blob:B')
+      expect(again).not.toHaveBeenCalled()
+    })
+
+    it.each(EVERY_WAY)('%s: no waiting file goes into a room for the next person', async (_way, leave) => {
+      store.noteUploadForCarry('scout', new File(['a'], 'of-person-a.pdf'))
+      expect(store.carryableUploadsFor('scout')).toHaveLength(1)
+      await leave()
+      expect(store.carryableUploadsFor('scout')).toEqual([])
+    })
+
+    it('an upload that finishes after the sign-out waits for nobody', async () => {
+      let done
+      portalHttp.post.mockReturnValueOnce(new Promise((resolve) => { done = resolve }))
+      const upload = store.uploadDocument('scout', new File(['a'], 'of-person-a.pdf'))
+      store.signOut()
+      done({ data: { ok: true } })
+      await upload
+      expect(store.carryableUploadsFor('scout')).toEqual([])
+    })
+
+    it('the same person still keeps both', async () => {
+      message(async () => ({ who: 'A' }))
+      await flushPromises()
+      const again = vi.fn()
+      const w = message(again)
+      await flushPromises()
+      expect(picture(w)).toBe('blob:A')
+      expect(again).not.toHaveBeenCalled()
+      portalHttp.post.mockResolvedValueOnce({ data: { ok: true } })
+      await store.uploadDocument('scout', new File(['a'], 'mine.pdf'))
+      expect(store.carryableUploadsFor('scout')).toHaveLength(1)
+    })
   })
 
   it('a request that answers after the sign-out is dropped', async () => {

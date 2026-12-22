@@ -26,6 +26,7 @@ import { useAuthStore } from './auth'
 const SPA_CLIENT = 'web'
 import { laterInstant, READ_UP_TO_NOW } from '@/utils/readThrough'
 import { joinFresh, markChanged } from '@/utils/inflight'
+import { forgetThumbnails } from '@/components/portal/portalMessageAttachments'
 // A cycle by shape (that store reads this one's `clientEmail`), safe by use:
 // neither side touches the other at module evaluation, only inside actions.
 import { usePortalDraftsStore } from './portalDrafts'
@@ -1238,7 +1239,8 @@ export const useClientPortalStore = defineStore('clientPortal', {
      * Forget everything the agent panel holds for the person reading it: these
      * parts are kept by agent NAME, so the next person to open the same agent in
      * this tab would read them (trinity-enterprise#1621). Each reset also makes
-     * a request still in flight land nowhere.
+     * a request still in flight land nowhere. The conversation's two go with
+     * them: the pictures, and the files that would go along into a room.
      *
      * `reload`: the person changed while the panel is open (another account
      * adopted in place), so what was held is read again as them. A part loads on
@@ -1251,6 +1253,9 @@ export const useClientPortalStore = defineStore('clientPortal', {
         this[`resetAgent${part}`]()
         if (reload && agent) this[`loadAgent${part}`](agent)
       }
+      forgetThumbnails()
+      this.uploadCarryLog = []
+      this.uploadsCarriedAt = {}
     },
 
     /** Drop all report state and invalidate every in-flight report request. */
@@ -2288,13 +2293,15 @@ export const useClientPortalStore = defineStore('clientPortal', {
     async uploadDocument(agentName, file) {
       const form = new FormData()
       form.append('file', file)
+      const person = this.personEpoch
       const { data } = await portalHttp.post(
         `/api/enterprise/client-portal/agents/${agentName}/documents`,
         form,
         { headers: this.authHeader }
       )
       this.noteUploadPending(agentName)
-      this.noteUploadForCarry(agentName, file)
+      // Sent by somebody who has left since: it waits for nobody.
+      if (this.personEpoch === person) this.noteUploadForCarry(agentName, file)
       return data
     },
 

@@ -132,7 +132,9 @@ autonomy, reports) by agent name. `clientPortal.js::dropPersonViews` forgets all
 way out (`signOut`, which `endSession` and a platform login also call), on a client sign-in, and
 when another account's token is adopted from a sibling tab; there an open panel is read again.
 It moves `personEpoch`, which the page cache follows, and an answer still in flight for the
-previous person is dropped.
+previous person is dropped. The conversation's two caches end with it: the attachment pictures
+(`portalMessageAttachments.js::forgetThumbnails`) and the uploads that would go along into a room
+(`uploadCarryLog`).
 
 One call rather than five, because the page is one screen: fetching header,
 stats, asks and work separately renders it in pieces, and a stats call that
