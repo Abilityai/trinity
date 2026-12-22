@@ -37,6 +37,7 @@ Finding 3 discloses an agent's name to a connection that already sees an agent i
 - Changed code proved by breaking it: 29 hand changes in the backend and 15 in the frontend, each turning at least one test red; every file restored from a copy and compared byte for byte. The frontend spec is also red on the base store (12 of 17).
 - The tests drive the real `ActivityService`, `EventBus.publish`, fan-out and replay over an in-memory stream, with client slots built by the two doors' own identity resolvers on a seeded database: 106 backend tests, 19 frontend tests.
 - Pinned guards at the branch head, 369 files in one process: 16,252 passed, 89 failed, 78 setup errors. The 89 failing ids are the same on an untouched copy of the base, none is on the branch only; the 78 setup errors are tests that start the whole app in a subprocess, which stops at an import this host's environment lacks (`opentelemetry.exporter`).
+- After this run, one frontend change was added: the live handler draws a timeline bar only for what the timeline read keeps. A display filter over fields the event already carries, no new data and no new request; 11 more hand changes, all red, and 16 more store tests.
 - Verifier: two independent fresh-context reads (one structural, one security) that were given the diff and the invariants, not the producer's conclusions. Finding 1 was confirmed in the code of the public routes before the fix.
 
 ## Coverage gaps

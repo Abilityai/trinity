@@ -251,6 +251,81 @@ describe('an activity that starts', () => {
   })
 })
 
+// The timeline read asks for six activity types and drops a plain user chat.
+// A bar the live handler draws outside that filter vanishes at the next read.
+describe('the live handler draws what the timeline read keeps', () => {
+  const started = (id, type, triggeredBy) => ({
+    ...event(id, 'started', { triggered_by: triggeredBy }), activity_type: type,
+  })
+
+  it('draws no bar for a plain user chat, and the read drops the same row', async () => {
+    rows = [
+      row('act-1', 'started'),
+      row('act-7', 'started', { triggered_by: 'user', details: { message_preview: 'hello' } }),
+    ]
+
+    store.handleActivityStatusChange(started('act-7', 'chat_start', 'user'))
+
+    expect(activity('act-7')).toBeUndefined()
+    expect(store.totalCollaborationCount).toBe(1)
+    await store.fetchHistoricalCollaborations()
+    expect(activity('act-7')).toBeUndefined() // the read agrees
+  })
+
+  it('still marks the agent working in the grid for a user chat', () => {
+    store.handleActivityStatusChange(started('act-7', 'chat_start', 'user'))
+
+    expect(store.workingState.researcher).toBeTruthy()
+  })
+
+  it.each(['execution_cancelled', 'tool_call', 'model_change'])(
+    'draws no bar for %s, a type the read does not ask for', (type) => {
+      store.handleActivityStatusChange(started('act-6', type, 'agent'))
+
+      expect(activity('act-6')).toBeUndefined()
+    },
+  )
+
+  it.each([
+    ['chat_start', 'agent'], ['chat_start', 'mcp'], ['chat_start', 'manual'], ['chat_start', 'schedule'],
+    ['schedule_start', 'schedule'], ['agent_collaboration', 'agent'], ['self_task', 'self_task'],
+    ['schedule_start', 'user'], // only a chat is dropped for a user's trigger
+  ])('draws a bar for %s triggered by %s', (type, triggeredBy) => {
+    store.handleActivityStatusChange(started('act-5', type, triggeredBy))
+
+    expect(activity('act-5')).toMatchObject({ activity_type: type, triggered_by: triggeredBy })
+  })
+
+  it('draws every type the read asks for, and the read keeps what was drawn', async () => {
+    await store.fetchHistoricalCollaborations()
+    const [, { params }] = axiosMock.get.mock.calls.find(([url]) => url === TIMELINE)
+    const asked = params.activity_types.split(',')
+    expect(asked).toHaveLength(6)
+
+    asked.forEach((type, i) => store.handleActivityStatusChange(started(`live-${i}`, type, 'agent')))
+
+    asked.forEach((type, i) => expect(activity(`live-${i}`).activity_type).toBe(type))
+    rows = asked.map((type, i) => row(`live-${i}`, 'started', { activity_type: type }))
+    await store.fetchHistoricalCollaborations()
+    expect(store.historicalCollaborations.map((a) => a.activity_id).sort())
+      .toEqual(asked.map((_, i) => `live-${i}`).sort())
+  })
+
+  it('keeps a user chat the read keeps: one that ran as a task', async () => {
+    rows = [row('act-4', 'started', { triggered_by: 'user', details: { parallel_mode: true } })]
+
+    await store.fetchHistoricalCollaborations()
+
+    expect(activity('act-4')).toMatchObject({ activity_type: 'chat_start', triggered_by: 'user' })
+  })
+
+  it('updates a bar that is already drawn, whatever its trigger', () => {
+    store.handleActivityStatusChange({ ...event('act-1', 'completed', { triggered_by: 'user' }) })
+
+    expect(activity('act-1').status).toBe('completed')
+  })
+})
+
 describe('when the timeline is not on screen', () => {
   it('does not read on another page (the app-wide socket feeds the same handler)', async () => {
     store.stopActivityRefresh() // the Dashboard is gone

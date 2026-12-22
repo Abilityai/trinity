@@ -132,7 +132,8 @@
   "checks": {
     "mutations": "29 hand changes in the backend and 15 in the frontend, each turning at least one test red; every file restored from a copy and compared byte for byte. The frontend spec is also red on the base store (12 of 17).",
     "tests": "106 backend tests through the real ActivityService, EventBus.publish, fan-out and replay over an in-memory stream, with slots from the two doors' own identity resolvers on a seeded database; 19 frontend tests",
-    "pinned_guards": "369 files in one process: 16,252 passed, 89 failed, 78 setup errors. The 89 failing ids are the same on an untouched copy of the base, none is on the branch only; the 78 setup errors are tests that start the whole app in a subprocess, which stops at an import this host's environment lacks (opentelemetry.exporter)."
+    "pinned_guards": "369 files in one process: 16,252 passed, 89 failed, 78 setup errors. The 89 failing ids are the same on an untouched copy of the base, none is on the branch only; the 78 setup errors are tests that start the whole app in a subprocess, which stops at an import this host's environment lacks (opentelemetry.exporter).",
+    "after_this_run": "one frontend change added: the live handler draws a timeline bar only for what the timeline read keeps; a display filter over fields the event already carries, no new data and no new request; 11 more hand changes, all red, and 16 more store tests"
   },
   "filter_stats": {
     "candidates": 5,

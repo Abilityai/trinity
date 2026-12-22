@@ -12672,7 +12672,7 @@
         "frontend",
         "dashboard"
       ],
-      "description": "Dashboard timeline store: an activity event changes the row's state at once and no text is taken from it (error, duration, schedule name), also when an older backend still sends them; an ended activity schedules one quiet re-read of the timeline route (no Refresh spinner, rows kept when it fails, one read for a burst, once more when an event arrived during the read); no read for a started activity, on another page, in the grid view or in a background tab; leaving the timeline drops the pending read."
+      "description": "Dashboard timeline store: an activity event changes the row's state at once and no text is taken from it (error, duration, schedule name), also when an older backend still sends them; an ended activity schedules one quiet re-read of the timeline route (no Refresh spinner, rows kept when it fails, one read for a burst, once more when an event arrived during the read); no read for a started activity, on another page, in the grid view or in a background tab; leaving the timeline drops the pending read; the live handler draws only what the timeline read keeps (its six activity types, no plain user chat), and the grid's working state still follows a user chat."
     },
     {
       "file": "../src/frontend/tests/unit/replayTimelineFailedArrow1856.mount.spec.js",

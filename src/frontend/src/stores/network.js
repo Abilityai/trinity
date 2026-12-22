@@ -349,6 +349,21 @@ export const useNetworkStore = defineStore('network', () => {
 
   // `quiet`: a re-read that follows a live event (trinity-enterprise#1856). It
   // swaps the rows in place and leaves the Refresh spinner alone.
+  // What the Dashboard timeline shows: these activity types, and of the chats
+  // only the runs (an agent's call, an MCP call, a schedule, a task). A person's
+  // own chat is not a timeline run. The HTTP read and the live handler apply
+  // the same two rules, so a bar is never drawn and then dropped by the next read.
+  const TIMELINE_ACTIVITY_TYPES = [
+    'agent_collaboration', 'schedule_start', 'schedule_end', 'chat_start', 'chat_end', 'self_task'
+  ]
+  const isPlainUserChat = (activityType, triggeredBy, parallelMode) =>
+    Boolean(activityType) && activityType.startsWith('chat_') && triggeredBy === 'user' && !parallelMode
+  // The live event is a trigger and carries no `parallel_mode`. No producer sets
+  // it on a person's chat today; if one does, that bar arrives with the next read.
+  const timelineDrawsLive = (event) =>
+    TIMELINE_ACTIVITY_TYPES.includes(event.activity_type) &&
+    !isPlainUserChat(event.activity_type, event.details?.triggered_by, false)
+
   async function fetchHistoricalCollaborations(hours = null, { quiet = false } = {}) {
     if (!quiet) isLoadingHistory.value = true
 
@@ -361,7 +376,7 @@ export const useNetworkStore = defineStore('network', () => {
 
       // Fetch ALL execution types (not just collaborations)
       const params = {
-        activity_types: 'agent_collaboration,schedule_start,schedule_end,chat_start,chat_end,self_task',
+        activity_types: TIMELINE_ACTIVITY_TYPES.join(','),
         start_time: startTime.toISOString(),
         limit: 500
       }
@@ -382,7 +397,7 @@ export const useNetworkStore = defineStore('network', () => {
 
             // Keep: agent-initiated, mcp-triggered, schedule-triggered, or manual tasks (parallel_mode)
             // Skip: regular user chat sessions (triggered_by='user' without parallel_mode)
-            if (activity.triggered_by === 'user' && !details.parallel_mode) {
+            if (isPlainUserChat(activity.activity_type, activity.triggered_by, details.parallel_mode)) {
               return false
             }
           }
@@ -1101,8 +1116,8 @@ export const useNetworkStore = defineStore('network', () => {
 
       // Trigger Vue reactivity
       historicalCollaborations.value = [...historicalCollaborations.value]
-    } else if (event.activity_state === 'started') {
-      // New activity started - add to list
+    } else if (event.activity_state === 'started' && timelineDrawsLive(event)) {
+      // New activity started - add to list (only what the timeline read keeps)
       const newActivity = {
         source_agent: event.agent_name,
         target_agent: event.details?.target_agent || null,
