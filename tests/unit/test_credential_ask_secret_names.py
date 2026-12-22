@@ -418,6 +418,7 @@ _IMAGE = _REPO / "docker" / "base-image"
 _IMAGE_NAMES_THAT_ARE_NOT_ITS_OWN_CREDENTIAL = {
     "API_KEY": "a field of the OpenCode provider grammar, read as OPENCODE_PROVIDER_<ID>_API_KEY",
     "ENV_OPENROUTER_API_KEY": "a Python constant whose value is the name OPENROUTER_API_KEY",
+    "ENV_SOURCE_API_KEY": "a Python constant whose value is the reserved name TRINITY_MODEL_SOURCE_API_KEY",
     "MODEL_SOURCE_TOKEN_KEY": "a Python constant whose value is the name ANTHROPIC_AUTH_TOKEN",
     "CONFIG_KEY": "a Python constant naming a JSON key",
     "RUN_KEY": "a Python constant naming the `runs` key of template.yaml",
