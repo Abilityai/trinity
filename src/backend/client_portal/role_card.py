@@ -22,7 +22,7 @@ template that still says `x-role: sales-lead` while the Access tab says Head
 of Sales showed two truths on one screen. A role named there is SAID, not
 ignored without a word: `template_role_unread` is true when the template
 declares one, as a mapping (`x-role: {role: <id>}`) or plain (`x-role: <id>`),
-and the card tells the reader the seat on record is what counts. The declared
+and the card tells a signed-in platform reader the seat on record is what counts. The declared
 text itself never reaches the card. `seat_source` says where the seat
 came from (holds | person | primary | none). No seat → `role.error = no_seat`,
 and supporting objectives still show. The viewer's relationship is the
@@ -434,7 +434,9 @@ async def build_role_card(agent_name: str, email: str, *, is_platform: bool,
     raw_xrole = template.get("x-role") if isinstance(template, dict) else None
     xrole = raw_xrole if isinstance(raw_xrole, dict) else {}
     # A role named under `x-role` is not read; the card says so (both forms).
-    template_role = template_declares_role(raw_xrole)
+    # Platform viewers only: an external client can do nothing about the
+    # template, so it gets no line, and no card for the plain form alone.
+    template_role = is_platform and template_declares_role(raw_xrole)
     has_canon = isinstance(template, dict) and isinstance(template.get("x-canon"), dict)
     served = _served_seat(agent_name, email)
     if not (served["role_id"] or has_canon or xrole or template_role):
