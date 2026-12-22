@@ -209,6 +209,107 @@ def event_kind_of(payload: Any) -> Optional[str]:
     return None
 
 
+# ---------------------------------------------------------------------------
+# Events are triggers (trinity-enterprise#1856)
+# ---------------------------------------------------------------------------
+#
+# Both streams deliver an ``agent_activity`` event to every connection that may
+# see the agent: not narrowed by who started the turn. The event used to carry
+# the turn itself: the first characters of the prompt (``details.message_preview``,
+# and again inside ``action``), of a task's answer (``details.response_preview``),
+# the run's error text, its cost and its context size. A person the agent is only
+# shared with, their own key, and an agent whose owner is only shared on the
+# target read there what the HTTP routes refuse them (the viewer tier, ``#875``).
+#
+# So the event says THAT something happened and to which execution, and a
+# listener reads the rest through the HTTP routes, which apply the tier. This is
+# the rule the report broadcast follows (#918), stated once as an allowlist: a
+# field a producer adds later is cut until it is named here.
+#
+# Two more events sent what a route refuses, with no reader for it:
+# ``watchdog_recovery`` carried the run's error text (``reason``), and
+# ``agent_shared`` / ``agent_unshared`` carried the other person's email, which
+# the share list gives the owner only. They are cut here the same way.
+#
+# ``thin_event`` runs where any event enters the stream (``publish``) and on both
+# ways out (``_fanout``, ``_catchup``). The way in keeps the text out of Redis.
+# The ways out cover what the way in never saw: an entry stored before this
+# change, and one written by a worker that is not upgraded yet.
+_ACTIVITY_EVENT_KEYS = (
+    "type", "agent_name", "activity_id", "activity_type", "activity_state", "timestamp",
+)
+# The identifiers a listener needs to refetch, to draw the caller's arrow, and to
+# tell a scheduled run from a chat. ``source_agent`` / ``target_agent`` are also
+# what ``agent_names_in_payload`` reads to decide who may receive the event.
+ACTIVITY_DETAIL_KEYS = (
+    "execution_id", "related_execution_id", "source_agent", "target_agent", "triggered_by",
+)
+# Events kept to these keys, plus ``action`` when it is a word (below).
+_WORD_ACTION_EVENT_KEYS = {
+    "agent_collaboration": ("type", "source_agent", "target_agent", "timestamp"),
+    "watchdog_recovery": ("type", "agent_name", "execution_id", "timestamp"),
+}
+# ``action`` on those two is a word the code chose (``chat``, ``parallel_task``,
+# ``orphan_recovered``): lower-case letters and underscores. A sentence does not
+# match, so text cannot ride in that field.
+_ACTION_WORD = re.compile(r"[a-z_]{1,40}")
+# Kept to the agent's name: who an agent was shared with is the owner's to read.
+_SHARE_EVENTS = frozenset({"agent_shared", "agent_unshared"})
+_SHARE_DATA_KEYS = ("name", "agent_name")
+
+_STARTED_ACTION_LABELS = {
+    "chat_start": "Processing chat",
+    "chat_end": "Chat completed",
+    "tool_call": "Executing tool",
+    "schedule_start": "Running scheduled task",
+    "schedule_end": "Schedule completed",
+    "agent_collaboration": "Agent collaboration",
+    "self_task": "Background task",
+}
+
+
+def activity_action_label(activity_type: Any, activity_state: Any) -> str:
+    """The ``action`` line of an ``agent_activity`` event: made from the type and
+    the state, never from the turn."""
+    kind = activity_type if isinstance(activity_type, str) else "activity"
+    if activity_state == "started":
+        return _STARTED_ACTION_LABELS.get(kind, f"Activity: {kind}")
+    return f"Completed: {kind}"
+
+
+def thin_event(payload: Any) -> Any:
+    """``payload`` as a client may receive it. The events named above are cut to
+    their identifiers; every other payload is returned as it is. Returns a new
+    dict, and cutting twice changes nothing."""
+    kind = event_kind_of(payload)
+    if kind == "agent_activity":
+        thin = {key: payload[key] for key in _ACTIVITY_EVENT_KEYS if key in payload}
+        thin["action"] = activity_action_label(
+            payload.get("activity_type"), payload.get("activity_state"))
+        details = payload.get("details")
+        thin["details"] = (
+            {key: details[key] for key in ACTIVITY_DETAIL_KEYS if key in details}
+            if isinstance(details, dict) else {}
+        )
+    elif kind in _WORD_ACTION_EVENT_KEYS:
+        thin = {key: payload[key] for key in _WORD_ACTION_EVENT_KEYS[kind] if key in payload}
+        action = payload.get("action")
+        if isinstance(action, str) and _ACTION_WORD.fullmatch(action):
+            thin["action"] = action
+    elif kind in _SHARE_EVENTS:
+        thin = {key: payload[key] for key in ("event", "type") if key in payload}
+        data = payload.get("data")
+        thin["data"] = (
+            {key: data[key] for key in _SHARE_DATA_KEYS if key in data}
+            if isinstance(data, dict) else {}
+        )
+    else:
+        return payload
+    if "_eid" in payload:  # the replay cursor, set by the dispatcher
+        thin["_eid"] = payload["_eid"]
+    return thin
+
+
 def _payload_for(slot: _ClientSlot, payload: dict) -> dict:
     """The payload as this slot receives it: whole, or cut to its
     ``allowed_fields`` plus ``_eid``, the replay cursor (trinity-enterprise#837)."""
@@ -338,6 +439,9 @@ class EventBus:
 
         if not isinstance(payload, dict):
             payload = {"value": payload}
+
+        # trinity-enterprise#1856: a turn event enters the stream as a trigger.
+        payload = thin_event(payload)
 
         # Infer agent_name from payload if not provided — matches the legacy
         # FilteredWebSocketManager heuristic.
@@ -775,7 +879,9 @@ class StreamDispatcher:
                     await self._fanout(entry_id, fields)
 
     async def _fanout(self, entry_id: str, fields: Dict[str, str]) -> None:
-        payload = _deserialize({"data": fields.get("payload", "")})
+        # trinity-enterprise#1856: cut again on the way out. This worker did not
+        # necessarily write the entry.
+        payload = thin_event(_deserialize({"data": fields.get("payload", "")}))
         scope = fields.get("scope", SCOPE_ALL)
         if scope == SCOPE_CONTROL:
             # trinity-enterprise#863: for this worker, never for a client.
@@ -931,7 +1037,10 @@ class StreamDispatcher:
                 pass
 
         for entry_id, fields in entries:
-            payload = _deserialize({"data": fields.get("payload", "")})
+            # trinity-enterprise#1856: replay reads history straight out of
+            # Redis, and an entry stored before the cut at `publish` existed
+            # still holds the turn's text.
+            payload = thin_event(_deserialize({"data": fields.get("payload", "")}))
             scope = fields.get("scope", SCOPE_ALL)
             agent_name = fields.get("agent_name") or None
             # ent#467: replay applies the SAME filter as live fan-out. A
