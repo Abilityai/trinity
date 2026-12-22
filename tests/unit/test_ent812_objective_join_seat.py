@@ -158,6 +158,25 @@ def test_owned_seat_ids_normalises_one_or_many(given, expected):
     assert svc.owned_seat_ids(given) == expected
 
 
+@pytest.mark.parametrize("seat, owner", [
+    ("Head-Of-Sales", "role:head-of-sales"),      # the record keeps the id as written
+    ("head-of-sales", "role:Head-Of-Sales"),      # the objective file was typed with capitals
+    ("head-of-sales", "role:head-of-sales"),
+])
+def test_the_owner_match_ignores_case_as_the_people_side_does(seat, owner):
+    """A role id reaches the people seated in it whatever its case (an ask
+    stores it lower-cased, the provider compares without case). The objective
+    owner match compared exactly, so the same seat reached its people and owned
+    nothing."""
+    obj = {"id": "o1", "owner": owner, "status": "active", "metrics": [],
+           "path": "canon/objectives/o1.yaml", "statement": "Raise close rate."}
+    assert svc.objective_concerns(obj, seat, AGENT) is True
+    joined = svc.join_objectives([obj], [], {}, agent_name=AGENT, role_id=seat)
+    assert [o["owned"] for o in joined["objectives"]] == [True]
+    # Another role is still another role.
+    assert svc.objective_concerns({"owner": "role:head-of-ops"}, seat, "other-agent") is False
+
+
 def test_supporting_agents_is_still_read_by_the_pure_join():
     obj = {"owner": "role:someone", "supporting_agents": [AGENT], "status": "active"}
     assert svc.objective_concerns(obj, (), AGENT) is True
