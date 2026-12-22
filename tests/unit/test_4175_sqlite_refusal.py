@@ -58,15 +58,16 @@ class TestBackendSqliteRefusal:
         before = db.read_bytes()
         proc = _python("import database", _BACKEND, TRINITY_DB_PATH=str(db), TRINITY_REQUIRE_POSTGRES="1")
         assert proc.returncode != 0
-        assert "TRINITY_ALLOW_SQLITE" in proc.stderr
+        assert "db.sqlite_to_postgres" in proc.stderr
+        assert "TRINITY_ALLOW_SQLITE" not in proc.stderr
         assert db.read_bytes() == before
 
-    def test_hatch_boots_on_sqlite(self, tmp_path: Path) -> None:
+    def test_retired_hatch_is_refused(self, tmp_path: Path) -> None:
         db = tmp_path / "trinity.db"
         proc = _python("import database", _BACKEND, TRINITY_DB_PATH=str(db),
                        TRINITY_REQUIRE_POSTGRES="1", TRINITY_ALLOW_SQLITE="1")
-        assert proc.returncode == 0, proc.stderr
-        assert db.stat().st_size > 0
+        assert proc.returncode != 0
+        assert not db.exists()
 
     def test_outside_an_image_sqlite_still_works(self, tmp_path: Path) -> None:
         db = tmp_path / "trinity.db"
@@ -88,7 +89,6 @@ def runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     target = tmp_path / "target.db"
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{target}")
     monkeypatch.setenv("TRINITY_REQUIRE_POSTGRES", "1")
-    monkeypatch.delenv("TRINITY_ALLOW_SQLITE", raising=False)
     calls: list[str] = []
     monkeypatch.setattr(alembic_runner.command, "upgrade", lambda cfg, rev: calls.append("upgrade"))
     monkeypatch.setattr(alembic_runner.command, "stamp", lambda cfg, rev: calls.append("stamp"))
@@ -142,11 +142,11 @@ class TestEmptyPostgresBesideSqlite:
         mod.upgrade_to_head()
         assert calls == ["upgrade"]
 
-    def test_hatch_does_not_open_the_empty_database(self, runner, monkeypatch) -> None:
+    def test_retired_hatch_does_not_open_the_empty_database(self, runner, monkeypatch) -> None:
         mod, source, _, calls = runner
         _write_source(source)
         monkeypatch.setenv("TRINITY_ALLOW_SQLITE", "1")
-        with pytest.raises(RuntimeError, match="DATABASE_URL="):
+        with pytest.raises(RuntimeError, match="SQLITE_TO_POSTGRES"):
             mod.upgrade_to_head()
         assert calls == []
 
@@ -189,10 +189,12 @@ class TestSchedulerRefusal:
         assert _GUIDE in proc.stderr
         assert not db.exists()
 
-    def test_hatch_allows_it(self, tmp_path: Path) -> None:
-        proc = _python(_SCHED.format(db=str(tmp_path / "t.db")), _SRC,
+    def test_retired_hatch_is_refused(self, tmp_path: Path) -> None:
+        db = tmp_path / "t.db"
+        proc = _python(_SCHED.format(db=str(db)), _SRC,
                        TRINITY_REQUIRE_POSTGRES="1", TRINITY_ALLOW_SQLITE="1")
-        assert proc.returncode == 0, proc.stderr
+        assert proc.returncode != 0
+        assert not db.exists()
 
     def test_postgres_url_passes(self, tmp_path: Path) -> None:
         proc = _python(_SCHED.format(db=str(tmp_path / "t.db")), _SRC,
@@ -219,8 +221,8 @@ class TestComposeDefaults:
         svc = _compose(name)["services"][service]
         url = next(e for e in svc["environment"] if e.startswith("DATABASE_URL="))
         assert url.startswith("DATABASE_URL=${DATABASE_URL-postgresql://"), url
-        assert any(e.startswith("TRINITY_ALLOW_SQLITE=") for e in svc["environment"]), (
-            "the hatch must reach the container (#1039 packaging class)"
+        assert not any(e.startswith("TRINITY_ALLOW_SQLITE=") for e in svc["environment"]), (
+            "the SQLite hatch is retired"
         )
         assert svc["depends_on"]["postgres"]["condition"] == "service_healthy"
 

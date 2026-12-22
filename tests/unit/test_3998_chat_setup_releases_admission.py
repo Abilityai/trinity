@@ -62,7 +62,8 @@ def _route(monkeypatch, *, capacity, fail_setup=True):
             return SimpleNamespace(
                 execution=SimpleNamespace(id=execution_id), task_execution_id=execution_id,
                 triggered_by="user", subscription_id=None, collaboration_activity_id=None,
-                chat_activity_id=None, session=None, is_queued=False, isolated_session=False)
+                chat_activity_id=None, session=None, is_queued=False, isolated_session=False,
+                person_conversation=False)
 
         async def _turn(**_kw):
             return {"response": "ok"}

@@ -49,8 +49,8 @@ Existing repositories keep working with no configuration. The resolved root is r
 
 Skills carry executable `scripts/`, and library automation can push them to your whole fleet unattended. So:
 
-- The bundled **community source is pinned to a tag**, not a branch head — currently `v0.5.0` of `trinity-skills`. New upstream commits do not reach your fleet until the tag is bumped and you sync. A fresh install is seeded at the platform's pin, and an upgrade carries the source forward to the new pin (next paragraph). To pin it to a different tag yourself, an admin updates the source's ref through `PUT /api/skills/sources/{id}` (the Settings panel adds, syncs, disables, and removes sources but does not edit a ref in place) — the steps are below. Removing the source and adding it again with the new tag is **not** equivalent: a source added through `POST /api/skills/sources` is always a custom source, so it loses the bundled badge and gets the custom-source priority, which can change which source wins when two sources ship a skill with the same name. `TRINITY_DEFAULT_SKILL_SOURCE_REF` in `.env` changes the tag a fresh install is seeded with, and the tag an untouched bundled source follows; `TRINITY_DEFAULT_SKILL_SOURCE=""` disables the seed entirely.
-- **The bundled source follows the platform; your sources never move on their own.** When a platform upgrade ships a newer catalog pin, the bundled source moves to it at the next backend start, as long as it still points where the seed put it: the built-in `trinity-skills` repository, on a pin the platform chose, with no admin edit that sets its URL, ref or tag-vs-branch setting. It only moves forward (a downgraded image or a branch name never moves it), and a disabled bundled source is left alone; once you enable it again, it moves at the next backend start. Renaming it or changing its priority does not stop it following. Setting any of those three yourself ends following for good, even when you set the tag it is already on (that is how you hold it there; the manual steps below), and from then on the version is yours. Custom sources are never moved. **Settings → Agents → Skills Library** then shows the new tag, **Never synced**, and a line such as *Followed bundled pin v0.3.0 → v0.5.0 on 29 Oct 2026*; the move is also in the audit log as `skill_source_follow_bundled_pin`. The new tag reaches agents at the next sync — the source's own **Sync**, **Sync all**, or scheduled auto-sync — which re-injects the fleet when automatic re-inject is on, just as for a manual move. Two things to know: the new tag's first fetch is trusted the way a fresh install's is (the moved-tag check applies from the sync after), and a newer tag can drop a skill (step 1 below) — agents keep their old files, and the Library's **Assigned but no longer in the library** list shows which agents still have it.
+- The bundled **community source is pinned to a tag**, not a branch head — currently `v0.5.5` of `trinity-skills`. New upstream commits do not reach your fleet until the tag is bumped and you sync. A fresh install is seeded at the platform's pin, and an upgrade carries the source forward to the new pin (next paragraph). To pin it to a different tag yourself, an admin updates the source's ref through `PUT /api/skills/sources/{id}` (the Settings panel adds, syncs, disables, and removes sources but does not edit a ref in place) — the steps are below. Removing the source and adding it again with the new tag is **not** equivalent: a source added through `POST /api/skills/sources` is always a custom source, so it loses the bundled badge and gets the custom-source priority, which can change which source wins when two sources ship a skill with the same name. `TRINITY_DEFAULT_SKILL_SOURCE_REF` in `.env` changes the tag a fresh install is seeded with, and the tag an untouched bundled source follows; `TRINITY_DEFAULT_SKILL_SOURCE=""` disables the seed entirely.
+- **The bundled source follows the platform; your sources never move on their own.** When a platform upgrade ships a newer catalog pin, the bundled source moves to it at the next backend start, as long as it still points where the seed put it: the built-in `trinity-skills` repository, on a pin the platform chose, with no admin edit that sets its URL, ref or tag-vs-branch setting. It only moves forward (a downgraded image or a branch name never moves it), and a disabled bundled source is left alone; once you enable it again, it moves at the next backend start. Renaming it or changing its priority does not stop it following. Setting any of those three yourself ends following for good, even when you set the tag it is already on (that is how you hold it there; the manual steps below), and from then on the version is yours. Custom sources are never moved. **Settings → Agents → Skills Library** then shows the new tag and a line such as *Followed bundled pin v0.5.0 → v0.5.5 on 4 Dec 2026*; the move is also in the audit log as `skill_source_follow_bundled_pin`. The same backend start then syncs the source, so the new tag reaches the library without a click, and the fleet is re-injected when automatic re-inject is on, just as for a manual move. That start-up sync covers every enabled source that has no sync recorded for the ref it now points at: the bundled source after a move, a source whose ref you changed and did not sync, and a source that was never synced, the seeded one on a fresh install included. It runs whether scheduled auto-sync is on or off. If it fails (no network at start, for example) it is retried after 1, 5 and 15 minutes and then every hour. Until it succeeds the row reads *Not yet synced to `<ref>` — syncs at the next start, or now with Sync*, or **Last sync failed** after a failed attempt, and the library keeps serving the previous tag's skills. Two things to know: the new tag's first fetch is trusted the way a fresh install's is (the moved-tag check applies from the sync after), and a newer tag can drop a skill (step 1 below) — agents keep their old files, and the Library's **Assigned but no longer in the library** list shows which agents still have it.
 
   **Pinning the bundled source to a tag yourself** (replace `<tag>` with the tag you are moving to). An upgrade normally does this for you. Doing it by hand, including setting the tag it already has to hold it there, stops the source following the platform's pin from then on:
 
@@ -60,7 +60,7 @@ Skills carry executable `scripts/`, and library automation can push them to your
      - The row is disabled: enable it.
   3. **Change the ref.** `PUT /api/skills/sources/{id}` with `{"ref": "<tag>"}`. Changing the ref resets the source's sync status to `never`; setting the tag it already has keeps its sync status and only stops it following.
   4. **Sync.** Use the source's own **Sync**, **Sync all** in the Settings skill-sources panel, or **Sync now** on the Library's Skills tab. Each starts the fleet re-inject when the source's commit moved and automatic re-inject is on. If scheduled auto-sync is enabled, it also picks up the change on its next run and may re-inject across the fleet. With automatic re-inject off, restart the affected agents (an agent's skills are delivered again when it starts) or re-deliver one agent's skills with `POST /api/agents/{name}/skills/inject`.
-  5. **Check.** Confirm the skills you expect from the new tag are in the Library (for `v0.5.0`, `project-status` and `update-status` — 40 skills in all).
+  5. **Check.** Confirm the skills you expect from the new tag are in the Library (for `v0.5.5`, `create-website`, `nevermined-catalog` and `propose-improvements` are new since `v0.5.0` — 43 skills in all).
 
   **Rollback:** the same `PUT` with the `ref` you noted, then sync the whole library again. Any agent assigned a skill that only the newer tag carries will then report it missing.
 - **Custom sources track a branch by default**, because you control who can write to them. Choose **Tag** under **Track** to pin one instead.
@@ -216,6 +216,20 @@ A skill's `SKILL.md` frontmatter can declare:
 - `user-invocable:` — whether the skill can be run from its card and is offered in `/` autocomplete (default true).
 - `allowed-tools:` — the tools the skill may use, as Claude Code reads it. Write it in Claude Code's comma-separated form (`allowed-tools: Read, Bash, Bash(git:*)`) or as a YAML list (`[Read, Bash]`); both give the same list, and a comma inside parentheses (`Bash(npm run lint, npm test)`) stays part of one entry. Trinity reports this list in the agent's skill listing but does not enforce it — a Trinity run is restricted by the schedule, loop, or task's own allowed tools.
 - `argument-hint:` — the argument syntax shown on the skill's card and in `/` autocomplete. The unquoted bracket idiom (`argument-hint: [file]`) is kept as written.
+- `parameters:` and `results:` — the values the playbook takes and the values it gives back. Each is a list of up to 16 entries; an entry has a `name` (lower_snake_case: lowercase letters, digits and `_`, starting with a letter or `_`, at most 63 characters, unique within the list), an optional one-line `description` (at most 200 characters) and an optional `type`, one of `string`, `number`, `integer`, `boolean`, `object` or `array`. They are advisory: the agent's skill listing reports them (also from its last-known copy while the agent is stopped) so a form can offer them, but nothing checks a run against them. A list that breaks any of these rules is left out of the listing whole, with a warning in the agent's log; the playbook still lists with its other fields. A playbook that declares neither is listed as before. The listing reports a playbook under its frontmatter `name:`, with its folder name in `dir`. An agent reports these fields once it runs on a base image that includes this change.
+
+  ```yaml
+  parameters:
+    - name: topic
+      description: What the brief is about
+      type: string
+    - name: max_items
+      type: integer
+  results:
+    - name: summary
+      description: The finished brief
+      type: string
+  ```
 - `requires:` with `packages`, `binaries`, and `env` lists.
 - `category:` — one short line, such as `project-management`. It only feeds the category filter in the Library and the Assign skills picker; nothing else reads it, no card shows it, and it is not returned by the MCP skill tools.
 - `deprecated:` and `superseded-by:` — retire a skill (see [Deprecated skills](#deprecated-skills)).
@@ -243,6 +257,46 @@ Inside the agent, the Skills tab, the `/` popup, and the chat empty state read e
 4. Or, in **Chat**, type `/` to autocomplete a skill command.
 
 **Run** needs the agent running. On a stopped agent, **Own skills** still shows the last list the platform saw (*Showing its skills as of …*) with **Run** disabled, and says *Start the agent to see its own skills* only if there is no such list.
+
+### Script playbooks: run a script with no model
+
+A playbook can run a script instead of a model. Add `script:` to its `SKILL.md` frontmatter, naming an executable file in the playbook's own folder:
+
+```markdown
+---
+name: nightly-check
+description: Checks disk and backups and prints a JSON summary
+script: run.sh
+---
+```
+
+Call it the way you call any playbook: `/nightly-check --full`, from a schedule, **Run** on the Skills tab, the chat, another agent, MCP or fan-out. The text after the name reaches the script as its arguments (split the way a shell would, but never run by one) and as JSON in `TRINITY_ARGS_JSON`. The script runs in the agent's container as the agent's own user, in its home folder.
+
+What you get back:
+
+- **Exit 0** succeeds, and the script's output is the result. Output that is entirely JSON is marked as JSON.
+- **Any other exit** fails, and the output is kept on the failed run.
+- **120 seconds at most.** A run stops at 120 seconds, or at the agent's execution timeout if that is shorter. The limit is enforced inside the container, so the script and anything it started end even if the platform restarts. Long jobs (backups, large data pulls) are not supported yet.
+- Output over 256 KB (errors: 32 KB) is cut and says so: the `[output cut at N bytes]` line gives the bytes actually returned, which can be fewer than the limit, because the cut also drops the end of the last partial line (at least 512 characters, at most 4096 of that line) so a masked secret is never left half-shown. Secrets in it are masked like any other run.
+- **Stop** on the run ends the script. A script run is never retried automatically; a schedule's next run is the retry.
+
+The playbook list shows a **script** badge on these playbooks, and MCP `list_playbooks` marks them `script: true`. Each run records which playbook and file ran, the file's sha256, the agent repository's commit and whether the playbook folder had uncommitted changes, the exit code and whether output was cut. The audit log has a row when the run starts, when it ends, and for every refusal.
+
+**Trust model.** A script runs with the agent's own environment and credentials, as a command in a model turn would. Its result is whatever it printed: the platform does not check it. Who may start it is decided exactly as for any playbook: approval gates, a peer's grant and the caller's access to the shell all apply, and each one refuses when it cannot be read. An agent in read-only mode, or with a tool-access profile or deny list, refuses script playbooks, because a script could not be held to those limits. The refusal names the reason (for example `script_no_shell` or `script_refused_read_only`).
+
+The badge needs an agent on the current base image; the scripts themselves run on older agents too.
+
+**Name and folder.** A script playbook answers to its folder name only. If its frontmatter `name` differs from the folder, every call is refused with `script_declaration_invalid` — rename one to match the other.
+
+**Limits.** The platform runs a script only when the message *starts* with `/name`. A model that opens a script playbook's files during its own turn (for example "please run /nightly-check" in the middle of a message) reads them as text, like any file; that is outside script playbooks. Every `/name` call now costs one lookup in the agent's container to see whether it names a script playbook; if the agent is running but that lookup fails twice, the call fails with `script_resolve_failed` rather than going on to a model. If the script file changes between that lookup and the moment it starts, the run is refused with `script_changed` and nothing runs.
+
+**What the guards do not cover.** These limits are accepted, not oversights:
+
+- The file's fingerprint (sha256) is checked inside the container immediately before the script starts, but the check reads the file and the start reads it again. Something already running as the agent could swap the file in that short window. It could equally run anything it liked, so the window affects the record of what ran, not who may run code.
+- The 120-second bound and a cancel reach the processes that keep the run's environment and its session. A process the script deliberately detaches (a new session, a cleared environment, or `sudo`) can outlive both, because the agent has a shell and `sudo` by design. "No run outlives its row" holds for the run's record, not for every process a script chooses to set loose.
+- At most two scripts run at once per agent, and the platform runs at most `script_runner_pool_size` at once (default 8; read when the runner starts, so a change applies after a backend restart). A call over either bound fails with `script_capacity`, and the detail says which bound it hit.
+- A playbook folder reached through a symbolic link anywhere on its path, or a script file with more than one hard link, is refused with `script_outside_playbook`.
+- A run stopped while it is still being set up can show its audit row for the end (cancelled) before its row for the start. Nothing ran: the script was never started.
 
 ### Requiring approval for a skill
 
@@ -337,6 +391,7 @@ Source management is for **admins** — an admin signed in, an admin's own `user
 - Assignment happens per agent. There is no fleet-wide "assign to everything" action.
 - A skill's `allowed-tools` frontmatter is informational in Trinity, not a restriction. Limit a run's tools on the schedule, loop, or task instead.
 - The declared-`skills_root` layout supports a single flat directory, one level deep. Nested layouts require a future schema version, which current installations refuse (falling back to the probe) rather than misread.
+- A script playbook that leaves behind a silent background process holding its output open keeps one output-reader thread on the platform until that process ends. The run itself has finished and no memory grows; ending the process, or the agent's container, frees the thread.
 
 ## See Also
 

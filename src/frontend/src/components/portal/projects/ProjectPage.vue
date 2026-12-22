@@ -112,7 +112,7 @@
           </div>
           <p v-if="!guest" class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-500 dark:text-gray-400">
             <span>Created by {{ p.created_by === myEmail ? 'you' : p.created_by }}</span>
-            <a v-if="p.tracker_url" :href="p.tracker_url" target="_blank" rel="noopener noreferrer" class="text-action-primary-600 dark:text-action-primary-400 hover:underline">Tracker</a>
+            <a v-if="webLink(p.tracker_url)" :href="webLink(p.tracker_url)" target="_blank" rel="noopener noreferrer" class="text-action-primary-600 dark:text-action-primary-400 hover:underline">Tracker</a>
             <span :title="absolute(p.updated_at)">Updated {{ relative(p.updated_at) }}</span>
           </p>
         </div>
@@ -402,6 +402,7 @@ import OverflowTabs from '@/components/OverflowTabs.vue'
 import { useProjectsStore } from '@/stores/projects'
 import { useClientPortalStore } from '@/stores/clientPortal'
 import { viewState } from '@/utils/loadingState'
+import { webLink } from '@/utils/webLink'
 import { formatRelativeTime, formatLocalDateTime } from '@/utils/timestamps'
 import {
   visibilityLabel, agentStateLabel, workOnItOptions, continueChoice,

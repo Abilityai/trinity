@@ -302,7 +302,10 @@ async def test_the_turn_runs_under_its_own_agent_with_the_top_layer(spawn):
     content = s.content()
     assert content["share"] == "disabled" and content["autoupdate"] is False
     assert content["enabled_providers"] == ["anthropic"]
-    assert content["agent"] == {agent: {"mode": "primary", "model": _MODEL}}
+    assert content["agent"] == {
+        agent: {"mode": "primary", "model": _MODEL},
+        "title": {"disable": True},
+    }
     assert s.last["env"]["OPENCODE_DISABLE_SHARE"] == "1"
     # No key ever rides the env document.
     assert "apiKey" not in s.last["env"]["OPENCODE_CONFIG_CONTENT"]
@@ -373,18 +376,19 @@ async def test_commands_are_pinned_to_the_turn_agent(spawn, monkeypatch):
     }}
 
 
-@pytest.mark.parametrize("read_only,mapped,snapshot", [
-    (True, [], False), (False, ["bash"], False), (False, ["webfetch"], False), (False, [], None),
+@pytest.mark.parametrize("read_only,mapped", [
+    (True, []), (False, ["bash"]), (False, ["webfetch"]), (False, []),
 ])
-def test_a_turn_that_denies_a_tool_takes_no_snapshots(read_only, mapped, snapshot):
-    """Whatever the workspace sets: the top layer merges after it."""
+def test_no_turn_takes_snapshots(read_only, mapped):
+    """Whatever the workspace sets: the top layer merges after it. A turn that
+    denies nothing takes none either (trinity-enterprise#1387)."""
     document = auth.top_layer(turn_agent="trinity-x", model=_MODEL, provider_config={},
                               deny_ids=auth.turn_deny_ids(read_only, mapped), commands={}, env={})
-    assert document.get("snapshot") is snapshot
+    assert document.get("snapshot") is False
 
 
 @pytest.mark.asyncio
-async def test_a_read_only_turn_hands_opencode_snapshots_off(spawn, monkeypatch):
+async def test_every_turn_hands_opencode_snapshots_off(spawn, monkeypatch):
     runtime, s, _ = spawn
     _write(s.home / "opencode.json", json.dumps({"snapshot": True, "snapshots": True}))
     monkeypatch.setattr(opencode_runtime, "_is_read_only", lambda: True)
@@ -392,7 +396,30 @@ async def test_a_read_only_turn_hands_opencode_snapshots_off(spawn, monkeypatch)
     assert s.content()["snapshot"] is False
     monkeypatch.setattr(opencode_runtime, "_is_read_only", lambda: False)
     await _run(runtime)
-    assert "snapshot" not in s.content()
+    assert s.content()["snapshot"] is False
+
+
+@pytest.mark.parametrize("read_only,mapped", [
+    (True, []), (False, ["bash"]), (False, []),
+])
+def test_no_turn_asks_for_a_session_title(read_only, mapped):
+    """OpenCode names a new session with an extra call to a model the owner did
+    not choose, whose cost no turn reports. The top layer switches its title
+    agent off (trinity-enterprise#1387)."""
+    document = auth.top_layer(turn_agent="trinity-x", model=_MODEL, provider_config={},
+                              deny_ids=auth.turn_deny_ids(read_only, mapped), commands={}, env={})
+    assert document["agent"]["title"] == {"disable": True}
+
+
+@pytest.mark.asyncio
+async def test_a_workspace_cannot_switch_the_session_title_call_back_on(spawn):
+    """The top layer merges after every workspace file, so its ``disable``
+    wins over a workspace title agent of any shape."""
+    runtime, s, _ = spawn
+    _write(s.home / "opencode.json", json.dumps(
+        {"agent": {"title": {"disable": False, "model": "anthropic/claude-opus-5"}}}))
+    await _run(runtime)
+    assert s.content()["agent"]["title"] == {"disable": True}
 
 
 @pytest.mark.asyncio
@@ -417,6 +444,48 @@ async def test_a_turn_that_denies_a_tool_installs_no_package_from_git(spawn, mon
     monkeypatch.setattr(opencode_runtime, "_is_read_only", lambda: False)
     await _run(runtime)
     assert "npm_config_git" not in s.last["env"]
+
+
+@pytest.mark.parametrize("package,lock", [
+    (None, None),
+    ({"dependencies": {"left-pad": "1.3.0"}}, None),
+    ({"devDependencies": {"left-pad": "1.3.0"}}, {"packages": {"": {"dependencies": {"zod": "4"}}}}),
+    (None, []),
+])
+def test_an_existing_dot_opencode_leaves_opencode_nothing_to_install(tmp_path, package, lock):
+    """trinity-enterprise#1387: node_modules exists and the lockfile's root names
+    the plugin and everything package.json declares, the case OpenCode skips."""
+    dot = tmp_path / ".opencode"
+    opencode_runtime._settle_plugin_install(str(dot))
+    assert not dot.exists()  # never created for an agent that has none
+    dot.mkdir()
+    outside = tmp_path / "outside.json"
+    if package is not None:
+        (dot / "package.json").write_text(json.dumps(package))
+    if lock is None:
+        outside.write_text("{}")
+        (dot / "package-lock.json").symlink_to(outside)
+    else:
+        (dot / "package-lock.json").write_text(json.dumps(lock))
+    opencode_runtime._settle_plugin_install(str(dot))
+    listed = json.loads((dot / "package-lock.json").read_text())["packages"][""]["dependencies"]
+    assert (dot / "node_modules").is_dir()
+    assert "@opencode-ai/plugin" in listed and (package is None or "left-pad" in listed)
+    if lock:
+        assert "zod" in listed  # what was locked stays
+    if lock is None:
+        assert outside.read_text() == "{}"  # a link is replaced, never written through
+    before = (dot / "package-lock.json").stat().st_mtime_ns
+    opencode_runtime._settle_plugin_install(str(dot))
+    assert (dot / "package-lock.json").stat().st_mtime_ns == before
+
+
+def test_the_seed_pins_the_plugin_at_the_opencode_version():
+    """trinity-enterprise#1387: a seed without it brings the per-turn install back."""
+    base = Path(__file__).resolve().parents[2] / "docker" / "base-image"
+    pin = re.search(r"^ARG OPENCODE_VERSION=(\S+)", (base / "Dockerfile").read_text(), re.M).group(1)
+    lock = json.loads((base / "opencode-providers" / "package-lock.json").read_text())
+    assert lock["packages"][""]["dependencies"]["@opencode-ai/plugin"] == pin
 
 
 @pytest.mark.asyncio
@@ -1484,16 +1553,25 @@ def test_the_image_pins_the_version_these_facts_were_read_at():
 def test_what_the_agent_refuses_a_credential_ask_may_not_name(name):
     from services import credential_ask_policy as policy
     if _env_module("opencode").is_protected_key(name):
-        assert policy.credential_name_problem(name) == "reserved", name
+        assert policy.ask_name_problem(name) == "reserved", name
+
+
+@pytest.mark.parametrize("name", [
+    "OPENCODE_PROVIDER_LMSTUDIO_MODELS", "OPENCODE_STALL_RETRIES",
+])
+def test_a_provider_setting_stays_askable(name):
+    from services import credential_ask_policy as policy
+    assert policy.ask_name_problem(name) is None
 
 
 @pytest.mark.parametrize("name", [
     "OPENCODE_PROVIDER_LMSTUDIO_API_KEY", "OPENCODE_PROVIDER_OPENROUTER_API_KEY",
-    "OPENCODE_PROVIDER_LMSTUDIO_MODELS", "OPENCODE_STALL_RETRIES",
 ])
-def test_a_provider_key_stays_askable(name):
+def test_a_provider_key_is_the_owner_s_to_set(name):
+    """The key the runtime calls its model with: the owner sets it in `.env`
+    (the image still takes it from there); a credential ask cannot."""
     from services import credential_ask_policy as policy
-    assert policy.credential_name_problem(name) is None
+    assert policy.ask_name_problem(name) == "reserved"
 
 
 @pytest.mark.parametrize("name", [
@@ -1502,7 +1580,7 @@ def test_a_provider_key_stays_askable(name):
 ])
 def test_an_endpoint_or_loader_name_is_not_askable(name):
     from services import credential_ask_policy as policy
-    assert policy.credential_name_problem(name) == "reserved"
+    assert policy.ask_name_problem(name) == "reserved"
 
 
 # ---------------------------------------------------------------------------

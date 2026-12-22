@@ -147,7 +147,12 @@ Public User -> POST /api/public/verify/request
             -> Return {expires_in_seconds: 600}
 
 Public User -> POST /api/public/verify/confirm
-            -> Backend validates code
+            -> check_login_rate_limit(client_ip, account=email): per IP, and the
+               address's sign-in budget shared with the web sign-in
+               (abilityai/trinity-enterprise#1625; 5 wrong codes in 15 minutes,
+               whatever IP they come from) -> 429 when spent, even for the right code
+            -> Backend validates code (record_login_attempt(..., account=email):
+               a wrong code is charged to both buckets, a success clears both)
             -> Generate session_token (24h validity)
             -> Return {session_token: "..."}
 
@@ -2174,10 +2179,32 @@ const viewingHistorySession = ref(null)   // non-null = read-only history mode
 
 ---
 
+## A Confirmed Session Is Rated as Its Account (abilityai/trinity-enterprise#1625)
+
+`run_public_chat`, on an agent that requires an email, takes the session's confirmed address (`public_chat_service.validate_public_session`, a per-link code; the confirm is charged to the address's sign-in budget, so guesses from rotating IPs stop at 5 wrong codes in 15 minutes), runs the access gate as before, then `turn_tier_service.door_match(db, agent, verified_email)`: an active account that is the owner, an admin, shared, or seated when seats are in use. The account is written on the async row (`TaskExecutionFields(source_matched_user_id=…)`), passed to the background dispatch (so a held request freezes it), and to the sync dispatch. `turn_actor` rates the row as that account: owner or admin `owner`, a shared person `(share, person, uid)`. No session (an anonymous link) or no match: a visitor. A suspended account never gets this far: its session is refused before the gate (next section). A failing lookup answers `503` and dispatches nothing. A request body cannot name the account: `PublicChatRequest` has no such field. Tests: `tests/unit/test_ent1625_door_match_tier.py` (the verify and chat routes over HTTP, sync and async).
+
+---
+
+## A Suspended Account Gets No Session (#5226)
+
+A public link identifies a person by a code sent to an address, not by an account, so the door reads the account's `users.suspended_at` itself, as the channel doors do (`adapters/message_router.py`). Two places:
+
+- **Every request that carries a session.** `public_chat_service.validate_public_session(link_id, token)` is the one session check: `db.validate_session`, and not valid when the address belongs to a suspended account (`email_account_suspended` → `db.is_email_account_suspended`). `run_public_chat` and the router's `_validated_session` (intro, history, clear, and `_visitor_execution` behind the execution status, stream and terminate) all call it, so a session minted before the suspension gets the existing `401` "Invalid or expired session" on its next request, on open-access and restricted agents alike. It runs before the access gate, so no access request is filed. An AST test fails if anything else calls `db.validate_session`.
+- **`/verify/confirm`.** A suspended address is refused before the code is redeemed, with `{verified: false, error: "invalid_code"}` and a failed sign-in attempt, the answer a wrong code gets. No session row is created.
+
+`/verify/request` is unchanged: it still sends the code, because in the normal mode the send happens while the request waits, and skipping it would answer measurably faster and so tell the address apart. The code cannot be redeemed.
+
+A lookup that fails is an outage, never a wrong code: `503` "Agent is not available. Please try again later." on every route, `/verify/confirm` included, and no attempt is counted there.
+
+Tests: `tests/unit/test_5226_public_link_suspended_account.py` (the verify, chat and session routes over HTTP against a real database).
+
+---
+
 ## Revision History
 
 | Date | Changes |
 |------|---------|
+| 2026-12-17 | **#5226**: a suspended account gets no session through a public link. `public_chat_service.validate_public_session` is the one session check (chat, intro, history, clear, the execution reads) and refuses a suspended account's session with the expired-session `401`, before the access gate; `/verify/confirm` refuses a suspended address before redeeming, with the wrong-code answer. `/verify/request` is unchanged. A failed lookup answers `503`. |
 | 2026-12-07 | **trinity-enterprise#1436**: `GET /api/public/executions/{token}/{id}/status` and `/stream` answer only for a turn the public link started (`triggered_by == "public"`, no `source_channel`), and on a link whose agent requires an email take the visitor's `session_token` (bare 401) and answer only for that visitor's own turn; every other case is one `404 Execution not found`. Stop (`POST .../terminate`) runs the same function (`_visitor_execution`), so it checks the session before it reads the execution. `PublicChat.vue` sends the session with both requests and treats a 401 as an ended session (#3406). `GET /api/public/sessions/{token}/{session_id}` answers one `404 Session not found` for every refusal. |
 | 2026-10-08 | **trinity-enterprise#754**: `GET /api/public/playbooks/{token}` reads through the shared listing service and answers only the pre-#754 per-skill fields (`agent_skills_listing.public_view`); the `/` placeholder says "skills". |
 | 2026-05-18 | **#895 MEM-001 split storage + channel injection**: `public_user_memory.memory_text` now holds JSON `{agent_notes, conversation_summary}`; the agent-deliberate `write_user_memory` tool (#888) and the every-5-message background summarizer each update their own section so they cannot clobber each other. Legacy plaintext rows surface as `conversation_summary` transparently. Channel adapters (Slack/Telegram/WhatsApp) now mirror the web injection — memory is read, formatted, and passed as `system_prompt=` to `execute_task`, gated on `verified_email and not is_group` (group mode excluded to prevent PII leak from the unlocker's memory). Counter + summarizer trigger added to the channel path on the same gate. Summarizer extracted to `services/platform_prompt_service.summarize_user_memory_background` so web and channel share it. `format_user_memory_block(dict)` rewritten to render both sections; returns `None` when both are empty so callers skip injection. No schema migration. |

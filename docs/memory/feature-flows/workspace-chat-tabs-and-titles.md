@@ -310,6 +310,12 @@ looked identical to one that worked every time. Now:
   `model_gateway.send` rather than `complete` so this record keeps the upstream
   status and reason; `PORTAL_TITLE_MODEL` overrides the model on the platform key
   only — a subscription runs the one model the gateway serves it.
+- An agent on the managed model source (`model_source_provider.is_managed`,
+  trinity-enterprise#1350) has no Claude credential and needs none: with no
+  credential it keeps the title cut from its first message and the record is
+  not touched, so no notice asks the owner for a credential the agent does not
+  need. Its title is not generated through the source (the seam has no call
+  path for that); an agent with really no credential still raises the notice.
 - A credential miss is an episode from the first hit; transport/API failures
   need **3 in a row**, so a single upstream blip pages nobody.
 - The transition **into** a bad state logs one WARNING (pointing at Settings →

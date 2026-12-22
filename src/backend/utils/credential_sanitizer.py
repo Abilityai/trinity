@@ -28,6 +28,9 @@ SECRET_VALUE_PATTERNS = [
     # second branch is the older alnum form, any length. FIRST in the list, so an
     # `sk-` that happens to sit in a key's random body cannot cut the key short.
     r'trinity_mcp_(?:[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])|[a-zA-Z0-9]{16,})',
+    # A token or a code of the MCP sign-in (trinity-enterprise#1752,
+    # `utils/sign_in_token.py`): the same secret part after the connection's id.
+    r'trinity_si[tc]_(?:[ar]_)?[0-9a-f]{32}_[A-Za-z0-9_-]{43}',
     # One rule for the whole `sk-` family (#2208). Three prefix-specific patterns
     # meant every NEW variant shipped unredacted until someone noticed: the
     # generic `sk-[a-zA-Z0-9]{20,}` stops at the first hyphen, so an OpenAI
@@ -82,6 +85,27 @@ SENSITIVE_KEY_PATTERNS = [
 
 # Compiled patterns
 _secret_value_re = [re.compile(p) for p in SECRET_VALUE_PATTERNS]
+
+# trinity-enterprise#1597 (E11, backend half): a key shape this repository does
+# not know, registered at runtime by a module that issues such keys. Validated,
+# so a blank or one-letter prefix cannot redact ordinary text. The agent
+# server's copy reads the same list from its baseline (TRINITY_EXTRA_SECRET_PREFIXES).
+_EXTRA_PREFIX_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{2,31}")
+_extra_secret_re: Dict[str, "re.Pattern[str]"] = {}
+
+
+def register_extra_secret_prefix(prefix: str) -> bool:
+    """Redact ``<prefix><16+ key chars>`` from now on. False when refused."""
+    prefix = (prefix or "").strip()
+    if not _EXTRA_PREFIX_RE.fullmatch(prefix):
+        return False
+    _extra_secret_re[prefix] = re.compile(re.escape(prefix) + r"[A-Za-z0-9_-]{16,}")
+    return True
+
+
+def clear_extra_secret_prefixes() -> None:
+    """Drop every registered prefix (tests)."""
+    _extra_secret_re.clear()
 
 # trinity-enterprise#165: a key that output colouring split. `grep
 # --color=always trinity_mcp` prints `trinity_mcp\x1b[m_<rest of the key>`: the
@@ -531,6 +555,8 @@ def sanitize_text(text: str) -> str:
     # Replace values matching secret patterns
     for pattern in _secret_value_re:
         result = pattern.sub(REDACTION_PLACEHOLDER, result)
+    for pattern in tuple(_extra_secret_re.values()):
+        result = pattern.sub(REDACTION_PLACEHOLDER, result)
 
     # Redact key=value pairs where key is sensitive.
     # #1661: ONE linear pass (see _KV_LINE_RE) — this used to compile a
@@ -572,6 +598,7 @@ _GUARD_SHAPES = {
     r'xoxa-[a-zA-Z0-9\-]+': "slack",
     r'AKIA[A-Z0-9]{16}': "aws",
     r'trinity_mcp_(?:[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])|[a-zA-Z0-9]{16,})': "trinity_mcp",
+    r'trinity_si[tc]_(?:[ar]_)?[0-9a-f]{32}_[A-Za-z0-9_-]{43}': "trinity_mcp",
     r'ops_eyJ[A-Za-z0-9_-]{40,}': "ops",
     r'dop_v1_[a-f0-9]{20,}': "dop",
     r'AIza[0-9A-Za-z_-]{35}': "google",
