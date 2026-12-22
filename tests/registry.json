@@ -12277,6 +12277,18 @@
       "description": "Mounted Schedules tab: disabling or deleting a schedule another person created asks first and names its creator (\"another person\" when the read names nobody); enabling and the owner's own schedules do not ask; a share holder switches their own schedule through the update route; the Edit form sends enabled only when it changed; the webhook panel says the webhook is off while the schedule is."
     },
     {
+      "file": "unit/test_2998_dependabot_python_minor.py",
+      "feature": "#2998",
+      "added": "2026-12-19",
+      "categories": [
+        "unit",
+        "ci",
+        "dependencies",
+        "docker"
+      ],
+      "description": "Dependabot never proposes a new Python minor for the image base tags (#2998): it reads Docker tags as major.minor.patch, so python 3.13 to 3.14 is a minor and the semver-major ignore never caught it (four PRs). Every docker entry that scans a Dockerfile built FROM python:<x>.<y> (derived from the entry's own directories) ignores semver-minor for `python` by update type, naming no version, so it holds whichever minor the #1891 Dockerfiles pin without a second copy of it, and some rule matching `python` ignores semver-major; the three #1891 image Dockerfiles (list imported from test_1891) are all scanned, so the check cannot pass on nothing; and no docker ignore hides anything else: semver-minor is ignored only for the allowlisted image, semver-patch for none, and no rule is a blanket ignore. Static, no Docker, no network."
+    },
+    {
       "file": "unit/test_room_transcript_sender_lines.py",
       "feature": "abilityai/trinity-enterprise#1765",
       "added": "2026-12-17",
