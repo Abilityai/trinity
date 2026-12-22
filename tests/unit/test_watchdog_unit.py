@@ -790,7 +790,9 @@ class TestBroadcastWatchdogEvent:
             assert event["agent_name"] == "agent-x"
             assert event["execution_id"] == "exec-42"
             assert event["action"] == "auto_terminated"
-            assert event["reason"] == "timed out"
+            # The reason is the run's error text. It stays on the execution row
+            # and is not sent (trinity-enterprise#1856).
+            assert "reason" not in event
             assert "timestamp" in event
         finally:
             cs_module._ws_manager = original

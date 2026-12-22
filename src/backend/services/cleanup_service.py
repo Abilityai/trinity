@@ -3170,7 +3170,12 @@ class CleanupService:
         execution_id: str,
         reason: str,
     ) -> None:
-        """Broadcast a watchdog recovery event via WebSocket."""
+        """Broadcast a watchdog recovery event via WebSocket.
+
+        A trigger (trinity-enterprise#1856): ``reason`` is the run's error text
+        and stays on the execution row, which the HTTP routes read by tier. It
+        is not sent: every ``/ws`` client that may see the agent gets this event.
+        """
         if _ws_manager is None:
             logger.debug("[Watchdog] WebSocket manager not set — recovery event not broadcast")
             return
@@ -3180,7 +3185,6 @@ class CleanupService:
             "agent_name": agent_name,
             "execution_id": execution_id,
             "action": action,
-            "reason": reason,
             "timestamp": utc_now_iso(),
         })
         try:
