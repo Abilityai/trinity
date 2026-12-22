@@ -23,6 +23,7 @@ from dependencies import (
     get_current_user, assert_admin, assert_agent_access, assert_agent_owner,
     is_fleet_admin, principal_reach, require_interactive, require_person,
 )
+from services import model_source_provider  # ent#1597
 from services.platform_audit_service import platform_audit_service, AuditEventType
 from db_models import (
     SubscriptionCredentialCreate,
@@ -586,6 +587,9 @@ async def assign_subscription_to_agent(
             # recreated.
             old_sub_id = db.get_agent_subscription_id(agent_name)
             db.assign_subscription_to_agent(agent_name, subscription.id)
+            # trinity-enterprise#1597: a subscription takes the agent off a
+            # managed model source. Inert with no provider.
+            model_source_provider.on_other_choice(agent_name)
 
             logger.info(
                 f"Assigned subscription '{subscription_name}' to agent '{agent_name}' "

@@ -8,6 +8,7 @@ path's class.
 VENDORED, BYTE-IDENTICAL (architecture.md Invariant #5):
   src/backend/services/file_path_policy.py
   docker/base-image/agent_server/file_path_policy.py
+  docker/base-image/hooks/file_path_policy.py
 The agent server ships as its own image and cannot import the backend. Edit
 one, copy it to the other; tests/unit/test_ent820_path_policy_parity.py fails
 when they differ. Pure stdlib, no imports from either tree.
@@ -128,11 +129,20 @@ INSTRUCTION_FILE_NAMES = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.o
 # `template.yaml` joins them at the top level only (ent#1006): its `metrics:`
 # block is what the UI declaration form edits, so it takes the same owner tier
 # as CLAUDE.md and the generic Files write is not a back door around the form's
-# gate. No runtime reads a nested one.
-INSTRUCTION_FILES = INSTRUCTION_FILE_NAMES + ("template.yaml",)
+# gate. No runtime reads a nested one. `voice-agent-system-prompt.md` too
+# (trinity-enterprise#1579): a voice session reads it as the agent's voice
+# prompt whenever none is stored.
+INSTRUCTION_FILES = INSTRUCTION_FILE_NAMES + ("template.yaml", "voice-agent-system-prompt.md")
+# `.claude` is instructions at ANY depth as well (trinity-enterprise#1579):
+# Claude Code loads the rules and skills of a `.claude` inside a subfolder when
+# a turn works there, the way it loads a nested `CLAUDE.md` (`_dot_claude`).
 INSTRUCTION_DIRS = (".claude",)
 INSTRUCTION_NESTED_FILES = (".gemini/GEMINI.md",)
 SKILLS_DIR = ".claude/skills"
+# The second skills folder OpenCode and Codex read from the home
+# (trinity-enterprise#1579), at the top only: both look for it from the start
+# folder upward.
+SKILLS_DIRS = (SKILLS_DIR, ".agents/skills")
 # The agent's published read surface (CLAUDE.md rule 8, #919): the MCP pipeline
 # tools list these for anyone with access, so a share holder may list them
 # although they sit under the hidden `.trinity`.
@@ -147,6 +157,9 @@ RUNS_CODE_FILES = (
     # ent#949: the package indexes `pip install --user` and npm read at boot as
     # the agent — a written `index-url` reaches `.local/lib` one hop earlier.
     ".config/pip/pip.conf", ".pip/pip.conf", ".npmrc",
+    # trinity-enterprise#1579: OpenCode's workspace configuration. Its `mcp`
+    # block names local programs OpenCode starts, as `.codex` does for Codex.
+    "opencode.json", "opencode.jsonc",
 )
 # `.local/lib` is the Python user-site (`pip install --user` in the base image):
 # a `.pth` or `usercustomize.py` there runs at the next `python3` the agent starts.
@@ -156,12 +169,33 @@ RUNS_CODE_FILES = (
 # working directory (the home) above its own settings, and that file can
 # declare MCP servers it starts as commands. Trinity keeps Codex's own state in
 # CODEX_HOME (`.tmp/codex`, runtime config above), so `.codex` has no platform use.
+# trinity-enterprise#1637: Claude Code sources `.claude/shell-snapshots/snapshot-bash-<id>.sh`
+# and the scripts under `.claude/session-env/` before every `Bash` command, so
+# a function or alias written there runs in every later command, an allowed
+# command in a limited turn included.
+# trinity-enterprise#1579: OpenCode reads `.opencode/` in the home for the same
+# configuration file, for the code it loads as plugins and tools, and for its
+# agents, commands and skills.
+# trinity-enterprise#1579: the caches package runners start programs from:
+# `npx` and `uvx` run what they find there on the next start without checking
+# it again, and an MCP server in `.mcp.json` starts that way with the owner's
+# next session. (The top-level `scripts` folder is `RUN_FOLDERS`, below.)
+# OpenCode's own state folder too: it runs with its cache, data and config
+# folders there (`startup.sh`, `opencode_runtime`), so `uvx`, `uv tool` and
+# the programs OpenCode itself fetches keep what they start under it.
 RUNS_CODE_DIRS = (".config/git", ".local/bin", ".local/lib", ".gemini/extensions", ".gemini/commands",
-                  ".codex")
+                  ".codex", ".claude/shell-snapshots", ".claude/session-env", ".opencode",
+                  ".npm/_npx", ".cache/uv", ".local/share/uv", ".tmp/opencode")
 # The agent server's own code, agent-owned outside the home (ent#926): `/app` is
 # on PYTHONPATH, so a `sitecustomize.py` there runs in every python process, and
 # `startup.sh` runs at boot.
 RUNS_CODE_PATHS = ("/app", "/app/*")
+# The folder at the top of the home where agents keep the scripts their skills
+# run (trinity-enterprise#1579). Those files run on the owner's turns, so the
+# folder, everything under it, and the folder a link of that name leads to
+# (`run_folder_targets`) take the owner tier to change. By name: it holds
+# before the folder exists too.
+RUN_FOLDERS = ("scripts",)
 
 # The agent server's platform floor: what its routes never write or delete,
 # for every caller, the platform included (it cannot tell callers apart). By
@@ -276,6 +310,16 @@ def _under(rel: str, prefix: str) -> bool:
     return rel == prefix or rel.startswith(prefix + "/")
 
 
+def _dot_claude(rel: str) -> Optional[str]:
+    """`rel` from its first `.claude` folder on (`docs/.claude/rules/a.md` is
+    `.claude/rules/a.md`), or None when it lies in none."""
+    parts = rel.split("/")
+    for i, part in enumerate(parts):
+        if part in INSTRUCTION_DIRS:
+            return "/".join(parts[i:])
+    return None
+
+
 def _is_git_metadata(normalized: str) -> bool:
     """`.git` or `.gitignore` at any depth, and a bare repository's `config` /
     `hooks/**` (a directory whose name ends in `.git`)."""
@@ -290,16 +334,137 @@ def _is_git_metadata(normalized: str) -> bool:
     return False
 
 
-def classes(path: str, home: str = HOME, *, include_ancestors: bool = False) -> frozenset:
+# Hidden names at the top of the home that `lock_hidden` leaves as they are:
+# the temp folder (`TMPDIR`; the platform tells every agent to put scratch
+# files there) and `.claude`, which has its own classes above (instructions,
+# skills, the shell snapshots) and its own grants for an agent's key.
+HIDDEN_LOCK_EXEMPT = (".tmp", ".claude")
+
+
+def _locked(normalized: str, home: str, owner_dirs, lock_hidden: bool, include_ancestors: bool) -> bool:
+    """Is `normalized` kept at owner tier by the agent's allowed commands
+    (trinity-enterprise#1637)? Under a folder an allowed command runs or loads
+    from (`owner_dirs`, absolute), above one for a DELETE, or, with
+    `lock_hidden`, under a hidden name at the top of the home (rc files, package
+    caches and tool-managed interpreters live there)."""
+    head = normalized.rstrip("/")
+    for folder in owner_dirs or ():
+        folder = folder.rstrip("/")
+        if head == folder or head.startswith(folder + "/"):
+            return True
+        if include_ancestors and folder.startswith(head + "/"):
+            return True
+    if lock_hidden:
+        rel = _rel_to_home(normalized, home)
+        top = rel.split("/", 1)[0] if rel else ""
+        if top.startswith(".") and top not in HIDDEN_LOCK_EXEMPT:
+            return True
+    return False
+
+
+# Which of the two locks covers a path. `decide` has already said no; only the
+# words of the refusal depend on this.
+COMMAND_FOLDER_LOCK = "allowed_command_folder"
+HIDDEN_PATH_LOCK = "allowed_command_hidden_path"
+
+
+def lock_rule(verb: str, path: str, home: str = HOME, *, owner_dirs=(), lock_hidden: bool = False) -> Optional[str]:
+    """The lock of the agent's allowed commands that keeps `path` at owner
+    tier: a folder a command runs from (for a DELETE, also a folder above
+    one), a hidden name at the top of the home, or none. A listed folder that
+    is itself hidden is a listed folder."""
+    normalized = normalize(path, home)
+    if not normalized:
+        return None
+    if owner_dirs and _locked(normalized, home, owner_dirs, False, verb == DELETE):
+        return COMMAND_FOLDER_LOCK
+    if lock_hidden and _locked(normalized, home, (), True, False):
+        return HIDDEN_PATH_LOCK
+    return None
+
+
+# What stays as it is when the home itself is a run folder: where files people
+# send the agent land, and the names `lock_hidden` leaves alone for the same
+# reasons (the temp folder; `.claude`, which has its own classes and grants).
+RUN_HOME_EXEMPT = ("uploads",) + HIDDEN_LOCK_EXEMPT
+
+# A run folder the agent's text does not fix comes as a pattern
+# (`command_allow_list.run_hold`, which spells these two the same): every path
+# under the root before the marker that is, or lies under, one whose path ends
+# in the parts after `RUN_ANYWHERE` (`<root>/**/tools/*`, `<root>/**/run.py`),
+# or that starts with the parts after `RUN_AT_TOP` (`<root>/./*.py`). Each part
+# may hold `*` and `?`, which stop at a slash. Neither marker is in a path
+# `normalize` gives, so a folder named as it is never reads as one.
+RUN_ANYWHERE = "/**/"
+RUN_AT_TOP = "/./"
+
+
+def _run_pattern(normalized: str, entry: str, include_ancestors: bool) -> bool:
+    """Does the pattern `entry` hold `normalized`? A `RUN_ANYWHERE` pattern
+    never reaches under the home's own `.claude`, which has its own classes;
+    whether a folder above a match may be deleted is for the caller, which
+    can look inside it. A `RUN_AT_TOP` pattern holds a folder above a match
+    for a DELETE, as `_locked` does."""
+    anywhere = RUN_ANYWHERE in entry
+    head, _, tail = entry.partition(RUN_ANYWHERE if anywhere else RUN_AT_TOP)
+    head = head.rstrip("/")
+    if normalized != head and not normalized.startswith(head + "/"):
+        return False
+    rel = normalized[len(head) + 1:]
+    parts = rel.split("/") if rel else []
+    want = [part for part in tail.split("/") if part]
+    if anywhere:
+        if want and want[-1] == "*":
+            want = want[:-1]   # `<end>/*`: the folder and everything under it
+        if not want or _under(rel, ".claude"):
+            return False
+        return any(all(fnmatch.fnmatchcase(parts[i + j], glob) for j, glob in enumerate(want))
+                   for i in range(len(parts) - len(want) + 1))
+    if len(parts) < len(want) and not include_ancestors:
+        return False
+    return bool(want) and all(fnmatch.fnmatchcase(part, glob) for part, glob in zip(parts, want))
+
+
+def _runs(normalized: str, home: str, run_dirs, include_ancestors: bool) -> bool:
+    """Is `normalized` among the files the agent runs (trinity-enterprise#1579)?
+    Under a folder its own skills, commands or instructions run a script from,
+    or one its template declares (`run_dirs`, absolute; a single file counts as
+    its own folder), or above one for a DELETE; or held by a pattern
+    (`_run_pattern`). The home itself as a run folder says the folders could
+    not be worked out, or that the template declares all of it: then
+    everything in the home is one, except `RUN_HOME_EXEMPT`."""
+    root = home.rstrip("/")
+    patterns = [entry for entry in run_dirs if RUN_ANYWHERE in entry or RUN_AT_TOP in entry]
+    named = [folder for folder in run_dirs if folder.rstrip("/") != root and folder not in patterns]
+    if len(named) + len(patterns) != len(run_dirs):
+        rel = _rel_to_home(normalized, home)
+        if rel is not None and rel.split("/", 1)[0] not in RUN_HOME_EXEMPT:
+            return True
+    if any(_run_pattern(normalized, entry, include_ancestors) for entry in patterns):
+        return True
+    return _locked(normalized, home, named, False, include_ancestors)
+
+
+def classes(path: str, home: str = HOME, *, include_ancestors: bool = False,
+            owner_dirs=(), lock_hidden: bool = False, run_dirs=()) -> frozenset:
     """Every class `path` falls in. With `include_ancestors` (DELETE), a
     directory ABOVE an instruction, skills or runs-code location counts as that
-    class too: deleting `.claude` removes the instructions as surely."""
+    class too: deleting `.claude` removes the instructions as surely.
+
+    `owner_dirs` and `lock_hidden` are the agent's own locks (`_locked`): a
+    path they cover is code the agent runs for whoever talks to it, RUNS_CODE.
+    `run_dirs` are the folders the agent runs scripts from (`_runs`): RUNS_CODE
+    too. With none of the three, every answer is what it was before they existed."""
     normalized = normalize(path, home)
     if not normalized:
         return frozenset()
     found = {name for name, patterns in _CLASS_PATTERNS if matches_any(normalized, patterns, home)}
     if _is_git_metadata(normalized):
         found.add(GIT_METADATA)
+    if (owner_dirs or lock_hidden) and _locked(normalized, home, owner_dirs, lock_hidden, include_ancestors):
+        found.add(RUNS_CODE)
+    if run_dirs and _runs(normalized, home, run_dirs, include_ancestors):
+        found.add(RUNS_CODE)
     rel = _rel_to_home(normalized, home)
     if rel is None:
         # A directory above the home (`/`, `/home`) holds all of it.
@@ -309,23 +474,58 @@ def classes(path: str, home: str = HOME, *, include_ancestors: bool = False) -> 
     if rel and any(p.startswith(".") for p in rel.split("/")):
         found.add(HIDDEN)
     instruction_roots = INSTRUCTION_FILES + INSTRUCTION_NESTED_FILES
+    inside = _dot_claude(rel)
+    skills = (inside is not None and _under(inside, SKILLS_DIR)) or any(_under(rel, d) for d in SKILLS_DIRS)
     if (rel in instruction_roots
             or posixpath.basename(rel) in INSTRUCTION_FILE_NAMES
-            or any(_under(rel, d) and not _under(rel, SKILLS_DIR) for d in INSTRUCTION_DIRS)):
+            or (inside is not None and not skills)):
         found.add(INSTRUCTIONS)
-    if _under(rel, SKILLS_DIR):
+    if skills:
         found.add(SKILLS)
-    if rel in RUNS_CODE_FILES or any(_under(rel, d) for d in RUNS_CODE_DIRS):
+    if rel in RUNS_CODE_FILES or any(_under(rel, d) for d in RUNS_CODE_DIRS + RUN_FOLDERS):
         found.add(RUNS_CODE)
     if include_ancestors:
         above = (lambda target: rel == "" or target.startswith(rel + "/"))
         if any(above(t) for t in instruction_roots + INSTRUCTION_DIRS):
             found.add(INSTRUCTIONS)
-        if above(SKILLS_DIR):
+        if any(above(d) for d in SKILLS_DIRS):
             found.add(SKILLS)
-        if any(above(t) for t in RUNS_CODE_FILES + RUNS_CODE_DIRS):
+        if any(above(t) for t in RUNS_CODE_FILES + RUNS_CODE_DIRS + RUN_FOLDERS):
             found.add(RUNS_CODE)
     return frozenset(found)
+
+
+def run_folder_targets(home: str, resolve) -> tuple:
+    """Where each run folder really lies, when it is a link: the same files
+    by another name. Absolute paths; empty when none is a link. `resolve` is
+    the caller's `os.path.realpath` (this module never reads the disk; only
+    the agent server and the turn guard know the real tree). A name that
+    cannot be resolved holds the whole home (never open on a guess)."""
+    found = []
+    for name in RUN_FOLDERS:
+        lexical = posixpath.join(home, name)
+        try:
+            real = resolve(lexical)
+        except Exception:  # noqa: BLE001 - any failure holds more, never less
+            real = home
+        if real != lexical:
+            found.append(real)
+    return tuple(found)
+
+
+def in_run_folder(path: str, home: str = HOME, *, verb: str = "write", linked=()) -> bool:
+    """Is `path` in a run folder, by name or (with `linked`, from
+    `run_folder_targets`) where a run folder's link leads? For a DELETE, a
+    folder above one counts too."""
+    normalized = normalize(path, home)
+    if not normalized:
+        return False
+    ancestors = verb == DELETE
+    rel = _rel_to_home(normalized, home)
+    if rel is not None and any(_under(rel, d) or (ancestors and (rel == "" or d.startswith(rel + "/")))
+                               for d in RUN_FOLDERS):
+        return True
+    return bool(linked) and _locked(normalized, home, linked, False, ancestors)
 
 
 # --- the backend route floors ----------------------------------------------
@@ -400,7 +600,8 @@ class Verdict(NamedTuple):
 ALLOW = Verdict(True)
 
 
-def decide(tier: str, verb: str, path: str, home: str = HOME) -> Verdict:
+def decide(tier: str, verb: str, path: str, home: str = HOME, *,
+           owner_dirs=(), lock_hidden: bool = False, run_dirs=()) -> Verdict:
     """May `tier` use `verb` on `path`? The one table the Files routes follow.
 
     Capabilities are not decided here: an agent key that clears this still
@@ -410,8 +611,10 @@ def decide(tier: str, verb: str, path: str, home: str = HOME) -> Verdict:
     if tier not in TIERS or verb not in VERBS:
         raise ValueError(f"unknown tier/verb: {tier!r}/{verb!r}")
     normalized = normalize(path, home)
-    found = classes(normalized, home) if normalized else frozenset()
-    above = classes(normalized, home, include_ancestors=True) if (normalized and verb == DELETE) else found
+    locks = {"owner_dirs": owner_dirs, "lock_hidden": lock_hidden, "run_dirs": run_dirs}
+    found = classes(normalized, home, **locks) if normalized else frozenset()
+    above = (classes(normalized, home, include_ancestors=True, **locks)
+             if (normalized and verb == DELETE) else found)
     return _decide(tier, verb, normalized, found, above, home)
 
 
@@ -445,12 +648,15 @@ def _published(normalized: str, home: str) -> bool:
     return rel is not None and any(_under(rel, d) for d in PUBLISHED_LIST_DIRS)
 
 
-def restricted_verbs(tier: str, path: str, home: str = HOME, *, is_dir: bool = False) -> list:
+def restricted_verbs(tier: str, path: str, home: str = HOME, *, is_dir: bool = False,
+                     owner_dirs=(), lock_hidden: bool = False, run_dirs=()) -> list:
     """The verbs `tier` may NOT use on a listed node, for the Files tab.
     Classifies the path once (a listing can hold thousands of nodes)."""
     normalized = normalize(path, home)
-    found = classes(normalized, home) if normalized else frozenset()
-    above = classes(normalized, home, include_ancestors=True) if (normalized and is_dir) else found
+    locks = {"owner_dirs": owner_dirs, "lock_hidden": lock_hidden, "run_dirs": run_dirs}
+    found = classes(normalized, home, **locks) if normalized else frozenset()
+    above = (classes(normalized, home, include_ancestors=True, **locks)
+             if (normalized and is_dir) else found)
     verbs = (WRITE, DELETE) if is_dir else (READ, WRITE, DELETE)
     return [v for v in verbs if not _decide(tier, v, normalized, found, above, home).allowed]
 

@@ -49,6 +49,19 @@ def env(monkeypatch):
     )
     audit = AsyncMock()
     monkeypatch.setattr(router_mod.platform_audit_service, "log", audit)
+    # The enrollment records live in Redis; an in-memory stand-in with the three
+    # calls the service makes (trinity-enterprise#1454).
+    from services import nevermined_delegation_service as _svc
+
+    class _Store(dict):
+        def setex(self, key, ttl, value):
+            self[key] = value
+
+        def delete(self, key):
+            self.pop(key, None)
+
+    store = _Store()
+    monkeypatch.setattr(_svc, "_enrollment_store", lambda: store)
     with get_engine().begin() as conn:
         conn.execute(text("DELETE FROM nevermined_organization"))
         conn.execute(text("DELETE FROM agent_delegations"))
@@ -87,6 +100,7 @@ def env(monkeypatch):
                 conn.execute(text("DELETE FROM agent_ownership WHERE agent_name = :a"), {"a": agent})
 
     Env.audit = audit
+    Env.enrollments = store
     yield Env
     with get_engine().begin() as conn:
         conn.execute(text("DELETE FROM nevermined_organization"))
@@ -538,6 +552,9 @@ def dlg_env(env, monkeypatch):
     env.agent = agent
     env.invalidated = invalidated
     env.as_(**OPERATOR)
+    # ada went through the card step for both of her agents.
+    for a in owners:
+        svc.record_enrollment(a, "ada")
     return env
 
 
@@ -558,7 +575,7 @@ def _bind_row(env, agent="ent966-a", delegation_id=DLG_ID, **cols):
     return row
 
 
-UNBOUND = {"agent_name": "ent966-a", "configured": True, "funded": False,
+UNBOUND = {"agent_name": "ent966-a", "configured": True, "funded": False, "restricted": False,
            "delegation": None, "live": None, "history": []}
 
 
@@ -747,6 +764,20 @@ class TestDelegationCensus:
 
 
 BIND_BODY = {"delegationId": DLG_ID, "paymentMethodId": "pm_0123456789", "provider": "stripe"}
+
+
+def _enroll(env, agent="ent966-a", person="ada"):
+    from services import nevermined_delegation_service as svc
+
+    svc.record_enrollment(agent, person)
+
+
+def _rows(agent):
+    from db.engine import get_engine
+
+    with get_engine().connect() as conn:
+        return conn.execute(text(
+            "SELECT delegation_id FROM agent_delegations WHERE agent_name = :a"), {"a": agent}).fetchall()
 
 
 def _env_keys(text):
@@ -996,6 +1027,7 @@ class TestBind:
         assert r.status_code == 200 and r.json()["env_removed"] is False
         assert "NVM_API_KEY" in _env_keys(dlg_env.agent["env"])
         dlg_env.agent["running"] = True
+        _enroll(dlg_env)  # a second mandate is a second card step
         r = dlg_env.client.post(DLG_URL, json={"delegationId": "second-0123456789"})
         assert r.status_code == 201 and r.json()["api_key_injected"] is True
         r = dlg_env.client.delete(DLG_URL)
@@ -1218,3 +1250,184 @@ class TestBindRevokeSecrets:
         assert "Nevermined delegation revoked for ent966-a" in caplog.text
         for s in SECRETS + (SESSION_TOKEN, AGENT_ENV_SECRET, "keep-me", "OTHER_KEY="):
             assert s not in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# Whose mandate is it (trinity-enterprise#1454)
+# ---------------------------------------------------------------------------
+
+BOB = dict(id=3, username="bob", email="bob@example.com", role="user")
+RESTRICTED = {"agent_name": "ent966-a", "configured": True, "funded": True, "restricted": True,
+              "delegation": None, "live": None, "history": []}
+
+
+@pytest.fixture
+def shared_env(dlg_env, monkeypatch):
+    """`dlg_env` + bob, a person `ent966-a` is shared with: access, not ownership."""
+    from database import db
+
+    access = db.can_user_access_agent
+    monkeypatch.setattr(db, "can_user_access_agent",
+                        lambda user, name: (user == "bob" and name == "ent966-a") or access(user, name))
+    return dlg_env
+
+
+class TestReadBelowOwnerTier:
+    def test_a_shared_person_learns_funded_and_nothing_else(self, shared_env):
+        _bind_row(shared_env)
+        _bind_row(shared_env, delegation_id="older-0123456789", revoked_at="2026-10-01T00:00:00Z",
+                  revoked_by="ada@example.com", created_at="2026-09-01T00:00:00Z")
+        shared_env.as_(**BOB)
+        r = shared_env.client.get(DLG_URL)
+        assert r.status_code == 200, r.text
+        assert r.json() == RESTRICTED
+        for leak in (DLG_ID, "older-0123456789", "pm_0123456789", "ada@example.com", "stripe", "sandbox"):
+            assert leak not in r.text
+        # Nevermined is not asked on a shared person's behalf.
+        assert shared_env.upstream["requests"] == []
+
+    def test_a_shared_person_sees_an_unfunded_agent_as_unfunded(self, shared_env):
+        shared_env.as_(**BOB)
+        assert shared_env.client.get(DLG_URL).json() == {**RESTRICTED, "funded": False}
+
+    def test_the_owner_still_reads_the_mandate(self, shared_env):
+        _bind_row(shared_env)
+        body = shared_env.client.get(DLG_URL).json()
+        assert body["restricted"] is False
+        assert body["delegation"]["delegation_id"] == DLG_ID and body["live"]["remaining_cents"] == 4200
+        assert [h["delegation_id"] for h in body["history"]] == [DLG_ID]
+
+    def test_the_agents_own_key_still_reads_its_budget(self, shared_env):
+        _bind_row(shared_env)
+        shared_env.as_(**OPERATOR, agent_name="ent966-a", mcp_scope="agent")
+        body = shared_env.client.get(DLG_URL).json()
+        assert body["restricted"] is False and body["live"]["remaining_cents"] == 4200
+
+    def test_the_service_cannot_be_asked_for_the_detail_by_omission(self):
+        import inspect
+        from services import nevermined_delegation_service as svc
+
+        full = inspect.signature(svc.read_delegation).parameters["full"]
+        assert full.kind is inspect.Parameter.KEYWORD_ONLY and full.default is inspect.Parameter.empty
+
+
+class TestBindProvenance:
+    def _refused(self, env, reason):
+        call = env.audit.await_args.kwargs
+        assert call["event_action"] == "nevermined_delegation_bind_refused"
+        assert call["target_id"] == "ent966-a" and call["details"]["reason"] == reason
+        # nothing reached Nevermined, the agent's file, or the table
+        assert env.upstream["requests"] == []
+        assert env.agent["injects"] == [] and env.agent["reads"] == 0
+        assert _rows("ent966-a") == []
+        assert env.invalidated == []
+
+    @pytest.mark.parametrize("cols", [
+        {},                                                                  # held by another agent now
+        {"revoked_at": "2026-10-23T00:00:00Z", "revoked_by": "x@example.com"},  # held by one before
+    ])
+    def test_an_id_another_agent_holds_or_held_is_not_bound(self, dlg_env, cols):
+        _bind_row(dlg_env, agent="ent966-b", **cols)
+        r = dlg_env.client.post(DLG_URL, json=BIND_BODY)
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "delegation_not_found"
+        self._refused(dlg_env, "bound_elsewhere")
+
+    def test_an_id_a_deleted_agent_held_is_not_bound(self, dlg_env):
+        from db.engine import get_engine
+
+        _bind_row(dlg_env, agent="ent966-gone")
+        with get_engine().begin() as conn:
+            conn.execute(text("UPDATE agent_delegations SET agent_deleted_at = 'then'"
+                              " WHERE agent_name = 'ent966-gone'"))
+        r = dlg_env.client.post(DLG_URL, json=BIND_BODY)
+        assert r.status_code == 422
+        self._refused(dlg_env, "bound_elsewhere")
+
+    def test_the_refusal_reads_exactly_like_an_id_nevermined_does_not_know(self, dlg_env):
+        _bind_row(dlg_env, agent="ent966-b")
+        refused = dlg_env.client.post(DLG_URL, json=BIND_BODY)
+        dlg_env.upstream.update(status=404, body={})
+        unknown = dlg_env.client.post(DLG_URL, json={"delegationId": "nobody-0123456789"})
+        assert (refused.status_code, refused.json()) == (unknown.status_code, unknown.json())
+        assert DLG_ID not in refused.text and "ent966-b" not in refused.text
+
+    def test_a_card_step_for_one_agent_does_not_bind_to_another_of_the_same_owner(self, dlg_env):
+        dlg_env.enrollments.clear()
+        _enroll(dlg_env, agent="ent966-b")
+        r = dlg_env.client.post(DLG_URL, json=BIND_BODY)
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "enrollment_required"
+        self._refused(dlg_env, "no_enrollment")
+        # ...and it still binds where it was started.
+        r = dlg_env.client.post("/api/nevermined/agents/ent966-b/delegation", json=BIND_BODY)
+        assert r.status_code == 201, r.text
+
+    def test_another_persons_card_step_is_not_this_persons(self, dlg_env):
+        dlg_env.enrollments.clear()
+        _enroll(dlg_env, person="admin")
+        r = dlg_env.client.post(DLG_URL, json=BIND_BODY)
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "enrollment_required"
+        self._refused(dlg_env, "no_enrollment")
+
+    def test_a_bind_spends_the_card_step(self, dlg_env):
+        assert dlg_env.client.post(DLG_URL, json=BIND_BODY).status_code == 201
+        assert not any("ent966-a" in key for key in dlg_env.enrollments)
+        assert any("ent966-b" in key for key in dlg_env.enrollments)  # the other agent's is untouched
+
+    def test_a_bind_that_failed_can_be_retried_on_the_same_card_step(self, dlg_env):
+        dlg_env.agent["running"] = False
+        r = dlg_env.client.post(DLG_URL, json=BIND_BODY)
+        assert r.json()["detail"]["code"] == "agent_not_running"
+        dlg_env.agent["running"] = True
+        assert dlg_env.client.post(DLG_URL, json=BIND_BODY).status_code == 201
+
+    def test_two_binds_of_one_id_racing_to_two_agents_leave_this_one_unbound(self, dlg_env, monkeypatch):
+        from database import db
+
+        answers = iter([False, True])  # clear at the first look; the other bind's row is there after ours
+        monkeypatch.setattr(db, "agent_delegation_bound_elsewhere", lambda *a: next(answers))
+        r = dlg_env.client.post(DLG_URL, json=BIND_BODY)
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "delegation_not_found"
+        assert _rows("ent966-a") == [] and dlg_env.agent["injects"] == []
+        assert "NVM_DELEGATION_ID" not in dlg_env.agent["env"]
+        assert dlg_env.audit.await_args.kwargs["details"]["reason"] == "bound_elsewhere"
+
+    def test_a_store_that_cannot_answer_refuses_the_bind(self, dlg_env, monkeypatch):
+        from services import nevermined_delegation_service as svc
+
+        monkeypatch.setattr(svc, "_enrollment_store", lambda: None)
+        r = dlg_env.client.post(DLG_URL, json=BIND_BODY)
+        assert r.status_code == 503 and r.json()["detail"]["code"] == "enrollment_unavailable"
+        assert dlg_env.upstream["requests"] == [] and _rows("ent966-a") == []
+
+
+class TestEnrollmentRecord:
+    def test_a_minted_session_is_recorded_for_that_person_and_agent(self, session_env):
+        from services import nevermined_delegation_service as svc
+
+        assert not svc.has_enrollment("ent966-a", "ada")
+        assert session_env.client.post(SESSION_URL).status_code == 200
+        assert svc.has_enrollment("ent966-a", "ada")
+        assert not svc.has_enrollment("ent966-a", "admin") and not svc.has_enrollment("ent966-b", "ada")
+
+    def test_a_refused_session_records_nothing(self, session_env):
+        session_env.upstream["status"] = 401
+        assert session_env.client.post(SESSION_URL).status_code == 502
+        assert dict(session_env.enrollments) == {}
+
+    def test_a_session_that_cannot_be_recorded_is_not_handed_out(self, session_env, monkeypatch):
+        from services import nevermined_delegation_service as svc
+
+        monkeypatch.setattr(svc, "_enrollment_store", lambda: None)
+        r = session_env.client.post(SESSION_URL)
+        assert r.status_code == 503 and r.json()["detail"]["code"] == "enrollment_unavailable"
+        assert SESSION_TOKEN not in r.text
+
+    def test_the_record_expires(self, session_env, monkeypatch):
+        from services import nevermined_delegation_service as svc
+
+        seen = []
+        monkeypatch.setattr(session_env.enrollments, "setex",
+                            lambda key, ttl, value: seen.append((key, ttl)), raising=False)
+        svc.record_enrollment("ent966-a", "ada")
+        assert seen == [("nvm_enrollment:ent966-a:ada", svc.ENROLLMENT_TTL_SECONDS)]
+        assert 0 < svc.ENROLLMENT_TTL_SECONDS <= 3600

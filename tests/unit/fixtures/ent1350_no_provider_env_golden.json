@@ -1,0 +1,171 @@
+{
+ "create|claude-code|False": {
+  "assigned": null,
+  "env": {
+   "AGENT_NAME": "scout",
+   "AGENT_RUNTIME": "claude-code",
+   "AGENT_RUNTIME_MODEL": "",
+   "AGENT_SERVER_PORT": "8000",
+   "ANTHROPIC_API_KEY": "platform-anthropic-placeholder",
+   "CREDENTIALS_FILE": "/config/credentials.json",
+   "ENABLE_AGENT_UI": "true",
+   "ENABLE_SSH": "false",
+   "TEMPLATE_NAME": "",
+   "TMPDIR": "/home/developer/.tmp"
+  }
+ },
+ "create|claude-code|True": {
+  "assigned": "sub-auto",
+  "env": {
+   "AGENT_NAME": "scout",
+   "AGENT_RUNTIME": "claude-code",
+   "AGENT_RUNTIME_MODEL": "",
+   "AGENT_SERVER_PORT": "8000",
+   "CLAUDE_CODE_OAUTH_TOKEN": "oauth-subscription-placeholder",
+   "CREDENTIALS_FILE": "/config/credentials.json",
+   "ENABLE_AGENT_UI": "true",
+   "ENABLE_SSH": "false",
+   "TEMPLATE_NAME": "",
+   "TMPDIR": "/home/developer/.tmp"
+  }
+ },
+ "create|opencode|False": {
+  "assigned": null,
+  "env": {
+   "AGENT_NAME": "scout",
+   "AGENT_RUNTIME": "opencode",
+   "AGENT_RUNTIME_MODEL": "",
+   "AGENT_SERVER_PORT": "8000",
+   "ANTHROPIC_API_KEY": "platform-anthropic-placeholder",
+   "CREDENTIALS_FILE": "/config/credentials.json",
+   "ENABLE_AGENT_UI": "true",
+   "ENABLE_SSH": "false",
+   "OPENCODE_DEFAULT_PROVIDER_BASE_URL": "http://ollama.example:11434",
+   "OPENROUTER_API_KEY": "instance-openrouter-placeholder",
+   "TEMPLATE_NAME": "",
+   "TMPDIR": "/home/developer/.tmp"
+  }
+ },
+ "create|opencode|True": {
+  "assigned": null,
+  "env": {
+   "AGENT_NAME": "scout",
+   "AGENT_RUNTIME": "opencode",
+   "AGENT_RUNTIME_MODEL": "",
+   "AGENT_SERVER_PORT": "8000",
+   "ANTHROPIC_API_KEY": "platform-anthropic-placeholder",
+   "CREDENTIALS_FILE": "/config/credentials.json",
+   "ENABLE_AGENT_UI": "true",
+   "ENABLE_SSH": "false",
+   "OPENCODE_DEFAULT_PROVIDER_BASE_URL": "http://ollama.example:11434",
+   "OPENROUTER_API_KEY": "instance-openrouter-placeholder",
+   "TEMPLATE_NAME": "",
+   "TMPDIR": "/home/developer/.tmp"
+  }
+ },
+ "match|claude-code": true,
+ "match|opencode": false,
+ "rebuild|claude-code|{\"platform\": false}": {
+  "KEEP": "1",
+  "OPENROUTER_API_KEY": "stale-or",
+  "TRINITY_AGENT_AUTH_TOKEN": "tok-scout"
+ },
+ "rebuild|claude-code|{\"platform\": true}": {
+  "ANTHROPIC_API_KEY": "platform-anthropic-placeholder",
+  "KEEP": "1",
+  "OPENROUTER_API_KEY": "stale-or",
+  "TRINITY_AGENT_AUTH_TOKEN": "tok-scout"
+ },
+ "rebuild|claude-code|{\"subscription\": \"sub-1\"}": {
+  "CLAUDE_CODE_OAUTH_TOKEN": "oauth-subscription-placeholder",
+  "KEEP": "1",
+  "OPENROUTER_API_KEY": "stale-or",
+  "TRINITY_AGENT_AUTH_TOKEN": "tok-scout"
+ },
+ "rebuild|opencode|{\"platform\": false}": {
+  "KEEP": "1",
+  "OPENCODE_DEFAULT_PROVIDER_BASE_URL": "http://ollama.example:11434",
+  "OPENROUTER_API_KEY": "instance-openrouter-placeholder",
+  "TRINITY_AGENT_AUTH_TOKEN": "tok-scout"
+ },
+ "rebuild|opencode|{\"platform\": true}": {
+  "KEEP": "1",
+  "OPENCODE_DEFAULT_PROVIDER_BASE_URL": "http://ollama.example:11434",
+  "OPENROUTER_API_KEY": "instance-openrouter-placeholder",
+  "TRINITY_AGENT_AUTH_TOKEN": "tok-scout"
+ },
+ "rebuild|opencode|{\"subscription\": \"sub-1\"}": {
+  "KEEP": "1",
+  "OPENCODE_DEFAULT_PROVIDER_BASE_URL": "http://ollama.example:11434",
+  "OPENROUTER_API_KEY": "instance-openrouter-placeholder",
+  "TRINITY_AGENT_AUTH_TOKEN": "tok-scout"
+ },
+ "recreate|claude-code|{\"platform\": false}": {
+  "AGENT_NAME": "scout",
+  "AGENT_RUNTIME": "claude-code",
+  "ENABLE_SSH": "false",
+  "KEEP": "1",
+  "OPENROUTER_API_KEY": "stale-or",
+  "TMPDIR": "/home/developer/.tmp",
+  "TRINITY_AGENT_AUTH_TOKEN": "tok-scout",
+  "TRINITY_BACKEND_URL": "http://backend:8000"
+ },
+ "recreate|claude-code|{\"platform\": true}": {
+  "AGENT_NAME": "scout",
+  "AGENT_RUNTIME": "claude-code",
+  "ANTHROPIC_API_KEY": "platform-anthropic-placeholder",
+  "ENABLE_SSH": "false",
+  "KEEP": "1",
+  "OPENROUTER_API_KEY": "stale-or",
+  "TMPDIR": "/home/developer/.tmp",
+  "TRINITY_AGENT_AUTH_TOKEN": "tok-scout",
+  "TRINITY_BACKEND_URL": "http://backend:8000"
+ },
+ "recreate|claude-code|{\"subscription\": \"sub-1\"}": {
+  "AGENT_NAME": "scout",
+  "AGENT_RUNTIME": "claude-code",
+  "CLAUDE_CODE_OAUTH_TOKEN": "oauth-subscription-placeholder",
+  "ENABLE_SSH": "false",
+  "KEEP": "1",
+  "OPENROUTER_API_KEY": "stale-or",
+  "TMPDIR": "/home/developer/.tmp",
+  "TRINITY_AGENT_AUTH_TOKEN": "tok-scout",
+  "TRINITY_BACKEND_URL": "http://backend:8000"
+ },
+ "recreate|opencode|{\"platform\": false}": {
+  "AGENT_NAME": "scout",
+  "AGENT_RUNTIME": "opencode",
+  "ANTHROPIC_API_KEY": "stale-a",
+  "ENABLE_SSH": "false",
+  "KEEP": "1",
+  "OPENCODE_DEFAULT_PROVIDER_BASE_URL": "http://ollama.example:11434",
+  "OPENROUTER_API_KEY": "instance-openrouter-placeholder",
+  "TMPDIR": "/home/developer/.tmp",
+  "TRINITY_AGENT_AUTH_TOKEN": "tok-scout",
+  "TRINITY_BACKEND_URL": "http://backend:8000"
+ },
+ "recreate|opencode|{\"platform\": true}": {
+  "AGENT_NAME": "scout",
+  "AGENT_RUNTIME": "opencode",
+  "ANTHROPIC_API_KEY": "stale-a",
+  "ENABLE_SSH": "false",
+  "KEEP": "1",
+  "OPENCODE_DEFAULT_PROVIDER_BASE_URL": "http://ollama.example:11434",
+  "OPENROUTER_API_KEY": "instance-openrouter-placeholder",
+  "TMPDIR": "/home/developer/.tmp",
+  "TRINITY_AGENT_AUTH_TOKEN": "tok-scout",
+  "TRINITY_BACKEND_URL": "http://backend:8000"
+ },
+ "recreate|opencode|{\"subscription\": \"sub-1\"}": {
+  "AGENT_NAME": "scout",
+  "AGENT_RUNTIME": "opencode",
+  "ANTHROPIC_API_KEY": "stale-a",
+  "ENABLE_SSH": "false",
+  "KEEP": "1",
+  "OPENCODE_DEFAULT_PROVIDER_BASE_URL": "http://ollama.example:11434",
+  "OPENROUTER_API_KEY": "instance-openrouter-placeholder",
+  "TMPDIR": "/home/developer/.tmp",
+  "TRINITY_AGENT_AUTH_TOKEN": "tok-scout",
+  "TRINITY_BACKEND_URL": "http://backend:8000"
+ }
+}

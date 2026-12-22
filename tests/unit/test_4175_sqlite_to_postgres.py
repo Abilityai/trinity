@@ -112,7 +112,6 @@ class TestEnterpriseSnapshotMigrations:
         _build_head(source)
         monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@h:5432/d")
         monkeypatch.setenv("TRINITY_REQUIRE_POSTGRES", "1")
-        monkeypatch.delenv("TRINITY_ALLOW_SQLITE", raising=False)
         seen = {}
 
         def register(app):
@@ -136,7 +135,7 @@ class TestEnterpriseSnapshotMigrations:
         assert "moved" not in {r[0] for r in sqlite3.connect(source).execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}
         assert os.environ["DATABASE_URL"] == "postgresql://u:p@h:5432/d"
-        assert "TRINITY_ALLOW_SQLITE" not in os.environ
+        assert os.environ["TRINITY_REQUIRE_POSTGRES"] == "1"
 
     def test_a_failed_module_stops_the_copy(self, tool, tmp_path: Path, monkeypatch, capsys) -> None:
         source = tmp_path / "trinity.db"

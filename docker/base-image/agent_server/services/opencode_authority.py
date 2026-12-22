@@ -13,11 +13,10 @@ Three pieces live here, all pure apart from the reads in ``check_sources``:
 * ``top_layer_content`` builds the document the runtime hands OpenCode as
   ``OPENCODE_CONFIG_CONTENT``, the layer that merges after every config file
   OpenCode reads. It pins sharing off, the providers a turn may load, each
-  provider's driver and endpoint, the shell program (``TURN_SHELL``), and the
-  turn's own primary agent (a fresh random name each attempt) with the turn's
-  denies on it, and switches
-  snapshots off on a turn that denies a tool. Rules on the agent
-  that runs a turn are evaluated after every config ``permission``, so a
+  provider's driver and endpoint, and the turn's own primary agent (a fresh
+  random name each attempt) with the turn's denies on it, and switches
+  snapshots and OpenCode's session-title call off on every turn. Rules on
+  the agent that runs a turn are evaluated after every config ``permission``, so a
   workspace agent definition or ``permission`` block cannot re-open a denied
   tool. The command a turn runs is pinned there too, with the platform's own
   template, so no workspace layer can replace it.
@@ -25,14 +24,10 @@ Three pieces live here, all pure apart from the reads in ``check_sources``:
   agent-writable source holds what no later layer can take back: a plugin or a
   custom tool, front matter OpenCode would run, a workspace config setting
   outside the classified set (``WORKSPACE_KEYS_KEPT``), a remote ``wellknown`` auth entry, a
-  signed-in console account, a resumed session that stores an allow rule, or,
-  on every turn, what a command runs or reads in with no tool call and so no
-  guardrail hook (trinity-enterprise#1382): a shell block or a file named with
-  ``@`` (both looked for in the command's text after OpenCode puts the
-  arguments into it, as ``expand_command_template`` does), or a colon in the
-  command's name; and what a workspace config reads in with no hook: an
-  ``instructions`` file or address other than the instruction files OpenCode
-  reads anyway, and a ``{file:…}`` substitution. It reads, never writes, and fails closed: a source it cannot read or
+  signed-in console account, a resumed session that stores an allow rule, or a
+  command shell block while bash is denied (looked for in the command's text
+  after OpenCode puts the arguments into it, as ``expand_command_template``
+  does). It reads, never writes, and fails closed: a source it cannot read or
   parse is a refusal, except a folder this user may not list, which OpenCode,
   running as the same user, cannot list either.
 * ``protect_substitutions`` keeps text the platform serialises from being read
@@ -74,25 +69,17 @@ re-check each fact on the new version:
 * an agent's rules are OpenCode's defaults, then config ``permission``, then
   the agent's own, and the last matching rule wins; a session's stored rules
   are merged after the agent's on every tool call;
-* a command whose name contains a colon may not be the configured one: an
-  MCP server's prompt becomes the command ``<server>:<prompt>`` and replaces a
-  configured command of that name, its text fetched only when it runs;
+* a command whose name contains a colon may not be the configured one;
 * a command's ``agent`` and ``model`` override ``--agent`` / ``-m``, and a
-  command's ``!`…``` blocks run through a shell with no permission check and
-  no plugin hook, looked for after the arguments are put into the template; a
-  file the command's text names with ``@`` is read into the turn by the read
-  tool's code directly, with no permission check and no hook either;
-* every ``instructions`` entry is read (a path or glob) or fetched (an
-  address) into the system prompt with no hook, and a ``{file:…}`` token is
-  replaced by the named file's text before the config is parsed, so it can
-  put any file the agent can read into a prompt or a description;
-* the ``shell`` setting (else ``$SHELL``) names the program the bash tool and
-  command shell blocks run, given the command as an argument, and a later
-  config layer's value replaces an earlier one;
+  command's ``!`…``` blocks run through a shell with no permission check,
+  looked for after the arguments are put into the template;
 * ``--agent <name>`` that resolves to nothing, or to a subagent, prints a line
   containing ``AGENT_FALLBACK_MARKER`` and runs the default agent instead;
 * the Anthropic and OpenAI SDKs read ``ANTHROPIC_BASE_URL`` /
-  ``OPENAI_BASE_URL`` when no ``baseURL`` option is set.
+  ``OPENAI_BASE_URL`` when no ``baseURL`` option is set;
+* a new session's first step asks the built-in ``title`` agent for a title
+  (``session/prompt.ts``), with a model call of its own, unless a config sets
+  that agent's ``disable``, which removes it (``agent/agent.ts``).
 """
 from __future__ import annotations
 
@@ -102,7 +89,6 @@ import os
 import re
 import secrets
 import sqlite3
-import subprocess
 import urllib.parse
 from typing import Dict, Iterable, List, Mapping, Optional
 
@@ -118,6 +104,15 @@ logger = logging.getLogger(__name__)
 
 #: The OpenCode version the facts above were read at.
 VERIFIED_OPENCODE_VERSION = "1.18.32"
+
+#: OpenCode's built-in agent that names a new session. On a session's first
+#: step it makes a model call of its own, on the provider's small model
+#: (``claude-haiku-4-5`` on Anthropic) or else the turn's model, and the turn
+#: reports neither its tokens nor its cost. The top layer disables it, so a
+#: turn makes only the model calls the owner chose; sessions keep OpenCode's
+#: default title (``New session - <time>``), which Trinity never reads
+#: (trinity-enterprise#1387).
+TITLE_AGENT = "title"
 
 #: Places the pinned OpenCode starts a program or loads code of its own accord
 #: (paths under ``packages/opencode/src`` or ``packages/core/src``), and what
@@ -145,11 +140,9 @@ PROGRAM_STARTS: Mapping[str, str] = {
               "bundled ones",
     "config/config.ts": "the per-turn config folder Trinity writes fresh",
     "config/managed.ts": "macOS only",
-    "session/prompt.ts": "refused on every turn: a command shell block, a file a command names with @, a "
-                         "command name with a colon",
-    "tool/shell.ts": "the bash tool, under the turn's permissions; the top layer pins its program (TURN_SHELL)",
-    "session/instruction.ts": "refused on every turn: a workspace instruction file or address, other than the "
-                              "instruction files OpenCode reads anyway (INSTRUCTION_FILES_KEPT)",
+    "session/prompt.ts": "refused: a command shell block, or a file a command names while reading files is denied",
+    "tool/shell.ts": "the bash tool, under the turn's permissions",
+    "session/instruction.ts": "refused: an instruction file or address while reading files or web fetches is denied",
     "skill/discovery.ts": "refused: a workspace skills setting that is not empty",
     "models-dev.ts": "off: the catalog is the built-in one and is not fetched",
     "installation/index.ts": "off: auto-update is disabled",
@@ -180,17 +173,6 @@ AGENT_FALLBACK_MARKER = "Falling back to default agent"
 
 #: OpenCode's command shell block (``SHELL_REGEX`` in ``config/markdown.ts``).
 SHELL_BLOCK_RE = re.compile(r"!`([^`]+)`")
-
-#: The program every turn's bash tool runs commands with, pinned in the top
-#: layer so neither a workspace ``shell`` setting nor ``$SHELL`` (both
-#: agent-writable) swaps it for a program that runs something other than the
-#: command the guardrail checked. The image's login shell for ``developer``,
-#: and what OpenCode picks on its own there.
-TURN_SHELL = "/bin/bash"
-
-#: The ``instructions`` entries a workspace config may hold: the instruction
-#: files OpenCode reads into every turn anyway (``session/instruction.ts``).
-INSTRUCTION_FILES_KEPT = frozenset({"AGENTS.md", "CLAUDE.md", "CONTEXT.md"})
 
 # How ``SessionPrompt.command`` (``session/prompt.ts``) puts a command's
 # arguments into its template before it looks for shell blocks. JavaScript's
@@ -238,12 +220,11 @@ WORKSPACE_KEYS_KEPT = frozenset({
     # agent and mode names in the turn agent's name space, and command names of
     # Trinity skills, are refused below; the turn agent's rules are evaluated last
     "agent", "mode", "command", "permission", "tools",
-    # the top layer pins the program (TURN_SHELL), so a workspace value has
-    # no effect
+    # read only by the shell tool and by command shell blocks, both held when
+    # the shell is denied
     "shell",
     # local servers start as their own process, as on every runtime
     "mcp",
-    # an entry other than INSTRUCTION_FILES_KEPT is refused below
     "instructions", "compaction", "tool_output", "watcher", "snapshot", "snapshots",
     "attachment", "attachments", "media", "layout", "logLevel",
     # dropped by the v1 loader and not read by the v2 reader
@@ -306,11 +287,7 @@ _FIX_V1_SPELLING = {
     "permissions": "Use the 'permission' setting instead.",
 }
 _FIX_ENV = "Write the value itself, or remove the reference."
-_FIX_FILE_TOKEN = "Write the value itself, or remove the reference."
-_FIX_INSTRUCTION = ("Put the text in AGENTS.md or CLAUDE.md, which OpenCode reads anyway, or remove the entry and "
-                    "have the agent read the file with its read tool.")
-_FIX_INSTRUCTION_URL = ("Put the text in AGENTS.md or CLAUDE.md, or remove the entry and have the agent fetch the "
-                        "page with its webfetch tool.")
+_FIX_FILE_TOKEN = "Use {file:...} only inside a string value, or remove it."
 _FIX_FILE = "Fix the file, or remove it."
 _FIX_FOLDER = "Make it readable, or remove it."
 _FIX_LINK = "Replace the link with a folder."
@@ -321,14 +298,9 @@ _FIX_SKILL_NAME = "Rename it or remove it: the Trinity skill of that name is the
 _FIX_ACCOUNT = "Sign the OpenCode account out: Trinity sets OpenCode's configuration for each turn."
 _FIX_SESSION = "Start a new session."
 _FIX_RETRY = "Try the turn again."
-_FIX_SHELL_BLOCK = ("If the text is an example, write it with a space (! `cmd`); otherwise have the skill tell "
-                    "the agent to run the command with its shell tool.")
-_FIX_COLON = "Rename the skill without a colon."
-#: A `git rev-parse` that takes longer is treated as unknown (see `opencode_worktree`).
-_GIT_TIMEOUT_SECONDS = 20
-
-_FIX_TEMPLATE_FILE = ("Have the skill tell the agent to read the file with its read tool, or write the name "
-                      "without the '@'.")
+_FIX_SHELL = "Run it on a turn that allows the shell."
+_FIX_READS = "Run it on a turn that allows reading files, or remove it."
+_FIX_FETCHES = "Run it on a turn that allows fetching from the web, or remove it."
 
 #: Linux refuses one environment string over 131,072 bytes (MAX_ARG_STRLEN).
 #: The top layer, which carries the running command's template, stays under it.
@@ -354,9 +326,27 @@ def protect_substitutions(text: str) -> str:
     return text.replace("{env:", "{\\u0065nv:").replace("{file:", "{\\u0066ile:")
 
 
+# trinity-enterprise#1350: the one reference OpenCode is meant to resolve. The
+# marker is random per process and never written anywhere, so no text a person
+# or an agent supplies can carry it.
+_REFERENCE_MARK = f"trinity-env-reference-{secrets.token_hex(16)}:"
+_REFERENCE_NAME_RE = re.compile(r"[A-Z][A-Z0-9_]*")
+_REFERENCE_RE = re.compile(re.escape(_REFERENCE_MARK) + f"({_REFERENCE_NAME_RE.pattern})")
+
+
+def env_reference(name: str) -> str:
+    """A value that :func:`dumps` writes as OpenCode's live ``{env:name}``, so a
+    config can point at a secret without holding it."""
+    if not _REFERENCE_NAME_RE.fullmatch(name):
+        raise ValueError("not an environment variable name")
+    return _REFERENCE_MARK + name
+
+
 def dumps(document: Mapping[str, object], **kwargs) -> str:
-    """``json.dumps`` followed by :func:`protect_substitutions`."""
-    return protect_substitutions(json.dumps(document, **kwargs))
+    """``json.dumps`` followed by :func:`protect_substitutions`; only an
+    :func:`env_reference` value is then written as a live reference."""
+    text = protect_substitutions(json.dumps(document, **kwargs))
+    return _REFERENCE_RE.sub(r"{env:\1}", text)
 
 
 # ---------------------------------------------------------------------------
@@ -451,11 +441,16 @@ def top_layer(
     commands: Optional[Mapping[str, object]],
     env: Mapping[str, str],
     command_name: Optional[str] = None,
+    managed: Optional[Mapping[str, object]] = None,
 ) -> Dict[str, object]:
     """The ``OPENCODE_CONFIG_CONTENT`` document for one attempt.
 
     OpenCode validates each config layer on its own, so a command entry here
     carries its template; only the command this turn runs is pinned.
+
+    ``managed`` (trinity-enterprise#1350), on a managed model source only: its
+    ``provider``, ``model`` and ``small_model``. That provider is then the whole
+    provider map and the only one enabled, so no other payer can be reached.
     """
     providers = provider_config if isinstance(provider_config, Mapping) else {}
     agent: Dict[str, object] = {"mode": "primary"}
@@ -470,12 +465,20 @@ def top_layer(
         "autoupdate": False,
         "enabled_providers": enabled_providers(model, providers, env),
         "provider": provider_pins(providers, env),
-        "agent": {turn_agent: agent},
-        "shell": TURN_SHELL,
+        "agent": {turn_agent: agent, TITLE_AGENT: {"disable": True}},
     }
-    if denies:
-        # A turn that denies a tool takes no workspace snapshots.
-        document["snapshot"] = False
+    if managed is not None:
+        document["enabled_providers"] = sorted(managed["provider"])
+        document["disabled_providers"] = []  # a workspace value would stop every turn
+        document.update(managed)
+    # No turn takes workspace snapshots (trinity-enterprise#1387). OpenCode
+    # hashes and stores every untracked workspace file before the first model
+    # call and again after every step, for an undo Trinity never offers, so the
+    # silent window before a turn's first output grew with the workspace
+    # (measured on 1.18.32: 2.3 s for an empty workspace, 34-99 s for 50,000
+    # small untracked files on a cold state folder) and the workspace was
+    # copied into the agent's own scratch space.
+    document["snapshot"] = False
     entry = (commands or {}).get(command_name) if command_name else None
     template = entry.get("template") if isinstance(entry, Mapping) else None
     if isinstance(template, str):
@@ -653,13 +656,65 @@ _REFUSED_KEY_RE = re.compile(r'"(%s)"\s*:' % "|".join(_REFUSED_KEYS_ANYWHERE))
 #: OpenCode's ``{file:…}`` token (``config/variable.ts``), matched on the raw
 #: text before parsing, as OpenCode matches it.
 _FILE_TOKEN_RE = re.compile(r"\{file:[^}]+\}")
-#: A file reference in a command's text (``config/markdown.ts`` FILE_REGEX),
-#: with JavaScript's ``\w`` (ASCII only) and ``\s`` spelled out: Python's own
-#: differ, and a name cut where OpenCode's is not would name a file that does
-#: not exist and so pass.
-_TEMPLATE_FILE_RE = re.compile(
-    r"(?<![A-Za-z0-9_`])@(\.?[^" + re.escape(_JS_WS) + r"`,.]*(?:\.[^" + re.escape(_JS_WS) + r"`,.]+)*)"
-)
+#: A file reference in a command's text (``config/markdown.ts`` FILE_REGEX).
+_TEMPLATE_FILE_RE = re.compile(r"(?<![\w`])@(\.?[^\s`,.]*(?:\.[^\s`,.]+)*)")
+
+
+def _string_spans(text: str) -> List[tuple]:
+    """``(start, end, is_key)`` for every string of a JSONC text: ``start`` at
+    the opening quote, ``end`` after the closing one. ``is_key`` when the next
+    token after it, past whitespace and comments, is ``:``. Assumes text that
+    :func:`strip_jsonc` and ``json.loads`` already accepted."""
+    spans: List[tuple] = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == '"':
+            start = i
+            i += 1
+            while i < n and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+            i += 1
+            j = i
+            while j < n:
+                if text[j] in " \t\r\n":
+                    j += 1
+                elif text.startswith("//", j):
+                    end = text.find("\n", j)
+                    j = n if end == -1 else end
+                elif text.startswith("/*", j):
+                    end = text.find("*/", j + 2)
+                    j = n if end == -1 else end + 2
+                else:
+                    break
+            spans.append((start, i, j < n and text[j] == ":"))
+        elif text.startswith("//", i):
+            end = text.find("\n", i)
+            i = n if end == -1 else end
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            i = n if end == -1 else end + 2
+        else:
+            i += 1
+    return spans
+
+
+def _file_tokens_outside_values(raw: str) -> bool:
+    """True when a ``{file:…}`` token OpenCode would replace is not wholly
+    inside one string value. Inside a value, the replaced text is JSON-escaped
+    and stays inside that string, so the keys and structure this check reads
+    are the ones OpenCode reads; anywhere else it is not."""
+    tokens = list(_FILE_TOKEN_RE.finditer(raw))
+    if not tokens:
+        return False
+    spans = _string_spans(raw)
+    for token in tokens:
+        if not any(
+            start < token.start() and token.end() < end and not is_key
+            for start, end, is_key in spans
+        ):
+            return True
+    return False
 
 
 def _names_in(value: object) -> List[str]:
@@ -697,6 +752,8 @@ def _check_workspace_file(
     path: str,
     label: str,
     platform_commands: Mapping[str, object],
+    read_denied: bool = False,
+    webfetch_denied: bool = False,
 ) -> None:
     try:
         with open(path, "r", encoding="utf-8") as fh:
@@ -707,11 +764,6 @@ def _check_workspace_file(
         _refuse(_shown(label), "could not be read", _FIX_FILE)
     if "{env:" in raw:
         _refuse(_shown(label), "uses an {env:...} substitution", _FIX_ENV)
-    if _FILE_TOKEN_RE.search(raw):
-        # trinity-enterprise#1382: the named file's text would reach a prompt
-        # or a description with no guardrail check.
-        _refuse(_shown(label), "uses a {file:...} substitution, which puts a file's text into OpenCode's settings "
-                "without Trinity's guardrail checks", _FIX_FILE_TOKEN)
     unescaped = _UNICODE_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), raw)
     found = _REFUSED_KEY_RE.search(unescaped)
     if found:
@@ -725,17 +777,22 @@ def _check_workspace_file(
         _refuse(_shown(label), "is not valid JSON or JSONC", _FIX_FILE)
     if not isinstance(parsed, dict):
         _refuse(_shown(label), "is not a JSON object", _FIX_FILE)
+    if _file_tokens_outside_values(raw):
+        _refuse(_shown(label), "uses a {file:...} substitution outside a string value", _FIX_FILE_TOKEN)
+    if read_denied and _FILE_TOKEN_RE.search(raw):
+        _refuse(_shown(label), "uses a {file:...} substitution while reading files is denied for this turn",
+                _FIX_READS)
     instructions = parsed.get("instructions")
     for entry in instructions if isinstance(instructions, list) else ():
-        # trinity-enterprise#1382: OpenCode reads or fetches each entry into
-        # the system prompt, with no guardrail check.
-        if not isinstance(entry, str) or entry in INSTRUCTION_FILES_KEPT:
+        if not isinstance(entry, str):
             continue
         if entry.startswith(("https://", "http://")):
-            _refuse(_shown(label), f"lists the instruction {_shown(entry)}, which OpenCode fetches into the turn "
-                    "without Trinity's guardrail checks", _FIX_INSTRUCTION_URL)
-        _refuse(_shown(label), f"lists the instruction file {_shown(entry)}, which OpenCode reads into the turn "
-                "without Trinity's guardrail checks", _FIX_INSTRUCTION)
+            if webfetch_denied:
+                _refuse(_shown(label), f"lists the instruction {_shown(entry)} while fetching from the web "
+                        "is denied for this turn", _FIX_FETCHES)
+        elif read_denied:
+            _refuse(_shown(label), f"lists the instruction file {_shown(entry)} while reading files is denied "
+                    "for this turn", _FIX_READS)
     for key, value in parsed.items():
         _check_workspace_key(label, str(key), value)
     for section in ("agent", "mode"):
@@ -835,9 +892,12 @@ def _check_frontmatter(path: str, label: str) -> None:
 def _check_home(
     home: str,
     platform_commands: Mapping[str, object],
+    read_denied: bool = False,
+    webfetch_denied: bool = False,
 ) -> None:
     for relative in WORKSPACE_CONFIG_FILES:
-        _check_workspace_file(os.path.join(home, relative), f"~/{relative}", platform_commands)
+        _check_workspace_file(os.path.join(home, relative), f"~/{relative}", platform_commands,
+                              read_denied, webfetch_denied)
 
     dot = os.path.join(home, ".opencode")
     if os.path.islink(dot):
@@ -948,82 +1008,22 @@ def _check_one_database(path: str, session_id: Optional[str]) -> None:
         conn.close()
 
 
-def _git_output(cwd: str, env: Mapping[str, str], *args: str) -> Optional[str]:
-    """``git <args>`` run as OpenCode runs it (``packages/core/src/git.ts``
-    ``run``): stdout on exit 0, else None (a git that cannot start is exit 1
-    there too). Raises ``subprocess.TimeoutExpired`` on a hang."""
-    try:
-        done = subprocess.run(
-            ["git", *args], cwd=cwd, env=dict(env), stdin=subprocess.DEVNULL,
-            capture_output=True, timeout=_GIT_TIMEOUT_SECONDS, check=False,
-        )
-    except OSError:
-        return None
-    return done.stdout.decode("utf-8", "replace") if done.returncode == 0 else None
-
-
-def _js_resolve(base: str, value: str) -> str:
-    """Node's ``path.resolve(base, value)`` on POSIX: lexical, ``..`` folded
-    before any symlink is followed, one leading slash."""
-    return "/" + os.path.normpath(os.path.join(base, value)).lstrip("/")
-
-
-def opencode_worktree(directory: str, env: Mapping[str, str]) -> Optional[str]:
-    """The folder OpenCode 1.18.32 resolves a command's ``@name`` from, for a
-    turn started with ``--dir directory``. None when it cannot be known.
-
-    ``session/prompt.ts`` ``resolvePromptParts`` resolves ``@name`` with
-    ``path.resolve(ctx.worktree, name)``. ``ctx.worktree`` is the ``sandbox``
-    of ``project/project.ts`` ``fromDirectory`` (``instance-store.ts`` boot):
-    the repository's top folder when ``Git.repo.discover`` finds one, and
-    otherwise ``/`` (``project.ts`` ``resolve``: ``path.parse(input).root``).
-    ``discover`` (``packages/core/src/git.ts``) takes the nearest folder at or
-    above ``directory`` holding a ``.git``, then runs ``rev-parse
-    --show-toplevel``, ``--git-dir`` and ``--git-common-dir`` there; either of
-    the last two failing means no repository."""
-    current = os.path.abspath(directory)
-    while not os.path.exists(os.path.join(current, ".git")):
-        parent = os.path.dirname(current)
-        if parent == current:
-            return "/"
-        current = parent
-    try:
-        top = _git_output(current, env, "rev-parse", "--show-toplevel")
-        if (_git_output(current, env, "rev-parse", "--git-dir") is None
-                or _git_output(current, env, "rev-parse", "--git-common-dir") is None):
-            return "/"
-    except subprocess.TimeoutExpired:
-        return None
-    if top is None:
-        return current
-    top = top.rstrip("\r\n")
-    return _js_resolve(current, top) if top else current
-
-
-def _file_named_in(template: str, home: str, worktree: Optional[str]) -> Optional[str]:
-    """The first ``@`` reference in a command's text that OpenCode reads a
-    file's text in for, resolved as ``resolvePromptParts`` resolves it:
-    ``~/`` from the home folder, anything else (an absolute path too) from the
-    worktree. A folder is left alone: OpenCode lists its entries' names, one
-    level, not their contents (``tool/read.ts`` ``list``). A worktree that
-    could not be found (None) tries the home folder and every folder above
-    it, so the check stays on the safe side."""
-    if worktree is None:
-        bases = [os.path.abspath(home)]
-        while os.path.dirname(bases[-1]) != bases[-1]:
-            bases.append(os.path.dirname(bases[-1]))
-    else:
-        bases = [worktree]
+def _file_named_in(template: str, home: str) -> Optional[str]:
+    """The first ``@`` reference in a command's text that names an existing
+    path, resolved as OpenCode does: ``~/`` from the home folder, anything else
+    from the project root, which is the home folder or one of its parents."""
+    bases = [home]
+    while os.path.dirname(bases[-1]) not in bases:
+        bases.append(os.path.dirname(bases[-1]))
     for match in _TEMPLATE_FILE_RE.finditer(template):
         name = match.group(1)
         if not name:
             continue
         if name.startswith("~/"):
-            candidates = [_js_resolve(home, name[2:])]
+            candidates = [os.path.join(home, name[2:])]
         else:
-            candidates = [_js_resolve(base, name) for base in bases]
-        # `fsys.stat` follows a link; a path it cannot stat is not read.
-        if any(os.path.exists(c) and not os.path.isdir(c) for c in candidates):
+            candidates = [os.path.join(base, name) for base in bases]
+        if any(os.path.lexists(candidate) for candidate in candidates):
             return name
     return None
 
@@ -1036,6 +1036,9 @@ def check_sources(
     command_name: Optional[str] = None,
     command_template: Optional[str] = None,
     command_args: Optional[str] = None,
+    bash_denied: bool = False,
+    read_denied: bool = False,
+    webfetch_denied: bool = False,
     platform_commands: Optional[Mapping[str, object]] = None,
 ) -> None:
     """Raise :class:`OpenCodeConfigAuthorityError` when this turn must not run.
@@ -1043,50 +1046,41 @@ def check_sources(
     ``env`` is the spawn env (its ``XDG_DATA_HOME`` is where OpenCode will
     read its auth and database). Workspace settings in ``WORKSPACE_KEYS_KEPT``
     (other agents, modes, commands, ``permission``, ``tools``, ``mcp``,
-    ``model``, ...) are not refused: the top layer holds against them. An
-    ``instructions`` entry other than ``INSTRUCTION_FILES_KEPT`` and a
-    ``{file:…}`` substitution are refused on every turn: OpenCode reads them
-    in with no guardrail check (trinity-enterprise#1382).
-
-    The command the turn runs is refused on every turn when OpenCode would run
-    or read something for it with no tool call, so with no guardrail hook
-    (trinity-enterprise#1382): a shell block, a file named with ``@``, or a
-    name with a colon, whose text an MCP prompt can replace after this check.
+    ``instructions``, ``model``, ...) are not refused: the top layer holds
+    against them, except that a turn denying ``read`` or ``webfetch`` refuses a
+    workspace setting that would read a file or fetch a page for it.
     """
     commands = platform_commands or {}
-    _check_home(home, commands)
+    _check_home(home, commands, read_denied, webfetch_denied)
     data_dir = env.get("XDG_DATA_HOME")
     if data_dir:
         _check_auth(data_dir)
         _check_database(data_dir, session_id)
-    if not command_name:
-        return
-    if ":" in command_name:
+    if (bash_denied or read_denied) and command_name and ":" in command_name:
         # Trinity checks the text of a command whose name has no colon.
+        what = "the shell" if bash_denied else "reading files"
         _refuse(
             f"the command {_shown(command_name)}",
-            "has a colon in its name, and an MCP server's prompt of that name would replace its text when it "
-            "runs, after Trinity's checks",
-            _FIX_COLON,
+            f"cannot run while {what} is denied for this turn, because its name contains a colon",
+            f"Run it on a turn that allows {what}, or rename the skill without a colon.",
         )
-    template, arguments = command_template or "", command_args or ""
-    expanded = expand_command_template(template, arguments)
-    if SHELL_BLOCK_RE.search(template) or SHELL_BLOCK_RE.search(arguments) or SHELL_BLOCK_RE.search(expanded):
-        _refuse(
-            f"the command {_shown(command_name)}",
-            "holds a shell line (!`...`), which OpenCode runs before the model starts, with no guardrail check",
-            _FIX_SHELL_BLOCK,
-        )
-    named = None
-    if _TEMPLATE_FILE_RE.search(expanded):
-        named = _file_named_in(expanded, home, opencode_worktree(home, env))
-    if named:
-        _refuse(
-            f"the command {_shown(command_name)}",
-            f"names the file {_shown('@' + named)}, which OpenCode reads into the turn without Trinity's "
-            "guardrail checks",
-            _FIX_TEMPLATE_FILE,
-        )
+    if read_denied and command_name:
+        named = _file_named_in(expand_command_template(command_template or "", command_args or ""), home)
+        if named:
+            _refuse(
+                f"the command {_shown(command_name)}",
+                f"names the file {_shown('@' + named)} while reading files is denied for this turn",
+                _FIX_READS,
+            )
+    if bash_denied and command_name:
+        template, arguments = command_template or "", command_args or ""
+        if (SHELL_BLOCK_RE.search(template) or SHELL_BLOCK_RE.search(arguments)
+                or SHELL_BLOCK_RE.search(expand_command_template(template, arguments))):
+            _refuse(
+                f"the command {_shown(command_name)}",
+                "holds a shell block (!`...`), which cannot run while the shell is denied for this turn",
+                _FIX_SHELL,
+            )
 
 
 # ---------------------------------------------------------------------------

@@ -18,7 +18,12 @@ Order, each step a named refusal (`CredentialSinkError`) that leaves the
 agent untouched:
 
 1. the NAME re-checked against the ask policy (a file-channel row validated
-   nothing) and the value checked (`invalid_value`: empty, below the scrub's
+   nothing; `set_env_value(..., ask_rule=True)`, which every credential ask's
+   answer passes) or, for the edition's assistant panel (no `ask_rule`: the
+   platform's assistant proposes the name and a person who manages the agent
+   types the value), against the owner's own fill rule, which refuses only what the platform writes or the
+   agent does not read (`credential_ask_policy.credential_name_problem`); and
+   the value checked (`invalid_value`: empty, below the scrub's
    identity floor, over `VALUE_MAX_BYTES`, or carrying a line break — the
    agent's reader is line-oriented and a second line would define a second
    key — or NUL);
@@ -30,7 +35,17 @@ agent untouched:
    staged, so its "nothing was stored" holds for the scrub too; a failed
    inject keeps it staged (the agent may have written) and says so;
 3. the agent must be running (`agent_not_running`, 409, naming the state):
-   inject requires it, and a retry after Start is cheap;
+   inject requires it, and a retry after Start is cheap; then, for an ask, a
+   name some runtime reserves is checked again against the agent's runtime
+   as read from its container (`read_runtime_off_loop`: the Docker executor,
+   never the event loop, within `RUNTIME_READ_TIMEOUT_SECONDS`), which
+   refuses what that runtime reserves — a runtime that cannot be read in time
+   stores no such name (`runtime_unreadable`, 409 like `agent_not_running`:
+   nothing was written and sending again is the fix; the inject route's
+   `mode: "merge"` answers a 5xx only when the write may have happened, and
+   the sending Trinity reads that status as "may or may not"). The raise
+   route made the same check when it could read the runtime; this one stands
+   because the runtime can change in between;
 4. one writer per agent at a time: a short Redis lease (`env_busy`, 409 while
    another sink write holds it; a lease the store cannot grant is the same
    503 as step 2 — this is the store step 2 already needed). The write below
@@ -105,6 +120,7 @@ from services import agent_env_patch, agent_env_read, credential_ask_policy, cre
 from services import a2a_client, a2a_outbound, credential_destination, runtime_secret_scrub
 from services.agent_auth import agent_httpx_client
 from services.docker_service import get_agent_container, get_agent_status_from_container
+from services.docker_utils import run_blocking
 from services.platform_audit_service import AuditEventType, platform_audit_service
 
 logger = logging.getLogger(__name__)
@@ -125,6 +141,9 @@ DESTINATION_HTTP_TIMEOUT_SECONDS = 30.0
 #: read — the Docker lookup and the agent's read endpoint — inside one budget.
 #: Past it the check cannot tell, and the raise proceeds (delivery re-checks).
 KEY_ENV_STATE_TIMEOUT_SECONDS = 5
+#: The raise-time read of the asking agent's runtime: the Docker lookup
+#: inside one budget. Past it the raise cannot tell and files the ask.
+RUNTIME_READ_TIMEOUT_SECONDS = 5
 AUDIT_ACTION = "chat_provide"
 AUDIT_ACTION_DELIVERED = "credential_delivered"
 #: Written BEFORE the request to another Trinity leaves (trinity-enterprise#1109).
@@ -163,13 +182,19 @@ def _destination_client() -> httpx.AsyncClient:
     return a2a_client._http_client(httpx.Timeout(DESTINATION_HTTP_TIMEOUT_SECONDS))
 
 
-def _check_name(name: object) -> str:
-    problem = credential_ask_policy.credential_name_problem(name)
+def _check_name(name: object, runtime: Optional[str] = None, *, ask_rule: bool = True) -> str:
+    """``name`` held to the credential ask's rule, or with ``ask_rule=False``
+    to the owner's own fill rule (`credential_name_problem`)."""
+    if ask_rule:
+        problem = credential_ask_policy.ask_name_problem(name, runtime=runtime)
+        words = ("This ask names no environment variable the platform can set. "
+                 + credential_ask_policy.refusal_message(problem))
+    else:
+        problem = credential_ask_policy.credential_name_problem(name)
+        words = ("The platform cannot set this variable in the agent. "
+                 + credential_ask_policy.fill_refusal_message(problem))
     if problem is not None:
-        raise CredentialSinkError(
-            422, "invalid_credential_name",
-            "This ask names no environment variable the platform can set.",
-            {"reason": problem})
+        raise CredentialSinkError(422, "invalid_credential_name", words, {"reason": problem})
     assert isinstance(name, str)
     return name
 
@@ -193,6 +218,44 @@ def _check_value(value: object, *, scrub_floor: bool = True) -> None:
         raise CredentialSinkError(
             422, "invalid_value",
             "A credential is one line: no line breaks and no NUL characters.")
+
+
+def read_runtime(agent_name: str) -> Optional[str]:
+    """The agent's runtime as the agent itself reads it: the container's
+    `AGENT_RUNTIME`, else its `trinity.agent-runtime` label, else Claude.
+    `ANY_RUNTIME` when what the container says is ambiguous (the two disagree,
+    or either is not the shape Docker gives), and None when there is no
+    container or it cannot be read. A blocking Docker call."""
+    try:
+        container = get_agent_container(agent_name)
+        if container is None:
+            return None
+        labels = container.labels
+        env = ((getattr(container, "attrs", None) or {}).get("Config") or {}).get("Env") or []
+    except Exception:  # noqa: BLE001 — an unreadable container is "cannot tell", never a 500
+        return None
+    if not isinstance(labels, dict) or not isinstance(env, list):
+        return credential_ask_policy.ANY_RUNTIME
+    from_env = next((str(e).partition("=")[2] for e in env
+                     if str(e).startswith("AGENT_RUNTIME=")), None)
+    from_label = labels.get("trinity.agent-runtime")
+    if from_env and from_label and (credential_ask_policy.runtime_family(from_env)
+                                    != credential_ask_policy.runtime_family(from_label)):
+        return credential_ask_policy.ANY_RUNTIME
+    return from_env or from_label or "claude-code"
+
+
+async def read_runtime_off_loop(agent_name: str) -> Optional[str]:
+    """`read_runtime` for every async caller (the raise route, the queue-file
+    poller, the answer): on the Docker executor, never on the event loop
+    (#4674), within `RUNTIME_READ_TIMEOUT_SECONDS`; None when it cannot tell
+    in time or the read fails. What None means is the caller's: the raise
+    files the ask, the answer stores no name some runtime reserves."""
+    try:
+        return await asyncio.wait_for(run_blocking(read_runtime, agent_name),
+                                      RUNTIME_READ_TIMEOUT_SECONDS)
+    except Exception:  # noqa: BLE001 — "cannot tell", never a 500
+        return None
 
 
 def _running_state(agent_name: str) -> Optional[str]:
@@ -294,17 +357,27 @@ async def set_env_value(
     endpoint: Optional[str] = None,
     request_id: Optional[str] = None,
     destination: Optional[Dict[str, str]] = None,
+    ask_rule: bool = False,
 ) -> None:
     """Set ``name`` to ``value`` in ``agent_name``'s `.env`, as the person
     ``actor_email`` answering ask ``ask_id``. Raises `CredentialSinkError`;
     returns nothing — the caller answers the ask by name.
+
+    ``ask_rule=True`` for the answer to an agent's credential ask: the name is
+    held to the ask rule (`credential_ask_policy.ask_name_problem`), with the
+    agent's runtime read before the write. Without it, the call is the
+    edition's assistant panel's credential card (the platform's assistant
+    proposes the name; a person who manages the agent, whom the panel checks
+    first, types the value), held to the rule that card has always had
+    (`credential_name_problem`), and the runtime is not read. Every
+    call in this tree passes ``ask_rule=True`` (pinned by test).
 
     With a ``destination`` (trinity-enterprise#1109, #1158) the value is
     delivered to that agent on that instance instead — under the key stored on
     the registered entry for an ``instance`` destination, or the key
     ``agent_name`` holds under ``key_env`` for the older shape; this instance
     keeps nothing."""
-    name = _check_name(name)
+    name = _check_name(name, ask_rule=ask_rule)
     _check_value(value)
 
     # 2. the scrub, first and fail-closed
@@ -340,7 +413,7 @@ async def set_env_value(
             await _deliver_remote(agent_name, destination, name, value, audit=_audit,
                                   ask_id=ask_id)
         else:
-            await _deliver(agent_name, {name: value})
+            await _deliver(agent_name, {name: value}, ask_rule=ask_rule)
     except CredentialSinkError as e:
         # A refusal that left the agent's file untouched takes back what this
         # call staged, so "nothing was stored" is true of the scrub as well. The
@@ -406,12 +479,23 @@ async def merge_env_values(agent_name: str, values: Dict[str, str]) -> None:
         _check_value(item, scrub_floor=False)
     if not checked:
         raise CredentialSinkError(422, "invalid_value", "Name at least one variable to set.")
-    await _deliver(agent_name, checked)
+    try:
+        await _deliver(agent_name, checked, ask_rule=True)
+    except CredentialSinkError as e:
+        if e.code != "env_too_large":
+            raise
+        # On this route a 422 is a name this Trinity will not set, and the
+        # sending Trinity reads only the status. A file with no room is not
+        # that: nothing was written and room can be made, so it is a 409, which
+        # the sending side shows as nothing stored, send again.
+        raise CredentialSinkError(409, e.code, e.message, dict(e.data)) from None
 
 
-async def _deliver(agent_name: str, values: Dict[str, str]) -> None:
+async def _deliver(agent_name: str, values: Dict[str, str], *, ask_rule: bool) -> None:
     """Steps 3-5: the agent running, the lease, read-patch-inject. Every
-    `CredentialSinkError` before the inject leaves the agent's file untouched."""
+    `CredentialSinkError` before the inject leaves the agent's file untouched.
+    ``ask_rule``: the names answer a credential ask (the runtime check below
+    runs); else they are the owner's own fill."""
     # 3. the agent must be running
     state = _running_state(agent_name)
     if state is not None:
@@ -420,6 +504,28 @@ async def _deliver(agent_name: str, values: Dict[str, str]) -> None:
             f"The agent is not running (it is {state}), so nothing was stored; start it and "
             "send the credential again.",
             {"status": state})
+    # 3b. a name some runtime reads as its own model credential: read this
+    # agent's runtime (off the loop, within its limit) and refuse it when it
+    # is this one's. A runtime that cannot be read in time stores no such
+    # name, and says so as a retry: the next read may succeed. A name no
+    # runtime reserves never waits on the read.
+    runtime_scoped = [
+        key for key in values
+        if credential_ask_policy.ask_name_problem(key) is None
+        and credential_ask_policy.ask_name_problem(
+            key, runtime=credential_ask_policy.ANY_RUNTIME) is not None] if ask_rule else []
+    if runtime_scoped:
+        runtime = await read_runtime_off_loop(agent_name)
+        if runtime is None:
+            # 409, not 503: nothing was written. The inject route's merge
+            # answers 5xx only for "may or may not", and that is how the
+            # sending Trinity, which reads only the status, reads it.
+            raise CredentialSinkError(
+                409, "runtime_unreadable",
+                "The platform could not read which runtime the agent runs, so nothing was "
+                "stored; send the credential again in a minute.")
+        for key in runtime_scoped:
+            _check_name(key, runtime)
 
     # 4. one writer per agent
     lock = SingleFlightLock(f"credential_sink:lock:{agent_name}", LOCK_TTL_SECONDS,
@@ -498,6 +604,35 @@ async def key_env_state(agent_name: str, key_env: str) -> Optional[str]:
         logger.warning("credential key check: could not read agent=%s; delivery will check",
                        agent_name)
         return None
+
+
+async def _check_key_env(agent_name: str, key_env: str) -> None:
+    """The older destination form's `key_env`, held at Send to the credential
+    ask's rule with the asking agent's runtime: a variable the platform sets,
+    or that the agent's runtime or a program the platform runs reads for its
+    own account, never carries the agent's key to another Trinity. The
+    runtime is read (off the loop, within its limit) only for a name some
+    runtime reserves; one that cannot be read sends no such name. Before the
+    agent's file is read, so nothing is read, sent or kept. Like
+    `_read_key_by_name`, the refusal never names the variable."""
+    problem = credential_ask_policy.ask_name_problem(key_env)
+    if problem is None and credential_ask_policy.ask_name_problem(
+            key_env, runtime=credential_ask_policy.ANY_RUNTIME) is not None:
+        runtime = await read_runtime_off_loop(agent_name)
+        if runtime is None:
+            raise CredentialSinkError(
+                409, "runtime_unreadable",
+                "The platform could not read which runtime the agent that asked runs, so "
+                "nothing was sent or stored; send the credential again in a minute.")
+        problem = credential_ask_policy.ask_name_problem(key_env, runtime=runtime)
+    if problem is not None:
+        raise _destination_failure(
+            "destination_key_env_invalid",
+            "The variable the agent that asked named for its key to that Trinity cannot carry "
+            "one (the platform sets it, or the platform or a program it runs reads it for its "
+            "own account), so nothing was sent or stored. Sending again won't change that; "
+            "dismiss this ask, and the agent can ask again with a key of its own.",
+            {"reason": problem}, status_code=422)
 
 
 async def _read_key_by_name(agent_name: str, key_env: str) -> str:
@@ -660,6 +795,7 @@ async def _deliver_remote_once(agent_name: str, destination: Dict[str, str], nam
             credential_destination.check_deliverable(agent_name, instance_url)
         except credential_destination.DestinationProblem as exc:
             raise _not_deliverable(exc) from None
+        await _check_key_env(agent_name, destination["key_env"])
         key = await _read_key_by_name(agent_name, destination["key_env"])
     try:
         validated = await a2a_client.validate_endpoint(instance_url)
@@ -744,6 +880,17 @@ def _remote_failure(exc: "a2a_client.A2ACallError", host: Optional[str],
             "key can reach, so nothing was stored. Once the agent exists there, send the "
             "credential again.",
             {"status": status})
+    if reason == "inject_http_error" and status == 422:
+        # The receiving inject route's 422 is a name it will not set (its own
+        # agent's runtime reads it as the model key, for one): sending the
+        # same name again cannot change that, so the person is not told to.
+        return _destination_failure(
+            "destination_name_refused",
+            f"The Trinity at {host} will not set this variable for the agent {target_agent} "
+            "there (HTTP 422), so nothing was stored. Sending it again won't change that. "
+            "Dismiss this ask to tell the agent; the agent's owner there sets the variable "
+            "in its Settings › Credentials.",
+            {"status": status}, status_code=422)
     if reason == "inject_http_error" and status is not None and status >= 500:
         # The receiving inject route answers 503 for exactly "the agent did
         # not confirm it stored the credential, so it may or may not be in

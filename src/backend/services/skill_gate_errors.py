@@ -14,11 +14,13 @@ APPROVAL_PENDING_CODE = "approval_pending"
 
 # How the requester will learn the outcome (trinity#3233): a platform task to a
 # requesting agent, an Inbox notice to a person, lines in the room it was asked
-# in (trinity#4549), or nothing at all. Decided by
+# in (trinity#4549), posts in the Slack/Telegram chat it was asked in that
+# accepts them (trinity#4977), or nothing at all. Decided by
 # `skill_gate_service.outcome_delivery`, the one rule `_notify` also follows.
 OUTCOME_DELIVERY_AGENT_TASK = "agent_task"
 OUTCOME_DELIVERY_INBOX = "inbox"
 OUTCOME_DELIVERY_ROOM = "room"
+OUTCOME_DELIVERY_CHANNEL = "channel"
 OUTCOME_DELIVERY_NONE = "none"
 
 
@@ -73,6 +75,12 @@ class SkillApprovalRequired(SkillGateError):
         if self.outcome_delivery == OUTCOME_DELIVERY_NONE:
             text += (" Nothing will be sent back when it is decided: if it is approved, "
                      f"it runs as a new execution on {self.agent_name}; if not, nothing runs.")
+        elif self.outcome_delivery == OUTCOME_DELIVERY_CHANNEL:
+            # trinity#4977: each is posted only if the chat accepts the agent's
+            # posts when it is ready, so the sentence is true for any chat.
+            text += (" The decision and, if it is approved, the run's ending will be posted "
+                     f"here if this chat lets {self.agent_name} post on its own when each "
+                     "is ready.")
         elif self.outcome_delivery == OUTCOME_DELIVERY_ROOM:
             # trinity#4549: read by everyone in the room, where both arrive.
             text += (" The decision will be posted here, and if it is approved, "

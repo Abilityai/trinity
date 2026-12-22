@@ -733,9 +733,12 @@ provision_proxy_port() {
 # Does the RUNNING web container publish its PROXY-protocol listener on this
 # loopback port, and does that listener answer? Both, live: an older web image
 # has no such listener, and pointing Caddy at it would take the site down.
+provision_proxy_listener_published() {
+    docker port trinity-frontend 8082/tcp 2>/dev/null | grep -qx "127.0.0.1:${1}"
+}
 provision_proxy_listener_ready() {
     local port="$1"
-    docker port trinity-frontend 8082/tcp 2>/dev/null | grep -qx "127.0.0.1:${port}" || return 1
+    provision_proxy_listener_published "$port" || return 1
     ./scripts/deploy/probe-proxy-listener.sh "$port" >/dev/null 2>&1
 }
 
@@ -756,12 +759,21 @@ provision_wait_for_proxy_listener() {
 # protocol to the protected listener, else "8081 plain" — the ordinary listener,
 # exactly as every install before trinity-enterprise#873 rendered it.
 provision_caddy_target() {
-    local port
+    local port tries=3
     port="$(provision_proxy_port)"
-    if [ -n "$port" ] && provision_proxy_listener_ready "$port"; then
-        printf '%s proxy' "$port"
-        return 0
-    fi
+    # One failed probe does not decide the listener for the life of the install
+    # (#5150): a published listener is asked up to three times, a second apart.
+    # A web container that does not publish it is never asked again — an older
+    # image has no such listener, and no retry makes one.
+    while [ -n "$port" ]; do
+        if provision_proxy_listener_ready "$port"; then
+            printf '%s proxy' "$port"
+            return 0
+        fi
+        tries=$((tries - 1))
+        [ "$tries" -gt 0 ] && provision_proxy_listener_published "$port" || break
+        sleep 1
+    done
     {
         echo "⚠️  Caddy: the web container's PROXY-protocol listener (127.0.0.1:${port:-<invalid CADDY_PROXY_PORT>}) is not"
         echo "    answering, so Caddy uses the ordinary listener (127.0.0.1:8081). Trinity is served"
@@ -1816,7 +1828,7 @@ fi
 # first, even on a refusal: the copy command needs the file to render. An existing
 # non-empty DATABASE_URL is a decision already made and is never touched.
 ensure_database() {
-    local data_path url_set=0 url="" allow has_sqlite=0 password
+    local data_path url_set=0 url="" has_sqlite=0 password
     data_path="${TRINITY_DATA_PATH:-$(env_value TRINITY_DATA_PATH)}"
     data_path="${data_path:-./trinity-data}"
 
@@ -1847,18 +1859,12 @@ ensure_database() {
     fi
     [ -z "$url" ] || return 0
 
-    allow="${TRINITY_ALLOW_SQLITE:-$(env_value TRINITY_ALLOW_SQLITE)}"
     if [ "$HOSTED" = "1" ]; then
         [ -s "${data_path}/trinity.db" ] && [ ! -e "${data_path}/trinity.db.copied-to-postgres" ] && has_sqlite=1
     else
         dev_volume_needs_copy && has_sqlite=1
     fi
 
-    if [ "$url_set" = "1" ] && [ "$allow" = "1" ]; then
-        echo "⚠️  This install runs on SQLite, which reached end-of-support on 2026-09-01 and"
-        echo "    leaves Trinity in a later release. Move it: docs/migrations/SQLITE_TO_POSTGRES.md"
-        return 0
-    fi
     if [ "$url_set" = "1" ] || [ "$has_sqlite" = "1" ]; then
         echo "❌ Refusing to start: SQLite reached end-of-support on 2026-09-01." >&2
         if [ "$has_sqlite" = "1" ]; then
@@ -1876,9 +1882,6 @@ ensure_database() {
             fi
             echo "       docker compose ${COMPOSE_FILES[*]:-} run --rm backend python -m db.sqlite_to_postgres" >&2
             echo "   then re-run this script. Details: docs/migrations/SQLITE_TO_POSTGRES.md" >&2
-            echo "" >&2
-            echo "   To stay on SQLite for this release only, set both DATABASE_URL= (empty) and" >&2
-            echo "   TRINITY_ALLOW_SQLITE=1 in .env." >&2
         else
             echo "   DATABASE_URL is empty in .env, which selects SQLite. Remove that line to use" >&2
             echo "   the bundled PostgreSQL, or set a postgresql:// URL." >&2

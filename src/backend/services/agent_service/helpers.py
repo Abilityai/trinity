@@ -8,7 +8,7 @@ import json
 import logging
 import re
 import asyncio
-from typing import Optional, List, Callable, Any, Literal
+from typing import Optional, List, Callable, Any, Literal, Tuple
 
 import docker
 import httpx
@@ -30,6 +30,7 @@ from services.agent_auth import derive_agent_token, merge_auth_headers
 from services.settings_service import get_anthropic_api_key, get_github_pat, get_agent_full_capabilities, settings_service
 from utils.helpers import sanitize_agent_name
 from services import tool_access_profiles
+from services import model_source_provider  # trinity-enterprise#1597
 
 logger = logging.getLogger(__name__)
 
@@ -662,6 +663,92 @@ def get_latest_version(base_name: str) -> Optional[AgentStatus]:
 _SHARED_IN_PREFIX = "/home/developer/shared-in/"
 
 
+def shared_folder_mount_mode(owner_username: Optional[str], source_agent: str) -> Optional[str]:
+    """The mode a consumer owned by ``owner_username`` mounts ``source_agent``'s
+    shared folder with (core-agent.md §9.3 FR-1), read live: ``"rw"`` when the
+    owner may manage the source (its owner or an admin), ``"ro"`` when the owner
+    can only open it (a share), ``None`` when the owner cannot open it or there
+    is no owner. The edge is checked by the caller (`consumed_shared_folders`).
+    """
+    if not owner_username:
+        return None
+    if db.can_user_share_agent(owner_username, source_agent):
+        return "rw"
+    if db.can_user_access_agent(owner_username, source_agent):
+        return "ro"
+    return None
+
+
+def consumed_shared_folders(agent_name: str, owner_username: Optional[str] = None) -> List[Tuple[str, str]]:
+    """``(source agent, mode)`` for every shared folder ``agent_name`` mounts.
+
+    The one rule the create path, the rebuild tail, the start-time drift check
+    and the folder routes read: a source that exposes, that this agent holds the
+    permission edge to, with the mode `shared_folder_mount_mode` gives its owner.
+    ``owner_username`` is passed only by the create path, which builds mounts
+    before the ownership row exists; everyone else reads the live owner, and an
+    agent with no owner mounts nothing.
+    """
+    if owner_username is None:
+        owner = db.get_agent_owner(agent_name)
+        owner_username = owner.get("owner_username") if owner else None
+    if not owner_username:
+        return []
+    out = []
+    for source_agent in db.get_available_shared_folders(agent_name):
+        mode = shared_folder_mount_mode(owner_username, source_agent)
+        if mode:
+            out.append((source_agent, mode))
+    return out
+
+
+def _current_source_name(mounted_as: str) -> Optional[str]:
+    """The live agent whose shared folder is mounted at ``shared-in/<mounted_as>``:
+    the agent of that name, or the agent renamed away from that name that still
+    keeps its volumes under it (`db.get_volume_base_holder`). None when there
+    is neither."""
+    if not mounted_as:
+        return None
+    if db.get_agent_owner(mounted_as) is not None:
+        return mounted_as
+    holder = db.get_volume_base_holder(mounted_as) or {}
+    renamed = holder.get("agent_name")
+    return renamed if renamed and db.get_agent_owner(renamed) is not None else None
+
+
+def shared_folder_mounts_beyond_authority(container, agent_name: str) -> List[Tuple[str, Optional[str]]]:
+    """``(source, mode)`` for each ``shared-in`` mount on ``container`` that gives
+    more than the consumer owner's current authority on that source allows
+    (core-agent.md §9.3 FR-4): read-write where `shared_folder_mount_mode` says
+    ``"ro"``, or any mount where it says ``None``.
+
+    Authority only: the edge and the source's Expose toggle are not read here,
+    so an owner who removes their own edge or turns Expose off keeps the
+    next-start rule (ent#739). A source renamed since the container was built
+    is reported under its current name: the mount keeps the name it was built
+    with, and a rename keeps the source's volumes (#1664), so the mounted
+    folder is still that agent's. Nothing is reported for an agent with no
+    owner row (mid-creation, or orphaned) or for a source that no longer
+    exists: both are left to the consumer's next start, as before.
+    """
+    owner = db.get_agent_owner(agent_name)
+    owner_username = owner.get("owner_username") if owner else None
+    if not owner_username:
+        return []
+    out = []
+    for m in (container.attrs or {}).get("Mounts", []) or []:
+        dest = m.get("Destination") or ""
+        if not dest.startswith(_SHARED_IN_PREFIX):
+            continue
+        source_agent = _current_source_name(dest[len(_SHARED_IN_PREFIX):])
+        if not source_agent:
+            continue
+        mode = shared_folder_mount_mode(owner_username, source_agent)
+        if mode is None or (mode == "ro" and bool(m.get("RW", True))):
+            out.append((source_agent, mode))
+    return sorted(out)
+
+
 async def check_shared_folder_mounts_match(container, agent_name: str, *, strict: bool = False) -> bool:
     """
     Check if container's shared folder mounts match the current config.
@@ -686,6 +773,7 @@ async def check_shared_folder_mounts_match(container, agent_name: str, *, strict
 
     mounts = container.attrs.get("Mounts", [])
     mount_dests = {m.get("Destination") for m in mounts}
+    mount_writable = {m.get("Destination"): bool(m.get("RW", True)) for m in mounts}
 
     # Check expose mount
     if config.expose_enabled:
@@ -703,8 +791,7 @@ async def check_shared_folder_mounts_match(container, agent_name: str, *, strict
     # grant's mount survive every restart.
     expected = set()
     if config.consume_enabled:
-        available = db.get_available_shared_folders(agent_name)
-        for source_agent in available:
+        for source_agent, mode in consumed_shared_folders(agent_name):
             mount_path = db.get_shared_mount_path(source_agent)
             source_volume = db.get_shared_volume_name(source_agent)
             # Check if volume exists (async to avoid blocking)
@@ -723,6 +810,11 @@ async def check_shared_folder_mounts_match(container, agent_name: str, *, strict
                 continue
             if mount_path not in mount_dests:
                 return False  # Should be mounted but isn't
+            # The mode is part of the mount (§9.3 FR-1): a container built under
+            # an older rule, or before the consumer owner's authority changed,
+            # holds the wrong one and is rebuilt like any other drift.
+            if mount_writable[mount_path] != (mode == "rw"):
+                return False
             expected.add(mount_path)
     for dest in mount_dests:
         if dest and dest.startswith(_SHARED_IN_PREFIX) and dest not in expected:
@@ -746,9 +838,15 @@ def check_api_key_env_matches(container, agent_name: str) -> bool:
     has_api_key = "ANTHROPIC_API_KEY" in env_dict and env_dict["ANTHROPIC_API_KEY"]
     has_oauth_token = "CLAUDE_CODE_OAUTH_TOKEN" in env_dict and env_dict["CLAUDE_CODE_OAUTH_TOKEN"]
 
+    # trinity-enterprise#1597: names the managed model source wrote are drift
+    # on any branch but its own; the recreate removes them.
+    leftover = model_source_provider.has_leftover(env_dict)
+
     # Subscription takes priority — if assigned, must have token and NOT have API key
     subscription_id = db.get_agent_subscription_id(agent_name)
     if subscription_id is not None:
+        if leftover:
+            return False
         if has_api_key:
             return False
         if not has_oauth_token:
@@ -758,6 +856,21 @@ def check_api_key_env_matches(container, agent_name: str) -> bool:
         if expected_token and env_dict.get("CLAUDE_CODE_OAUTH_TOKEN") != expected_token:
             return False
         return True
+
+    # The managed model source (inert with no provider; the env is built for
+    # Claude Code runtimes only, whichever runtimes the provider offers): exactly the env it asks for, no OAuth token, an empty API key.
+    # Without this branch the empty key + use_platform_api_key would read as
+    # drift and recreate the agent on every start.
+    runtime = (
+        env_dict.get("AGENT_RUNTIME")
+        or (container.attrs.get("Config", {}).get("Labels") or {}).get("trinity.agent-runtime")
+        or "claude-code"
+    )
+    managed = model_source_provider.agent_env(agent_name, runtime)
+    if managed is not None:
+        return model_source_provider.env_matches(env_dict, managed)
+    if leftover:
+        return False
 
     use_platform_key = db.get_use_platform_api_key(agent_name)
     if use_platform_key:
@@ -793,15 +906,30 @@ def check_guardrails_env_matches(container, agent_name: str) -> bool:
     # (live), so a change to the record alone must not recreate the container.
     # trinity-enterprise#1512: `run_limits_declared` records what a template or
     # manifest wrote; the limits themselves are the keys beside it.
-    live = {"visitor_shell", "tool_access", "run_limits_declared"}
-    desired = {k: v for k, v in (db.get_guardrails_config(agent_name) or {}).items() if k not in live}
+    # trinity-enterprise#1318: `primary_reach` is read live per turn too.
+    live = {"visitor_shell", "tool_access", "run_limits_declared", "primary_reach"}
+    # trinity-enterprise#1597: compared with what the build writes — the stored
+    # list plus a managed source's denied tools — so those are never drift.
+    labels = container.attrs.get("Config", {}).get("Labels") or {}
+    stored_config = model_source_provider.container_guardrails(
+        agent_name, env_dict.get("AGENT_RUNTIME") or labels.get("trinity.agent-runtime"),
+        db.get_guardrails_config(agent_name)) or {}
+    desired = {k: v for k, v in stored_config.items() if k not in live}
 
     if not desired and not current:
         return True
     try:
         running = _json.loads(current or "{}")
+        # trinity-enterprise#1637: the allowed commands are compared on their
+        # own. A save writes them into the running container, so a list the
+        # container was not created with is drift only when that write did not
+        # happen in THIS container (a save while stopped, a write that failed).
+        from services import command_allow_list_service as allow_list
+        if not allow_list.container_holds(stored_config, running, container):
+            return False
+        desired.pop(allow_list.acl.CONFIG_KEY, None)
         if isinstance(running, dict):
-            running = {k: v for k, v in running.items() if k not in live}
+            running = {k: v for k, v in running.items() if k not in live and k != allow_list.acl.CONFIG_KEY}
         return running == desired
     except (_json.JSONDecodeError, ValueError):
         return False
@@ -907,15 +1035,16 @@ def check_agent_mcp_key_matches(container, agent_name: str) -> bool:
 
     The env plaintext is hashed and discarded. It is NEVER logged.
 
-    Exemptions, both structural:
-      * ``trinity-system`` — its key is ``scope='system'``, so
-        ``get_agent_mcp_api_key`` (scope='agent' only) can never match it and
-        this would demand a recreate on every single start; worse, the recreate
-        would mint a ``scope='agent'`` replacement, an irreversible privilege
-        downgrade of the platform orchestrator (#1816).
-      * ephemeral ghosts — volume-less by design ("ghosts never recreate"), so a
-        recreate silently destroys the workspace mid-budget, including
-        ``~/.trinity/pending-results/`` (trinity-enterprise#69, #1083).
+    ``trinity-system`` (#4239) is checked against its own ``scope='system'``
+    row bound to its name, never against ``scope='agent'``. Its repair is
+    ``agent_mcp_key_service.rebake_system_agent_key``, which mints a system-
+    scoped key; the generic heal refuses it (an agent-scoped replacement is an
+    irreversible privilege downgrade, #1816). A running system agent is never
+    recreated, so a ``False`` here repairs on its next cold start only.
+
+    Exemption, structural: ephemeral ghosts — volume-less by design ("ghosts
+    never recreate"), so a recreate silently destroys the workspace mid-budget,
+    including ``~/.trinity/pending-results/`` (trinity-enterprise#69, #1083).
 
     Loop safety: a successful mint satisfies this predicate on the next
     evaluation (the recreate bakes the value this function hashes), so it
@@ -928,14 +1057,14 @@ def check_agent_mcp_key_matches(container, agent_name: str) -> bool:
     fleet into a container recreate, so an exception reads as "no drift".
     """
     try:
-        if is_system_agent_name(agent_name):
-            return True
-        try:
-            eph = db.get_agent_ephemeral_info(agent_name)
-        except Exception:
-            return True
-        if isinstance(eph, dict) and eph.get("is_ephemeral"):
-            return True
+        system = is_system_agent_name(agent_name)
+        if not system:
+            try:
+                eph = db.get_agent_ephemeral_info(agent_name)
+            except Exception:
+                return True
+            if isinstance(eph, dict) and eph.get("is_ephemeral"):
+                return True
 
         env_list = container.attrs.get("Config", {}).get("Env", [])
         env_dict = {e.split("=", 1)[0]: e.split("=", 1)[1] for e in env_list if "=" in e}
@@ -950,7 +1079,7 @@ def check_agent_mcp_key_matches(container, agent_name: str) -> bool:
         return bool(
             row
             and row.get("is_active")
-            and row.get("scope") == "agent"
+            and row.get("scope") == ("system" if system else "agent")
             and row.get("agent_name") == agent_name
         )
     except Exception as e:  # noqa: BLE001 — never churn the fleet on an error
@@ -989,6 +1118,7 @@ def check_github_pat_env_matches(
     """
     from routers.git import get_github_pat_for_agent
     from services.github_token_provider import BROKER_ENV, wants_broker
+    from services.agent_service.lifecycle import _app_working_branch
 
     env_list = container.attrs.get("Config", {}).get("Env", [])
     env_dict = {e.split("=", 1)[0]: e.split("=", 1)[1] for e in env_list if "=" in e}
@@ -1006,6 +1136,9 @@ def check_github_pat_env_matches(
             carried_flag=carried_flag,
             would_bake_pat=bool(container_pat),
             has_own_pat=bool(db.get_agent_github_pat(agent_name)),
+            # trinity-enterprise#1279: the same input the env writer passes.
+            no_pat_configured=not get_github_pat_for_agent(agent_name)
+            or _app_working_branch(db.get_git_config(agent_name)),
         )
         if want != carried_flag:
             return False

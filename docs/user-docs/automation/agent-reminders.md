@@ -27,7 +27,7 @@ Reminders are the agent-initiated, one-shot, durable counterpart to cron [schedu
 
 ### Checking back on delegated work
 
-The delegation contract every agent is taught names reminders as the way to finish later. When an agent hands work to another agent and gets back a receipt (an `execution_id`) instead of a result, it sets a reminder whose message names that `execution_id`, then ends its turn. When the reminder fires, it reads the outcome with `get_execution_result` instead of re-sending the work. See [Agent Network](../collaboration/agent-network.md#concepts).
+The delegation contract every agent is taught names reminders as the way to finish later. When an agent hands work to another agent and gets back a receipt (an `execution_id`) instead of a result, the receipt's `wake` field says what to do. `on_ending` means the platform starts a turn on the agent when the run ends, so it ends its turn and sets no reminder. `none` means nobody will bring the result back: the agent sets a reminder whose message names that `execution_id`, then ends its turn. The one exception is a `wake_reason` of `no_return_path`, where the agent reads the result before its turn ends instead. When the reminder fires, it reads the outcome with `get_execution_result` instead of re-sending the work. See [Agent Network](../collaboration/agent-network.md#concepts).
 
 ## How It Works
 

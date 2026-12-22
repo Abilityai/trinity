@@ -219,7 +219,15 @@ def _person_rows(items: List[Dict[str, Any]], current_user: User) -> List[Dict[s
              # Person rows only: never in `_MACHINE_ROW_FIELDS`.
              "approval_run": approver_run_service.card_notice(
                  item, viewer_id=getattr(current_user, "id", None),
-                 viewer_email=getattr(current_user, "email", None))}
+                 viewer_email=getattr(current_user, "email", None)),
+             # trinity-enterprise#1749: what THIS person may not answer and
+             # why (a run's starter on an irreversible release), worked out
+             # per viewer, never written on the row. Person rows only. The
+             # viewer is named as the family's answer path names a person:
+             # the email, else the username (an account with no email, such
+             # as the admin, starts and answers under its username).
+             "not_approvable": ask_service.withheld_answer(
+                 item, getattr(current_user, "email", None) or getattr(current_user, "username", None))}
             for item in items]
 
 
@@ -704,11 +712,19 @@ async def raise_my_ask(
     from this agent's own `.env` first (trinity-enterprise#1158 §2), so a
     missing or unusable key is refused before a person types anything. The
     sink decides whether the result applies; an unreadable file decides nothing.
+    A credential ask whose value lands in this agent, or whose destination
+    names a `key_env` in this agent's environment, has the agent's runtime
+    read from its container the same way, so the runtime's own model key is
+    refused (as the name, or as the key's variable) before a person types
+    anything; a runtime that cannot be read decides nothing, and the answer
+    re-checks.
     """
     ask = body.model_dump(exclude_none=True)
     key_env = _destination_key_env(ask)
     key_state = (await credential_sink.key_env_state(name, key_env)
                  if key_env is not None else None)
+    runtime = (await credential_sink.read_runtime_off_loop(name)
+               if _lands_in_this_agent(ask) or key_env is not None else None)
     try:
         receipt = ask_service.raise_ask(
             name,
@@ -719,6 +735,7 @@ async def raise_my_ask(
             # ent#661 v3: the raising turn as the platform saw it (#2392).
             platform_execution_id=x_trinity_execution_id,
             destination_key_state=key_state,
+            credential_runtime=runtime,
         )
     except ask_service.AskRejected as e:
         raise HTTPException(
@@ -727,6 +744,14 @@ async def raise_my_ask(
         )
     response.status_code = 201 if receipt["status"] == "created" else 200
     return receipt
+
+
+def _lands_in_this_agent(ask: Dict[str, Any]) -> bool:
+    """A credential ask whose value is stored in the asking agent itself: no
+    destination on another Trinity."""
+    context = ask.get("context")
+    return (ask.get("type") == "credential" and isinstance(context, dict)
+            and credential_destination.CONTEXT_KEY not in context)
 
 
 def _destination_key_env(ask: Dict[str, Any]) -> Optional[str]:
@@ -739,7 +764,7 @@ def _destination_key_env(ask: Dict[str, Any]) -> Optional[str]:
     if not isinstance(destination, dict) or "instance" in destination:
         return None
     key_env = destination.get("key_env")
-    if credential_ask_policy.credential_name_problem(key_env) is not None:
+    if credential_ask_policy.ask_name_problem(key_env) is not None:
         return None
     return key_env
 

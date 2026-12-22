@@ -193,7 +193,6 @@ def test_a_caller_cannot_overwrite_a_derived_field(lib, monkeypatch):
         ("turn-tier-guard.py", "turn_tier_guard"),
         ("skill-gate.py", "skill_gate"),
         ("output-scanner.py", "output_scanner"),
-        ("opencode-bridge.py", "opencode_guard"),   # trinity-enterprise#1382
         ("something-else.py", None),
     ],
 )
@@ -223,7 +222,6 @@ def test_the_enums_are_the_contract_values(lib):
         "turn_tier_guard",
         "skill_gate",
         "output_scanner",
-        "opencode_guard",   # trinity-enterprise#1382: the OpenCode guard bridge
     )
     assert lib.SPOOL_SCHEMA_VERSION == 1
 

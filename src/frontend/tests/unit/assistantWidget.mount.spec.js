@@ -47,7 +47,13 @@ vi.mock('@/api', () => {
       if (url.endsWith('/subscription/confirm')) return { plan: 'pro', billing: 'unbilled', checkout_url: null, email: confirmEmail }
     }
     if (url === '/api/enterprise/assistant/status') {
-      const read = statusReads.length ? statusReads.shift() : { ...status }
+      // trinity-enterprise#1663: these fixtures are an instance whose gateway offers
+      // subscribing; a test of the switch sets `subscribing: false` itself.
+      // `omitSubscribing` answers with no `subscribing` field at all: an enterprise module older than the switch.
+      const src = statusReads.length ? statusReads.shift() : status
+      const read = src.omitSubscribing
+        ? Object.fromEntries(Object.entries(src).filter(([k]) => k !== 'omitSubscribing' && k !== 'subscribing'))
+        : { subscribing: true, ...src }
       if (read.fails) throw { response: { status: 500, data: { detail: 'The assistant is not answering.' } } }
       return read
     }
@@ -510,6 +516,29 @@ describe('assistant panel', () => {
       expect(calls.filter((c) => c.method !== 'get')).toEqual([])
     })
 
+    // #5126: on a phone the hello sits just above the corner button (6rem), where
+    // the Grid keeps its legend's row. A page says how far up it must go instead
+    // (`peekLift`, in px); from 768 px up the hello is by the top bar either way.
+    it('sits in its usual place unless the page keeps a row of its own above the corner', async () => {
+      const hello = wrapper.get('[data-testid="assistant-peek"]')
+      expect(hello.classes()).toEqual(expect.arrayContaining(['bottom-[var(--peek-bottom,6rem)]', 'md:bottom-auto']))
+      expect(hello.classes().filter((c) => /^bottom-/.test(c))).toEqual(['bottom-[var(--peek-bottom,6rem)]'])
+      expect(hello.element.style.getPropertyValue('--peek-bottom')).toBe('')
+    })
+
+    it('goes as far up as the page asks, and back when the page stops asking', async () => {
+      const { useAssistantStore } = await import('@/stores/assistant')
+      const store = useAssistantStore()
+      store.peekLift = 146
+      await flushPromises()
+      const hello = wrapper.get('[data-testid="assistant-peek"]')
+      expect(hello.element.style.getPropertyValue('--peek-bottom')).toBe('146px')
+      expect(hello.classes()).toContain('md:bottom-auto')        // from 768 px up it is by the top bar regardless
+      store.peekLift = 0
+      await flushPromises()
+      expect(wrapper.get('[data-testid="assistant-peek"]').element.style.getPropertyValue('--peek-bottom')).toBe('')
+    })
+
     it('says hello again in a new session while nobody here has started, even in a browser that opened it before', async () => {
       wrapper.unmount()
       localStorage.setItem('trinity-assistant-seen', '1')
@@ -773,8 +802,8 @@ describe('assistant panel', () => {
     const first = sent(TURN)[0].body
     expect(first).toMatchObject({ message: 'how are my agents?', counted: true, conversation_id: null,
       context: { page: 'Dashboard', fleet: [{ name: 'issue-digest', status: 'running' }] } })
-    // ent#1415: each continue goes under the message's own turn id (no step: this answer named none).
-    expect(sent(`${TURN}/continue`)[0].body).toEqual({ conversation_id: 'c1', turn_id: first.turn_id })
+    // ent#1615: each continue is a step of its own, named so a lost answer is asked for again, never re-run.
+    expect(sent(`${TURN}/continue`)[0].body).toEqual({ conversation_id: 'c1', turn_id: expect.stringMatching(/^[A-Za-z0-9_-]{8,64}$/) })
     expect(wrapper.findAll('.bubble').map((b) => b.text())).toEqual(['how are my agents?', 'You have one agent, and it is running.'])
     expect(wrapper.get('[data-testid="assistant-plan"]').text()).toBe('Free · 24 messages left today')
   })
@@ -798,6 +827,21 @@ describe('assistant panel', () => {
     expect(wrapper.get('[data-testid="assistant-plan"]').text()).toBe('Free · 24 messages left today · 1 day left')
   })
 
+  // trinity-enterprise#1661: the trial terms say "as shown in the product", so the header says the date the
+  // trial ends beside the days left, read live from the gateway; an older gateway sends no date.
+  it('shows the date the trial ends beside the days left, and after it ended', async () => {
+    const ends = '2026-12-21T12:00:00+00:00'
+    const day = new Date(ends).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+    turns = [final('It is running.', [], { ...ALLOWANCE, days_left: 6, days_limit: 7, trial_ends_at: ends })]
+    await openPanel()
+    await say('is it running?')
+    expect(wrapper.get('[data-testid="assistant-plan"]').text()).toBe(`Free · 24 messages left today · 6 days left, until ${day}`)
+    turns = [{ status: 'limit', conversation_id: null, text: '', cards: [],
+      allowance: { ...ALLOWANCE, days_left: 0, days_limit: 7, reached: 'days', trial_ends_at: ends } }]
+    await say('one more thing')
+    expect(wrapper.get('[data-testid="assistant-plan"]').text()).toBe(`Free trial ended on ${day}`)
+  })
+
   it('at the end of the trial names the days, offers to subscribe, and promises no reset', async () => {
     turns = [{ status: 'limit', conversation_id: null, text: '', cards: [],
       allowance: { ...ALLOWANCE, days_left: 0, days_limit: 7, reached: 'days', resets_at: new Date(Date.now() + 5 * 3600000).toISOString() } }]
@@ -819,6 +863,74 @@ describe('assistant panel', () => {
     expect(limit).toContain("You've used today's 25 free messages.")
     expect(limit).toContain('in about 5 hours')
     expect(limit).not.toContain('trial has ended')
+  })
+
+  // trinity-enterprise#1645: the day's included usage can run out before the messages do.
+  describe('when the included usage runs out before the messages', () => {
+    const NOTICE = "You've used today's included assistant usage. It is counted by the work the assistant does, not by how many messages you send."
+    const inHours = (h) => new Date(Date.now() + h * 3600000).toISOString()
+    const spent = (more = {}) => ({ ...ALLOWANCE, messages_left: 21, reached: 'spend', usage: 'used', notice: NOTICE, resets_at: inHours(5), ...more })
+
+    it('the limit says what the instance said, never a count of messages used', async () => {
+      turns = [{ status: 'limit', conversation_id: 'c1', text: NOTICE, cards: [], allowance: spent() }]
+      await openPanel()
+      await say('build me a team')
+      const limit = wrapper.get('[data-testid="assistant-limit"]').text()
+      expect(limit).toContain(NOTICE)
+      expect(limit).not.toContain('free messages')
+      expect(limit).toContain('in about 5 hours')
+      expect(wrapper.find('[data-testid="assistant-upgrade"]').exists()).toBe(true)
+    })
+
+    it('the header keeps the true message count and says the usage is used up', async () => {
+      turns = [{ status: 'limit', conversation_id: 'c1', text: NOTICE, cards: [], allowance: spent() }]
+      await openPanel()
+      await say('build me a team')
+      expect(wrapper.get('[data-testid="assistant-plan"]').text()).toBe("Free · 21 messages left · today's included usage used · more in about 5 hours")
+    })
+
+    it('the header says the usage is close to used before the limit is reached', async () => {
+      turns = [final('It is running.', [], { ...ALLOWANCE, usage: 'low', notice: '', resets_at: inHours(5) })]
+      await openPanel()
+      await say('is it running?')
+      expect(wrapper.get('[data-testid="assistant-plan"]').text()).toBe("Free · 24 messages left · most of today's included usage used · more in about 5 hours")
+      expect(wrapper.find('[data-testid="assistant-limit"]').exists()).toBe(false)
+    })
+
+    it('a header with usage ok reads as before', async () => {
+      turns = [final('It is running.', [], { ...ALLOWANCE, usage: 'ok', notice: '' })]
+      await openPanel()
+      await say('is it running?')
+      expect(wrapper.get('[data-testid="assistant-plan"]').text()).toBe('Free · 24 messages left today')
+    })
+
+    it('a reloaded page shows the limit, its words and the subscribe button from the status read', async () => {
+      status = { ...status, allowance: spent() }
+      const { useAssistantStore } = await import('@/stores/assistant')
+      await useAssistantStore().loadStatus()
+      await openPanel()
+      const limit = wrapper.get('[data-testid="assistant-limit"]').text()
+      expect(limit).toContain(NOTICE)
+      expect(limit).toContain('in about 5 hours')
+      expect(wrapper.find('[data-testid="assistant-upgrade"]').exists()).toBe(true)
+      expect(wrapper.get('[data-testid="assistant-plan"]').text()).toContain('21 messages left')
+    })
+
+    it('a status read with no limit reached shows no limit', async () => {
+      status = { ...status, allowance: { ...ALLOWANCE, usage: 'low', notice: '' } }
+      const { useAssistantStore } = await import('@/stores/assistant')
+      await useAssistantStore().loadStatus()
+      await openPanel()
+      expect(wrapper.find('[data-testid="assistant-limit"]').exists()).toBe(false)
+    })
+
+    it("an older instance with no words of its own keeps the panel's words", async () => {
+      status = { ...status, allowance: { ...ALLOWANCE, messages_left: 0, reached: 'messages', resets_at: inHours(5) } }
+      const { useAssistantStore } = await import('@/stores/assistant')
+      await useAssistantStore().loadStatus()
+      await openPanel()
+      expect(wrapper.get('[data-testid="assistant-limit"]').text()).toContain("You've used today's 25 free messages.")
+    })
   })
 
   it('carries the conversation on in the next message', async () => {
@@ -1154,6 +1266,106 @@ describe('assistant panel', () => {
     await flushPromises()
     expect(sent('/api/enterprise/assistant/account/start')).toHaveLength(0)
     expect(wrapper.get('[data-testid="assistant-account"]').text()).toContain('full email address')
+  })
+
+  // trinity-enterprise#1663: subscribing is behind the gateway's switch, off on prod until
+  // legal clears the subscription terms. Off (or not said): no button, no offer, no terms screen.
+  describe('while Trinity does not offer subscribing', () => {
+    const SUBSCRIBE_ROUTES = ['/subscription/terms', '/subscription/code', '/subscription/confirm',
+      '/subscription/start', '/account/start', '/account/verify'].map((r) => `/api/enterprise/assistant${r}`)
+    const noSubscribeRequest = () => expect(calls.filter((c) => SUBSCRIBE_ROUTES.includes(c.url))).toEqual([])
+    // Rest args, not a default: a default parameter turns an explicit `undefined` into `false`,
+    // and the `undefined` case is the one that must run — the field missing, as from an
+    // enterprise module that predates the switch.
+    const offerOff = async (...said) => {
+      const rest = { ...status }
+      delete rest.subscribing
+      status = said.length && said[0] === undefined
+        ? { ...rest, omitSubscribing: true }
+        : { ...rest, subscribing: said.length ? said[0] : false }
+      const { useAssistantStore } = await import('@/stores/assistant')
+      await useAssistantStore().loadStatus()
+    }
+
+    it.each([[false], [undefined]])('the trial-end limit offers no subscription (subscribing: %s)', async (said) => {
+      await offerOff(said)
+      turns = [{ status: 'limit', conversation_id: null, text: '', cards: [],
+        allowance: { ...ALLOWANCE, days_left: 0, days_limit: 7, reached: 'days', resets_at: null } }]
+      await openPanel()
+      await say('one more thing')
+      const limit = wrapper.get('[data-testid="assistant-limit"]').text()
+      expect(limit).toContain('Your 7-day free trial has ended.')
+      expect(limit).not.toMatch(/subscribe|Trinity Pro/i)
+      expect(wrapper.find('[data-testid="assistant-upgrade"]').exists()).toBe(false)
+    })
+
+    it('the message limit says when it comes back and offers no Pro', async () => {
+      await offerOff()
+      turns = [{ status: 'limit', conversation_id: 'c1', text: '', cards: [],
+        allowance: { ...ALLOWANCE, messages_left: 0, reached: 'messages', resets_at: new Date(Date.now() + 5 * 3600000).toISOString() } }]
+      await openPanel()
+      await say('one more thing')
+      const limit = wrapper.get('[data-testid="assistant-limit"]').text()
+      expect(limit).toContain('in about 5 hours')
+      expect(limit).not.toMatch(/subscribe|Trinity Pro/i)
+      expect(wrapper.find('[data-testid="assistant-upgrade"]').exists()).toBe(false)
+    })
+
+    it('an offer to subscribe from the assistant is not shown', async () => {
+      await offerOff()
+      turns = [final('Subscribe?', [{ action: 'upgrade' }])]
+      await openPanel()
+      await say('I want more')
+      expect(wrapper.text()).not.toContain('Subscribe to Trinity Pro')
+      expect(button('Continue')).toBeUndefined()
+    })
+
+    it('an offer shown while it was on goes when the switch turns off, and opens nothing', async () => {
+      turns = [final('Subscribe?', [{ action: 'upgrade' }])]
+      await openPanel()
+      await say('I want more')
+      expect(wrapper.text()).toContain('Subscribe to Trinity Pro')
+      await offerOff()
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('Subscribe to Trinity Pro')
+      const { useAssistantStore } = await import('@/stores/assistant')
+      const store = useAssistantStore()
+      const m = store.messages.find((x) => x.cards?.some((c) => c.card.action === 'upgrade'))
+      await store.answerCard(m.id, m.cards[0].id, true)
+      await flushPromises()
+      expect(wrapper.find('[data-testid="assistant-account"]').exists()).toBe(false)
+      noSubscribeRequest()
+    })
+
+    it('no subscribe step sends anything: no terms screen, no code, no start, no sign-in', async () => {
+      await offerOff()
+      await openPanel()
+      const { useAssistantStore } = await import('@/stores/assistant')
+      const store = useAssistantStore()
+      await store.openAccount()
+      store.openSignIn()
+      await store.reloadSubscriptionTerms()
+      store.account.ticked = true
+      await store.sendSubscriptionCode()
+      await store.confirmSubscription('123456')
+      await store.subscribe()
+      await flushPromises()
+      expect(store.account.step).toBeFalsy()
+      expect(wrapper.find('[data-testid="assistant-account"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="assistant-sub-terms"]').exists()).toBe(false)
+      noSubscribeRequest()
+    })
+
+    it('with the switch on, the button and the terms screen are as before', async () => {
+      await offerOff(true)
+      turns = [{ status: 'limit', conversation_id: null, text: '', cards: [],
+        allowance: { ...ALLOWANCE, days_left: 0, days_limit: 7, reached: 'days', resets_at: null } }]
+      await openPanel()
+      await say('one more thing')
+      await wrapper.get('[data-testid="assistant-upgrade"]').trigger('click')
+      await flushPromises()
+      expect(sent('/api/enterprise/assistant/subscription/terms')).toHaveLength(1)
+    })
   })
 
   describe('subscribing with an account already known', () => {

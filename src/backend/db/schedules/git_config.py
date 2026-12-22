@@ -49,6 +49,8 @@ class ScheduleGitConfigMixin:
                 if "freeze_schedules_if_sync_failing" in row_keys else False,
             pull_sync_enabled=bool(row["pull_sync_enabled"])  # trinity-enterprise#703
                 if "pull_sync_enabled" in row_keys and row["pull_sync_enabled"] is not None else False,
+            via_token_provider=bool(row["via_token_provider"])  # trinity-enterprise#1279
+                if "via_token_provider" in row_keys else False,
         )
 
     # =========================================================================
@@ -63,7 +65,8 @@ class ScheduleGitConfigMixin:
         instance_id: str,
         sync_paths: List[str] = None,
         source_branch: str = "main",
-        source_mode: bool = False
+        source_mode: bool = False,
+        via_token_provider: bool = False,
     ) -> Optional[AgentGitConfig]:
         """Create git configuration for an agent.
 
@@ -75,6 +78,7 @@ class ScheduleGitConfigMixin:
             sync_paths: Paths to sync (default: memory/, outputs/, etc.)
             source_branch: Branch to pull updates from (default: "main")
             source_mode: If True, track source_branch directly without creating a working branch
+            via_token_provider: created on the repo-token provider's credential (trinity-enterprise#1279)
         """
         config_id = self._generate_id()
         now = utc_now_iso()
@@ -94,6 +98,7 @@ class ScheduleGitConfigMixin:
                         created_at=now,
                         sync_enabled=1,
                         sync_paths=sync_paths_json,
+                        via_token_provider=1 if via_token_provider else 0,
                     )
                 )
 
@@ -107,7 +112,8 @@ class ScheduleGitConfigMixin:
                 source_mode=source_mode,
                 created_at=datetime.fromisoformat(now),
                 sync_enabled=True,
-                sync_paths=sync_paths_json
+                sync_paths=sync_paths_json,
+                via_token_provider=via_token_provider,
             )
         except IntegrityError:
             # Already exists

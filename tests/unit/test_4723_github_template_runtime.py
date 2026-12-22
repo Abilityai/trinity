@@ -80,6 +80,8 @@ def _github_create(crud, monkeypatch, template, *, reason=None, **config_kw):
     )
     monkeypatch.setattr(crud, "_apply_fork_to_own", _passthrough_fork)
     monkeypatch.setattr(crud, "_validate_github_access", _ok)
+    from unit._offline_network import stub_github_reads
+    stub_github_reads(monkeypatch, crud, ref_probe=True)
     monkeypatch.setattr(crud, "_reserve_git_instance", _instance)
     monkeypatch.setattr(
         crud, "fetch_template_metadata_result_for_create",
@@ -188,7 +190,10 @@ def test_an_unreadable_github_template_sets_neither(db_backend, monkeypatch):  #
     crud = _crud()
     config, _ = _github_create(crud, monkeypatch, {}, reason="HTTP 503")
 
-    assert (config.runtime, config.runtime_model) == (_config().runtime, _config().runtime_model)
+    # Neither is the template's: the runtime is the instance default, which the
+    # check resolves before anything is reserved (trinity-enterprise#1383).
+    assert (config.runtime, config.runtime_model) == ("claude-code", None)
+    assert config._runtime_from_template is False
     assert _container_env(crud, monkeypatch, _validated(crud, config)) == ("claude-code", "")
 
 
@@ -269,6 +274,8 @@ def test_a_bad_github_runtime_is_refused_before_anything_is_reserved(
     monkeypatch.setattr(crud.template_source_policy, "enforce", AsyncMock())
     monkeypatch.setattr(crud, "_guard_leftover_workspace_volume", AsyncMock())
     monkeypatch.setattr(crud, "_validate_github_access", AsyncMock())
+    from unit._offline_network import stub_github_reads
+    stub_github_reads(monkeypatch, crud, ref_probe=True)
     monkeypatch.setattr(
         crud, "_resolve_github_repo_and_pat",
         lambda *a, **k: (None, "owner/repo", "pat", "per_user"),

@@ -1548,3 +1548,11 @@ class TestCloneTargetCompositionEnt615:
         clone_url, sent = self._target("owner/repo", "ghp_PLATFORM")
         assert clone_url == "https://github.com/owner/repo"
         assert sent == "ghp_PLATFORM"
+
+
+@pytest.fixture(autouse=True)
+def _github_resolves_without_dns(monkeypatch):
+    """#4971: the skills-URL check resolves github.com to refuse an internal
+    address. The answer comes from here, never from DNS."""
+    from unit._offline_network import github_resolves_public
+    github_resolves_public(monkeypatch)
