@@ -2023,6 +2023,9 @@ def may_manage_canvases(agent_name: str, email: str | None, *,
                         is_platform: bool) -> bool:
     """May this Workspace caller delete or pin ``agent_name``'s canvases (ent#553)?
 
+    Also the one owner-or-admin answer for who reads a model source's refusal
+    sentence in the Workspace (trinity-enterprise#1865).
+
     Owner-or-admin, and platform-only. Two consequences worth stating:
 
     * an **external client never can**, whatever their roster says. A canvas is
@@ -3691,9 +3694,17 @@ async def portal_chat(agent_name: str, message: str, email: str,
         # back; the generic arm below replaced it with "couldn't respond —
         # try again", which is the one thing that cannot work. Before the model
         # arms: a refusal is not the chosen model's fault.
+        #
+        # Only a person who can manage the agent reads that sentence: it names
+        # the operator's credit state and provider setup and says what to
+        # change. Everyone else reads the fixed line (the #4482 rule). What is
+        # recorded for the thread below is this answer, so a reload agrees.
         if code == "MODEL_SOURCE_REFUSED":
             raise ClientPortalError(
-                502, _model_source_refusal_detail(result),
+                502,
+                _model_source_refusal_detail(result)
+                if may_manage_canvases(agent_name, email, is_platform=include_owned)
+                else _MODEL_SOURCE_REFUSAL_FALLBACK,
                 category="model_source_refused", retryable=False,
             )
         # #3012: the runtime refused the model. When the client picked it, the
@@ -4442,6 +4453,22 @@ def clear_turn_outcome(session_id: str) -> None:
             client.delete(_outcome_key(session_id))
     except Exception as e:  # noqa: BLE001
         logger.warning("portal outcome DEL failed for %s: %s", session_id, e)
+
+
+def _outcome_for_reader(outcome: dict | None, agent_name: str, email: str, *,
+                        is_platform: bool) -> dict | None:
+    """A recorded verdict as THIS reader may read it (trinity-enterprise#1865).
+
+    A model source's refusal sentence is for a person who can manage the agent.
+    The verdict was recorded as its sender was answered; the reader is checked
+    again here, so someone who can no longer manage the agent (or any reader
+    who never could) gets the fixed line. Every other verdict is unchanged.
+    """
+    if not isinstance(outcome, dict) or outcome.get("category") != "model_source_refused":
+        return outcome
+    if may_manage_canvases(agent_name, email, is_platform=is_platform):
+        return outcome
+    return {**outcome, "message": _MODEL_SOURCE_REFUSAL_FALLBACK, "retryable": False}
 
 
 def get_turn_outcome(session_id: str) -> dict | None:
@@ -5304,8 +5331,10 @@ def get_history(agent_name: str, email: str, session_id: str | None = None,
         # it. The route's `response_model` strips undeclared keys silently
         # (models.py), so adding a field here alone is a no-op that tests
         # against the service layer would still pass.
-        "last_turn_outcome": (get_turn_outcome(session_id)
-                              if session_id and cursor is None else None),
+        "last_turn_outcome": (
+            _outcome_for_reader(get_turn_outcome(session_id), agent_name, email,
+                                is_platform=include_owned)
+            if session_id and cursor is None else None),
     }
 
 
