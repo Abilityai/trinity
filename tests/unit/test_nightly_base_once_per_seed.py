@@ -179,7 +179,8 @@ def _run_digest(tmp_path: Path, seed: str, xml: str | None):
     return proc, out.read_text()
 
 
-@pytest.mark.skipif(shutil.which("sha256sum") is None, reason="sha256sum required")
+@pytest.mark.skipif(shutil.which("sha256sum", path="/usr/bin:/bin") is None,
+                    reason="sha256sum required on the PATH the step runs with")
 def test_the_digest_step_reports_the_xmls_sha256(tmp_path):
     xml = "<testsuite/>\n"
     proc, out = _run_digest(tmp_path, "12345", xml)
