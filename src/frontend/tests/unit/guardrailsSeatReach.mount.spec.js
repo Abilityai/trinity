@@ -92,6 +92,12 @@ describe('the seat reach switch (ent#1318)', () => {
     expect(text).toContain('you trust these people with what the agent can reach')
   })
 
+  it('names every runtime the agent works in full on', async () => {
+    const { section } = await open({})
+    expect(section().text().replace(/\s+/g, ' '))
+      .toContain('the tools you added, also on a Gemini, Codex or OpenCode agent and when another agent calls it')
+  })
+
   it('says what off gives them, on a runtime that refuses their messages too', async () => {
     const { section } = await open({})
     const text = section().text().replace(/\s+/g, ' ')
