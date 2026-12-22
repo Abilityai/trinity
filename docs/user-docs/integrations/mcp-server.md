@@ -30,6 +30,8 @@ If your admin has enabled inline authentication, you can connect with **no API k
 2. Call `request_login(email)` — a 6-digit code is emailed to you.
 3. Call `verify_login(code)`.
 
+If email sign-in is switched off on the instance (`email_auth_enabled` is `false` in `GET /api/auth/mode`), this path is closed too: no code is sent and none is accepted. `request_login` gives the same answer either way, so ask your admin if no code arrives.
+
 You can then use the exposed skills of every agent shared with that email. This mirrors the `/login` flow that Telegram and WhatsApp already use.
 
 Your conversations through a keyless connection are treated as your account's: if you own the agent or are an admin, the agent works for you as it does in your own chats; if the agent is shared with you, you are a shared person — the agent runs no commands for you, sets up no schedules or reminders, and a Gemini, Codex or OpenCode agent refuses your message. (Before, every keyless caller was a visitor, and shared callers could have playbooks run commands while the agent's visitor switch was on.) Signing in with OAuth is not available yet.
@@ -83,6 +85,8 @@ The URL Trinity advertises — in the MCP Keys page's connection snippet and in 
 | `503` (with `Retry-After: 5`) | `external_mcp_access_unverified` | The MCP server could not get the setting from the backend yet — it is still starting, or `INTERNAL_API_SECRET` is not set | Retry shortly; if it persists, check the backend and that `INTERNAL_API_SECRET` is set |
 
 The JSON-RPC error code is `-32003` for both. Only `GET` or `HEAD /health` (the container's own health probe) and `DELETE /mcp` are ever let through while the switch is off; there is no path or transport on the port that bypasses it.
+
+**When your key cannot be checked.** If the backend does not answer, for example while it restarts, the MCP server returns `503` with `Retry-After: 5` and the message *Trinity is not answering right now. Try again in a minute.* Your key may be fine: retry with the same key. A `401` means the key itself was refused.
 
 **The published port — `MCP_BIND_ADDRESS`.** This `.env` key is the interface the MCP server's `:8080` port is published on. Fresh installs set `127.0.0.1`, so the port answers only on the Trinity host and outside clients use the frontend's `/mcp`. An upgraded `.env` that does not carry the key keeps publishing on every interface, as before. Empty means every interface. The key is read when the containers are created, so change it in `.env` and recreate the stack.
 
@@ -163,7 +167,7 @@ Every agent carries its own agent-scoped key, injected into its container so it 
 | `missing` | No active agent-scoped key exists for this agent |
 | `env_absent` | The container has no Trinity MCP key configured |
 | `env_mismatch` | The container's key doesn't match any active key for this agent |
-| `exempt` | The system agent, which uses a system-scoped key by design |
+| `exempt` | The system agent with a working key; it uses a system-scoped key by design. When that key is broken, the system agent reads `missing`, `env_absent` or `env_mismatch` instead, and an admin repairs it with `POST /api/system-agent/restart` |
 
 Two actions:
 
@@ -220,7 +224,7 @@ A run stays open this way for up to 24 hours after its receipt, until you read i
 
 ### Your agent and the assistant
 
-On a private self-serve instance, your own agent can ask the instance's assistant to build and change things with `ask_trinity_assistant`, using your own key.
+On a private self-serve instance, or one that Trinity has granted this to, your own agent can ask the instance's assistant to build and change things with `ask_trinity_assistant`, using your own key.
 
 - **Small changes run at once.** Exactly these tools: `add_project_log_entry`, `add_project_task_note`, `ask_operator`, `assign_skill_to_agent`, `cancel_execution`, `cancel_reminder`, `create_project`, `create_project_task`, `create_room`, `link_to_project`, `patch_canvas`, `propose_project_changes`, `propose_project_plan`, `record_decision`, `record_metrics`, `recover_agent`, `refresh_metric_definitions`, `report`, `set_agent_skills`, `set_agent_tags`, `set_canvas`, `set_member_progress`, `set_project_health`, `set_project_lifecycle`, `set_skill_gate`, `start_agent`, `stop_agent`, `stop_loop`, `tag_agent`, `trigger_health_check`, `untag_agent`, `update_project_settings`, `update_project_task`, `write_user_memory`. Reading tools always run. The assistant answers "which changes need the code?" from the same list, which the instance sends it on every message.
 - **Big changes wait for your code.** Every other tool that changes something waits for your code, unless it is yours alone in the browser (below). Big changes include:
@@ -309,7 +313,7 @@ Both answer outside clients only while [External MCP access](#external-mcp-acces
 ## Limitations
 
 - Agent-scoped keys cannot access tools outside their assigned agent (plus explicitly permitted agents).
-- MCP clients must be manually reconnected after a backend restart.
+- If a client shows the Trinity server as disconnected after a restart, reconnect it by hand (in Claude Code, run `/mcp`).
 - A client connected with an API key keeps its MCP session when the MCP server itself restarts or is redeployed: its next call picks the session up again, provided the key is still active and the session is less than 30 days old. Each revival is written to the audit log. This does not cover a keyless email-code session (log in again), a call that was in flight at the moment of the restart, or the legacy `/sse` transport; a revived session sees an agent's dedicated `chat_with_<agent>` tools again within about 20 seconds. The session ids are signed with `INTERNAL_API_SECRET`, so changing that secret costs every connected client one reconnect.
 - Outside clients are refused with `external_mcp_access_off` until an admin turns on External MCP access; a fresh install starts with it off.
 - A connector `run_playbook` or `ask` repeated with identical arguments within 24 hours of a receipt can be answered with the earlier run, marked `idempotent_replay: true`. See [Receipts](#receipts) for how to run it again.

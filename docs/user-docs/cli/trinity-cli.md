@@ -150,7 +150,16 @@ trinity schedules list my-agent
 trinity schedules trigger my-agent schedule-id
 ```
 
-`trinity skills list` prints each skill's name, description, category and a **deprecated** column: `yes`, `→ <successor>` when the library names a replacement, or blank for a live skill. `--format json` returns the listing as the API sends it, with `deprecated` and `superseded_by` fields. Text from a library author is printed as-is, so a description containing brackets no longer breaks the table.
+`trinity skills list` prints each skill's name, description, category and a **deprecated** column: `yes`, `→ <successor>` when the library names a replacement, or blank for a live skill. `--format json` returns the listing as the API sends it, with `deprecated` and `superseded_by` fields.
+
+### Update the Instance
+
+```bash
+trinity update --check     # preflight only, changes nothing
+trinity update             # update to the newest release
+```
+
+Run it on the Trinity host. It runs the checkout's `scripts/deploy/update.sh` and passes its options through; `--dir <path>` names the checkout. See [Upgrading](../guides/deploying/upgrading.md#the-one-command).
 
 ### Tags
 
@@ -196,7 +205,7 @@ trinity schedules trigger other-agent daily-report
 
 ## Limitations
 
-- Covered today: agents, deploy, chat and history, logs, health, skills, schedules (list and trigger), tags, profiles.
+- Covered today: agents, deploy, chat and history, logs, health, skills, schedules (list and trigger), tags, profiles, updating the instance.
 - Not yet in the CLI: credentials, events, executions, systems, subscriptions — use the [MCP server](../integrations/mcp-server.md) or the REST API for those.
 
 ## See Also

@@ -12,7 +12,7 @@ Because `FRONTEND_URL` is not set in `.env`. The invitation takes its sign-in li
 
 ## What can my teammate do with an agent I've shared with them?
 
-Shared operators get interact-level access: they can chat with the agent, run tasks, start and stop it, and open its files except credential files. They see only the executions they started, never the owner's or anyone else's, and they cannot modify the agent's configuration, credentials, schedules, or permissions, or delete or re-share it — those stay with the owner (and admins). While they chat, the agent itself is held to their limits too: no shell, file tools limited to the paths they could open, no schedules or reminders set for them, and on a Gemini CLI or Codex agent their message is refused. See [Agent Sharing](../sharing-and-access/agent-sharing.md#what-the-agent-does-for-someone-you-share-it-with).
+Shared operators get interact-level access: they can chat with the agent, run tasks, start and stop it, and open its files except credential files. They see only the executions they started, never the owner's or anyone else's, and they cannot modify the agent's configuration, credentials, or permissions, or delete or re-share it — those stay with the owner (and admins). They can create schedules and manage the ones they created, not anyone else's. While they chat, the agent itself is held to their limits too: no shell, file tools limited to the paths they could open, no schedules or reminders set for them, and on a Gemini CLI or Codex agent their message is refused. See [Agent Sharing](../sharing-and-access/agent-sharing.md#what-the-agent-does-for-someone-you-share-it-with).
 
 ## Why can't my teammate see my past conversations with a shared agent?
 
@@ -196,7 +196,11 @@ Pricing lives in your Nevermined plan (which defines credit pricing and allocati
 
 ## How can I see the payments my agent has received?
 
-Payment history is available per agent via `GET /api/nevermined/agents/{name}/payments`, or through the `get_nevermined_payments` MCP tool. If a payment settles incorrectly, admins can list failed settlements and retry them manually — settlement failures are never retried automatically. See [Nevermined x402 Payments](../integrations/nevermined-payments.md).
+Payment history is available per agent via `GET /api/nevermined/agents/{name}/payments`, or through the `get_nevermined_payments` MCP tool. Admins can list the settlements that failed or whose outcome is unknown, across all agents, with `GET /api/nevermined/settlement-failures`. See [Nevermined x402 Payments](../integrations/nevermined-payments.md).
+
+## What does "Payment settlement outcome unknown" mean?
+
+A paid reply was delivered, but Trinity could not confirm whether the buyer was charged, for example because Nevermined did not answer in time. Trinity does not try that settlement again, so the buyer cannot be charged twice. Compare the `settle_unknown` rows in the agent's **Payment Log** with your plan's redemptions in the Nevermined dashboard, then end the item on the Operations page. See [When a settlement does not complete](../integrations/nevermined-payments.md#when-a-settlement-does-not-complete).
 
 ## My Nevermined plan is paid by card. Does that work?
 

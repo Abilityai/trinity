@@ -43,10 +43,10 @@ When the window is too narrow to fit every tab, the trailing tabs collapse into 
 
 The Overview tab is a page about the agent: what it is doing now, what it has done, how well, what it reports about its own job, and whether it is healthy. It is database-backed and renders even when the agent is stopped. A new agent with nothing to show still gets the whole page, with each section saying what will appear there. Identity, live CPU and memory, cost, git controls and the autonomy toggle stay in the page header, not here.
 
-- **Now** -- one line at the top: **Stopped**, **Working on "…"**, the number of tasks queued, or **Idle** with the time of the last run. Beside it are **Next run** (or **Nothing scheduled** with an **Add a schedule** link), a link counting the items that need attention (pending notifications, operator-queue items and sync failures; it opens the [Operations page](../operations/operating-room.md) and is hidden at zero), and a **New task** button.
+- **Now** -- one line at the top: **Stopped**, **Working on "…"**, the number of tasks queued, or **Idle** with the time of the last run (left out on an agent shared with you), or **Idle, waiting for its first run** when the agent has never run. Beside it are **Next run** (or **Nothing scheduled** with an **Add a schedule** link), a link counting the items that need attention (pending notifications, operator-queue items and sync failures; it opens the [Operations page](../operations/operating-room.md) and is hidden at zero), and a **New task** button.
 - **Activity** -- runs per day over a selectable 7, 14 or 30-day window, with **What started them** breaking the runs down by trigger.
-- **Recent work** -- the last five runs; click one to open it in the Tasks tab, or **All tasks** for the full list.
-- **Finished**, **Time per run**, **Context used** -- three tiles for the same window: the share of runs that finished, the average run duration, and the average share of the context window used. Each shows `—` until the first run.
+- **Recent work** -- the last five runs, however long ago they were; on an agent shared with you, only your own. Click one to open it in the Tasks tab, or **All tasks** for the full list.
+- **Finished**, **Time per run**, **Context used** -- three tiles for the same window: the share of runs that finished, the average run duration, and the average share of the context window used. Each shows `—` when the window has no runs to measure.
 - **Reported by this agent** -- the agent's own declared metrics. An agent with none says so, and owners get a **Declare a metric on Dashboard** link.
 - **Schedules** -- the agent's schedules with their next run; each row opens the schedule in the Schedules tab.
 - **Health** -- the current health badge, the share of the last 24 hours the agent was reachable, a reachability strip, average latency, restart count and git sync status. If no health check has been recorded for the agent, the panel says so and an admin gets a **Turn monitoring on in Operations** link.
@@ -93,6 +93,10 @@ Open **Settings › General › Identity › Agent id** and click **Rename…**.
 
 **A renamed agent is left stopped.** Start it again yourself: the next start recreates the container so the new name reaches it. The answer says so (`status: "stopped"`, `was_running`, and a note naming the new id). The new id is normalized first: lowercased, any character outside letters, digits, `-` and `_` becomes `-`, at most 63 characters.
 
+**Files after a rename.** The agent keeps its workspace, its [shared folder](agent-files.md#shared-folders) and its public files. Docker cannot rename a volume, so they stay in volumes that carry the old id, and nothing is copied. An agent renamed on an earlier release may have been given a new, empty shared or public folder. For such an agent, the owner sees **Files from before this agent was renamed are not in this folder** under **Settings › Storage**, with the names of the older volumes. The files are still on the host, and an administrator of the instance can copy them back.
+
+**Names you cannot take.** A rename is refused with a `409` when the new id is in use, when another agent still keeps its data volumes under it, or when a shared or public folder volume with that name exists. Pick a different name. A `503` means Trinity could not check the volumes; nothing was changed, so try again.
+
 Restrictions: system agents cannot be renamed. Only owners and admins have permission to rename.
 
 - **API:** `PUT /api/agents/{name}/rename` with body `{"new_name": "new-name"}`
@@ -103,6 +107,8 @@ Restrictions: system agents cannot be renamed. Only owners and admins have permi
 Open **Settings › General › Danger zone** and click **Delete…**. A confirmation dialog is required. The row appears only for agents you may delete; there is no delete button in the header.
 
 Deletion is a soft delete. The container is stopped and removed at once, and the agent's schedules stop firing. Its workspace volumes, schedules, chat history, sharing records, permissions and credentials are kept until a retention sweep purges them (`agent_soft_delete_retention_days`, default 180 days). Until then an admin can recover the agent with `POST /api/admin/soft-deleted/agents/{name}/recover` (list them with `GET /api/admin/soft-deleted/agents`). Recovery restores the record but not the container, so start the agent afterwards; until then it is listed as stopped. Over MCP, an admin's `list_deleted_agents` and `recover_agent` do the same, and `recover_agent` also starts the agent.
+
+A recovered agent starts on the runtime and model it had before. If Trinity has no record of the runtime and the agent's `template.yaml` names none, it starts on Claude Code and says so: the start shows a warning that stays until you dismiss it, and the header marks the runtime badge **assumed**. If the agent ran on another runtime, create it again with that runtime. In the API, `runtime_assumed` is `true` on the agent and in the start response.
 
 **Reusing a deleted agent's name.** The person who owned the deleted agent, or an admin, can create a new agent with the same name. The deleted agent is not lost: it moves to an archive name of the form `<name>-deleted-<yyyymmdd>-<4 characters>`, keeps its volumes, record and history, and stays recoverable under that name for the rest of the retention window. Anyone else gets a `409` saying the name is in use or reserved by an agent they cannot manage. An agent's key can never take over a deleted agent's name. The name of a deleted system or ephemeral agent, and a renamed agent's former name, are not reusable this way.
 

@@ -12,7 +12,7 @@ Trinity is **the operating system for the AI-native company** — open source, s
 
 **Template** -- A GitHub repository or local directory that defines an agent's initial configuration, including CLAUDE.md, template.yaml, .mcp.json.template, and credential declarations.
 
-**MCP (Model Context Protocol)** -- The protocol agents use to communicate with each other and with external tools. Trinity's MCP server exposes 199 tools for fleet management, credential injection, scheduling, file sharing, per-user memory, channel messaging, and more.
+**MCP (Model Context Protocol)** -- The protocol agents use to communicate with each other and with external tools. Trinity's MCP server exposes 228 tools for fleet management, credential injection, scheduling, file sharing, per-user memory, channel messaging, and more.
 
 **System Agent** -- An auto-deployed platform orchestrator (`trinity-system`) that manages fleet operations such as health checks, scaling, and coordination. It is deployed when the backend starts, or — on an install whose admin is created in the browser — right after that account exists.
 
@@ -47,7 +47,7 @@ All platform operations are available through the REST API and the MCP server.
 |-----------|-----------|------|---------|
 | Frontend | Vue.js 3 + Tailwind CSS | 80 | Web dashboard and chat UI |
 | Backend | FastAPI (Python) | 8000 | REST API, 600+ endpoints across 80+ routers |
-| MCP Server | FastMCP, Streamable HTTP | 8080 | 199 tools for agent-to-agent and agent-to-platform communication |
+| MCP Server | FastMCP, Streamable HTTP | 8080 | 228 tools for agent-to-agent and agent-to-platform communication |
 | Vector | Log aggregation | internal | Structured logging from all containers |
 | Redis | Event bus and cache | 6379 | Real-time event stream, rate limits, transient secrets |
 | Database | PostgreSQL | -- | Platform state. Every fresh install, local or server, starts on a bundled PostgreSQL. SQLite reached end-of-support on 2026-09-01 and the platform images refuse it unless you explicitly allow it |

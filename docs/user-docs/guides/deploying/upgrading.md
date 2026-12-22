@@ -9,7 +9,7 @@ On the host, in the Trinity checkout:
 ```bash
 ./scripts/deploy/update.sh --check   # preflight only — changes nothing
 ./scripts/deploy/update.sh           # update to the newest release tag
-./scripts/deploy/update.sh --to v1.0.0
+./scripts/deploy/update.sh --to v1.1.0
 ```
 
 A target older than your checkout is refused, because an install on a release candidate or a branch is often ahead of the newest release. Pass `--allow-downgrade` if you mean it.
@@ -65,12 +65,12 @@ The manual procedure below is what the command automates; use it when you need t
 
 Before touching anything:
 
-- [ ] **Back up the database** (Step 1 below — do this first, always). The update command takes its own copy first (`pre-update-<timestamp>.dump` on PostgreSQL), and a SQLite install also gets a `pre-migration-<timestamp>.db` copy at boot whenever a schema migration is about to run, but an explicit copy you can name is still the one to roll back to.
+- [ ] **Back up the database** (Step 1 below — do this first, always). The update command takes its own copy first (`pre-update-<timestamp>.dump`), but an explicit copy you can name is still the one to roll back to.
 - [ ] Confirm at least 5 GB disk free: `df -h /` (the update command refuses to start with less; `TRINITY_UPDATE_MIN_FREE_GB` changes the threshold)
 - [ ] Note the current version: `git rev-parse HEAD` (source) or the `TRINITY_IMAGE_TAG` line in `.env` (hosted)
 - [ ] Check that no critical agent tasks are running: `docker ps --filter "label=trinity.platform=agent"`
 - [ ] Confirm Docker is running: `docker info >/dev/null 2>&1`
-- [ ] Hosted: confirm the release is published — the `v0.9.1` / `0.9.1` / `0.9` tags appear on GHCR for every release tag (a pre-release tag such as `v0.9.5-rc1` publishes its own tags but never moves `latest`)
+- [ ] Hosted: confirm the release is published — the `v1.1.0` / `1.1.0` / `1.1` tags appear on GHCR for every release tag (a pre-release tag such as `v1.1.0-rc3` publishes its own tags but never moves `latest`)
 
 ---
 
@@ -81,28 +81,19 @@ Before touching anything:
 The database is the critical state. Back it up before every upgrade.
 
 ```bash
-# Development (named volume)
-docker run --rm \
-  -v trinity_trinity-data:/data \
-  -v ~/backups:/backup \
-  alpine cp /data/trinity.db /backup/trinity-$(date +%Y%m%d-%H%M%S).db
+mkdir -p ~/backups
+docker exec trinity-postgres pg_dump -U trinity -Fc trinity \
+  > ~/backups/trinity-pg-$(date +%Y%m%d-%H%M%S).dump
 ```
-
-> On a production or hosted server the database lives in a bind-mount directory (`TRINITY_DATA_PATH`, default `./trinity-data` in the checkout — e.g. `/srv/trinity-data/`, or `/opt/trinity/trinity-data/` on a DigitalOcean Droplet), not in the named volume. Adjust accordingly:
-> ```bash
-> cp /srv/trinity-data/trinity.db ~/backups/trinity-$(date +%Y%m%d-%H%M%S).db
-> ```
-
-A plain `cp` of a live database can be torn by a write in flight. For a guaranteed-consistent copy while the platform is running, use the online-backup form in [Backup and Restore → Manual On-Demand Backup](backup-and-restore.md#manual-on-demand-backup), or simply keep the newest automatic artifact from `backups/` in the data directory.
 
 Verify the backup is readable:
 
 ```bash
-sqlite3 ~/backups/trinity-<timestamp>.db ".tables"
-# Expected: a list of table names, no errors
+head -c 5 ~/backups/trinity-pg-<timestamp>.dump
+# Expected: PGDMP
 ```
 
-> **PostgreSQL deployments** (a `postgresql://` `DATABASE_URL` — every hosted install that started fresh on the bundled database): back up with `pg_dump` instead of copying `trinity.db`, for example `docker exec trinity-postgres pg_dump -U trinity -Fc trinity > ~/backups/trinity-pg-$(date +%Y%m%d-%H%M%S).dump` — see [Backup and Restore](backup-and-restore.md). PostgreSQL schema migrations run automatically on backend boot, same as SQLite.
+The command is the same on every install that uses the bundled PostgreSQL. For a server you operate, use your provider's tooling. An install whose data is still in `trinity.db` needs the SQLite form in [Backup and Restore → Manual On-Demand Backup](backup-and-restore.md#manual-on-demand-backup). Schema migrations run automatically when the backend starts.
 
 ### Step 2: Pull Latest Changes
 
@@ -124,8 +115,8 @@ If anything under `docker/base-image/` appears in the diff, see [Base Image Upgr
 **Hosted install:** pin the new release in `.env` (the last `TRINITY_IMAGE_TAG` line wins) and check out the matching tag, so the compose file and the mounted `config/` move with the images:
 
 ```bash
-echo 'TRINITY_IMAGE_TAG=v0.9.1' >> .env
-git fetch --tags && git checkout v0.9.1
+echo 'TRINITY_IMAGE_TAG=v1.1.0' >> .env
+git fetch --tags && git checkout v1.1.0
 ```
 
 `start.sh` reads the pin from `.env`; a value exported in the shell overrides it for that run only.
@@ -177,12 +168,14 @@ On a Marketplace Droplet or a droplet made by the DigitalOcean install script, w
 
 > **Use `docker compose restart`, not `down/up`.** `docker compose down` removes the `trinity-agent-network`, which orphans every running agent container — they keep running but lose their network and have to be removed and recreated. `restart` preserves both the agents and the network. The only times to use `down` are: (1) intentional full teardown, (2) recovering from a corrupted compose state.
 
+After a rebuild, use `up -d`. It replaces the containers whose image changed and leaves the agent network in place. `restart` alone keeps the old containers, so the new code would not run.
+
 ```bash
 # Development
-docker compose restart backend frontend mcp-server scheduler
+docker compose up -d backend frontend mcp-server scheduler
 
 # Production
-docker compose -f docker-compose.prod.yml restart backend frontend mcp-server scheduler
+docker compose -f docker-compose.prod.yml up -d backend frontend mcp-server scheduler
 ```
 
 Services restart in parallel. The backend typically takes 10–20 seconds to become healthy.
@@ -234,7 +227,7 @@ The response also carries `edition` (`oss` or `enterprise`), `enterprise_feature
 
 The same metadata is visible in the UI via the version chip in the navigation bar (click it for the **Build Info** dialog) and in **Settings → General → Build Info**.
 
-**Note:** JWT tokens are invalidated when the backend restarts. Users with active web UI sessions will need to log in again. MCP clients (Claude Code) will need to reconnect — run `/mcp` in your Claude Code session or restart the client.
+**Note:** JWT tokens are invalidated when the backend restarts. Users with active web UI sessions will need to log in again. An MCP client connected with an API key resumes its session on the next call; if one still shows as disconnected, run `/mcp` in your Claude Code session or restart the client.
 
 **Retention windows do not change on upgrade.** Every install stores its retention windows (execution logs, health checks, soft-deleted agents, backups, …) as explicit per-install settings, written at the values already in force the first time a release boots without them. A new release therefore never widens or narrows what your instance keeps; change a window deliberately under **Settings → Retention** (see [Monitoring](../../operations/monitoring.md)).
 
@@ -324,20 +317,7 @@ docker compose -f docker-compose.hosted.yml stop backend frontend mcp-server sch
 
 ### 2. Restore the database backup
 
-Remove any journal sidecars beside the target first — a leftover `-wal`/`-shm`/`-journal` file belongs to the old database and must not be replayed against the restored one:
-
-```bash
-# Development (named volume)
-docker run --rm \
-  -v trinity_trinity-data:/data \
-  -v ~/backups:/backup \
-  alpine sh -c "rm -f /data/trinity.db-wal /data/trinity.db-shm /data/trinity.db-journal && \
-    cp /backup/trinity-<timestamp>.db /data/trinity.db"
-
-# Production / hosted (bind mount — adjust path)
-rm -f /srv/trinity-data/trinity.db-wal /srv/trinity-data/trinity.db-shm /srv/trinity-data/trinity.db-journal
-cp ~/backups/trinity-<timestamp>.db /srv/trinity-data/trinity.db
-```
+Needed only when the update ran a schema migration. Follow [Backup and Restore → PostgreSQL](backup-and-restore.md#postgresql) with the dump from Step 1, but leave `backend` and `scheduler` stopped until step 4. Going back to a release that ran on SQLite, restore your `trinity.db` copy instead ([SQLite](backup-and-restore.md#sqlite)).
 
 ### 3. Check out the previous version
 
@@ -348,18 +328,18 @@ git checkout <previous-sha>
 git checkout <previous-tag>
 
 # Hosted install — the previous tag, in .env (last line wins) and in the checkout
-echo 'TRINITY_IMAGE_TAG=v0.9.0' >> .env
-git checkout v0.9.0
+echo 'TRINITY_IMAGE_TAG=v1.0.6' >> .env
+git checkout v1.0.6
 ```
 
-**A hosted install on the bundled PostgreSQL cannot roll back to v0.9.5 or earlier.** Those releases' `docker-compose.hosted.yml` has no `postgres` service, so the backend would start without its database. The data stays in the `trinity_postgres-data` volume; roll forward again instead. An install that stayed on SQLite (`DATABASE_URL=` empty) rolls back normally. To restore a PostgreSQL backup, see [Backup and Restore](backup-and-restore.md).
+**A hosted install on the bundled PostgreSQL cannot roll back to v0.9.5 or earlier.** Those releases' `docker-compose.hosted.yml` has no `postgres` service, so the backend would start without its database. The data stays in the `trinity_postgres-data` volume; roll forward again instead.
 
 ### 4. Rebuild and restart
 
 ```bash
 # Source install
 docker compose build --no-cache backend frontend mcp-server scheduler
-docker compose restart backend frontend mcp-server scheduler
+docker compose up -d backend frontend mcp-server scheduler
 
 # Hosted install — re-pulls the previous images and starts the stack
 ./scripts/deploy/start.sh --hosted

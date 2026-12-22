@@ -2,7 +2,7 @@
 
 The official agent development toolkit for Claude Code. Curated plugins covering the full agent lifecycle — from scaffolding and onboarding to deployment, scheduling, and ongoing operations.
 
-Abilities is **Claude Code tooling**: the plugins run in your Claude Code session (or inside a deployed Claude Code agent), and the agents its wizards scaffold are Claude Code agents. Trinity itself is model-agnostic — an agent can also run on Gemini CLI or OpenAI Codex (see [Agent Runtimes](../agents/agent-runtimes.md)) — but you build those without these plugins.
+Abilities is **Claude Code tooling**: the plugins run in your Claude Code session (or inside a deployed Claude Code agent), and the agents its wizards scaffold are Claude Code agents. Trinity itself is model-agnostic — an agent can also run on Gemini CLI, OpenAI Codex or OpenCode (see [Agent Runtimes](../agents/agent-runtimes.md)) — but you build those without these plugins.
 
 > 📺 **Watch:** [Build and Deploy Agents in Cursor](https://youtu.be/amqiysdlEWY) *(Apr 2026)* · [all videos](../videos.md)
 
@@ -42,11 +42,11 @@ claude plugin install create-agent@abilityai
 
 | Plugin | Version | Skills | Purpose | Key Skills |
 |--------|---------|--------|---------|------------|
-| [create-agent](create-agent-plugin.md) | 2.4.0 | 6 | Agent creation — interview-driven, any domain | `/create-agent:custom`, `/create-agent:review` |
-| [agent-dev](agent-dev-plugin.md) | 1.24.0 | 31 | Extend existing agents, and work fleet-wide | `/agent-dev:create-playbook`, `/agent-dev:add-memory`, `/agent-dev:add-project-management`, `/agent-dev:add-orchestrator`, `/agent-dev:add-canon`, `/agent-dev:agent-fleet-analysis` |
-| [trinity](trinity-plugin.md) | 2.12.1 | 7 | Deploy to and operate on Trinity | `/trinity:start-here`, `/trinity:connect`, `/trinity:onboard`, `/trinity:sync`, `/trinity:loop` |
+| [create-agent](create-agent-plugin.md) | 2.4.3 | 6 | Agent creation — interview-driven, any domain | `/create-agent:custom`, `/create-agent:review` |
+| [agent-dev](agent-dev-plugin.md) | 1.29.0 | 32 | Extend existing agents, and work fleet-wide | `/agent-dev:create-playbook`, `/agent-dev:add-memory`, `/agent-dev:add-project-management`, `/agent-dev:add-orchestrator`, `/agent-dev:add-canon`, `/agent-dev:agent-fleet-analysis` |
+| [trinity](trinity-plugin.md) | 2.15.0 | 7 | Deploy to and operate on Trinity | `/trinity:start-here`, `/trinity:connect`, `/trinity:onboard`, `/trinity:sync`, `/trinity:loop` |
 | [dev-methodology](dev-methodology-plugin.md) | 1.2.1 | 24 | Development workflow | `/dev-methodology:implement`, `/dev-methodology:validate-pr` |
-| [utilities](utilities-plugin.md) | 1.2.2 | 7 | Ops and productivity | `/utilities:safe-deploy`, `/utilities:docker-ops` |
+| [utilities](utilities-plugin.md) | 1.2.3 | 7 | Ops and productivity | `/utilities:safe-deploy`, `/utilities:docker-ops` |
 
 The standalone `add-project-management` plugin is deprecated — it is a pointer stub that installs nothing. Its skill lives in agent-dev: `/agent-dev:add-project-management`. Existing installs of the old name keep working for one release — switch, then uninstall it.
 

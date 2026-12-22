@@ -1,6 +1,6 @@
 # create-agent Plugin
 
-Create new Claude Code agents from an interview (create-agent v2.4.0). The `custom` wizard asks about your domain and builds a fully configured, Trinity-compatible agent; `website` scaffolds a site; `review`, `adjust`, and `clone` work on agents you already have.
+Create new Claude Code agents from an interview (create-agent v2.4.3). The `custom` wizard asks about your domain and builds a fully configured, Trinity-compatible agent; `website` scaffolds a site; `review`, `adjust`, and `clone` work on agents you already have.
 
 > **create-agent 2.0.0 (2026-09-14):** the eight pre-built domain wizards (prospector, chief-of-staff, webmaster, recon, receptionist, ghostwriter, kb-agent, doctor) were retired. Describe the same domain to `/create-agent:custom` and the interview builds it. If you used `kb-agent`, run `/create-agent:custom` and then `/agent-dev:add-memory` for the knowledge graph.
 
@@ -56,12 +56,13 @@ my-agent/
 └── .gitignore
 ```
 
-Three conventions the wizard bakes in, so the agent is deployable as generated:
+Conventions the wizard bakes in, so the agent is deployable as generated:
 
 - **`template.yaml` declares everything Trinity materializes at creation** — the credentials the agent needs (so the guided credential checklist is populated), its recommended `schedules:`, and the `plugins:` it depends on (the scaffold declares the plugins it already tells you to install, `trinity@abilityai` at minimum, so the selection survives a rebuild). See [Creating Agents](../agents/creating-agents.md).
 - **Schedules are one-line playbook calls** — a generated schedule message is `/daily-briefing`, never a prose description of the work; the human-readable intent lives in the schedule's `purpose:` field. Cron times default to UTC (the container clock) with canonical IANA zone names.
 - **Business metrics are declared, then recorded** — the scaffold adds a `metrics:` block to `template.yaml` for the KPIs the agent's domain actually produces, with a `cadence` that matches the `/update-dashboard` schedule. The generated `/update-dashboard` computes the numbers once, writes `dashboard.yaml`, and records the same numbers as points with the `record_metrics` MCP tool. Off Trinity, or when the tool refuses, it skips that step silently and the dashboard write still succeeds. A dashboard widget can bind to a declared metric with `metric: <name>` instead of carrying a hand-typed value. Every `metric` widget still carries a `value`, and every `status` widget a `value` and a `color` (placeholders such as `"—"` and `gray` are fine), because the platform's compatibility check requires them whether or not the widget is bound.
 - **`.claude/settings.json` is not gitignored** — it is the agent's project settings and may be committed. Trinity keeps it out of a commit only when it registers platform hook paths or carries credential-bearing keys, so keep secrets in `.env`.
+- **Platform folders stay the platform's** — a generated agent keeps its own files out of the folders Trinity manages, such as `inbox/`, `data/`, `public/`, `uploads/` and `.trinity/`.
 - **Delegation is by playbook call** — the generated `CLAUDE.md` guidelines tell the agent to hand work to other agents only by invoking a named playbook, one line, on any transport. See [Playbook calls](../automation/abilities-marketplace.md#playbook-calls--the-unit-of-inter-agent-work).
 
 ### Deploying the result
@@ -75,7 +76,7 @@ The wizard ends by handing off to `/trinity:onboard`, which deploys from the age
 - **The brief is the answer.** Purpose, name, skills, plugins, credentials, and schedules come from the argument. Decorative choices take their defaults silently.
 - **Real gaps go out as one ask.** Anything the new agent cannot work without and the brief does not say (a data source, an account, a locale) is collected and raised as a single `ask_operator` question, never guessed.
 - **One approval before anything leaves the workspace.** The skill outlines, schedules, and credentials needed travel in one approval ask. Nothing is pushed or created until a person approves it.
-- **The agent is created on the builder's own instance.** With a usable GitHub token it creates a private repo and calls `create_agent` from it. Without one it falls back to `deploy_local_agent` and says plainly that the new agent has no reproducible source and no auto-sync. Either call needs the builder agent to hold the **Manage other agents** permission, which an instance admin grants in that agent's **Settings → Guardrails → Permissions to change itself**; without it the create is refused and the skill names the missing permission instead of retrying.
+- **The agent is created on the builder's own instance.** With a usable GitHub token it creates a private repo and calls `create_agent` from it. Without one it falls back to `deploy_local_agent` and says plainly that the new agent has no reproducible source and no auto-sync. Either call needs the builder agent to hold the **Manage other agents** permission, which an instance admin grants in that agent's **Settings → Guardrails → Permissions to change itself**; without it the create is refused and the skill names the missing permission instead of retrying. If an admin limits [which templates agents may build from](../agents/agent-configuration.md#permissions-to-change-itself) and the source is not on the list, the skill raises one ask and does not try another source.
 - **The approval ask has real endings.** It offers explicit options; a person can pick one, answer *something else* (which approves none of them), cancel, dismiss, or let it expire, and the wizard proceeds only on an approving choice.
 - **A moot ask is withdrawn.** When a new brief answers a question the builder already asked, it ends that pending ask with `withdraw_ask`; when the facts changed, it replaces the ask instead of repeating it.
 - **Schedules stay declared `enabled: false`** until a person reviews the new agent.

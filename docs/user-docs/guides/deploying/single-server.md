@@ -21,8 +21,8 @@ Trinity ships **three complete stacks**, not one base file plus overlays. `docke
 
 | Install | Command | Where `/data` lives |
 |---|---|---|
-| Dev (source build, localhost) | `./scripts/deploy/start.sh` — i.e. `docker compose up -d` (auto-merges `docker-compose.override.yml` if present) | named volume `trinity-data` |
-| Production (source build) | `docker compose -f docker-compose.prod.yml up -d` (+ `-f docker-compose.prod.enterprise.yml` with the enterprise submodule) | bind mount `${TRINITY_DATA_PATH:-./trinity-data}` |
+| Dev (source build, localhost) | `./scripts/deploy/start.sh` — i.e. `docker compose up -d` (auto-merges `docker-compose.override.yml` if present) | named volume `trinity-data`; the database is in the named volume `postgres-data` |
+| Production (source build) | `docker compose -f docker-compose.prod.yml up -d` (+ `-f docker-compose.prod.enterprise.yml` with the enterprise submodule) | bind mount `${TRINITY_DATA_PATH:-./trinity-data}`, plus the named volume `postgres-data` for the bundled PostgreSQL |
 | Hosted (prebuilt GHCR images) | `./scripts/deploy/start.sh --hosted` — day-two: `docker compose -f docker-compose.hosted.yml …` | bind mount `${TRINITY_DATA_PATH:-./trinity-data}`, plus the named volume `postgres-data` for the bundled PostgreSQL |
 
 The remaining files are narrow overlays and never a third stack: `docker-compose.override.example.yml` (the Docker Desktop Vector log source — `start.sh` copies it to `docker-compose.override.yml` on Docker Desktop and appends it by name under `--hosted`), `docker-compose.gitea.yml` (dev-only: a local Gitea for git-sync testing, layered on the dev file), `docker-compose.prod.enterprise.yml` (layers the private enterprise submodule onto prod), and `docker-compose.sibling.yml` (a Redis-only stack for integration tests).
@@ -40,16 +40,16 @@ cp .env.example .env
 
 # Pin the release you want, in .env — `latest` moves on every Trinity release,
 # so an unpinned install turns your next re-run into an unscheduled upgrade.
-echo 'TRINITY_IMAGE_TAG=v0.9.5' >> .env
+echo 'TRINITY_IMAGE_TAG=v1.1.0' >> .env
 
 ./scripts/deploy/start.sh --hosted --unattended
 ```
 
 What `--hosted` changes, and nothing else:
 
-- **Compose file.** `docker-compose.hosted.yml` — `docker-compose.prod.yml` with every `build:` block replaced by a GHCR `image:` reference. Same ports, volumes, networks, `.env` keys and security posture; a CI guard fails the build if the two files ever disagree. The one deliberate difference is the database (next bullet).
+- **Compose file.** `docker-compose.hosted.yml` — `docker-compose.prod.yml` with every `build:` block replaced by a GHCR `image:` reference. Same ports, volumes, networks, `.env` keys and security posture; a CI guard fails the build if the two files ever disagree.
 - **Database.** Like the prod file, the hosted file runs a bundled PostgreSQL service (`trinity-postgres`, `postgres:16-alpine`, on the platform network only — agents cannot reach it). `start.sh --hosted` generates `POSTGRES_PASSWORD` and writes `DATABASE_URL` into `.env`. An install with data in `trinity.db` is refused until it moves. See [Database backend](#database-backend).
-- **Image tag.** `TRINITY_IMAGE_TAG` selects the image set (default `latest`). Precedence: a value in the shell or CI → `.env` → `latest`. Put it in `.env`: that is where the pin survives a reboot and whoever runs the next upgrade. Each release publishes `v0.9.0`, `0.9.0`, `0.9`, `latest` and `sha-<short>` for one digest, so either version spelling works. A pre-release tag (for example `v0.9.5-rc1`) publishes its own tags but never moves `latest`.
+- **Image tag.** `TRINITY_IMAGE_TAG` selects the image set (default `latest`). Precedence: a value in the shell or CI → `.env` → `latest`. Put it in `.env`: that is where the pin survives a reboot and whoever runs the next upgrade. Each release publishes `v1.1.0`, `1.1.0`, `1.1`, `latest` and `sha-<short>` for one digest, so either version spelling works. A pre-release tag (for example `v1.1.0-rc3`) publishes its own tags but never moves `latest`.
 - **Agent base image.** The backend creates agent containers from the local tag `trinity-agent-base:latest`, which is not a compose service. `start.sh --hosted` pulls `ghcr.io/abilityai/trinity-agent-base:<tag>` and tags it locally before bringing the stack up. A bare `docker compose -f docker-compose.hosted.yml up -d` starts a platform that cannot create a single agent and does not fail until the first agent-create.
 - **No fallback to building.** A failed pull is fatal and the message names the likely causes: the tag is not published (check the release list), the GHCR package is private (`denied` / `unauthorized` — a publishing fault, report it), or no route to `ghcr.io`. Drop `--hosted` to build from source instead.
 - **Tunnel.** A non-empty `TUNNEL_TOKEN` in `.env` starts the `cloudflared` service (`--profile tunnel`) and persists `COMPOSE_PROFILES=tunnel` to `.env`, so later bare `docker compose -f docker-compose.hosted.yml stop` / `logs` commands act on the tunnel container too. See [Public Access](public-access.md).
@@ -101,6 +101,7 @@ cp .env.example .env
 | `AGENT_AUTH_SECRET` | `openssl rand -hex 32` | Master secret the backend derives each agent's in-container auth token from. **Never rotate** — every running agent's token stops working until the agent is recreated. |
 | `REDIS_PASSWORD` | `openssl rand -hex 24` | Admin/`default` ACL user. Used for recovery and ad-hoc ops. |
 | `REDIS_BACKEND_PASSWORD` | `openssl rand -hex 24` | Runtime ACL user for `backend` and `scheduler` containers. Embedded in `REDIS_URL` at compose render time. **Required** — compose refuses to render without it. |
+| `POSTGRES_PASSWORD` | `openssl rand -hex 24` | Password of the bundled PostgreSQL. **Required** — compose refuses to render without it. Keep it: a lost password cannot be regenerated for an existing database. |
 | `DOCKER_GID` | GID of `/var/run/docker.sock` as a container sees it | Compose falls back to `999` (the Debian/Ubuntu `docker` group). Set it if your host's socket group differs (`stat -c '%g' /var/run/docker.sock`); `start.sh` detects it for hosted installs. |
 
 Generate the hex secrets at once:
@@ -112,6 +113,7 @@ echo "INTERNAL_API_SECRET=$(openssl rand -hex 32)"
 echo "AGENT_AUTH_SECRET=$(openssl rand -hex 32)"
 echo "REDIS_PASSWORD=$(openssl rand -hex 24)"
 echo "REDIS_BACKEND_PASSWORD=$(openssl rand -hex 24)"
+echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"
 ```
 
 Paste the output into `.env`.
@@ -161,7 +163,7 @@ Email login is enabled by default. Set at least one email provider:
 
 #### Data path
 
-The prod and hosted compose files use a bind-mount directory for `trinity.db` instead of a named Docker volume:
+The prod and hosted compose files use a bind-mount directory for `/data` — automatic backups, shared files and log archives — instead of a named Docker volume. The database itself is in the `postgres-data` volume:
 
 ```
 TRINITY_DATA_PATH=./trinity-data
@@ -173,7 +175,7 @@ The default `./trinity-data` is relative to the repo root. Use an absolute path 
 TRINITY_DATA_PATH=/srv/trinity-data
 ```
 
-Create the directory before starting, owned by UID 1000 (the backend and scheduler run as a non-root user and cannot create `trinity.db` in a root-owned directory; `start.sh` does this step for hosted installs):
+Create the directory before starting, owned by UID 1000 (the backend and scheduler run as a non-root user and cannot write to a root-owned directory; `start.sh` does this step for hosted installs):
 
 ```bash
 mkdir -p /srv/trinity-data && sudo chown -R 1000:1000 /srv/trinity-data
@@ -219,7 +221,7 @@ docker compose -f docker-compose.prod.yml build
 docker compose -f docker-compose.prod.yml up -d
 ```
 
-This starts: `backend`, `frontend`, `redis`, `mcp-server`, `scheduler`, `vector`, and `otel-collector`, plus a one-shot `trinity-logs-init` container that prepares the log directory and exits.
+This starts: `backend`, `frontend`, `postgres`, `redis`, `mcp-server`, `scheduler`, `vector`, and `otel-collector`, plus a one-shot `trinity-logs-init` container that prepares the log directory and exits.
 
 The `cloudflared` tunnel service is **not started** by default — it requires an explicit `--profile tunnel` flag. See [Public Access](public-access.md).
 
@@ -320,7 +322,7 @@ The Trinity 1-Click is a Droplet image with Docker, Caddy, ufw and a pinned Trin
 
 Find it on the [DigitalOcean Marketplace](https://marketplace.digitalocean.com/apps/trinity), or search **Trinity** under **Marketplace** when you create a Droplet in the control panel. Pick a region and a size from the table below, then create the Droplet. Trinity is free; DigitalOcean bills you for the Droplet.
 
-Prefer to choose the admin password before the Droplet exists? `trinity-do-create.sh` gives the same result from your own terminal — see [Deploy on DigitalOcean](digitalocean.md). The sections below (first boot, sign-in, managing the Droplet) apply to both, with four differences: an installer Droplet has its admin account from first boot, takes about six minutes rather than ninety seconds (it installs and pulls everything on first boot), records `do-script` instead of `do-marketplace` as its provenance, and has no login banner.
+Prefer your own terminal? `trinity-do-create.sh` gives the same result — see [Deploy on DigitalOcean](digitalocean.md). The sections below (first boot, sign-in, managing the Droplet) apply to both, with three differences: an installer Droplet takes about six minutes rather than ninety seconds (it installs and pulls everything on first boot), records `do-script` instead of `do-marketplace` as its provenance, and has no login banner.
 
 ### Sizing
 
@@ -362,7 +364,7 @@ write_files:
     content: "your-password-here"
 ```
 
-It must be `#cloud-config` with `write_files`, not a shell script — a shell script runs after first boot has already started Trinity. The file is shredded once the password has been read, the admin is provisioned at boot, and the form never appears; sign in as `admin` with that password. (The [installer script](#digitalocean-installer-script) does the same from your terminal.)
+It must be `#cloud-config` with `write_files`, not a shell script — a shell script runs after first boot has already started Trinity. The file is shredded once the password has been read, the admin is provisioned at boot, and the form never appears; sign in as `admin` with that password.
 
 The login banner (Droplet → Console) prints the URL to open, whether HTTPS came up, and which of the two paths this Droplet took — never a password.
 
@@ -399,8 +401,8 @@ docker compose -f docker-compose.hosted.yml logs -f backend
 
 ```bash
 cd /opt/trinity
-echo 'TRINITY_IMAGE_TAG=v0.9.1' >> .env
-sudo git fetch --tags && sudo git checkout v0.9.1
+echo 'TRINITY_IMAGE_TAG=v1.1.0' >> .env
+sudo git fetch --tags && sudo git checkout v1.1.0
 sudo ./scripts/deploy/start.sh --hosted
 ```
 
@@ -410,18 +412,15 @@ sudo ./scripts/deploy/start.sh --hosted
 
 ## DigitalOcean installer script
 
-`scripts/deploy/trinity-do-create.sh` gives you the 1-Click result from your own terminal, with the admin password chosen before the Droplet exists — so there is no claim window. It needs [`doctl`](https://docs.digitalocean.com/reference/doctl/how-to/install/) installed and signed in (`doctl auth init` with a write-scoped API token). The step-by-step walkthrough — from installing `doctl` to adding a domain, with the installer's error messages and how to remove the Droplet — is [Deploy on DigitalOcean](digitalocean.md).
+`scripts/deploy/trinity-do-create.sh` gives you the 1-Click result from your own terminal. You create the admin account in the browser, as on the 1-Click, so open the address as soon as the script prints it. It needs [`doctl`](https://docs.digitalocean.com/reference/doctl/how-to/install/) installed and signed in (`doctl auth init` with a write-scoped API token). The step-by-step walkthrough — from installing `doctl` to adding a domain, with the installer's error messages and how to remove the Droplet — is [Deploy on DigitalOcean](digitalocean.md).
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/abilityai/trinity/<release-tag>/scripts/deploy/trinity-do-create.sh)
 ```
 
-It asks three questions and writes nothing to your computer:
+It asks for a **region** and a **Droplet name** (defaults offered), then for a confirmation that names the monthly cost.
 
-1. **Admin password** (twice; 12+ characters, guessable prefixes refused). Your username will be `admin`.
-2. **Region** and **Droplet name** (defaults offered), then a confirmation that names the monthly cost.
-
-It then creates an Ubuntu 24.04 Droplet (4 vCPU / 8 GB — Trinity's recommended size), attaches every SSH key already on your account, and hands the Droplet a first-boot script that clones the pinned release to `/opt/trinity`, runs `start.sh --provision --cloud digitalocean --hosted --unattended` (Docker, Caddy with the IP certificate, the firewall, then the install itself). The password travels only in the Droplet's own user-data; the firewall blocks containers from reading it back. The script polls `https://<ip>/` with certificate verification for up to fifteen minutes and prints the address when it answers. If it times out, open the Droplet's Console and read `/var/log/trinity-install.log`.
+It then creates an Ubuntu 24.04 Droplet (4 vCPU / 8 GB — Trinity's recommended size), attaches every SSH key already on your account, and hands the Droplet a first-boot script that clones the pinned release to `/opt/trinity`, runs `start.sh --provision --cloud digitalocean --hosted --unattended` (Docker, Caddy with the IP certificate, the firewall, then the install itself). The script polls `https://<ip>/` with certificate verification for up to fifteen minutes and prints the address when it answers. If it times out, open the Droplet's Console and read `/var/log/trinity-install.log`.
 
 The installer does not ask for a Claude credential. When you first sign in, the setup that opens includes **Connect a model**, the one required step: paste a subscription token from `claude setup-token` or an Anthropic API key. It is checked with Anthropic before it is saved and handed to the seeded agents. An OpenRouter key or a local model also finishes the step; see [First-Time Setup](../../getting-started/setup.md#your-first-dashboard).
 
@@ -463,6 +462,7 @@ Every key in `.env.example`, with the compose files that forward it. **A key a c
 | `ADMIN_PASSWORD_SOURCE` (commented) | hosted | `browser` marks a deliberately blank `ADMIN_PASSWORD` on a marketplace image: no admin is provisioned and the first visitor creates one at `/setup`. `instance-id` is the AWS variant: `/setup` also asks for the EC2 instance ID. Written by provisioning; leave unset on every other install (a blank password without it is refused). |
 | `ANTHROPIC_API_KEY` | dev · prod · hosted | Platform-wide Claude API key for agents (or set it in Settings). |
 | `PUBLIC_ACCESS_REQUESTS_ENABLED` | dev · prod · hosted | `true` lets anyone reaching the backend add their own email to the login whitelist (`POST /api/access/request`). Default `false`. |
+| `ALLOW_PDF_UPLOADS` | dev · prod · hosted | `true` allows PDF attachments in web chat and external channels (default `false`). The file is delivered unchanged; reading it is up to the agent. |
 | `DOCKER_GID` | dev · prod · hosted | Group of the Docker socket inside the backend container (default `999`; `start.sh` detects it). |
 
 ### Outbound intake and telemetry
@@ -522,6 +522,8 @@ Every key in `.env.example`, with the compose files that forward it. **A key a c
 | `ELEVENLABS_MODEL_ID` | dev · prod · hosted | ElevenLabs model (default `eleven_multilingual_v2`). |
 | `TTS_MAX_CHARS` | dev · prod · hosted | Replies longer than this are delivered as text instead of synthesized. |
 | `GEMINI_TEXT_MODEL` / `GEMINI_TRANSCRIPTION_MODEL` / `GEMINI_IMAGE_MODEL` (commented) | dev · prod · hosted | Override the built-in Gemini model ids. Keep commented unless overriding — an empty value shadows the default. The image model defaults to `gemini-nano-banana-2.1`; set `GEMINI_IMAGE_MODEL` if your Google account does not have that model. |
+| `DIRECT_VOICE_ENABLED` (commented) | dev · prod · hosted | Workspace [Direct calls](../../advanced/voice-chat.md#direct-calls); on when a speech key exists. A value saved in Settings wins. |
+| `GEMINI_STT_MODEL` / `GEMINI_TTS_MODELS` (commented) | dev · prod · hosted | Speech-to-text model and comma-separated text-to-speech models for Direct calls. Keep commented unless overriding. |
 | `VOICE_ENABLED` | dev · prod · hosted | Voice chat platform-wide (default on). |
 | `VOICE_MODEL` (commented) | dev · prod · hosted | Gemini Live model override. Keep commented unless overriding. |
 | `WORKSPACE_VOICE_MAX_DURATION` | dev · prod · hosted | Max length of one Workspace voice call, seconds (default 1800). |
@@ -542,6 +544,8 @@ Every key in `.env.example`, with the compose files that forward it. **A key a c
 | `METRICS_RATE_LIMIT` / `METRICS_READ_RATE_LIMIT` / `OBJECTIVES_READ_RATE_LIMIT` | dev · prod · hosted | Per-agent metric writes, metric reads and objective reads per 60 s. |
 | `METRICS_RETENTION_DAYS` / `METRICS_DAILY_POINT_CAP` (commented) | dev · prod · hosted | Metric point retention (default 365 days) and per-agent daily cap (default 100,000). Fallbacks: a value saved in **Settings → Retention** wins. Setting one here pins it and makes that row read-only. |
 | `INTER_AGENT_MAX_CHAIN_DEPTH` (commented) | dev · prod · hosted | Agent-to-agent hops one call chain may take (1–32, default 8). A fallback, like the metric knobs. |
+| `CALLER_WAKE_MAX_PER_HOUR` (commented) | dev · prod · hosted | How many times per hour one agent's ended runs may wake the agent that delegated them (default 120; `0` = unlimited). A fallback, like the metric knobs. |
+| `SCRIPT_RUNNER_POOL_SIZE` (commented) | dev · prod · hosted | How many [script playbooks](../../automation/skills-and-playbooks.md) run at once across the fleet (1–64, default 8). Applies after a backend restart. |
 | `CANVAS_MAX_PER_AGENT` | dev · prod · hosted | Canvases an agent may hold before writes are refused (default 100). |
 | `PORTAL_CHAT_BURST_LIMIT` / `PORTAL_CHAT_HOURLY_LIMIT` | dev · prod · hosted | Workspace chat sends per (email, agent). |
 | `PORTAL_UPLOAD_BURST_LIMIT` / `PORTAL_UPLOAD_HOURLY_LIMIT` | dev · prod · hosted | Workspace uploads per email. |
@@ -554,6 +558,7 @@ Every key in `.env.example`, with the compose files that forward it. **A key a c
 | `OPERATOR_QUEUE_MAX_PENDING_PER_AGENT` / `OPERATOR_QUEUE_CREATE_RATE_LIMIT` / `OPERATOR_QUEUE_CREATE_RATE_WINDOW` / `OPERATOR_QUEUE_FLEET_CREATE_RATE_LIMIT` / `OPERATOR_QUEUE_MAX_SCAN_PER_CYCLE` / `OPERATOR_QUEUE_MAX_FILE_BYTES` / `OPERATOR_QUEUE_TITLE_MAX` / `OPERATOR_QUEUE_QUESTION_MAX` / `OPERATOR_QUEUE_CONTEXT_MAX_BYTES` / `OPERATOR_QUEUE_OPTIONS_MAX_BYTES` / `OPERATOR_QUEUE_MAX_OPTIONS` / `OPERATOR_QUEUE_OPTION_MAX_CHARS` / `OPERATOR_QUEUE_ASK_TITLE_MAX_CHARS` / `OPERATOR_QUEUE_PROPOSAL_MAX_BYTES` / `OPERATOR_QUEUE_ID_MAX` / `OPERATOR_QUEUE_EXECUTION_ID_MAX` / `OPERATOR_QUEUE_EMAIL_MAX` / `OPERATOR_QUEUE_FLOOD_ALERT_COOLDOWN_SECONDS` / `OPERATOR_ALERT_MAX_PENDING_PER_TYPE` | dev · prod · hosted | Operator-queue ingestion caps (bound a runaway agent). |
 | `OPERATOR_PLATFORM_ALERT_LIFETIME_DAYS` / `OPERATOR_PLATFORM_ALERT_SNOOZE_DAYS` | dev · prod · hosted | A platform alert expires this many days after its last reading (default 14); once a person ends one, the same reading files nothing for this many days unless its priority rises (default 7). |
 | `NEVERMINED_MAX_INFLIGHT` / `NEVERMINED_FACILITATOR_WAIT_SECONDS` | dev · prod · hosted | Fleet-wide ceiling on concurrent payment verify/settle calls (default 8) and how long a call waits for a slot before answering "busy, retry" (default 5 s). |
+| `NEVERMINED_DELEGATION_MAX_INFLIGHT` | dev · prod · hosted | Fleet-wide ceiling on concurrent payment-delegation checks and revocations (default 4). |
 
 ### Install identity, URLs, ports, data
 
@@ -567,11 +572,16 @@ Every key in `.env.example`, with the compose files that forward it. **A key a c
 | `PUBLIC_CHAT_URL` | dev · prod · hosted | External base URL for public chat links, the A2A agent card and paid-agent URLs (the **Public URL** setting overrides it). |
 | `TRINITY_IMAGE_TAG` | hosted | Which published image set to pull (default `latest`). Ignored by source builds. |
 | `TUNNEL_TOKEN` | prod · hosted | Cloudflare Tunnel token; the `cloudflared` service is profile-gated. |
+| `FRONTEND_BIND_ADDRESS` | prod · hosted | Host interface the web UI is published on. Empty = every interface. `start.sh --provision` sets `127.0.0.1`, so only Caddy reaches it. |
+| `CADDY_PROXY_PORT` | prod · hosted | Loopback port a Caddy on the same host uses to pass visitors' addresses through (default `18082`). Change it only if something else holds the port. |
+| `TRUSTED_PROXIES` | prod · hosted | Your own reverse proxies or load balancers on other hosts, as addresses or CIDRs, comma-separated. Trinity then attributes their requests to the client named in `X-Forwarded-For`, so make sure each one overwrites or appends that header. Empty by default. Wildcards, loopback and the platform's own Docker networks are refused at startup. |
+| `TRINITY_PROXY_PREFIX` | prod · hosted | First three octets of the ingress network's `/24` (default `172.30.0`). Change it only if that range is already used on the host. |
+| `TRINITY_TAILNET_SWITCH` | none — read by `start.sh --provision` | `1` lets the private-access panel move the instance onto its owner's own Tailscale tailnet. Needs Tailscale installed. |
 | `PRIVATE_NETWORK_CIDRS` | none — read by `start.sh --provision` | Source ranges served over plain HTTP by the Caddy that provisioning installs (a VPN-only instance). Empty = every HTTP request redirects to HTTPS. Apply a change with `--caddy-only` — see [Hardening](hardening.md#reaching-the-ui-over-the-tailnet). |
 | `SSH_HOST` | dev · prod · hosted | Host advertised for agent SSH access (auto-detected from `FRONTEND_URL` when empty). |
 | `AGENT_SSH_BIND_ADDRESS` | dev · prod · hosted | Host interface each agent's SSH port (2222–2262) is published on. Unset or blank means `127.0.0.1`: reachable from the host only, or through it with `ssh -J`. A VPN interface IP (set `SSH_HOST` to the same address) or `0.0.0.0` (pair it with `scripts/deploy/docker-firewall.sh`) widens it. Must be an IP literal; anything else falls back to loopback and logs an error. Read when an agent is created or recreated, so an existing agent keeps its binding until it is recreated. See [Hardening](hardening.md). |
 | `TRINITY_DATA_PATH` | prod · hosted | Bind-mount directory for `/data` (default `./trinity-data`). Dev uses a named volume. |
-| `HOST_TEMPLATES_PATH` | prod · hosted | Host path of the agent-template directory when compose runs outside the repo root. |
+| `HOST_TEMPLATES_PATH` | prod · hosted | Host path of the agent-template directory when compose runs outside the repo root. Dev always uses `config/agent-templates` in the checkout. |
 | `TRINITY_INSTANCE_NAME` | dev · prod · hosted | Label naming this instance in outbound alerts. |
 | `TRINITY_DEFAULT_SYSTEM_MANIFEST` | dev · prod · hosted | Which system manifest a fresh install deploys once, on top of the two seeded agents. Empty (the default) or `disabled`: none. `bundled`: the bundled three-agent example fleet. A path: your own manifest. An empty value used to deploy the bundled fleet. See [System Manifests → Default System on First Run](../../collaboration/system-manifest.md#default-system-on-first-run). |
 | `TRINITY_MANIFESTS_DIR` | dev · prod · hosted | Directory the "Install a system" catalog reads (bind-mount it too). |
@@ -611,6 +621,9 @@ Every key in `.env.example`, with the compose files that forward it. **A key a c
 
 | Key | Forwarded by | What it does |
 |---|---|---|
+| `MCP_BIND_ADDRESS` | dev · prod · hosted | Host interface the MCP server's port 8080 is published on. `.env.example` ships `127.0.0.1`; empty = every interface. Clients elsewhere use the web UI's `/mcp`. |
+| `MCP_EXTERNAL_ACCESS` (commented) | dev · prod · hosted | `true` admits MCP clients outside the server while no choice is saved in **Settings → MCP Keys**; a saved choice wins. See [External MCP access](../../integrations/mcp-server.md#external-mcp-access). |
+| `MCP_REPORT_BACK_ENABLED` | dev · prod · hosted | `false` stops delegated runs from posting their outcome back into the conversation that asked for them (default on). |
 | `MCP_AGENT_CHAT_PULL_ENABLED` | dev · prod · hosted | Experimental: route agent-to-agent chat through the async task path. |
 | `MCP_INLINE_AUTH_ENABLED` | dev · prod · hosted | Keyless email-code sign-in over MCP (default off; expose the MCP port over TLS only when on). |
 | `MCP_INLINE_AUTH_TIMEOUT_MS` | dev · prod · hosted | Relay timeout for the inline-auth path. |
@@ -629,6 +642,12 @@ Every key in `.env.example`, with the compose files that forward it. **A key a c
 | `DISPATCH_BREAKER_ENABLED` | dev · prod · hosted | Global gate for the per-agent dispatch circuit breaker (default false). |
 | `SUBSCRIPTION_SWEEP_CONCURRENCY` | dev · prod · hosted | Parallel probes in the subscription-headroom sweep. |
 | `REDELIVERY_GOVERNOR_ENABLED` / `REDELIVERY_FLEET_LIMIT` / `REDELIVERY_FLEET_WINDOW_SECONDS` / `REDELIVERY_AGENT_LIMIT` / `REDELIVERY_AGENT_WINDOW_SECONDS` / `CORRELATED_FAILURE_THRESHOLD` / `CORRELATED_FAILURE_WINDOW_SECONDS` / `CORRELATED_PAUSE_TTL_SECONDS` / `REDELIVERY_PAUSE_RETRY_AFTER_SECONDS` | dev · prod · hosted | Re-delivery governor (default off) and its caps. |
+
+### Memory search
+
+| Key | Forwarded by | What it does |
+|---|---|---|
+| `TRINITY_MEMORY_EMBEDDING_MODEL` / `FASTEMBED_CACHE_PATH` (commented) | none — set inside the backend image | Leave both unset unless you build your own backend image. |
 
 ### Observability
 

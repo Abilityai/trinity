@@ -50,7 +50,7 @@ doctl account get
 bash <(curl -fsSL https://raw.githubusercontent.com/abilityai/trinity/<release-tag>/scripts/deploy/trinity-do-create.sh)
 ```
 
-Replace `<release-tag>` with the Trinity release you want, for example `v0.9.5`. Releases are listed on the [releases page](https://github.com/abilityai/trinity/releases). The script installs the release it was fetched from. The installer from `v0.9.5` and earlier also asks for a Claude subscription token; paste one from `claude setup-token`.
+Replace `<release-tag>` with the Trinity release you want, for example `v1.1.0`. Releases are listed on the [releases page](https://github.com/abilityai/trinity/releases). The script installs the release it was fetched from. The installer from `v0.9.5` and earlier also asks for a Claude subscription token; paste one from `claude setup-token`.
 
 It asks two questions:
 

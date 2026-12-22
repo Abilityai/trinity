@@ -82,7 +82,7 @@ docker exec trinity-postgres pg_isready -h 127.0.0.1 -U trinity -d trinity
 | Disk free | <20% | <5% | Prune Docker, archive logs |
 | Error rate (per hour) | >10 | >50 | Inspect `platform.json` log |
 | Container restarts | any | repeated | `docker logs <container>` |
-| `trinity.db` size | >1 GB | >5 GB | Archive old data |
+| Database size | >1 GB | >5 GB | Archive old data |
 | Vector log size | >5 GB | >10 GB | Trigger archival rotation |
 
 If memory, CPU or disk crosses these thresholds regularly rather than once, the server may be too small for the fleet — see [Sizing Your Server → When to Grow](capacity-planning.md#when-to-grow).
@@ -109,22 +109,15 @@ These apply at container creation, so platform services adopt a change on the ne
 
 This only shortens the history available to `docker logs`. Vector's aggregate at `/data/logs` is the primary queryable record and keeps its own `LOG_RETENTION_DAYS`; live log streaming in the UI is unaffected by rotation.
 
-Check `trinity.db` size:
+Check the database size:
 
 ```bash
-# Development (named volume)
-docker run --rm -v trinity_trinity-data:/data alpine ls -lh /data/trinity.db
-
-# Production / hosted (bind mount)
-ls -lh /srv/trinity-data/trinity.db
-
-# PostgreSQL (bundled hosted database)
 docker exec trinity-postgres psql -U trinity -d trinity -tc "SELECT pg_size_pretty(pg_database_size('trinity'))"
 ```
 
 #### Backups and retention
 
-The database backs itself up nightly at 03:30 UTC and before every migration. Check it without a shell on the **Database backups** card in **Settings → Retention**, or over the API — the block reports the last run's status, the age of the newest success, artifact count and bytes:
+The database backs itself up nightly at 03:30 UTC, and `update.sh` takes a copy before every update. Check it without a shell on the **Database backups** card in **Settings → Retention**, or over the API — the block reports the last run's status, the age of the newest success, artifact count and bytes:
 
 ```bash
 curl -s -H "Authorization: Bearer <token>" http://localhost:8000/api/settings/retention | jq .backup
@@ -248,24 +241,9 @@ Or restart the agent container directly:
 docker restart <agent-container-name>
 ```
 
-### Database locked (`SQLITE_BUSY` in backend logs)
-
-Check for duplicate backend processes:
-
-```bash
-docker ps | grep trinity-backend
-# Expected: exactly one line
-```
-
-If there is only one backend container, restart it:
-
-```bash
-docker compose restart backend
-```
-
 ### MCP clients disconnected after restart
 
-JWT tokens are invalidated when the backend restarts. Users need to log in again. Claude Code MCP clients need to reconnect — run `/mcp` in your Claude Code session or restart the client.
+JWT tokens are invalidated when the backend restarts. Users need to log in again. An MCP client connected with an API key resumes its session on the next call; if one still shows as disconnected, run `/mcp` in your Claude Code session or restart the client.
 
 ### Redis authentication errors
 

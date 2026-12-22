@@ -42,6 +42,8 @@ This default is **on** out of the box (secure-by-default). It applies at agent-c
 | **Web (public links)** | Email verification during public chat session |
 | **Workspace** | A 6-digit code emailed at sign-in — see [Workspace](workspace.md) |
 
+A verified email is also matched to an account. When it belongs to the agent's owner, an admin or someone the agent is shared with, the agent treats a private Telegram or WhatsApp chat, or a public-link chat, as that person's. On Telegram and WhatsApp the `/login` must be less than 30 days old. A Slack sender is always treated as a visitor. A suspended account gets no public-link session. See [what the agent does for each person](agent-sharing.md#what-the-agent-does-for-someone-you-share-it-with).
+
 ### Access Modes
 
 **Settings › Channels** presents this as a single **Restricted ↔ Open** switch under **Who can chat**:
@@ -115,7 +117,8 @@ For Telegram groups, you can require at least one verified member before the bot
 
 ## See Also
 
-- [Agent Sharing](agent-sharing.md) — Manual sharing with specific users
+- [Agent Sharing](agent-sharing.md) — Manual sharing with specific users, and who can do what on an agent
+- [Roles and Permissions](../getting-started/roles-and-permissions.md) — What an external client can do compared with a platform account
 - [Telegram Integration](../integrations/telegram-integration.md) — Telegram bot setup
 - [Slack Integration](../integrations/slack-integration.md) — Slack workspace connection
 - [Workspace](workspace.md) — the signed-in chat app for the people an agent is shared with

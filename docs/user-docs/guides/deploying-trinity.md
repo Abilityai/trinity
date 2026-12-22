@@ -1,6 +1,6 @@
 # Deploying Trinity
 
-Trinity is the operating system for the AI-native company — open source, self-hosted, that you own. It deploys, orchestrates, and governs fleets of AI agents on your own hardware, and it is model-agnostic: each agent runs on Claude Code, Gemini CLI or OpenAI Codex. You run it yourself, on your own machine or server, so your agents and their data stay inside your own perimeter. Setup takes about two minutes with prebuilt images, or up to 15 minutes when you build from source.
+Trinity is the operating system for the AI-native company — open source, self-hosted, that you own. It deploys, orchestrates, and governs fleets of AI agents on your own hardware, and it is model-agnostic: each agent runs on Claude Code, Gemini CLI, OpenAI Codex or OpenCode. You run it yourself, on your own machine or server, so your agents and their data stay inside your own perimeter. Setup takes about two minutes with prebuilt images, or up to 15 minutes when you build from source.
 
 > 📺 **Watch:** [I Built a DevOps Agent That Deploys Other Agents](https://youtu.be/8RozanPd14Y) *(Apr 2026)* · [Control My DGX Spark From Anywhere](https://youtu.be/epDBrEtg4nE) *(Jan 2026)* · [all videos](../videos.md)
 
@@ -17,9 +17,9 @@ Trinity is the operating system for the AI-native company — open source, self-
 | **AWS EC2, from a shell** | `start.sh --provision --cloud aws --hosted --unattended` on your own Ubuntu 24.04 instance | The same provisioned install on an instance you already have, or where you want the admin password set up front; a CloudFormation template ships in the repo | [Deploy on AWS](deploying/aws.md) |
 | **Vultr** | `start.sh --provision --cloud vultr --hosted --unattended` on your own Ubuntu 24.04 instance | The same provisioned install on a Vultr instance | [Single Server → Vultr](deploying/single-server.md#vultr) |
 
-All eight paths share one installer (`scripts/deploy/start.sh`), one `.env` contract, and one set of day-two procedures ([Upgrading](deploying/upgrading.md), [Backup and Restore](deploying/backup-and-restore.md), [Monitoring](deploying/monitoring.md)). Fresh server installs from prebuilt images run on a bundled PostgreSQL database; SQLite reached end-of-support on September 1, 2026 (see [Single Server → Database backend](deploying/single-server.md#database-backend)).
+All eight paths share one installer (`scripts/deploy/start.sh`), one `.env` contract, and one set of day-two procedures ([Upgrading](deploying/upgrading.md), [Backup and Restore](deploying/backup-and-restore.md), [Monitoring](deploying/monitoring.md)). Every path runs on a bundled PostgreSQL database; SQLite reached end-of-support on September 1, 2026, and the images refuse it (see [Single Server → Database backend](deploying/single-server.md#database-backend)).
 
-For a server, pick the size before you create it: start at 4 vCPU / 8 GB RAM / 80 GB disk and see [Sizing Your Server](deploying/capacity-planning.md) for larger fleets.
+For a server, pick the size before you create it: start at 4 vCPU / 8 GB RAM / 80 GB disk (4 GB runs the platform with one or two agents) and see [Sizing Your Server](deploying/capacity-planning.md) for larger fleets.
 
 ## Option A: Local, from Source
 
@@ -47,7 +47,7 @@ cp .env.example .env
 
 Set **`ADMIN_PASSWORD`** (12+ characters) — the one required edit. `start.sh` refuses to run while it is blank, or generates one under `--unattended`.
 
-`start.sh` generates everything else that is blank on first run and writes it back to `.env`: `SECRET_KEY`, `INTERNAL_API_SECRET`, `CREDENTIAL_ENCRYPTION_KEY`, `AGENT_AUTH_SECRET`, both Redis passwords, and `DOCKER_GID`. Once generated, **do not change** `CREDENTIAL_ENCRYPTION_KEY` (encrypted credentials become unrecoverable) or `AGENT_AUTH_SECRET` (every running agent's token stops working until it is recreated).
+`start.sh` generates everything else that is blank on first run and writes it back to `.env`: `SECRET_KEY`, `INTERNAL_API_SECRET`, `CREDENTIAL_ENCRYPTION_KEY`, `AGENT_AUTH_SECRET`, both Redis passwords, `POSTGRES_PASSWORD`, and `DOCKER_GID`. Once generated, **do not change** `CREDENTIAL_ENCRYPTION_KEY` (encrypted credentials become unrecoverable) or `AGENT_AUTH_SECRET` (every running agent's token stops working until it is recreated).
 
 **Port conflicts:** The frontend binds `:80` by default. If another process already holds `:80`, add `FRONTEND_PORT=8090` (or any free port) to `.env`. `start.sh` warns about busy ports before it starts.
 
@@ -65,7 +65,7 @@ This builds `trinity-agent-base:latest` — the Docker image every agent contain
 ./scripts/deploy/start.sh
 ```
 
-Starts all platform services (backend, frontend, MCP server, Redis, scheduler, Vector, OTel collector), waits up to 180 seconds for the backend to report healthy, then prints the access URLs and a next-steps card (including the generated admin password under `--unattended`).
+Starts all platform services (backend, frontend, MCP server, PostgreSQL, Redis, scheduler, Vector, OTel collector), waits up to 180 seconds for the backend to report healthy, then prints the access URLs and a next-steps card (including the generated admin password under `--unattended`).
 
 Open `http://localhost` (or `http://localhost:$FRONTEND_PORT` if you remapped) and log in with `admin` + the password from `.env`. Because `ADMIN_PASSWORD` was set, the admin account already exists — there is no setup screen. The Dashboard then opens the first-run setup sequence; connecting a Claude credential is its one required step. See [First-Time Setup](../getting-started/setup.md) for what a fresh install contains.
 
@@ -105,7 +105,7 @@ On a server, pull-only is the path you want: every platform image and the agent 
 ```bash
 git clone https://github.com/abilityai/trinity.git && cd trinity
 cp .env.example .env                    # set ADMIN_PASSWORD, ANTHROPIC_API_KEY, ...
-echo 'TRINITY_IMAGE_TAG=v0.9.5' >> .env  # pin a release; `latest` moves on every release
+echo 'TRINITY_IMAGE_TAG=v1.1.0' >> .env  # pin a release; `latest` moves on every release
 ./scripts/deploy/start.sh --hosted --unattended
 ```
 
@@ -172,12 +172,10 @@ Full procedure with pre-flight, verification and rollback: [Upgrading](deploying
 **Source install**
 
 ```bash
-# 1. Back up the database first (dev volume shown — server paths and PostgreSQL:
-#    see Backup and Restore; the platform also takes a pre-migration copy at boot)
-docker run --rm \
-  -v trinity_trinity-data:/data \
-  -v ~/backups:/backup \
-  alpine cp /data/trinity.db /backup/trinity-$(date +%Y%m%d-%H%M%S).db
+# 1. Back up the database first
+mkdir -p ~/backups
+docker exec trinity-postgres pg_dump -U trinity -Fc trinity \
+  > ~/backups/trinity-pg-$(date +%Y%m%d-%H%M%S).dump
 
 # 2. Pull latest changes
 git pull origin main
@@ -185,8 +183,8 @@ git pull origin main
 # 3. Rebuild platform services (NOT the base image — separate step)
 docker compose build --no-cache backend frontend mcp-server scheduler
 
-# 4. Restart platform services
-docker compose restart backend frontend mcp-server scheduler
+# 4. Replace the platform containers with the rebuilt images
+docker compose up -d backend frontend mcp-server scheduler
 
 # 5. Verify health
 ./scripts/deploy/verify-platform.sh
@@ -195,8 +193,8 @@ docker compose restart backend frontend mcp-server scheduler
 **Hosted (pull-only) install**
 
 ```bash
-echo 'TRINITY_IMAGE_TAG=v0.9.1' >> .env     # the release you want (last line wins)
-git fetch --tags && git checkout v0.9.1    # keep compose files + config in step with the images
+echo 'TRINITY_IMAGE_TAG=v1.1.0' >> .env     # the release you want (last line wins)
+git fetch --tags && git checkout v1.1.0    # keep compose files + config in step with the images
 ./scripts/deploy/start.sh --hosted         # re-pulls the platform images AND the agent base image
 ```
 
@@ -237,7 +235,7 @@ Monitor these metrics to catch problems before they cascade:
 | Disk free | <20% | <5% | Prune Docker, archive logs |
 | Error rate (per hour) | >10 | >50 | Inspect `platform.json` log |
 | Container restarts | any | repeated | `docker logs <container>` |
-| `trinity.db` size | >1 GB | >5 GB | Archive old data |
+| Database size | >1 GB | >5 GB | Archive old data |
 | Vector log size | >5 GB | >10 GB | Trigger archival rotation |
 
 ## Common Recovery Patterns
@@ -253,15 +251,9 @@ docker compose up -d                 # recreates the missing network
 docker rm -f <agent-container-name>  # then start the agent from the UI (or POST /api/ops/fleet/restart for the whole fleet)
 ```
 
-**Database locked** → Multiple writers contending. Check for duplicate backend processes:
-```bash
-docker ps | grep trinity-backend
-```
-There should be exactly one.
-
 ## Backups
 
-Trinity backs up its own database: nightly at **03:30 UTC** plus a pre-migration copy at boot, under `backups/` in the data directory (`/data/backups/` inside the backend container), verified and retention-pruned. Status without a shell: `GET /api/settings/retention` → `backup`. The artifacts live on the same disk as the database, so ship them off-host for disaster recovery. Everything else — manual on-demand copies, restore, PostgreSQL — is in [Backup and Restore](deploying/backup-and-restore.md).
+Trinity backs up its own database: nightly at **03:30 UTC**, plus a copy before every `update.sh` update, under `backups/` in the data directory (`/data/backups/` inside the backend container), verified and retention-pruned. Status without a shell: `GET /api/settings/retention` → `backup`. The artifacts live on the same disk as the database, so ship them off-host for disaster recovery. Everything else — manual on-demand copies, restore — is in [Backup and Restore](deploying/backup-and-restore.md).
 
 ## Managing a Running Instance (Ops Agent)
 

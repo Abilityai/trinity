@@ -12,7 +12,7 @@ Agent-defined dashboards via `dashboard.yaml` with 11 widget types, historical t
 - **Historical Tracking** -- Widget values are stored in the `agent_dashboard_values` table over time, enabling trend analysis.
 - **Sparklines** -- Small inline charts rendered next to metrics showing value trends over time.
 - **Trend Indicators** -- Up, down, or stable arrows with percentage change calculated from historical data.
-- **Platform Metrics** -- An auto-injected section (not defined in `dashboard.yaml`) showing Tasks (24h), Success Rate, Cost (24h), Health, and — while executions are in flight — Running.
+- **Platform Metrics** -- An auto-injected section (not defined in `dashboard.yaml`) showing Tasks (24h), Success Rate (once a run in that window has finished), Cost (24h), Health, and — while executions are in flight — Running.
 - **Declared metrics** -- Business numbers (revenue, close rate, cycles completed) that the agent declares in the `metrics:` block of its `template.yaml` and records with the `record_metrics` MCP tool. Trinity stores each observation as a point and shows the latest value with a freshness verdict. See [Declared Metrics](#declared-metrics).
 - **Objectives** -- Targets for declared metrics, set in objective files in the agent's canon. Trinity joins each target to the metric's current value and reports the gap. See [Objectives](#objectives-target-vs-actual).
 
@@ -97,9 +97,10 @@ The agent's owner, or an admin, can declare, edit and retire metrics without edi
 Errors appear under the field they belong to, using the same checks as a hand edit: a name that is not lowercase letters, digits and underscores, an unknown type, a cadence outside the allowed range, a duplicate name, or a 51st metric. Nothing is written until the form is valid.
 
 - **Edit** on a tile opens the same form with name and type locked. The preview shows the change as a diff.
-- **Retire…** lists what still uses the metric — recorded points, objectives, `dashboard.yaml` widgets and project links — and asks you to confirm before removing the entry. Recorded points are kept; declaring the same name again brings them back.
+- **Retire…** lists what still uses the metric — recorded points, objectives, `dashboard.yaml` widgets and project links — and asks you to confirm before removing the entry. Recorded points are kept; declaring the same name again, with the same type, brings them back. Another type is refused on the form and nothing is written: choose the original type, or use a new name.
 - If the agent or someone else changed `template.yaml` while the form was open, saving is refused and **Reload and keep my entries** applies your entries to the latest file.
 - A `metrics:` block written as a one-line list or with YAML anchors cannot be edited by the form. It says so; edit the block in **Files** instead.
+- If someone changes a metric's `type` in `template.yaml` by hand, Trinity keeps the original type. The tile shows a **Type change refused** badge with both types on hover, and the edit form and the definitions refresh say the same. Change the file back, or use a new metric name.
 - If `template.yaml` cannot be parsed, the form changes nothing and no metric is retired.
 
 ### Freshness
@@ -287,7 +288,7 @@ These tools act on the calling agent's own metrics. An agent records only its ow
 | `/api/agents/{name}/metrics` | GET | Declared metrics with latest values, freshness, and series. `window` = `auto`\|`24h`\|`7d`\|`30d`\|`90d`, or `since`/`until`; `metric` for one metric's raw points; `include_retired`. An undeclared `metric` is a `422 metric_undeclared`. An agent key reading another agent needs a permission grant on it (`403` otherwise) |
 | `/api/agents/{name}/metrics/points` | POST | Record a batch of points (what `record_metrics` calls). Accepts `Idempotency-Key`. `422` lists a reason per bad point; `429` on the per-minute rate or the daily cap |
 | `/api/agents/{name}/metrics/definitions` | GET | The declared-metric registry as Trinity reconciled it (`include_retired` for retired names). Same grant rule as `/metrics` |
-| `/api/agents/{name}/metrics/definitions/refresh` | POST | Re-read `template.yaml` into the registry. `409` if the agent is stopped; `503` leaves the registry unchanged if the file cannot be read |
+| `/api/agents/{name}/metrics/definitions/refresh` | POST | Re-read `template.yaml` into the registry. `409` if the agent is stopped; `503` leaves the registry unchanged if the file cannot be read. `type_change_refused` lists each refused type change and `message` explains them |
 | `/api/agents/{name}/objectives` | GET | Objectives joined to metrics: target, actual, freshness, gap, and findings |
 
 **Query parameters:**
@@ -302,7 +303,7 @@ Full schemas: [Backend API Docs](http://localhost:8000/docs).
 
 ## Limitations
 
-- A metric's `type` is frozen once points exist under its name. To change the shape, rename the metric.
+- A metric's `type` is fixed once it is declared, and stays fixed after the metric is retired. To change it, declare a metric under a new name.
 - An agent reads another agent's metrics only through a permission grant on it, one agent per call. Cross-agent reads count against the reader's rate budget and are audited. `get_objectives` has no `agent` parameter: an agent reads only its own objectives.
 - Staleness needs a declared `cadence`. Without one, Trinity cannot tell you that a number has gone quiet.
 - Objectives are read from the running container, so they are unavailable while the agent is stopped. The metric tiles are not.

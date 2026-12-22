@@ -62,6 +62,12 @@ The fleet execution list lives on the **Executions** tab of the [Operations page
 6. A status dot shows **Live** when WebSocket updates are connected, or **Polling** (every 30s) as fallback.
 7. Click any execution row to open its detail page (`/agents/{name}/executions/{id}` — this route is unchanged).
 
+### What the success rate counts
+
+A success rate (**Completion** on the Executions tab) counts finished runs only: successful runs divided by successful plus failed runs. Runs that are queued, running, skipped, cancelled or waiting to retry count neither way.
+
+While no run in the window has finished, there is no rate. Grid tiles, the Tasks tab and a schedule's analytics card show a dash. Timeline and List rows show the last 7 days' rate instead, or no bar if that window has none either. The Executions tab's **Completion** card shows 0% in that case, so check its Total and Failed counts beside it.
+
 ### Completion is not quality
 
 "Completion" means the run finished cleanly — the process exited without error. It says nothing about whether the work was any good. That is a separate axis, recorded as an **evaluation**.

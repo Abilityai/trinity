@@ -1,6 +1,6 @@
 # Using the Trinity Interface
 
-A quick tour of the web UI — dashboard, agent management, chat, and day-to-day operations. Trinity is the operating system for the AI-native company: open source, self-hosted, and model-agnostic, so each agent you manage here runs on Claude Code, Gemini CLI or OpenAI Codex (see [Overview](../getting-started/overview.md)).
+A quick tour of the web UI — dashboard, agent management, chat, and day-to-day operations. Trinity is the operating system for the AI-native company: open source, self-hosted, and model-agnostic, so each agent you manage here runs on Claude Code, Gemini CLI, OpenAI Codex or OpenCode (see [Overview](../getting-started/overview.md)).
 
 > 📺 **Watch:** [Trinity Platform Demo — full UI walkthrough](https://youtu.be/ivljtZqsxeo) *(May 2026)* · [all videos](../videos.md)
 

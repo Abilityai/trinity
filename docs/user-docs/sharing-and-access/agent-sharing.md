@@ -29,13 +29,48 @@ On instances licensed for it, Settings › People also shows a **People this age
 
 The per-recipient DM toggle above is complemented on the channel side by the per-channel Slack consent — see [Slack Integration](../integrations/slack-integration.md). Platform-wide proactive-messaging rate caps are admin-configurable in **Settings**.
 
-### Access Levels
+### Who can do what on an agent
 
-| Level | Permissions |
-|-------|-------------|
-| **Owner** | Full control -- create, delete, configure, share, manage credentials and schedules. |
-| **Shared operator** | Interact only -- chat, run tasks, start and stop the agent, view files (except credential files) and the executions they started. Cannot modify config, credentials, or permissions. |
-| **Admin** | Full access to all agents regardless of ownership. |
+A person you share an agent with can use it; only its owner or an admin controls it. The same checks apply in the UI, the REST API and MCP. A platform account with role `user` uses the agent in the Workspace only, whatever this table says ([platform roles](../getting-started/roles-and-permissions.md#who-can-do-what-on-the-platform)).
+
+| Action | Owner | Shared person | Admin | Not shared |
+|--------|:---:|:---:|:---:|:---:|
+| **Using it** | | | | |
+| Chat, run tasks and start loops | ✓ | ✓ | ✓ | – |
+| Start and stop the agent | ✓ | ✓ | ✓ | – |
+| Open, change and delete its working files | ✓ | ✓ | ✓ | – |
+| Read its instructions, skills and scripts | ✓ | ✓ | ✓ | – |
+| Change its instructions, skills, startup files and scripts | ✓ | – | ✓ | – |
+| Open credential files | ✓ | – | ✓ | – |
+| See executions | ✓ all | ◐ own runs | ✓ all | – |
+| Stop a run | ✓ any | ◐ own runs | ✓ any | – |
+| Read saved chats | ◐ own chats | ◐ own chats | ✓ all | – |
+| See the container log, the activity timeline and the live conversation everyone shares | ✓ | – | ✓ | – |
+| Answer its approvals and questions in Operations | ◐ unless reserved | ◐ unless reserved | ◐ unless reserved | – |
+| Create a schedule | ✓ | ✓ | ✓ | – |
+| Edit a schedule | ◐ own schedules | ◐ own schedules | ✓ any | – |
+| Enable, disable or delete a schedule, or manage its webhook | ✓ any | ◐ own schedules | ✓ any | – |
+| Run a schedule now, or take one over | ✓ | – | ✓ | – |
+| Pull from Git (a forced pull is for the owner or an admin) | ✓ | ✓ | ✓ | – |
+| **Controlling it** | | | | |
+| Share it, and approve access requests | ✓ | – | ✓ | – |
+| Set, import and export credentials | ✓ | – | ✓ | – |
+| Change its model, autonomy, resources, guardrails and other settings | ✓ | – | ✓ | – |
+| Set its voice prompt | ✓ | – | ✓ | – |
+| Choose which agents it may call | ✓ | – | ✓ | – |
+| Set up channels, public links and MCP access | ✓ | – | ✓ | – |
+| Allow commands for every conversation, where available (signed-in session) | ✓ | – | ✓ | – |
+| Set the people it serves, where available (signed-in session) | ✓ | – | ✓ | – |
+| Open its terminal | ✓ | – | ✓ | – |
+| Rename or delete it (never the system agent) | ✓ | – | ✓ | – |
+| Give it a permission to change itself or other agents (signed-in session) | – | – | ✓ | – |
+| Get SSH access to it | – | – | ✓ | – |
+
+✓ yes · ◐ yes, with the condition shown · – no
+
+- **Reserved approvals.** Some approvals can be answered only by the people they name, not even by an admin: a gated skill, an ask to an approver or a named role, and, where people are assigned to agents, an approval addressed to the primary (the owner answers it when there is no primary).
+- **Someone else's schedule.** The owner can stop or delete it, but edits it only after [taking it over](../automation/scheduling.md). A schedule whose creator lost access to the agent does not run.
+- **Not shared** means no access through Trinity. Whether such a person can chat on a channel or a public link is the agent's [access policy](access-control.md).
 
 ### What someone you share an agent with can do
 
@@ -52,7 +87,7 @@ The per-recipient DM toggle above is complemented on the channel side by the per
 An agent acts for whoever is chatting with it, so Trinity holds the agent to that person's limits for the length of their turn. Trinity decides this from the execution record, not from anything the person or the agent says:
 
 - **The owner, an admin, or work the owner set up** (a schedule, reminder, loop, webhook or event subscription the owner created) — the agent can do everything it normally can.
-- **A person seated on the agent** (on an instance where people are seated on agents: a person the agent's owner or an admin seated as **primary**, **approver** or **collaborator**, while the agent is also shared with them) — the agent works in full for them: commands, its own playbooks and the tools the owner added, on every runtime, and when another agent calls this one during their turn. Through Trinity it still cannot manage itself for them (settings, credentials, instructions, keys, sharing), cannot set up standing work (schedules, loops, reminders, event subscriptions), and reads only their executions. The owner can turn this off per agent with the **Seated people get the agent in full** switch under **Settings › Guardrails** (on by default); the person is then treated like anyone else the agent is shared with, and the refusal says the owner turned it off. A viewer seat gives no extra reach. See [Agent Guardrails](../agents/agent-guardrails.md#people-seated-on-the-agent), including what on means for the agent's secrets.
+- **A person seated on the agent** (on an instance where people are seated on agents: a person the agent's owner or an admin seated as **primary**, **approver** or **collaborator**, while the agent is also shared with them) — the agent works in full for them: commands, its own playbooks and the tools the owner added, on every runtime, and when another agent calls this one during their turn. Through Trinity it still cannot manage itself for them (settings, credentials, instructions, keys, sharing), cannot set up loops, reminders or event subscriptions, and reads only their executions. It can set up a schedule for them on this agent: the schedule is recorded as theirs, and its runs have their access. The owner can turn this off per agent with the **Seated people get the agent in full** switch under **Settings › Guardrails** (on by default); the person is then treated like anyone else the agent is shared with, and the refusal says the owner turned it off. A viewer seat gives no extra reach. See [Agent Guardrails](../agents/agent-guardrails.md#people-seated-on-the-agent), including what on means for the agent's secrets.
 - **A person the agent is shared with** — the agent's file tools reach only the paths that person could open in the Files tab, so it will not edit its own instructions, skills or startup files for them. It gets **no shell**. It cannot set up standing work for them (schedules, loops, reminders, event subscriptions), create or deploy agents, or read anyone else's executions. On a **Gemini CLI, Codex or OpenCode** agent their message is refused before it runs, with a reason that says the owner can switch the agent to Claude Code; those runtimes cannot limit what a turn does.
 - **A channel or public-link visitor** (Slack, Telegram, WhatsApp, a public link, a keyless MCP connection, a paid call, an A2A call from outside Trinity), unless the sender's verified email matched an account with access to the agent, who is then treated as that account; a Slack sender is always a visitor ([Channels and messaging](../faq/channels-and-messaging.md#does-the-agent-treat-me-as-its-owner-when-i-message-it-from-telegram-whatsapp-or-a-public-link)) — the file tools reach the share paths. Whether the agent may also use the shell and run on Gemini, Codex or OpenCode depends on the owner's **Channel and public visitors may run commands** switch under **Settings › Guardrails** (off for new agents). A visitor's conversation never sets up standing work (schedules, loops, reminders, events, event subscriptions), whatever the switch says; with the switch on, a visitor can still leave work behind that does so after the conversation ends. See [Agent Guardrails](../agents/agent-guardrails.md#visitors-and-the-shell).
 
@@ -63,7 +98,7 @@ When the agent refuses something for these reasons it says so, so the person can
 Enforcement notes:
 
 - All API endpoints check ownership or sharing status before granting access.
-- Shared users see only their own chat messages. Admins see all messages.
+- The owner and shared people each see only their own chat messages. Admins see all messages.
 - Deleting an agent cascades to remove all associated sharing records.
 
 ## **Settings › Channels** — External Clients

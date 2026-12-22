@@ -90,7 +90,7 @@ Beyond the name, cron expression, message, timezone and description, `create_age
 | `/api/agents/{name}/schedules/{id}` | GET/PUT/DELETE | CRUD operations |
 | `/api/agents/{name}/schedules/{id}/enable` | POST | Enable schedule (owner/admin) |
 | `/api/agents/{name}/schedules/{id}/disable` | POST | Disable schedule (owner/admin) |
-| `/api/agents/{name}/schedules/{id}/trigger` | POST | Manual trigger (owner/admin) |
+| `/api/agents/{name}/schedules/{id}/trigger` | POST | Manual trigger (owner/admin). Optional body `{expected_updated_at}`; the answer's `run_access` says whose access the run has (see [Running a schedule someone else created](#running-a-schedule-someone-else-created)) |
 | `/api/agents/{name}/schedules/{id}/take-over` | POST | Take over someone else's schedule (owner/admin, a person only; see below) |
 | `/api/agents/{name}/schedules/{id}/executions` | GET | Execution history |
 | `/api/agents/{name}/schedules/{id}/analytics` | GET | Per-schedule analytics (see below) |
@@ -159,7 +159,27 @@ curl -X POST http://localhost:8000/api/agents/my-agent/schedules/SCHEDULE_ID/tak
        "delivery": "clear"}'
 ```
 
-**Run now** on such a schedule stays available to the owner and admins, and that one run has your access. An agent key cannot do it: the REST route answers `409 schedule_runs_as_shared_person`, and `trigger_agent_schedule` returns `status: "refused"` with that code and the backend's message. An agent key is refused the same way for a schedule a person seated on the agent created (`409 schedule_runs_as_seated_person`). Only a run already in flight comes back as `status: "already_running"`; a refusal means nothing was started, so there is no run to wait for.
+### Running a schedule someone else created
+
+**Run now** on a schedule whose runs have another person's access stays available to the owner and admins. Trinity shows you a review first: the full prompt, the allowed tools, the model, validation and Workspace delivery. **Run once with my access** starts that one run with your access.
+
+- **Only the version you reviewed runs.** If the schedule changed after you opened the review, nothing runs. The review shows the current version, and the run button stays off until you click **I've reviewed this version**.
+- **Retries have the schedule's own access**, not yours.
+- **The run is not validated**, even when the schedule has [post-run validation](#post-run-validation) on.
+
+Over the API, send the `updated_at` of the schedule you read as `expected_updated_at`, signed in or with your own `user` key:
+
+```bash
+curl -X POST http://localhost:8000/api/agents/my-agent/schedules/SCHEDULE_ID/trigger \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"expected_updated_at": "2026-11-08T09:00:00.000000Z"}'
+```
+
+If the schedule changed since, the answer is `409 schedule_changed_since_review` and nothing starts. Without `expected_updated_at`, and always with `trigger_agent_schedule`, the run starts with the schedule's own access. The answer's `run_access` says which one you got: `caller` or `schedule`.
+
+The person who created the schedule sees a run with the schedule's own access in its history, but not who started it.
+
+An agent key cannot run such a schedule: the REST route answers `409 schedule_runs_as_shared_person`, and `trigger_agent_schedule` returns `status: "refused"` with that code and the backend's message. An agent key is refused the same way for a schedule a person seated on the agent created (`409 schedule_runs_as_seated_person`). Only a run already in flight comes back as `status: "already_running"`; a refusal means nothing was started, so there is no run to wait for.
 
 ## Delivering a Run's Output to Someone's Workspace
 
@@ -281,7 +301,7 @@ Both are fed by one endpoint: `GET /api/agents/{name}/schedules/analytics-summar
 2. Click **Show execution history** on a schedule.
 3. An **Analytics** card appears below the history with a window toggle (**24h / 7d / 30d**).
 
-The card shows run counts, success rate, duration percentiles (p50 / p95 / p99), total cost, the top tools the schedule called, and a daily timeline of successes, failures, and cost.
+The card shows run counts, success rate (over [finished runs only](../operations/executions.md#what-the-success-rate-counts)), duration percentiles (p50 / p95 / p99), total cost, the top tools the schedule called, and a daily timeline of successes, failures, and cost.
 
 ### Via the API
 
@@ -290,7 +310,7 @@ GET /api/agents/{name}/schedules/{id}/analytics?window_hours=168
 ```
 
 - `window_hours` must be one of `24`, `168` (7 days), or `720` (30 days). Default: `168`.
-- Returns execution counts by status, success rate, duration p50/p95/p99, cost totals, the top 5 tool calls, and a gap-filled daily timeline (UTC day buckets).
+- Returns execution counts by status, success rate (`null` when no run in the window has finished), duration p50/p95/p99, cost totals, the top 5 tool calls, and a gap-filled daily timeline (UTC day buckets).
 - Read-only — works even when the agent is stopped. Full response schema at [Backend API Docs](http://localhost:8000/docs).
 
 On high-traffic schedules the duration percentiles are computed over the newest 5,000 successful runs; the response reports `sampled: true` when this cap applies. Counts and the timeline always cover the full window.
@@ -318,7 +338,7 @@ Retries are off by default: a schedule created in the UI (**Max Retries** → **
 
 A run that stopped at its turn limit (`max_turns`) is never retried: the same task under the same cap stops at the same place, so a retry would only spend another full turn budget.
 
-A retry of a cron-fired run is held to the same gates as the fire itself. If the agent's autonomy was turned off in the meantime, the retry is dropped and no row is written; if a git-sync pause engaged, the retry is recorded as `skipped` with the reason. A retry of a run you started by hand or by webhook is not gated, just as that run was not. A retry also delivers its answer to a person's Workspace when the schedule is set to, so the person sees the retry's answer, not only the first attempt's failure.
+A retry of a cron-fired run is held to the same gates as the fire itself. If the agent's autonomy was turned off in the meantime, the retry is dropped and no row is written; if a git-sync pause engaged, the retry is recorded as `skipped` with the reason. A retry of a run you started by hand or by webhook is not gated, just as that run was not. A retry always has the schedule's own access, even when the run it retries had yours (see [Running a schedule someone else created](#running-a-schedule-someone-else-created)). A retry also delivers its answer to a person's Workspace when the schedule is set to, so the person sees the retry's answer, not only the first attempt's failure.
 
 ### Execution Grouping
 
@@ -356,6 +376,7 @@ What to expect:
 - **It costs a run.** The validation pass is a real execution. It goes through the agent's normal capacity and appears in the execution list with trigger `validation`.
 - **The verdict is recorded on the original run.** Its `business_status` becomes `validated` on a pass, or `failed_validation` on a fail or partial. A successful run on a schedule with validation off is marked `skipped`.
 - **A run with nothing to inspect is not judged.** If the run's response is empty, no validation pass runs and `business_status` becomes `validation_unavailable`. That raises no alert and never counts as a pass.
+- **A run with your access is not judged.** When you run [a schedule someone else created](#running-a-schedule-someone-else-created) with your own access, no validation pass follows and `business_status` becomes `not_validated_caller_access`.
 - **Long responses keep their ending.** The validator sees up to 16,000 characters of the response; beyond that it sees the beginning and the last 12,000 characters, so a closing status line is always included.
 - **A failed verdict raises one high-priority alert**, titled **Validation Failed**, in the Operations queue. It carries the verdict summary and the individual checks.
 - **It does not retry.** Retries only follow a technical failure, and validation only runs after a technical success.

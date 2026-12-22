@@ -2,7 +2,7 @@
 
 The abilities marketplace is a curated collection of Claude Code plugins covering the full agent lifecycle — from scaffolding and onboarding to deployment, scheduling, and ongoing operations.
 
-The plugins are Claude Code tooling: they run in a Claude Code session, and the agents they scaffold are Claude Code agents. Trinity itself is model-agnostic — agents can also run on Gemini CLI or OpenAI Codex ([Agent Runtimes](../agents/agent-runtimes.md)) — but those are built without these plugins.
+The plugins are Claude Code tooling: they run in a Claude Code session, and the agents they scaffold are Claude Code agents. Trinity itself is model-agnostic — agents can also run on Gemini CLI, OpenAI Codex or OpenCode ([Agent Runtimes](../agents/agent-runtimes.md)) — but those are built without these plugins.
 
 > 📺 **Watch:** [Build and Deploy Agents in Cursor](https://youtu.be/amqiysdlEWY) *(Apr 2026)* · [Building Agents — Playbooks, Plugins, Deployment](https://youtu.be/MDxRZBikf70) *(Apr 2026)* · [all videos](../videos.md)
 
@@ -55,9 +55,9 @@ The `trinity` plugin itself is also **provided by the platform**: Trinity's agen
 
 ## The 5 Plugins
 
-Versions and skill counts below are those published in the marketplace on 2026-11-09.
+Versions and skill counts below are those published in the marketplace on 2026-12-17.
 
-### create-agent — 6 skills (v2.4.0)
+### create-agent — 6 skills (v2.4.3)
 
 Create new Claude Code agents from an interview, or review, adjust, and clone existing ones.
 
@@ -77,7 +77,7 @@ The eight pre-built domain wizards (prospector, chief-of-staff, webmaster, recon
 
 `custom` also has a **headless mode** for builder agents — a deployed Trinity agent that creates other agents. The brief carries every answer, real gaps go out as one `ask_operator` question, a single approval ask comes before anything is pushed or created, and the new agent is created on the builder's own instance (from a private repo when a GitHub token is available, otherwise from local files with a warning that it has no reproducible source). Creating or deploying an agent from inside an agent needs the **Manage other agents** permission, which an instance admin grants in the builder agent's **Settings → Guardrails → Permissions to change itself**; without it the create is refused and the wizard says which permission is missing. See the [create-agent plugin page](../abilities/create-agent-plugin.md#headless-mode-inside-a-deployed-agent).
 
-### agent-dev — 31 skills (v1.24.0)
+### agent-dev — 32 skills (v1.29.0)
 
 Extend and develop existing agents: playbooks, memory, git-backed state, a full GitHub Issues dev cycle, long-running pipelines, cross-actor project management, a shared canonical-data layer, and multi-agent orchestration — plus tooling to assess and migrate an existing fleet.
 
@@ -94,20 +94,21 @@ Extend and develop existing agents: playbooks, memory, git-backed state, a full 
 /agent-dev:sprint             # Supervised cycle: claim → plan → implement → commit
 /agent-dev:work-loop          # Autonomous unit: pick one issue, do it, close, exit
 /agent-dev:add-pipeline       # Scaffold a long-running multi-stage pipeline
-/agent-dev:plan               # Plan multi-session work
+/agent-dev:project-plan-v1    # Plan multi-session work in one agent's workspace
 ```
 
 Plus `backlog`, `close`, `groom`, `roadmap`, `add-pipeline-instance`, `add-pipeline-stage`, and `validate-pipeline` — see the [agent-dev plugin page](../abilities/agent-dev-plugin.md) for the full table.
 
-Six are the **project-management runtime** — the skills `add-project-management` installs (and `add-orchestrator` copies for a fleet), standalone so they can also be assigned from the bundled community skills catalog on Trinity:
+Seven are the **project-management runtime** — the skills `add-project-management` installs (and `add-orchestrator` copies for a fleet), standalone so all but `project-plan` can also be assigned from the bundled community skills catalog on Trinity (which carries an earlier version of them):
 
 ```bash
-/agent-dev:project-init       # Create or adopt a managed project, kickoff kit first; --canon = shared in the canon repo, --internal = tasks as files
-/agent-dev:project-task       # Create a task issue in the uniform format; --headless for crons
-/agent-dev:project-steward    # Autonomous sweep: verify, dispatch, read build chains, escalate, close loops, digest, evening brief
-/agent-dev:project-reconcile  # Sync a projection adapter (Google Tasks v1) back into the registry
-/agent-dev:project-intake     # Headless intake: route items from any source into the registry
-/agent-dev:project-status     # Daily status for one project: what moved, what waits on you, projected finish date
+/agent-dev:project-init       # Create or adopt a managed project, with its kickoff kit
+/agent-dev:project-plan       # Plan it: milestones, tasks, dependencies, one approval; then check and revise
+/agent-dev:project-task       # Create a task in the uniform format; --headless for crons
+/agent-dev:project-steward    # Verify done claims, move ready work on, escalate, evening brief
+/agent-dev:project-reconcile  # Without Trinity Projects: sync Google Tasks back into the registry
+/agent-dev:project-intake     # Headless intake: route items from any source into a project
+/agent-dev:project-status     # Status for one project: what moved, what waits on you, projected finish date
 ```
 
 Five more cover fleet-scale work:
@@ -115,18 +116,18 @@ Five more cover fleet-scale work:
 ```bash
 /agent-dev:add-canon              # Shared canonical-data layer across a fleet, on plain git
 /agent-dev:add-canon-lint         # Deterministic (no-LLM) consistency linting for that canon repo
-/agent-dev:add-project-management # Cross-actor project management on GitHub Issues (installs the project-* skills)
-/agent-dev:agent-fleet-analysis   # Audit a directory of agents in any paradigm; emit a work order
-/agent-dev:agent-fleet-migrate    # Execute that work order into a verified Claude Code fleet
+/agent-dev:add-project-management # Cross-actor project management (installs the project-* skills)
+/agent-dev:agent-fleet-analysis   # Audit automations and agents in any form: keep, wrap or rebuild each one
+/agent-dev:agent-fleet-migrate    # Build the agents that work order calls for, and nothing else
 ```
 
-**Shared projects and internal tracking.** A project lives either in the managing agent's repo (`project_files/<slug>/`) or, with `/project-init --canon`, as a shared project in the canon repo's root `projects/` zone, which every agent and person on the canon writes directly. Its tasks are tracked either in GitHub Issues (the default) or, with `--internal`, as one file per task inside the project folder — no GitHub access needed. The charter, steward, intake, and decision ledger work the same in every combination. Since the standard's second revision, `/project-init` writes a day-zero kickoff kit (intent, delegation boundary, rulings, a probed setup manifest, a participation table per owner agent, declared project metrics) before anything is created, and blocks on a missing item by default; see the [agent-dev plugin page](../abilities/agent-dev-plugin.md#fleet-scale-skills). A stand-alone agent and a fleet orchestrator run the same six files; only the configuration block at the top of `PROJECT_STANDARD.md` differs.
+**Without Trinity Projects: shared projects and internal tracking.** A project lives either in the managing agent's repo (`project_files/<slug>/`) or, with `/project-init --canon`, as a shared project in the canon repo's root `projects/` zone, which every agent and person on the canon writes directly. Its tasks are tracked either in GitHub Issues (the default) or, with `--internal`, as one file per task inside the project folder — no GitHub access needed. The charter, steward, intake, and decision ledger work the same in every combination. `/project-init` writes a day-zero kickoff kit (intent, delegation boundary, rulings, a probed setup manifest, a participation table per owner agent) before anything is created, and blocks on a missing item by default; see the [agent-dev plugin page](../abilities/agent-dev-plugin.md#fleet-scale-skills). A stand-alone agent and a fleet orchestrator run the same seven files; only the configuration block at the top of `PROJECT_STANDARD.md` differs.
 
-**On a Trinity instance with Projects enabled**, the same skills also work against the platform's project record: a new project is created there too (the agent needs the **Start projects** permission, which an instance admin grants), the steward records health and one shared-log entry per outcome so the project's members see what it did, and `/project-init platform <slug>` brings an existing folder project onto the platform in one import. Adding people and changing who can see a project stay a person's. Off Trinity, or without Projects, nothing changes.
+**On a Trinity instance with Projects**, a project lives on the platform only: no GitHub epic, labels or task files. `/project-init` creates it there (the agent needs the **Start projects** permission, which an instance admin grants) or moves an existing GitHub epic or folder project onto it. The platform wakes the steward, so it needs no schedule. Starting the project, choosing its mode, and who can see it stay a person's. See [Platform mode](../abilities/agent-dev-plugin.md#fleet-scale-skills).
 
 **Canon consumers are found, not asked.** When the canon carries a domain map, `/agent-dev:add-canon` searches the agent's own repo for the domains it already reads, proposes the missing consumer lines to the map's steward in one pull request, and rebuilds the agent once against each of those domains, so a newly enrolled agent starts current and receives later changes.
 
-`agent-fleet-analysis` and `agent-fleet-migrate` are a pair: the first scans agents in **any** paradigm — Claude Code, n8n workflow exports, LangChain/CrewAI/AutoGen apps, hand-rolled loops — and produces a report plus an agent-executable work order; the second carries it out non-destructively into a fresh `fleet-migrated/` tree, leaving your sources untouched.
+`agent-fleet-analysis` and `agent-fleet-migrate` are a pair: the first reads automations and agents in **any** form — n8n exports, a described list of Zapier or Make automations, LangChain/CrewAI/AutoGen apps, scripts, Claude Code agents — and gives each automation a verdict: keep it, wrap it with an agent and an approval, or rebuild it as an agent. The second builds what the report calls for into a fresh `fleet-migrated/` tree, leaving your sources untouched.
 
 **Skill-map governance.** `/agent-dev:add-orchestrator` also installs `/reconcile-skill-map`. It compares `fleet/skill-map.yaml` (which Library skills each agent should hold, with a rationale) against live assignments and applies approved additions one skill at a time, never removing a skill without a human decision. It needs the **Change skills** permission, which an instance admin grants. The bundled `/sync-fleet-to-head` reports an agent with unpushed commits as a needs-attention finding, since that work exists only on the container's disk.
 
@@ -141,7 +142,7 @@ Five more cover fleet-scale work:
 | `json-state` | Structured state, counters, config |
 | `workspace` | Multi-session project tracking |
 
-### trinity — 7 skills (v2.12.1)
+### trinity — 7 skills (v2.15.0)
 
 Connect, deploy, operate, and sync agents on Trinity.
 
@@ -187,7 +188,7 @@ Documentation-driven development methodology for any codebase.
 
 Plus grooming, roadmap, testing, refactor-audit, feature-flow, and the three drift validators (architecture/config/schema) — see the [dev-methodology plugin page](../abilities/dev-methodology-plugin.md).
 
-### utilities — 7 skills (v1.2.2)
+### utilities — 7 skills (v1.2.3)
 
 General-purpose ops and productivity.
 
