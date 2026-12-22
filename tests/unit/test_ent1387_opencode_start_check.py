@@ -227,10 +227,15 @@ async def test_a_container_that_can_run_a_turn_passes(turn_path, tmp_path):
     model = probe["argv"][probe["argv"].index("-m") + 1]
     assert model == f"{check.PROVIDER_ID}/{check.MODEL_ID}"
     # The turn carries platform instructions the way every real turn does: a
-    # sealed descriptor named in the config, and the Execution Context block
-    # at the start of the message.
-    assert list(probe["instructions"]) == [opencode_runtime.INSTRUCTIONS_FD_PATH]
-    assert probe["instructions"][opencode_runtime.INSTRUCTIONS_FD_PATH].strip()
+    # sealed descriptor named in the config (a file in the turn's folder on a
+    # host without memfd, such as a macOS test run), and the Execution Context
+    # block at the start of the message.
+    [path] = probe["instructions"]
+    if opencode_runtime.memfd_supported():
+        assert path == opencode_runtime.INSTRUCTIONS_FD_PATH
+    else:
+        assert path.endswith(os.path.join("opencode", "trinity-instructions.md"))
+    assert probe["instructions"][path].strip()
     assert probe["message"].startswith("<trinity-turn-context>")
 
 
