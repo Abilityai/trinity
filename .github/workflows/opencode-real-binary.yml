@@ -14,6 +14,9 @@ on:
       - 'docker/base-image/**'
       - 'tests/unit/test_lilu257_opencode_runtime.py'
       - 'tests/unit/test_ent1387_opencode_real_binary.py'
+      - 'tests/unit/test_ent1382_opencode_guard_liveness.py'
+      - 'tests/unit/test_ent1382_opencode_unhooked_paths.py'
+      - 'tests/unit/_ent1382_bridge_harness.py'
       - '.github/workflows/opencode-real-binary.yml'
   push:
     branches: [dev, main]
@@ -21,6 +24,9 @@ on:
       - 'docker/base-image/**'
       - 'tests/unit/test_lilu257_opencode_runtime.py'
       - 'tests/unit/test_ent1387_opencode_real_binary.py'
+      - 'tests/unit/test_ent1382_opencode_guard_liveness.py'
+      - 'tests/unit/test_ent1382_opencode_unhooked_paths.py'
+      - 'tests/unit/_ent1382_bridge_harness.py'
       - '.github/workflows/opencode-real-binary.yml'
 
 permissions:
@@ -74,6 +80,30 @@ jobs:
           cp docker/base-image/opencode-providers/package.json docker/base-image/opencode-providers/package-lock.json /opt/trinity/opencode/
           npm ci --prefix /opt/trinity/opencode --omit=dev --no-audit --no-fund --ignore-scripts
 
+      - name: Install the image's OpenCode guard and hooks, root-owned
+        # abilityai/trinity-enterprise#1382: an OpenCode turn is offered tools
+        # only when the guard plugin and the bridge it starts are where the image
+        # puts them, owned by root and not writable by the agent; otherwise it
+        # fails with "guardrails did not load". These are the Dockerfile's own
+        # COPY lines under /opt/trinity, with its modes, so the turns here load
+        # the guard the image ships rather than a stub. The plugin starts the
+        # bridge with the image's interpreter path, /usr/local/bin/python3.
+        run: |
+          set -euo pipefail
+          dockerfile=docker/base-image/Dockerfile
+          copies="$(grep -E '^COPY \./(hooks|opencode-guard)/[^ ]+ /opt/trinity/[^ ]+$' "$dockerfile")"
+          test -n "$copies" || { echo "::error file=$dockerfile::no guard COPY lines found"; exit 1; }
+          while read -r _copy src dest; do
+            sudo install -D -m 0644 "docker/base-image/${src#./}" "$dest"
+          done <<< "$copies"
+          sudo chmod 0555 /opt/trinity/hooks/*.py /opt/trinity/opencode-guard
+          sudo chmod 0444 /opt/trinity/guardrails-baseline.json /opt/trinity/opencode-guard/index.js
+          sudo chown -R root:root /opt/trinity/hooks /opt/trinity/opencode-guard /opt/trinity/guardrails-baseline.json
+          sudo ln -sf "$(command -v python3)" /usr/local/bin/python3
+          # The image's build checks, on the files as installed here.
+          /usr/local/bin/python3 -I -S /opt/trinity/hooks/opencode-bridge.py --self-test
+          node -e "import('/opt/trinity/opencode-guard/index.js').then((m) => { if (typeof m.TrinityGuard !== 'function') process.exit(1) }).catch(() => process.exit(1))"
+
       - name: Install test dependencies
         run: |
           python -m pip install --upgrade pip
@@ -82,8 +112,14 @@ jobs:
       - name: Run the real-binary tests
         env:
           TRINITY_REQUIRE_OPENCODE_BIN: '1'
+          # The guard's own real-binary tests (abilityai/trinity-enterprise#1382)
+          # skip without OPENCODE_BIN (set above); the provider seed keeps their
+          # turns from fetching packages.
+          OPENCODE_SEED_NODE_MODULES: /opt/trinity/opencode/node_modules
         run: |
-          python -m pytest tests/unit/test_lilu257_opencode_runtime.py tests/unit/test_ent1387_opencode_real_binary.py -k "real_binary or ent1387" \
+          python -m pytest tests/unit/test_lilu257_opencode_runtime.py tests/unit/test_ent1387_opencode_real_binary.py \
+            tests/unit/test_ent1382_opencode_guard_liveness.py tests/unit/test_ent1382_opencode_unhooked_paths.py \
+            -k "real_binary or ent1387" \
             -rs --timeout=300 --junitxml=junit-opencode.xml
 
       - name: Fail if any real-binary test was skipped or none ran
