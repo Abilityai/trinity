@@ -46,11 +46,28 @@ def _is_git_repo(path: Path) -> bool:
     return (path / ".git").exists()
 
 
+# The agent directory is untrusted input and a tarball of a working tree carries
+# its own `.git`, whose config git would otherwise read while we run `ls-files`
+# in it. `core.fsmonitor` names a program git EXECUTES, so a planted config runs
+# code as whoever typed `trinity deploy`, before a single byte is uploaded
+# (external report, 2026-12-13). `safe.directory` is no defence — after
+# extraction the files are owned by the victim, so git already trusts the repo.
+# These overrides must precede the subcommand; `-c` outranks repo config,
+# including anything pulled in via `include.path`.
+UNTRUSTED_REPO_GIT_OPTS = [
+    "-c", "core.fsmonitor=false",      # the executed hook this report found
+    "-c", "core.hooksPath=/dev/null",  # ls-files runs none today; keep it that way
+    "-c", "protocol.file.allow=never",
+]
+
+
 def _git_ls_files(root: Path) -> list[str]:
     """Use git ls-files to get tracked + untracked (non-ignored) files."""
     try:
         result = subprocess.run(
-            ["git", "ls-files", "--cached", "--others", "--exclude-standard"],
+            # --no-pager: `pager.ls-files` is the same executed-config class.
+            ["git", "--no-pager", *UNTRUSTED_REPO_GIT_OPTS,
+             "ls-files", "--cached", "--others", "--exclude-standard"],
             cwd=root,
             capture_output=True,
             text=True,
