@@ -377,3 +377,39 @@ def test_no_reader_asks_the_key_table_about_a_grant(world, key_table):
     for read in COPIES.values():
         read(run)
     assert key_table.grants() == []
+
+
+# ---------------------------------------------------------------------------
+# An agent's key reading back its own dispatch (abilityai/trinity-enterprise#1844)
+# ---------------------------------------------------------------------------
+
+def test_a_grant_is_never_an_agents_key_reading_back_its_dispatch(world):
+    """The read-back opens a row that names the agent AND carries the key's
+    id. A grant is no key's id: a row that carries one never matches, a
+    principal whose key id is a grant gets no reach, and the fan-out batch's
+    WHERE drops a leg that carries one, even if the two strings were equal."""
+    import dependencies as dep
+
+    target = "gate1844-target"
+    db.register_agent_owner(target, W.OTHER)              # another owner's agent: the share tier
+    owner_id = db.get_user_by_username(W.OWNER)["id"]
+    key_id = db.create_agent_mcp_api_key(W.FIN, W.OWNER).id
+    mine = dict(source_agent_name=W.FIN, fan_out_id="fo_grant1844", source_user_id=owner_id)
+
+    by_key = db.get_execution(run_row(agent=target, fan_out_task_id="key", **{**mine, "source_mcp_key_id": key_id}))
+    by_grant = db.get_execution(run_row(agent=target, fan_out_task_id="grant", **mine))
+    assert by_grant.source_mcp_key_id == GRANT
+    assert dep.row_is_own_agents_dispatch(dep.OwnDispatchReach(W.FIN, key_id), by_key) is True, "the control"
+    assert dep.row_is_own_agents_dispatch(dep.OwnDispatchReach(W.FIN, GRANT), by_grant) is False
+
+    def principal(key):
+        return User(id=owner_id, username=W.OWNER, email=W.OWNER_EMAIL, role="creator",
+                    mcp_scope="agent", agent_name=W.FIN, mcp_key_id=key)
+    assert dep.own_dispatch_reach(principal(key_id), target, owner_id) == (W.FIN, key_id), "the control"
+    assert dep.own_dispatch_reach(principal(GRANT), target, owner_id) is None
+
+    def legs(key):
+        return [r["id"] for r in db.get_fan_out_executions(target, "fo_grant1844", source_user_id=-1,
+                                                             dispatched_with=(W.FIN, key))]
+    assert legs(key_id) == [by_key.id], "the control"
+    assert legs(GRANT) == []
