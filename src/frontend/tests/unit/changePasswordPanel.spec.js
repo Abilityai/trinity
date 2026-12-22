@@ -11,6 +11,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import axios from 'axios'
 import ChangePasswordPanel from '../../src/components/settings/ChangePasswordPanel.vue'
 import { useAuthStore } from '../../src/stores/auth'
+import { useEnterpriseStore } from '../../src/stores/enterprise'
 
 const GOOD = 'New-Passw0rd-xyz!'
 
@@ -146,5 +147,40 @@ describe('ChangePasswordPanel', () => {
     const note = wrapper.get('[data-testid="api-keys-active"]')
     expect(note.text()).toContain('1 API key you created still works')
     expect(note.findComponent(RouterLinkStub).props('to')).toBe('/settings?tab=mcp-keys')
+  })
+
+  describe('sign-ins from apps (trinity-enterprise#1753)', () => {
+    const PLAIN = 'Also revoke the MCP API keys I created.'
+    const BOTH = 'Also revoke the MCP API keys I created and disconnect the apps I signed in to.'
+
+    async function change(features, answer) {
+      useEnterpriseStore()._setFeaturesForTest(features)
+      vi.spyOn(axios, 'put').mockResolvedValue({
+        data: { access_token: 't', other_sessions_signed_out: true, admin_env_stale: false, ...answer },
+      })
+      const wrapper = mount(ChangePasswordPanel)
+      await fill(wrapper, 'Old-Passw0rd-xyz!', GOOD)
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      return wrapper
+    }
+
+    it('names the apps only where people can sign in from one', async () => {
+      useEnterpriseStore()._setFeaturesForTest([])
+      expect(mount(ChangePasswordPanel).text()).toContain(PLAIN)
+      useEnterpriseStore()._setFeaturesForTest(['mcp_sign_in'])
+      expect(mount(ChangePasswordPanel).text()).toContain(BOTH)
+    })
+
+    it('says how many still work', async () => {
+      const wrapper = await change(['mcp_sign_in'], { apps_connected: 2 })
+      expect(wrapper.get('[data-testid="apps-connected"]').text()).toBe(
+        '2 app connection(s) still work. To disconnect, remove Trinity in the app or ask your administrator.')
+    })
+
+    it.each([[0], [null], [undefined]])('says nothing for %s', async (apps_connected) => {
+      const wrapper = await change(['mcp_sign_in'], { apps_connected })
+      expect(wrapper.find('[data-testid="apps-connected"]').exists()).toBe(false)
+    })
   })
 })

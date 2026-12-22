@@ -1856,6 +1856,9 @@ Example:
             </div>
           </div>
 
+          <!-- trinity-enterprise#1753: a second MCP address, for claude.ai -->
+          <ClaudeAddressPanel v-if="activeTab === 'mcp-keys' && isAdmin && enterpriseStore.isEntitled('mcp_sign_in')" />
+
           <!-- GitHub Templates Section (TMPL-001) -->
           <div v-if="activeTab === 'agents'" class="bg-white dark:bg-gray-800 shadow dark:shadow-gray-900 rounded-lg">
             <div class="px-6 py-4 border-b border-gray-200 dark:border-gray-700">
@@ -2388,6 +2391,7 @@ import OpenCodeProviderPanel from '../components/settings/OpenCodeProviderPanel.
 import DefaultRuntimePanel from '../components/settings/DefaultRuntimePanel.vue'
 import UserGitHubPatPanel from '../components/settings/UserGitHubPatPanel.vue'
 import ChangePasswordPanel from '../components/settings/ChangePasswordPanel.vue'
+import ClaudeAddressPanel from '../components/settings/ClaudeAddressPanel.vue'
 import PrivateAccessPanel from '../components/privateAccess/PrivateAccessPanel.vue'
 import AgentPermissionsMatrix from '../components/AgentPermissionsMatrix.vue'
 import SkillSourcesPanel from '../components/SkillSourcesPanel.vue'

@@ -49,7 +49,7 @@
           data-testid="revoke-api-keys"
         />
         <span>
-          Also revoke the MCP API keys I created.
+          {{ revokeLabel }}
           <span class="block text-gray-500 dark:text-gray-400">
             Keys are not signed out by a password change. Your agents' own keys are not affected.
           </span>
@@ -90,6 +90,13 @@
         <router-link to="/settings?tab=mcp-keys" class="underline">Settings → MCP Keys</router-link>.
       </p>
       <p
+        v-if="done && done.apps_connected"
+        class="text-sm text-status-warning-700 dark:text-status-warning-400"
+        data-testid="apps-connected"
+      >
+        {{ done.apps_connected }} app connection(s) still work. To disconnect, remove Trinity in the app or ask your administrator.
+      </p>
+      <p
         v-if="done && !done.other_sessions_signed_out"
         class="text-sm text-status-warning-700 dark:text-status-warning-400"
         data-testid="sessions-not-signed-out"
@@ -117,10 +124,12 @@ import BaseCard from '../base/BaseCard.vue'
 import BaseInput from '../base/BaseInput.vue'
 import InlineError from '../InlineError.vue'
 import { useAuthStore } from '../../stores/auth'
+import { useEnterpriseStore } from '../../stores/enterprise'
 
 const MIN_LENGTH = 12
 
 const auth = useAuthStore()
+const enterprise = useEnterpriseStore()
 const current = ref('')
 const next = ref('')
 const confirm = ref('')
@@ -130,6 +139,12 @@ const formError = ref('')
 const serverErrors = reactive({ current: '', next: '' })
 // The last successful change's response; null until one lands.
 const done = ref(null)
+
+// The same choice ends the person's sign-ins from apps, where there can be any
+// (trinity-enterprise#1753).
+const revokeLabel = computed(() => enterprise.isEntitled('mcp_sign_in')
+  ? 'Also revoke the MCP API keys I created and disconnect the apps I signed in to.'
+  : 'Also revoke the MCP API keys I created.')
 
 const fieldErrors = computed(() => ({
   current: serverErrors.current,
