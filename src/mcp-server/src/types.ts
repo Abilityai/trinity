@@ -142,6 +142,14 @@ export interface McpAuthContext extends Record<string, unknown> {
   // #2392: X-Trinity-Execution-Id of THIS request (turn id or "manual"); wins over an agent-supplied execution_id.
   executionId?: string;
 
+  // --- abilityai/trinity-enterprise#1859: the core tool list ---------------
+  /** "core" when the backend's key check says this agent key gets the core list and the finder. */
+  toolList?: "core";
+  /** The agent's denied Trinity tools, bare names, from the backend's key check (`*` = all). */
+  deniedTools?: string[];
+  /** The same, as the agent's container enforces them (the agent server's header). */
+  agentDeniedTools?: string[];
+
   // --- #848 inline email auth (anonymous scope only) ---------------------
   // Mutated IN PLACE by verify_login. FastMCP hands every tool the same auth
   // object by reference, so an in-place upgrade is observed by all subsequent
@@ -610,7 +618,7 @@ export interface SubscriptionWithAgents extends Subscription {
 
 export interface AgentAuthStatus {
   agent_name: string;
-  auth_mode: "subscription" | "api_key" | "not_configured";
+  auth_mode: "subscription" | "managed" | "api_key" | "not_configured";
   subscription_name?: string;
   subscription_id?: string;
   has_api_key: boolean;
