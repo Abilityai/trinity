@@ -123,7 +123,9 @@ class ActivityService:
             activity_id=activity_id,
             activity_type=activity_type.value,
             activity_state="started",
-            details=details
+            details=details,
+            related_execution_id=related_execution_id,
+            triggered_by=triggered_by,
         )
 
         # Notify subscribers
@@ -179,6 +181,8 @@ class ActivityService:
                 activity_type=activity["activity_type"],
                 activity_state=status,
                 details=details,
+                related_execution_id=activity.get("related_execution_id"),
+                triggered_by=activity.get("triggered_by"),
             )
 
             # Notify subscribers
@@ -421,6 +425,8 @@ class ActivityService:
         activity_type: str,
         activity_state: str,
         details: Optional[Dict] = None,
+        related_execution_id: Optional[str] = None,
+        triggered_by: Optional[str] = None,
     ):
         """Broadcast the activity as a trigger (trinity-enterprise#1856).
 
@@ -429,11 +435,22 @@ class ActivityService:
         ``details`` keys and makes the ``action`` label from the type and the
         state; the prompt, the answer, the error text and every other field of
         the run stay on the activity row, which the HTTP routes read by tier.
+
+        ``related_execution_id`` and ``triggered_by`` are the row's own. They go
+        on the start and on the end event, so a listener that sees only one of
+        them still has the id to read the run by, and ``thin_event`` can tell a
+        run whose id must not be sent (one a public link started).
         """
         if not self.websocket_manager:
             return
 
         from services.event_bus import thin_event
+
+        sent_details = dict(details or {})
+        if related_execution_id and not sent_details.get("related_execution_id"):
+            sent_details["related_execution_id"] = related_execution_id
+        if triggered_by and not sent_details.get("triggered_by"):
+            sent_details["triggered_by"] = triggered_by
 
         event = thin_event({
             "type": "agent_activity",
@@ -442,7 +459,7 @@ class ActivityService:
             "activity_type": activity_type,
             "activity_state": activity_state,
             "timestamp": utc_now_iso(),
-            "details": details or {},
+            "details": sent_details,
         })
 
         # Broadcast to main WebSocket manager (UI)

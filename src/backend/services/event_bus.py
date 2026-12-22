@@ -80,9 +80,12 @@ def _deserialize(fields: Dict[str, str]) -> Dict[str, Any]:
     if not raw:
         return {}
     try:
-        return json.loads(raw)
+        value = json.loads(raw)
     except (json.JSONDecodeError, TypeError):
         return {"raw": raw}
+    # `publish` stores a JSON object. Any other JSON value is not an event and
+    # nothing of it is delivered, so the cut and the filters always read a dict.
+    return value if isinstance(value, dict) else {}
 
 
 @dataclass
@@ -247,12 +250,21 @@ ACTIVITY_DETAIL_KEYS = (
 # Events kept to these keys, plus ``action`` when it is a word (below).
 _WORD_ACTION_EVENT_KEYS = {
     "agent_collaboration": ("type", "source_agent", "target_agent", "timestamp"),
-    "watchdog_recovery": ("type", "agent_name", "execution_id", "timestamp"),
+    "watchdog_recovery": ("type", "agent_name", "timestamp"),
 }
 # ``action`` on those two is a word the code chose (``chat``, ``parallel_task``,
 # ``orphan_recovered``): lower-case letters and underscores. A sentence does not
 # match, so text cannot ride in that field.
 _ACTION_WORD = re.compile(r"[a-z_]{1,40}")
+
+# The id of a run a public link started is not an identifier like the others.
+# An open link has no visitor identity, so its own routes (status, live
+# transcript, stop) answer for "the link plus the id of a public turn" with no
+# sign-in: there the id is the visitor's key to the answer. Such a run's events
+# say that it started and ended and do not carry the id; the owner reads the run
+# from the agent's executions.
+_ID_IS_A_KEY_FOR = frozenset({"public"})
+_EXECUTION_ID_KEYS = ("execution_id", "related_execution_id")
 # Kept to the agent's name: who an agent was shared with is the owner's to read.
 _SHARE_EVENTS = frozenset({"agent_shared", "agent_unshared"})
 _SHARE_DATA_KEYS = ("name", "agent_name")
@@ -271,8 +283,10 @@ _STARTED_ACTION_LABELS = {
 def activity_action_label(activity_type: Any, activity_state: Any) -> str:
     """The ``action`` line of an ``agent_activity`` event: made from the type and
     the state, never from the turn."""
-    kind = activity_type if isinstance(activity_type, str) else "activity"
-    if activity_state == "started":
+    kind = getattr(activity_type, "value", activity_type)  # an enum member, or its value
+    if not isinstance(kind, str):
+        kind = "activity"
+    if getattr(activity_state, "value", activity_state) == "started":
         return _STARTED_ACTION_LABELS.get(kind, f"Activity: {kind}")
     return f"Completed: {kind}"
 
@@ -291,6 +305,9 @@ def thin_event(payload: Any) -> Any:
             {key: details[key] for key in ACTIVITY_DETAIL_KEYS if key in details}
             if isinstance(details, dict) else {}
         )
+        if thin["details"].get("triggered_by") in _ID_IS_A_KEY_FOR:
+            for key in _EXECUTION_ID_KEYS:
+                thin["details"].pop(key, None)
     elif kind in _WORD_ACTION_EVENT_KEYS:
         thin = {key: payload[key] for key in _WORD_ACTION_EVENT_KEYS[kind] if key in payload}
         action = payload.get("action")
@@ -441,7 +458,9 @@ class EventBus:
             payload = {"value": payload}
 
         # trinity-enterprise#1856: a turn event enters the stream as a trigger.
-        payload = thin_event(payload)
+        # A control event is for the workers, never for a client: it passes whole.
+        if scope != SCOPE_CONTROL:
+            payload = thin_event(payload)
 
         # Infer agent_name from payload if not provided — matches the legacy
         # FilteredWebSocketManager heuristic.
@@ -879,14 +898,15 @@ class StreamDispatcher:
                     await self._fanout(entry_id, fields)
 
     async def _fanout(self, entry_id: str, fields: Dict[str, str]) -> None:
-        # trinity-enterprise#1856: cut again on the way out. This worker did not
-        # necessarily write the entry.
-        payload = thin_event(_deserialize({"data": fields.get("payload", "")}))
+        payload = _deserialize({"data": fields.get("payload", "")})
         scope = fields.get("scope", SCOPE_ALL)
         if scope == SCOPE_CONTROL:
             # trinity-enterprise#863: for this worker, never for a client.
             self._handle_control(payload)
             return
+        # trinity-enterprise#1856: cut again on the way out. This worker did not
+        # necessarily write the entry.
+        payload = thin_event(payload)
         agent_name = fields.get("agent_name") or None
         # ent#467: derived ONCE per event, not per client — the walk is the
         # same for everyone and this loop is the hot path.

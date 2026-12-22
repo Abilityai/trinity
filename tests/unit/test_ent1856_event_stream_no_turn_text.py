@@ -329,7 +329,11 @@ async def test_the_owner_tier_gets_the_same_trigger_with_the_id_to_refetch(fleet
         _assert_thin(received)
         assert [p["details"]["execution_id"] for p in (received[0], received[2])] == [
             "exec-done", "exec-failed"]
-        assert received[0]["details"]["triggered_by"] == "user"
+        # Every event carries the id, also the one that says the run ended: a
+        # listener that asked only for ended runs has nothing else to read by.
+        assert [p["details"]["related_execution_id"] for p in received] == [
+            "exec-done", "exec-done", "exec-failed", "exec-failed"]
+        assert [p["details"]["triggered_by"] for p in received] == ["user"] * 4
 
 
 def _person(user_id: int, username: str, email: str, role: str = "creator") -> User:
@@ -476,8 +480,13 @@ async def test_the_activity_service_hands_the_managers_a_trigger(fleet):
     for sent in (ws.sent, ws_events.sent):
         assert [p["activity_state"] for p in sent] == ["started", "failed"]
         _assert_thin(sent)
-        assert sent[0]["details"] == {"source_agent": CALLER, "target_agent": TARGET,
-                                      "execution_id": "exec-collab"}
+        assert sent[0]["details"] == {
+            "source_agent": CALLER, "target_agent": TARGET, "execution_id": "exec-collab",
+            "related_execution_id": "exec-collab", "triggered_by": "agent"}
+        # The end event carries the row's own id and trigger, whatever the caller passed.
+        assert sent[1]["details"] == {
+            "execution_id": "exec-collab", "related_execution_id": "exec-collab",
+            "triggered_by": "agent"}
         assert sent[0]["action"] == "Agent collaboration"
         assert "error" not in sent[1]
 
@@ -689,13 +698,14 @@ WATCHDOG_ACTIONS = ("orphan_recovered", "auto_terminated", "result_recovered")
 
 
 @pytest.mark.parametrize("action", WATCHDOG_ACTIONS)
-def test_a_watchdog_event_keeps_its_ids_and_its_action_word(action):
+def test_a_watchdog_event_keeps_the_agent_and_its_action_word(action):
+    """Not the error text, and not the run's id: for a run a public link started
+    the id is what the open link's own routes answer for."""
     thin = event_bus_mod.thin_event({
         "type": "watchdog_recovery", "agent_name": TARGET, "execution_id": "exec-w",
         "action": action, "reason": f"{ERROR}. Cleanup: timed out",
         "timestamp": "2026-12-22T10:00:00Z", "_eid": "4-0"})
-    assert thin == {"type": "watchdog_recovery", "agent_name": TARGET,
-                    "execution_id": "exec-w", "action": action,
+    assert thin == {"type": "watchdog_recovery", "agent_name": TARGET, "action": action,
                     "timestamp": "2026-12-22T10:00:00Z", "_eid": "4-0"}
 
 
@@ -726,9 +736,9 @@ async def test_the_watchdog_does_not_send_the_error_text(monkeypatch):
         "auto_terminated", TARGET, "exec-w", f"{ERROR}. Cleanup: timed out")
 
     (sent,) = recorder.sent
-    assert WORD not in json.dumps(sent)
-    assert set(sent) == {"type", "agent_name", "execution_id", "action", "timestamp"}
-    assert (sent["execution_id"], sent["action"]) == ("exec-w", "auto_terminated")
+    assert WORD not in json.dumps(sent) and "exec-w" not in json.dumps(sent)
+    assert set(sent) == {"type", "agent_name", "action", "timestamp"}
+    assert (sent["agent_name"], sent["action"]) == (TARGET, "auto_terminated")
 
 
 @pytest.mark.asyncio
@@ -748,9 +758,9 @@ async def test_a_stored_watchdog_event_reaches_a_shared_person_without_the_error
 
     received = _received(slot)
     assert len(received) == 2  # once live, once replayed
-    assert WORD not in json.dumps(received)
+    assert WORD not in json.dumps(received) and "exec-w" not in json.dumps(received)
     for payload in received:
-        assert payload["execution_id"] == "exec-w" and "reason" not in payload
+        assert set(payload) == {"type", "agent_name", "action", "_eid"}
 
 
 # ---------------------------------------------------------------------------
@@ -826,3 +836,199 @@ async def test_a_share_event_with_an_email_reaches_no_client_with_it(fleet):
             received = _received(slot)
             assert [p["event"] for p in received] == ["agent_shared", "agent_unshared"]
             assert [p["data"] for p in received] == [{"name": TARGET}] * 2
+
+
+# ---------------------------------------------------------------------------
+# A caller who may not see the agent: nothing, as before
+# ---------------------------------------------------------------------------
+
+OUTSIDER, OUTSIDER_EMAIL, OUTSIDER_AGENT = (
+    "stream-outsider", "stream-outsider@example.test", "s-outsider-agent")
+
+NO_ACCESS = {
+    "another person's /ws tab": lambda: _ws_slot(OUTSIDER),
+    "another person's user key on /ws/events": lambda: _events_slot(OUTSIDER, OUTSIDER_EMAIL),
+    "an agent's key with no permission to the target": (
+        lambda: _events_slot(OUTSIDER, OUTSIDER_EMAIL, agent=OUTSIDER_AGENT)),
+    "a /ws slot with an empty roster": (
+        lambda: _ClientSlot(ws=object(), scope=SCOPE_ALL, send_func=_send)),
+    "a /ws/events slot with an empty roster": (
+        lambda: _ClientSlot(ws=object(), scope=SCOPE_SCOPED, send_func=_send)),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("who", sorted(NO_ACCESS))
+async def test_a_caller_who_may_not_see_the_agent_receives_nothing(fleet, who):
+    """The cut narrows what an event carries. Who receives it is unchanged:
+    live and replayed, a caller outside the agent's reach gets no event."""
+    seed_user(4, OUTSIDER, role="creator")
+    _run("UPDATE users SET email = :e WHERE id = 4", e=OUTSIDER_EMAIL)
+    seed_agent(OUTSIDER_AGENT, owner_id=4)
+
+    async with _Wire() as wire:
+        slot = NO_ACCESS[who]()
+        assert TARGET not in slot.accessible_agents
+        wire.dispatcher._clients = {"listener": slot}
+        cursor = wire.stream.put({"type": "agent_started", "name": "elsewhere"},
+                                 slot.scope, "elsewhere")
+        wire._delivered = 1
+
+        await wire.owners_turns()
+        await wire.deliver()
+        assert len(wire.stream.entries) > 1  # the events were published
+        assert _received(slot) == []
+
+        await wire.dispatcher._catchup("listener", slot, cursor)
+        assert _received(slot) == []
+
+
+
+# ---------------------------------------------------------------------------
+# A run a public link started: the event does not carry its id
+# ---------------------------------------------------------------------------
+#
+# An open public link has no visitor identity. Its own routes (status, live
+# transcript, stop) answer for the link plus the id of a public turn, with no
+# sign-in. So that id is the visitor's key to the answer, and a listener who
+# holds the link's address must not get it from the stream.
+
+PUBLIC_RUN = "exec-of-a-visitor"
+ANYONE = {**BELOW_OWNER, **OWNER_TIER}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trigger_in_details", [True, False],
+                         ids=["the details name the trigger", "only the row names it"])
+@pytest.mark.parametrize("who", sorted(ANYONE))
+async def test_a_public_links_run_is_seen_and_its_id_is_not(fleet, who, trigger_in_details):
+    async with _Wire() as wire:
+        slot = ANYONE[who]()
+        wire.dispatcher._clients = {"listener": slot}
+
+        details = {"message_preview": PROMPT[:100], "execution_id": PUBLIC_RUN}
+        if trigger_in_details:
+            details["triggered_by"] = "public"
+        activity = await wire.service.track_activity(
+            agent_name=TARGET, activity_type=ActivityType.CHAT_START, user_id=None,
+            triggered_by="public", related_execution_id=PUBLIC_RUN, details=details)
+        await wire.service.complete_activity(
+            activity, ActivityState.COMPLETED, details={"response_preview": ANSWER[:200]})
+        await wire.deliver()
+
+        received = _received(slot)
+        assert [(p["activity_id"], p["activity_state"]) for p in received] == [
+            (activity, "started"), (activity, "completed")]
+        _assert_thin(received)
+        assert PUBLIC_RUN not in json.dumps(received)
+        assert [p["details"] for p in received] == [{"triggered_by": "public"}] * 2
+        # ...and it is not at rest in the stream either.
+        assert PUBLIC_RUN not in json.dumps(wire.stream.entries)
+
+
+@pytest.mark.asyncio
+async def test_a_stored_public_run_event_is_delivered_without_the_id(fleet):
+    """Stored before the upgrade, or by a worker not upgraded yet: live and replayed."""
+    slot = _ws_slot(HOLDER)
+    stream = _Stream()
+    cursor = stream.put({"type": "agent_started", "name": TARGET}, SCOPE_ALL)
+    rich = {"type": "agent_activity", "agent_name": TARGET, "activity_id": "a-1",
+            "activity_type": "chat_start", "activity_state": "started",
+            "details": {"execution_id": PUBLIC_RUN, "related_execution_id": PUBLIC_RUN,
+                        "triggered_by": "public", "message_preview": PROMPT[:100]}}
+    live_id = stream.put(rich, SCOPE_ALL, TARGET)
+    dispatcher = StreamDispatcher()
+    dispatcher._redis = stream
+    dispatcher._clients = {"listener": slot}
+
+    await dispatcher._fanout(live_id, stream.entries[1][1])
+    await dispatcher._catchup("listener", slot, cursor)
+
+    received = _received(slot)
+    assert len(received) == 2  # once live, once replayed
+    assert PUBLIC_RUN not in json.dumps(received)
+    assert [p["details"] for p in received] == [{"triggered_by": "public"}] * 2
+
+
+def test_only_a_public_links_run_loses_its_id():
+    """Every other trigger keeps the id: its routes ask who the caller is."""
+    def details_for(trigger):
+        return event_bus_mod.thin_event({
+            "type": "agent_activity", "agent_name": TARGET, "activity_type": "chat_start",
+            "activity_state": "started",
+            "details": {"execution_id": "e-1", "related_execution_id": "e-1",
+                        "triggered_by": trigger}})["details"]
+
+    assert details_for("public") == {"triggered_by": "public"}
+    for trigger in ("user", "schedule", "agent", "manual", "mcp", "webhook", "a2a", None):
+        assert details_for(trigger) == {
+            "execution_id": "e-1", "related_execution_id": "e-1", "triggered_by": trigger}
+
+
+# ---------------------------------------------------------------------------
+# Review rows: control events, enum members, entries that are not events
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_control_event_passes_whole_in_and_out():
+    """A control event is for the workers, never for a client. One whose kind
+    is a name the cut knows must still reach the worker's handler with every key."""
+    control = {"type": "agent_shared", "recheck": "user", "username": "someone",
+               "data": {"name": TARGET, "shared_with": OTHER_EMAIL}}
+    stream = _Stream()
+    bus = EventBus()
+    bus._redis = stream
+    await bus.start()
+    try:
+        await bus.publish(dict(control), scope=event_bus_mod.SCOPE_CONTROL)
+        await asyncio.wait_for(bus._outbound.join(), timeout=2.0)
+    finally:
+        await bus.stop()
+    ((entry_id, fields),) = stream.entries
+    assert json.loads(fields["payload"]) == control
+
+    handled = []
+    dispatcher = StreamDispatcher()
+    dispatcher._redis = stream
+    dispatcher.set_control_handler(handled.append)
+    slot = _ClientSlot(ws=object(), scope=SCOPE_ALL, send_func=_send, is_admin=True)
+    dispatcher._clients = {"an admin": slot}
+    await dispatcher._fanout(entry_id, fields)
+    assert handled == [control]
+    assert _received(slot) == []  # and no client got it
+
+
+def test_the_label_reads_an_enum_member_as_its_value():
+    assert event_bus_mod.activity_action_label(
+        ActivityType.CHAT_START, ActivityState.STARTED) == "Processing chat"
+    assert event_bus_mod.activity_action_label(
+        ActivityType.CHAT_START, ActivityState.COMPLETED) == "Completed: chat_start"
+    assert event_bus_mod.activity_action_label(None, "started") == "Activity: activity"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [
+    json.dumps([["type", "agent_activity"], ["agent_name", TARGET],
+                ["details", {"message_preview": PROMPT[:100]}]]),
+    json.dumps(PROMPT[:100]),
+    json.dumps(7),
+], ids=["a list of pairs", "a string", "a number"])
+async def test_an_entry_that_is_not_a_json_object_delivers_nothing_of_itself(fleet, stored):
+    """`publish` always stores an object. Anything else in the stream is not an
+    event: no client gets its content, live or replayed, and delivery goes on."""
+    slot = _ws_slot(ADMIN)
+    stream = _Stream()
+    cursor = stream.put({"type": "agent_started", "name": TARGET}, SCOPE_ALL)
+    stream.entries.append(("2-0", {"payload": stored, "scope": SCOPE_ALL, "agent_name": TARGET}))
+    dispatcher = StreamDispatcher()
+    dispatcher._redis = stream
+    dispatcher._clients = {"listener": slot}
+
+    await dispatcher._fanout("2-0", stream.entries[1][1])
+    await dispatcher._catchup("listener", slot, cursor)
+
+    received = _received(slot)
+    assert WORD not in json.dumps(received)
+    assert received == [{"_eid": "2-0"}] * 2
+

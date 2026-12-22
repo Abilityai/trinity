@@ -519,6 +519,9 @@ def _resolve_payload(node, assigns, depth=0):
         return node
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "dumps":
         return _resolve_payload(node.args[0] if node.args else None, assigns, depth + 1)
+    # `event = thin_event({...})` (trinity-enterprise#1856): the dict is the argument.
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "thin_event":
+        return _resolve_payload(node.args[0] if node.args else None, assigns, depth + 1)
     if isinstance(node, ast.Name):
         return _resolve_payload(assigns.get(node.id), assigns, depth + 1)
     return None
@@ -699,6 +702,11 @@ def test_the_guard_actually_finds_the_broadcast_sites():
     events = {event for _, event, _, _, _ in payloads}
     for expected in ("agent_activity", "agent_created", "operator_queue_new", "agent_shared"):
         assert expected in events, f"{expected} is no longer discovered"
+    # The main `agent_activity` producer builds its payload as `thin_event({...})`
+    # (trinity-enterprise#1856): the census must still read that dict.
+    assert any(rel.endswith("activity_service.py") and event == "agent_activity"
+               for rel, event, _, _, _ in payloads), (
+        "the activity service's event is no longer discovered")
     # The classifier must still PROVE most sites: if a refactor made every
     # value "unknown", the review table would be asked to vouch for all of them.
     proven = [p for p in payloads if p[2] == "required"]
