@@ -30,6 +30,7 @@ from services.agent_auth import derive_agent_token, merge_auth_headers
 from services.settings_service import get_anthropic_api_key, get_github_pat, get_agent_full_capabilities, settings_service
 from utils.helpers import sanitize_agent_name
 from services import tool_access_profiles
+from services.agent_service import folder_volumes  # #1669
 from services import model_source_provider  # trinity-enterprise#1597
 
 logger = logging.getLogger(__name__)
@@ -456,32 +457,60 @@ def viewer_own_rows(current_user: User) -> tuple:
     roster, a metadata gap) is therefore narrowed, never shown in full — the
     failure direction is "too few rows", not "everyone's rows".
 
-    * `(None, None)` — no narrowing: an admin person, and agent/system/ops/
-      connector keys — except an agent key acting in a shared person's turn,
-      which reads `(that person, [])` (ent#926, `acting_turn_user_id`).
+    * `(None, None)` — no narrowing: an admin person, and the system, ops and
+      connector keys.
     * `(uid, [owned names])` — narrow every agent except those the caller owns.
+      An AGENT's key reads this way too (trinity-enterprise#1844): its owner's
+      rows, in full on its own agent and on the agents in its reach that its
+      owner is the RECORDED owner of — never by the owner's admin role, and
+      never the system agent. In a shared person's turn it reads
+      `(that person, [])` instead (ent#926, `acting_turn_user_id`).
     * `(uid, [])` — narrow on EVERY agent: a principal this module does not list
       as a key (fails closed, like `viewer_principal_kind`'s "other").
 
     `uid` is `NO_ROWS_USER_ID` when the principal has no usable id, which
     matches no row — a missing id never reads as "no filter"."""
     from dependencies import (
-        NO_ROWS_USER_ID, acting_turn_user_id, is_fleet_admin, viewer_principal_kind,
+        NO_ROWS_USER_ID, acting_turn_user_id, agent_principal_name, is_fleet_admin,
+        viewer_principal_kind,
     )
 
     kind = viewer_principal_kind(current_user)
+    key_agent = None
     if kind == "key":
         # ent#926: an agent's key in a shared person's turn reads that person's
         # rows on every agent; none is exempt (the key owner's agents are not theirs).
         acting = acting_turn_user_id(current_user)
-        return (None, None) if acting is None else (acting, [])
+        if acting is not None:
+            return acting, []
+        key_agent = agent_principal_name(current_user)
+        if key_agent is None:
+            return None, None      # the system, ops and connector keys name no agent
     uid = getattr(current_user, "id", None)
     uid = uid if isinstance(uid, int) and not isinstance(uid, bool) and uid > 0 else NO_ROWS_USER_ID
     if kind == "other":
         return uid, []
     if is_fleet_admin(current_user):
         return None, None
-    owned = [a["name"] for a in get_accessible_agents(current_user) if a.get("is_owner")]
+    # `is_owner` is `owner_username` equality (`get_accessible_agents`), so an
+    # agent key's exemptions are the agents its owner is the recorded owner of.
+    # The system agent is an admin's by record and is never one of them.
+    if key_agent:
+        # An agent key's reach comes from the database, so this is the one
+        # roster read on its fleet lists. One that fails is the lower tier:
+        # exempt only on its own agent, never the full view, never a 500.
+        try:
+            roster = get_accessible_agents(current_user)
+        except Exception:  # noqa: BLE001 — fail closed: the owner's rows only
+            logger.warning("[ent#1844] roster read failed; an agent key's fleet read is narrowed "
+                           "to its own agent", exc_info=True)
+            roster = []
+    else:
+        roster = get_accessible_agents(current_user)
+    owned = [a["name"] for a in roster
+             if a.get("is_owner") and not (key_agent and a.get("is_system"))]
+    if key_agent and key_agent not in owned:
+        owned.append(key_agent)    # its own agent, whatever the roster missed
     return uid, owned
 
 
@@ -793,10 +822,10 @@ async def check_shared_folder_mounts_match(container, agent_name: str, *, strict
     if config.consume_enabled:
         for source_agent, mode in consumed_shared_folders(agent_name):
             mount_path = db.get_shared_mount_path(source_agent)
-            source_volume = db.get_shared_volume_name(source_agent)
             # Check if volume exists (async to avoid blocking)
             try:
-                await volume_get(source_volume)
+                await volume_get(await folder_volumes.folder_volume(
+                    source_agent, folder_volumes.SHARED, db_ops=db))
             except docker.errors.NotFound:
                 continue  # Volume doesn't exist yet, OK to skip
             except Exception:
@@ -1014,6 +1043,33 @@ def check_agent_name_env_matches(container, agent_name: str) -> bool:
         return True
     env_name = env_dict.get("AGENT_NAME")
     return (env_name is None or env_name == agent_name) and (label is None or label == agent_name)
+
+
+def check_opencode_provider_env_matches(container) -> bool:
+    """trinity-enterprise#1388: an OpenCode container carries the platform's
+    current OpenRouter key and default provider address. ``False`` (→ recreate)
+    when either differs from what ``apply_opencode_provider_env`` would write
+    now, a removed setting included.
+
+    The two names reach a container only when it is created or recreated, so
+    without this a stop and start after a save brought the old values back.
+    Any other runtime matches: its env never carries these names. Unreadable
+    attrs or settings match, never a 500 on the start path.
+    """
+    try:
+        config = container.attrs.get("Config", {}) or {}
+        env_list = config.get("Env", []) or []
+        env_dict = {e.split("=", 1)[0]: e.split("=", 1)[1] for e in env_list if "=" in e}
+        runtime = env_dict.get("AGENT_RUNTIME") or (config.get("Labels") or {}).get("trinity.agent-runtime")
+        if (runtime or "").strip().lower() != "opencode":
+            return True
+        # Imported here: tests that load this module beside a stand-in settings
+        # module must not need the two names.
+        from services.settings_service import OPENCODE_PROVIDER_ENV_KEYS, get_opencode_provider_env
+        expected = get_opencode_provider_env()
+    except Exception:  # noqa: BLE001 — attrs absent or shaped differently, settings unreadable
+        return True
+    return all(env_dict.get(key) == expected.get(key) for key in OPENCODE_PROVIDER_ENV_KEYS)
 
 
 def check_agent_mcp_key_matches(container, agent_name: str) -> bool:

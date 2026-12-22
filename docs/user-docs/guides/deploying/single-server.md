@@ -379,7 +379,7 @@ Because the install recorded `do-marketplace` as its provenance, the first-run s
 
 The step describes only what the instance *advertises* (the configured Public URL); nothing inspects a certificate or opens a socket. Skipping it is remembered per browser; re-open the sequence any time from **Settings → General → Re-run setup** or by adding `?onboarding=1` to the Dashboard URL. Provenance itself is recorded once at first boot and cannot be edited afterwards — the marker in `.env` is never re-read, and the API refuses to write or clear it — so the step never appears on an install that was not provisioned this way.
 
-Connect a Claude credential, an OpenRouter key or a local model in the **Connect a model** step (the one required step; all are also under **Settings → Integrations**), then create your first agent — the two seeded agents (the Company Brain and a Chief of Staff) are created for you right after setup.
+Connect a Claude credential, an OpenRouter key or a local model in the **Connect a model** step (the one required step; **Settings → General → Re-run setup** brings it back for any of the three. A Claude credential can also be added under **Settings → Integrations**; for OpenRouter or a local model, a key or address saved there does not finish setup, because the default runtime under **Settings → Agents** must also be OpenCode), then create your first agent — the two seeded agents (the Company Brain and a Chief of Staff) are created for you right after setup.
 
 ### Managing the Droplet
 
