@@ -12316,6 +12316,16 @@
       "description": "Mounted Schedules tab: disabling or deleting a schedule another person created asks first and names its creator (\"another person\" when the read names nobody); enabling and the owner's own schedules do not ask; a share holder switches their own schedule through the update route; the Edit form sends enabled only when it changed; the webhook panel says the webhook is off while the schedule is."
     },
     {
+      "file": "unit/test_nightly_base_once_per_seed.py",
+      "feature": "backend-unit-nightly",
+      "added": "2026-12-19",
+      "categories": [
+        "unit",
+        "ci"
+      ],
+      "description": "The unit nightly runs dev's base suite once per seed in its own job that never touches PR code or a cache; each base run is trusted only if its bytes match the digest that job reported; each PR leg runs one suite and is diffed against the union of the verified base runs; with a base run lost a clean verdict stands and a regression is left unverified; a digest mismatch fails the verdict job after its upload."
+    },
+    {
       "file": "unit/test_2998_dependabot_python_minor.py",
       "feature": "#2998",
       "added": "2026-12-19",
