@@ -62,6 +62,7 @@ request → entry point
   ├─ approvers = role_addressing.resolve(agent, role)   none → 422 role_unassigned
   │      role:<id> (trinity-enterprise#848) → resolve_role_id: the assignments provider only,
   │      no owner fallback; no provider / nobody → 422 role_unassigned naming the role's label
+  │      (the sentence depends on who asks: `_unassigned_message`, see the refusals table)
   │      kept only if they can open the agent (`_can_open`, trinity-enterprise#881): a platform
   │      account → can_user_access_agent (owner, shared, admin); an email with no account → shared
   │      with it. A deactivated account opens nothing; the client block stops an email with no
@@ -317,7 +318,7 @@ All responses go through the app handler `error_handlers.skill_gate_error` (`src
 | …on a paid door | `GATE_HELD` / `GATE_REFUSED` | Both paid doors run `services/paid_turn_service.run_paid_turn`, which returns these outcomes. Nothing ran and nothing is charged; the claim is released with `fail()` (a completed-unsettled claim would make a retry try to settle). The x402 door answers 202 or the refusal; the paid A2A door renders the same `input-required` / `rejected` task, with x402 "verified, nothing charged" metadata (`services/a2a_payment_gate.py::_OUTCOME_RENDER`). |
 | Gate map unreadable | 503 `gate_unavailable` | nothing dispatched |
 | Approval could not be raised | 503 `approval_unavailable` | no pending record left behind |
-| Nobody fills the role | 422 `role_unassigned` | nothing raised |
+| Nobody fills the role | 422 `role_unassigned` | nothing raised. When an agent holds that role's seat, the sentence says so, and that a person has to be seated, only to a proven person who owns the gated agent or is an admin (`_owner_or_admin_asked`: the platform account, through `approver_run_service.owner_tier_viewer`). Everyone else reads "Nobody fills the … role": a person the agent is shared with, a client on a portal link, any agent's key |
 | The role's people can't open the agent (trinity-enterprise#881) | 422 `approver_cannot_open_agent` | nothing raised; make sure the agent is shared with them and that they can sign in |
 | Who can open the agent could not be checked (#4599) | 503 `gate_unavailable` | `Could not check who can open <agent> to approve this request; nothing was run. Try again shortly.` Nothing raised; a room delivers the post again. The Skills tab keeps the `not_shared` label |
 | Skills with different approvers | 422 `mixed_approvers` | ask for them separately |
