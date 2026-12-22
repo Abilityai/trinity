@@ -81,6 +81,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1093,7 +1094,8 @@ _shell_line_count_cache: Dict[str, object] = {}
 def shell_line_count(home: Optional[str] = None) -> Optional[int]:
     """How many of the agent's commands :func:`shell_line_commands` names, for
     ``/health``: ``None`` past :data:`SHELL_LINE_COUNT_MAX_FILES` or
-    :data:`SHELL_LINE_COUNT_MAX_BYTES`, and the last count while no file has
+    :data:`SHELL_LINE_COUNT_MAX_BYTES` or when a file is not a regular file,
+    and the last count while no file has
     changed (trinity-enterprise#1382)."""
     files = _workspace_command_files(home)
     if len(files) > SHELL_LINE_COUNT_MAX_FILES:
@@ -1106,6 +1108,9 @@ def shell_line_count(home: Optional[str] = None) -> Optional[int]:
         except OSError:
             seen.append((path, None))
             continue
+        if not stat.S_ISREG(st.st_mode):
+            # A FIFO or device (a link to one included) would block the read.
+            return None
         total += st.st_size
         if total > SHELL_LINE_COUNT_MAX_BYTES:
             return None

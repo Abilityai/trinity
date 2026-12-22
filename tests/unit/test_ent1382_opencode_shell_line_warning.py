@@ -19,6 +19,7 @@ Related flow: docs/memory/feature-flows/opencode-runtime.md
 """
 
 import asyncio
+import os
 from pathlib import Path
 
 import pytest
@@ -265,3 +266,27 @@ def test_health_past_its_bound_reads_nothing_and_says_it_cannot_count(
 def test_other_runtimes_health_gains_nothing(home, monkeypatch, runtime):
     monkeypatch.setattr(agent_state, "agent_runtime", runtime)
     assert "shell_line_commands" not in asyncio.run(info.health_check())
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["fifo", "link to a fifo"])
+def test_health_does_not_open_a_skill_file_that_is_not_a_regular_file(
+    tmp_path, monkeypatch, opencode_health, linked
+):
+    """A `SKILL.md` that is a FIFO, or a link to one, has size 0 and would block
+    the read on the polled, unauthenticated `/health`: the count is unknown and
+    nothing is opened."""
+    skill = tmp_path / ".claude" / "skills" / "piped"
+    skill.mkdir(parents=True)
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)
+    if linked:
+        (skill / "SKILL.md").symlink_to(fifo)
+    else:
+        os.mkfifo(skill / "SKILL.md")
+    monkeypatch.setattr(opencode_runtime, "_AGENT_HOME", str(tmp_path))
+    reads = []
+    # Recorded, never opened: a read of the FIFO would hang this test.
+    monkeypatch.setattr(opencode_runtime, "_command_entry", lambda path: reads.append(path))
+    body = asyncio.run(info.health_check())
+    assert body["status"] == "healthy" and body["shell_line_commands"] is None
+    assert reads == []
