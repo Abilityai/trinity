@@ -1334,3 +1334,16 @@ class TestEmailLoginSwitchedOff:
         r = client.post("/api/internal/mcp-auth/request", json={"email": _SHARED}, headers=_HDR)
         assert (r.status_code, r.json()) == (202, {"status": "ok"})
         assert sent_emails == [] and _code_rows() == []
+
+    def test_env_default_off_with_no_row_accepts_nothing(self, client, monkeypatch):
+        """No setting row: the env default closes the verify step too."""
+        from database import db
+        import routers.mcp_auth as router_mod
+        code = _issue_code(_SHARED)
+        body = {"email": _SHARED, "code": code}
+        monkeypatch.setattr(router_mod.config, "EMAIL_AUTH_ENABLED", False)
+        assert client.post("/api/internal/mcp-auth/verify", json=body, headers=_HDR).status_code == 401
+        assert db.get_user_by_email(_SHARED) is None, "no account was made"
+        monkeypatch.setattr(router_mod.config, "EMAIL_AUTH_ENABLED", True)
+        assert client.post("/api/internal/mcp-auth/verify", json=body, headers=_HDR).status_code == 200, \
+            "the refused code was not spent"

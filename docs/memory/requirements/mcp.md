@@ -249,7 +249,10 @@ never authorization.
 (`email_auth_enabled`, else `EMAIL_AUTH_ENABLED`), read as the web login reads it. Switched off,
 `request_login` sends no code and stores none, with the same constant answer, and `verify_login`
 refuses every code with the usual 401 before redeeming it, so the code is not spent and no account
-is created. A setting that cannot be read counts as off. A session already signed in is not ended:
+is created. That refusal is handled as a wrong code is, so the two cannot be told apart: it counts
+against the address's failed-attempt and code-attempt limits and writes a `login_failed` audit row.
+An administrator who switched email login off therefore still sees failed logins from this door
+in the audit log. A setting that cannot be read counts as off. A session already signed in is not ended:
 it ends with its connection or its expiry, and each call still re-checks the agent's access. The
 switch governs the platform's sign-in only: Telegram's `/login`, which this login mirrors, binds an
 address to a chat sender and makes no account, and does not read it.
