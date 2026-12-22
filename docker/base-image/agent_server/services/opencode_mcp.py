@@ -180,3 +180,49 @@ def apply_mcp_config(
     if added:
         logger.info("[OpenCode] wired %d MCP server(s): %s", len(added), ", ".join(sorted(added)))
     return config
+
+
+# trinity-enterprise#1859: an OpenCode agent's key is shown a core set of
+# Trinity tools plus `call_tool`, which runs any other tool by name. OpenCode's
+# permissions match `trinity_<tool>`, so they cannot see the tool a
+# `trinity_call_tool` call names; the Trinity MCP server refuses it instead,
+# from this header (the container's list) and the backend's stored list.
+TRINITY_SERVER = "trinity"
+DENIED_TOOLS_HEADER = "X-Trinity-Denied-Tools"
+_TRINITY_PREFIX = "mcp__trinity__"
+
+
+def trinity_denied_tools(disallowed_tools) -> list:
+    """The Trinity tools a Claude-name deny list names, as bare tool names;
+    ``*`` when it denies the whole server. Order-stable, de-duplicated."""
+    out: list = []
+    for name in disallowed_tools or ():
+        if not isinstance(name, str):
+            continue
+        name = name.strip()
+        if name in ("mcp__trinity", "mcp__trinity__*"):
+            tool = "*"
+        elif name.startswith(_TRINITY_PREFIX):
+            tool = name[len(_TRINITY_PREFIX):]
+        else:
+            continue
+        if tool and tool not in out:
+            out.append(tool)
+    return out
+
+
+def apply_trinity_denied_header(config: Dict[str, object], disallowed_tools) -> None:
+    """Put this turn's denied Trinity tools on the Trinity MCP entry's headers.
+    Set on every turn, empty when nothing is denied. In place."""
+    mcp = config.get("mcp")
+    entry = mcp.get(TRINITY_SERVER) if isinstance(mcp, dict) else None
+    if not isinstance(entry, dict) or entry.get("type") != "remote":
+        return
+    headers = dict(entry.get("headers") or {})
+    headers[DENIED_TOOLS_HEADER] = ",".join(trinity_denied_tools(disallowed_tools))
+    entry = dict(entry)
+    entry["headers"] = headers
+    mcp = dict(mcp)
+    mcp[TRINITY_SERVER] = entry
+    config["mcp"] = mcp
+

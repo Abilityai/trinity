@@ -1,6 +1,6 @@
 # MCP Server
 
-Trinity's MCP server exposes 226 tools across 43 modules for agent orchestration via the Model Context Protocol, enabling programmatic control from Claude Code, other MCP clients, or agent-to-agent communication. 220 of them are the operator tool set; four consumption-only tools are visible only to connector keys, and two sign-in tools are registered only when inline email auth is enabled. A few operator tools are enterprise-gated and return `"disabled"` (or a `not available` result) where not entitled.
+Trinity's MCP server exposes 228 tools across 44 modules for agent orchestration via the Model Context Protocol, enabling programmatic control from Claude Code, other MCP clients, or agent-to-agent communication. 222 of them are the operator tool set; four consumption-only tools are visible only to connector keys, and two sign-in tools are registered only when inline email auth is enabled. A few operator tools are enterprise-gated and return `"disabled"` (or a `not available` result) where not entitled.
 
 > 📺 **Watch:** [From Zero to Deployed AI Agent — MCP setup](https://youtu.be/-TSZyekDS6o) *(Apr 2026)* · [all videos](../videos.md)
 
@@ -131,6 +131,7 @@ The JSON-RPC error code is `-32003` for both. Only `GET` or `HEAD /health` (the 
 | `permissions.ts` | 2 | `get_agent_permissions`, `get_agent_capability_grants` — read an agent's permission edges (the agents it may call) and its self-change permissions; read-only, granting stays in the UI. An agent key reads edges for itself, an agent it has an edge to, or one it spawned, and grants only for itself or an agent it spawned |
 | `member_progress.ts` | 1 | `set_member_progress` — the member's assistant agent reports a step of the member's setup progress card; agent-scoped key, for itself only |
 | `assistant.ts` | 1 | `ask_trinity_assistant` — ask the instance's built-in assistant, as its owner, to explain, build or change something; small changes run at once, big ones need the owner's daily code, and it can send Trinity's makers a bug, an idea or feedback (see [Your agent and the assistant](#your-agent-and-the-assistant)). Advertised to user-scoped keys only, and answered only for the owner's own key while the instance is private |
+| `tool-finder.ts` | 2 | `find_tools`, `call_tool` — the finder an **OpenCode agent's own key** is given beside a core set of tools: search the tools it does not see by what they do, read a tool's full definition, and call it by name. A call through `call_tool` passes the same checks as a direct call. Advertised to no other key (see [OpenCode agents: core tools and the finder](#opencode-agents-core-tools-and-the-finder)) |
 | `connector.ts` | 4 | `list_playbooks`, `run_playbook`, `ask`, `get_result` — the consumption-only set a **connector key** sees; operator tools stay hidden from connector keys. A run that outlasts the call answers a receipt with a `run_id`; `get_result` reads its result where the instance serves that read |
 | `auth.ts` | 2 | `request_login`, `verify_login` — registered only when inline email auth is on, advertised only to keyless sessions |
 
@@ -275,6 +276,10 @@ On a private self-serve instance, your own agent can ask the instance's assistan
 | `record_metrics` | Record observations of the agent's declared business metrics as data. A batch is all-or-nothing, with a reason code per bad point; declare a metric in `template.yaml` first and call `refresh_metric_definitions`. Read back with `get_metrics`, and targets vs actuals with `get_objectives`. See [Dynamic Dashboards](../advanced/dynamic-dashboards.md#declared-metrics). |
 | `get_agent_permissions` | Read the agents an agent may call. Strict: when Docker can't be read you get an error, not an empty list. Only edges you can see are listed (`observed_within`), so a missing edge is not proof it was removed. `get_agent_capability_grants` reads the agent's five self-change permissions. An agent key reads only its own grants or those of agents it spawned, and any other target is refused. A refusal is an error, never "no grants". |
 | `report` | Publish a structured report (table, KPI set, markdown, timeline); `to` addresses it to a role's person. Read them back with `list_reports` / `get_report`. See [Agent Reports](../operations/agent-reports.md). |
+
+### OpenCode agents: core tools and the finder
+
+An OpenCode agent's own key is shown a core set of tools plus `find_tools` and `call_tool` (see [Agent runtimes](../agents/agent-runtimes.md#opencode-agents)). Every other key, an outside client's included, sees the same list as before and never these two.
 
 ## For Agents
 
