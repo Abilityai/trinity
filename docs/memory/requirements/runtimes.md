@@ -687,13 +687,18 @@ empty-stdout-is-failure rule is deliberately **not** loosened to compensate.
 **FR-8g — one sample at container start of whether a turn runs
 (trinity-enterprise#1387).** A container whose OpenCode could not run a turn
 used to read healthy until a turn failed. After an OpenCode agent's server
-starts, it runs one turn through the runtime's own turn path
-(`_execute_opencode`: the agent's workspace, its OpenCode state folder, its
-settings, MCP servers, guardrails and read-only mode, platform instructions
-through the sealed descriptor and an Execution Context block, the pinned
-binary), with the model pointed at a stand-in the check serves on `127.0.0.1`
-inside the container for the length of the check, behind a key chosen for it.
-No model provider is called and nothing is spent. The turn passes only when the
+starts, it runs one turn through the runtime's task entry point
+(`execute_headless`, with no execution id, so it is no platform turn: the
+agent's workspace, its OpenCode state folder, its settings, MCP servers,
+guardrails and read-only mode, platform instructions through the sealed
+descriptor and an Execution Context block, the pinned binary), with the model
+calls sent to a stand-in the check serves on `127.0.0.1` inside the container
+for the length of the check, behind a key chosen for it. On an agent with its
+own provider the turn runs on a stand-in provider; on an agent on a managed
+model source (the platform's gateway models) it runs where every turn of that
+agent runs, on the managed provider at the agent's own level, with the stand-in
+in place of the source. No model provider or source is called and nothing is
+spent. The turn passes only when the
 random word the stand-in chose comes back. The turn may stay silent exactly as
 long as a real turn on this agent may (`OPENCODE_STALL_TIMEOUT_SEC`, 300 s by
 default, never more than the agent's turn timeout), so a container whose turns
@@ -724,9 +729,11 @@ caught only as often as it happens: on the FR-8a host (13 stalls in 15 runs) one
 sample reads `stalled` about 87 % of the time; on a host that stalls one turn in
 ten, about 10 %. A pass does not rule out an intermittent stall, and a reading
 does not change when the state changes later (a state folder that fills after
-the start). Not exercised by the check's turn: the agent's own provider (its
-package, address, key, network path and the provider's own time to first
-token), session resume, the owner-tier turn scope, the stall retries, the chat
+the start). Not exercised by the check's turn: the agent's own provider or managed
+source (for a provider, its package; for both, the address, key, network path
+and the time to first token), session resume, the owner-tier turn scope (the
+check is no platform turn, so there is no person to ask about), the stall
+retries (the check's time leaves no room for one), the chat
 lock and its single worker, any tool call (so no MCP tool, shell or guardrail
 hook runs), image attachments and a `/name` command turn. Measured on the
 pinned 1.18.32 binary in agent containers: `ok` in 2.2 s and a real turn

@@ -5,19 +5,26 @@ An OpenCode turn can hang before its first step and write nothing
 (``docs/memory/requirements/runtimes.md`` FR-8), and such a container looked
 healthy until a turn failed. After the agent server starts (once the boot grace
 of the periodic orphan sweep has passed, 90 s by default), this module runs one
-turn through the runtime's own turn path (``_execute_opencode``: the agent's
-workspace, its OpenCode state folder, its settings, MCP servers, guardrails and
-platform instructions, the pinned binary) and records whether it completed. The
-turn may stay silent exactly as long as a real turn on this agent may
-(``check_window_seconds``).
+turn through the runtime's public task entry point (``execute_headless``: the
+agent's workspace, its OpenCode state folder, its settings, MCP servers,
+guardrails and platform instructions, the pinned binary) and records whether it
+completed. The turn carries no execution id: it is no platform turn, which is
+how the runtime's turn-scope gate reads a call without one (trinity-enterprise
+#1384). The turn may stay silent exactly as long as a real turn on this agent
+may (``check_window_seconds``).
 
-The turn's model is a stand-in served on 127.0.0.1 inside the container for the
-length of the check, so the check calls no model provider and costs nothing.
-The stand-in answers with a random word, behind a key chosen for this check,
-and the turn passes only when that word comes back. It is one sample: a pass
-does not rule out a stall that comes and goes, and the agent's own provider
-(its package, address, key and time to first token) is not reached. FR-8g lists
-what else a real turn does that this turn does not.
+The turn's model calls go to a stand-in served on 127.0.0.1 inside the container
+for the length of the check, so the check calls no model provider and costs
+nothing. On an agent with its own provider the turn runs on a stand-in provider
+(an OpenAI-compatible endpoint). On an agent on a managed model source (the
+platform's gateway models) the turn runs where every turn of that agent runs,
+on the managed provider at the agent's own level, with the stand-in in place of
+the source (Anthropic Messages), the check's key in place of the source's and
+none of its headers. The stand-in answers with a random word, behind a key
+chosen for this check, and the turn passes only when that word comes back. It
+is one sample: a pass does not rule out a stall that comes and goes, and the
+agent's own provider or source (its address, key and time to first token) is
+not reached. FR-8g lists what else a real turn does that this turn does not.
 
 ``/health`` reads the result as ``runtime_start_check`` (OpenCode only):
 
@@ -44,7 +51,6 @@ import logging
 import secrets
 import threading
 import time
-import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -52,11 +58,7 @@ from fastapi import HTTPException
 
 from ..runtime_names import OPENCODE_RUNTIMES, normalize_runtime
 from ..state import agent_state
-from .opencode_provider import (
-    OPENAI_COMPATIBLE_NPM,
-    OpenCodeProviderConfigError,
-    provider_env_name,
-)
+from . import execution_env
 
 logger = logging.getLogger(__name__)
 
@@ -68,8 +70,9 @@ FAILED = "failed"
 REFUSED = "refused"
 STATES = (CHECKING, NOT_RUN, OK, STALLED, FAILED, REFUSED)
 
-#: The stand-in provider and model the check's turn runs on. Not a provider
-#: OpenCode knows, so nothing else resolves to it.
+#: The stand-in provider and model the check's turn runs on when the agent is
+#: not on a managed model source. Not a provider OpenCode knows, so nothing else
+#: resolves to it.
 PROVIDER_ID = "trinity_start_check"
 MODEL_ID = "reply"
 
@@ -101,7 +104,9 @@ def state() -> str:
 
 
 class _StandIn(ThreadingHTTPServer):
-    """An OpenAI-compatible chat endpoint on 127.0.0.1 that streams one answer."""
+    """A model endpoint on 127.0.0.1 that streams one answer: OpenAI-compatible
+    chat completions, and Anthropic Messages (``/messages``, the managed
+    provider's driver)."""
 
     daemon_threads = True
 
@@ -122,7 +127,8 @@ class _StandInHandler(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self) -> None:
-        if self.headers.get("Authorization") != f"Bearer {self.server.key}":
+        key = self.server.key
+        if f"Bearer {key}" != self.headers.get("Authorization") and key != self.headers.get("x-api-key"):
             self.send_error(401)
             return
         try:
@@ -133,6 +139,9 @@ class _StandInHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
+        if self.path.rstrip("/").endswith("/messages"):
+            self._anthropic_messages()
+            return
         chunks: tuple[dict[str, Any], ...] = (
             {"choices": [{"index": 0, "delta": {"role": "assistant", "content": self.server.answer}}]},
             {
@@ -146,14 +155,21 @@ class _StandInHandler(BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
 
-
-def _stand_in_env(server: _StandIn) -> dict[str, str]:
-    return {
-        provider_env_name(PROVIDER_ID, "BASE_URL"): server.base_url,
-        provider_env_name(PROVIDER_ID, "API_KEY"): server.key,
-        provider_env_name(PROVIDER_ID, "NPM"): OPENAI_COMPATIBLE_NPM,
-        provider_env_name(PROVIDER_ID, "MODELS"): MODEL_ID,
-    }
+    def _anthropic_messages(self) -> None:
+        events: tuple[dict[str, Any], ...] = (
+            {"type": "message_start", "message": {
+                "id": "start-check", "type": "message", "role": "assistant", "model": MODEL_ID,
+                "content": [], "stop_reason": None, "usage": {"input_tokens": 1, "output_tokens": 1}}},
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+            {"type": "content_block_delta", "index": 0,
+             "delta": {"type": "text_delta", "text": self.server.answer}},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}},
+            {"type": "message_stop"},
+        )
+        for event in events:
+            self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
+        self.wfile.flush()
 
 
 def _turn_timeout_seconds() -> int:
@@ -176,10 +192,8 @@ def check_window_seconds() -> int:
 async def run_check(runtime: Any = None, *, timeout_seconds: int | None = None) -> str:
     """Run the check's turn and record the result; returns it."""
     from .opencode_runtime import (
+        INSTRUCTIONS_UNAVAILABLE_DETAIL,
         TURN_CONTEXT_MARKER,
-        OpenCodeInstructionsError,
-        OpenCodeModelShapeError,
-        OpenCodeStallError,
         get_opencode_runtime,
     )
 
@@ -196,25 +210,29 @@ async def run_check(runtime: Any = None, *, timeout_seconds: int | None = None) 
         server = _StandIn(secrets.token_hex(16), answer)
         threading.Thread(target=server.serve_forever, name="opencode-start-check", daemon=True).start()
         runtime = runtime or get_opencode_runtime()
-        response, *_rest = await runtime._execute_opencode(
+        # No execution id: the check's turn is no platform turn (see above).
+        response, *_rest = await runtime.execute_headless(
             prompt=_PROMPT,
-            model=f"{PROVIDER_ID}/{MODEL_ID}",
+            # On a managed model source, the agent's own level (any other model
+            # is refused there, as on every turn of that agent).
+            model=None if execution_env.model_source_marked() else f"{PROVIDER_ID}/{MODEL_ID}",
             system_prompt=f"{_INSTRUCTIONS}\n\n{TURN_CONTEXT_MARKER}\n{_TURN_CONTEXT}",
-            session_id=None,
             timeout_seconds=timeout_seconds,
-            execution_id=f"start-check-{uuid.uuid4().hex[:12]}",
-            concurrent_reader=True,
-            extra_env=_stand_in_env(server),
+            stand_in=(server.base_url, server.key),
         )
         # The word is random and only the stand-in has it, so getting it back
         # is the proof the turn reached the stand-in and its answer came through.
         result = OK if (response or "").strip() == answer else FAILED
-    except OpenCodeStallError:
-        result = STALLED
     except HTTPException as exc:
-        result = STALLED if exc.status_code == 504 else FAILED
-    except (OpenCodeProviderConfigError, OpenCodeModelShapeError, OpenCodeInstructionsError):
-        result = REFUSED
+        # The entry point's own answers: 400 for a turn refused before OpenCode
+        # starts (settings, provider declarations, model), 500 with this detail
+        # for instructions that could not be sealed, 504 for no output.
+        if exc.status_code == 400 or exc.detail == INSTRUCTIONS_UNAVAILABLE_DETAIL:
+            result = REFUSED
+        elif exc.status_code == 504:
+            result = STALLED
+        else:
+            result = FAILED
     except Exception:
         logger.exception("[OpenCode] start check: the turn ended with an error")
         result = FAILED

@@ -6,10 +6,11 @@ Target: ``agent_server/services/opencode_start_check.py``, the agent server's
 (``monitoring_service``).
 
 When an OpenCode agent's server starts, it runs one turn through the runtime's
-own turn path (``_execute_opencode``: the agent's own workspace, state folder,
-settings and guardrails), with the model pointed at a stand-in that the check
-serves on 127.0.0.1 inside the container, so the check makes no call to a model
-provider. ``/health`` then reads ``ok`` or why not: ``stalled`` (the turn wrote
+public task entry point (``execute_headless``, with no execution id: the agent's
+own workspace, state folder, settings and guardrails), with the model calls
+pointed at a stand-in that the check serves on 127.0.0.1 inside the container,
+so the check makes no call to a model provider. That holds for an agent with its
+own provider and for an agent on a managed model source alike. ``/health`` then reads ``ok`` or why not: ``stalled`` (the turn wrote
 nothing within the window, the class where OpenCode hangs before its first
 step), ``failed`` (OpenCode ran but the turn did not complete), ``refused``
 (the turn is refused before OpenCode starts). The backend marks an agent whose
@@ -65,28 +66,41 @@ def _start_check():
 # -- programs standing in for the `opencode` binary ----------------------------
 
 # Answers the way the pinned binary does: reads the turn's provider from its
-# own config folder, asks the model there and prints OpenCode's JSON events.
-# It writes its argv and the address it asked to `$PROBE_OUT`.
+# own config folder, asks the model there with that provider's driver (an
+# OpenAI-compatible chat endpoint, or Anthropic Messages for a managed model
+# source) and prints OpenCode's JSON events. It writes its argv, the address it
+# asked and the headers it sent to `$PROBE_OUT`.
 _ANSWERS = """
-import json, os, sys, urllib.request
+import json, os, re, sys, urllib.request
 argv = sys.argv[1:]
 model = argv[argv.index("-m") + 1]
 provider_id, model_id = model.split("/", 1)
 with open(os.path.join(os.environ["XDG_CONFIG_HOME"], "opencode", "opencode.json")) as fh:
     config = json.load(fh)
-options = config["provider"][provider_id]["options"]
-url = options["baseURL"].rstrip("/") + "/chat/completions"
+entry = config["provider"][provider_id]
+options = entry["options"]
+key = re.sub(r"[{]env:([A-Za-z0-9_]+)[}]", lambda m: os.environ.get(m.group(1), ""),
+             options.get("apiKey", ""))
+base = options["baseURL"].rstrip("/")
+if entry.get("npm") == "@ai-sdk/anthropic":
+    url = base + "/messages"
+    headers = {"x-api-key": key, "anthropic-version": "2023-06-01", **options.get("headers", {})}
+else:
+    url = base + "/chat/completions"
+    headers = {"Authorization": "Bearer " + key}
 message = sys.stdin.read()
 instructions = {}
 for path in config.get("instructions", []):
     with open(path) as fh:
         instructions[path] = fh.read()
+with open(os.environ["PROBE_OUT"], "w") as fh:
+    json.dump({"argv": argv, "url": url, "headers": headers, "instructions": instructions,
+               "message": message}, fh)
 request = urllib.request.Request(
     url,
-    data=json.dumps({"model": model_id, "stream": True,
+    data=json.dumps({"model": model_id, "stream": True, "max_tokens": 16,
                      "messages": [{"role": "user", "content": "x"}]}).encode(),
-    headers={"Authorization": "Bearer " + options.get("apiKey", ""),
-             "Content-Type": "application/json"},
+    headers={**headers, "Content-Type": "application/json"},
 )
 text = ""
 with urllib.request.urlopen(request, timeout=10) as response:
@@ -94,10 +108,12 @@ with urllib.request.urlopen(request, timeout=10) as response:
         line = raw.decode().strip()
         if not line.startswith("data: ") or line == "data: [DONE]":
             continue
-        for choice in json.loads(line[6:]).get("choices", []):
+        event = json.loads(line[6:])
+        for choice in event.get("choices", []):
             text += (choice.get("delta") or {}).get("content") or ""
-with open(os.environ["PROBE_OUT"], "w") as fh:
-    json.dump({"argv": argv, "url": url, "instructions": instructions, "message": message}, fh)
+        delta = event.get("delta") or {}
+        if event.get("type") == "content_block_delta" and delta.get("type") == "text_delta":
+            text += delta.get("text") or ""
 text = REPLY if REPLY is not None else text
 session = {"sessionID": "ses_probe"}
 print(json.dumps({"type": "step_start", **session}), flush=True)
@@ -179,6 +195,8 @@ def turn_path(monkeypatch, tmp_path):
         lambda process, out_t, err_t, grace=3, **k: (out_t.join(grace), err_t.join(grace)),
     )
     rt = opencode_runtime.OpenCodeRuntime()
+    # The check runs only where the binary answers (`runtime_available`).
+    monkeypatch.setattr(rt, "is_available", lambda: True)
     build = rt._build_command
     chosen: dict[str, str] = {}
     monkeypatch.setattr(rt, "_build_command", lambda **k: [chosen["bin"], *build(**k)[1:]])
@@ -214,6 +232,66 @@ async def test_a_container_that_can_run_a_turn_passes(turn_path, tmp_path):
     assert probe["message"].startswith("<trinity-turn-context>")
 
 
+# What the platform writes into the container baseline of an agent on a
+# managed model source (the company's gateway models, trinity-enterprise#1350).
+# The source's address is a closed port on this host, so a turn sent there fails
+# at once.
+_SOURCE_KEY = "source-key-placeholder-0123456789"
+_SOURCE_URL = "http://127.0.0.1:9/route/v1"
+_MANAGED_BASELINE = {
+    "AGENT_RUNTIME": "opencode",
+    "TRINITY_MODEL_SOURCE": "managed",
+    "TRINITY_MODEL_SOURCE_BASE_URL": _SOURCE_URL,
+    "TRINITY_MODEL_SOURCE_API_KEY": _SOURCE_KEY,
+    "TRINITY_MODEL_SOURCE_MODELS": "level-a,level-b,level-c",
+    "TRINITY_MODEL_SOURCE_MODEL": "level-b",
+    "TRINITY_MODEL_SOURCE_SMALL_MODEL": "level-a",
+    "TRINITY_MODEL_SOURCE_HEADERS": "x-source-note: on",
+}
+
+
+@pytest.fixture
+def on_managed_source(monkeypatch):
+    for name, value in _MANAGED_BASELINE.items():
+        monkeypatch.setitem(execution_env.INITIAL_ENV, name, value)
+    assert execution_env.model_source_managed()
+
+
+@pytest.mark.asyncio
+async def test_an_agent_on_a_managed_model_source_passes(turn_path, tmp_path, on_managed_source):
+    """An agent on the company's gateway models runs every turn on the managed
+    provider at one of the levels its container lists, and any other model is
+    refused. The check's turn takes that path too: the agent's own level on the
+    managed provider, sent to the check's stand-in in place of the source, with
+    the check's key and none of the source's headers."""
+    rt, use = turn_path
+    use(_program(tmp_path, "answers", _ANSWERS))
+    check = _start_check()
+    assert await check.run_check(rt, timeout_seconds=30) == "ok"
+    probe = json.loads((tmp_path / "probe.json").read_text())
+    assert probe["argv"][probe["argv"].index("-m") + 1] == "managed/level-b"
+    assert probe["url"].startswith("http://127.0.0.1:") and probe["url"].endswith("/v1/messages")
+    assert probe["url"] != _SOURCE_URL + "/messages"
+    assert _SOURCE_KEY not in json.dumps(probe)
+    assert "x-source-note" not in probe["headers"]
+
+
+@pytest.mark.asyncio
+async def test_a_real_turn_on_the_managed_source_still_goes_to_the_source(
+    turn_path, tmp_path, on_managed_source
+):
+    """The stand-in is the check's own turn only: a turn the platform sends
+    afterwards asks the source at its own address, with its own key."""
+    rt, use = turn_path
+    use(_program(tmp_path, "answers", _ANSWERS))
+    assert await _start_check().run_check(rt, timeout_seconds=30) == "ok"
+    with pytest.raises(HTTPException):
+        await rt.execute_headless("hello", timeout_seconds=30)
+    probe = json.loads((tmp_path / "probe.json").read_text())
+    assert probe["url"] == _SOURCE_URL + "/messages"
+    assert probe["headers"]["x-api-key"] == _SOURCE_KEY
+
+
 @pytest.mark.asyncio
 async def test_a_turn_whose_instructions_cannot_be_sealed_is_not_ok(turn_path, tmp_path, monkeypatch):
     """Every real turn carries the platform instructions through a sealed
@@ -226,6 +304,7 @@ async def test_a_turn_whose_instructions_cannot_be_sealed_is_not_ok(turn_path, t
         raise opencode_runtime.OpenCodeInstructionsError("instructions could not be sealed (test)")
 
     monkeypatch.setattr(opencode_runtime, "sealed_instructions_fd", _cannot_seal)
+    monkeypatch.setattr(opencode_runtime, "memfd_supported", lambda: True)  # as on Linux
     assert await _start_check().run_check(rt, timeout_seconds=30) == "refused"
 
 
@@ -259,11 +338,11 @@ class _Recorder:
         self.outcome = outcome
         self.calls = []
 
-    async def _execute_opencode(self, **kwargs):
+    async def execute_headless(self, **kwargs):
         self.calls.append(kwargs)
         if isinstance(self.outcome, BaseException):
             raise self.outcome
-        return self.outcome, [], None, [], None
+        return self.outcome, [], None, None
 
 
 @pytest.mark.asyncio
@@ -632,9 +711,15 @@ def opencode_bin() -> str:
 
 
 @pytest.mark.asyncio
-async def test_ent1387_opencode_start_check_real_binary(turn_path, opencode_bin):
+@pytest.mark.parametrize("managed", [False, True], ids=["own-provider", "managed-source"])
+async def test_ent1387_opencode_start_check_real_binary(turn_path, opencode_bin, monkeypatch, managed):
     """The pinned binary runs the check's turn against the stand-in and passes,
-    and the stand-in is what answered."""
+    and the stand-in is what answered: on the stand-in provider for an agent with
+    its own provider, and on the managed provider's own driver for an agent on a
+    managed model source."""
     rt, use = turn_path
     use(opencode_bin)
+    if managed:
+        for name, value in _MANAGED_BASELINE.items():
+            monkeypatch.setitem(execution_env.INITIAL_ENV, name, value)
     assert await _start_check().run_check(rt, timeout_seconds=90) == "ok"
