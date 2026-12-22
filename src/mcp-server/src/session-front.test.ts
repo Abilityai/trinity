@@ -920,6 +920,61 @@ describe("ent#1101 off-box requests are refused while external access is off (st
       assert.equal((await hit("POST", "/mcp")).status, 200, "without the header nothing is asked");
     });
 
+    it("a header behind more than 1,000 other header lines still counts (node drops the lines past its count limit in silence)", async () => {
+      // 1,100 short lines stay under node's 16 KiB header size limit, which answers 431 by itself.
+      // `host` goes first: sent last (node's default) it would be dropped too, and node answers 400 for that.
+      const filler = { host: "127.0.0.1", ...Object.fromEntries(Array.from({ length: 1100 }, (_, i) => [`f${i}`, "1"])) };
+      await boot({ verdict: off, peer: "socket" });
+      const r = await hit("POST", "/mcp", { ...filler, "cf-ray": "x" }, undefined, REFUSAL_BOUND_MS);
+      assert.equal(r.status, 403, "the header is the last line of a long request");
+      assert.equal(r.headers["x-trinity-refusal"], "external_mcp_access_off");
+      assert.equal(seen.length, 0);
+      assert.equal((await hit("POST", "/mcp", filler)).status, 200, "the same long request without the header is an inside caller");
+      assert.ok(seen[0].raw.length / 2 > 1100, `every header line reached the listener, got ${seen[0].raw.length / 2}`);
+    });
+
+    it("the header sent twice on the wire still counts", async () => {
+      await boot({ verdict: off, peer: "on-box" });
+      const twice = { "cf-ray": ["8f0a1b2c3d4e5f60-FRA", "8f0a1b2c3d4e5f61-FRA"] } as unknown as Record<string, string>;
+      assert.equal((await hit("POST", "/mcp", twice, undefined, REFUSAL_BOUND_MS)).status, 403);
+    });
+
+    it("warns on the first such request even when it is one the gate leaves open", async () => {
+      const lines = await warnings(async () => {
+        await boot({ verdict: off, peer: "on-box" });
+        assert.equal((await hit("GET", "/health", { "cdn-loop": "cloudflare; loops=1" })).status, 200);
+      });
+      assert.equal(lines.filter((l) => /Cloudflare header cdn-loop/.test(l)).length, 1, "a route set up wrong shows on a health probe too");
+    });
+
+    it("a header refusal on the held path and on a failed read is not reported as a Docker bridge peer either", async () => {
+      const peerAt = (req: http.IncomingMessage): PeerClass => {
+        const addr = String(req.headers["x-test-addr"] ?? "172.28.0.7");
+        Object.defineProperty(req.socket, "remoteAddress", { value: addr, configurable: true });
+        return addr === "172.28.0.1" ? "off-box" : "on-box";
+      };
+      let settle!: { resolve: (v: Verdict) => void; reject: (e: Error) => void };
+      const lines = await warnings(async () => {
+        await boot({ verdict: () => undefined, peer: peerAt, asyncVerdict: () => new Promise<Verdict>((resolve, reject) => (settle = { resolve, reject })) });
+        const held = hit("POST", "/mcp", { "cf-ray": "x" });
+        await new Promise((r) => setTimeout(r, 30));
+        settle.resolve(off);
+        assert.equal((await held).status, 403);
+        const failed = hit("POST", "/mcp", { "cf-ray": "x" });
+        await new Promise((r) => setTimeout(r, 30));
+        settle.reject(new Error("backend unreachable"));
+        assert.equal((await failed).status, 503);
+      });
+      assert.deepEqual(lines.filter((l) => /Docker bridge/.test(l)), []);
+      const later = await warnings(async () => {
+        const gateway = hit("POST", "/mcp", { "x-test-addr": "172.28.0.1" });
+        await new Promise((r) => setTimeout(r, 30));
+        settle.resolve(off);
+        assert.equal((await gateway).status, 403);
+      });
+      assert.equal(later.filter((l) => /Docker bridge/.test(l)).length, 1, "still there for a gateway peer");
+    });
+
     it("gets the sign-in pointer of an outside caller: a call without a credential is answered 401 here", async () => {
       const pointer = "https://trinity.example.com/.well-known/oauth-protected-resource/mcp";
       await boot({ verdict: on, peer: "on-box", signIn: { signInAt: () => pointer } });

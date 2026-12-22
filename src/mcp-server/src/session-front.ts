@@ -289,7 +289,13 @@ export async function startWithSessionFront(
     if (!listener) return (original as any).apply(http, args);
     inner = listener;
     const rest = args.filter((a) => a !== listener);
-    return (original as any).call(http, ...rest, front);
+    const server = (original as any).call(http, ...rest, front);
+    // Node keeps the first 1,000 header lines of a request and drops the rest
+    // in silence, so a long request would hide a Cloudflare header from the
+    // rule in `front`. No count limit here; node's header SIZE limit (16 KiB)
+    // still answers 431 by itself.
+    server.maxHeadersCount = 0;
+    return server;
   };
   try {
     await start();
