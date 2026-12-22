@@ -92,6 +92,14 @@ describe('the seat reach switch (ent#1318)', () => {
     expect(text).toContain('you trust these people with what the agent can reach')
   })
 
+  it('says what off gives them, on a runtime that refuses their messages too', async () => {
+    const { section } = await open({})
+    const text = section().text().replace(/\s+/g, ' ')
+    expect(text).toContain('Off: they get what anyone else you share the agent with gets: answers, with no commands ' +
+      'but those you allow for everyone. A Gemini, Codex or OpenCode agent refuses their messages.')
+    expect(text).not.toContain('they get answers without running commands')
+  })
+
   it('says, in its own paragraph and no warning colour, what a user key in the environment gives (trinity-enterprise#1621)', async () => {
     const { section } = await open({})
     const KEY = "A Trinity user key in an agent's environment gives every seated person with reach that " +

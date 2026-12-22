@@ -351,15 +351,23 @@ where they enter (`connector_service.resolve_exposed_playbooks` →
 "never answered" from "published nothing".
 
 **The reader's own reach (trinity-enterprise#1621):** `/page` also carries `works_in_full`
-for the person reading it. `agent_page.works_in_full` resolves a signed-in platform person by
-email and asks `turn_tier_service.seat_reach_view`, which reads the rating a turn of theirs
+for the person reading it. `agent_page.works_in_full` resolves the person by email, a platform
+sign-in and a Workspace session alike (their Workspace turn is rated by that email), and asks `turn_tier_service.seat_reach_view`, which reads the rating a turn of theirs
 would get (`_person_tier`): `true` while it is `(owner, seat, them)`, `false` while they are
 seated and held back only by the owner's `primary_reach` switch, `null` for everyone else
-(the owner, an admin, a person a provider rates owner, a seat that gives no reach, a portal
-token, a key that is not a person) and whenever the answer cannot be read. It fails toward
+(the owner, an admin, a person a provider rates owner, a seat that gives no reach, an
+email with no account, a key that is not a person) and whenever the answer cannot be read. It fails toward
 silence, never toward a claim: `null` renders nothing, and without a seat provider it is
 always `null`. `PortalAgentReach.vue` shows it on the Info tab under **Your access**. It
 shows; the turn decides, so the block can be one page load behind the switch.
+Beside `false`, `turn_runs` says whether the agent takes that person's messages at all:
+`agent_page.turn_runs` asks `shell_allowed` for a shared person, then
+`managed_hooks_check_service.restricted_turn_runs`, which mirrors the agent server's two
+start checks: `false` on Gemini CLI, Codex and OpenCode, and on Claude Code while `/health`
+reports the hooks `skipped`. The runtime is read strictly (`read_agent_runtime`, never the
+`claude-code` fallback). A stopped or silent Claude Code agent, or an unreadable container, is
+`null`, and the block then says only that the owner turned full work off. The two reads run
+only for a reader whose `works_in_full` is `false`.
 
 **Briefing hint grid is bounded (#2101):** with no connector allow-list configured every
 `user_invocable` skill becomes a "Things you can ask" card, so the hint set is belted

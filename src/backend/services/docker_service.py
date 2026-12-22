@@ -83,6 +83,21 @@ def get_agent_runtime(name: str) -> str:
         return "claude-code"
 
 
+def read_agent_runtime(name: str) -> Optional[str]:
+    """The strict form of `get_agent_runtime`: None when the container or its
+    labels cannot be read, so a caller that states a fact about the runtime does
+    not state it about an agent it could not see (trinity-enterprise#1621). A
+    container with no label is Claude Code, as an unset AGENT_RUNTIME is."""
+    container = get_agent_container(name)
+    if container is None:
+        return None
+    try:
+        value = container.labels.get("trinity.agent-runtime") or "claude-code"
+    except Exception:  # noqa: BLE001 - unreadable
+        return None
+    return value if isinstance(value, str) else None
+
+
 def get_agent_claude_code_version(name: str) -> Optional[str]:
     """The Claude Code version the agent's base image was built with, or None
     (#4757). Read from the ``trinity.claude-code-version`` image label, which

@@ -834,7 +834,7 @@ async def portal_agent_page(
     # agent in it. `get_agent_card` keeps the shared builder and does one.
     card = await service.get_agent_card(email, agent_name,
                                         include_owned=principal.is_platform)
-    return agent_page.build_page(
+    page = agent_page.build_page(
         email, agent_name, card.model_dump() if card else None, window=window,
         # #2423: the page reports different things to a client and an operator,
         # and this is the same flag `get_agent_card` above already keys on.
@@ -842,6 +842,8 @@ async def portal_agent_page(
         # trinity-enterprise#1621: only a person has a seat to read.
         is_person=principal.is_person,
     )
+    page["turn_runs"] = await agent_page.turn_runs(agent_name, page["works_in_full"])
+    return page
 
 
 @router.get("/agents/{agent_name}/memory", response_model=PortalAgentMemory)

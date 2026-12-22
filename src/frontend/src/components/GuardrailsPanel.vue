@@ -114,8 +114,9 @@
             schedule for them on this agent; the schedule is theirs and ends with the seat. The
             shell reaches everything the agent can: its own files, which it can also edit (its
             instructions and .env included), and the agent's own key, so on means you trust these
-            people with what the agent can reach. Off: they get answers without running commands,
-            like anyone else you share the agent with. Applies to the next message.
+            people with what the agent can reach. Off: they get what anyone else you
+            share the agent with gets: answers, with no commands but those you allow for everyone.
+            A Gemini, Codex or OpenCode agent refuses their messages. Applies to the next message.
           </p>
           <!-- trinity-enterprise#1621: the one way the reach goes past the
                agent itself; its own paragraph, no warning colour. -->

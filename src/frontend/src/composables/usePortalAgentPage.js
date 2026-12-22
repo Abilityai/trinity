@@ -187,6 +187,8 @@ export function usePortalAgentPage(agentName, timeWindow) {
     capabilitiesState: computed(() => page.value?.capabilities_state || 'ready'),
     // trinity-enterprise#1621: true | false | null — null (or absent) shows nothing.
     worksInFull: computed(() => page.value?.works_in_full ?? null),
+    // Beside false only: does the agent take their messages? null = not known.
+    turnRuns: computed(() => page.value?.turn_runs ?? null),
     recentWork: computed(() => page.value?.recent_work || []),
   }
 }

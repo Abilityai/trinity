@@ -38,13 +38,15 @@ import { clearPortalAgentPageCache } from '@/composables/usePortalAgentPage'
 
 globalThis.ResizeObserver = globalThis.ResizeObserver || class { observe() {} unobserve() {} disconnect() {} }
 
-const FULL = "You have a seat on this agent, so it works in full for you. It can run commands, use its own " +
-  "files and the tools its owner added. That includes the agent's secrets, such as its .env file, even " +
-  "though you cannot open them yourself in Files. It cannot change its own settings, credentials or " +
+const FULL = "You have a seat on this agent, so it works in full for you: it does for you what it does for its " +
+  "owner. That includes the agent's secrets, such as its .env file, even though you cannot open them " +
+  "yourself in Files. It cannot change its own settings, credentials or " +
   "sharing for you: ask the agent's owner for that. It can set up a schedule for you here; the schedule " +
   'is yours and ends with your seat.'
-const OFF = "You have a seat on this agent, but its owner has turned off full work for seated people here. " +
-  'It answers you without running commands, like anyone it is shared with.'
+const OFF = "You have a seat on this agent, but its owner has turned off full work for seated people here."
+const OFF_RUNS = OFF + " It works for you as for anyone it is shared with: it runs only the commands its owner " +
+  'allows for everyone.'
+const OFF_REFUSED = OFF + ' Until the owner turns it back on, this agent does not take your messages.'
 
 describe('the "Your access" block', () => {
   it('says the agent works in full, word for word', () => {
@@ -54,10 +56,15 @@ describe('the "Your access" block', () => {
     expect(w.text()).not.toContain('turned off')
   })
 
-  it('says the owner turned it off, word for word', () => {
-    const w = mount(PortalAgentReach, { props: { worksInFull: false } })
+  it.each([
+    ['the turn runs', true, OFF_RUNS],
+    ['the turn is refused', false, OFF_REFUSED],
+    ['the server could not tell', null, OFF],
+    ['the field is absent', undefined, OFF],
+  ])('says the owner turned it off, word for word: %s', (_case, turnRuns, expected) => {
+    const w = mount(PortalAgentReach, { props: { worksInFull: false, turnRuns } })
     expect(w.find('h2').text()).toBe('Your access')
-    expect(w.find('[data-testid="portal-agent-reach-off"]').text()).toBe(OFF)
+    expect(w.find('[data-testid="portal-agent-reach-off"]').text()).toBe(expected)
     expect(w.text()).not.toContain('works in full for you')
   })
 
@@ -73,8 +80,8 @@ describe('the "Your access" block', () => {
   })
 
   it('names no seat kind', () => {
-    for (const value of [true, false]) {
-      const text = mount(PortalAgentReach, { props: { worksInFull: value } }).text()
+    for (const props of [{ worksInFull: true }, { worksInFull: false, turnRuns: true }, { worksInFull: false, turnRuns: false }]) {
+      const text = mount(PortalAgentReach, { props }).text()
       expect(text).not.toMatch(/primary|approver|collaborator|viewer/i)
     }
   })
@@ -104,9 +111,15 @@ describe('the Info tab passes the page payload through', () => {
     expect(w.findComponent(PortalAgentReach).props('worksInFull')).toBe(value)
   })
 
+  it.each([[true], [false], [null]])('turn_runs %s reaches the block', async (value) => {
+    const w = await details({ agent_name: 'scout', header: { name: 'scout' }, works_in_full: false, turn_runs: value })
+    expect(w.findComponent(PortalAgentReach).props('turnRuns')).toBe(value)
+  })
+
   it('a payload without the field passes null', async () => {
     const w = await details({ agent_name: 'scout', header: { name: 'scout' } })
     expect(w.findComponent(PortalAgentReach).props('worksInFull')).toBe(null)
+    expect(w.findComponent(PortalAgentReach).props('turnRuns')).toBe(null)
   })
 
   it('sits under the description and above the role card', async () => {

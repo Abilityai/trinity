@@ -13,7 +13,13 @@ them. Nothing told the person so. The agent page now carries `works_in_full`:
 
 The answer comes from the turn-tier rating itself
 (`turn_tier_service.seat_reach_view`), so the page cannot say one thing while
-the turn does another.
+the turn does another. A Workspace session is rated by its email, as its turn is.
+
+Beside `works_in_full: False` the page carries `turn_runs`: does this agent take
+the person's messages at all? A turn without the shell is refused before the CLI
+starts on Gemini CLI, Codex and OpenCode, and on Claude Code while it skips the
+hooks. `None` when that cannot be read, and whenever the switch is not what
+holds the person back.
 """
 from __future__ import annotations
 
@@ -166,6 +172,78 @@ class TestSeatReachView:
         assert tts.seat_reach_view(_Broken(), A, MATE) is None
 
 
+# ---- does the turn run at all? -------------------------------------------------------------
+
+def _agent(monkeypatch, *, runtime="claude-code", container=True, health=None):
+    """The agent's container label and its `/health`, the two things read outside
+    the database. `health` is the body, or an exception; default: hooks run."""
+    from services import docker_service, managed_hooks_check_service as hooks
+    labels = {} if runtime is None else {"trinity.agent-runtime": runtime}
+    monkeypatch.setattr(docker_service, "get_agent_container",
+                        lambda name: SimpleNamespace(labels=labels) if container else None)
+    asked = []
+
+    async def get_health(name):
+        asked.append(name)
+        if isinstance(health, Exception):
+            raise health
+        body = {"guardrails_registration": "ok"} if health is None else health
+        return SimpleNamespace(status_code=200, json=lambda: body)
+    monkeypatch.setattr(hooks, "_get_health", get_health)
+    return asked
+
+
+class TestTurnRuns:
+    def _runs(self, monkeypatch, *, works_in_full=False, db=None, **agent):
+        from client_portal import agent_page
+        monkeypatch.setattr(agent_page, "db", db or _Db(guardrails=OFF))
+        self.asked = _agent(monkeypatch, **agent)
+        return asyncio.run(agent_page.turn_runs(A, works_in_full))
+
+    @pytest.mark.parametrize("runtime", ["claude-code", "claude", "Claude-Code", "", None])
+    def test_claude_code_with_its_hooks_runs_it(self, monkeypatch, runtime):
+        assert self._runs(monkeypatch, runtime=runtime) is True
+
+    @pytest.mark.parametrize("runtime", ["gemini-cli", "gemini", "codex", "Codex", "opencode"])
+    def test_a_runtime_without_the_hooks_refuses_it(self, monkeypatch, runtime):
+        assert self._runs(monkeypatch, runtime=runtime) is False
+        assert self.asked == []
+
+    @pytest.mark.parametrize("runtime,runs", [("claude-code", True), ("gemini-cli", False)])
+    def test_commands_for_everyone_and_the_visitor_switch_change_nothing(self, monkeypatch, runtime, runs):
+        stored = {tts.SEAT_REACH_KEY: False, tts.VISITOR_SHELL_KEY: True,
+                  "allowed_commands": [{"program": "tools/search.sh"}]}
+        assert self._runs(monkeypatch, runtime=runtime, db=_Db(guardrails={A: stored})) is runs
+
+    def test_claude_code_that_skips_the_hooks_refuses_it(self, monkeypatch):
+        assert self._runs(monkeypatch, health={"guardrails_registration": "skipped"}) is False
+
+    def test_an_image_from_before_the_hooks_check_runs_it(self, monkeypatch):
+        assert self._runs(monkeypatch, health={"status": "healthy"}) is True
+
+    @pytest.mark.parametrize("agent", [
+        {"container": False}, {"runtime": "something-new"}, {"health": RuntimeError("stopped")},
+        {"health": {"guardrails_registration": "missing"}}, {"health": {"guardrails_registration": 1}},
+    ])
+    def test_what_cannot_be_read_is_none(self, monkeypatch, agent):
+        assert self._runs(monkeypatch, **agent) is None
+
+    @pytest.mark.parametrize("works_in_full", [True, None])
+    def test_it_is_said_only_beside_a_switch_that_is_off(self, monkeypatch, works_in_full):
+        assert self._runs(monkeypatch, runtime="codex", works_in_full=works_in_full) is None
+
+    def test_it_asks_the_rule_the_turn_is_held_to(self, monkeypatch):
+        """`shell_allowed` is what the turn-tier answer tells the runtime."""
+        monkeypatch.setattr(tts, "shell_allowed", lambda *_a: True)
+        assert self._runs(monkeypatch, runtime="codex") is True
+
+    def test_a_reader_that_raises_is_none(self, monkeypatch):
+        def boom(*_a):
+            raise RuntimeError("down")
+        monkeypatch.setattr(tts, "shell_allowed", boom)
+        assert self._runs(monkeypatch) is None
+
+
 # ---- the page ------------------------------------------------------------------------------
 
 @pytest.fixture()
@@ -205,10 +283,24 @@ class TestThePage:
         page = page_module.build_page(" Mate@Example.com ", A, None, is_platform=True, is_person=True)
         assert page["works_in_full"] is True
 
-    @pytest.mark.parametrize("is_platform,is_person", [(False, False), (False, True), (True, False)])
-    def test_a_workspace_client_or_a_key_that_is_not_a_person_reads_none(self, page_module, is_platform,
-                                                                         is_person):
-        """A portal token carries an email and no account; a system key is no person."""
+    def test_a_workspace_session_is_rated_by_its_email_as_its_turn_is(self, page_module):
+        """A session a delegate key minted, say: its turn is rated by the email's account."""
+        def read(email):
+            return page_module.build_page(email, A, None, is_platform=False, is_person=True)["works_in_full"]
+        def turn(email):
+            row = {"source_channel": "portal", "source_user_email": email, "triggered_by": "public"}
+            return tts._rate(page_module.test_db, A, row, 0)
+        assert turn("mate@example.com") == (tts.OWNER, tts.SEAT, MATE)
+        assert read("mate@example.com") is True
+        page_module.test_db.guardrails = dict(OFF)
+        assert turn("mate@example.com") == (tts.SHARE, tts.PERSON, MATE)
+        assert read("mate@example.com") is False
+        for email in ("client@example.com", "shared@example.com", "owner@example.com"):
+            assert read(email) is None
+
+    @pytest.mark.parametrize("is_platform,is_person", [(False, False), (True, False)])
+    def test_a_principal_that_is_not_a_person_reads_none(self, page_module, is_platform, is_person):
+        """A system key is no person."""
         page = page_module.build_page("mate@example.com", A, None, is_platform=is_platform,
                                       is_person=is_person)
         assert page["works_in_full"] is None
@@ -230,8 +322,9 @@ class TestThePage:
 class TestTheRoute:
     """Through `GET /api/client-portal/agents/{name}/page`'s own handler."""
 
-    def _call(self, page_module, monkeypatch, principal):
+    def _call(self, page_module, monkeypatch, principal, runtime="claude-code"):
         from client_portal import router, service
+        _agent(monkeypatch, runtime=runtime)
         monkeypatch.setattr(router, "_require_roster", lambda *a, **k: None)
 
         async def card(*_a, **_k):
@@ -245,11 +338,29 @@ class TestTheRoute:
                           PortalPrincipal(email="mate@example.com", is_platform=True, is_person=True))
         assert page["works_in_full"] is True
 
+    def test_a_workspace_session_gets_the_answer_its_turn_gets(self, page_module, monkeypatch):
+        from client_portal.portal_auth import PortalPrincipal
+        page = self._call(page_module, monkeypatch, PortalPrincipal("mate@example.com", False, True))
+        assert (page["works_in_full"], page["turn_runs"]) == (True, None)
+
+    @pytest.mark.parametrize("runtime,runs", [("claude-code", True), ("codex", False)])
+    def test_with_the_switch_off_the_page_says_whether_the_turn_runs(self, page_module, monkeypatch,
+                                                                     runtime, runs):
+        from client_portal.models import PortalAgentPage
+        from client_portal.portal_auth import PortalPrincipal
+        page_module.test_db.guardrails = dict(OFF)
+        page = self._call(page_module, monkeypatch,
+                          PortalPrincipal(email="mate@example.com", is_platform=True, is_person=True),
+                          runtime=runtime)
+        assert (page["works_in_full"], page["turn_runs"]) == (False, runs)
+        assert PortalAgentPage(**page).model_dump()["turn_runs"] is runs
+
     @pytest.mark.parametrize("is_platform,is_person", [(False, False), (True, False)])
-    def test_a_portal_token_or_a_key_that_is_not_a_person_gets_none(self, page_module, monkeypatch,
+    def test_a_principal_that_is_not_a_person_gets_none(self, page_module, monkeypatch,
                                                                     is_platform, is_person):
         from client_portal.portal_auth import PortalPrincipal
         page = self._call(page_module, monkeypatch,
                           PortalPrincipal(email="mate@example.com", is_platform=is_platform,
                                           is_person=is_person))
+        assert page["turn_runs"] is None
         assert page["works_in_full"] is None
