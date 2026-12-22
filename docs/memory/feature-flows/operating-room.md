@@ -484,14 +484,12 @@ Accepts `terminal_items` (#1017 — cancelled/expired) and a `file_exists` param
   "type": "operator_queue_new",
   "data": {
     "id": "<item_id>",
-    "agent_name": "<agent_name>",
-    "type": "approval|question|alert",
-    "priority": "critical|high|medium|low",
-    "title": "<title>",
-    "created_at": "<iso_timestamp>"
+    "agent_name": "<agent_name>"
   }
 }
 ```
+
+The same two identifiers on the file ingest and on the ask path (trinity-enterprise#1856): the listener refetches the row over HTTP.
 
 `operator_queue_acknowledged` (line 176-182):
 ```json
