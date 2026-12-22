@@ -27,7 +27,10 @@ import {
   type SessionFront,
   type SessionFrontOptions,
 } from "./session-front.js";
-import { OFF_MESSAGE, REASON_NO_SECRET, type PeerClass, type Verdict } from "./external-access.js";
+import { OFF_MESSAGE, REASON_NO_SECRET, type PeerClass, type SignInSource, type Verdict } from "./external-access.js";
+
+/** The Cloudflare request headers, as a literal: a name dropped from the source must fail a case, not remove one. */
+const CLOUDFLARE_HEADERS = ["cf-connecting-ip", "cf-ray", "cdn-loop"];
 
 /** ent#1101 — a verdict source for the #4060 cases, which are about sessions, not the gate. */
 const alwaysOn = { cached: () => ({ kind: "on", source: "test" }) as Verdict, verdict: async () => ({ kind: "on", source: "test" }) as Verdict };
@@ -527,6 +530,32 @@ describe("#4060 keyed sessions survive a restart (real transport)", () => {
         verdict = { kind: "off", source: "default" };
       }
     });
+
+    it("on-box + a Cloudflare header: refused like an off-box caller while off, served while on", async () => {
+      for (const name of CLOUDFLARE_HEADERS) {
+        for (const [method, path] of [...BYPASS_SPELLINGS, ["POST", "/mcp"] as [string, string]]) {
+          const r = await raw(method, path, "on-box", { [name]: "x" });
+          assert.equal(r.status, 403, `${name}: ${method} ${path} → ${r.status} ${r.body.slice(0, 120)}`);
+          assert.equal(r.headers["x-trinity-refusal"], "external_mcp_access_off", `${name}: ${method} ${path}`);
+          assert.equal(r.headers["mcp-session-id"], undefined, `${name}: ${method} ${path}: no session was created`);
+        }
+      }
+      const health = await raw("GET", "/health", "on-box", { "cf-ray": "x" });
+      assert.equal(health.status, 200, health.body);
+      assert.equal(health.headers["x-trinity-refusal"], undefined);
+      verdict = { kind: "on", source: "settings" };
+      try {
+        const init = await raw("POST", "/mcp", "on-box", { "cf-ray": "x" });
+        assert.equal(init.status, 200, init.body);
+        const sid = init.headers["mcp-session-id"] as string;
+        assert.ok(sid?.startsWith("t1."));
+        verdict = { kind: "off", source: "default" };
+        const del = await raw("DELETE", "/mcp", "on-box", { "cf-ray": "x", "mcp-session-id": sid });
+        assert.equal(del.status, 200, `DELETE /mcp → ${del.status} ${del.body}`);
+      } finally {
+        verdict = { kind: "off", source: "default" };
+      }
+    });
   });
 });
 
@@ -539,7 +568,8 @@ describe("ent#1101 off-box requests are refused while external access is off (st
   let port = 0;
   const seen: Array<{ method?: string; url?: string; headers: http.IncomingHttpHeaders; raw: string[]; body: string }> = [];
 
-  async function boot(o: { secret?: string; verdict: Verdict | (() => Verdict | undefined); peer: PeerClass | ((req: http.IncomingMessage) => PeerClass); asyncVerdict?: () => Promise<Verdict> }): Promise<SessionFront> {
+  /** `peer: "socket"` leaves the peer rule to the real `classifyPeer` (the test client is loopback, so on-box). */
+  async function boot(o: { secret?: string; verdict: Verdict | (() => Verdict | undefined); peer: PeerClass | "socket" | ((req: http.IncomingMessage) => PeerClass); asyncVerdict?: () => Promise<Verdict>; signIn?: SignInSource }): Promise<SessionFront> {
     const cached = typeof o.verdict === "function" ? o.verdict : () => o.verdict as Verdict;
     const source = { cached, verdict: o.asyncVerdict ?? (async () => cached()!) };
     return startWithSessionFront(
@@ -555,7 +585,10 @@ describe("ent#1101 off-box requests are refused while external access is off (st
         await new Promise<void>((r) => srv!.listen(0, "127.0.0.1", () => r()));
         port = (srv!.address() as AddressInfo).port;
       },
-      { secret: o.secret ?? SECRET, host: "127.0.0.1", port: 0, externalAccess: source, classifyPeer: typeof o.peer === "function" ? o.peer : () => o.peer as PeerClass }
+      {
+        secret: o.secret ?? SECRET, host: "127.0.0.1", port: 0, externalAccess: source, signIn: o.signIn,
+        classifyPeer: o.peer === "socket" ? undefined : typeof o.peer === "function" ? o.peer : () => o.peer as PeerClass,
+      }
     );
   }
 
@@ -719,6 +752,147 @@ describe("ent#1101 off-box requests are refused while external access is off (st
     await new Promise((r) => setTimeout(r, 20));
     resolveVerdict(off);
     assert.equal((await refused).status, 403);
+  });
+
+  // -------------------------------------------------------------------------
+  // A request that came through Cloudflare is an outside caller, whatever
+  // address it arrives from. A tunnel route that reaches this server under a
+  // name other than the pinned ones arrives from the agent network; the
+  // headers Cloudflare adds are the second signal. It can only restrict.
+  // -------------------------------------------------------------------------
+
+  describe("an inside peer that carries a Cloudflare request header is an outside caller", () => {
+    /** Every `console.warn` line while `fn` runs. */
+    async function warnings(fn: () => Promise<void>): Promise<string[]> {
+      const lines: string[] = [];
+      const original = console.warn;
+      console.warn = (...args: unknown[]) => void lines.push(args.map(String).join(" "));
+      try {
+        await fn();
+      } finally {
+        console.warn = original;
+      }
+      return lines;
+    }
+
+    for (const name of CLOUDFLARE_HEADERS) {
+      it(`on-box + ${name} + off → 403 with the named refusal, never forwarded`, async () => {
+        await boot({ verdict: off, peer: "on-box" });
+        const r = await hit("POST", "/mcp", { [name]: "x" }, undefined, REFUSAL_BOUND_MS);
+        assert.equal(r.status, 403);
+        assert.equal(r.headers["x-trinity-refusal"], "external_mcp_access_off");
+        assert.deepEqual(JSON.parse(r.body), { jsonrpc: "2.0", error: { code: -32003, message: OFF_MESSAGE }, id: null });
+        assert.equal(seen.length, 0, "never reached the inner listener");
+      });
+    }
+
+    it("the header name is matched in any case, and its value is not read (empty, or a loopback address)", async () => {
+      await boot({ verdict: off, peer: "on-box" });
+      for (const headers of [{ "CF-Ray": "" }, { "Cf-Connecting-Ip": "127.0.0.1" }, { "CDN-Loop": "not-cloudflare" }] as Array<Record<string, string>>) {
+        const r = await hit("POST", "/mcp", headers, undefined, REFUSAL_BOUND_MS);
+        assert.equal(r.status, 403, JSON.stringify(headers));
+      }
+      assert.equal(seen.length, 0);
+    });
+
+    it("on-box + a header + on → served, and forwarded as an off-box request", async () => {
+      await boot({ verdict: on, peer: "on-box" });
+      assert.equal((await hit("POST", "/mcp", { "cf-connecting-ip": "203.0.113.9" })).status, 200);
+      assert.equal(seen.length, 1);
+      assert.equal(seen[0].headers[PEER_CLASS_HEADER], "off-box");
+    });
+
+    it("on-box + a header + unverified → 503 + Retry-After, as for any outside caller", async () => {
+      await boot({ verdict: unverified, peer: "on-box" });
+      const r = await hit("POST", "/mcp", { "cdn-loop": "cloudflare" }, undefined, REFUSAL_BOUND_MS);
+      assert.equal(r.status, 503);
+      assert.equal(r.headers["x-trinity-refusal"], "external_mcp_access_unverified");
+      assert.equal(r.headers["retry-after"], "5");
+      assert.equal(seen.length, 0);
+    });
+
+    it("on-box without any of them + off → served as an inside caller, as before", async () => {
+      await boot({ verdict: off, peer: "on-box" });
+      const r = await hit("POST", "/mcp", { "x-forwarded-for": "203.0.113.9", "x-real-ip": "203.0.113.9", "cf-visitor": "{}" });
+      assert.equal(r.status, 200);
+      assert.equal(seen[0].headers[PEER_CLASS_HEADER], "on-box");
+    });
+
+    it("an off-box peer stays off-box with or without the headers: no header turns it into an inside caller", async () => {
+      await boot({ verdict: off, peer: "off-box" });
+      for (const headers of [{}, { "cf-ray": "x" }, { "cf-connecting-ip": "127.0.0.1", "cdn-loop": "cloudflare" }] as Array<Record<string, string>>) {
+        const r = await hit("POST", "/mcp", headers, undefined, REFUSAL_BOUND_MS);
+        assert.equal(r.status, 403, JSON.stringify(headers));
+        assert.equal(r.headers["x-trinity-refusal"], "external_mcp_access_off");
+      }
+      assert.equal(seen.length, 0);
+    });
+
+    it("on-box + a header + off: GET and HEAD /health and DELETE /mcp stay open", async () => {
+      await boot({ verdict: off, peer: "on-box" });
+      const cf = { "cf-ray": "x" };
+      assert.equal((await hit("GET", "/health", cf)).status, 200);
+      assert.equal((await hit("HEAD", "/health", cf)).status, 200);
+      assert.equal((await hit("DELETE", "/mcp", { ...cf, "mcp-session-id": "x" })).status, 200);
+      assert.equal(seen.length, 3);
+      assert.equal((await hit("POST", "/health", cf, undefined, REFUSAL_BOUND_MS)).status, 403, "only the probe and the session clean-up");
+      assert.equal((await hit("DELETE", "/mcpx", cf, undefined, REFUSAL_BOUND_MS)).status, 403);
+      assert.equal(seen.length, 3);
+    });
+
+    it("the real peer rule: a loopback caller is inside, and the same caller with a header is outside", async () => {
+      await boot({ verdict: off, peer: "socket" });
+      assert.equal((await hit("POST", "/mcp")).status, 200, "loopback is on-box by the socket address");
+      assert.equal(seen[0].headers[PEER_CLASS_HEADER], "on-box");
+      const r = await hit("POST", "/mcp", { "cf-ray": "x" }, undefined, REFUSAL_BOUND_MS);
+      assert.equal(r.status, 403);
+      assert.equal(r.headers["x-trinity-refusal"], "external_mcp_access_off");
+      assert.equal(seen.length, 1);
+    });
+
+    it("warns once per start, naming the header and never its value", async () => {
+      const lines = await warnings(async () => {
+        await boot({ verdict: off, peer: "on-box" });
+        await hit("POST", "/mcp", { "cf-connecting-ip": "203.0.113.77" }, undefined, REFUSAL_BOUND_MS);
+        await hit("POST", "/mcp", { "cf-ray": "8f0a1b2c3d4e5f60-FRA" }, undefined, REFUSAL_BOUND_MS);
+        await hit("GET", "/health", { "cdn-loop": "cloudflare; loops=1" });
+      });
+      const about = lines.filter((l) => /Cloudflare/.test(l));
+      assert.equal(about.length, 1, `one line, got: ${JSON.stringify(lines)}`);
+      assert.match(about[0], /cf-connecting-ip/);
+      assert.match(about[0], /External MCP access/);
+      assert.match(about[0], /First occurrence only/);
+      for (const value of ["203.0.113.77", "8f0a1b2c3d4e5f60", "loops=1"]) assert.ok(!about[0].includes(value), `the line carries no header value (${value})`);
+    });
+
+    it("does not warn for an inside caller without the headers, nor for an off-box peer that carries them", async () => {
+      const lines = await warnings(async () => {
+        await boot({ verdict: on, peer: (req) => (req.headers["x-test-peer"] === "off-box" ? "off-box" : "on-box") });
+        await hit("POST", "/mcp");
+        await hit("POST", "/mcp", { "x-test-peer": "off-box", "cf-ray": "x" });
+      });
+      assert.deepEqual(lines.filter((l) => /Cloudflare/.test(l)), []);
+      assert.equal(seen.length, 2);
+    });
+
+    it("warns while the switch is on too: the route is set up wrong either way", async () => {
+      const lines = await warnings(async () => {
+        await boot({ verdict: on, peer: "on-box" });
+        assert.equal((await hit("POST", "/mcp", { "cf-ray": "x" })).status, 200);
+      });
+      assert.equal(lines.filter((l) => /Cloudflare/.test(l)).length, 1);
+    });
+
+    it("gets the sign-in pointer of an outside caller: a call without a credential is answered 401 here", async () => {
+      const pointer = "https://trinity.example.com/.well-known/oauth-protected-resource/mcp";
+      await boot({ verdict: on, peer: "on-box", signIn: { signInAt: () => pointer } });
+      const r = await hit("POST", "/mcp", { "cf-ray": "x" }, undefined, REFUSAL_BOUND_MS);
+      assert.equal(r.status, 401);
+      assert.equal(r.headers["www-authenticate"], `Bearer resource_metadata="${pointer}"`);
+      assert.equal(seen.length, 0);
+      assert.equal((await hit("POST", "/mcp")).status, 200, "an inside caller without the headers is never pointed anywhere");
+      assert.equal(seen.length, 1);
+    });
   });
 
   it("a failed listener capture refuses to start", async () => {

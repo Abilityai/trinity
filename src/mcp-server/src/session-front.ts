@@ -46,7 +46,7 @@ import {
   randomBytes,
   timingSafeEqual,
 } from "node:crypto";
-import { classifyPeer, REASON_UNREACHABLE, refusalFor, type ExternalAccessSource, type PeerClass, type SignInSource, type Verdict } from "./external-access.js";
+import { classifyPeer, edgeHeader, REASON_UNREACHABLE, refusalFor, type ExternalAccessSource, type PeerClass, type SignInSource, type Verdict } from "./external-access.js";
 import { BACKEND_SILENT, parseSignInToken } from "./sign-in-token.js";
 
 type Listener = (req: IncomingMessage, res: ServerResponse) => void;
@@ -275,6 +275,7 @@ export async function startWithSessionFront(
 
   const classify = opts.classifyPeer ?? ((req: IncomingMessage) => classifyPeer(req.socket?.remoteAddress));
   let warnedBridgePeer = false;
+  let warnedEdgeHeader = false;
 
   // ent#1101: the listener is captured UNCONDITIONALLY — the external-access
   // gate must front every request whether or not a secret enables revival —
@@ -455,7 +456,22 @@ export async function startWithSessionFront(
     // session layer. The peer class is stamped on every forwarded request.
     // Off-box, the decision is an ALLOWLIST on the parsed path: only the
     // health probe and a session DELETE pass without an "on" verdict.
-    const peer = classify(req);
+    //
+    // The socket address is not the whole answer: a tunnel route that reaches
+    // this server under a name other than the pinned ones arrives from the
+    // agent network. A request that carries one of Cloudflare's request
+    // headers came from outside whatever its address, so an on-box peer with
+    // one is off-box. It can only restrict, and it sits here, after the peer
+    // rule, so an injected rule gets it too.
+    let peer = classify(req);
+    const edge = peer === "on-box" ? edgeHeader(req.headers) : undefined;
+    if (edge) {
+      peer = "off-box";
+      if (!warnedEdgeHeader) {
+        warnedEdgeHeader = true;
+        console.warn(`[external-access] a request from an inside address (${req.socket?.remoteAddress ?? "unknown"}) carries the Cloudflare header ${edge}: it is treated as an outside caller, so External MCP access applies to it. A tunnel route that reaches the MCP server over the agent network looks like this; the bundled tunnel reaches it through the frontend or as http://trinity-mcp-server:8080. First occurrence only.`);
+      }
+    }
     setRequestHeader(req, PEER_CLASS_HEADER, peer);
     if (peer === "off-box" && !offBoxAlwaysOpen(req.method, req.url)) {
       const fresh = opts.externalAccess.cached();
