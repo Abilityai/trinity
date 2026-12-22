@@ -35,7 +35,7 @@ from services import agent_run_state  # #4891
 from services import model_source_provider  # trinity-enterprise#1597
 from services import skill_packaging
 from services.skill_service import skill_service
-from .helpers import check_shared_folder_mounts_match, check_api_key_env_matches, check_github_pat_env_matches, check_resource_limits_match, check_full_capabilities_match, check_guardrails_env_matches, check_agent_auth_token_env_matches, check_agent_name_env_matches, check_opencode_provider_env_matches, check_pull_mode_env_matches, check_agent_mcp_key_matches, check_base_image_matches, is_claude_runtime, is_system_agent_name
+from .helpers import check_shared_folder_mounts_match, consumed_shared_folders, check_api_key_env_matches, check_github_pat_env_matches, check_resource_limits_match, check_full_capabilities_match, check_guardrails_env_matches, check_agent_auth_token_env_matches, check_agent_name_env_matches, check_opencode_provider_env_matches, check_pull_mode_env_matches, check_agent_mcp_key_matches, check_base_image_matches, is_claude_runtime, is_system_agent_name
 from services.agent_auth import derive_agent_token
 from utils.helpers import utc_now_iso
 from utils.template_runtime import template_runtime
@@ -396,8 +396,15 @@ def _refuse_key_mint(reason: str) -> None:
     )
 
 
+class AgentNotRunning(Exception):
+    """``start_agent_internal(..., only_if_running=True)`` found no running
+    container. Raised before any side effect: nothing was built or started."""
+
+
 @agent_run_state.marks_starting  # #4891: never read as stopped mid-start
-async def start_agent_internal(agent_name: str, *, allow_key_mint: bool = True) -> dict:
+async def start_agent_internal(
+    agent_name: str, *, allow_key_mint: bool = True, only_if_running: bool = False
+) -> dict:
     """
     Internal function to start an agent.
 
@@ -411,6 +418,12 @@ async def start_agent_internal(agent_name: str, *, allow_key_mint: bool = True) 
             the #1559 rebuild of a missing container (``reason:
             container_missing``) and the #1854 drift heal (``reason:
             key_drift``). #3180: an ``ops_write`` start passes False.
+        only_if_running: True refuses (``AgentNotRunning``, before any side
+            effect) when the agent has no container or its container is not
+            running: no #1559 rebuild, no cold start. The shared-folder sweep
+            (core-agent.md §9.3 FR-4) passes it, so a platform rebuild of a
+            running agent can never bring back one that was stopped or
+            removed in the meantime.
 
     Returns:
         dict with start status and trinity_injection result
@@ -419,6 +432,8 @@ async def start_agent_internal(agent_name: str, *, allow_key_mint: bool = True) 
         HTTPException: If agent not found or start fails
     """
     container = get_agent_container(agent_name)
+    if not container and only_if_running:
+        raise AgentNotRunning(agent_name)
     if not container:
         # #1559: no container, but a live (non-soft-deleted) agent_ownership row
         # means this is a recovered agent whose container was removed at
@@ -435,6 +450,8 @@ async def start_agent_internal(agent_name: str, *, allow_key_mint: bool = True) 
     # Check if container needs recreation for shared folders, API key, resource limits, or capabilities
     await container_reload(container)
     was_already_running = getattr(container, "status", None) == "running"
+    if only_if_running and not was_already_running:
+        raise AgentNotRunning(agent_name)
     shared_folder_match = await check_shared_folder_mounts_match(container, agent_name)
     # #1854: evaluated separately (not inlined into the `or` chain) because its
     # verdict is needed twice — once to decide whether to recreate, and once to
@@ -1628,13 +1645,13 @@ async def _provision_folders_and_run_agent_container(
             volumes[shared_volume_name] = {'bind': '/home/developer/shared-out', 'mode': 'rw'}
 
         if shared_config.consume_enabled:
-            available_folders = db.get_available_shared_folders(agent_name)
-            for source_agent in available_folders:
+            # §9.3 FR-1: the mode follows the consumer owner's authority on the source.
+            for source_agent, mode in consumed_shared_folders(agent_name):
                 source_volume = db.get_shared_volume_name(source_agent)
                 mount_path = db.get_shared_mount_path(source_agent)
                 try:
                     await volume_get(source_volume)
-                    volumes[source_volume] = {'bind': mount_path, 'mode': 'rw'}
+                    volumes[source_volume] = {'bind': mount_path, 'mode': mode}
                 except docker.errors.NotFound:
                     pass
 
@@ -2039,19 +2056,28 @@ def apply_claude_auth_env(
     platform key, then nothing. Claude Code prefers ANTHROPIC_API_KEY over
     CLAUDE_CODE_OAUTH_TOKEN, so each branch removes the other.
 
-    Non-Claude runtimes never receive a Claude token (#1187 decision 7) and
-    never consult the provider. The recreate keeps their own ANTHROPIC_API_KEY;
+    Non-Claude runtimes never receive a Claude token (#1187 decision 7); one
+    the seam carries (OpenCode) is put on the source when its provider says so. The recreate keeps their own ANTHROPIC_API_KEY;
     the rebuild from nothing drops it (``non_claude_drops_api_key``) — the two
     callers have always differed there.
     """
     if not is_claude_runtime(runtime):
         # A held key row decides on any runtime (ruling 5): the provider is
         # asked and its refusal stops the recreate, never a silent fall back
-        # to the agent's own key.
-        if model_source_provider.is_managed(agent_name, runtime):
-            model_source_provider.agent_env(agent_name, runtime)
+        # to the agent's own key. A runtime the seam carries (OpenCode,
+        # trinity-enterprise#1350) is put on the source; None otherwise.
+        managed = model_source_provider.agent_env(agent_name, runtime)
+        if managed is not None:
+            model_source_provider.apply_env(env_vars, managed)
+            return
+        left_source = model_source_provider.has_leftover(env_vars)
         model_source_provider.clear_env(env_vars)
         env_vars.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+        if left_source and db.get_use_platform_api_key(agent_name):
+            # The source blanked the key this container was created with: a
+            # leave writes it back as the create does, which is what the start's
+            # matcher expects (trinity-enterprise#1350).
+            env_vars["ANTHROPIC_API_KEY"] = get_anthropic_api_key()
         if non_claude_drops_api_key:
             env_vars.pop("ANTHROPIC_API_KEY", None)
         return

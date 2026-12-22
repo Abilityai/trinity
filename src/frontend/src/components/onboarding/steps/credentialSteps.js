@@ -58,7 +58,7 @@ export const MODEL_SOURCE_COPY = {
   },
 }
 
-const SOURCE_NAMES = { openrouter: 'OpenRouter', local: 'a local model' }
+const SOURCE_NAMES = { openrouter: 'OpenRouter', local: 'a local model', included: 'the models included with this instance' }
 
 /** The line for an instance that already runs on a source other than Claude. */
 export function modelSourceConnected(source) {

@@ -61,6 +61,7 @@ def wait_for_agent_ready(monkeypatch):
         "services.agent_service.helpers": types.SimpleNamespace(
             validate_base_image=None,
             check_shared_folder_mounts_match=None,
+            consumed_shared_folders=None,  # added to lifecycle.py import (shared-folder mount mode)
             check_api_key_env_matches=None,
             check_github_pat_env_matches=None,
             check_resource_limits_match=None,
