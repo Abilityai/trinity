@@ -491,6 +491,7 @@ def top_layer(
     env: Mapping[str, str],
     command_name: Optional[str] = None,
     managed: Optional[Mapping[str, object]] = None,
+    gate: Optional[Mapping[str, str]] = None,
 ) -> Dict[str, object]:
     """The ``OPENCODE_CONFIG_CONTENT`` document for one attempt.
 
@@ -500,14 +501,21 @@ def top_layer(
     ``managed`` (trinity-enterprise#1350), on a managed model source only: its
     ``provider``, ``model`` and ``small_model``. That provider is then the whole
     provider map and the only one enabled, so no other payer can be reached.
+
+    ``gate`` (trinity-enterprise#1382): rules placed first in the turn agent's
+    ``permission``, ahead of the turn's denies, so lifting one of them leaves
+    the denies in place. It is part of the document before it is serialised,
+    so it counts toward ``MAX_TOP_LAYER_BYTES`` and the one live reference
+    ``managed`` carries is written once, as a reference.
     """
     providers = provider_config if isinstance(provider_config, Mapping) else {}
     agent: Dict[str, object] = {"mode": "primary"}
     if model:
         agent["model"] = model
-    denies = list(deny_ids or ())
-    if denies:
-        agent["permission"] = {tool_id: "deny" for tool_id in denies}
+    permission: Dict[str, object] = dict(gate or {})
+    permission.update({tool_id: "deny" for tool_id in (deny_ids or ())})
+    if permission:
+        agent["permission"] = permission
     document: Dict[str, object] = {
         "$schema": "https://opencode.ai/config.json",
         "share": "disabled",

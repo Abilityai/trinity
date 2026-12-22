@@ -199,7 +199,7 @@ golden captured before the change. The rest: `test_ent1350_agent_*.py`, and
   this image fetches nothing for it. An agent on an older image runs no bridge
   until it is recreated on this one.
 - **No guard, no tools (liveness).** The turn agent's first rule is
-  `"*": "deny"` (`gate_turn_agent`, ahead of the turn's own denies), so a turn
+  `"*": "deny"` (`top_layer`'s `gate`, ahead of the turn's own denies), so a turn
   starts with no tool offered. OpenCode 1.18.32 builds an agent's rules as its
   defaults, then the config `permission` (the workspace's, with `tools` turned
   into rules ahead of it), then the agent's own, and a tool is offered only when

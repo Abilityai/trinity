@@ -498,18 +498,6 @@ def guard_files_state(paths=GUARD_FILES) -> str:
     return "ok"
 
 
-def gate_turn_agent(content: str, turn_agent: str) -> str:
-    """The top layer (``top_layer_content``'s text) with ``GUARD_GATE`` first
-    in the turn agent's ``permission``, ahead of the turn's denies, so the
-    plugin's lift of that one rule leaves them in place. The 12 bytes it adds
-    sit inside ``MAX_TOP_LAYER_BYTES``'s margin under Linux's per-string
-    limit."""
-    document = json.loads(content)
-    agent = document["agent"][turn_agent]
-    agent["permission"] = {**GUARD_GATE, **(agent.get("permission") or {})}
-    return _dumps_protected(document, separators=(",", ":"))
-
-
 def guard_marker_state(turn_dir: str, nonce: str) -> str:
     """`loaded` when the plugin wrote this attempt's marker with the bridge
     intact and the turn agent's gate lifted; otherwise `missing`,
@@ -2098,18 +2086,16 @@ class OpenCodeRuntime(AgentRuntime):
         # gate, which the plugin lifts only from the agent this env names,
         # and only when it finds its bridge intact. A turn whose plugin did
         # not load, or did not find this agent, is offered no tool.
-        env["OPENCODE_CONFIG_CONTENT"] = gate_turn_agent(
-            top_layer_content(
-                turn_agent=turn_agent,
-                model=model or self.get_default_model(),
-                provider_config=(turn_config or {}).get("provider"),
-                deny_ids=deny_ids,
-                commands=commands,
-                command_name=command_name,
-                env=env,
-                managed=managed,
-            ),
-            turn_agent,
+        env["OPENCODE_CONFIG_CONTENT"] = top_layer_content(
+            turn_agent=turn_agent,
+            model=model or self.get_default_model(),
+            provider_config=(turn_config or {}).get("provider"),
+            deny_ids=deny_ids,
+            commands=commands,
+            command_name=command_name,
+            env=env,
+            managed=managed,
+            gate=GUARD_GATE,
         )
         env[GUARD_TURN_AGENT_ENV] = turn_agent
         # Abilityai/lilu#660: an image the provider cannot receive is NOT
