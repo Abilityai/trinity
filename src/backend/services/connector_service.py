@@ -38,6 +38,7 @@ from models import (
     ConnectorRunReceipt,
 )
 from services import idempotency_service
+from services.mcp_sign_in_gate import is_sign_in_principal
 from services.skill_packaging import clean_description
 
 
@@ -231,12 +232,14 @@ _ERROR_CODE = "run_failed"
 
 
 def is_connector_principal(current_user) -> bool:
-    """A connector key's principal: ``connector_agent`` names its one agent.
+    """A connector key's principal: ``connector_agent`` names its one agent. A
+    person signed in from an app (trinity-enterprise#1752) uses the same tools,
+    so it sends and is answered the same.
 
     ``models.User`` always declares the field, as a name or ``None``. Anything
     that is not a non-empty string is not a connector key."""
     bound = getattr(current_user, "connector_agent", None)
-    return isinstance(bound, str) and bool(bound)
+    return (isinstance(bound, str) and bool(bound)) or is_sign_in_principal(current_user)
 
 
 def refused_chat_fields(request) -> List[str]:

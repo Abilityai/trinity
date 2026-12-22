@@ -72,7 +72,7 @@ class _Provider:
     def is_managed(self, agent_name):
         return agent_name in self.managed
 
-    def resolve_model(self, agent_name, requested, *, stored):
+    def resolve_model(self, agent_name, requested, *, stored, owner_tier):
         return None
 
     def on_other_choice(self, agent_name):
@@ -186,10 +186,11 @@ def test_any_runtime_asks_the_provider_so_a_named_source_is_refused(monkeypatch,
     assert [c[1] for c in p.calls] == [runtime] and built == []
 
 
-@pytest.mark.parametrize("runtime", ["gemini-cli", "opencode"])
+# OpenCode left this list in trinity-enterprise#1350: the seam carries it now.
+@pytest.mark.parametrize("runtime", ["gemini-cli", "codex"])
 def test_a_source_prepared_for_a_runtime_the_seam_cannot_start_fails_closed(monkeypatch, runtime):
-    """No env is built here for a runtime other than Claude Code, so a provider
-    that says yes for one is undone and the create stops."""
+    """No env is built here for a runtime other than Claude Code and OpenCode,
+    so a provider that says yes for one is undone and the create stops."""
     mod = _wire(monkeypatch)
     p = _Provider()
     msp.register_provider(p)

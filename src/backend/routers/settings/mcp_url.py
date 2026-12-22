@@ -169,7 +169,7 @@ def resolve_mcp_url(request: Request) -> str:
     return db.get_setting_value(MCP_URL_SETTING_KEY) or _get_default_mcp_url(request)
 
 
-def _validate_mcp_url(url: str) -> str:
+def validate_mcp_url(url: str) -> str:
     """Validate and normalize MCP URL. Returns normalized URL or raises HTTPException."""
     url = url.strip().rstrip("/")
 
@@ -258,7 +258,7 @@ async def update_mcp_url(
     """
     assert_admin(current_user)
 
-    validated_url = _validate_mcp_url(body.url)
+    validated_url = validate_mcp_url(body.url)
     db.set_setting(MCP_URL_SETTING_KEY, validated_url)
 
     return {
