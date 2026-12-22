@@ -1152,9 +1152,9 @@ async def get_agent_chat_sessions(
 async def get_chat_session_detail(
     session_id: str,
     limit: int = 100,
-    status: str = None,
     name: str = Depends(get_authorized_agent),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
+    status: str = None,
 ):
     """
     Get detailed information about a specific chat session, including all messages.
