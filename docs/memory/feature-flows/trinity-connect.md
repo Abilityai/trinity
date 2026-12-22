@@ -153,11 +153,11 @@ A scheduled run has no event type of its own (#4813). It arrives as `agent_activ
   "activity_state": "completed",
   "action": "Completed: chat_start",
   "timestamp": "2026-12-22T10:30:05.234Z",
-  "details": {}
+  "details": {"related_execution_id": "exec_456", "triggered_by": "schedule"}
 }
 ```
 
-The event is a trigger (trinity-enterprise#1856): identifiers, a label made from the type and the state, and at most five `details` keys (`execution_id`, `related_execution_id`, `source_agent`, `target_agent`, `triggered_by`). The prompt, the answer, the error, the cost and the context size stay on the activity row; read them over HTTP by `details.execution_id`. For a run's cost, context size, answer or error: `GET /api/agents/{name}/executions/{execution_id}` with the id from the started event's `details.execution_id`.
+The event is a trigger (trinity-enterprise#1856): identifiers, a label made from the type and the state, and at most five `details` keys (`execution_id`, `related_execution_id`, `source_agent`, `target_agent`, `triggered_by`). The start and the end event both carry the activity row's `related_execution_id` and `triggered_by`. A run a public link started carries no execution id: an open link's own routes answer for the link plus that id. The prompt, the answer, the error, the cost and the context size stay on the activity row; read them over HTTP by `details.execution_id`. For a run's cost, context size, answer or error: `GET /api/agents/{name}/executions/{execution_id}` with the id from the started event's `details.execution_id`.
 
 **agent_started**:
 ```json

@@ -263,7 +263,7 @@ _catchup(client_id, slot, last_event_id, catchup_max)
 
 ### 3a. Events are triggers (trinity-enterprise#1856)
 
-`thin_event` is applied at the three points marked above (and where the activity event is built), so an event has the same shape live and replayed, whoever wrote the entry and whenever. It keeps identifiers only for `agent_activity`, `agent_collaboration`, `watchdog_recovery` and `agent_shared` / `agent_unshared`; every other event passes whole. The field lists and the reason are in `docs/memory/architecture/integrations.md` → Events are triggers. Entries stored before the upgrade still hold the old fields in Redis until MAXLEN trims them, and are cut when delivered or replayed.
+`thin_event` is applied at the three points marked above (and where the activity event is built), so an event has the same shape live and replayed, whoever wrote the entry and whenever. It keeps identifiers only for `agent_activity`, `agent_collaboration`, `watchdog_recovery` and `agent_shared` / `agent_unshared`; every other event passes whole. A `scope=control` entry is for the workers, never for a client: it is not cut, on the way in or before the worker's handler. An entry whose payload is not a JSON object is not an event (`publish` always stores an object): nothing of it is delivered. The field lists and the reason are in `docs/memory/architecture/integrations.md` → Events are triggers. Entries stored before the upgrade still hold the old fields in Redis until MAXLEN trims them, and are cut when delivered or replayed.
 
 ### 4. Frontend lastEventId contract
 - **Set**: on every incoming message with `_eid`, store in module-scoped var

@@ -548,7 +548,7 @@ One endpoint serves it (the duplicate `GET /api/agents/activities/timeline` in `
 
 ## WebSocket Events
 
-The event is a trigger (trinity-enterprise#1856): identifiers, a label made from the type and the state, and at most five `details` keys (`execution_id`, `related_execution_id`, `source_agent`, `target_agent`, `triggered_by`). The prompt, the answer, the error, the cost and the context size stay on the activity row; read them over HTTP by `details.execution_id`. The cut is `event_bus.thin_event` (`docs/memory/architecture/integrations.md` → Events are triggers).
+The event is a trigger (trinity-enterprise#1856): identifiers, a label made from the type and the state, and at most five `details` keys (`execution_id`, `related_execution_id`, `source_agent`, `target_agent`, `triggered_by`). The start and the end event both carry the activity row's `related_execution_id` and `triggered_by`. A run a public link started carries no execution id: an open link's own routes answer for the link plus that id. The prompt, the answer, the error, the cost and the context size stay on the activity row; read them over HTTP by `details.execution_id`. The cut is `event_bus.thin_event` (`docs/memory/architecture/integrations.md` → Events are triggers).
 
 ### Activity Started Event (`ActivityService._broadcast_activity_event`)
 
