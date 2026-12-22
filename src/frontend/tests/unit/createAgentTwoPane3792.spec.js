@@ -147,6 +147,15 @@ describe('#3792 layout', () => {
     expect(dom().get('[data-testid="runtime-needs"]').text()).toBe('Needs: A Claude subscription or an Anthropic API key.')
   })
 
+  it('shows no warning for a runtime the instance has the models for (trinity-enterprise#1350)', async () => {
+    const needsText = 'Nothing to add. It runs on the models included with this instance.'
+    runtimes.rows = RUNTIMES.map((r) => (r.id === 'opencode'
+      ? { ...r, needs: needsText, available: true, reason: null, fix: null, model: null } : r))
+    runtimes.defaultRuntime = 'opencode'
+    await open()
+    expect(dom().get('[data-testid="runtime-needs"]').text()).toBe(`Needs: ${needsText}`)
+  })
+
   it('says the refusal is conditional once a template or repository is chosen', async () => {
     await open()
     await dom().get('[data-testid="runtime-select"]').setValue('opencode')

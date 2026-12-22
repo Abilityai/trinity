@@ -28,6 +28,7 @@ from models import (
     ScheduleEmailMeRequest,
     ScheduleResponse,
     ScheduleTakeOverRequest,
+    ScheduleTriggerRequest,
     ScheduleUpdateRequest,
     User,
     WebhookStatusResponse,
@@ -43,6 +44,7 @@ from dependencies import (
     person_or_capability_admits,
     require_person,
     require_person_or_capability,
+    seat_turn_schedule_person,
     agent_viewer_tier,
     VIEWER_KEY,
     VIEWER_OWNER,
@@ -75,6 +77,7 @@ from services import schedule_result_email  # ent#1391
 from services import agent_run_state  # #4891
 from services.platform_audit_service import platform_audit_service, AuditEventType
 from utils import request_memo
+from utils.helpers import to_utc_iso
 from utils.public_url import public_base_url
 from services.schedule_validation import (
     ScheduleValidationError,
@@ -287,6 +290,13 @@ class _ScheduleView:
             owner_tier_person=self.owner_tier_person, viewer_id=self.viewer_id,
             schedule=schedule, read_fields=read_fields)
 
+    def run_now_lifts(self, schedule, agent_name: str) -> bool:
+        """Whether this viewer's Run now would have more access than the
+        schedule's own runs. Only a person at the owner tier presses Run now
+        on the page; anyone else is answered False."""
+        return self.owner_tier_person and turn_tier_service.run_now_lifts(
+            self.lookups, agent_name, schedule, self.viewer_id)
+
 
 def _is_person(current_user) -> bool:
     """`assert_person`'s rule, as a predicate: a JWT or the person's own `user`
@@ -330,6 +340,13 @@ def _edit_refused(view: "_ScheduleView", agent_name: str, schedule) -> HTTPExcep
         "code": "schedule_edit_creator_only",
         "message": _EDIT_CREATOR_ONLY + (", or take it over to edit it." if offer else "."),
     })
+
+
+def _switch_changed(outcome: dict) -> bool:
+    """A switch that changed something: the schedule's state, or only its
+    webhook, stopped on a schedule that was already off (trinity-enterprise#1623).
+    Either is an audit row, and a stop by someone else tells the creator."""
+    return outcome["outcome"] == "changed" or bool(outcome.get("webhook_stopped"))
 
 
 def _actor_person_id(current_user) -> Optional[int]:
@@ -403,6 +420,7 @@ def _schedule_response(schedule, agent_name: str, current_user: User,
             and _can_manage_webhook(schedule, agent_name, current_user, viewer_tier=view.tier)
         ),
         can_take_over=view.can_take_over(schedule, run_tier),
+        run_now_lifts=view.run_now_lifts(schedule, agent_name),
         # ent#1391: whether runs are mailed and whether to this caller; never
         # the address (a person the agent is shared with must not read it).
         email_results=getattr(schedule, "email_results_user_id", None) is not None,
@@ -553,6 +571,23 @@ def _enforce_delivery_target_authority(current_user, name: str, email) -> None:
         )
 
 
+def _schedule_creator(current_user):
+    """Who a new schedule is recorded as: the caller, or, for an agent key the
+    auth entry point admitted in a seated person's turn, that person
+    (trinity-enterprise#1623). Their account is read again here; one that is
+    gone refuses the create rather than fall back to the key's owner."""
+    person = seat_turn_schedule_person(current_user)
+    if person is None:
+        return current_user
+    user = db.get_user_by_id(person)
+    if not user or user.get("suspended_at") or not user.get("username"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Cannot create schedule - access denied")
+    return SimpleNamespace(id=user["id"], username=user["username"], email=user.get("email"),
+                           role=user.get("role"), mcp_scope=None, agent_name=None,
+                           connector_agent=None, vouched_source_agent=None)
+
+
 @router.post("/{name}/schedules", response_model=ScheduleResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(capability_fence("schedules.manage", own_agent_exempt=True))])
 async def create_schedule(
     name: str,
@@ -605,9 +640,14 @@ async def create_schedule(
     if schedule_data.timeout_seconds is not None:
         _enforce_timeout_below_agent_cap(name, schedule_data.timeout_seconds)
 
+    # trinity-enterprise#1623: in a seated person's turn the agent's key creates
+    # the schedule as that person (the fence decided it), never as its owner.
+    # Off the loop: it reads that person's account (#4674).
+    creator = await asyncio.to_thread(_schedule_creator, current_user)
+
     _refuse_agent_third_party(current_user, schedule_data.deliver_to_workspace_email)
     _enforce_delivery_target_authority(
-        current_user, name, schedule_data.deliver_to_workspace_email)
+        creator, name, schedule_data.deliver_to_workspace_email)
 
     # #4892: off the loop — it reads every schedule of the agent (#4674).
     await asyncio.to_thread(_refuse_taken_schedule_name, name, schedule_data.name)
@@ -616,9 +656,9 @@ async def create_schedule(
     if schedule_data.enabled:
         # The creator is the caller (`db.create_schedule` records them).
         await _refuse_if_it_could_never_run(
-            name, SimpleNamespace(id=None, agent_name=name, owner_id=getattr(current_user, "id", None)), view)
+            name, SimpleNamespace(id=None, agent_name=name, owner_id=getattr(creator, "id", None)), view)
 
-    schedule = db.create_schedule(name, current_user.username, schedule_data)
+    schedule = db.create_schedule(name, creator.username, schedule_data)
     if not schedule:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -855,7 +895,7 @@ async def update_schedule(
         if outcome["outcome"] == "refused":
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                                 detail="Cannot update schedule - access denied")
-        if outcome["outcome"] == "changed":
+        if _switch_changed(outcome):
             await _record_change(
                 "enabled" if switch_to else schedule_stop_notice.DISABLED, agent_name=name,
                 schedule_id=schedule_id, schedule_name=schedule.name, outcome=outcome,
@@ -972,7 +1012,8 @@ async def disable_schedule(
     """Disable a schedule. The body also says what tier its runs get (#4281).
 
     ent#1627: switching off a schedule someone else created stops its webhook
-    too, records who did it, and tells its creator."""
+    too, records who did it, and tells its creator; on a schedule already off
+    it stops the webhook alone, recorded and told the same way (ent#1623)."""
     schedule = db.get_schedule(schedule_id)
     if not schedule or schedule.agent_name != name:
         raise HTTPException(
@@ -987,7 +1028,7 @@ async def disable_schedule(
     if outcome["outcome"] == "gone":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Schedule not found")
     schedule_tier_alerts.sync_for(name, schedule)  # #4281
-    if outcome["outcome"] == "changed":
+    if _switch_changed(outcome):
         await _record_change(
             schedule_stop_notice.DISABLED, agent_name=name, schedule_id=schedule_id,
             schedule_name=schedule.name, outcome=outcome, current_user=current_user,
@@ -1052,6 +1093,15 @@ _RUNS_AS_SHARED_PERSON = {
 }
 
 
+# trinity-enterprise#1623: Run now on a schedule whose creator can no longer
+# open the agent. Dispatch refuses its runs whoever starts them; this says so
+# before anything is recorded.
+_CREATOR_LOST_ACCESS = {
+    "code": schedule_tier_alerts.LOST_ACCESS_ERROR,
+    "message": schedule_tier_alerts.LOST_ACCESS_MESSAGE,
+}
+
+
 # trinity-enterprise#1318: the same per-run take-over, of a schedule a seated
 # person created. Its runs work in full for that person and stay held to them;
 # a key's manual run would be the owner's own. No take-over is offered: that
@@ -1095,6 +1145,7 @@ async def trigger_schedule(
     # and rejected every request with 422 before the handler ran (#2094).
     name: OwnedAgent,
     schedule_id: str,
+    body: Optional[ScheduleTriggerRequest] = None,
     current_user: User = Depends(get_current_user),
     x_source_agent: Optional[str] = Header(None),
 ):
@@ -1114,7 +1165,30 @@ async def trigger_schedule(
             detail="Schedule not found"
         )
     _refuse_agent_third_party(current_user, getattr(schedule, "deliver_to_workspace_email", None))
+    # trinity-enterprise#1623: a schedule whose creator can no longer open the
+    # agent does not run, whoever starts it. Refused here, before the scheduler
+    # hop records a run that dispatch would refuse. Off the loop.
+    if await asyncio.to_thread(turn_tier_service.creator_lost_access, db, name, schedule) is True:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=dict(_CREATOR_LOST_ACCESS))
     _refuse_key_run_of_a_shared_persons_schedule(name, schedule, current_user)
+
+    # A run whose person would give it more access than the schedule's own runs
+    # carries that person only when a person started it from the version they
+    # reviewed (`expected_updated_at`, compared by the scheduler against the
+    # schedule it builds and dispatches the run from). The person then rides
+    # `reviewed_by_user_id`, which only a scheduler that compares the version
+    # records as the run's person. Without a reviewed version it still runs, as
+    # the schedule's own run: the caller stays on the row as attribution
+    # (email, key) and on the audit row, never as its person.
+    reviewed_at = body.expected_updated_at if body is not None else None
+    lifts = turn_tier_service.run_now_lifts(db, name, schedule, current_user.id)
+    reviewed_lift = lifts and reviewed_at is not None and _is_person(current_user)
+    # A run that carries the caller on a schedule someone else created runs the
+    # version its access was decided on: the creator's access is read live, so
+    # a later edit must not run with the access this decision gave.
+    pinned_at = reviewed_at
+    if pinned_at is None and not lifts and getattr(schedule, "owner_id", None) != current_user.id:
+        pinned_at = getattr(schedule, "updated_at", None)
 
     # #1970: the authenticated caller is in scope HERE and nowhere downstream —
     # the scheduler hop carried only the schedule id, so every manually
@@ -1161,13 +1235,17 @@ async def trigger_schedule(
 
     source_payload = {
         "chain_depth": chain_depth,
-        "source_user_id": current_user.id,
+        "source_user_id": None if lifts else current_user.id,
         "source_user_email": current_user.email,
         "source_agent_name": _source_agent,
         # #2389: the credential actually presented, never the forgeable X-MCP-Key-* headers.
         "source_mcp_key_id": getattr(current_user, "mcp_key_id", None),
         "source_mcp_key_name": getattr(current_user, "mcp_key_name", None),
     }
+    if pinned_at is not None:
+        source_payload["expected_updated_at"] = to_utc_iso(pinned_at)
+    if reviewed_lift:
+        source_payload["reviewed_by_user_id"] = current_user.id
 
     # Call dedicated scheduler service for manual trigger
     # The scheduler handles locking, activity tracking, and execution
@@ -1243,6 +1321,10 @@ async def trigger_schedule(
 
             result = response.json()
             logger.info(f"Manual trigger delegated to scheduler: {schedule_id}")
+            # Whose access the run has. A reviewed run has the caller's only
+            # when the scheduler confirms it compared the version.
+            carries_caller = not lifts or (reviewed_lift and result.get("reviewed_version") is True)
+            run_access = "caller" if carries_caller else "schedule"
 
             await platform_audit_service.log(
                 event_type=AuditEventType.EXECUTION,
@@ -1260,6 +1342,7 @@ async def trigger_schedule(
                     # started, so a trigger and its run are joinable after the
                     # fact rather than only correlatable by timestamp.
                     "execution_id": result.get("execution_id"),
+                    "run_access": run_access,
                 },
             )
 
@@ -1272,7 +1355,9 @@ async def trigger_schedule(
                 "execution_id": result.get("execution_id"),
                 "schedule_name": result.get("schedule_name"),
                 "agent_name": result.get("agent_name"),
-                "message": result.get("message", "Execution started")
+                "message": result.get("message", "Execution started"),
+                # Whose access the run has: the caller's, or the schedule's own.
+                "run_access": run_access,
             }
 
     except httpx.ConnectError:
@@ -1612,11 +1697,26 @@ async def get_schedule_executions(
     scope = viewer_row_scope(current_user, name)
     if scope is None:
         executions = db.get_schedule_executions(schedule_id, limit=limit)
-    else:
-        executions = db.get_schedule_executions(
-            schedule_id, limit=limit, source_user_id=scope,
-            include_unattributed=getattr(schedule, "owner_id", None) == scope)
-    return [ExecutionResponse(**e.model_dump()) for e in executions]
+        return [ExecutionResponse(**e.model_dump()) for e in executions]
+    executions = db.get_schedule_executions(
+        schedule_id, limit=limit, source_user_id=scope,
+        include_unattributed=getattr(schedule, "owner_id", None) == scope)
+    return [_as_listed_for_share_holder(e, scope) for e in executions]
+
+
+# Who started a run and with which credential. A run that carries no person is
+# the schedule's own run and is listed for the schedule's creator, but it may
+# still record who started it (a Run now with the schedule's own access). That
+# record is for the owner and admins: a share holder's list keeps it only on
+# their own runs.
+STARTED_BY_FIELDS = ("source_user_email", "source_agent_name", "source_mcp_key_id", "source_mcp_key_name")
+
+
+def _as_listed_for_share_holder(execution, scope: int) -> ExecutionResponse:
+    row = execution.model_dump()
+    if not row_is_viewers(scope, row.get("source_user_id")):
+        row.update(dict.fromkeys(STARTED_BY_FIELDS))
+    return ExecutionResponse(**row)
 
 
 @router.get("/{name}/executions", response_model=List[ExecutionSummary])

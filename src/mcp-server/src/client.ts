@@ -4,6 +4,7 @@
  * Typed client for communicating with the Trinity Backend API.
  */
 
+import { isSignInGrant } from "./sign-in-token.js";
 import { turnFetch } from "./turn-context.js";
 import type {
   StartAgentResult,
@@ -1568,11 +1569,15 @@ export class TrinityClient {
     // sent is the same key the bearer already identifies, so dropping it is an
     // MCP rebuild for zero behaviour change. Delete freely; never re-add a
     // backend reader.
-    if (mcpKeyInfo?.keyId) {
-      headers["X-MCP-Key-ID"] = mcpKeyInfo.keyId;
+    // Never for a sign-in grant (trinity-enterprise#1752): its name is a host,
+    // which may hold letters a header cannot, and `fetch` would throw before
+    // sending anything.
+    const keyHeaders = isSignInGrant(mcpKeyInfo?.keyId) ? undefined : mcpKeyInfo;
+    if (keyHeaders?.keyId) {
+      headers["X-MCP-Key-ID"] = keyHeaders.keyId;
     }
-    if (mcpKeyInfo?.keyName) {
-      headers["X-MCP-Key-Name"] = mcpKeyInfo.keyName;
+    if (keyHeaders?.keyName) {
+      headers["X-MCP-Key-Name"] = keyHeaders.keyName;
     }
 
     // #914: bound the synchronous backend fetch with an MCP-server-side
@@ -4052,7 +4057,7 @@ export class TrinityClient {
    */
   async getAgentAuth(agentName: string): Promise<{
     agent_name: string;
-    auth_mode: "subscription" | "api_key" | "not_configured";
+    auth_mode: "subscription" | "managed" | "api_key" | "not_configured";
     subscription_name?: string;
     subscription_id?: string;
     has_api_key: boolean;
