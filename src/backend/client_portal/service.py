@@ -3699,11 +3699,13 @@ async def portal_chat(agent_name: str, message: str, email: str,
         # the operator's credit state and provider setup and says what to
         # change. Everyone else reads the fixed line (the #4482 rule). What is
         # recorded for the thread below is this answer, so a reload agrees.
+        # The predicate reads the users table, so it runs off the loop (#4674).
         if code == "MODEL_SOURCE_REFUSED":
+            may_manage = await asyncio.to_thread(
+                may_manage_canvases, agent_name, email, is_platform=include_owned)
             raise ClientPortalError(
                 502,
-                _model_source_refusal_detail(result)
-                if may_manage_canvases(agent_name, email, is_platform=include_owned)
+                _model_source_refusal_detail(result) if may_manage
                 else _MODEL_SOURCE_REFUSAL_FALLBACK,
                 category="model_source_refused", retryable=False,
             )
