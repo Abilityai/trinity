@@ -1,6 +1,6 @@
 # /cso --diff — the MCP server's External MCP access gate and Cloudflare's request headers (2026-12-22)
 
-**Scope**: commits `d4486da76..e9b6f7bf5` against dev `3411f1378`: `src/mcp-server/src/external-access.ts`, `src/mcp-server/src/session-front.ts`, their tests, docs. Not a full run: no Docker pass, and no request was sent through a live tunnel.
+**Scope**: commits `d4486da76..5ff7e0df9` against dev `3411f1378`: `src/mcp-server/src/external-access.ts`, `src/mcp-server/src/session-front.ts`, their tests, docs. Not a full run: no Docker pass, and no request was sent through a live tunnel.
 
 **Result**: 1 finding, fixed on this branch before the first push. 0 open. The change only narrows a door.
 
@@ -37,7 +37,7 @@
 **Independent verifier**: a fresh-context agent was given the diff and the stated intent, not this run's conclusions, and asked to break it. It found finding 1, which was then reproduced here before the fix.
 
 ## Dropped candidates
-- **The once-per-start warning can be used up.** One request with a header from any inside address, a health probe included, writes the line; a misrouted tunnel later writes nothing. The refusal does not depend on the line. Log-hiding class, excluded; kept as built.
+- **The warning can be used up.** As first built, one request with a header from any inside address used up the single line per start. It is now one line per distinct inside address, for the first 8 after a start, so using it up takes eight inside addresses. The refusal does not depend on the line. Log-hiding class, excluded.
 - **A forwarder that adds none of the headers.** A reverse proxy that is not behind Cloudflare, another tunnel product, or a raw TCP route through a tunnel, attached to the agent network, still counts as inside. Not introduced here; the diff narrows it. Stated in `docs/memory/architecture/security.md` §2a and in the user docs.
 - **No header-count limit as a resource risk.** The 16 KiB header size limit bounds a request's header block and answers `431`.
 - **An agent that sends one of the headers.** It puts itself under the switch and gains nothing.

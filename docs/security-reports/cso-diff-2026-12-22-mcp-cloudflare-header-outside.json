@@ -77,7 +77,7 @@
     "candidates": 5,
     "reported": 1,
     "dropped": [
-      "the once-per-start warning can be used up by one request from any inside address: log-hiding class, excluded; the refusal does not depend on the line",
+      "the warning can be used up: one line per distinct inside address, for the first 8 after a start (one line per start as first built); log-hiding class, excluded; the refusal does not depend on the line",
       "a forwarder on the agent network that adds none of the headers (a proxy not behind Cloudflare, another tunnel product, a raw TCP tunnel route) still counts as inside: not introduced by the diff, documented as a limit",
       "no header-count limit as a resource risk: the 16 KiB header size limit bounds the header block",
       "an agent that sends one of the headers only puts itself under the switch"
@@ -103,6 +103,11 @@
     {
       "commit": "e9b6f7bf5",
       "surface": "the server behind the gate takes no header-count limit",
+      "findings": []
+    },
+    {
+      "commit": "5ff7e0df9",
+      "surface": "the header warning: one line per distinct inside address, first 8 after a start",
       "findings": []
     }
   ]
