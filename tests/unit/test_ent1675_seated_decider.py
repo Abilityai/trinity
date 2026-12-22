@@ -306,13 +306,16 @@ def test_the_run_and_the_answer_record_who_approved(world, wired, seats):
 
 
 def test_the_run_meets_the_owner_only_fence_through_a_real_request(world, wired, seats):
-    """With the agent's own key acting in the run: a schedule is the owner's to
-    set up. The owner's run, the control, may."""
+    """With the agent's own key acting in the run: a schedule set up in the
+    seated run is recorded as the seated person, never as the owner, even with
+    the owner's own run beside it (trinity-enterprise#1623). Once the seated run
+    ends, the owner's run sets one up as the owner."""
     import dependencies as dep
 
     class _Req:
         def __init__(self, method, path):
             self.method, self.scope = method, {"path": path}
+            self.path_params = {"name": world.agent}    # what routing fills in
 
     def key(run):
         return SimpleNamespace(id=world.ids[OWNER], username=OWNER, role="operator",
@@ -330,13 +333,18 @@ def test_the_run_meets_the_owner_only_fence_through_a_real_request(world, wired,
     owners_run = _answer(wired, owners, _person(world, OWNER))
     assert owners_run == f"ar-{owners['id']}"
     db.update_execution_status(asking, TaskExecutionStatus.SUCCESS, ExecutionResult(response="ok"))
-    with pytest.raises(dep.HTTPException) as refused:
-        dep._enforce_standing_work_fence(request, key(seated_run))
-    assert refused.value.status_code == 403
-    # While a seated run runs, the owner's runs on the agent are fenced too
+    seated_key = key(seated_run)
+    dep._enforce_standing_work_fence(request, seated_key)
+    assert seated_key._seat_turn_person == world.ids[DECIDER]
+    # While a seated run runs, the owner's runs on the agent are fenced
     # (the running-turn rule); once it ends, the owner's run may.
+    with pytest.raises(dep.HTTPException) as refused:
+        dep._enforce_standing_work_fence(request, key(owners_run))
+    assert refused.value.status_code == 403
     db.update_execution_status(seated_run, TaskExecutionStatus.SUCCESS, ExecutionResult(response="ok"))
-    dep._enforce_standing_work_fence(request, key(owners_run))
+    owners_key = key(owners_run)
+    dep._enforce_standing_work_fence(request, owners_key)
+    assert getattr(owners_key, "_seat_turn_person", None) is None
 
 
 # ---------------------------------------------------------------------------

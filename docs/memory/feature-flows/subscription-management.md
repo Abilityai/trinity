@@ -389,6 +389,7 @@ The auth badge renders inside a `<div class="relative inline-flex items-center">
 |-----------|-------------|------------|
 | `subscription` | Amber | Subscription name |
 | `api_key` | Gray | API Key |
+| `managed` | Gray | Included models |
 | _(none)_ | Red | No Auth |
 
 When `subscriptionChanging` is true, a spinner replaces the normal badge text prefix.
@@ -1031,6 +1032,7 @@ async function loadAuthStatus() {
 |-----------|-------------|------------|---------|
 | `subscription` | Amber (`bg-amber-100`) | Subscription name (e.g., "eugene-max") | "Using subscription: {name}" |
 | `api_key` | Gray (`bg-gray-100`) | "API Key" | "Using platform API key" |
+| `managed` (an agent on a managed model source, ent#1350) | Gray | "Included models" | "Uses the models included with this instance" |
 | `not_configured` | Red (`bg-red-100`) | "No Auth" | "No auth configured" |
 
 ---

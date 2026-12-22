@@ -4607,6 +4607,18 @@ def _migrate_schedule_workspace_delivery(cursor, conn):
     conn.commit()
 
 
+def _migrate_git_config_via_token_provider(cursor, conn):
+    """trinity-enterprise#1279: was this agent created on the repo-token
+    provider's credential? Existing rows read 0: they keep the platform PAT.
+
+    Postgres counterpart: `0131_git_config_via_token_provider`.
+    """
+    _safe_add_column(
+        cursor, "agent_git_config", "via_token_provider",
+        "ALTER TABLE agent_git_config ADD COLUMN via_token_provider INTEGER DEFAULT 0",
+    )
+
+
 def _migrate_schedule_email_results(cursor, conn):
     """ent#1391 — mail each run's result to the person who asked. Three nullable
     columns, no backfill, no index (read only through the schedule row already
@@ -6443,4 +6455,5 @@ MIGRATIONS = [
     ("execution_source_matched_user", _migrate_execution_source_matched_user),
     ("visitor_shell_default_off", _migrate_visitor_shell_default_off),
     ("execution_script_run", _migrate_execution_script_run),
+    ("git_config_via_token_provider", _migrate_git_config_via_token_provider),
 ]
