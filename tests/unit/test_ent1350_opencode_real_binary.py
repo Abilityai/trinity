@@ -91,7 +91,9 @@ def managed(monkeypatch, tmp_path):
     c = Container(monkeypatch, tmp_path, managed_baseline(
         PATH=os.environ["PATH"], HOME=str(tmp_path),
         TRINITY_MODEL_SOURCE_BASE_URL=f"http://127.0.0.1:{server.server_address[1]}/route/v1"),
-        dotenv=f'ANTHROPIC_API_KEY="{OTHER_KEY}"\nOPENROUTER_API_KEY="{OTHER_KEY}"\n')
+        dotenv=f'ANTHROPIC_API_KEY="{OTHER_KEY}"\nOPENROUTER_API_KEY="{OTHER_KEY}"\n',
+        # trinity-enterprise#1382: the image's guard, installed by the job.
+        real_guard=True)
 
     def spawn(cmd, *a, **k):
         c.spawn_env = dict(k["env"])

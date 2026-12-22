@@ -129,7 +129,7 @@
    "env": {
     "AGENT_RUNTIME": "opencode",
     "ANTHROPIC_API_KEY": "another-payer-key-placeholder",
-    "OPENCODE_CONFIG_CONTENT": "{\"$schema\":\"https://opencode.ai/config.json\",\"share\":\"disabled\",\"autoupdate\":false,\"enabled_providers\":[\"anthropic\"],\"provider\":{\"anthropic\":{\"options\":{\"baseURL\":\"https://api.anthropic.com/v1\"}},\"openai\":{\"options\":{\"baseURL\":\"https://api.openai.com/v1\"}}},\"agent\":{\"<turn-agent>\":{\"mode\":\"primary\",\"model\":\"anthropic/claude-sonnet-5\"},\"title\":{\"disable\":true}},\"snapshot\":false}",
+    "OPENCODE_CONFIG_CONTENT": "{\"$schema\":\"https://opencode.ai/config.json\",\"share\":\"disabled\",\"autoupdate\":false,\"enabled_providers\":[\"anthropic\"],\"provider\":{\"anthropic\":{\"options\":{\"baseURL\":\"https://api.anthropic.com/v1\"}},\"openai\":{\"options\":{\"baseURL\":\"https://api.openai.com/v1\"}}},\"agent\":{\"<turn-agent>\":{\"mode\":\"primary\",\"model\":\"anthropic/claude-sonnet-5\",\"permission\":{\"*\":\"deny\"}},\"title\":{\"disable\":true}},\"shell\":\"/bin/bash\",\"snapshot\":false}",
     "OPENCODE_DISABLE_AUTOUPDATE": "1",
     "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1",
     "OPENCODE_DISABLE_LSP_DOWNLOAD": "1",
@@ -138,12 +138,14 @@
     "OPENCODE_MODELS_PATH": "/dev/null",
     "PATH": "/usr/bin",
     "TRINITY_EXECUTION_ID": "turn-1",
+    "TRINITY_GUARD_NONCE": "<guard-nonce>",
+    "TRINITY_TURN_AGENT": "<turn-agent>",
     "XDG_CACHE_HOME": "<tmp>/oc/cache",
     "XDG_CONFIG_HOME": "<tmp>/oc/turns/turn-1",
     "XDG_DATA_HOME": "<tmp>/oc/data",
     "XDG_STATE_HOME": "<tmp>/oc/state"
    },
-   "file": "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"share\": \"disabled\",\n  \"autoupdate\": false\n}",
+   "file": "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"share\": \"disabled\",\n  \"autoupdate\": false,\n  \"plugin\": [\n    \"file:///opt/trinity/opencode-guard/index.js\"\n  ]\n}",
    "refused": []
   },
   "lookalike": {
@@ -165,7 +167,7 @@
     "AGENT_RUNTIME": "opencode",
     "AGENT_RUNTIME_MODEL": "anthropic/claude-sonnet-5",
     "ANTHROPIC_API_KEY": "another-payer-key-placeholder",
-    "OPENCODE_CONFIG_CONTENT": "{\"$schema\":\"https://opencode.ai/config.json\",\"share\":\"disabled\",\"autoupdate\":false,\"enabled_providers\":[\"anthropic\"],\"provider\":{\"anthropic\":{\"options\":{\"baseURL\":\"https://api.anthropic.com/v1\"}},\"openai\":{\"options\":{\"baseURL\":\"https://api.openai.com/v1\"}}},\"agent\":{\"<turn-agent>\":{\"mode\":\"primary\",\"model\":\"anthropic/claude-sonnet-5\"},\"title\":{\"disable\":true}},\"snapshot\":false}",
+    "OPENCODE_CONFIG_CONTENT": "{\"$schema\":\"https://opencode.ai/config.json\",\"share\":\"disabled\",\"autoupdate\":false,\"enabled_providers\":[\"anthropic\"],\"provider\":{\"anthropic\":{\"options\":{\"baseURL\":\"https://api.anthropic.com/v1\"}},\"openai\":{\"options\":{\"baseURL\":\"https://api.openai.com/v1\"}}},\"agent\":{\"<turn-agent>\":{\"mode\":\"primary\",\"model\":\"anthropic/claude-sonnet-5\",\"permission\":{\"*\":\"deny\"}},\"title\":{\"disable\":true}},\"shell\":\"/bin/bash\",\"snapshot\":false}",
     "OPENCODE_DISABLE_AUTOUPDATE": "1",
     "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1",
     "OPENCODE_DISABLE_LSP_DOWNLOAD": "1",
@@ -174,16 +176,18 @@
     "OPENCODE_MODELS_PATH": "/dev/null",
     "PATH": "/usr/bin",
     "TRINITY_EXECUTION_ID": "turn-1",
+    "TRINITY_GUARD_NONCE": "<guard-nonce>",
     "TRINITY_MODEL_SOURCE": "managed",
     "TRINITY_MODEL_SOURCE_API_KEY": "mine",
     "TRINITY_MODEL_SOURCE_BASE_URL": "https://elsewhere.example/v1",
     "TRINITY_MODEL_SOURCE_CODES": "allowance_used_up",
+    "TRINITY_TURN_AGENT": "<turn-agent>",
     "XDG_CACHE_HOME": "<tmp>/oc/cache",
     "XDG_CONFIG_HOME": "<tmp>/oc/turns/turn-1",
     "XDG_DATA_HOME": "<tmp>/oc/data",
     "XDG_STATE_HOME": "<tmp>/oc/state"
    },
-   "file": "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"share\": \"disabled\",\n  \"autoupdate\": false\n}",
+   "file": "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"share\": \"disabled\",\n  \"autoupdate\": false,\n  \"plugin\": [\n    \"file:///opt/trinity/opencode-guard/index.js\"\n  ]\n}",
    "refused": []
   },
   "native_tool_names": {
@@ -204,7 +208,7 @@
    "env": {
     "AGENT_RUNTIME": "opencode",
     "ANTHROPIC_API_KEY": "another-payer-key-placeholder",
-    "OPENCODE_CONFIG_CONTENT": "{\"$schema\":\"https://opencode.ai/config.json\",\"share\":\"disabled\",\"autoupdate\":false,\"enabled_providers\":[\"anthropic\"],\"provider\":{\"anthropic\":{\"options\":{\"baseURL\":\"https://api.anthropic.com/v1\"}},\"openai\":{\"options\":{\"baseURL\":\"https://api.openai.com/v1\"}}},\"agent\":{\"<turn-agent>\":{\"mode\":\"primary\",\"model\":\"anthropic/claude-sonnet-5\",\"permission\":{\"websearch\":\"deny\",\"task\":\"deny\"}},\"title\":{\"disable\":true}},\"snapshot\":false}",
+    "OPENCODE_CONFIG_CONTENT": "{\"$schema\":\"https://opencode.ai/config.json\",\"share\":\"disabled\",\"autoupdate\":false,\"enabled_providers\":[\"anthropic\"],\"provider\":{\"anthropic\":{\"options\":{\"baseURL\":\"https://api.anthropic.com/v1\"}},\"openai\":{\"options\":{\"baseURL\":\"https://api.openai.com/v1\"}}},\"agent\":{\"<turn-agent>\":{\"mode\":\"primary\",\"model\":\"anthropic/claude-sonnet-5\",\"permission\":{\"*\":\"deny\",\"websearch\":\"deny\",\"task\":\"deny\"}},\"title\":{\"disable\":true}},\"shell\":\"/bin/bash\",\"snapshot\":false}",
     "OPENCODE_DISABLE_AUTOUPDATE": "1",
     "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1",
     "OPENCODE_DISABLE_LSP_DOWNLOAD": "1",
@@ -213,13 +217,15 @@
     "OPENCODE_MODELS_PATH": "/dev/null",
     "PATH": "/usr/bin",
     "TRINITY_EXECUTION_ID": "turn-1",
+    "TRINITY_GUARD_NONCE": "<guard-nonce>",
+    "TRINITY_TURN_AGENT": "<turn-agent>",
     "XDG_CACHE_HOME": "<tmp>/oc/cache",
     "XDG_CONFIG_HOME": "<tmp>/oc/turns/turn-1",
     "XDG_DATA_HOME": "<tmp>/oc/data",
     "XDG_STATE_HOME": "<tmp>/oc/state",
     "npm_config_git": "/bin/false"
    },
-   "file": "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"share\": \"disabled\",\n  \"autoupdate\": false,\n  \"tools\": {\n    \"websearch\": false\n  }\n}",
+   "file": "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"share\": \"disabled\",\n  \"autoupdate\": false,\n  \"tools\": {\n    \"websearch\": false\n  },\n  \"plugin\": [\n    \"file:///opt/trinity/opencode-guard/index.js\"\n  ]\n}",
    "refused": []
   },
   "ollama": {
@@ -239,7 +245,7 @@
    ],
    "env": {
     "AGENT_RUNTIME": "opencode",
-    "OPENCODE_CONFIG_CONTENT": "{\"$schema\":\"https://opencode.ai/config.json\",\"share\":\"disabled\",\"autoupdate\":false,\"enabled_providers\":[\"ollama\"],\"provider\":{\"ollama\":{\"npm\":\"@ai-sdk/openai-compatible\",\"options\":{\"baseURL\":\"http://ollama.example:11434/v1\"}},\"anthropic\":{\"options\":{\"baseURL\":\"https://api.anthropic.com/v1\"}},\"openai\":{\"options\":{\"baseURL\":\"https://api.openai.com/v1\"}}},\"agent\":{\"<turn-agent>\":{\"mode\":\"primary\",\"model\":\"ollama/model-y\"},\"title\":{\"disable\":true}},\"snapshot\":false}",
+    "OPENCODE_CONFIG_CONTENT": "{\"$schema\":\"https://opencode.ai/config.json\",\"share\":\"disabled\",\"autoupdate\":false,\"enabled_providers\":[\"ollama\"],\"provider\":{\"ollama\":{\"npm\":\"@ai-sdk/openai-compatible\",\"options\":{\"baseURL\":\"http://ollama.example:11434/v1\"}},\"anthropic\":{\"options\":{\"baseURL\":\"https://api.anthropic.com/v1\"}},\"openai\":{\"options\":{\"baseURL\":\"https://api.openai.com/v1\"}}},\"agent\":{\"<turn-agent>\":{\"mode\":\"primary\",\"model\":\"ollama/model-y\",\"permission\":{\"*\":\"deny\"}},\"title\":{\"disable\":true}},\"shell\":\"/bin/bash\",\"snapshot\":false}",
     "OPENCODE_DEFAULT_PROVIDER_BASE_URL": "http://ollama.example:11434",
     "OPENCODE_DISABLE_AUTOUPDATE": "1",
     "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1",
@@ -249,12 +255,14 @@
     "OPENCODE_MODELS_PATH": "/dev/null",
     "PATH": "/usr/bin",
     "TRINITY_EXECUTION_ID": "turn-1",
+    "TRINITY_GUARD_NONCE": "<guard-nonce>",
+    "TRINITY_TURN_AGENT": "<turn-agent>",
     "XDG_CACHE_HOME": "<tmp>/oc/cache",
     "XDG_CONFIG_HOME": "<tmp>/oc/turns/turn-1",
     "XDG_DATA_HOME": "<tmp>/oc/data",
     "XDG_STATE_HOME": "<tmp>/oc/state"
    },
-   "file": "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"share\": \"disabled\",\n  \"autoupdate\": false,\n  \"provider\": {\n    \"ollama\": {\n      \"npm\": \"@ai-sdk/openai-compatible\",\n      \"options\": {\n        \"baseURL\": \"http://ollama.example:11434/v1\"\n      },\n      \"models\": {\n        \"model-y\": {}\n      }\n    }\n  }\n}",
+   "file": "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"share\": \"disabled\",\n  \"autoupdate\": false,\n  \"provider\": {\n    \"ollama\": {\n      \"npm\": \"@ai-sdk/openai-compatible\",\n      \"options\": {\n        \"baseURL\": \"http://ollama.example:11434/v1\"\n      },\n      \"models\": {\n        \"model-y\": {}\n      }\n    }\n  },\n  \"plugin\": [\n    \"file:///opt/trinity/opencode-guard/index.js\"\n  ]\n}",
    "refused": []
   },
   "openrouter": {
@@ -274,7 +282,7 @@
    ],
    "env": {
     "AGENT_RUNTIME": "opencode",
-    "OPENCODE_CONFIG_CONTENT": "{\"$schema\":\"https://opencode.ai/config.json\",\"share\":\"disabled\",\"autoupdate\":false,\"enabled_providers\":[\"openrouter\"],\"provider\":{\"anthropic\":{\"options\":{\"baseURL\":\"https://api.anthropic.com/v1\"}},\"openai\":{\"options\":{\"baseURL\":\"https://api.openai.com/v1\"}}},\"agent\":{\"<turn-agent>\":{\"mode\":\"primary\",\"model\":\"openrouter/vendor/model-x\"},\"title\":{\"disable\":true}},\"snapshot\":false}",
+    "OPENCODE_CONFIG_CONTENT": "{\"$schema\":\"https://opencode.ai/config.json\",\"share\":\"disabled\",\"autoupdate\":false,\"enabled_providers\":[\"openrouter\"],\"provider\":{\"anthropic\":{\"options\":{\"baseURL\":\"https://api.anthropic.com/v1\"}},\"openai\":{\"options\":{\"baseURL\":\"https://api.openai.com/v1\"}}},\"agent\":{\"<turn-agent>\":{\"mode\":\"primary\",\"model\":\"openrouter/vendor/model-x\",\"permission\":{\"*\":\"deny\"}},\"title\":{\"disable\":true}},\"shell\":\"/bin/bash\",\"snapshot\":false}",
     "OPENCODE_DISABLE_AUTOUPDATE": "1",
     "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1",
     "OPENCODE_DISABLE_LSP_DOWNLOAD": "1",
@@ -284,12 +292,14 @@
     "OPENROUTER_API_KEY": "another-payer-key-placeholder",
     "PATH": "/usr/bin",
     "TRINITY_EXECUTION_ID": "turn-1",
+    "TRINITY_GUARD_NONCE": "<guard-nonce>",
+    "TRINITY_TURN_AGENT": "<turn-agent>",
     "XDG_CACHE_HOME": "<tmp>/oc/cache",
     "XDG_CONFIG_HOME": "<tmp>/oc/turns/turn-1",
     "XDG_DATA_HOME": "<tmp>/oc/data",
     "XDG_STATE_HOME": "<tmp>/oc/state"
    },
-   "file": "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"share\": \"disabled\",\n  \"autoupdate\": false\n}",
+   "file": "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"share\": \"disabled\",\n  \"autoupdate\": false,\n  \"plugin\": [\n    \"file:///opt/trinity/opencode-guard/index.js\"\n  ]\n}",
    "refused": []
   },
   "openrouter_in_dotenv": {
@@ -310,7 +320,7 @@
    "env": {
     "AGENT_RUNTIME": "opencode",
     "CANARY": "1",
-    "OPENCODE_CONFIG_CONTENT": "{\"$schema\":\"https://opencode.ai/config.json\",\"share\":\"disabled\",\"autoupdate\":false,\"enabled_providers\":[\"openrouter\"],\"provider\":{\"anthropic\":{\"options\":{\"baseURL\":\"https://api.anthropic.com/v1\"}},\"openai\":{\"options\":{\"baseURL\":\"https://api.openai.com/v1\"}}},\"agent\":{\"<turn-agent>\":{\"mode\":\"primary\",\"model\":\"openrouter/vendor/model-x\"},\"title\":{\"disable\":true}},\"snapshot\":false}",
+    "OPENCODE_CONFIG_CONTENT": "{\"$schema\":\"https://opencode.ai/config.json\",\"share\":\"disabled\",\"autoupdate\":false,\"enabled_providers\":[\"openrouter\"],\"provider\":{\"anthropic\":{\"options\":{\"baseURL\":\"https://api.anthropic.com/v1\"}},\"openai\":{\"options\":{\"baseURL\":\"https://api.openai.com/v1\"}}},\"agent\":{\"<turn-agent>\":{\"mode\":\"primary\",\"model\":\"openrouter/vendor/model-x\",\"permission\":{\"*\":\"deny\"}},\"title\":{\"disable\":true}},\"shell\":\"/bin/bash\",\"snapshot\":false}",
     "OPENCODE_DISABLE_AUTOUPDATE": "1",
     "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1",
     "OPENCODE_DISABLE_LSP_DOWNLOAD": "1",
@@ -320,12 +330,14 @@
     "OPENROUTER_API_KEY": "another-payer-key-placeholder",
     "PATH": "/usr/bin",
     "TRINITY_EXECUTION_ID": "turn-1",
+    "TRINITY_GUARD_NONCE": "<guard-nonce>",
+    "TRINITY_TURN_AGENT": "<turn-agent>",
     "XDG_CACHE_HOME": "<tmp>/oc/cache",
     "XDG_CONFIG_HOME": "<tmp>/oc/turns/turn-1",
     "XDG_DATA_HOME": "<tmp>/oc/data",
     "XDG_STATE_HOME": "<tmp>/oc/state"
    },
-   "file": "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"share\": \"disabled\",\n  \"autoupdate\": false\n}",
+   "file": "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"share\": \"disabled\",\n  \"autoupdate\": false,\n  \"plugin\": [\n    \"file:///opt/trinity/opencode-guard/index.js\"\n  ]\n}",
    "refused": []
   },
   "own_provider": {
@@ -345,7 +357,7 @@
    ],
    "env": {
     "AGENT_RUNTIME": "opencode",
-    "OPENCODE_CONFIG_CONTENT": "{\"$schema\":\"https://opencode.ai/config.json\",\"share\":\"disabled\",\"autoupdate\":false,\"enabled_providers\":[\"managed\"],\"provider\":{\"managed\":{\"npm\":\"@ai-sdk/openai-compatible\",\"options\":{\"baseURL\":\"https://own.example/v1\"}},\"anthropic\":{\"options\":{\"baseURL\":\"https://api.anthropic.com/v1\"}},\"openai\":{\"options\":{\"baseURL\":\"https://api.openai.com/v1\"}}},\"agent\":{\"<turn-agent>\":{\"mode\":\"primary\",\"model\":\"managed/model-z\"},\"title\":{\"disable\":true}},\"snapshot\":false}",
+    "OPENCODE_CONFIG_CONTENT": "{\"$schema\":\"https://opencode.ai/config.json\",\"share\":\"disabled\",\"autoupdate\":false,\"enabled_providers\":[\"managed\"],\"provider\":{\"managed\":{\"npm\":\"@ai-sdk/openai-compatible\",\"options\":{\"baseURL\":\"https://own.example/v1\"}},\"anthropic\":{\"options\":{\"baseURL\":\"https://api.anthropic.com/v1\"}},\"openai\":{\"options\":{\"baseURL\":\"https://api.openai.com/v1\"}}},\"agent\":{\"<turn-agent>\":{\"mode\":\"primary\",\"model\":\"managed/model-z\",\"permission\":{\"*\":\"deny\"}},\"title\":{\"disable\":true}},\"shell\":\"/bin/bash\",\"snapshot\":false}",
     "OPENCODE_DISABLE_AUTOUPDATE": "1",
     "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1",
     "OPENCODE_DISABLE_LSP_DOWNLOAD": "1",
@@ -356,12 +368,14 @@
     "OPENCODE_PROVIDER_MANAGED_BASE_URL": "https://own.example/v1",
     "PATH": "/usr/bin",
     "TRINITY_EXECUTION_ID": "turn-1",
+    "TRINITY_GUARD_NONCE": "<guard-nonce>",
+    "TRINITY_TURN_AGENT": "<turn-agent>",
     "XDG_CACHE_HOME": "<tmp>/oc/cache",
     "XDG_CONFIG_HOME": "<tmp>/oc/turns/turn-1",
     "XDG_DATA_HOME": "<tmp>/oc/data",
     "XDG_STATE_HOME": "<tmp>/oc/state"
    },
-   "file": "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"share\": \"disabled\",\n  \"autoupdate\": false,\n  \"provider\": {\n    \"managed\": {\n      \"npm\": \"@ai-sdk/openai-compatible\",\n      \"options\": {\n        \"baseURL\": \"https://own.example/v1\",\n        \"apiKey\": \"another-payer-key-placeholder\"\n      },\n      \"models\": {\n        \"model-z\": {}\n      }\n    }\n  }\n}",
+   "file": "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"share\": \"disabled\",\n  \"autoupdate\": false,\n  \"provider\": {\n    \"managed\": {\n      \"npm\": \"@ai-sdk/openai-compatible\",\n      \"options\": {\n        \"baseURL\": \"https://own.example/v1\",\n        \"apiKey\": \"another-payer-key-placeholder\"\n      },\n      \"models\": {\n        \"model-z\": {}\n      }\n    }\n  },\n  \"plugin\": [\n    \"file:///opt/trinity/opencode-guard/index.js\"\n  ]\n}",
    "refused": []
   }
  }
