@@ -13,6 +13,10 @@ on:
       - 'docker/base-image/agent_server/**'
       # Holds the OpenCode and Node versions this job installs.
       - 'docker/base-image/Dockerfile'
+      # The provider seed, the guard plugin and the hooks this job installs.
+      - 'docker/base-image/opencode-providers/**'
+      - 'docker/base-image/opencode-guard/**'
+      - 'docker/base-image/hooks/**'
       - 'tests/unit/test_ent1350_opencode_real_binary.py'
       - 'tests/unit/_ent1350_agent.py'
       - 'tests/unit/conftest.py'
@@ -69,6 +73,17 @@ jobs:
           npm install -g --no-ignore-scripts \
             "opencode-ai@${OPENCODE_VERSION}" "opencode-linux-x64@${OPENCODE_VERSION}"
           test "$(opencode --version | tr -d '\r' | tail -n1)" = "$OPENCODE_VERSION"
+
+      - name: Install the image's OpenCode provider seed
+        # At the path the image uses, from the same lockfile: without it every
+        # turn installs OpenCode's plugin package from the registry, and a turn
+        # whose guard plugin waits on that install stalls.
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /opt/trinity/opencode
+          sudo chown "$USER" /opt/trinity/opencode
+          cp docker/base-image/opencode-providers/package.json docker/base-image/opencode-providers/package-lock.json /opt/trinity/opencode/
+          npm ci --prefix /opt/trinity/opencode --omit=dev --no-audit --no-fund --ignore-scripts
 
       - name: Install the image's OpenCode guard and hooks, root-owned
         # abilityai/trinity-enterprise#1382: an OpenCode turn is offered tools

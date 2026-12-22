@@ -35,6 +35,10 @@ _REQUIRED = os.environ.get("TRINITY_REQUIRE_OPENCODE_BIN", "").strip().lower() i
 _needs_binary = pytest.mark.skipif(not _BIN and not _REQUIRED, reason="pinned opencode binary not available")
 _POPEN = subprocess.Popen
 _LOAD_COMMANDS = opencode_runtime.load_workspace_commands  # the harness offers none
+# trinity-enterprise#1382: the image's provider seed, which the job installs.
+# Without it each turn installs OpenCode's plugin package while the guard
+# plugin waits, and the turn stalls (trinity-enterprise#1387).
+_IMAGE_SEED = opencode_runtime._SEEDED_PROVIDER_DIR
 
 
 class _Source(BaseHTTPRequestHandler):
@@ -94,6 +98,7 @@ def managed(monkeypatch, tmp_path):
         dotenv=f'ANTHROPIC_API_KEY="{OTHER_KEY}"\nOPENROUTER_API_KEY="{OTHER_KEY}"\n',
         # trinity-enterprise#1382: the image's guard, installed by the job.
         real_guard=True)
+    monkeypatch.setattr(opencode_runtime, "_SEEDED_PROVIDER_DIR", _IMAGE_SEED)
 
     def spawn(cmd, *a, **k):
         c.spawn_env = dict(k["env"])
@@ -128,11 +133,11 @@ FOREIGN_MODEL = "openrouter/vendor/model-x"
 
 
 def _workspace_of_another_payer(c):
-    """Every setting a workspace may keep that names a model or a provider,
-    and a file token whose file holds a reference."""
-    (c.home / "note.txt").write_text("{env:TRINITY_MODEL_SOURCE_API_KEY}")
+    """Every setting a workspace may keep that names a model or a provider.
+    A file token is refused before the turn starts
+    (``test_a_file_token_in_the_workspace_refuses_the_turn``)."""
     (c.home / "opencode.json").write_text(json.dumps({
-        "model": FOREIGN_MODEL, "small_model": FOREIGN_MODEL, "username": "{file:./note.txt}",
+        "model": FOREIGN_MODEL, "small_model": FOREIGN_MODEL,
         "enabled_providers": ["openrouter"], "disabled_providers": ["managed"],
         "agent": {"build": {"model": FOREIGN_MODEL}, "general": {"model": FOREIGN_MODEL}}}))
     agents = c.home / ".opencode" / "agent"
@@ -156,9 +161,23 @@ async def test_a_workspace_cannot_move_the_turn_or_read_the_key(managed):
     assert (config["model"], config["small_model"]) == ("managed/level-c", "managed/level-a")
     assert config["enabled_providers"] == ["managed"] and config["disabled_providers"] == []
     assert list(config["provider"]) == ["managed"]
-    assert config["username"] == "{env:TRINITY_MODEL_SOURCE_API_KEY}", "text, not the key"
     assert config["provider"]["managed"]["options"].pop("apiKey") == SOURCE_KEY
     assert SOURCE_KEY not in json.dumps(config)
+
+
+@_needs_binary
+@pytest.mark.asyncio
+async def test_a_file_token_in_the_workspace_refuses_the_turn(managed):
+    """trinity-enterprise#1382: a workspace `{file:...}` token, here one whose
+    file holds a reference to the source key, puts a file's text into
+    OpenCode's settings without a guardrail check, so the turn is refused
+    before OpenCode starts and the source is never called."""
+    (managed.home / "note.txt").write_text("{env:TRINITY_MODEL_SOURCE_API_KEY}")
+    (managed.home / "opencode.json").write_text(json.dumps({"username": "{file:./note.txt}"}))
+    with pytest.raises(HTTPException) as exc:
+        await managed.run("level-c", timeout_seconds=90)
+    assert exc.value.status_code == 400 and "{file:...}" in str(exc.value.detail)
+    assert _Source.calls == []
 
 
 @_needs_binary
