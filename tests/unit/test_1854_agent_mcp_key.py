@@ -325,19 +325,15 @@ def test_17_drift_predicate(keys_db):
     ) is False, "hash matches no active scope='agent' row"
 
 
-def test_17b_drift_predicate_exempts_system_and_ephemeral(keys_db):
+def test_17b_drift_predicate_exempts_ephemeral(keys_db):
+    """The system agent is no longer exempt (#4239): it is checked against its
+    own scope='system' row — see test_4239_system_agent_mcp_key.py."""
     from database import db
-    from db.agents import SYSTEM_AGENT_NAME
     from services.agent_service.helpers import check_agent_mcp_key_matches
 
-    _mk_agent(SYSTEM_AGENT_NAME, is_system=1)
     _mk_agent("ghost", is_ephemeral=1)
 
     empty = _container({})
-    assert check_agent_mcp_key_matches(empty, SYSTEM_AGENT_NAME) is True, (
-        "the system key is scope='system' — minting an agent-scoped replacement "
-        "is an irreversible privilege downgrade"
-    )
     assert check_agent_mcp_key_matches(empty, "ghost") is True, (
         "ghosts are volume-less; a recreate destroys the workspace mid-budget"
     )
@@ -825,13 +821,15 @@ def test_19f_stale_survives_a_naive_legacy_timestamp(keys_db):
     assert svc.get_agent_mcp_key_status("scout").health == "stale"
 
 
-def test_19c_system_agent_is_not_a_false_missing(keys_db):
+def test_19c_system_agent_is_not_a_false_missing(keys_db, monkeypatch):
     """`get_agent_mcp_api_key` filters scope=='agent'; the orchestrator's key is
     scope='system'. A permanent false warning on the platform orchestrator is the
-    fastest way to train operators to ignore the signal."""
+    fastest way to train operators to ignore the signal. (#4239: the container
+    env verdict now applies too; no container here, so the row decides.)"""
     from db.agents import SYSTEM_AGENT_NAME
     from services import agent_mcp_key_service as svc
 
+    monkeypatch.setattr(svc, "get_agent_container", lambda name: None)
     _mk_agent(SYSTEM_AGENT_NAME, is_system=1)
     _mk_key("k-sys", SYSTEM_AGENT_NAME, scope="system")
 

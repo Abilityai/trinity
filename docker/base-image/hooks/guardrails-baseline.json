@@ -97,6 +97,7 @@
     {"name": "slack", "source": "xoxa-[a-zA-Z0-9\\-]+", "pattern": "xoxa-[a-zA-Z0-9\\-]{20,}", "tightening": "length floor 20"},
     {"name": "aws", "source": "AKIA[A-Z0-9]{16}", "pattern": "AKIA[A-Z0-9]{16}"},
     {"name": "trinity_mcp", "source": "trinity_mcp_(?:[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])|[a-zA-Z0-9]{16,})", "pattern": "trinity_mcp_(?:[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])|[a-zA-Z0-9]{16,})"},
+    {"name": "trinity_mcp", "source": "trinity_si[tc]_(?:[ar]_)?[0-9a-f]{32}_[A-Za-z0-9_-]{43}", "pattern": "trinity_si[tc]_(?:[ar]_)?[0-9a-f]{32}_[A-Za-z0-9_-]{43}"},
     {"name": "ops", "source": "ops_eyJ[A-Za-z0-9_-]{40,}", "pattern": "ops_eyJ[A-Za-z0-9_-]{40,}"},
     {"name": "dop", "source": "dop_v1_[a-f0-9]{20,}", "pattern": "dop_v1_[a-f0-9]{20,}"},
     {"name": "google", "source": "AIza[0-9A-Za-z_-]{35}", "pattern": "AIza[0-9A-Za-z_-]{35}"}

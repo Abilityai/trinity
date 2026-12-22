@@ -48,6 +48,19 @@ OWNER_ID = 1
 OTHER_ID = 2
 
 
+@pytest.fixture(autouse=True)
+def _rating_line_open(monkeypatch):
+    """This suite pins rules 1-6 of `keeps_shared_auto_memory` (whom the turn
+    serves) over stand-in rows for an agent with no records. The line ANDed
+    after them, `memory_subject.shared_memory_turn` (may the turn use the
+    agent's shared memory, by its tier rating), is held open here and driven
+    over real rows in `test_memory_scope_follows_turn_tier.py`: the owner rows
+    below in `TestTheOwnersOwnTurnsOnRealRows`, the schedule rows in
+    `TestAutoMemoryAgreesWithRetrieval`."""
+    monkeypatch.setattr(memory_subject, "shared_memory_turn",
+                        lambda execution: memory_subject.SharedMemoryTurn(True, None))
+
+
 def _row(**kw):
     base = dict(
         id=EXEC, agent_name=AGENT, status="running", triggered_by="public",
@@ -90,7 +103,9 @@ def _row(**kw):
                  id="mcp-shared-user"),
     pytest.param(_row(triggered_by="manual", source_user_email=OWNER, source_user_id=OWNER_ID), True,
                  id="task-owner"),
-    # A schedule's own fire is the schedule's run, whoever pressed Run now.
+    # A schedule's own fire is the schedule's run (rule 4). Whether a given row
+    # keeps it is then its own rating (a shared person's Run now is off), which
+    # this suite holds open: see `_rating_line_open`.
     pytest.param(_row(triggered_by="manual", schedule_id="s1", source_user_email=PERSON,
                       source_user_id=OTHER_ID), True, id="run-now-by-shared-user"),
     pytest.param(_row(triggered_by="retry", schedule_id="s1", source_user_id=OTHER_ID), True,

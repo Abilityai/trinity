@@ -47,7 +47,10 @@ because a `-I -S` hook cannot import it, behind the one `credential_boundary`
 `\\n`/`\\t`, `%XX`, an ANSI escape; `_` is a separator). A key that colour
 codes split (`credential_escape` runs inside it) is found in the text with the
 escape runs removed and redacted whole. Events go to the guardrails log with
-shape names only, never a value.
+shape names only, never a value. A value starting with any prefix in the
+runtime config's `extra_secret_prefixes` (the container's
+`TRINITY_EXTRA_SECRET_PREFIXES`, written there at boot by
+`write-runtime-config.py`, ent#1597) is one more shape, `extra_prefix`.
 """
 import bisect
 import json
@@ -106,6 +109,9 @@ PERSISTED_CAP_BYTES = 8 * 1024 * 1024
 TOOL_RESULTS_ROOT = "/home/developer"
 TOOL_RESULTS_DIR = "tool-results"
 _NAME = re.compile(r"[a-z0-9_]{1,32}")
+# ent#1597: the rule `write-runtime-config.py` and the response sanitizer use.
+_EXTRA_PREFIX = re.compile(r"[A-Za-z][A-Za-z0-9_-]{2,31}")
+EXTRA_PREFIX_SHAPE = "extra_prefix"
 _PLAIN_GROUPS = ("(?:", "(?=", "(?!", "(?<=", "(?<!", "(?P<")
 PLATFORM_MCP_PREFIX = "mcp__trinity__"
 # Strings that are binary payloads: Read's image/pdf `base64`, a notebook
@@ -201,6 +207,16 @@ def _shapes(config):
         groups.append(f"(?P<s{len(names)}>{pattern})")
         names.append(name)
         starts.add(_first_char(pattern))
+    # ent#1597 (F2): the prefixes the platform names in the container env,
+    # written into the runtime config by `write-runtime-config.py` (root, at
+    # boot) and re-checked here with the same rule. One shape for all of them.
+    extra = [p for p in (config.get("extra_secret_prefixes") or [])
+             if isinstance(p, str) and _EXTRA_PREFIX.fullmatch(p)]
+    if extra:
+        pattern = "(?:" + "|".join(re.escape(p) for p in extra) + ")[A-Za-z0-9_-]{16,}"
+        groups.append(f"(?P<s{len(names)}>{pattern})")
+        names.append(EXTRA_PREFIX_SHAPE)
+        starts.update(p[0] for p in extra)
     ahead = "" if None in starts else "(?=[" + "".join(sorted(starts)) + "])"
     return (re.compile(boundary + ahead + "(?:" + "|".join(groups) + ")"), names,
             re.compile(f"(?:{escape})+"))

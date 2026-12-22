@@ -8,6 +8,7 @@
 
 import { askUrgencyCompare } from '../portalInbox'
 import { formatMetricValue } from '@/utils/metricFormat'
+import { webLink } from '@/utils/webLink'
 
 // ent#1235: the stored status keeps its values; people read Running / Stopped.
 export const STATUS_BADGE = Object.freeze({ not_started: 'neutral', active: 'success', paused: 'warning', done: 'neutral' })
@@ -344,8 +345,9 @@ export function validateProjectForm(form) {
     errors.steward = "Enter the steward's work email, e.g. name@your-company.com."
   }
   const url = String(form?.tracker_url || '').trim()
-  if (url && !/^https?:\/\/\S+$/i.test(url)) {
-    errors.tracker_url = 'Use a full web link, e.g. https://github.com/your-org/repo/issues/12.'
+  // The rule the project page links by (utils/webLink.js), so a saved address is never a silent non-link.
+  if (url && !webLink(url)) {
+    errors.tracker_url = 'Use a full web link without spaces or accented letters, e.g. https://github.com/your-org/repo/issues/12.'
   }
   return errors
 }
