@@ -56,6 +56,17 @@ Admins can change a user's role at any time via Settings. To give someone the op
 | Edit the instance's terms of use | Admin, **signed-in session only** |
 | Change your own sign-in email or personal GitHub token | `operator` and above, **signed-in session only**; a new sign-in email also needs the 6-digit code mailed to it. A Workspace-only `user` asks an admin |
 
+### Who gets an agent in full
+
+An agent works in full (commands, all its own files, the tools its owner added) for its owner and for admins. A platform role below admin does not change that: an `operator` or `creator` the agent is shared with is a shared person on it, held to [a shared person's limits](../sharing-and-access/agent-sharing.md#what-the-agent-does-for-someone-you-share-it-with).
+
+To give more people an agent in full:
+
+- **Seat them on the agent** (*requires an entitlement*, part of the Enterprise edition). The agent works in full for them; its settings, credentials and sharing stay with the owner. See [People Seated on the Agent](../agents/agent-guardrails.md#people-seated-on-the-agent).
+- **Make them an admin.** On the open-source edition this is the only way to do it on an agent somebody else owns. An admin has every agent and the whole instance, so do this only for people you trust with all of it.
+
+The **Channel and public visitors may run commands** switch is not a way to do this: it gives the shell to visitors from channels and public links, never to the people you share the agent with.
+
 ### Role is not the same as "human"
 
 An MCP API key resolves to the user who created it and **carries that user's role**. Because an agent's own key is created under its owner, an agent operating on a default admin-owned installation would otherwise satisfy any check that asks only "is this caller an admin?".
