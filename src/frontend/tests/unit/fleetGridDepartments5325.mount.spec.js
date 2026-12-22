@@ -320,6 +320,20 @@ describe('#5325 — removing an agent from its department on the Grid', () => {
     expect(tagWrites).toEqual([])
   })
 
+  it('the armed button reads as pressed, and pressing it again ends the mode', async () => {
+    const wrapper = await mountGrid(ROSTER)
+    const btn = () => zoneHead(wrapper, 'ops').find('[data-testid="zone-remove"]')
+    expect(btn().attributes('aria-pressed')).toBe('false')
+    await btn().trigger('click')
+    expect(btn().attributes('aria-pressed')).toBe('true')
+    expect(zoneHead(wrapper, 'sales').find('[data-testid="zone-remove"]').attributes('aria-pressed')).toBe('false')
+    await btn().trigger('click')
+    expect(btn().attributes('aria-pressed')).toBe('false')
+    expect(wrapper.find('[data-testid="remove-banner"]').exists()).toBe(false)
+    await clickTile(wrapper, 'beta')
+    expect(tagWrites).toEqual([])
+  })
+
   it('dragging a member far outside its zone only moves it — the department is kept', async () => {
     const wrapper = await mountGrid(ROSTER)
     const store = useFleetGridStore()
@@ -330,6 +344,71 @@ describe('#5325 — removing an agent from its department on the Grid', () => {
     expect(tagsOf('beta')).toContain('dept-ops')
     // and the zone follows the tile: it is still drawn, still with two members
     expect(zoneHead(wrapper, 'ops').find('.zstat').text()).toContain('2 agents')
+  })
+
+  describe('the removed tile leaves the zone box at once', () => {
+    // ops is drawn around alpha (0,0) and delta (2,0); beta sits between them,
+    // so the box still covers beta's cell once beta is out of ops.
+    const ROW = [
+      { name: 'alpha', tags: ['dept-ops'] },
+      { name: 'beta', tags: ['dept-ops', 'reports-to-alpha'] },
+      { name: 'delta', tags: ['dept-ops'] },
+      { name: 'gamma', tags: ['dept-sales'] },
+    ]
+    async function mountRow() {
+      const wrapper = await mountGrid(ROW)
+      const store = useFleetGridStore()
+      store.layout = {
+        ...store.layout,
+        alpha: { c: 0, r: 0 },
+        beta: { c: 1, r: 0 },
+        delta: { c: 2, r: 0 },
+        gamma: { c: 5, r: 0 },
+      }
+      await nextTick()
+      return { wrapper, store }
+    }
+    const insideOps = (p) => p.r === 0 && p.c >= 0 && p.c <= 2
+
+    it('a member taken out of the middle of its zone moves out of the box; nothing else moves', async () => {
+      const { wrapper, store } = await mountRow()
+      const before = JSON.parse(JSON.stringify(store.layout))
+      await zoneHead(wrapper, 'ops').find('[data-testid="zone-remove"]').trigger('click')
+      await clickTile(wrapper, 'beta')
+      await nextTick()
+
+      expect(tagsOf('beta')).not.toContain('dept-ops')
+      expect(insideOps(store.layout.beta), JSON.stringify(store.layout.beta)).toBe(false)
+      // one tile per cell, and every other tile (agents and info tiles) where it was
+      const cells = Object.values(store.layout).map((p) => `${p.c},${p.r}`)
+      expect(new Set(cells).size).toBe(cells.length)
+      for (const k of Object.keys(before)) {
+        if (k !== 'beta') expect(store.layout[k], k).toEqual(before[k])
+      }
+      // it lands just below the box, in its own column
+      expect(store.layout.beta).toEqual({ c: 1, r: 1 })
+      // the mode stays on for the next member
+      expect(wrapper.find('[data-testid="remove-banner"]').exists()).toBe(true)
+    })
+
+    it('Undo puts the tile back in its cell as well as in the department', async () => {
+      const { wrapper, store } = await mountRow()
+      await zoneHead(wrapper, 'ops').find('[data-testid="zone-remove"]').trigger('click')
+      await clickTile(wrapper, 'beta')
+      await wrapper.find('.gv-orgtoast button.undo').trigger('click')
+      await flushPromises()
+      expect(tagsOf('beta')).toContain('dept-ops')
+      expect(store.layout.beta).toEqual({ c: 1, r: 0 })
+    })
+
+    it('a member at the edge is already outside the smaller box and stays where it is', async () => {
+      const { wrapper, store } = await mountRow()
+      await zoneHead(wrapper, 'ops').find('[data-testid="zone-remove"]').trigger('click')
+      await clickTile(wrapper, 'delta')
+      await nextTick()
+      expect(tagsOf('delta')).not.toContain('dept-ops')
+      expect(store.layout.delta).toEqual({ c: 2, r: 0 })
+    })
   })
 
   it('a zone read from plain tags (no department yet) offers no removal', async () => {

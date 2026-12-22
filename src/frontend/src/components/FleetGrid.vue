@@ -46,6 +46,7 @@
               class="zact"
               :class="{ on: removeMode && removeMode.dept === z.dept }"
               data-testid="zone-remove"
+              :aria-pressed="String(!!(removeMode && removeMode.dept === z.dept))"
               :aria-label="`Remove agents from ${z.dept}`"
               :title="`Take agents out of ${z.dept}: press, then click their tiles`"
               @pointerdown.stop
@@ -1890,8 +1891,8 @@ onBeforeUnmount(() => {
    below AA for text this small (measured 4.35:1 in light). */
 .gv-zonehead .zact {
   flex: none;
+  position: relative;
   margin-left: auto;
-  align-self: center;
   border: 1px solid transparent;
   background: transparent;
   color: var(--gv-btn-text);
@@ -1903,6 +1904,13 @@ onBeforeUnmount(() => {
   padding: 2px 8px;
   border-radius: 6px;
   cursor: pointer;
+}
+/* Its label sits on the header's baseline; the hit area reaches 24px tall
+   at 100% zoom without making the pill or the band any bigger. */
+.gv-zonehead .zact::before {
+  content: '';
+  position: absolute;
+  inset: -3px 0;
 }
 .gv-zonehead .zact:hover,
 .gv-zonehead .zact.on {
@@ -1920,9 +1928,11 @@ onBeforeUnmount(() => {
 .gv-tile.removable {
   cursor: pointer;
 }
+/* Full-strength red: this outline is also the tile's focus ring in this
+   mode, so it must hold 3:1 against the canvas (at 65% it measured 2.4:1). */
 .gv-tile.removable:hover,
 .gv-tile.removable:focus-visible {
-  outline: 2px dashed color-mix(in srgb, var(--gv-red) 65%, transparent);
+  outline: 2px dashed var(--gv-red);
   outline-offset: 3px;
 }
 
@@ -2295,6 +2305,15 @@ onBeforeUnmount(() => {
   font-size: 12.5px;
   color: var(--gv-text);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+}
+/* On a phone, centred by left: 50% the toast could only use half the canvas
+   and a longer message stood in a column a word wide; it spans the canvas
+   between the insets instead. */
+.fleet-canvas.gv-phone .gv-orgtoast {
+  left: var(--phone-inset);
+  right: var(--phone-inset);
+  transform: none;
+  max-width: none;
 }
 .gv-orgtoast.error {
   border-color: color-mix(in srgb, var(--gv-red) 55%, var(--gv-border));

@@ -12661,7 +12661,7 @@
         "frontend",
         "grid"
       ],
-      "description": "Mounted FleetGrid, departments: in New dept's adding mode the count is the number of different agents added, and a repeat click, a click on an agent already in the department, a second click before the first save returns or a click on an info tile saves nothing; a zone header's Remove agents takes a clicked member out of the department (other tags kept) with Undo, by click or Enter, saves nothing for a non-member, says the department is gone when its last member leaves, names owner access on a refusal, and ends on Done or Esc; a drag only moves a tile; a zone read from plain tags offers no removal; Group by dept keeps every info tile in its cell and puts no agent on one."
+      "description": "Mounted FleetGrid, departments: in New dept's adding mode the count is the number of different agents added, and a repeat click, a click on an agent already in the department, a second click before the first save returns or a click on an info tile saves nothing; a zone header's Remove agents takes a clicked member out of the department (other tags kept) with Undo, by click or Enter, moves a member taken from the middle of the zone just below its box (nothing else moves; an edge member stays put) and Undo puts it back in its cell, is a toggle that reads as pressed, saves nothing for a non-member, says the department is gone when its last member leaves, names owner access on a refusal, and ends on Done or Esc; a drag only moves a tile; a zone read from plain tags offers no removal; Group by dept keeps every info tile in its cell and puts no agent on one."
     }
   ]
 }

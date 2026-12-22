@@ -9,6 +9,7 @@ import {
   COORD_LIMIT,
   cellXY,
   layoutBBox,
+  occupantAt,
 } from '@/utils/gridLayout'
 import {
   DEPT_PREFIX,
@@ -22,6 +23,7 @@ import {
   arrangeByDept,
   tidyByDept,
   newcomerOrigin,
+  cellOutOfZone,
   orgTagFits,
   arrowheadPath,
   paintTiers,
@@ -483,10 +485,16 @@ export function useOrgOverlay({ agents, layout, canvasEl, vz, vtx, vty, dragging
     return new Set(agents.value.filter((a) => hasDeptTag(a, m.dept)).map((a) => a.name))
   })
 
-  /** Zone header "Remove agents": arm removal for that department. Only a
+  /** Zone header "Remove agents": arm removal for that department, or end it
+   *  when it is already armed for that department. Only a
    *  department proper — a zone read from plain tags has nothing to remove. */
   function startRemoveMode(z) {
     if (!z || z.readOnly) return
+    // The button is a toggle: pressed again for the same department, it ends.
+    if (removeMode.value && removeMode.value.dept === z.dept) {
+      removeMode.value = null
+      return
+    }
     newDeptOpen.value = false
     assignMode.value = null
     removeMode.value = { dept: z.dept }
@@ -507,7 +515,24 @@ export function useOrgOverlay({ agents, layout, canvasEl, vz, vtx, vty, dragging
     _deptWrites.add(name)
     try {
       const { previous } = await networkStore.removeDept(name, m.dept)
-      const undo = () => networkStore.setAgentTags(name, previous)
+      // Out of the department means out of its box: a tile left inside the
+      // zone it just left reads as a removal that did not work. Only the
+      // removed tile moves. An automatic board (nothing saved yet) re-arranges
+      // itself from the tags, so it is left to do that.
+      const from = layout.value[name] ? { ...layout.value[name] } : null
+      const to = gridStore.layoutIsAuto
+        ? null
+        : cellOutOfZone(layout.value, agents.value, meta.value, name, m.dept)
+      if (to) gridStore.moveTile(name, to.c, to.r)
+      const undo = async () => {
+        await networkStore.setAgentTags(name, previous)
+        // Back to its cell too, when it is still where the removal put it and
+        // nothing has taken its old cell since.
+        const now = layout.value[name]
+        if (to && now && now.c === to.c && now.r === to.r && !occupantAt(layout.value, from.c, from.r, name)) {
+          gridStore.moveTile(name, from.c, from.r)
+        }
+      }
       const left = agents.value.some((x) => hasDeptTag(x, m.dept))
       if (left) {
         _toast(`${name} removed from ${m.dept}`, { undo })
