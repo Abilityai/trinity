@@ -265,6 +265,17 @@ _ACTION_WORD = re.compile(r"[a-z_]{1,40}")
 # from the agent's executions.
 _ID_IS_A_KEY_FOR = frozenset({"public"})
 _EXECUTION_ID_KEYS = ("execution_id", "related_execution_id")
+# That rule reads the event's trigger, so the two ids go only on the activity
+# types whose event names the trigger of the run it is about: the run's own
+# activity (``chat_start``), the caller's arrow to it (``agent_collaboration``)
+# and the agent's background task (``self_task``). An activity that records
+# something done TO a run names the trigger of the one who did it: a stop
+# (``execution_cancelled``) is recorded as ``user`` with the id of the stopped
+# run, which may be a public link's. Every type not listed here sends neither
+# id, whatever its trigger, and a type added later starts without them. Add a
+# type only after reading each of its producers (the census in
+# ``tests/unit/test_ent1856_event_stream_no_turn_text.py``).
+_ID_ACTIVITY_TYPES = frozenset({"chat_start", "agent_collaboration", "self_task"})
 # Kept to the agent's name: who an agent was shared with is the owner's to read.
 _SHARE_EVENTS = frozenset({"agent_shared", "agent_unshared"})
 _SHARE_DATA_KEYS = ("name", "agent_name")
@@ -305,8 +316,13 @@ def thin_event(payload: Any) -> Any:
             {key: details[key] for key in ACTIVITY_DETAIL_KEYS if key in details}
             if isinstance(details, dict) else {}
         )
+        activity_type = payload.get("activity_type")  # a string, or the str-enum member
         trigger = thin["details"].get("triggered_by")
-        if isinstance(trigger, str) and trigger in _ID_IS_A_KEY_FOR:
+        ids_may_go = (
+            isinstance(activity_type, str) and activity_type in _ID_ACTIVITY_TYPES
+            and not (isinstance(trigger, str) and trigger in _ID_IS_A_KEY_FOR)
+        )
+        if not ids_may_go:
             for key in _EXECUTION_ID_KEYS:
                 thin["details"].pop(key, None)
     elif kind in _WORD_ACTION_EVENT_KEYS:

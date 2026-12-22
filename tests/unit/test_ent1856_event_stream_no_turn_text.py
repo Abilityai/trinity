@@ -897,12 +897,29 @@ PUBLIC_RUN = "exec-of-a-visitor"
 ANYONE = {**BELOW_OWNER, **OWNER_TIER}
 
 
+# A stop is recorded as its own activity, with the trigger of the one who
+# stopped ("user") and the id of the run that was stopped. The visitor's stop
+# comes through the public route with no signed-in person; the owner's through
+# the chat route. The details are the ones the terminate paths pass.
+STOPPED_BY = {
+    "not stopped": None,
+    "the visitor stops it": lambda: (None, "visitor"),
+    "the owner stops it": lambda: (_person(1, OWNER, OWNER_EMAIL), "operator"),
+}
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stopped_by", list(STOPPED_BY))
 @pytest.mark.parametrize("trigger_in_details", [True, False],
                          ids=["the details name the trigger", "only the row names it"])
 @pytest.mark.parametrize("who", sorted(ANYONE))
-async def test_a_public_links_run_is_seen_and_its_id_is_not(fleet, who, trigger_in_details):
+async def test_a_public_links_run_is_seen_and_its_id_is_not(
+        fleet, monkeypatch, who, trigger_in_details, stopped_by):
+    from services import chat_execution_service
+
     async with _Wire() as wire:
+        # The stop's own producer, on this wire.
+        monkeypatch.setattr(chat_execution_service, "activity_service", wire.service)
         slot = ANYONE[who]()
         wire.dispatcher._clients = {"listener": slot}
 
@@ -912,16 +929,28 @@ async def test_a_public_links_run_is_seen_and_its_id_is_not(fleet, who, trigger_
         activity = await wire.service.track_activity(
             agent_name=TARGET, activity_type=ActivityType.CHAT_START, user_id=None,
             triggered_by="public", related_execution_id=PUBLIC_RUN, details=details)
-        await wire.service.complete_activity(
-            activity, ActivityState.COMPLETED, details={"response_preview": ANSWER[:200]})
+        expected = [("chat_start", "started", {"triggered_by": "public"})]
+        if STOPPED_BY[stopped_by]:
+            stopper, actor_kind = STOPPED_BY[stopped_by]()
+            await chat_execution_service._record_cancel_event(
+                TARGET, stopper, PUBLIC_RUN,
+                details={"execution_id": PUBLIC_RUN, "task_execution_id": PUBLIC_RUN,
+                         "status": "terminated", "actor_kind": actor_kind})
+            await wire.service.complete_activity(activity, ActivityState.CANCELLED)
+            expected += [("execution_cancelled", "started", {"triggered_by": "user"}),
+                         ("execution_cancelled", "completed", {"triggered_by": "user"}),
+                         ("chat_start", "cancelled", {"triggered_by": "public"})]
+        else:
+            await wire.service.complete_activity(
+                activity, ActivityState.COMPLETED, details={"response_preview": ANSWER[:200]})
+            expected += [("chat_start", "completed", {"triggered_by": "public"})]
         await wire.deliver()
 
         received = _received(slot)
-        assert [(p["activity_id"], p["activity_state"]) for p in received] == [
-            (activity, "started"), (activity, "completed")]
+        assert [(p["activity_type"], p["activity_state"], p["details"])
+                for p in received] == expected
         _assert_thin(received)
         assert PUBLIC_RUN not in json.dumps(received)
-        assert [p["details"] for p in received] == [{"triggered_by": "public"}] * 2
         # ...and it is not at rest in the stream either.
         assert PUBLIC_RUN not in json.dumps(wire.stream.entries)
 
@@ -948,6 +977,115 @@ async def test_a_stored_public_run_event_is_delivered_without_the_id(fleet):
     assert len(received) == 2  # once live, once replayed
     assert PUBLIC_RUN not in json.dumps(received)
     assert [p["details"] for p in received] == [{"triggered_by": "public"}] * 2
+
+
+# The two ids go only on the activity types whose event names the run's own
+# trigger. Every `track_activity` call was read for this (the census below):
+#   chat_start           the run's dispatch activity, and a signed-in chat's
+#   agent_collaboration  the caller's arrow; the run is an agent's or an A2A call
+#   self_task            the agent's own background task
+# `execution_cancelled` records a stop under the stopper's trigger, with the id
+# of the stopped run, which may be a public link's. No other type has a
+# producer that sends an id.
+ID_TYPES = ("agent_collaboration", "chat_start", "self_task")
+NO_ID_TYPES = ("execution_cancelled", "chat_end", "tool_call", "schedule_start", "schedule_end",
+               "file_access", "model_change", "credential_reload", "git_sync")
+
+
+def _ids_of(activity_type, trigger="agent", state="started"):
+    details = event_bus_mod.thin_event({
+        "type": "agent_activity", "agent_name": TARGET, "activity_type": activity_type,
+        "activity_state": state,
+        "details": {"execution_id": "e-1", "related_execution_id": "e-1",
+                    "triggered_by": trigger}})["details"]
+    return {key: details[key] for key in ("execution_id", "related_execution_id")
+            if key in details}
+
+
+def test_the_types_that_keep_the_ids_are_the_ones_this_file_states():
+    assert event_bus_mod._ID_ACTIVITY_TYPES == frozenset(ID_TYPES)
+    # Every activity type there is has been placed on one side.
+    assert {member.value for member in ActivityType} == set(ID_TYPES) | set(NO_ID_TYPES)
+
+
+@pytest.mark.parametrize("activity_type", ID_TYPES)
+def test_a_listed_type_keeps_both_ids(activity_type):
+    assert _ids_of(activity_type) == {"execution_id": "e-1", "related_execution_id": "e-1"}
+    assert _ids_of(ActivityType(activity_type), state="completed") == {
+        "execution_id": "e-1", "related_execution_id": "e-1"}
+
+
+@pytest.mark.parametrize("trigger", ["user", "agent", "public", "schedule", None])
+@pytest.mark.parametrize("activity_type", [
+    *NO_ID_TYPES, ActivityType.EXECUTION_CANCELLED, "a_type_added_later", None, 7,
+    ["chat_start"], {"chat_start": 1}])
+def test_a_type_outside_the_list_sends_neither_id_whatever_its_trigger(activity_type, trigger):
+    assert _ids_of(activity_type, trigger) == {}
+    assert _ids_of(activity_type, trigger, state="completed") == {}
+
+
+def _activity_producers():
+    """Every `track_activity(...)` call in the open tree: file, function, type."""
+    for path in sorted(_BACKEND.rglob("*.py")):
+        rel = str(path.relative_to(_BACKEND))
+        if rel.startswith(("enterprise/", "venv/")) or "/tests/" in f"/{rel}":
+            continue
+        source = path.read_text()
+        if "track_activity(" not in source:
+            continue
+        tree = ast.parse(source)
+        for func in ast.walk(tree):
+            if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for node in ast.walk(func):
+                if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "track_activity"):
+                    continue
+                kinds = [kw.value for kw in node.keywords if kw.arg == "activity_type"]
+                assert len(kinds) == 1 and isinstance(kinds[0], ast.Attribute), (
+                    f"{rel}:{node.lineno}: the activity type is not a named member")
+                yield rel, func.name, kinds[0].attr
+
+
+# Read for this rule: does the event name the trigger of the run whose id it carries?
+PRODUCERS_READ = {
+    ("services/task_execution_service.py", "start_dispatch_activity", "CHAT_START"):
+        "the run's own trigger, passed through",
+    ("services/chat_execution_service.py", "prepare_chat_execution", "CHAT_START"):
+        "a signed-in /chat: agent, mcp or user. A public link's run does not come this way",
+    ("services/chat_execution_service.py", "prepare_chat_execution", "AGENT_COLLABORATION"):
+        "the caller's arrow for an agent's /chat: the run is the agent's",
+    ("services/chat_execution_service.py", "create_task_execution_and_activities", "AGENT_COLLABORATION"):
+        "the caller's arrow for an agent's /task: the run is the agent's",
+    ("services/chat_execution_service.py", "create_task_execution_and_activities", "SELF_TASK"):
+        "the agent's own background task",
+    ("services/aauth/inbound.py", "record_activity", "AGENT_COLLABORATION"):
+        "an inbound A2A call: the run is that call's",
+    ("services/dispatch_admission_service.py", "_record_depth_refusal", "AGENT_COLLABORATION"):
+        "no id: the call was refused before a run existed",
+    ("services/a2a_outbound_service.py", "_record_activity", "AGENT_COLLABORATION"):
+        "no id: an outbound call",
+    ("services/aauth/resource_call.py", "record_activity", "AGENT_COLLABORATION"):
+        "no id: an outbound call",
+    ("services/subscription_auto_switch.py", "_perform_auto_switch", "SCHEDULE_END"):
+        "no id: a system event",
+    ("services/chat_execution_service.py", "_record_cancel_event", "EXECUTION_CANCELLED"):
+        "THE EXCEPTION: the stopper's trigger with the stopped run's id. Its type sends no id",
+}
+
+
+def test_every_activity_producer_was_read_for_whose_trigger_it_sends():
+    """A new producer, or a producer of another type, fails here until someone
+    reads whether its event names the trigger of the run whose id it carries.
+    If it does not, its type must stay out of `_ID_ACTIVITY_TYPES`."""
+    found = set(_activity_producers())
+    assert found == set(PRODUCERS_READ), (
+        f"new: {sorted(found - set(PRODUCERS_READ))}; gone: {sorted(set(PRODUCERS_READ) - found)}")
+    sends_an_id_under_another_trigger = {
+        kind for (_, _, kind), why in PRODUCERS_READ.items() if why.startswith("THE EXCEPTION")}
+    assert sends_an_id_under_another_trigger == {"EXECUTION_CANCELLED"}
+    for kind in sends_an_id_under_another_trigger:
+        assert ActivityType[kind].value not in event_bus_mod._ID_ACTIVITY_TYPES
 
 
 def test_only_a_public_links_run_loses_its_id():
