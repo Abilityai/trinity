@@ -64,6 +64,13 @@ SHARE = ["share", "share_user_key"]
 def _tiers(monkeypatch):
     monkeypatch.setattr(dep.db, "can_user_share_agent", lambda u, a: u in ("owner", "admin"))
     monkeypatch.setattr(dep, "agent_may_reach", lambda *a, **k: True)
+    # trinity-enterprise#1844: an agent's key is rated by whose key it is, so the
+    # world records who owns the agent (the key below is one of the owner's) and
+    # that the key may call it. Both on `db`: the suite drops `dependencies`
+    # between tests, so a handler first imported inside a test (the capacity
+    # panel) runs a second copy of the module that the line above does not reach.
+    monkeypatch.setattr(dep.db, "get_agent_owner", lambda name: {"owner_username": "owner", "is_system": False})
+    monkeypatch.setattr(dep.db, "is_agent_permitted", lambda source, target: True)
 
 
 def run(coro):
@@ -476,9 +483,17 @@ def test_the_fleet_helper_exempts_only_the_agents_the_caller_owns(monkeypatch):
     assert helpers.viewer_own_rows(PRINCIPALS["share_user_key"]()) == (ME, ["a-owned"])
 
 
-@pytest.mark.parametrize("who", ["admin", "agent_key"])
-def test_the_fleet_helper_does_not_narrow_an_admin_or_a_key(monkeypatch, who):
-    assert _own_rows(monkeypatch).viewer_own_rows(PRINCIPALS[who]()) == (None, None)
+@pytest.mark.parametrize("who", [PRINCIPALS["admin"], lambda: _p("admin", 2, scope="system", role="admin")],
+                         ids=["admin", "system_key"])
+def test_the_fleet_helper_does_not_narrow_an_admin_or_the_system_key(monkeypatch, who):
+    assert _own_rows(monkeypatch).viewer_own_rows(who()) == (None, None)
+
+
+def test_the_fleet_helper_narrows_an_agent_key_like_its_owner(monkeypatch):
+    """trinity-enterprise#1844: it read `(None, None)`, every row of every agent
+    in its reach. Now its owner's rows, in full on the agents its owner is the
+    recorded owner of and on its own agent (test_ent1844_agent_key_viewer_tier.py)."""
+    assert _own_rows(monkeypatch).viewer_own_rows(PRINCIPALS["agent_key"]()) == (1, ["a-owned", "sibling"])
 
 
 def test_a_person_who_owns_everything_they_reach_is_still_narrowed_with_every_agent_exempt(monkeypatch):

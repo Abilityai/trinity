@@ -12651,6 +12651,55 @@
         "schedules"
       ],
       "description": "Mounted Schedules tab: a seated person's schedule names whose seat its runs use, with no warning badge, and only when the read names the creator; disabling or deleting a schedule whose creator lost access says so and promises no notice, while one who keeps access keeps the earlier texts; such a schedule shows Does not run with Run now switched off, and a refusal that beats the list shows its message, not already running, in the row and inside the Run now review, and the list then reloads; the take-over dialog says it does not run, or names the seat switch."
+    },
+    {
+      "file": "unit/test_ent1844_agent_key_viewer_tier.py",
+      "feature": "abilityai/trinity-enterprise#1844",
+      "added": "2026-12-21",
+      "categories": [
+        "backend",
+        "unit",
+        "security",
+        "auth"
+      ],
+      "description": "abilityai/trinity-enterprise#1844: an agent's key is rated by whose key it is. Real handlers and the real tier, leaf lookups stubbed on the shared db object. The five routes that return the container's shared state refuse another agent's key whose owner is not the target's recorded owner (403 owner_tier_path), also an admin's agent on an agent recorded to someone else and any agent's key on the system agent; the agent's own key (before any lookup), a same-owner key with a call permission, a spawner's key, the system, ops and connector keys and the owner pass. Execution reads (list, detail, log, stream, running list, queue, capacity slots, fan-out, schedule history) narrow such a key to its owner's id; the fleet helper exempts only the agents its owner is the recorded owner of plus its own; the schedule view withholds the creator; the Files tier is share, and share is never wider than key for any verb; a shared person's turn is decided first and unchanged; a failed lookup, a target with no owner record or no name and an owner with no username read as share tier, never a 500. A chat or voice session read by id refuses an agent's key that carries its owner's admin role. Mutations: the tier line, the admin role, the reach half, own-agent-only, the order, the fleet helper, one call site, fail-open, the session gate's role check, the Files line, the empty-input guard, the system agent in the fleet list, the own agent in the fleet list and the own-agent short cut each turn it red."
+    },
+    {
+      "file": "unit/test_ent1844_agent_key_real_routes.py",
+      "feature": "abilityai/trinity-enterprise#1844",
+      "added": "2026-12-21",
+      "categories": [
+        "backend",
+        "unit",
+        "security",
+        "auth",
+        "database"
+      ],
+      "description": "abilityai/trinity-enterprise#1844 on a real database: real users, recorded owners, agent keys, call permissions, the real get_current_user and the real routes, nothing about the rule stubbed (only Docker is pinned). An agent whose owner is only shared on the target, and an admin's agent on an agent recorded to someone else, are refused chat history, activity and logs, read only the runs their owner started (per agent and in the fleet list), get the uniform 404 for another person's run and are not told who created a schedule; the agent's own key and a same-owner key read as before; without a call permission the key does not reach the agent at all; an admin's agent is refused another person's chat session by id while that person and an admin person read it."
+    },
+    {
+      "file": "../src/mcp-server/src/chat-history-refusal.test.ts",
+      "feature": "abilityai/trinity-enterprise#1844",
+      "added": "2026-12-21",
+      "categories": [
+        "unit",
+        "mcp",
+        "security"
+      ],
+      "description": "abilityai/trinity-enterprise#1844: get_chat_history and get_agent_logs over a real fastmcp server and client with a stub backend. A 403 owner_tier_path from the backend reaches the caller as an error with the platform's code and sentence, never an empty answer; a read on an agent of the same owner is answered; both tool descriptions end with the sentence that says where an agent's key may use them. Run with `cd src/mcp-server && npm test`."
+    },
+    {
+      "file": "unit/test_ent1844_own_dispatch_read_back.py",
+      "feature": "abilityai/trinity-enterprise#1844",
+      "added": "2026-12-21",
+      "categories": [
+        "backend",
+        "unit",
+        "security",
+        "auth",
+        "database"
+      ],
+      "description": "abilityai/trinity-enterprise#1844: an agent's key narrowed by the tier rule reads back, by id, a run its own agent dispatched with that same key (row names the agent AND carries the key's id). Through the real /task and fan-out writers in a member's and a delegated turn: detail, log, stream and the fan-out batch open, the batch only for legs carrying both; the lists do not change. Stays closed: another agent's dispatch, a dispatch with no source agent, a row naming the agent with another key or none, a reused agent name, a replaced key and a rename (the stated limits), any read while a shared person's turn runs, and a turn header naming another person's finished turn. Decided before the row; only the by-id readers call it."
     }
   ]
 }
