@@ -99,8 +99,10 @@ _auth_app = FastAPI()
 
 
 @_auth_app.post("/api/agents/{name}/chat")
+@_auth_app.post("/api/agents/{name}/task")
 def _chat_route(name: str, current_user=Depends(get_current_user)):
-    """The connector key's own route: the principal `get_current_user` builds."""
+    """The connector key's own route, and one it may not reach: the principal
+    `get_current_user` builds."""
     _seen.append(current_user)
     return {}
 
@@ -375,14 +377,11 @@ def test_a_connector_key_turn_starts_a_fresh_conversation(w, via):
     assert payload.get("isolated_session") is True
 
 
-def test_a_connector_scope_key_with_no_agent_still_starts_fresh(w, monkeypatch):
+def test_the_keys_scope_alone_still_starts_fresh(w, monkeypatch):
     """#5355's conversation rule knows a connector key by `connector_agent`; the
-    line that makes a connector key's turn fresh also reads the key's scope. A
-    key row with no agent gives a principal with no `connector_agent`, and on an
-    agent where #5355's rule continues the conversation, its turn starts fresh."""
-    key = db.regenerate_connector_key(FIN, w.ids["owner"])["api_key"]
-    _hrun("UPDATE mcp_api_keys SET agent_name = NULL WHERE scope = 'connector'")
-    principal = _principal(key)
+    line that makes a connector key's turn fresh also reads the key's scope.
+    The door refuses a key with no agent (below), so this principal is a copy."""
+    principal = _connector(w).model_copy(update={"connector_agent": None})
     assert (principal.connector_agent, principal.mcp_scope) == (None, "connector")
     # An agent where the rule continues the agent's own conversation: the turn
     # may keep the agent's shared auto-memory.
@@ -394,6 +393,22 @@ def test_a_connector_scope_key_with_no_agent_still_starts_fresh(w, monkeypatch):
     assert chat_conversation.conversation_for(
         FIN, ctx.task_execution_id, principal) == chat_conversation.OWN
     assert ctx.isolated_session is True
+
+
+@pytest.mark.parametrize("bound", [None, ""], ids=["null", "empty"])
+@pytest.mark.parametrize("route", ["chat", "task"])
+def test_a_connector_key_with_no_agent_is_refused_at_the_door(w, route, bound):
+    """The four-route fence is built from the key's agent. A row with none was
+    not fenced at all: it reached `/task`, where a row without `X-Via-MCP` is
+    `manual` with nobody on it, which rates as the owner's. No mint writes such
+    a row; the door refuses it on every route."""
+    key = db.regenerate_connector_key(FIN, w.ids["owner"])["api_key"]
+    _hrun("UPDATE mcp_api_keys SET agent_name = :a WHERE scope = 'connector'", a=bound)
+    _seen.clear()
+    resp = TestClient(_auth_app).post(f"/api/agents/{FIN}/{route}",
+                                      headers={"Authorization": f"Bearer {key}"})
+    assert (resp.status_code, _seen) == (403, []), resp.text
+    assert resp.json()["detail"] == "This connector key is not bound to an agent"
 
 
 # ---------------------------------------------------------------------------

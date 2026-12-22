@@ -1046,6 +1046,13 @@ async def _resolve_platform_credential(request: Request, token: str) -> User:
             # agent (see _enforce_connector_scope). The key is minted by an
             # entitled module; core only recognizes + enforces the scope.
             connector_agent = mcp_key_info.get("agent_name") if scope == "connector" else None
+            # #5227: the fence below is built from the key's agent, so a connector
+            # key with none would not be fenced at all. No mint writes one.
+            if scope == "connector" and not connector_agent:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="This connector key is not bound to an agent",
+                )
             # ent#163: a delegated-portal key is fenced to the single exchange
             # route. Enforced HERE at the one auth entry point — not only in the
             # portal router — for the same reason as the connector fence above:
