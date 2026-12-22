@@ -8,7 +8,7 @@
  * effect is marked in words; a pair that cannot be granted keeps its reason
  * in the rail with Grant disabled; Grant all and Copy grants skip those pairs
  * and say how many; Revoke and Revoke all are never held back. Owner data is
- * re-read after every write. A response without the fields (an older backend,
+ * re-read after every write and when the page is looked at again. A response without the fields (an older backend,
  * or a row the caller may not manage) renders as before.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -153,6 +153,10 @@ describe('AgentPermissionsMatrix — grants the owner cannot use (mounted)', () 
     expect(wrapper.text()).toContain("1 skipped: the owner can't open the target.")
     expect(wrapper.text()).not.toContain('Granted 0')
     expect(wrapper.text()).not.toContain('Nothing to change.')
+    // Nothing failed, so it is not shown as an error.
+    const note = wrapper.find('[data-testid="matrix-result"]')
+    expect(note.attributes('data-result')).toBe('notice')
+    expect(note.classes().some(c => c.includes('status-danger'))).toBe(false)
   })
 
   it('Copy grants checks the row being copied into, not the row copied from', async () => {
@@ -218,6 +222,64 @@ describe('AgentPermissionsMatrix — grants the owner cannot use (mounted)', () 
     await select(wrapper, 'carol-b', 'admin-x')
     expect(button(wrapper, 'Grant carol-b → admin-x').element.disabled).toBe(false)
     expect(wrapper.text()).not.toContain('with no effect')
+  })
+
+  it('owner data is re-read when the page is looked at again: a share made in another tab enables Grant', async () => {
+    const after = marked()
+    after.agents.forEach(a => { a.owner_cannot_open = [] })
+    after.edges = after.edges.map(e => ({ ...e, owner_has_access: true }))
+    const { wrapper, read } = await mountMatrix(marked(), after)
+    const visibility = vi.spyOn(document, 'visibilityState', 'get')
+    try {
+      await select(wrapper, 'carol-b', 'admin-x')
+      expect(button(wrapper, 'Grant carol-b → admin-x').element.disabled).toBe(true)
+      const reads = read.mock.calls.length
+
+      // Leaving the tab reads nothing.
+      visibility.mockReturnValue('hidden')
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushPromises()
+      expect(read.mock.calls.length).toBe(reads)
+
+      // Coming back re-reads, and the share made meanwhile clears the mark.
+      visibility.mockReturnValue('visible')
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushPromises()
+      expect(read.mock.calls.length).toBe(reads + 1)
+      expect(button(wrapper, 'Grant carol-b → admin-x').element.disabled).toBe(false)
+      expect(cell(wrapper, 'carol-a', 'admin-x').find('[aria-label]').attributes('aria-label')).toBe('granted')
+
+      // Once the page is gone it stops listening.
+      wrapper.unmount()
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushPromises()
+      expect(read.mock.calls.length).toBe(reads + 1)
+    } finally {
+      visibility.mockRestore()
+    }
+  })
+
+  it('a re-read on return that answers after a later write is not applied over it', async () => {
+    const granted = marked()
+    granted.edges.push(edge('carol-b', 'carol-a', { owner_has_access: true }))
+    const { wrapper, read } = await mountMatrix(marked())
+    let answerOld
+    read.mockImplementationOnce(() => new Promise(r => { answerOld = r }))
+    read.mockResolvedValueOnce(granted)
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    try {
+      document.dispatchEvent(new Event('visibilitychange'))   // slow read, started first
+      await select(wrapper, 'carol-b', 'carol-a')
+      await button(wrapper, 'Grant carol-b → carol-a').trigger('click')
+      await flushPromises()                                    // the write's read, answered
+      expect(cell(wrapper, 'carol-b', 'carol-a').find('[aria-label]').attributes('aria-label')).toBe('granted')
+      answerOld(marked())                                      // the older answer arrives last
+      await flushPromises()
+      expect(cell(wrapper, 'carol-b', 'carol-a').find('[aria-label]').exists()).toBe(true)
+    } finally {
+      visibility.mockRestore()
+      wrapper.unmount()
+    }
   })
 
   it('an edge marked on its own is enough to mark its cell', async () => {

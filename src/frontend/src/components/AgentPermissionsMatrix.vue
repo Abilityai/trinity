@@ -62,11 +62,13 @@
         </span>
 
         <div class="flex-1 min-w-[16rem] h-10 flex items-center" role="status" aria-live="polite">
-          <div v-if="message" :title="message.text" :class="[
+          <div v-if="message" data-testid="matrix-result" :data-result="message.type" :title="message.text" :class="[
             'text-xs rounded-md px-2.5 py-1 line-clamp-2',
             message.type === 'error'
               ? 'bg-status-danger-50 dark:bg-status-danger-900/30 text-status-danger-700 dark:text-status-danger-300'
-              : 'bg-status-success-50 dark:bg-status-success-900/30 text-status-success-700 dark:text-status-success-300'
+              : message.type === 'notice'
+                ? 'bg-status-warning-50 dark:bg-status-warning-900/30 text-status-warning-700 dark:text-status-warning-300'
+                : 'bg-status-success-50 dark:bg-status-success-900/30 text-status-success-700 dark:text-status-success-300'
           ]">{{ message.text }}</div>
         </div>
       </div>
@@ -297,7 +299,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useAgentsStore } from '@/stores/agents'
 
 const agentsStore = useAgentsStore()
@@ -455,11 +457,22 @@ async function reload() {
 }
 
 // After a write, re-read the edges and the owner facts (the axis rarely
-// changes mid-session).
+// changes mid-session). Only the newest read is applied.
+let readSeq = 0
 async function refreshEdges() {
+  const seq = ++readSeq
   const m = await agentsStore.getPermissionsMatrix()
+  if (seq !== readSeq) return
   applyEdges(m.edges)
   applyOwnerBound(m)
+}
+
+// Re-read when the page is looked at again, so a share made in another tab
+// re-enables a Grant held back for "owner can't open the target" without a
+// write or a reload here. A failed read keeps what is shown.
+function onVisible() {
+  if (document.visibilityState !== 'visible' || loading.value || busy.value || loadError.value) return
+  refreshEdges().catch(() => {})
 }
 
 async function grant(source, target) {
@@ -542,7 +555,8 @@ async function copyGrants(to, from) {
 async function runBatch(pairs, isRevoke = false, skipped = 0) {
   const skippedText = skipped ? `${skipped} skipped: ${SKIPPED_REASON}` : ''
   if (pairs.length === 0) {
-    if (skipped) flash('error', skippedText)
+    // Nothing was sent, so nothing failed: a notice, not an error.
+    if (skipped) flash('notice', skippedText)
     else flash('success', 'Nothing to change.')
     return
   }
@@ -561,7 +575,11 @@ async function runBatch(pairs, isRevoke = false, skipped = 0) {
     `${isRevoke ? 'Revoked' : 'Granted'} ${ok} pair${ok === 1 ? '' : 's'}${fail ? `, ${fail} failed (no container or not owned)` : ''}.${skippedText ? ' ' + skippedText : ''}`)
 }
 
-onMounted(reload)
+onMounted(() => {
+  reload()
+  document.addEventListener('visibilitychange', onVisible)
+})
+onBeforeUnmount(() => document.removeEventListener('visibilitychange', onVisible))
 </script>
 
 <style scoped>
