@@ -840,7 +840,7 @@ async def portal_agent_page(
         # and this is the same flag `get_agent_card` above already keys on.
         is_platform=principal.is_platform,
         # trinity-enterprise#1621: only a person has a seat to read.
-        is_person=principal.is_person,
+        is_person=principal.is_person, user_id=principal.user_id,
     )
     page["turn_runs"] = await agent_page.turn_runs(agent_name, page["works_in_full"])
     return page

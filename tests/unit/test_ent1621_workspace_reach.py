@@ -265,23 +265,37 @@ def page_module(monkeypatch):
 
 class TestThePage:
     def test_a_signed_in_seated_person_reads_true(self, page_module):
-        page = page_module.build_page("mate@example.com", A, None, is_platform=True, is_person=True)
+        page = page_module.build_page("mate@example.com", A, None, is_platform=True, is_person=True,
+                                      user_id=MATE)
         assert page["works_in_full"] is True
 
     def test_with_the_switch_off_they_read_false(self, page_module):
         page_module.test_db.guardrails = dict(OFF)
-        page = page_module.build_page("mate@example.com", A, None, is_platform=True, is_person=True)
+        page = page_module.build_page("mate@example.com", A, None, is_platform=True, is_person=True,
+                                      user_id=MATE)
         assert page["works_in_full"] is False
 
-    @pytest.mark.parametrize("email", ["owner@example.com", "admin@example.com", "noreach@example.com",
-                                       "shared@example.com", "nobody@example.com", "", None])
-    def test_anyone_else_reads_none(self, page_module, email):
-        page = page_module.build_page(email, A, None, is_platform=True, is_person=True)
+    @pytest.mark.parametrize("who", [OWNER, ADMIN, NO_REACH, SHARED, 404, None])
+    def test_anyone_else_signed_in_reads_none(self, page_module, who):
+        page = page_module.build_page("mate@example.com", A, None, is_platform=True, is_person=True,
+                                      user_id=who)
         assert page["works_in_full"] is None
 
-    def test_an_address_is_matched_as_the_account_stores_it(self, page_module):
-        page = page_module.build_page(" Mate@Example.com ", A, None, is_platform=True, is_person=True)
+    def test_a_signed_in_person_is_the_account_the_route_holds(self, page_module):
+        """No second lookup by email, so the page and the route cannot name two accounts."""
+        def no_lookup(_email):
+            raise AssertionError("looked the signed-in person up again")
+        page_module.test_db.get_user_by_email = no_lookup
+        page = page_module.build_page("shared@example.com", A, None, is_platform=True, is_person=True,
+                                      user_id=MATE)
         assert page["works_in_full"] is True
+
+    @pytest.mark.parametrize("email,expected", [(" Mate@Example.com ", True), ("nobody@example.com", None),
+                                                ("", None), (None, None)])
+    def test_a_workspace_session_address_is_matched_as_the_account_stores_it(self, page_module, email,
+                                                                             expected):
+        page = page_module.build_page(email, A, None, is_platform=False, is_person=True)
+        assert page["works_in_full"] is expected
 
     def test_a_workspace_session_is_rated_by_its_email_as_its_turn_is(self, page_module):
         """A session a delegate key minted, say: its turn is rated by the email's account."""
@@ -302,7 +316,7 @@ class TestThePage:
     def test_a_principal_that_is_not_a_person_reads_none(self, page_module, is_platform, is_person):
         """A system key is no person."""
         page = page_module.build_page("mate@example.com", A, None, is_platform=is_platform,
-                                      is_person=is_person)
+                                      is_person=is_person, user_id=MATE)
         assert page["works_in_full"] is None
 
     def test_a_caller_that_does_not_say_reads_none(self, page_module):
@@ -311,10 +325,12 @@ class TestThePage:
 
     def test_the_response_model_keeps_it(self, page_module):
         from client_portal.models import PortalAgentPage
-        page = page_module.build_page("mate@example.com", A, None, is_platform=True, is_person=True)
+        page = page_module.build_page("mate@example.com", A, None, is_platform=True, is_person=True,
+                                      user_id=MATE)
         assert PortalAgentPage(**page).model_dump()["works_in_full"] is True
         page_module.test_db.guardrails = dict(OFF)
-        page = page_module.build_page("mate@example.com", A, None, is_platform=True, is_person=True)
+        page = page_module.build_page("mate@example.com", A, None, is_platform=True, is_person=True,
+                                      user_id=MATE)
         assert PortalAgentPage(**page).model_dump()["works_in_full"] is False
         assert PortalAgentPage(**dict(page, works_in_full=None)).model_dump()["works_in_full"] is None
 
@@ -335,7 +351,8 @@ class TestTheRoute:
     def test_a_signed_in_person_gets_their_answer(self, page_module, monkeypatch):
         from client_portal.portal_auth import PortalPrincipal
         page = self._call(page_module, monkeypatch,
-                          PortalPrincipal(email="mate@example.com", is_platform=True, is_person=True))
+                          PortalPrincipal(email="mate@example.com", is_platform=True, is_person=True,
+                                          user_id=MATE))
         assert page["works_in_full"] is True
 
     def test_a_workspace_session_gets_the_answer_its_turn_gets(self, page_module, monkeypatch):
@@ -350,7 +367,8 @@ class TestTheRoute:
         from client_portal.portal_auth import PortalPrincipal
         page_module.test_db.guardrails = dict(OFF)
         page = self._call(page_module, monkeypatch,
-                          PortalPrincipal(email="mate@example.com", is_platform=True, is_person=True),
+                          PortalPrincipal(email="mate@example.com", is_platform=True, is_person=True,
+                                          user_id=MATE),
                           runtime=runtime)
         assert (page["works_in_full"], page["turn_runs"]) == (False, runs)
         assert PortalAgentPage(**page).model_dump()["turn_runs"] is runs
@@ -361,6 +379,6 @@ class TestTheRoute:
         from client_portal.portal_auth import PortalPrincipal
         page = self._call(page_module, monkeypatch,
                           PortalPrincipal(email="mate@example.com", is_platform=is_platform,
-                                          is_person=is_person))
+                                          is_person=is_person, user_id=MATE))
         assert page["turn_runs"] is None
         assert page["works_in_full"] is None

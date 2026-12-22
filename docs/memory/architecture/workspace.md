@@ -351,8 +351,8 @@ where they enter (`connector_service.resolve_exposed_playbooks` →
 "never answered" from "published nothing".
 
 **The reader's own reach (trinity-enterprise#1621):** `/page` also carries `works_in_full`
-for the person reading it. `agent_page.works_in_full` resolves the person by email, a platform
-sign-in and a Workspace session alike (their Workspace turn is rated by that email), and asks `turn_tier_service.seat_reach_view`, which reads the rating a turn of theirs
+for the person reading it. `agent_page.works_in_full` takes a platform sign-in's account from
+the principal, and finds a Workspace session's by email (as its turn is rated), and asks `turn_tier_service.seat_reach_view`, which reads the rating a turn of theirs
 would get (`_person_tier`): `true` while it is `(owner, seat, them)`, `false` while they are
 seated and held back only by the owner's `primary_reach` switch, `null` for everyone else
 (the owner, an admin, a person a provider rates owner, a seat that gives no reach, an
