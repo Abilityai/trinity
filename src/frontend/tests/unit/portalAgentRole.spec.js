@@ -288,6 +288,15 @@ describe('PortalAgentRole (mounted)', () => {
     expect(nobody.get('[data-testid="portal-role-error"]').text()).toContain('neither holds a seat')
     expect(nobody.text()).not.toContain('This seat is yours')
 
+    // The viewer's own seat with an id that is not a valid role id: no role is
+    // on the card, so nothing says "this seat" about a seat it cannot show.
+    const invalid = await mountWith(card({
+      seat_source: 'person', objectives: [], finding_codes: ['no_seat'],
+      role: { id: null, title: null, error: 'role_id_invalid', path: null },
+    }))
+    expect(invalid.get('[data-testid="portal-role-no-seat"]').text()).toContain('neither holds a seat')
+    expect(invalid.text()).not.toContain('This seat is yours')
+
     // A seat that owns objectives says neither.
     const owning = await mountWith(card({ seat_source: 'person' }))
     expect(owning.find('[data-testid="portal-role-no-seat"]').exists()).toBe(false)
