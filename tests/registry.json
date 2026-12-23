@@ -1,6 +1,17 @@
 {
   "test_files": [
     {
+      "file": "unit/test_5417_boot_steps_survive_orphan_sweep.py",
+      "feature": "#5417",
+      "added": "2026-12-23",
+      "categories": [
+        "agent-server",
+        "startup",
+        "unit"
+      ],
+      "description": "The .mcp.json.template render and the declared-plugin re-install, run with their exact startup.sh commands, and their children are on the orphan sweep's allowlist (a dry-run sweep over a synthetic /proc selects only the leaked orphan and a reparented leftover); near-miss cmdlines are not protected; startup.sh invokes each step with exec so the step is a direct child of startup.sh, run for real under bash with a stub module."
+    },
+    {
       "file": "unit/test_credential_ask_secret_names.py",
       "feature": "credential ask names",
       "added": "2026-12-16",
