@@ -88,6 +88,8 @@ DOORS = [
     # A Workspace feedback filing: `public` with the client's address and no portal stamp.
     ("workspace-feedback-filing", _row("public", source_user_email="client@example.org")),
     ("keyless-mcp", _row("mcp", source_user_email="someone@example.org")),
+    # A connector key's turn (#5227): the key on the row and nobody else.
+    ("connector-key", _row("mcp", source_mcp_key_id="k1", source_mcp_key_name="connector-a-key")),
     ("paid-call", _row("paid")),
     ("a2a-from-outside", _row("a2a")),
     # abilityai/trinity-enterprise#1766: a library skill run on a shared runner,

@@ -38,6 +38,7 @@ _PROXY_AND_TLS = (
     "SSL_CERT_FILE",
 )
 # Read from the CLI each image pins (Claude Code 2.1.322 — the name set is unchanged from 2.1.281, #4528 — Codex 0.147.0, Gemini 0.62.0).
+# The image now pins Claude Code 2.1.355 (#5403): its binary was not re-read; the changelog for 2.1.323 to 2.1.355 adds no endpoint name.
 _CLAUDE_ENDPOINTS = (
     "ANTHROPIC_BASE_URL", "ANTHROPIC_BEDROCK_BASE_URL", "ANTHROPIC_BEDROCK_MANTLE_BASE_URL",
     "ANTHROPIC_AWS_BASE_URL", "ANTHROPIC_GOOGLE_CLOUD_BASE_URL", "ANTHROPIC_VERTEX_BASE_URL",

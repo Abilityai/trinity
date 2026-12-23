@@ -59,16 +59,27 @@ from typing import Dict, List, Optional, Tuple
 # fails when the image's pin moves; re-check every item, then move this.
 # Read from the 2.1.281 binary; re-checked on 2.1.322 (#4528) by running each
 # one in the image against a stub API, with 2.1.281 beside it as the control.
-SKILL_GATE_CLI_VERIFIED = "2.1.322"
+# Re-checked the same way on 2.1.355 (#5403), with 2.1.322 beside it. Two facts
+# read differently there and are reworded below: the Skill hook input arrives
+# already normalised, and `claude mcp -p x` is now an option error, not a model
+# session. Not run on either release: the sandbox-wrapper item (Trinity agents
+# run unsandboxed), plugin agents/ directories, the 600 s default timeout (a
+# short configured timeout was run), and the two sign-in halves of the nested
+# claude item that need an OAuth token or a credentials file (the API-key half
+# was run).
+SKILL_GATE_CLI_VERIFIED = "2.1.355"
 CLI_FACTS_TO_REAUDIT = (
     "Hook entries with `args` run in exec form: spawned directly, never through a "
     "shell, never wrapped by CLAUDE_CODE_SHELL_PREFIX.",
     "A matcher of letters, digits, `_`, `|`, `,`, space and `-` is compared as exact tool "
     "names (the plain-name grammar); `Task` is an alias of `Agent`.",
     "A model-invoked skill is the `Skill` tool with input {skill, args}: `skill` trimmed and "
-    "one leading `/` stripped; the per-skill `skill__<name>` tools are compiled off.",
+    "one leading `/` stripped; the per-skill `skill__<name>` tools are compiled off. Since a "
+    "release between 2.1.323 and 2.1.355 the hook receives the name already trimmed and "
+    "stripped (before that, as the model wrote it); the hook normalises it either way.",
     "Exit 2 blocks the tool and shows stderr to the model; exit 1, a crash, a spawn failure "
-    "and a hook timeout (600 s by default) let it run.",
+    "and a hook timeout (600 s by default) let it run (since 2.1.348 `claude -p` then prints "
+    "a warning on stderr that the session continued without the managed hook).",
     "Files in /etc/claude-code/managed-settings.d/ are validated one by one: a rejected file "
     "voids only itself, never managed-settings.json.",
     "Policy (managed) settings env is applied after every other scope, so its LD_* pins win "
@@ -90,8 +101,10 @@ CLI_FACTS_TO_REAUDIT = (
     "A Bash tool child does not inherit CLAUDE_CODE_OAUTH_TOKEN, so a nested claude on an agent "
     "with only that token answers Not logged in; ANTHROPIC_API_KEY reaches the child, and "
     "~/.claude/.credentials.json is read from disk, so either one signs a nested claude in.",
-    "A -p or --print before any `--` skips subcommand parsing, so `claude mcp -p x` is a model "
-    "session; --version and --help still exit first. gated_bash_deny relies on this.",
+    "Through 2.1.322 a -p or --print before any `--` skipped subcommand parsing, so `claude mcp "
+    "-p x` was a model session; on 2.1.355 a subcommand answers `error: unknown option '-p'`. "
+    "--version and --help still exit first. gated_bash_deny still refuses the -p form, which "
+    "is now stricter than this CLI needs.",
     "The Monitor tool (offered since 2.1.310 with telemetry off) runs a shell command of its "
     "own; hooks registered for Bash see that command as a Bash call (since 2.1.314) and can "
     "block it. Headless and chat turns do not offer the tool at all (PLATFORM_DENIED_TOOLS).",
