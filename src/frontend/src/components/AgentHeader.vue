@@ -182,6 +182,14 @@
             >⚡ circuit open</BaseBadge>
             <!-- Runtime badge (Claude/Gemini) -->
             <RuntimeBadge :runtime="agent.runtime" />
+            <!-- #5118: read from the container, so it shows however the agent
+                 was started, not only after a start from this page. -->
+            <span
+              v-if="agent.runtime_assumed"
+              class="text-xs font-medium text-status-warning-700 dark:text-status-warning-400"
+              data-testid="runtime-assumed"
+              title="The runtime this agent had before its container was removed is not on record, so it was started on the default one. If it ran on another runtime, create the agent again with that runtime."
+            >assumed</span>
             <!-- Ephemeral ghost badge (trinity-enterprise#69) -->
             <BaseBadge
               v-if="agent.ephemeral"

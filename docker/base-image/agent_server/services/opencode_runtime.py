@@ -103,6 +103,7 @@ from ..utils.credential_sanitizer import (
     sanitize_subprocess_line,
     sanitize_text,
 )
+from ..utils.orphan_sweep import spawn_guard
 from ..utils.subprocess_pgroup import EXECUTION_TAG_NAME
 from ._runtime_config import (
     _DEFAULT_EXECUTION_TIMEOUT_SEC,
@@ -184,6 +185,13 @@ _ROOT_READ_ONLY_CONFIG = Path("/opt/trinity/read-only-config.json")
 # weakref cleanup of the worker thread under load (#333). Executor SIZING is
 # explicitly out of scope here — that is #2436.
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="opencode-subproc")
+
+# #5383: the availability probe. Once `opencode --version` has answered, the
+# answer is kept for the life of the agent server: the binary is baked into the
+# image, and a probe on every turn is one more ~200 MB process starting beside
+# any run already going. A probe that did not answer is asked again next turn.
+_CLI_ANSWERED = False
+_PROBE_TIMEOUT_SEC = 5
 
 # OpenCode is model-agnostic: the window belongs to whatever `provider/model`
 # the agent is pinned to, not to the CLI. Resolved through the shared catalog,
@@ -1640,13 +1648,56 @@ class OpenCodeRuntime(AgentRuntime):
         )
 
     def is_available(self) -> bool:
+        """Whether the ``opencode`` CLI is installed here.
+
+        #5383: only a missing binary or a version check that ran and failed
+        says no. A probe ended by a signal says nothing about the binary: the
+        orphan sweep of another run's drain SIGKILLed it, and the task was
+        refused "OpenCode CLI is not available" in a container that had it. The
+        probe is now spawned under the sweep's spawn guard and on the sweep
+        allowlist while it runs, so a sweep should not reach it; a signal or a
+        timeout is still read as "installed", as the Gemini probe reads a
+        timeout (#5155), and the turn's own spawn reports a real absence.
+        """
+        global _CLI_ANSWERED
+        if _CLI_ANSWERED:
+            return True
+        registry = get_process_registry()
         try:
-            result = subprocess.run(
-                ["opencode", "--version"], capture_output=True, text=True, timeout=5
-            )
-            return result.returncode == 0
-        except Exception:
+            with spawn_guard():
+                probe = subprocess.Popen(
+                    ["opencode", "--version"],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                try:
+                    registry.add_transient_pid(probe.pid, ttl_seconds=_PROBE_TIMEOUT_SEC + 5)
+                except Exception:  # noqa: BLE001 - fail open: the probe still runs
+                    logger.exception("[OpenCode] could not shield the version probe from the sweep")
+        except OSError:
             return False
+        try:
+            try:
+                probe.communicate(timeout=_PROBE_TIMEOUT_SEC)
+            except subprocess.TimeoutExpired:
+                probe.kill()
+                probe.communicate()
+                logger.warning(
+                    "[OpenCode] `opencode --version` did not answer within %ss; "
+                    "not read as a missing CLI", _PROBE_TIMEOUT_SEC,
+                )
+                return True
+        finally:
+            registry.remove_transient_pid(probe.pid)
+        if probe.returncode == 0:
+            _CLI_ANSWERED = True
+            return True
+        if probe.returncode < 0:
+            logger.warning(
+                "[OpenCode] `opencode --version` was ended by signal %s; "
+                "not read as a missing CLI", -probe.returncode,
+            )
+            return True
+        return False
 
     def get_default_model(self) -> str:
         if execution_env.model_source_managed():
@@ -1952,26 +2003,30 @@ class OpenCodeRuntime(AgentRuntime):
                 )
                 _cleanup_turn_dir(turn_dir)
                 raise
-        try:
-            process = subprocess.Popen(
-                with_instructions_fd(cmd, instructions_fd),
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                bufsize=1,
-                start_new_session=True,
-                env=env,
-                pass_fds=(instructions_fd,) if instructions_fd is not None else (),
+        # #5383: spawned and registered under the sweep's spawn guard. Until the
+        # registry entry exists the new run is an unrecorded child of the agent
+        # server, which a sweep from another run's drain would SIGKILL.
+        with spawn_guard():
+            try:
+                process = subprocess.Popen(
+                    with_instructions_fd(cmd, instructions_fd),
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    bufsize=1,
+                    start_new_session=True,
+                    env=env,
+                    pass_fds=(instructions_fd,) if instructions_fd is not None else (),
+                )
+            finally:
+                # The child holds its own copy; the parent's is not needed.
+                if instructions_fd is not None:
+                    os.close(instructions_fd)
+            process_pgid = _capture_pgid(process)
+            registry.register(
+                execution_id, process, metadata={"type": "opencode", "pgid": process_pgid}
             )
-        finally:
-            # The child holds its own copy; the parent's is not needed.
-            if instructions_fd is not None:
-                os.close(instructions_fd)
-        process_pgid = _capture_pgid(process)
-        registry.register(
-            execution_id, process, metadata={"type": "opencode", "pgid": process_pgid}
-        )
         # The write precedes the try/finally that unregisters, so a failed
         # handoff (BrokenPipeError: the child died at startup) must end the
         # child and drop the registry entry itself before re-raising.

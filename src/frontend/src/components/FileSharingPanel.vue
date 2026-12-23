@@ -37,6 +37,8 @@
          volume is not mounted yet reports to the page's one banner (Settings),
          which names it and carries the Restart button. -->
 
+    <OlderVolumeNotice v-if="status.enabled" class="mb-4" :volumes="status.older_volumes || []" />
+
     <!-- Quota + file count -->
     <div v-if="status.enabled" class="mb-4 text-sm text-gray-600 dark:text-gray-400">
       <span class="font-medium text-gray-900 dark:text-gray-100">{{ files.length }}</span>
@@ -125,6 +127,7 @@ import { useAgentsStore } from '../stores/agents'
 import { useNotification } from '../composables'
 import { useAgentRestartStore } from '../stores/agentRestart'
 import { describeSharedFileAudience } from '../utils/sharedFileAudience'
+import OlderVolumeNotice from './OlderVolumeNotice.vue'
 
 const props = defineProps({
   agentName: { type: String, required: true },
