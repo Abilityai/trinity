@@ -43,6 +43,7 @@ from services.capacity_manager import (
 from services import pull_pilot
 from services.slot_service import SLOT_TTL_BUFFER
 from utils.helpers import parse_iso_timestamp
+from utils.person_label import recorded_email
 from services.task_execution_service import dispatch_breaker_active
 from services.platform_audit_service import platform_audit_service, AuditEventType
 from services.activity_service import activity_service
@@ -429,7 +430,7 @@ async def admit_chat_request(
         # prompt beside the request.
         context_text=skill_gate_service.requester_context_text(
             mcp_key_name=getattr(current_user, "mcp_key_name", None),
-            source_email=current_user.email or current_user.username),
+            source_email=recorded_email(current_user)),
         requester=skill_gate_service.requester_from_principal(
             current_user, source_agent=x_source_agent, execution_id=x_trinity_execution_id),
         triggered_by=gate_trigger,
@@ -439,7 +440,7 @@ async def admit_chat_request(
                 triggered_by=gate_trigger,
                 model=request.model,
                 source_user_id=turn_tier_service.turn_origin_user_id(db, current_user),
-                source_user_email=turn_tier_service.turn_origin_email(db, current_user, current_user.email or current_user.username),
+                source_user_email=turn_tier_service.turn_origin_email(db, current_user, recorded_email(current_user)),
                 source_agent_name=x_source_agent,
                 source_mcp_key_id=getattr(current_user, "mcp_key_id", None),
                 source_mcp_key_name=getattr(current_user, "mcp_key_name", None),
@@ -531,7 +532,7 @@ async def admit_chat_request(
             source=source,
             source_agent=x_source_agent,
             source_user_id=str(current_user.id),
-            source_user_email=current_user.email or current_user.username,
+            source_user_email=recorded_email(current_user),
             message=request.message,
         )
         queue_result = (

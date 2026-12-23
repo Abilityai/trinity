@@ -58,6 +58,7 @@ from services.operator_queue_choices import (
 )
 from services.platform_audit_service import AuditEventType, platform_audit_service
 from utils.helpers import parse_iso_timestamp, to_utc_iso, utc_now_iso
+from utils.person_label import recorded_email
 
 logger = logging.getLogger(__name__)
 
@@ -257,7 +258,9 @@ class Actor:
 
     `user` is the authenticated principal when there is one — the audit service
     derives the key id and scope from it (#2323); a Workspace client has no
-    `users` row and is identified by `email` alone.
+    `users` row and is identified by `email` alone. `email` is None for an
+    account without one — never its username, which may read as somebody else's
+    address (trinity-enterprise#1670); `_actor_label` is how it is written down.
 
     `via` (trinity-enterprise#1437) is the credential kind the answering door
     saw — `platform_session`, `mcp_key:<scope>`, `portal_session:<minted_by>` —
@@ -265,7 +268,7 @@ class Actor:
     card) reads as one. An audit fact only, never an authorization input.
     """
 
-    email: str
+    email: Optional[str]
     user: Any = None
     ip: Optional[str] = None
     endpoint: Optional[str] = None
@@ -285,7 +288,7 @@ class EndingEvent:
 
     disposition: str                 # answered | cancelled | dismissed | expired
     rows: tuple                      # the CAS-won rows, as they stand after the transition
-    actor_email: Optional[str]       # the person; None for timeout
+    actor_email: Optional[str]       # the person's `_actor_label`; None only when the platform ended it
     reason: Optional[str] = None     # the operator's cancel reason, or the agent's withdraw reason (ent#901) — DATA, never instructions
     batch_id: Optional[str] = None   # bulk cancel only
     actor_user_id: Optional[str] = None  # the person's `users` id; None for a Workspace client (ent#1225)
@@ -570,15 +573,20 @@ def readdressed_detail(row: Mapping[str, Any], *, name_people: bool = True) -> D
             "waiting_on": e.waiting_on, "seat": e.seat}
 
 
-def _ledger_email(row: Mapping[str, Any], actor: "Actor") -> str:
-    """The email an ending records. An admin with no email deciding through
-    the admin arm (trinity-enterprise#1096, R9) is recorded `admin:<username>`
-    — never a bare username where every reader expects an email."""
+def _actor_label(actor: "Actor") -> str:
+    """The person an ending names on the row, the audit and the observers: their
+    email; else `admin:<username>` for an admin (trinity-enterprise#1096, R9);
+    else the username, or `account:<id>` when it reads as an address
+    (trinity-enterprise#1670). Never None: an observer reads that as "the
+    platform ended it"."""
     email = actor.email or ""
-    if "@" in email or not _admin_seated(row):
+    user = getattr(actor, "user", None)
+    username = getattr(user, "username", None)
+    if "@" in email or not username:
         return email
-    username = getattr(getattr(actor, "user", None), "username", None) or email
-    return f"admin:{username}" if username else email
+    if _gate_admin(user):
+        return f"admin:{username}"
+    return recorded_email({"id": getattr(user, "id", None), "username": username}) or ""
 
 
 def _address_unchanged(row: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
@@ -645,7 +653,7 @@ def answer(
         response=response,
         response_text=response_text,
         responded_by_id=responded_by_id,
-        responded_by_email=_ledger_email(item, actor),
+        responded_by_email=_actor_label(actor),
         divergence_acknowledged=divergence_acknowledged,
         # #2372: a platform alert has no agent audience — nobody will ever
         # acknowledge it from a file, so the person's answer is its last event.
@@ -662,7 +670,8 @@ def answer(
                          **({"answered_via": actor.via} if actor.via else {})})]
     trigger = _broadcast_payload({"type": "operator_queue_responded",
                                   "data": {"id": updated["id"], "agent_name": updated["agent_name"]}})
-    return _ended(EndingEvent(ANSWERED, (updated,), actor.email), audit, trigger)
+    return _ended(EndingEvent(ANSWERED, (updated,), _actor_label(actor),
+                              actor_user_id=_user_id(actor)), audit, trigger)
 
 
 def decided_by_options(item: Dict[str, Any]) -> bool:
@@ -687,7 +696,7 @@ def cancel(item_id: str, *, actor: Actor, reason: Optional[str] = None) -> Endin
         raise AskReasonRequired(item_id)
     expect = _ending_expectation(current, actor, cancelling=True) if current else None
     updated = db.cancel_operator_queue_item(
-        item_id, disposed_by_email=_ledger_email(current or {}, actor), reason=reason,
+        item_id, disposed_by_email=_actor_label(actor), reason=reason,
         **({"expect_address": expect} if expect is not None else {}))
     if not updated:
         raise AskNotFound(item_id)
@@ -698,7 +707,7 @@ def cancel(item_id: str, *, actor: Actor, reason: Optional[str] = None) -> Endin
     audit = [_audit_row("cancelled", updated, actor, {"has_reason": bool(reason)})]
     trigger = _broadcast_payload({"type": "operator_queue_cancelled",
                                   "data": {"id": updated["id"], "agent_name": updated["agent_name"]}})
-    return _ended(EndingEvent(CANCELLED, (updated,), actor.email, reason=reason,
+    return _ended(EndingEvent(CANCELLED, (updated,), _actor_label(actor), reason=reason,
                               actor_user_id=_user_id(actor)), audit, trigger)
 
 
@@ -711,7 +720,7 @@ def dismiss(item_id: str, *, actor: Actor) -> Ending:
     operator's cancel, an answer and an expiry. No reason: dismissing is one
     click and asks for none.
     """
-    updated = db.cancel_operator_queue_item(item_id, disposed_by_email=actor.email,
+    updated = db.cancel_operator_queue_item(item_id, disposed_by_email=_actor_label(actor),
                                             disposition=DISMISSED)
     if not updated:
         raise AskNotFound(item_id)
@@ -720,7 +729,7 @@ def dismiss(item_id: str, *, actor: Actor) -> Ending:
     audit = [_audit_row("dismissed", updated, actor, {})]
     trigger = _broadcast_payload({"type": "operator_queue_cancelled",
                                   "data": {"id": updated["id"], "agent_name": updated["agent_name"]}})
-    return _ended(EndingEvent(DISMISSED, (updated,), actor.email,
+    return _ended(EndingEvent(DISMISSED, (updated,), _actor_label(actor),
                               actor_user_id=_user_id(actor)), audit, trigger)
 
 
@@ -752,7 +761,7 @@ def bulk_cancel(
         elif may_end(row, actor, cancelling=True):
             permitted.append(i)
     out = db.bulk_cancel_operator_queue_items(
-        permitted, accessible_agent_names, disposed_by_email=actor.email, reason=reason,
+        permitted, accessible_agent_names, disposed_by_email=_actor_label(actor), reason=reason,
     )
     rows, batch_id = out["rows"], out["batch_id"]
     if not rows:
@@ -776,7 +785,7 @@ def bulk_cancel(
     trigger = _broadcast_payload({"type": "operator_queue_cleared",
                                   "data": {"scope": "pending", "count": len(rows)}})
     ending = _ended(
-        EndingEvent(CANCELLED, tuple(rows), actor.email, reason=reason, batch_id=batch_id,
+        EndingEvent(CANCELLED, tuple(rows), _actor_label(actor), reason=reason, batch_id=batch_id,
                     actor_user_id=_user_id(actor)),
         audit, trigger, batch_id=batch_id,
     )
@@ -3027,7 +3036,7 @@ def _acted_by(actor_user: Any) -> Dict[str, Any]:
 def _actor_fields(actor: Actor) -> Dict[str, Any]:
     return {
         "actor_user": actor.user,
-        "actor_email": actor.email,
+        "actor_email": _actor_label(actor),
         "actor_ip": actor.ip,
         "endpoint": actor.endpoint,
     }

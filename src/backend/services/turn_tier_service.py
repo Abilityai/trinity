@@ -172,6 +172,7 @@ from typing import Callable, Dict, Iterable, NamedTuple, Optional, Tuple
 
 from config import CHAT_LINK_MATCH_MAX_AGE_DAYS, PORTAL_SOURCE_CHANNEL, ROOM_SOURCE_CHANNEL
 from utils.helpers import parse_iso_timestamp
+from utils.person_label import recorded_email
 
 logger = logging.getLogger(__name__)
 
@@ -1898,5 +1899,4 @@ def turn_origin_email(db, principal, default: Optional[str]) -> Optional[str]:
     person = acting[2]
     if not person:
         return None
-    user = db.get_user_by_id(person) or {}
-    return user.get("email") or user.get("username")
+    return recorded_email(db.get_user_by_id(person) or {})

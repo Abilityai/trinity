@@ -1022,7 +1022,10 @@ def requester_from_principal(current_user, *, source_agent: Optional[str] = None
         # person the platform knows — the card names it, never "A caller". One
         # line, bounded: it sits above the request on the approver's card.
         name = None if email else (" ".join(str(username).split())[:80] or None)
-        return Requester(kind=KIND_PERSON, key=f"person:{(email or username).casefold()}",
+        # A username is not an address (abilityai/trinity-enterprise#1670): with no
+        # email the key is the account's, so it is never another person's.
+        key = f"person:{email.casefold()}" if email else f"account:{getattr(current_user, 'id', None)}"
+        return Requester(kind=KIND_PERSON, key=key,
                          email=email, mcp_key_id=key_id, is_person=True, label=name,
                          username=getattr(current_user, "username", None))
     return Requester(kind=KIND_OTHER, key=f"principal:{key_id or username}", mcp_key_id=key_id)

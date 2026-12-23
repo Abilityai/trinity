@@ -40,6 +40,7 @@ from services.platform_audit_service import platform_audit_service, AuditEventTy
 from services.operator_queue_choices import ReservedAnswerError, ResponseNotOfferedError
 from services import approver_run_service, ask_service, operator_queue_service, skill_gate_service
 from utils import request_memo
+from utils.person_label import recorded_email
 from services import credential_ask_policy, credential_destination, credential_sink
 
 logger = logging.getLogger(__name__)
@@ -224,10 +225,10 @@ def _person_rows(items: List[Dict[str, Any]], current_user: User) -> List[Dict[s
              # why (a run's starter on an irreversible release), worked out
              # per viewer, never written on the row. Person rows only. The
              # viewer is named as the family's answer path names a person:
-             # the email, else the username (an account with no email, such
-             # as the admin, starts and answers under its username).
+             # the email, else a label no address can equal (an account with no
+             # email, such as the admin, starts and answers under its username).
              "not_approvable": ask_service.withheld_answer(
-                 item, getattr(current_user, "email", None) or getattr(current_user, "username", None))}
+                 item, recorded_email(current_user))}
             for item in items]
 
 
@@ -249,7 +250,9 @@ _READBACK_FIELDS = (
 def _actor(current_user: User, request: Request) -> ask_service.Actor:
     scope = getattr(current_user, "mcp_scope", None)
     return ask_service.Actor(
-        email=current_user.email or current_user.username,
+        # The email or none (abilityai/trinity-enterprise#1670): a username is free
+        # text and may read as the address of the person an ask waits for.
+        email=current_user.email or None,
         user=current_user,
         ip=request.client.host if request.client else None,
         endpoint=request.scope["path"],
