@@ -154,7 +154,7 @@ from .opencode_provider import (
     require_openrouter_key,
 )
 from .process_registry import get_process_registry
-from . import turn_scope
+from . import tool_allowlist, turn_scope
 from .runtime_adapter import (
     AgentRuntime,
     RuntimeCapabilities,
@@ -1987,6 +1987,7 @@ class OpenCodeRuntime(AgentRuntime):
         concurrent_reader: bool = False,
         max_turns: Optional[int] = None,
         images: Optional[List[Dict]] = None,
+        allowed_tools: Optional[List[str]] = None,
     ) -> Tuple[str, List[ExecutionLogEntry], ExecutionMetadata, List[Dict], Optional[str]]:
         execution_id = execution_id or str(uuid.uuid4())
         source = current_managed_source()
@@ -2059,13 +2060,20 @@ class OpenCodeRuntime(AgentRuntime):
         # trinity-enterprise#1385: refuse, before anything starts, a turn whose
         # agent-writable sources hold what no later config layer can override.
         deny_ids = turn_deny_ids(read_only, map_disallowed_to_opencode(disallowed_tools)[0])
-        if deny_ids:
+        # trinity-enterprise#1396: a run's allow list, as the turn agent's
+        # allows behind a catch-all deny (`top_layer`).
+        allow = tool_allowlist.parse(allowed_tools)
+        allow_ids = tool_allowlist.opencode_allow_ids(allow) if allow is not None else None
+        if allow_ids is not None:
+            logger.info("[OpenCode] holding the run to its allow list: %s execution_id=%s",
+                        allow_ids, execution_id)
+        if deny_ids or allow_ids is not None:
             # OpenCode installs packages into its config folders as it starts.
             # On a turn that denies a tool, none of them comes from git.
             for name in [key for key in env if key.lower() == "npm_config_git"]:
                 del env[name]
             env["npm_config_git"] = _NO_PROGRAM
-        if "bash" in deny_ids:
+        if "bash" in deny_ids or (allow_ids is not None and "bash" not in allow_ids):
             # While the shell is denied, no git call OpenCode makes reaches a
             # remote: these override every git config scope.
             env["GIT_ALLOW_PROTOCOL"] = "none"
@@ -2152,6 +2160,7 @@ class OpenCodeRuntime(AgentRuntime):
             env=env,
             managed=managed,
             gate=GUARD_GATE,
+            allow_ids=allow_ids,
         )
         env[GUARD_TURN_AGENT_ENV] = turn_agent
         # Abilityai/lilu#660: an image the provider cannot receive is NOT
@@ -2897,12 +2906,6 @@ class OpenCodeRuntime(AgentRuntime):
         # trinity-enterprise#1382: a visitor's turn too, whatever
         # `visitor_shell` says: the guard bridge runs no turn-tier fence.
         await turn_scope.require_owner_tier(RUNTIME_LABEL, execution_id, refuse_visitors=True)
-        if allowed_tools:
-            logger.info(
-                "[OpenCode] allowed_tools=%s requested; per-tool gating lands in "
-                "step 3 of Abilityai/lilu#257 — not enforced by this build.",
-                allowed_tools,
-            )
         # GUARD-003 parity with the Claude headless path: caller value wins,
         # then guardrails, then the default. `opencode run` has no turn-cap
         # flag, so the cap is enforced by counting `step_start` events and
@@ -2921,6 +2924,7 @@ class OpenCodeRuntime(AgentRuntime):
                 concurrent_reader=True,
                 max_turns=max_turns,
                 images=images,
+                allowed_tools=allowed_tools,
             )
         except OpenCodeModelShapeError as exc:
             raise HTTPException(status_code=400, detail=str(exc))

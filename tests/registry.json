@@ -1,6 +1,18 @@
 {
   "test_files": [
     {
+      "file": "unit/test_ent1396_opencode_allowed_tools.py",
+      "feature": "trinity-enterprise#1396",
+      "added": "2026-12-23",
+      "categories": [
+        "agent-server",
+        "security",
+        "opencode",
+        "unit"
+      ],
+      "description": "An OpenCode run's allowed-tools list holds the turn to those tools. Through the real execute_headless with a fake opencode process, the OPENCODE_CONFIG_CONTENT turn agent's permission is the guard's * gate, a ** catch-all deny, then an allow per listed tool's OpenCode id (webfetch, read, trinity_send_voice_reply) in that order, and a shell-less listed turn gets GIT_ALLOW_PROTOCOL=none; an unlisted turn is unchanged; a read-only deny still wins over a listed Write/Bash; task is never allowed; a named Trinity tool does not open trinity_call_tool while the whole mcp__trinity server allows trinity_*; Write and Edit share the edit permission; a list with no OpenCode tool gives none; /health reports allowed_tools as config. The real binary is in test_lilu257_opencode_runtime.py (test_real_binary_an_allow_list_*)."
+    },
+    {
       "file": "unit/test_ent1396_allowed_tools_enforced.py",
       "feature": "trinity-enterprise#1396",
       "added": "2026-12-23",

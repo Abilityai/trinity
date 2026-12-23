@@ -403,6 +403,13 @@ def dumps(document: Mapping[str, object], **kwargs) -> str:
 # The top layer
 # ---------------------------------------------------------------------------
 
+# trinity-enterprise#1396: a run's allow list denies every tool it does not
+# name with a rule of its own, not the guard's `"*"` gate, which the guard
+# plugin deletes once its bridge is intact. `**` matches every tool id as `*`
+# does (measured on 1.18.32 in `test_lilu257_opencode_runtime.py`).
+ALLOW_LIST_CATCH_ALL = "**"
+
+
 def new_turn_agent_name() -> str:
     """A fresh, unguessable turn-agent name for one attempt."""
     return f"{TURN_AGENT_PREFIX}{secrets.token_hex(16)}"
@@ -493,6 +500,7 @@ def top_layer(
     command_name: Optional[str] = None,
     managed: Optional[Mapping[str, object]] = None,
     gate: Optional[Mapping[str, str]] = None,
+    allow_ids: Optional[Iterable[str]] = None,
 ) -> Dict[str, object]:
     """The ``OPENCODE_CONFIG_CONTENT`` document for one attempt.
 
@@ -508,12 +516,21 @@ def top_layer(
     the denies in place. It is part of the document before it is serialised,
     so it counts toward ``MAX_TOP_LAYER_BYTES`` and the one live reference
     ``managed`` carries is written once, as a reference.
+
+    ``allow_ids`` (trinity-enterprise#1396), when the run carries an allow
+    list: ``ALLOW_LIST_CATCH_ALL`` denies every tool after the gate, then each
+    id is allowed, then the turn's denies follow, so a guardrail or read-only
+    deny still wins over the list (the last match wins). The guard plugin lifts
+    only the gate's ``"*"`` rule, so the catch-all outlives it.
     """
     providers = provider_config if isinstance(provider_config, Mapping) else {}
     agent: Dict[str, object] = {"mode": "primary"}
     if model:
         agent["model"] = model
     permission: Dict[str, object] = dict(gate or {})
+    if allow_ids is not None:
+        permission[ALLOW_LIST_CATCH_ALL] = "deny"
+        permission.update({tool_id: "allow" for tool_id in allow_ids})
     permission.update({tool_id: "deny" for tool_id in (deny_ids or ())})
     if permission:
         agent["permission"] = permission

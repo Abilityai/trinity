@@ -370,7 +370,7 @@ agent server
   │                 --settings {..., hooks.PreToolUse[*] deny-off-list, disableAllHooks:false}
   ├─ Codex        execute_headless → tool_allowlist.refuse_if_listed → 403 turn_refused
   ├─ Gemini CLI   execute_headless → tool_allowlist.refuse_if_listed → 403 turn_refused
-  └─ OpenCode     logged and dropped (not applied yet)
+  └─ OpenCode     top layer: turn agent permission {"*": gate, "**": deny, <listed ids>: allow, <turn denies>: deny}
 ```
 
 - **Why not `--allowedTools`.** Every headless Claude turn runs with `--dangerously-skip-permissions`; under it `--allowedTools` only pre-approves, so a tool off the list ran. `--tools` removes built-ins, and leaves every MCP tool in place, so MCP tools are held by the hook.
