@@ -12819,6 +12819,17 @@
         "agent-server"
       ],
       "description": "What the agent in full gives a seated person, item by item, on every runtime, through the join: the turn-tier route's own handler builds the answer for a seated person's turn (switch on: owner, seat, shell; off: share with reason seat_reach_off) and a local HTTP server serves that JSON to each consumer. Claude Code's real turn-tier hook asks the platform and allows a command, an owner MCP tool, both MCP resource tools, reading and editing .env, writing the instructions, reading a transcript and a search of the home; with the switch off it refuses the shell and the owner's servers with the seat-reach-off codes and the owner-only files and searches with their own. Claude Code with its hooks skipped runs the seated turn through both of its entry points and refuses it with the switch off. Gemini CLI, Codex and OpenCode, both entry points each, call the real owner-tier check, which lets the seated turn through and, switched off, refuses it with the seat-reach-off words before the CLI starts. What stays the person's: the settings and credential routes are owner rows of the route-tier table, a seated person's own signed-in session is refused the owner dependencies and the owner check inside a handler without the seat being asked, and the Files routes rate them at share tier while .env is an owner-tier read. The hook cells need a Linux home path (on macOS /home resolves elsewhere and the hook never asks)."
+    },
+    {
+      "file": "unit/test_5416_app_root_owned.py",
+      "feature": "agent server code root-owned in the agent image (#5416)",
+      "added": "2026-12-23",
+      "categories": [
+        "agent-server",
+        "security",
+        "unit"
+      ],
+      "description": "#5416: the agent base image copies /app (agent-server.py, the agent_server package, startup.sh) as root:root, makes it read-only for everyone else and compiles its bytecode at build, so the agent user that runs every turn cannot change the server's code and nothing writes under /app at run time. Pins the Dockerfile wiring: every COPY into /app is --chown=root:root, no step gives /app to developer or grants write, the chown/chmod/compileall step runs as root after the last copy, and agent-server-selftest.sh is the last build step, run as developer through runuser and removed in the same step, before the final USER developer and CMD. Also pins what the script checks: root:root ownership and nothing writable by the agent user, current bytecode, the server starting from /app and answering /health as healthy, and no file left behind. The image build is the proof."
     }
   ]
 }
