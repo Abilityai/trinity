@@ -421,6 +421,29 @@ def seat_reach_off(db, agent_name: str, person) -> bool:
     return seat_reach_setting(db, agent_name) is False
 
 
+def seat_reach_view(db, agent_name: str, user_id) -> Optional[bool]:
+    """What a person's seat gives them on this agent, for their own view of it
+    (trinity-enterprise#1621): True while their own turn here is rated
+    `(owner, seat, them)`; False while they are seated and rated a shared
+    person only because the owner's switch reads off; None for anyone else
+    (the owner, an admin, a person a provider rates owner, a seat that gives no
+    reach, a person who cannot open the agent, the built-in system agent) and
+    whenever an answer cannot be read. It shows; it never decides a turn.
+    Never raises."""
+    person = _int_or_none(user_id)
+    if person is None:
+        return None
+    try:
+        tier, kind, _ = _person_tier(db, person, agent_name)
+        if (tier, kind) == (OWNER, SEAT):
+            return True
+        if tier == SHARE and seat_reach_off(db, agent_name, person):
+            return False
+    except Exception:  # noqa: BLE001 - an unreadable answer shows nothing
+        return None
+    return None
+
+
 def held_to_person(tier: str, kind: Optional[str]) -> bool:
     """Does the agent key's platform reach stay a person's during this turn:
     its reads narrowed to them? Every share turn, and a seated person's
@@ -1834,6 +1857,17 @@ def seat_turn_schedule_person(db, principal) -> Optional[int]:
         return None
 
 
+def is_connector_key(principal) -> bool:
+    """Did a connector key authenticate this request (#5227)? Either field is
+    enough: `connector_agent` names the key's one agent, and the key's scope is
+    `connector`.
+
+    Not `connector_service.is_connector_principal`, which also answers yes for a
+    person signed in from an app: that person keeps their own turn."""
+    bound = getattr(principal, "connector_agent", None)
+    return (isinstance(bound, str) and bool(bound)) or getattr(principal, "mcp_scope", None) == "connector"
+
+
 def turn_origin_user_id(db, principal) -> Optional[int]:
     """The `source_user_id` a turn this caller dispatches carries.
 
@@ -1842,7 +1876,14 @@ def turn_origin_user_id(db, principal) -> Optional[int]:
     would run as the owner. It carries that person instead, or no user for a
     visitor or a person with no account, so the child turn is no higher than its
     parent (ruling 2026-10-19): a row that names nobody and did not come in
-    through a visitor's door is a shared person with nobody behind it."""
+    through a visitor's door is a shared person with nobody behind it.
+
+    A connector key carries no user (#5227). The key is one shared secret that
+    proves no one's identity, so its turn is not the minting user's: the row
+    names nobody, its trigger is `mcp` (`chat_signals.chat_trigger`), and `_rate`
+    answers a visitor."""
+    if is_connector_key(principal):
+        return None
     acting = acting_turn(db, principal)
     if acting is None or _is_the_owners_own(acting):
         return getattr(principal, "id", None)
@@ -1891,7 +1932,10 @@ def turn_origin_execution_id(db, principal) -> Optional[str]:
 
 
 def turn_origin_email(db, principal, default: Optional[str]) -> Optional[str]:
-    """The `source_user_email` matching `turn_origin_user_id`."""
+    """The `source_user_email` matching `turn_origin_user_id`: none for a
+    connector key (#5227)."""
+    if is_connector_key(principal):
+        return None
     acting = acting_turn(db, principal)
     if acting is None or _is_the_owners_own(acting):
         return default

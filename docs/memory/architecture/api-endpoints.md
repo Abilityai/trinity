@@ -28,8 +28,8 @@
 | POST | `/api/agents/{name}/chat` | Send chat message. An agent-principal hop past `inter_agent_max_chain_depth` → 403 `inter_agent_depth_exceeded` + `X-Trinity-Error-Code` (after the uniform 404, before any claim or row; #2806 — also on `/task` and `/fan-out`). A connector key sends `message` + `caller_wait_ms` only and is answered `ConnectorChatAnswer` (trinity-enterprise#1681) |
 | GET | `/api/agents/{name}/chat/history` | In-memory chat history (container) |
 | GET | `/api/agents/{name}/chat/history/persistent` | Persistent chat history (database) |
-| GET | `/api/agents/{name}/chat/sessions` | List chat sessions |
-| GET | `/api/agents/{name}/chat/sessions/{id}` | Session details with messages |
+| GET | `/api/agents/{name}/chat/sessions` | List chat sessions; `?status=connector` lists the connector keys' records, which no other list shows (#5227) |
+| GET | `/api/agents/{name}/chat/sessions/{id}` | Session details with messages; a connector key's record needs `?status=connector` |
 | POST | `/api/agents/{name}/chat/sessions/{id}/close` | Close chat session |
 | DELETE | `/api/agents/{name}/chat/history` | Reset session |
 | GET | `/api/agents/{name}/logs` | Container logs |
