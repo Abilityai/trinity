@@ -755,12 +755,40 @@ _RUN_CAUSE_TEXT = {
 }
 
 
-def run_cause_text(cause) -> str:
+# Where a `git_config` cause came from (`run_scan`'s `git_where`): the file,
+# as a path inside the home ("" for one outside it), and the setting, with any
+# subsection written as `<name>`. Never a value. abilityai/trinity-enterprise#1770.
+RUN_WHERE_FILE_MAX = 160
+_RUN_WHERE_SETTING = re.compile(r"[A-Za-z][A-Za-z0-9-]*(?:\.<name>)?\.[A-Za-z][A-Za-z0-9-]*")
+
+
+def _run_where_text(where) -> str:
+    """The sentence that names the file and the setting a `git_config` cause
+    stopped at, or "" for a `where` that is not one `run_scan` writes."""
+    if not isinstance(where, dict):
+        return ""
+    path, setting = where.get("file"), where.get("setting")
+    if not isinstance(path, str) or not (setting is None or isinstance(setting, str)):
+        return ""
+    if len(path) > RUN_WHERE_FILE_MAX or not path.isprintable() or "`" in path or path.startswith("/"):
+        return ""
+    if setting is not None and not _RUN_WHERE_SETTING.fullmatch(setting):
+        setting = None   # a section name git takes and the sentence does not
+    place = f"`{path}`" if path else "a file outside the agent's home"
+    if setting:
+        return f" The setting to fix is `{setting}` in {place}."
+    return f" The file to fix is {place}."
+
+
+def run_cause_text(cause, where=None) -> str:
     """One sentence for the person refused: why the home is held. "" for no
-    cause; a cause this copy does not know reads as "could not read"."""
+    cause; a cause this copy does not know reads as "could not read". For
+    `git_config`, `where` (`run_scan`'s `git_where`) adds the file and the
+    setting to fix, never the setting's value."""
     if not cause:
         return ""
-    return _RUN_CAUSE_TEXT.get(cause, _RUN_CAUSE_TEXT[RUN_UNREADABLE])
+    text = _RUN_CAUSE_TEXT.get(cause, _RUN_CAUSE_TEXT[RUN_UNREADABLE])
+    return text + _run_where_text(where) if cause == RUN_GIT_CONFIG else text
 
 
 def run_every_file(root: str) -> tuple:
@@ -2319,6 +2347,19 @@ _RUN_GIT_TILDE = re.compile(r"(?<![^\s;&|()=:'\"])~([A-Za-z0-9._-]+)(/[^\s;&|()'
 _RUN_PRE_COMMIT = re.compile(r"--config[= ]['\"]?([^\s)'\"]+)")   # on its `hook-impl` line
 
 
+# Git's own spelling of the settings the reader names in a refusal; the reader
+# compares them in lower case.
+_RUN_GIT_SPELLING = {name.lower(): name for name in (
+    "includeIf", "hooksPath", "sshCommand", "askPass", "gitProxy", "alternateRefsCommand", "defaultKeyCommand",
+    "insteadOf", "pushInsteadOf", "pushurl", "uploadpack", "receivepack", "fsmonitor")}
+
+
+def _run_git_setting(section: str, sub: str | None, key: str) -> str:
+    """The setting as a refusal names it: no subsection, no value."""
+    spell = _RUN_GIT_SPELLING.get
+    return ".".join([spell(section, section)] + (["<name>"] if sub is not None else []) + [spell(key, key)])
+
+
 def _run_git_end(rx: "re.Pattern[str]", line: str, pos: int) -> int:
     """Where `rx` (one that matches nothing as well) stops matching from `pos`."""
     match = rx.match(line, pos)
@@ -2549,7 +2590,7 @@ def _run_git_tilde(program: str, root: str, users: dict[str, str | None]) -> str
     return None if unknown else program
 
 
-def _run_git(home: str, state: "_RunText", budget: int) -> str | None:
+def _run_git(home: str, state: "_RunText", budget: int, where: dict | None = None) -> str | None:
     """Add what the agent's git configuration names to `state`
     (abilityai/trinity-enterprise#1770), and answer `RUN_GIT_CONFIG` when it
     cannot be worked out (every file is then held): every file a
@@ -2561,15 +2602,26 @@ def _run_git(home: str, state: "_RunText", budget: int) -> str | None:
     path in the home (whole: a push there runs its receive hooks), `origin`
     when no remote has that name (git then reads it as a path), the
     configuration file the pre-commit framework's hook reads, and a repository
-    kept elsewhere by a `.git` file."""
-    error = _run_git_read(home, state, budget)
+    kept elsewhere by a `.git` file. `where`, when given, ends naming the file
+    and the setting the reading stopped at (`run_cause_text`)."""
+    where = {} if where is None else where
+    error = _run_git_read(home, state, budget, where)
     return RUN_GIT_CONFIG if error or state.over() else None
 
 
-def _run_git_read(home: str, state: "_RunText", budget: int) -> str | None:
+def _run_git_at(where: dict, root: str, path: str, setting: str | None = None) -> None:
+    """Note in `where` the file (inside the home, or "" outside) and setting
+    being read."""
+    path = posixpath.normpath(path)
+    where["file"] = path[len(root) + 1:] if _under(path, root) else ""
+    where["setting"] = setting
+
+
+def _run_git_read(home: str, state: "_RunText", budget: int, where: dict) -> str | None:
     root = home.rstrip("/")
     users: dict[str, str | None] = {}
     gitdir = common = root + "/.git"
+    _run_git_at(where, root, gitdir)
     if os.path.isfile(gitdir):
         raw, error = _run_read(gitdir, 4096)
         if error:
@@ -2578,6 +2630,7 @@ def _run_git_read(home: str, state: "_RunText", budget: int) -> str | None:
         if text.startswith("gitdir:"):
             gitdir = common = _run_git_path(text[7:].strip(), root, root, users) or gitdir
             _run_git_hold(gitdir, root, state)
+    _run_git_at(where, root, gitdir + "/commondir")
     raw, error = _run_read(gitdir + "/commondir", 4096)   # a linked worktree's shared repository
     if error:
         return str(error)
@@ -2593,6 +2646,7 @@ def _run_git_read(home: str, state: "_RunText", budget: int) -> str | None:
         path, depth = queue.pop(0)
         if state.over():
             return state.error
+        _run_git_at(where, root, path)
         if not _run_settles(path):
             return RUN_LINKED
         real = os.path.realpath(path)
@@ -2614,6 +2668,7 @@ def _run_git_read(home: str, state: "_RunText", budget: int) -> str | None:
         if entries is None:
             return RUN_OVER_LIMIT
         for section, sub, key, readings in entries:
+            _run_git_at(where, root, path, _run_git_setting(section, sub, key))
             for value in readings:
                 if (section, sub, key) == ("remote", "origin", "url"):
                     origin = True
@@ -2653,6 +2708,7 @@ def _run_git_read(home: str, state: "_RunText", budget: int) -> str | None:
     if repository and not origin:
         _run_git_hold(root + "/origin", root, state)
     for folder in hooks or [common + "/hooks"]:
+        _run_git_at(where, root, folder)
         try:
             with os.scandir(folder) as listing:
                 names = []
@@ -2667,6 +2723,7 @@ def _run_git_read(home: str, state: "_RunText", budget: int) -> str | None:
         for name in sorted(names):
             if name.endswith(".sample") or not os.path.isfile(folder + "/" + name):
                 continue
+            _run_git_at(where, root, folder + "/" + name)
             raw, error = _run_read(folder + "/" + name, max(0, min(RUN_GIT_HOOK_BYTES, budget)))
             if error:
                 return str(error)
@@ -2691,7 +2748,9 @@ def run_scan(home: str = HOME, *, max_files: int = RUN_SCAN_MAX_FILES, max_bytes
     text does not fix (`_RunText`); `declared` is the template's `runs:` list; `in_home`
     says a named script lies directly in the home. `error` is why the answer
     is not known (`over_limit`, `unreadable`, `declaration`, `linked`,
-    `unknown_folder`): the caller then holds every file."""
+    `unknown_folder`, `git_config`): the caller then holds every file. With
+    `git_config`, `git_where` names the file and the setting the git reading
+    stopped at (`run_cause_text`)."""
     answer = {"entries": [], "files": [], "tails": [], "names": [], "top": [], "declared": [], "in_home": False,
               "error": None}
     root, real_root = home.rstrip("/"), os.path.realpath(home)
@@ -2745,8 +2804,11 @@ def run_scan(home: str = HOME, *, max_files: int = RUN_SCAN_MAX_FILES, max_bytes
             return dict(answer, error=state.error)
         if depth < RUN_IMPORT_DEPTH:
             queue.extend((root + "/" + rel, False, depth + 1) for rel in state.imports)
-    error = _run_git(home, state, max_bytes - size)
+    where: dict = {}
+    error = _run_git(home, state, max_bytes - size, where)
     if error or state.over():
+        if error == RUN_GIT_CONFIG:
+            return dict(answer, error=error, git_where=dict(where))
         return dict(answer, error=error or state.error)
     answer["entries"] = [{"program": program, "script": script} for program, script in sorted(
         state.entries, key=lambda entry: (entry[0] or "", entry[1] or ""))]

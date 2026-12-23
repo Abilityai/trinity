@@ -46,7 +46,12 @@ from unit.test_ent1579_run_folders_files import (  # noqa: F401
     agent,
     chain,
 )
-from unit.test_ent1579_run_folders_hook import last_deny, mods, world, write  # noqa: F401
+from unit.test_ent1579_run_folders_hook import (  # noqa: F401
+    last_deny,
+    mods,
+    world,
+    write,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -672,3 +677,102 @@ def test_the_reader_reads_the_configuration_as_git_does(tmp_path, name):
     for rel, text in _EXTRA.get(name, {}).items():
         (home / rel).write_bytes(text)
     assert _disagreements(home) == []
+
+
+# ---- the refusal names the file and the setting, never the value ------------------------------------
+
+# A program the reader cannot place: every file is held. The value carries a
+# mark the refusal must never repeat.
+_MARK = "VALUE_MARK_1770"
+_UNPLACED = '[credential]\n\thelper = "!f() { \\"$' + _MARK + '\\"; }; f"\n'
+
+
+@pytest.mark.parametrize("setup,file_,setting", [
+    ({".git/config": _UNPLACED}, ".git/config", "credential.helper"),
+    ({".gitconfig": _UNPLACED}, ".gitconfig", "credential.helper"),
+    ({".git/config": "[include]\n\tpath = ../inc.cfg\n",
+      "inc.cfg": '[filter "' + _MARK + '"]\n\tclean = "!f() { \\"$X\\"; }; f"\n'}, "inc.cfg", "filter.<name>.clean"),
+    ({".git/config": '[core]\n\tsshCommand = "f() { \\"$' + _MARK + '\\"; }; f"\n'}, ".git/config", "core.sshCommand"),
+    ({".git/config": "[include]\n\tpath = ~nosuchuser" + _MARK + "/x.cfg\n"}, ".git/config", "include.path"),
+    ({".git/config": "[includeIf \"gitdir:" + _MARK + "\"]\n\tpath = ~nosuchuser/x.cfg\n"},
+     ".git/config", "includeIf.<name>.path"),
+    ({".git/config": "[core]\n\thooksPath = ~nosuchuser" + _MARK + "/h\n"}, ".git/config", "core.hooksPath"),
+])
+def test_the_refusal_names_the_file_and_the_setting_and_never_the_value(tmp_path, setup, file_, setting):
+    home = _home(tmp_path, setup)
+    scan = acl.run_scan(str(home))
+    assert scan["error"] == acl.RUN_GIT_CONFIG
+    assert scan["git_where"] == {"file": file_, "setting": setting}
+    text = acl.run_cause_text(scan["error"], scan["git_where"])
+    assert text.startswith(acl.run_cause_text(acl.RUN_GIT_CONFIG))
+    assert text.endswith(f" The setting to fix is `{setting}` in `{file_}`.")
+    assert _MARK not in text and "nosuchuser" not in text
+
+
+def test_a_configuration_git_refuses_names_its_file(tmp_path):
+    home = _home(tmp_path, {".git/config": "[include]\n\tpath = ../inc.cfg\n", "inc.cfg": "[core\n"})
+    scan = acl.run_scan(str(home))
+    assert scan["git_where"] == {"file": "inc.cfg", "setting": None}
+    assert acl.run_cause_text(scan["error"], scan["git_where"]).endswith(" The file to fix is `inc.cfg`.")
+
+
+def test_a_file_outside_the_home_is_not_named(tmp_path):
+    outside = Path(os.path.realpath(tmp_path)) / "elsewhere.cfg"
+    outside.write_text(_UNPLACED)
+    home = _home(tmp_path, {".git/config": f"[include]\n\tpath = {outside}\n"})
+    scan = acl.run_scan(str(home))
+    assert scan["git_where"] == {"file": "", "setting": "credential.helper"}
+    text = acl.run_cause_text(scan["error"], scan["git_where"])
+    assert text.endswith(" The setting to fix is `credential.helper` in a file outside the agent's home.")
+    assert "elsewhere" not in text
+
+
+@pytest.mark.parametrize("where", [
+    None, "x", {"file": "/etc/gitconfig", "setting": "credential.helper"}, {"file": "a`b", "setting": None},
+    {"file": "a\nb", "setting": None}, {"file": "a" * 161, "setting": None}, {"file": 3, "setting": None},
+    {"file": ".git/config", "setting": 3},
+])
+def test_a_where_that_is_not_the_scans_own_adds_nothing(where):
+    assert acl.run_cause_text(acl.RUN_GIT_CONFIG, where) == acl.run_cause_text(acl.RUN_GIT_CONFIG)
+
+
+def test_a_setting_the_sentence_cannot_spell_names_the_file_only():
+    where = {"file": ".git/config", "setting": "x.y = secret"}
+    assert acl.run_cause_text(acl.RUN_GIT_CONFIG, where).endswith(" The file to fix is `.git/config`.")
+
+
+def test_other_causes_take_no_where(tmp_path):
+    where = {"file": ".git/config", "setting": "credential.helper"}
+    assert acl.run_cause_text(acl.RUN_DECLARATION, where) == acl.run_cause_text(acl.RUN_DECLARATION)
+    scan = acl.run_scan(str(_home(tmp_path, {"template.yaml": "runs: {a: b}\n", ".git/config": _UNPLACED})))
+    assert scan["error"] == acl.RUN_DECLARATION and "git_where" not in scan
+
+
+@pytest.mark.parametrize("tier", ["share", "key"])
+def test_the_agent_servers_refusal_names_the_file_and_the_setting(agent, tier):  # noqa: F811
+    (agent.base / ".git").mkdir()
+    (agent.base / ".git/config").write_text(_UNPLACED)
+    r = _put(agent, "notes.md", tier)
+    assert _is_run_refusal(r), r.text
+    message = r.json()["detail"]["message"]
+    assert r.json()["detail"]["cause"] == acl.RUN_GIT_CONFIG
+    assert message.endswith(" The setting to fix is `credential.helper` in `.git/config`.")
+    assert _MARK not in message
+
+
+def test_the_list_through_the_backend_names_the_file_and_the_setting(chain):  # noqa: F811
+    (chain.agent.base / ".git").mkdir()
+    (chain.agent.base / ".git/config").write_text(_UNPLACED)
+    data = asyncio.run(files.list_agent_files_logic("agent-a", "/home/developer", _USER, _REQ))
+    assert data["run_hold"]["cause"] == acl.RUN_GIT_CONFIG
+    assert data["run_hold"]["message"].endswith(" The setting to fix is `credential.helper` in `.git/config`.")
+    assert _MARK not in str(data)
+
+
+def test_a_shared_turns_refusal_names_the_file_and_the_setting(world, monkeypatch, capsys):  # noqa: F811
+    (world.home / ".git").mkdir()
+    (world.home / ".git/config").write_text(_UNPLACED)
+    code, said, asked = write(world, monkeypatch, capsys, "notes.md")
+    assert code == 2 and asked
+    assert "The setting to fix is `credential.helper` in `.git/config`." in said
+    assert _MARK not in said
