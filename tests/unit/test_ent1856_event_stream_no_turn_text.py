@@ -1004,6 +1004,31 @@ async def test_a_public_links_run_is_seen_and_its_id_is_not(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("row, in_details, sent", [
+    ("public", "user", {"triggered_by": "public"}),
+    ("user", "public", {"triggered_by": "user", "execution_id": PUBLIC_RUN,
+                        "related_execution_id": PUBLIC_RUN}),
+], ids=["a public row", "a person's row"])
+async def test_the_rows_trigger_decides_whatever_the_details_say(fleet, row, in_details, sent):
+    """The cut decides by this word, so a producer's details cannot replace it,
+    on the start event or on the end event."""
+    async with _Wire() as wire:
+        slot = ANYONE[sorted(ANYONE)[0]]()
+        wire.dispatcher._clients = {"listener": slot}
+        details = {"execution_id": PUBLIC_RUN, "triggered_by": in_details}
+        activity = await wire.service.track_activity(
+            agent_name=TARGET, activity_type=ActivityType.CHAT_START, user_id=None,
+            triggered_by=row, related_execution_id=PUBLIC_RUN, details=details)
+        await wire.service.complete_activity(
+            activity, ActivityState.COMPLETED, details=details)
+        await wire.deliver()
+
+        assert [p["details"] for p in _received(slot)] == [sent, sent]
+        # The producer's own dict, and so the row, is left as it was.
+        assert details == {"execution_id": PUBLIC_RUN, "triggered_by": in_details}
+
+
+@pytest.mark.asyncio
 async def test_a_stored_public_run_event_is_delivered_without_the_id(fleet):
     """Stored before the upgrade, or by a worker not upgraded yet: live and replayed."""
     slot = _ws_slot(HOLDER)

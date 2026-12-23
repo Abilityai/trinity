@@ -449,8 +449,9 @@ class ActivityService:
         sent_details = dict(details or {})
         if related_execution_id and not sent_details.get("related_execution_id"):
             sent_details["related_execution_id"] = related_execution_id
-        if triggered_by and not sent_details.get("triggered_by"):
-            sent_details["triggered_by"] = triggered_by
+        # Always the row's trigger, never one a producer put in its details: the
+        # cut decides by this word.
+        sent_details["triggered_by"] = triggered_by
 
         event = thin_event({
             "type": "agent_activity",
