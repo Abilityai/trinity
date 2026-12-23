@@ -292,7 +292,7 @@ class TestTheColumn:
     def test_the_postgres_revision_adds_the_same_column(self, monkeypatch):
         import importlib.util
         from types import SimpleNamespace
-        path = _BACKEND / "migrations" / "versions" / "0133_operator_queue_ended_for.py"
+        path = _BACKEND / "migrations" / "versions" / "0134_operator_queue_ended_for.py"
         spec = importlib.util.spec_from_file_location("rev_ended_for", path)
         rev = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(rev)

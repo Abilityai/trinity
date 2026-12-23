@@ -1959,6 +1959,8 @@ TABLES = {
             -- agent's own pending alert) carries the first raise's date and a count
             first_raised_at TEXT,
             raise_count INTEGER,
+            -- abilityai/trinity-enterprise#1631: the door an answer came through
+            answered_via TEXT,
             -- abilityai/trinity-enterprise#1632: whose turn the agent ended its own ask in:
             -- 'user:<id>' | 'schedule:<id>' | 'nobody' | NULL (not known, or not the agent's ending)
             ended_for TEXT,

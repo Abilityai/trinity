@@ -568,7 +568,7 @@ The component uses raw `axios` (matching the existing pattern in this file) rath
 ### WebSocket Broadcasts
 | Event | When | Payload |
 |-------|------|---------|
-| `agent_shared` | Access request approved (calls `db.share_agent` internally) | `{name, shared_with: email}` |
+| `agent_shared` | Access request approved (calls `db.share_agent` internally) | `{name}` (the agent only; the share list is the owner's to read) |
 
 ### Email
 On `/login email`, an email is sent via `EmailService.send_verification_code` — same path as web email auth (see [email-authentication.md](email-authentication.md)).
@@ -603,6 +603,8 @@ Approving an access request inserts the email into `agent_sharing` so all future
 ---
 
 ## The Turn Is Rated as the Matched Account (abilityai/trinity-enterprise#1625)
+
+> The same match decides who may answer an agent's approval in a private Telegram chat (abilityai/trinity-enterprise#1631): `matched_account_detail` / `door_match_detail` return the reason nobody was matched, for the sender's own reply; the yes/no is the one below. See [telegram-integration.md](telegram-integration.md) → Answering an Approval.
 
 The gate above decides whether a sender gets in. Right after it, `_run_agent_task` decides who the turn is for: `message_router._matched_account` returns an account only for a one-to-one conversation (`not is_group` and `is_dm` not `False`), when the adapter vouches for the address (`ChannelAdapter.email_identifies_sender`, default `False`), through `turn_tier_service.door_match` (active account, owner / admin / share by `email_has_agent_access`, or a seat through `register_person_match_provider`). The account goes to `execute_task(source_matched_user_id=…)` and onto the row; `turn_actor` then rates the row by `_person_tier`, so the owner and an admin are `owner` and a shared person is `(share, person, uid)`, never the visitor switch.
 

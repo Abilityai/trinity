@@ -3272,6 +3272,19 @@
       "description": "Unit tests for Telegram bot token encryption in db/telegram_channels.py (#664): round-trip via TelegramChannelOperations.create_binding + get_decrypted_bot_token, raw DB value is AES-256-GCM JSON envelope, get_binding_by_agent returns the encrypted blob (plaintext only via accessor), corrupt envelope returns None with ERROR log, wrong-key envelope returns None, re-encryption on update produces a fresh nonce (and token rotation reflects the new plaintext), encrypt raises on missing CREDENTIAL_ENCRYPTION_KEY, decrypt swallows missing-key error and returns None. No plaintext fallback path — Telegram never shipped plaintext."
     },
     {
+      "file": "unit/test_ent1631_channel_approval.py",
+      "feature": "trinity-enterprise#1631",
+      "added": "2026-12-23",
+      "categories": [
+        "backend",
+        "unit",
+        "security",
+        "channels",
+        "database"
+      ],
+      "description": "abilityai/trinity-enterprise#1631: a seated person answers an agent's own approval from a verified private Telegram chat with /approvals and /answer. Through the real webhook, adapter, ask sink and queue: the person and the door are recorded, the agent is woken once and never sees the command; refused with nothing written for a group, a forwarded message, an old chat link, no account, no access, no seat (or no seat provider), a gate decision, an ended ask, a code made for another sender or another text, and the 21st command in 10 minutes. A lookup that fails says try again, never nothing waits. The code's secret is the backend's own: its readers are pinned and no agent environment carries it."
+    },
+    {
       "file": "unit/test_whatsapp_token_encryption.py",
       "feature": "Issue #664",
       "added": "2026-05-17",
@@ -5366,6 +5379,39 @@
       "description": "ent#467 /ws agent scope: `/ws` was SCOPE_ALL and unfiltered, so any authenticated user could mint a ticket and read every tenant's agent names, execution ids and activity types (plus another user's email on agent_shared/agent_unshared). Pins the visibility rule (every agent a payload names must be accessible; admins short-circuit; an agent-less event stays fleet-visible), the payload agent-identity vocabulary against the live broadcast shapes, that BOTH delivery paths filter (live fan-out and the last-event-id replay, structurally), unchanged SCOPE_SCOPED (/ws/events) semantics, fail-closed identity resolution (unknown/suspended/db-error close the socket; emailless non-admin resolves to an empty roster), stream-driven roster refresh on access-changing events, and an AST discovery guard requiring every /ws broadcast payload in the OSS tree to be agent-keyed or explicitly allowlisted as fleet-level with a reason."
     },
     {
+      "file": "unit/test_ent1856_event_stream_no_turn_text.py",
+      "feature": "abilityai/trinity-enterprise#1856",
+      "added": "2026-12-22",
+      "categories": [
+        "unit",
+        "security",
+        "websocket"
+      ],
+      "description": "The live event streams carry no turn text: through the real ActivityService, EventBus.publish, fan-out and replay, with slots from the two doors' own identity resolvers, a person the agent is only shared with on /ws, their user key and an agent's key on /ws/events receive an agent_activity event with identifiers, a label made from type and state and at most five details keys, never a prompt, an answer, an error, a cost or a duration; the owner and an admin get the same trigger with the execution id and read the text through the timeline route, which gives the share holder none of it; an entry stored with text is cut on replay and on live delivery, and nothing published keeps the text in the stream; hand-built activity and share broadcasts build no text in (AST); watchdog_recovery carries no reason and agent_shared / agent_unshared no email; a run a public link started sends no execution id, also when the visitor or the owner stops it: only chat_start, agent_collaboration and self_task events carry an id, and a census of every track_activity call fails on a new producer."
+    },
+    {
+      "file": "../src/frontend/tests/unit/networkActivityThinTrigger1856.spec.js",
+      "feature": "abilityai/trinity-enterprise#1856",
+      "added": "2026-12-22",
+      "categories": [
+        "unit",
+        "frontend",
+        "dashboard"
+      ],
+      "description": "Dashboard timeline store: an activity event changes the row's state at once and no text is taken from it (error, duration, schedule name), also when an older backend still sends them; an ended activity schedules one quiet re-read of the timeline route (no Refresh spinner, rows kept when it fails, one read for a burst, once more when an event arrived during the read); no read for a started activity, on another page, in the grid view or in a background tab; leaving the timeline drops the pending read; the live handler draws only what the timeline read keeps (its six activity types, no plain user chat), and the grid's working state still follows a user chat."
+    },
+    {
+      "file": "../src/frontend/tests/unit/replayTimelineFailedArrow1856.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1856",
+      "added": "2026-12-22",
+      "categories": [
+        "unit",
+        "frontend",
+        "dashboard"
+      ],
+      "description": "Dashboard timeline, mounted: the arrow of a call between two agents is red as soon as the row's state is failed, with no error text on the row (the live event carries the state, not the text), and is not red for a call that completed."
+    },
+    {
       "file": "unit/test_2468_headless_tool_audit.py",
       "feature": "#2468",
       "added": "2026-09-01",
@@ -6971,6 +7017,29 @@
         "unit"
       ],
       "description": "trinity-enterprise#752: which names a call loads — generous resolution is a superset of #751's _FINGERPRINT_SCRIPT (every key it resolves is sent whichever name the skill is invoked by), YAML-faithful front matter (BOM, quotes, comments, beyond 4 KiB), the skills: forms of a subagent definition, subagent lookup by front-matter name."
+    },
+    {
+      "file": "unit/test_skill_gate_name_reading.py",
+      "feature": "ent#752",
+      "added": "2026-12-23",
+      "categories": [
+        "agent",
+        "backend",
+        "security",
+        "unit"
+      ],
+      "description": "trinity-enterprise#752: the hook and the platform read a skill name as the CLI does — one trimmed set compared with both copies, the hook's question for skills, subagents and preloads, and the real check route for the gate and the peer rule (a name the hook did not look up is could not tell)."
+    },
+    {
+      "file": "unit/test_skill_gate_front_matter.py",
+      "feature": "ent#752",
+      "added": "2026-12-23",
+      "categories": [
+        "agent",
+        "security",
+        "unit"
+      ],
+      "description": "trinity-enterprise#752: the hook reads a listed form of front matter as the CLI does or reports it unresolved — the forms a subagent is called by, the skills: forms, block delimiters, a skill's own name, an unreadable definition beside a match, and the log entry naming the file."
     },
     {
       "file": "unit/test_ent752_check_endpoint.py",

@@ -242,6 +242,11 @@ def _operator_queue_prune_predicate(
     )
 
 
+# abilityai/trinity-enterprise#1631: the doors a card names after an answer. Every
+# other door reads as before: no label.
+ANSWER_DOOR_LABELS = {"channel:telegram": "Telegram"}
+
+
 class OperatorQueueOperations:
     """Database operations for the operator queue."""
 
@@ -307,6 +312,9 @@ class OperatorQueueOperations:
             # abilityai/trinity-enterprise#1367 — a re-raised alert's history
             "first_raised_at": row["first_raised_at"],
             "raise_count": row["raise_count"],
+            # abilityai/trinity-enterprise#1631 — the label only: the raw door name
+            # carries credential kinds and stays in the row and the audit log
+            "answered_through": ANSWER_DOOR_LABELS.get(row["answered_via"]),
             # abilityai/trinity-enterprise#1632 — whose turn the agent ended it in
             "ended_for": row["ended_for"],
         }
@@ -361,6 +369,7 @@ class OperatorQueueOperations:
         operator_queue.c.wake_state,  # abilityai/trinity-enterprise#1108 AC #4
         operator_queue.c.first_raised_at,  # abilityai/trinity-enterprise#1367
         operator_queue.c.raise_count,
+        operator_queue.c.answered_via,
         operator_queue.c.ended_for,  # abilityai/trinity-enterprise#1632
     )
 
@@ -1875,6 +1884,7 @@ class OperatorQueueOperations:
         divergence_acknowledged: bool = False,
         terminal: bool = False,
         expect_address: Optional[Dict] = None,
+        answered_via: Optional[str] = None,
     ) -> Optional[Dict]:
         """Record a response to a queue item.
 
@@ -1883,6 +1893,9 @@ class OperatorQueueOperations:
         `context`, all raw): the compare-and-set also requires them unchanged,
         so an answer read before a re-address moved the row loses like any
         other race (`_status_conflict` with the row still pending).
+
+        `answered_via` (abilityai/trinity-enterprise#1631): the door the answer
+        came through, as that door names itself; written by the same UPDATE.
 
         `terminal` (#2372): the row has no agent audience (a platform-minted
         alert — the caller decides, this layer knows no prefixes), so the
@@ -1945,6 +1958,7 @@ class OperatorQueueOperations:
                     disposed_at=now,
                     disposed_by="person",
                     disposed_by_email=responded_by_email,
+                    answered_via=answered_via,
                 )
             )
 

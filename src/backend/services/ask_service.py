@@ -274,7 +274,8 @@ class Actor:
     `via` (trinity-enterprise#1437) is the credential kind the answering door
     saw — `platform_session`, `mcp_key:<scope>`, `portal_session:<minted_by>` —
     recorded on the `answered` audit row, so an answer given through a key (no
-    card) reads as one. An audit fact only, never an authorization input.
+    card) reads as one, and on the ask itself (`answered_via`,
+    abilityai/trinity-enterprise#1631). A fact only, never an authorization input.
     """
 
     email: Optional[str]
@@ -641,8 +642,13 @@ def answer(
     responded_by_id: Optional[str] = None,
     divergence_acknowledged: bool = False,
     via_credential_sink: bool = False,
+    compare_address: bool = False,
 ) -> Ending:
     """A person answered `item` (the row the caller read and checked).
+
+    `compare_address` (abilityai/trinity-enterprise#1631): the write requires
+    the stored address unchanged on every row, not only a seat-fenced one, for
+    a door that decided on the address it read.
 
     `via_credential_sink` (trinity-enterprise#1066) is set by exactly one
     caller — the Workspace secret field's sink, after it wrote the value into
@@ -666,7 +672,7 @@ def answer(
     validate_response_choice(item, response, response_text=response_text)
     if not may_end(item, actor):
         raise not_addressee(item)
-    expect = _ending_expectation(item, actor)
+    expect = _ending_expectation(item, actor, always=compare_address)
     from services.operator_queue_service import is_platform_minted
     updated = db.respond_to_operator_queue_item(
         item_id=item["id"],
@@ -680,6 +686,8 @@ def answer(
         terminal=is_platform_minted(item),
         # trinity-enterprise#1096 (R5): only a seat-fenced row compares its address.
         **({"expect_address": expect} if expect is not None else {}),
+        # abilityai/trinity-enterprise#1631: the row names the door, as the audit does.
+        **({"answered_via": actor.via} if actor.via else {}),
     )
     if not updated:
         raise AskNotFound(item["id"])
@@ -3152,14 +3160,16 @@ def _past_deadline(row: Mapping[str, Any]) -> bool:
 
 
 def _ending_expectation(row: Mapping[str, Any], actor: "Actor", *,
-                        cancelling: bool = False) -> Optional[Dict[str, Any]]:
+                        cancelling: bool = False,
+                        always: bool = False) -> Optional[Dict[str, Any]]:
     """What a seat-fenced ending's compare-and-set must still find
     (trinity-enterprise#1096, R5): the stored address as the caller read it.
-    None for a row whose ending does not depend on its address. Raises
+    None for a row whose ending does not depend on its address, unless
+    `always`. Raises
     `AskConflict("readdressed")` when a re-address already moved it, and
     `AskNotFound` when it is gone. On the admin seat the stored context (where
     the seat stamp lives) is compared too."""
-    if not _seat_fenced(row, cancelling=cancelling):
+    if not always and not _seat_fenced(row, cancelling=cancelling):
         return None
     raw = _address_unchanged(row)
     if raw is None:

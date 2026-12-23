@@ -2383,17 +2383,14 @@ async def finalize_self_task(
                         # #1332: mirror the activity DB state (cancelled stays cancelled)
                         # so the WS event and the persisted row never disagree.
                         "activity_state": activity_status.value,
-                        "action": "Background task completed",
                         "timestamp": utc_now_iso(),
+                        # trinity-enterprise#1856: a trigger. The answer, its
+                        # cost and its duration are read from the execution.
+                        # It names the row's trigger: an event without one
+                        # sends no id (`event_bus.thin_event`).
                         "details": {
                             "execution_id": execution_id,
-                            "chat_session_id": request.chat_session_id,
-                            "cost_usd": result.cost,
-                            "execution_time_ms": execution_time_ms,
-                            "response_preview": (result.response or "")[:200],
-                            "inject_result": request.inject_result,
-                            "result_injected": request.inject_result
-                            and request.chat_session_id is not None,
+                            "triggered_by": "self_task",
                         },
                     }
                 )
@@ -2592,13 +2589,11 @@ async def create_task_execution_and_activities(
                             "agent_name": name,
                             "activity_type": "self_task",
                             "activity_state": "started",
-                            "action": f"Background task: {request.message[:50]}...",
                             "timestamp": utc_now_iso(),
+                            # trinity-enterprise#1856: a trigger, never the prompt.
                             "details": {
                                 "execution_id": execution_id,
-                                "chat_session_id": request.chat_session_id,
-                                "message_preview": request.message[:100],
-                                "inject_result": request.inject_result,
+                                "triggered_by": "self_task",
                             },
                         }
                     )

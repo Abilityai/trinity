@@ -309,7 +309,7 @@ def _emails_from(answer: Any, method: str, agent_name: str, role: str) -> Option
     return out
 
 
-def resolve_role_people(agent_name: str, role: str) -> Optional[List[str]]:
+def resolve_role_people(agent_name: str, role: str, *, strict: bool = False) -> Optional[List[str]]:
     """The emails a registered provider says fill ``role`` on ``agent_name``, or
     ``None`` for no answer (trinity-enterprise#611).
 
@@ -318,8 +318,14 @@ def resolve_role_people(agent_name: str, role: str) -> Optional[List[str]]:
     malformed shape — because the caller's fallback is the same for all of them:
     the core defaults. An empty list is a real answer ("nobody fills it").
     Addresses are lower-cased, de-duplicated in order, and must look like one.
+
+    ``strict``: seats that could not be read raise here, for a caller that must
+    tell "nobody" from "could not check" (abilityai/trinity-enterprise#1631).
     """
-    return read_role_people(agent_name, role)[1]
+    state, people = read_role_people(agent_name, role)
+    if strict and state == SEATS_UNREADABLE:
+        raise RuntimeError(f"the seats for {role} on {agent_name} could not be read")
+    return people
 
 
 #: What :func:`read_role_people` found out, beside the people.
@@ -356,7 +362,8 @@ def read_role_people(agent_name: str, role: str) -> Tuple[str, Optional[List[str
     return (SEATS_UNREADABLE, None) if people is None else (SEATS_ANSWERED, people)
 
 
-def resolve_role_id_people(agent_name: str, role_id: str) -> Optional[List[str]]:
+def resolve_role_id_people(agent_name: str, role_id: str, *,
+                           strict: bool = False) -> Optional[List[str]]:
     """The emails a registered provider says fill canon role ``role_id`` on
     ``agent_name``, or ``None`` for no answer (trinity-enterprise#848).
 
@@ -364,6 +371,7 @@ def resolve_role_id_people(agent_name: str, role_id: str) -> Optional[List[str]]
     degraded case (no provider, no ``people_for_role_id``, ``None``, a raise, a
     malformed shape), ``[]`` for a real "nobody" — but the caller's fallback
     differs: a role id has no owner default, so both refuse the gate.
+    ``strict`` as on :func:`resolve_role_people`.
     """
     provider = _provider
     fn = getattr(provider, "people_for_role_id", None) if provider is not None else None
@@ -372,6 +380,8 @@ def resolve_role_id_people(agent_name: str, role_id: str) -> Optional[List[str]]
     try:
         answer = fn(agent_name, role_id)
     except Exception:  # noqa: BLE001 — a provider bug must never widen a gate
+        if strict:
+            raise
         logger.warning(
             "[assignment_provider] provider.people_for_role_id failed for %s/%s; "
             "treating the role as unfilled", agent_name, role_id, exc_info=True,

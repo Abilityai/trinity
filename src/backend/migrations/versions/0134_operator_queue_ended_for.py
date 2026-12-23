@@ -6,13 +6,13 @@ No default, no backfill: NULL means "not known". ``IF NOT EXISTS`` on both
 directions: a fresh PostgreSQL build meets a column that already exists (the
 0052 rule). Mirrors the SQLite ``operator_queue_ended_for`` migration.
 
-Revision ID: 0133_operator_queue_ended_for
-Revises: 0132_agent_ownership_runtime
+Revision ID: 0134_operator_queue_ended_for
+Revises: 0133_operator_queue_answered_via
 """
 from alembic import op
 
-revision = "0133_operator_queue_ended_for"
-down_revision = "0132_agent_ownership_runtime"
+revision = "0134_operator_queue_ended_for"
+down_revision = "0133_operator_queue_answered_via"
 branch_labels = None
 depends_on = None
 
