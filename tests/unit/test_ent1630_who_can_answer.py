@@ -42,15 +42,15 @@ from test_ent1629_primary_answer_fence import (  # noqa: E402,F401 — fixtures 
 )
 
 
-def _refusal(agent, **kw):
-    """The refused raise; asserts it left no row."""
+def _refusal(agent, status=422, **kw):
+    """The refused raise; asserts its status and that it left no row."""
     from database import db
     from services import ask_service
     before = len(db.list_operator_queue_items(agent_name=agent, limit=50))
     with pytest.raises(ask_service.AskRejected) as exc:
         _raise(agent, **kw)
     assert len(db.list_operator_queue_items(agent_name=agent, limit=50)) == before
-    assert exc.value.status_code == 422
+    assert exc.value.status_code == status
     return exc.value
 
 
@@ -158,7 +158,11 @@ class TestTheApproverStandsIn:
             detail = res.json()["detail"]
             assert (detail["code"], detail["seat"]) == ("not_addressee", "approver")
             assert "the agent's approver" in detail["message"]
+            # The refusal's own body names nobody. Who the approval waits on is no
+            # secret from this caller: the item view shows it.
             assert people["dave"] not in res.text
+            if who == "admin":
+                assert people["dave"] in routes.client.get(f"/api/operator-queue/{row['id']}").text
         routes.as_("dave")
         view = routes.client.get(f"/api/operator-queue/{row['id']}").json()["addressed"]
         assert view["can_decide"] is True and view["waiting_on_seat"] == "approver"
@@ -227,7 +231,7 @@ class TestCouldNotCheck:
         from services import assignment_provider
         owner[agent] = people["owner"]
         assignment_provider.register_provider(_Broken({"primary", "approver"}))
-        e = _refusal(agent, to=to)
+        e = _refusal(agent, 503, to=to)      # as a gate answers it; 422 is "address somebody else"
         assert (e.code, e.cause) == ("role_unavailable", "unchecked")
         assert "Try again in a few minutes" in e.message
 
@@ -237,7 +241,7 @@ class TestCouldNotCheck:
         provider = _provide(primary=[])
         provider.people_for = lambda *_: {"emails": "not a list"}
         assert assignment_provider.read_role_people(agent, "primary") == ("unreadable", None)
-        assert _refusal(agent).cause == "unchecked"
+        assert _refusal(agent, 503).cause == "unchecked"
 
     def test_an_access_check_that_fails(self, agent, people, reach):
         reach[people["alice"]] = RuntimeError("roster unreadable")
@@ -254,14 +258,14 @@ class TestCouldNotCheck:
         from services import assignment_provider
         owner[agent] = None
         assignment_provider.register_provider(_Broken({"approver"}, primary=[]))
-        assert _refusal(agent).cause == "unchecked"
+        assert _refusal(agent, 503).cause == "unchecked"
 
     def test_an_ownership_that_cannot_be_read(self, agent, people, owner, monkeypatch):
         from services import role_addressing
         owner[agent] = None
         monkeypatch.setattr(role_addressing, "operators_reason", lambda a: None)
         _provide(primary=[], approver=[people["dave"]])
-        assert _refusal(agent).cause == "unchecked"
+        assert _refusal(agent, 503).cause == "unchecked"
 
 
 class TestNoSeatsModule:

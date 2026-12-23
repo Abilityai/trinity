@@ -802,10 +802,11 @@ describe("trinity-enterprise#1007 ask_operator to a canon role", () => {
 
   for (const [status, detail] of [
     [422, { code: "role_unavailable", message: "Canon roles cannot be addressed here.", role: "role:head-of-sales" }],
+    [503, { code: "role_unavailable", message: "Try again in a few minutes.", role: "primary" }],
     [422, { code: "role_unassigned", message: "Nobody fills Head of sales.", role: "role:head-of-sales" }],
     [422, { code: "role_cannot_open_agent", message: "They cannot open self.", role: "role:head-of-sales" }],
   ] as const) {
-    it(`a ${detail.code} refusal reaches the agent with the role, never a person`, async () => {
+    it(`a ${status} ${detail.code} refusal reaches the agent with the role, never a person`, async () => {
       const fake = {
         raiseAsk: async () => { throw new ApiError(status, JSON.stringify({ detail })); },
       } as Partial<TrinityClient>;

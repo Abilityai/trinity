@@ -918,7 +918,8 @@ class CredentialAnswerRefused(Exception):
 
 class AskRejected(Exception):
     """A create the sink refused: the HTTP status and the NAMED code the caller
-    answers with (422 for a malformed ask, 429 for the caps). `extra` carries
+    answers with (422 for a malformed ask, 429 for the caps, 503 for seats that
+    could not be read). `extra` carries
     what the caller can act on — the field and its limit, the roles on offer,
     the expired ask to link. Never agent text echoed back."""
 
@@ -2879,8 +2880,14 @@ def _resolve_for_ask(agent_name: str, role: str, *, approval: bool = False) -> A
 
 def _rejected(e: Any) -> AskRejected:
     """A `RoleRefused` as the 422 the agent gets, with its `cause` carried on
-    the exception for a caller that words its own refusal (#4599)."""
-    rejected = AskRejected(422, e.code, e.message, role=e.role)
+    the exception for a caller that words its own refusal (#4599). Seats that
+    could not be read are 503, as at a gate: the same `role_unavailable` at 422
+    says no roster here answers the role, which trying again does not change
+    (abilityai/trinity-enterprise#1630)."""
+    from services import role_addressing
+
+    outage = e.code == "role_unavailable" and e.cause == role_addressing.CAUSE_UNCHECKED
+    rejected = AskRejected(503 if outage else 422, e.code, e.message, role=e.role)
     rejected.cause = e.cause
     return rejected
 

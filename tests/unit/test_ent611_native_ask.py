@@ -524,7 +524,7 @@ class TestRaiseAsk:
         # abilityai/trinity-enterprise#1630: an approval is not handed to the
         # owner on a failed read. "Try again", never "nobody".
         for to in ("primary", "approver"):
-            with _Rejected(ask.svc, 422, "role_unavailable"):
+            with _Rejected(ask.svc, 503, "role_unavailable"):
                 _raise(ask, self.AGENT, _body(f"ra-provx-{to}-approval", to=to))
 
     @pytest.mark.parametrize("over, code", [
