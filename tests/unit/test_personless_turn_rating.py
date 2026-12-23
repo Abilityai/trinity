@@ -5,8 +5,8 @@ person: a user, a schedule's creator, the signed-in Workspace or room person,
 the account a door matched, or the turn a continuation follows. A row that
 names nobody is a **visitor** only when it came in through a door visitors
 arrive by: a Slack, Telegram or WhatsApp message, a public link, a keyless MCP
-connection, a paid call or an A2A call from outside the platform
-(`VISITOR_TRIGGERS`). Every other row that names nobody, from any producer,
+connection, a paid call, an A2A call from outside the platform or a skill run
+on a shared runner agent (`VISITOR_TRIGGERS`). Every other row that names nobody, from any producer,
 including one added later, is a **shared person with nobody behind it**: no
 shell, no Gemini/Codex/OpenCode turn and no owner-tier routes, whatever the
 owner's `visitor_shell` switch says.
@@ -90,6 +90,9 @@ DOORS = [
     ("keyless-mcp", _row("mcp", source_user_email="someone@example.org")),
     ("paid-call", _row("paid")),
     ("a2a-from-outside", _row("a2a")),
+    # abilityai/trinity-enterprise#1766: a library skill run on a shared runner,
+    # which names its calling agent and nobody else.
+    ("skill-run", _row("skill_run", source_agent_name="caller-agent")),
     ("door-label-in-capitals", _row("TELEGRAM")),
 ]
 

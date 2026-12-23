@@ -22,7 +22,8 @@ the runs it started (`dependencies.acting_turn_reach`, #4173).
                       door visitors arrive by (`VISITOR_TRIGGERS`): a channel
                       (Slack, Telegram, WhatsApp), a public link, a keyless MCP
                       connection, a paid call, an A2A call from outside the
-                      platform, whose door matched no account (below)
+                      platform, a skill run on a shared runner agent, whose
+                      door matched no account (below)
   unknown  the execution does not exist, or belongs to another agent
 
 The shell (and running on Gemini/Codex, which no hook can scope) is owner tier,
@@ -259,14 +260,18 @@ _PERSON_EMAIL_CHANNELS = frozenset({PORTAL_SOURCE_CHANNEL, ROOM_SOURCE_CHANNEL})
 # `source_matched_user_id` is read only on these triggers.
 DOOR_TRIGGERS = frozenset({"slack", "telegram", "whatsapp", "public", "mcp"})
 
-# The doors visitors arrive by: the doors above, a paid call (`paid`) and an A2A
-# call from outside the platform (`a2a`, an x402 payer or an AAuth peer). A row
+# The doors visitors arrive by: the doors above, a paid call (`paid`), an A2A
+# call from outside the platform (`a2a`, an x402 payer or an AAuth peer) and a
+# skill run (`skill_run`, abilityai/trinity-enterprise#1766: the platform's own
+# dispatch of a permitted library skill onto a shared runner agent for a calling
+# agent; only that dispatch writes the label, and it matches no account). A row
 # that names nobody is a visitor's only on one of these. Every other such row (a
-# turn the agent sent while acting for someone, a wake that recorded no turn, a
-# trigger added later) is a shared person with nobody behind it: `visitor_shell`
-# is the owner's choice for the people at these doors, not for work nobody can
-# attribute.
-VISITOR_TRIGGERS = DOOR_TRIGGERS | frozenset({"paid", "a2a"})
+# turn the agent sent while acting for someone, a direct task to the runner, a
+# wake that recorded no turn, a trigger added later) is a shared person with
+# nobody behind it: `visitor_shell` is the owner's choice for the people at these
+# doors, not for work nobody can attribute.
+SKILL_RUN_TRIGGER = "skill_run"
+VISITOR_TRIGGERS = DOOR_TRIGGERS | frozenset({"paid", "a2a", SKILL_RUN_TRIGGER})
 
 
 def _user_tier(db, user_id, agent_name: str) -> str:

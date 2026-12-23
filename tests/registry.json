@@ -11034,6 +11034,17 @@
       "description": "abilityai/trinity-enterprise#1550: the run_step trigger and its tier slot. A personless run_step row rates as the owner's turn only when the registered run-step provider answers True; no provider, any other answer or a raise is a visitor. Classified in the autonomous, pull-reachable, executions-filter, analytics, canvas, skill-gate replay and caller-wake reserved sets."
     },
     {
+      "file": "unit/test_ent1766_skill_run_trigger.py",
+      "feature": "abilityai/trinity-enterprise#1766",
+      "added": "2026-12-23",
+      "categories": [
+        "security",
+        "backend",
+        "unit"
+      ],
+      "description": "abilityai/trinity-enterprise#1766: the skill_run trigger is a visitor's door. A personless skill run on the shared runner is (share, visitor, None): the shell exactly when the runner's visitor_shell switch is on, never standing work, owner-tier routes open only while the switch is on, on the rule fake and on a stored row. A skill_run row that names a person is that person's (a shared person keeps no shell, the owner or an admin is owner), a matched-account column on it rates nobody, and the direct agent row on the runner stays a shared person with nobody behind it. Classified in the autonomous, pull-reachable, executions-filter, Agent-to-agent analytics and never-memory sets."
+    },
+    {
       "file": "journeys/test_j27_declared_workflow_run_journey.py",
       "feature": "abilityai/trinity-enterprise#1550",
       "added": "2026-12-08",
