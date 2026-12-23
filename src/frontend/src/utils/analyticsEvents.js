@@ -34,6 +34,16 @@ const oneOf = (...values) => {
   return check
 }
 
+/** A closed list where any other value is sent as `other`, never dropped and never as given. */
+const oneOfOrOther = (...values) => {
+  const check = oneOf(...values, 'other')
+  check.coerce = (v) => (check(v) ? v : 'other')
+  return check
+}
+
+/** The help widget's tabs (`HelpChatWidget.vue`); `help_opened.tab` takes only these. */
+export const HELP_TABS = Object.freeze(['ask', 'bug', 'feature', 'feedback'])
+
 /** name → { property → check }. An empty object: the event carries nothing. */
 export const EVENTS = Object.freeze({
   $pageview: { screen: kinds.screen, tab: kinds.tab },
@@ -51,7 +61,7 @@ export const EVENTS = Object.freeze({
   subscription_page_opened: { from: kinds.screen },
   subscription_started: {},
   private_access_asked: {},
-  help_opened: { tab: kinds.tab },
+  help_opened: { tab: oneOfOrOther(...HELP_TABS) },
   // Workflows (operator ruling 6)
   workflow_created: {},
   workflow_run_started: {},
@@ -81,6 +91,11 @@ export const SDK_PLAIN_PROPERTIES = Object.freeze(['token', 'distinct_id'])
 /** Properties of ours put on every event (registered once at start). */
 export const SUPER_PROPERTIES = Object.freeze({ instance_id: (v) => typeof v === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(v) })
 
+/** A property's value as it is sent: a closed-or-other list maps an unknown value to `other`. */
+function shaped(check, value) {
+  return typeof check.coerce === 'function' ? check.coerce(value) : value
+}
+
 export function isListed(name) {
   return Object.prototype.hasOwnProperty.call(EVENTS, name)
 }
@@ -96,7 +111,9 @@ export function clean(name, props) {
   const out = {}
   if (props && typeof props === 'object') {
     for (const key of Object.keys(schema)) {
-      if (Object.prototype.hasOwnProperty.call(props, key) && schema[key](props[key])) out[key] = props[key]
+      if (!Object.prototype.hasOwnProperty.call(props, key)) continue
+      const value = shaped(schema[key], props[key])
+      if (schema[key](value)) out[key] = value
     }
   }
   return out
@@ -116,7 +133,7 @@ export function admit(event) {
   const props = {}
   for (const [key, value] of Object.entries(event.properties || {})) {
     if (key.startsWith('$') || SDK_PLAIN_PROPERTIES.includes(key)) props[key] = value
-    else if (Object.prototype.hasOwnProperty.call(schema, key) && schema[key](value)) props[key] = value
+    else if (Object.prototype.hasOwnProperty.call(schema, key) && schema[key](shaped(schema[key], value))) props[key] = shaped(schema[key], value)
     else if (Object.prototype.hasOwnProperty.call(SUPER_PROPERTIES, key) && SUPER_PROPERTIES[key](value)) props[key] = value
   }
   const out = { ...event, properties: props }

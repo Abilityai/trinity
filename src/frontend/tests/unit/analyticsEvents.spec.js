@@ -6,7 +6,7 @@
  * and a value of the wrong shape.
  */
 import { describe, it, expect } from 'vitest'
-import { EVENTS, SDK_EVENTS, admit, clean, isListed } from '../../src/utils/analyticsEvents'
+import { EVENTS, HELP_TABS, SDK_EVENTS, admit, clean, isListed } from '../../src/utils/analyticsEvents'
 
 const PLAN = ['$pageview', 'assistant_opened', 'assistant_message_sent', 'agent_created', 'agent_opened', 'chat_sent',
   'schedule_created', 'channel_connected', 'credential_added', 'file_opened', 'settings_opened',
@@ -53,6 +53,26 @@ describe('clean — what track() sends', () => {
     ['$pageview', { screen: '/agents/acme-secret' }],
   ])('drops a value of the wrong shape: %s %j', (name, props) => {
     expect(clean(name, props)).toEqual({})
+  })
+})
+
+describe('help_opened.tab — a closed list of the help tabs (review #7)', () => {
+  it('is exactly the help widget\'s four tabs', () => {
+    expect([...HELP_TABS]).toEqual(['ask', 'bug', 'feature', 'feedback'])
+  })
+
+  it.each(HELP_TABS)('a listed tab is sent as itself: %s', (tab) => {
+    expect(clean('help_opened', { tab })).toEqual({ tab })
+    expect(admit({ event: 'help_opened', properties: { tab } }).properties).toEqual({ tab })
+  })
+
+  it.each(['schedules', 'billing', 'acme-secret', 'Ask', '', 42, null])('any other value is sent as other: %j', (tab) => {
+    expect(clean('help_opened', { tab })).toEqual({ tab: 'other' })
+    expect(admit({ event: 'help_opened', properties: { tab } }).properties).toEqual({ tab: 'other' })
+  })
+
+  it('no tab given: nothing sent for it', () => {
+    expect(clean('help_opened', {})).toEqual({})
   })
 })
 
