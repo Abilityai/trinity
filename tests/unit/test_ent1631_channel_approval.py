@@ -192,6 +192,12 @@ def world(db_backend, monkeypatch):
     assignment_provider.clear_provider()
 
 
+def _patch_db(w, monkeypatch, name, fn):
+    """On the shared object, and removed again: another file's `setattr` leaves
+    its restored method there, which hides a patch on the class."""
+    monkeypatch.setitem(vars(w.db), name, fn)
+
+
 def _link_age(w, who, **delta):
     then = (datetime.now(timezone.utc) - timedelta(**delta)).isoformat().replace("+00:00", "Z")
     _run_sql("UPDATE telegram_chat_links SET verified_at=:t WHERE telegram_user_id=:u",
@@ -355,7 +361,7 @@ class TestCouldNotCheck:
 
         def down(*a, **k):
             raise RuntimeError("down")
-        monkeypatch.setattr(type(world.db), "get_user_by_email", down)
+        _patch_db(world, monkeypatch, "get_user_by_email", down)
         self._refused(world, item, code)
 
 
@@ -646,7 +652,7 @@ class TestTheAgentNeverSeesThem:
     def test_a_blocked_sender_gets_nothing(self, world, monkeypatch):
         item = world.ask()
         code = world.code()
-        monkeypatch.setattr(type(world.db), "is_channel_client_blocked", lambda self, *a: True)
+        _patch_db(world, monkeypatch, "is_channel_client_blocked", lambda *a: True)
         assert world.say(SEATED, f"/answer {code} 1") == []
         assert world.say(SEATED, "", caption="/approvals",
                          photo=[{"file_id": "f", "file_unique_id": "u", "width": 1, "height": 1}]) == []
@@ -694,9 +700,9 @@ class TestTheLimit:
         for _ in range(19):
             assert NO_MATCH in world.say(SEATED, "/answer AAAAAAAA 1")[0]
         reads = []
-        real = type(world.db).get_telegram_chat_link
-        monkeypatch.setattr(type(world.db), "get_telegram_chat_link",
-                            lambda self, *a: (reads.append(a), real(self, *a))[1])
+        real = world.db.get_telegram_chat_link
+        _patch_db(world, monkeypatch, "get_telegram_chat_link",
+                  lambda *a: (reads.append(a), real(*a))[1])
         reply = world.say(SEATED, f"/answer {code} 1")
         assert "Too many" in reply[0] and reads == []
         world.untouched(item)
