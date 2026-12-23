@@ -225,6 +225,7 @@ NOT_GRANT_GUARDS: Dict[str, Tuple[str, FrozenSet[str]]] = {
                 "routers/agents.py::start_agent_endpoint",
                 "routers/chat.py::chat_with_agent",
                 "routers/internal.py::execute_task_internal",
+                "routers/internal.py::internal_agent_restart",
                 "routers/internal.py::internal_task_result",
                 "routers/mcp_auth.py::inline_chat",
                 "routers/paid.py::paid_chat",

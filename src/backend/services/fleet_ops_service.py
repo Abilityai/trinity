@@ -8,6 +8,7 @@ moved here so the router holds routes and auth gates and nothing else
 #2389): the gate stays in the router precisely so the #2389 fence-vs-gate
 scans keep reading live handler source.
 """
+import asyncio
 import os
 import logging
 import concurrent.futures
@@ -205,12 +206,12 @@ async def restart_agent_for_operator(agent_name: str, request: Request) -> dict:
     every other surface projects it (#2991). A failure after the stop leaves the
     agent stopped, so it is audited too.
     """
-    owner = db.get_agent_owner(agent_name)
+    owner = await asyncio.to_thread(db.get_agent_owner, agent_name)
     if not owner:
         raise HTTPException(status_code=404, detail="Agent not found")
     if owner.get("is_system"):
         raise HTTPException(status_code=409, detail="The system agent cannot be restarted here")
-    if (db.get_agent_ephemeral_info(agent_name) or {}).get("is_ephemeral"):
+    if (await asyncio.to_thread(db.get_agent_ephemeral_info, agent_name) or {}).get("is_ephemeral"):
         raise HTTPException(status_code=409, detail="An ephemeral agent cannot be restarted")
 
     details = {"result": "failed"}
