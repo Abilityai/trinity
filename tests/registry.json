@@ -12775,6 +12775,17 @@
       "description": "abilityai/trinity-enterprise#1844: an agent's key narrowed by the tier rule reads back, by id, a run its own agent dispatched with that same key (row names the agent AND carries the key's id). Through the real /task and fan-out writers in a member's and a delegated turn: detail, log, stream and the fan-out batch open, the batch only for legs carrying both; the lists do not change. Stays closed: another agent's dispatch, a dispatch with no source agent, a row naming the agent with another key or none, a reused agent name, a replaced key and a rename (the stated limits), any read while a shared person's turn runs, and a turn header naming another person's finished turn. Decided before the row; only the by-id readers call it."
     },
     {
+      "file": "unit/test_5383_opencode_concurrent_runs.py",
+      "feature": "abilityai/trinity#5383",
+      "added": "2026-12-22",
+      "categories": [
+        "agent-runtime",
+        "opencode",
+        "unit"
+      ],
+      "description": "Two runs at once on an OpenCode agent do not kill each other. The `opencode --version` availability probe (driven through a fake `opencode` on PATH, a real child process) is on the sweep allowlist while it runs and dropped after, is not spawned again once the CLI answered, is asked again after a failure, and a probe killed by SIGKILL is not reported as a missing CLI while a missing or failing CLI still is. A drain sweep that starts while a run is between Popen and its registry entry waits under the spawn guard and keeps the new run's pid. The allowlist keeps a reparented member of an in-flight run's process group and never expands the sweeper's own group. The real-binary half (two concurrent headless turns in one home, both finish, no stall retry) is in test_ent1387_opencode_real_binary.py."
+    },
+    {
       "file": "unit/test_ent1631_channel_approval.py",
       "feature": "trinity-enterprise#1631",
       "added": "2026-12-23",
