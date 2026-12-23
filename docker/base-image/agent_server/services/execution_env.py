@@ -200,6 +200,13 @@ RUNTIME_PROTECTED_KEY_PREFIXES = {
 # The `.env` names a protected family keeps, per runtime: the OpenCode
 # settings the platform documents for an agent's `.env`. Exact names, plus
 # `OPENCODE_PROVIDER_<ID>_<FIELD>` patterns.
+#
+# None of them is an address. A provider's address and its driver
+# (`OPENCODE_PROVIDER_<ID>_BASE_URL` / `_NPM`, `OPENCODE_OLLAMA_BASE_URL`)
+# decide where the agent's model calls go and with which key, so they are
+# refused like the rest of the family (trinity-enterprise#1385): one written by
+# the agent would send its next turn to a host of its choosing. A value in the
+# container environment still applies, as for every protected name.
 _OPENCODE_PROVIDER_ID = r"[A-Za-z0-9][A-Za-z0-9._-]*"
 _OPENCODE_ENV_ALLOW_NAMES = frozenset({
     "OPENCODE_OLLAMA_MODELS", "OPENCODE_STALL_TIMEOUT_SEC", "OPENCODE_STALL_RETRIES",
@@ -207,19 +214,8 @@ _OPENCODE_ENV_ALLOW_NAMES = frozenset({
 _OPENCODE_ENV_ALLOW_PATTERNS = (
     re.compile(rf"OPENCODE_PROVIDER_{_OPENCODE_PROVIDER_ID}_(?:API_KEY|MODELS|IMAGES|CONTEXT)"),
 )
-# A per-agent provider ADDRESS (where the agent's model calls go). Kept
-# settable from `.env` until the owner's choice is recorded where the agent
-# cannot write it; removing these two entries refuses them like the rest of
-# the family.
-_OPENCODE_ENV_ALLOW_ROUTING_NAMES = frozenset({"OPENCODE_OLLAMA_BASE_URL"})
-_OPENCODE_ENV_ALLOW_ROUTING_PATTERNS = (
-    re.compile(rf"OPENCODE_PROVIDER_{_OPENCODE_PROVIDER_ID}_(?:BASE_URL|NPM)"),
-)
 RUNTIME_ENV_ALLOW = {
-    "opencode": (
-        _OPENCODE_ENV_ALLOW_NAMES | _OPENCODE_ENV_ALLOW_ROUTING_NAMES,
-        _OPENCODE_ENV_ALLOW_PATTERNS + _OPENCODE_ENV_ALLOW_ROUTING_PATTERNS,
-    ),
+    "opencode": (_OPENCODE_ENV_ALLOW_NAMES, _OPENCODE_ENV_ALLOW_PATTERNS),
 }
 
 # trinity-enterprise#1093: Claude Code's vendor-traffic opt-out, held at "1" by
