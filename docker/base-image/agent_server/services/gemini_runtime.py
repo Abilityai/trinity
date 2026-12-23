@@ -38,7 +38,7 @@ from .gemini_cli_args import (
 )
 from .headless_executor import _valid_session_id
 from .process_registry import get_process_registry
-from . import turn_scope
+from . import tool_allowlist, turn_scope
 from .runtime_adapter import AgentRuntime, RuntimeCapabilities
 
 logger = logging.getLogger(__name__)
@@ -964,6 +964,9 @@ class GeminiRuntime(AgentRuntime):
                 status_code=503,
                 detail="Gemini CLI is not available in this container"
             )
+        # trinity-enterprise#1396: no switch here holds a headless run to a list
+        # of tools, so a run that may use only some is refused, never run wider.
+        tool_allowlist.refuse_if_listed(allowed_tools, "Gemini CLI")
         # ent#926: no hook scopes a shared person's turn here, so none runs.
         await turn_scope.require_owner_tier("Gemini CLI", execution_id)
 

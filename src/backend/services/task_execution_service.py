@@ -58,6 +58,7 @@ from services import peer_skill_policy, skill_gate_service
 from services import model_source_provider  # ent#1597
 from services.model_catalog import InvalidModelError  # ent#1597
 from services import script_playbook_service  # #1512
+from services import allowed_tools_policy  # ent#1396
 from services.skill_gate_errors import SkillApprovalRequired, SkillGateError
 from services.platform_audit_service import AuditEventType, platform_audit_service
 # #2048: stdlib-only leaf by construction, so this cannot cycle back through the
@@ -2233,7 +2234,9 @@ class TaskExecutionService:
             payload = {
                 "message": message,
                 "model": model,
-                "allowed_tools": allowed_tools,
+                # trinity-enterprise#1396: sent only while the instance applies
+                # the list (one switch, `allowed_tools_policy`).
+                "allowed_tools": allowed_tools_policy.for_agent(allowed_tools),
                 "system_prompt": effective_system_prompt,
                 "timeout_seconds": timeout_seconds,
                 "execution_id": execution_id,

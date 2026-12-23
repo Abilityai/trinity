@@ -354,6 +354,31 @@ This is on top of the top-level `scripts` folder, which the policy holds by name
 | Hold, Files routes | `agent_server/routers/files.py::_refuse_run_folder` | Share and key tiers: 403 `run_folder` on PUT, mkdir and DELETE, after the `scripts` check in the same function; see `file-browser.md`. |
 | Show | `agent_service/files._listed_run_folders` → `_project_tree(..., runs)` | The Files tab's marks, from the agent server's list answer (patterns included; the folder of a listed file a name pattern holds is added by the agent server). No `restricted_rule`: the tab shows the share sentence, and `run_hold.message` after it when the whole home is held. |
 
+## A run's allow list (`allowed_tools`, trinity-enterprise#1396)
+
+An allow list is the other direction from `disallowed_tools`: the tools a run may use and no others. It is set per run, never per agent: a schedule, loop, reminder or fan-out an owner narrowed, a frozen skill-gate approval, and every Slack, Telegram and WhatsApp turn (`channel_allowed_tools`, plus `Read` for a file and the voice-reply tool, `architecture/integrations.md`).
+
+```
+caller (schedule / loop / channel router / ...)  allowed_tools=[...]
+  └─ TaskExecutionService.execute_task  ─┐
+  └─ pull claim (_build_claim_response) ─┴─ allowed_tools_policy.for_agent(list)
+                                              allowed_tools_enforcement = off (default) → None (not sent)
+                                                                        = on            → list
+agent server
+  ├─ Claude Code  headless_executor._setup_headless_command → tool_allowlist.apply_to_claude
+  │                 --tools <built-ins on the list>                 (built-ins: not offered)
+  │                 --settings {..., hooks.PreToolUse[*] deny-off-list, disableAllHooks:false}
+  ├─ Codex        execute_headless → tool_allowlist.refuse_if_listed → 403 turn_refused
+  ├─ Gemini CLI   execute_headless → tool_allowlist.refuse_if_listed → 403 turn_refused
+  └─ OpenCode     logged and dropped (not applied yet)
+```
+
+- **Why not `--allowedTools`.** Every headless Claude turn runs with `--dangerously-skip-permissions`; under it `--allowedTools` only pre-approves, so a tool off the list ran. `--tools` removes built-ins, and leaves every MCP tool in place, so MCP tools are held by the hook.
+- **The hook** runs as `/usr/bin/env -i /usr/local/bin/python3 -I -S -c <program> <list as JSON>`: no environment, no site, code in its own arguments. It denies a tool the list does not give and anything it cannot read. A `disableAllHooks: true` in the agent's own user or local settings switched a command-line hook off; `disableAllHooks: false` in the same `--settings` holds it on (the command line ranks above those files). An agent-written hook answering "allow" does not lift a deny.
+- **Entries.** `Read` (a built-in), `mcp__trinity` or `mcp__trinity__*` (a whole server), `mcp__trinity__send_voice_reply` (one tool). `Bash(git *)` grants `Bash`. An empty list is no list; a list of only blank entries gives no tool.
+- **Default off.** With the switch off the list is not sent, which is what ran before (no runtime applied it). How existing agents move over before it is turned on is an open product decision; nothing else reads the setting.
+- **Tests:** `tests/unit/test_ent1396_allowed_tools_enforced.py` (the argv, the hook executed on each tool, Codex and Gemini refusals, the switch, both doors, the router's two additions); the off-cases on each door in `test_2328_per_task_max_turns_wire.py` and `test_2317_pull_envelope_parity.py`.
+
 ## Agent-Side Enforcement (`docker/base-image/`)
 
 This is where guardrails actually *bite*. All hooks are root-owned in `/opt/trinity/hooks/` and registered in root-owned `/etc/claude-code/managed-settings.json` (ent#345) — the agent cannot deregister them without `sudo` (the file is also in `path_deny`).

@@ -78,6 +78,15 @@ def _restore_sys_modules():
                 sys.modules[name] = value
 
 
+@pytest.fixture(autouse=True)
+def _allowed_tools_applied(monkeypatch):
+    """trinity-enterprise#1396: an allow list reaches the agent only while the
+    instance applies it (`allowed_tools_policy`). These tests are about how the
+    list travels, so it is on here; the default (off) is pinned in
+    test_ent1396_allowed_tools_enforced.py and below."""
+    monkeypatch.setattr("services.allowed_tools_policy.enforcement_on", lambda: True)
+
+
 def _import_backend_modules():
     """Import (and cache) every backend module this file drives, BEFORE any
     stub is installed — see the note above. Returns the two entry points."""
@@ -459,3 +468,17 @@ class TestClaimEnvelopeShape:
         assert payload["session_id"] is None
         # Only the (None) composed system_prompt — no null model/tools/turn cap.
         assert set(payload["task_overrides"]) == {"system_prompt"}
+
+
+class TestAllowListSwitch:
+    def test_switched_off_the_envelope_carries_no_allow_list(self, enqueued_metadata, monkeypatch):
+        """trinity-enterprise#1396: with the switch at its default the pulled
+        turn gets no list, as the pushed one does; every other setting still
+        travels."""
+        import services.allowed_tools_policy as policy
+
+        monkeypatch.setattr(policy, "enforcement_on", lambda: False)
+        overrides = _claim_payload(enqueued_metadata)["task_overrides"]
+        assert "allowed_tools" not in overrides
+        assert overrides["model"] == "opus"
+        assert overrides["max_turns"] == 7

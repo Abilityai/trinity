@@ -66,7 +66,7 @@ from .agents_md_mirror import refresh_agents_md
 from .execution_env import build_execution_env, strip_protected_env_lines
 from .process_registry import get_process_registry
 from .runtime_adapter import AgentRuntime, RuntimeCapabilities
-from . import turn_scope
+from . import tool_allowlist, turn_scope
 from .subprocess_lifecycle import (
     _capture_pgid,
     _drain_bounded,
@@ -1631,6 +1631,9 @@ class CodexRuntime(AgentRuntime):
                 status_code=503,
                 detail="Codex CLI is not available in this container",
             )
+        # trinity-enterprise#1396: no switch here holds a headless run to a list
+        # of tools, so a run that may use only some is refused, never run wider.
+        tool_allowlist.refuse_if_listed(allowed_tools, "Codex")
         # ent#926: no hook scopes a shared person's turn here, so none runs.
         await turn_scope.require_owner_tier("Codex", execution_id)
         if images:

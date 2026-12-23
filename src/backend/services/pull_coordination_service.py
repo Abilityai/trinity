@@ -494,6 +494,16 @@ def _build_claim_response(row: Dict[str, Any], cap: Optional[int] = None) -> Dic
     nested = meta.get("task_overrides")
     if isinstance(nested, dict):
         overrides.update({k: v for k, v in nested.items() if v is not None})
+    # trinity-enterprise#1396: the allow list reaches the agent only while the
+    # instance applies it (one switch, `allowed_tools_policy`), as on push.
+    if "allowed_tools" in overrides:
+        from services import allowed_tools_policy
+
+        applied = allowed_tools_policy.for_agent(overrides["allowed_tools"])
+        if applied is None:
+            overrides.pop("allowed_tools")
+        else:
+            overrides["allowed_tools"] = applied
     if cap is not None:
         limit, shortened_from = _turn_limit(overrides.get("timeout_seconds"), cap)
         overrides["timeout_seconds"] = limit
