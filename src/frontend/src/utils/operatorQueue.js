@@ -510,6 +510,13 @@ export function queueEnding(item) {
   }
 }
 
+/** Who ended an ask, and the channel they answered from when the server names
+ *  one: "by op@…", "by op@… via Telegram", or '' when nobody is known. */
+export function queueEndingBy(ending) {
+  if (!ending) return ''
+  return [ending.who && `by ${ending.who}`, ending.through && `via ${ending.through}`].filter(Boolean).join(' ')
+}
+
 /** The ending in words: "Cancelled by op@…", "Answered by you",
  *  "Ended by the platform — the condition cleared", "Expired — nobody answered
  *  in time" ("nobody acted on it" for an alert; "…; whether the action went
@@ -524,8 +531,7 @@ export function queueEndingText(ending) {
   if (ending.who === 'the platform') {
     return ending.reason ? `Ended by the platform — ${ending.reason}` : 'Ended by the platform'
   }
-  const base = ending.who ? `${ending.label} by ${ending.who}` : ending.label
-  return ending.through ? `${base} via ${ending.through}` : base
+  return [ending.label, queueEndingBy(ending)].filter(Boolean).join(' ')
 }
 
 /** #3247 — a Workspace ask's ending in words. On a Workspace ask `replaced_by`

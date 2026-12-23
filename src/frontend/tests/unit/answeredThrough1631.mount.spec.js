@@ -8,12 +8,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { reactive } from 'vue'
 
-const store = reactive({ selectedItem: null, selectedItemId: null })
+const store = reactive({ selectedItem: null, selectedItemId: null, items: [] })
 
 vi.mock('@/stores/operatorQueue', () => ({ useOperatorQueueStore: () => store }))
 vi.mock('@/stores/agents', () => ({ useAgentsStore: () => ({ agents: [], agentRefForSlug: (name) => ({ name }) }) }))
 
 import QueueItemDetail from '@/components/operator/QueueItemDetail.vue'
+import ResolvedCard from '@/components/operator/ResolvedCard.vue'
 import { queueEnding, queueEndingText, workspaceOwnAnswer } from '@/utils/operatorQueue'
 
 const answered = (over = {}) => ({
@@ -30,8 +31,21 @@ function detail(item) {
   return mount(QueueItemDetail).text().replace(/\s+/g, ' ')
 }
 
+// The card the Operations page renders in its Resolved list.
+const resolvedMeta = (item) => mount(ResolvedCard, { props: { item }, global: { stubs: { AgentAvatar: true } } })
+  .find('[data-testid="queue-ending-when"]').text()
+
 describe('the door an answer came through', () => {
   beforeEach(() => { store.selectedItem = null })
+
+  it('is on the Resolved card the Operations page shows', () => {
+    expect(resolvedMeta(answered({ answered_through: 'Telegram' })))
+      .toMatch(/^by user@example\.com via Telegram · \S/)
+  })
+
+  it('leaves the Resolved card as it was for every other answer', () => {
+    expect(resolvedMeta(answered({ answered_through: null }))).toMatch(/^by user@example\.com · \S/)
+  })
 
   it('is on the detail panel when the server names one', () => {
     expect(detail(answered({ answered_through: 'Telegram' }))).toContain('by user@example.com via Telegram ·')

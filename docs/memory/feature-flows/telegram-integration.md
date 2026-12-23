@@ -1159,10 +1159,10 @@ telegram_webhook._process_update            secret header (constant time), dedup
 - **Refusals** are sentences in `channel_approval_service`; none writes anything. `None` from a seat, reach or account lookup is "try again".
 - **A failure in the sink** is looked up before the reply: the row holds this person's answer (reported as recorded, receipt sent) or the reply says it could not confirm.
 - **Elsewhere**: a command in a file's caption is answered "send it as text"; an untagged one in a mention-mode group is dropped and not kept as context (`_approval_command_elsewhere`).
-- **The label**: `db/operator_queue.py::ANSWER_DOOR_LABELS` turns `answered_via` into `answered_through` ("Telegram"); the raw door name stays in the row and the audit log. Shown by `utils/operatorQueue.js::queueEndingText` / `workspaceOwnAnswer` and `QueueItemDetail.vue`.
+- **The label**: `db/operator_queue.py::ANSWER_DOOR_LABELS` turns `answered_via` into `answered_through` ("Telegram"); the raw door name stays in the row and the audit log. Shown in the Operations page's Resolved list (`ResolvedCard.vue`, through `utils/operatorQueue.js::queueEndingBy`), in `/m` Recently ended (`queueEndingText`) and on the Workspace card (`workspaceOwnAnswer`).
 - **Limits**: Telegram private chats only; the 30-day link; no message when an approval starts to wait; the approved action's result is not posted to the chat.
 
-**Tests**: `tests/unit/test_ent1631_channel_approval.py` (real webhook, adapter, sink and rows), `src/frontend/tests/unit/answeredThrough1631.mount.spec.js`.
+**Tests**: `tests/unit/test_ent1631_channel_approval.py` (real webhook, adapter, sink and rows), `src/frontend/tests/unit/answeredThrough1631.mount.spec.js`, `src/frontend/tests/unit/mobileAdminRecentlyEnded.spec.js`, `tests/unit/test_1402_prompt_contract.py` (the prompt's rule).
 
 ## Related Flows
 - [channel-completion-report.md](channel-completion-report.md) — Delegated/background terminals report into the originating chat (ent#224/ent#265)
