@@ -104,6 +104,18 @@ def test_a_definition_and_a_call_are_trimmed_alike(world, named, called):
     assert bodies[-1]["subagent"] == "finance"
 
 
+@pytest.mark.parametrize("code", [c for c in _TRIMMED if c != 0xFEFF] + [0x85], ids=_ids)
+def test_a_subagent_is_found_whatever_white_space_its_name_is_written_with(tmp_path, code):
+    """The CLI drops all white space when it matches a subagent, one character
+    more than it trims."""
+    path = tmp_path / ".claude" / "agents" / "helper.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("---\nname: finance-helper\nskills: [pay-invoice]\n---\nbody\n")
+    plain = hook.find_subagent("finance-helper", str(tmp_path), str(tmp_path))
+    assert plain and plain[0]
+    assert hook.find_subagent(f"finance{chr(code)}helper", str(tmp_path), str(tmp_path)) == plain
+
+
 def test_a_skills_own_name_is_trimmed_like_the_call(world):
     world.skill("pay-invoice", 'name: "settle\ufeff"\ndescription: d')
     assert "pay-invoice" in _asked(world, H.skill_payload("settle"))[-1]["names"]

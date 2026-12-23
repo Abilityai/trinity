@@ -217,6 +217,18 @@ def test_a_search_root_is_judged_as_the_cli_reads_it(hook, monkeypatch, tmp_path
     assert (code, asked) == (0, [])
 
 
+_TRIMMED = [0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0xA0, 0x1680, *range(0x2000, 0x200B),
+            0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF]
+
+
+@pytest.mark.parametrize("code", _TRIMMED, ids=lambda code: "character")
+def test_every_character_the_cli_trims_is_trimmed_from_a_search_root(hook, monkeypatch, tmp_path, code):
+    home = _tmp_home(hook, monkeypatch, tmp_path)
+    edge = f"\ufeff{chr(code)}\ufeff"           # Python's own strip() stops at the outer two
+    for path in (f"{edge}{home}", f"{home}{edge}", edge):
+        assert run(hook, monkeypatch, "Grep", {"pattern": "x", "path": path})[0] == 2, ascii(path)
+
+
 def test_a_relative_search_root_is_judged_where_the_session_works(hook, monkeypatch, tmp_path):
     home = _tmp_home(hook, monkeypatch, tmp_path)
     (home / "workspace" / "src" / ".env").write_text("SECRET=1")
