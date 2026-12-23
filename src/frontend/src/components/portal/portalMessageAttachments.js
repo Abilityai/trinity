@@ -49,7 +49,7 @@ export function isImageAttachment(a) {
   return previewKind({ filename: a.filename, mime_type: a.mime_type || a.file?.type }) === 'image'
 }
 
-// One object URL per (agent, filename), for the life of the tab. The upload
+// One object URL per (agent, filename), for as long as one person reads. The upload
 // read route is rate-limited per person (20/min, 100/h), so a thread that
 // re-renders, or that is opened twice, must not fetch the same picture again.
 const thumbs = new Map()
@@ -73,9 +73,22 @@ export function thumbnailUrl(agent, attachment, fetchBlob) {
         .then(() => fetchBlob(agent, attachment.filename))
         .then((b) => URL.createObjectURL(b))
     thumbs.set(k, p)
-    p.catch(() => thumbs.delete(k))
+    // Only its own entry: a read that fails after `forgetThumbnails` must not
+    // drop the next person's.
+    p.catch(() => { if (thumbs.get(k) === p) thumbs.delete(k) })
   }
   return thumbs.get(k)
+}
+
+/**
+ * The person reading may have changed (`clientPortal.dropPersonViews`): the key
+ * names no person, so the next one's file of the same name would show this one's
+ * picture (trinity-enterprise#1621). Each URL is released too, also one whose
+ * read is still in flight.
+ */
+export function forgetThumbnails() {
+  for (const p of thumbs.values()) p.then((url) => URL.revokeObjectURL(url), () => {})
+  thumbs.clear()
 }
 
 /** Test seam: forget every cached thumbnail. */

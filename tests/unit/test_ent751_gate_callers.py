@@ -1112,8 +1112,9 @@ def test_the_streaming_turn_forwards_the_proven_person(streaming, monkeypatch, f
 
     monkeypatch.setattr(svc, "portal_chat", _fake_chat)
     asyncio.run(_drain_turn(svc.start_portal_turn(AGENT, "hi", _P_EMAIL, _P_SESSION,
-                                                  gate_is_person=flag)))
+                                                  gate_is_person=flag, gate_username="olga")))
     assert seen[0]["gate_is_person"] is flag
+    assert seen[0]["gate_username"] == "olga"
 
 
 def _principal(is_person):

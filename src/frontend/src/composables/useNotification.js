@@ -36,7 +36,9 @@ export function useNotification() {
     // immediately.
     clearTimer()
     notification.value = { message, type }
-    if (type === 'error') return // persists until dismissed (principle 18)
+    // Errors persist until dismissed (principle 18). So does a warning: it
+    // carries something to act on (#5118).
+    if (type === 'error' || type === 'warning') return
     timer = setTimeout(() => {
       notification.value = null
       timer = null

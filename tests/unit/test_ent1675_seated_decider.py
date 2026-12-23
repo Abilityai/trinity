@@ -144,6 +144,20 @@ def _put_to(item, to_role, *people):
     return db.get_operator_queue_item(item["id"])
 
 
+def _unstamped(item):
+    """The stored approval as one raised before a seat's stamp existed: a
+    primary approval without it stays open to anyone with access to the agent
+    (abilityai/trinity-enterprise#1629)."""
+    from services.operator_queue_service import _WORKSPACE_DECIDER_SEAT_KEY
+
+    context = item.get("context")
+    context = dict(json.loads(context) if isinstance(context, str) else (context or {}))
+    assert context.pop(_WORKSPACE_DECIDER_SEAT_KEY, None) is not None
+    _hrun("UPDATE operator_queue SET context = :c WHERE id = :i", c=json.dumps(context),
+          i=item["id"])
+    return db.get_operator_queue_item(item["id"])
+
+
 def _discussed(world, item, who):
     """The card was discussed in `who`'s Workspace discussion chat first."""
     from client_portal import db as pdb
@@ -509,20 +523,34 @@ def test_an_answer_with_no_account_at_the_workspace_door_runs_nothing(world, wir
     _not_their_run(world, item, woken)
 
 
-def test_a_person_seated_only_after_answering_a_card_not_put_to_them_runs_nothing(world, wired, seats):
+@pytest.mark.parametrize("stamped", [True, False], ids=["seat_addressed", "raised_before_the_stamp"])
+def test_a_person_seated_only_after_answering_a_card_not_put_to_them_runs_nothing(
+        world, wired, seats, stamped):
     """The card went to the primary; another operator answered it, and was made
-    the primary before the run started."""
+    the primary before the run started. A primary approval a seat addressed is
+    answered only by the person it waits on (abilityai/trinity-enterprise#1629),
+    so that answer is refused; one raised before the seat's stamp takes it and
+    runs nothing."""
+    from services.ask_service import AskNotAddressee
+
     seats.seat(MATE, "primary")
     _, item = _raise_to(wired, world, _turn(world, OWNER, trigger="schedule", source_user_id=None),
                         "primary")
     assert _people(item) == [EMAIL[MATE]]
+    if not stamped:
+        item = _unstamped(item)
     wired.state.container = "stopped"
-    _answer(wired, item, _person(world, DECIDER))
+    if stamped:
+        with pytest.raises(AskNotAddressee):
+            _answer(wired, item, _person(world, DECIDER))
+        assert db.get_operator_queue_item(item["id"])["status"] == "pending"
+    else:
+        _answer(wired, item, _person(world, DECIDER))
     seats.unseat(MATE)
     seats.seat(DECIDER, "primary")
     wired.state.container = "running"
     _redispatch(wired, world)
-    _not_their_run(world, item, wired.rows[-1])
+    _not_their_run(world, item, wired.rows[-1] if wired.rows else None)
 
 
 @pytest.mark.parametrize("change", ["seat_removed", "switch_off", "blocked", "not_shared", "role_moved"])
@@ -830,11 +858,32 @@ def test_a_decider_without_reach_on_an_agent_answers_do_not_wake_is_told_that(wo
         "code": "no_wake", "reach": "none"}
 
 
-def test_the_receipt_promises_an_admins_yes_when_the_owner_cannot_answer(world, wired, seats):
-    """An ask not fenced to its addressees may be answered by an admin too."""
+def test_the_receipt_promises_an_admins_yes_when_the_owner_cannot_answer(
+        world, wired, seats, monkeypatch):
+    """An ask not fenced to its addressees may be answered by an admin too: on
+    an install that assigns no seats, the primary is the owner and nothing
+    fences the approval."""
+    from services import assignment_provider as AP
+
+    monkeypatch.setattr(AP, "_provider", None)
     _hrun("UPDATE users SET suspended_at = '2026-01-01T00:00:00Z' WHERE username = :u", u=OWNER)
-    receipt, _ = _raise_to(wired, world, _turn(world))
+    receipt, item = _raise_to(wired, world, _turn(world))
+    assert _people(item) == [EMAIL[OWNER]]
     assert (receipt["approval_run"], receipt["approval_run_reason"]) == ("approver", None)
+
+
+def test_the_receipt_promises_no_admins_yes_when_the_owner_it_waits_on_cannot_answer(
+        world, wired, seats):
+    """Where seats are assigned and nobody fills primary, the owner stands in
+    and only the owner may answer the approval (abilityai/trinity-enterprise#1629):
+    an admin cannot, so an owner who cannot answer leaves no yes that runs it."""
+    from services import approver_run_service as ars
+
+    _hrun("UPDATE users SET suspended_at = '2026-01-01T00:00:00Z' WHERE username = :u", u=OWNER)
+    receipt, item = _raise_to(wired, world, _turn(world))
+    assert _people(item) == [EMAIL[OWNER]]
+    assert (receipt["approval_run"], receipt["approval_run_reason"]) == (
+        ars.LIMITED, ars.ANSWERER_WITHOUT_ACCESS)
 
 
 def _statements(fn):
@@ -858,10 +907,16 @@ def _statements(fn):
 def test_a_page_of_cards_costs_a_seated_decider_no_more_per_card_than_the_owner(
         world, wired, seats, monkeypatch):
     """The seated check is memoised per (agent, viewer, role): ten cards ask the
-    seat provider as often as one (the #4671/#4672 class)."""
+    seat provider as often as one (the #4671/#4672 class). Each viewer reads
+    cards put to them: a primary approval a seat addressed is answered only by
+    the person it waits on (abilityai/trinity-enterprise#1629), so the owner's
+    are the cards raised while nobody filled primary and the owner stood in."""
     from services import approver_run_service as ars
     from utils import request_memo
 
+    owner_items = [_raise_to(wired, world, _turn(world), "primary",
+                             proposal={"action": f"check {i}"})[1] for i in range(10)]
+    assert all(_people(item) == [EMAIL[OWNER]] for item in owner_items)
     seats.seat(DECIDER, "primary")
     calls = []
     seat_reach, people_for = seats.seat_reach, seats.people_for
@@ -873,10 +928,11 @@ def test_a_page_of_cards_costs_a_seated_decider_no_more_per_card_than_the_owner(
 
     def page(who, n):
         user = _person(world, who)
+        cards = owner_items if who == OWNER else items
 
         def go():
             with request_memo.scope():
-                for item in items[:n]:
+                for item in cards[:n]:
                     assert ars.card_notice(item, viewer_id=user.id, viewer_email=user.email)
 
         return _statements(go)
