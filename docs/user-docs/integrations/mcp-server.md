@@ -143,6 +143,8 @@ An owner can publish an agent as its own first-class MCP tool. Under the agent's
 - The tool behaves exactly like `chat_with_agent` with the agent name pre-filled, including idempotency and timeout handling.
 - Exposure publishes the *tool*, not access: callers still need ownership or a share to actually chat with the agent.
 - While exposure is on, the same panel shows **Connect an external client**: **Copy connection config** mints (or reuses) a connector-scoped key for this agent and copies a ready-to-paste `.mcp.json`. An existing key is never shown again — **Regenerate & copy** embeds a fresh one.
+- **Whoever holds the connection key is a visitor.** The key is one shared secret, so Trinity cannot tell who is using it and never treats its holder as you, even when you minted it. A conversation through the key gets answers. It runs commands only while the agent's **Channel and public visitors may run commands** switch is on (off for new agents), it never sets up schedules, loops, reminders, events or event subscriptions, and it never opens the files only the owner may open. A Gemini, Codex or OpenCode agent answers it only while that switch is on. To work with the agent with your own access, connect as yourself: with your own MCP API key, or by signing in from your MCP client. See [Agent Guardrails](../agents/agent-guardrails.md#visitors-and-the-shell).
+- Each `ask` through a connector key starts a fresh conversation. To keep one conversation across several steps, connect as yourself.
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
