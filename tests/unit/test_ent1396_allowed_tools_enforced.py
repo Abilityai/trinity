@@ -281,6 +281,8 @@ async def test_a_channel_turn_with_a_file_and_voice_keeps_read_and_the_voice_too
     monkeypatch.setattr(mr, "build_public_channel_caller_prompt", lambda *a, **kw: None)
     monkeypatch.setattr(mr, "build_voice_capability_prompt", lambda *a, **kw: "voice on")
     monkeypatch.setattr(mr.db, "get_public_channel_model", lambda agent: None)
+    # The default channel list, whatever another test left in the settings db.
+    monkeypatch.setattr(mr.settings_service, "get_setting", lambda key, default=None: default)
     channel = MagicMock()
     channel.get_source_identifier.return_value = "telegram:9001:424242"
     channel.send_response = AsyncMock()

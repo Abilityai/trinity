@@ -92,6 +92,10 @@ def _import_backend_modules():
     stub is installed — see the note above. Returns the two entry points."""
     from models import ParallelTaskRequest                       # noqa: F401
     from services import pull_coordination_service               # noqa: F401
+    # Imported here too: a path these tests drive imports it lazily, and a first
+    # import under the stub below binds its `db` to the fake for every later
+    # test file in the process.
+    from services import settings_service, skill_gate_service   # noqa: F401
     from services.backlog_service import BacklogService
 
     return ParallelTaskRequest, BacklogService
