@@ -369,6 +369,21 @@ class TestAnApprovalAlreadyWaiting:
         assert _move(agent)["readdressed"] == 1
         assert _stamp(real_db.get_operator_queue_item(uid)) == "owner"
 
+    def test_a_removed_approver_stops_deciding_what_they_stood_in_for(self, routes, agent, people,
+                                                                      owner):
+        owner[agent] = None
+        provider = _seat(people, primary=[])
+        uid = _raise(agent)["id"]
+        provider.kinds["approver"] = []
+        assert _move(agent)["readdressed"] == 1
+        routes.as_("dave")
+        assert routes.respond(uid).status_code == 403
+        assert _people_of(routes.db.get_operator_queue_item(uid)) == []
+        provider.kinds["approver"] = [people["eve"]]
+        assert _move(agent)["readdressed"] == 1
+        routes.as_("eve")
+        _answered(routes, routes.respond(uid), uid)
+
     def test_an_admin_re_addressing_it_is_told_what_it_waits_for(self, routes, agent, people, owner):
         owner[agent] = None
         provider = _seat(people)
@@ -383,6 +398,37 @@ class TestAnApprovalAlreadyWaiting:
         assert detail["code"] == "audience_unchanged"
         assert "waits for nobody until a primary person is assigned" in detail["message"]
         assert "instance admin" not in detail["message"]
+
+
+class TestAnOwnerWhoCouldNotBeRead:
+    """A failed read of the owner's account is "try again", not "no email"."""
+
+    @pytest.mark.parametrize("second", ["fails too", "answers"])
+    def test_it_never_hands_the_decision_to_the_approver(self, monkeypatch, second):
+        from services import assignment_provider, role_addressing as ra
+        reads = []
+
+        def user(_username):
+            reads.append(1)
+            if len(reads) == 1 or second == "fails too":
+                raise RuntimeError("database down")
+            return {"email": "owner@example.com"}
+        monkeypatch.setattr(ra.db, "get_agent_owner", lambda _a: {"owner_username": "o"})
+        monkeypatch.setattr(ra.db, "get_user_by_username", user)
+        monkeypatch.setattr(assignment_provider, "read_role_people",
+                            lambda *_: (assignment_provider.SEATS_ANSWERED, ["dave@example.com"]))
+        with pytest.raises(ra.RoleRefused) as exc:
+            ra.stand_in("a", reach=lambda _a, who: {p: True for p in who})
+        assert exc.value.cause == ra.CAUSE_UNCHECKED
+
+    def test_an_owner_with_no_email_is_passed_over(self, monkeypatch):
+        from services import assignment_provider, role_addressing as ra
+        monkeypatch.setattr(ra.db, "get_agent_owner", lambda _a: {"owner_username": "o"})
+        monkeypatch.setattr(ra.db, "get_user_by_username", lambda _u: {"email": None})
+        monkeypatch.setattr(assignment_provider, "read_role_people",
+                            lambda *_: (assignment_provider.SEATS_ANSWERED, ["dave@example.com"]))
+        found, _ = ra.stand_in("a", reach=lambda _a, who: {p: True for p in who})
+        assert found.people == ["dave@example.com"] and found.approver_stood_in
 
 
 # ---------------------------------------------------------------------------

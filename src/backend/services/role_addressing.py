@@ -166,13 +166,18 @@ def owner_email(agent_name: str) -> Optional[str]:
     """The agent owner's email, or None when there is none (the default admin
     often has none). Unreadable ⇒ None: an operator address, never a guess."""
     try:
-        owner = db.get_agent_owner(agent_name)
-        username = (owner or {}).get("owner_username")
-        user = db.get_user_by_username(username) if username else None
-        email = ((user or {}).get("email") or "").strip().lower()
+        return _read_owner_email(agent_name)
     except Exception:  # noqa: BLE001
         logger.warning("[role_addressing] owner lookup failed for %s", agent_name, exc_info=True)
         return None
+
+
+def _read_owner_email(agent_name: str) -> Optional[str]:
+    """`owner_email`, raising when it cannot be read."""
+    owner = db.get_agent_owner(agent_name)
+    username = (owner or {}).get("owner_username")
+    user = db.get_user_by_username(username) if username else None
+    email = ((user or {}).get("email") or "").strip().lower()
     return email if "@" in email else None
 
 
@@ -302,10 +307,15 @@ def who_is_seated(
 
 def _owner_gap(agent_name: str) -> str:
     """Why an owner lookup found no address: ``no_owner`` or ``owner_no_email``.
-    Raises ``RoleRefused`` (``CAUSE_UNCHECKED``) when the ownership cannot be
-    read, so an outage never reads as "this agent has no owner"."""
+    Raises ``RoleRefused`` (``CAUSE_UNCHECKED``) when the ownership or the
+    owner's account cannot be read, or an address is there after all: the lookup
+    failed, and the next person must not decide because of an outage."""
     reason = operators_reason(agent_name)
-    if reason is None:
+    try:
+        found = _read_owner_email(agent_name) if reason == "owner_no_email" else None
+    except Exception:  # noqa: BLE001 - said as "try again", never as "no email"
+        reason = None
+    if reason is None or found:
         raise _seats_unreadable(agent_name, "primary")
     return reason
 
