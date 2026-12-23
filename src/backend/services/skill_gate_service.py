@@ -1256,11 +1256,17 @@ def hook_refusal_text(skills: List[str], *, no_run: bool, subagent: Optional[str
             f"run at once if they are the one who approves {obj}.")
 
 
+# The hook logs the file; the platform does not know which one it was.
+UNREAD_DEFINITION = (
+    "If a skill or subagent definition could not be read, the agent's guardrails log "
+    "(/logs/guardrails.jsonl) names the file to correct.")
+
+
 def _could_not_tell_text(subagent: Optional[str]) -> str:
     what = (f"which skills the subagent {subagent} loads" if subagent
             else "which skill this call loads")
     return (f"This agent has skills that need approval, and Trinity could not tell {what}, "
-            "so it was not run. Do not carry out its steps another way.")
+            f"so it was not run. {UNREAD_DEFINITION} Do not carry out its steps another way.")
 
 
 def peer_hook_refusal_text(skills: List[str], *, caller: str, agent_name: str,
@@ -1288,7 +1294,7 @@ def peer_could_not_tell_text(*, caller: str, agent_name: str, subagent: Optional
             else "which skill this call loads")
     return (f"Not run: this run is a request from the agent {caller}, which may run "
             f"{agent_name}'s library skills only with a grant, and Trinity could not tell "
-            f"{what}. Do not carry out its steps another way.")
+            f"{what}. {UNREAD_DEFINITION} Do not carry out its steps another way.")
 
 
 def _reported_names(via: str, invoked: Optional[str], names: List[str],
