@@ -1,3 +1,4 @@
+# mcp: voip.ts (call_user → /voip/call); the binding routes → none, human-only (trinity-enterprise#719)
 """
 VoIP telephony router (VOIP-001, #1056 — Phase 1, outbound).
 
