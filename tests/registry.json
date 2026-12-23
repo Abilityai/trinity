@@ -4690,6 +4690,18 @@
       "description": "abilityai/trinity-enterprise#1845: the shipped .gitignore merge and untrack scripts on a real repository. Conversations of Gemini CLI, Codex and Claude Code are not staged and authored files are; committed ones are untracked at a Push and at a start, only where the container's agent server has the guard; every conversation path of the Files policy has an ignore rule; the owner's alert names the history and never advises committing a conversation again."
     },
     {
+      "file": "unit/test_ent1845_conversation_growth.py",
+      "feature": "stored conversations nobody can continue are removed",
+      "added": "2026-12-23",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security"
+      ],
+      "description": "abilityai/trinity-enterprise#1845: the real session sweep with the real image script on a temporary home, on files the pinned Gemini CLI wrote. A Gemini CLI or Codex conversation goes with its tool outputs after 24 idle hours unless a source names it, one test per source; an unreadable source, a missing marker, an older image or a failing script removes nothing; near-leftovers, short-id twins, linked folders and unknown files stay. Both runtimes publish the agent's own conversation."
+    },
+    {
       "file": "unit/test_2080_harness_contract.py",
       "feature": "#2080",
       "added": "2026-08-10",
