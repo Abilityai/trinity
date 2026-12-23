@@ -344,3 +344,20 @@ def test_a_cold_start_recreates_a_container_that_does_not_carry_the_setting(stor
     assert check_opencode_provider_env_matches(_container(written, labels)) is False
     planted = {**base, "OPENCODE_OLLAMA_BASE_URL": "http://192.0.2.51:11434"}
     assert check_opencode_provider_env_matches(_container(planted, labels)) is False
+
+
+# ---------------------------------------------------------------------------
+# 4. The fresh PostgreSQL build of the new column
+# ---------------------------------------------------------------------------
+
+def test_the_postgres_build_of_agent_ownership_drops_its_foreign_key():
+    """`to_postgres_table_ddl` strips a table-level FOREIGN KEY only when its
+    comma is followed by whitespace. A comment after the column above it
+    (`col TEXT,  -- ...`) left `FOREIGN KEY (owner_id)` dangling, and every
+    fresh PostgreSQL build failed with a syntax error."""
+    from db.schema import TABLES, to_postgres_table_ddl
+
+    ddl = to_postgres_table_ddl(TABLES["agent_ownership"])
+    assert "opencode_provider TEXT" in ddl
+    assert "FOREIGN KEY" not in ddl.upper()
+    assert "REFERENCES" not in ddl.upper()

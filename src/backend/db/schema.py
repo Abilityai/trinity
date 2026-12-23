@@ -121,7 +121,7 @@ TABLES = {
             spawned_by_key_id TEXT,
             volume_base_name TEXT,
             display_label TEXT,
-            opencode_provider TEXT,  -- trinity-enterprise#1385: the owner's own OpenCode provider, JSON {id, base_url}; no key
+            opencode_provider TEXT,
             FOREIGN KEY (owner_id) REFERENCES users(id),
             FOREIGN KEY (subscription_id) REFERENCES subscription_credentials(id)
         )
