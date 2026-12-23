@@ -2164,6 +2164,24 @@ class OperatorQueueOperations:
         return [self._address_row(r) for r in rows
                 if r["raised_by"] == "agent" or _GATE_APPROVAL_ID.fullmatch(r["request_id"] or "")]
 
+    def list_pending_gate_cards(self, agent_name: str) -> List[Dict]:
+        """This agent's pending gated-skill approvals put to a role other than
+        `primary` (`approver`, `role:<id>`): the cards a change of the seats
+        moves beside `list_pending_role_addressed`'s
+        (abilityai/trinity-enterprise#1630). Same rows, same shape."""
+        with get_engine().connect() as conn:
+            roles = conn.execute(
+                select(operator_queue.c.to_role).distinct().where(and_(
+                    operator_queue.c.agent_name == agent_name,
+                    operator_queue.c.status == "pending",
+                    operator_queue.c.raised_by == "gate",
+                    operator_queue.c.to_role.is_not(None),
+                    operator_queue.c.to_role != "primary",
+                )).order_by(operator_queue.c.to_role)
+            ).scalars().all()
+        return [r for role in roles for r in self.list_pending_role_addressed(agent_name, role)
+                if r["raised_by"] == "gate"]
+
     def readdress(
         self,
         item_id: str,

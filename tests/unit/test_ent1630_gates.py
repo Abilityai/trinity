@@ -177,7 +177,7 @@ class TestNobodyApprovesTheirOwn:
         provider.kinds["primary"] = []
         assert _move(agent)["readdressed"] == 1
         row = real_db.get_operator_queue_item(uid)
-        assert people["owner"] not in _people_of(row) and _people_of(row) == []
+        assert _people_of(row) == [people["dave"]]   # the approver, as a fresh request
         provider.kinds["primary"] = [people["bob"]]
         _move(agent)
         row = real_db.get_operator_queue_item(uid)
@@ -219,8 +219,8 @@ class TestAWaitingCard:
             provider.kinds["primary"] = []
             return seats
         monkeypatch.setattr(gate.sgs.role_addressing, "who_is_seated", then_emptied)
-        assert gate.sgs.waiting_audience(agent, people["owner"].casefold(), None) == (
-            [people["alice"].casefold()], None)
+        assert gate.sgs.waiting_audience(agent, "primary", people["owner"].casefold(),
+                                         seats_changed=True) == ([people["alice"].casefold()], None)
 
     def test_two_cards_of_two_people_each_keep_their_own_rule(self, gate, agent, people, owner, real_db):
         """One re-address, one owner standing in: only the other person's card moves to them."""
@@ -234,7 +234,125 @@ class TestAWaitingCard:
         provider.kinds["primary"] = []
         assert _move(agent)["readdressed"] == 2
         assert _people_of(real_db.get_operator_queue_item(theirs)) == [people["owner"]]
-        assert _people_of(real_db.get_operator_queue_item(mine)) == []
+        assert _people_of(real_db.get_operator_queue_item(mine)) == [people["dave"]]
+
+
+def _move_gates(agent):
+    """Both passes a change of the seats runs."""
+    from services import ask_service as svc
+    svc.readdress_role(agent, "primary", reason=svc.ASSIGNMENT_CHANGED)
+    svc.readdress_gate_cards(agent, reason=svc.ASSIGNMENT_CHANGED)
+
+
+class _Roles:
+    """A provider that seats people in a canon role too."""
+
+    def __init__(self, provider, **by_id):
+        self.kinds, self.by_id = provider.kinds, by_id
+        self.assignment_for, self.people_for = provider.assignment_for, provider.people_for
+
+    def people_for_role_id(self, agent_name, role_id):
+        return {"emails": list(self.by_id.get(role_id, []))}
+
+
+class TestARemovedPersonNeverReleasesACard:
+    """Whatever the seats become, a waiting gate card leaves the person taken
+    out and waits for who a fresh request would reach; when nobody could answer
+    one, for the person now seated, else for nobody."""
+
+    @pytest.mark.parametrize("held_by", ["primary", "owner"])
+    def test_a_new_primary_who_cannot_open_it_yet_takes_it(
+            self, routes, gate, agent, people, owner, reach, held_by):
+        owner[agent] = people["owner"]
+        provider = _seat(people, primary=[] if held_by == "owner" else None)
+        uid = gate.ask(gate.person(people["carol"]))["id"]
+        old = "owner" if held_by == "owner" else "alice"
+        provider.kinds["primary"] = [people["bob"]]
+        reach[people["bob"]] = False
+        _move_gates(agent)
+        row = routes.db.get_operator_queue_item(uid)
+        assert (_people_of(row), _stamp(row)) == ([people["bob"]], None)
+        routes.as_(old)
+        _refused(routes.respond(uid, "Approve"))
+        reach[people["bob"]] = True
+        routes.as_("bob")
+        _answered(routes, routes.respond(uid, "Approve"), uid)
+
+    def test_nobody_can_answer_then_the_next_change_moves_it(
+            self, routes, gate, agent, people, owner):
+        owner[agent] = None
+        provider = _seat(people)
+        uid = gate.ask(gate.person(people["carol"]))["id"]
+        provider.kinds.update(primary=[], approver=[])
+        _move_gates(agent)
+        assert _people_of(routes.db.get_operator_queue_item(uid)) == []
+        routes.as_("alice")
+        _refused(routes.respond(uid, "Approve"))
+        provider.kinds["approver"] = [people["dave"]]
+        _move_gates(agent)
+        row = routes.db.get_operator_queue_item(uid)
+        assert (_people_of(row), _stamp(row)) == ([people["dave"]], "approver")
+        routes.as_("dave")
+        _answered(routes, routes.respond(uid, "Approve"), uid)
+
+    def test_the_approvers_take_it_when_the_owner_cannot(self, routes, gate, agent, people, owner):
+        """As a fresh request: the seat order does not stop at the owner."""
+        owner[agent] = None
+        provider = _seat(people)
+        uid = gate.ask(gate.person(people["carol"]))["id"]
+        provider.kinds["primary"] = []
+        _move_gates(agent)
+        row = routes.db.get_operator_queue_item(uid)
+        assert (_people_of(row), _stamp(row)) == ([people["dave"]], "approver")
+
+    @pytest.mark.parametrize("becomes", ["nobody", "bob", "bob, who cannot open it"])
+    @pytest.mark.parametrize("role", ["approver", "role:finance-lead"])
+    def test_a_gate_on_another_role_follows_it_too(
+            self, routes, gate, agent, people, owner, reach, role, becomes):
+        from services import assignment_provider
+        owner[agent] = people["owner"]
+        provider = _Roles(_seat(people), **{"finance-lead": [people["dave"]]})
+        assignment_provider.register_provider(provider)
+        gate.approver = role
+        uid = gate.ask(gate.person(people["carol"]))["id"]
+        assert _people_of(routes.db.get_operator_queue_item(uid)) == [people["dave"]]
+        now = [] if becomes == "nobody" else [people["bob"]]
+        provider.kinds["approver"] = provider.by_id["finance-lead"] = now
+        reach[people["bob"]] = becomes == "bob"
+        _move_gates(agent)
+        assert _people_of(routes.db.get_operator_queue_item(uid)) == now
+        routes.as_("dave")
+        _refused(routes.respond(uid, "Approve"), role)
+        provider.kinds["approver"] = provider.by_id["finance-lead"] = [people["eve"]]
+        _move_gates(agent)
+        assert _people_of(routes.db.get_operator_queue_item(uid)) == [people["eve"]]
+
+    @pytest.mark.parametrize("role", ["primary", "approver"])
+    def test_seats_that_cannot_be_read_leave_it_to_nobody(
+            self, routes, gate, agent, people, owner, role):
+        """Nobody can say the old holder still sits there, so they do not decide."""
+        from services import assignment_provider
+        owner[agent] = people["owner"]
+        provider = _seat(people)
+        gate.approver = role
+        uid = gate.ask(gate.person(people["carol"]))["id"]
+        assignment_provider.register_provider(_Broken({"primary", "approver"}))
+        _move_gates(agent)
+        assert _people_of(routes.db.get_operator_queue_item(uid)) == []
+        assignment_provider.register_provider(provider)
+        _move_gates(agent)
+        assert _people_of(routes.db.get_operator_queue_item(uid)) == [
+            people["alice" if role == "primary" else "dave"]]
+
+    def test_the_agents_own_ask_to_an_approver_stays(self, routes, agent, people, owner):
+        """A question is no release: it keeps the people it was asked of."""
+        from test_ent1629_primary_answer_fence import _raise
+        owner[agent] = people["owner"]
+        provider = _seat(people)
+        uid = _raise(agent, to="approver")["id"]
+        provider.kinds["approver"] = [people["bob"]]
+        _move_gates(agent)
+        assert _people_of(routes.db.get_operator_queue_item(uid)) == [people["dave"]]
 
 
 class TestCouldNotCheck:

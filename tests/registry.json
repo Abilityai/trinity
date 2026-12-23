@@ -1123,55 +1123,6 @@
       "description": "#4051: each unit-test process, every xdist worker included, defaults TRINITY_DB_PATH / TRINITY_RETAINED_RESULTS_DIR / TRINITY_CHAT_SESSION_FILE to its own pid, not the xdist controller's (bites under CI's -n auto)."
     },
     {
-      "file": "unit/test_ent1670_username_is_no_email.py",
-      "feature": "abilityai/trinity-enterprise#1670",
-      "added": "2026-12-23",
-      "categories": [
-        "unit",
-        "operator-queue",
-        "asks",
-        "security"
-      ],
-      "description": "An account's username is never read as an email address. An admin with no email whose username is a decider's address is refused on every fenced ask and on a card addressed to the owner, and the card offers them no control; what an admin does by role (answering a question, cancelling a fenced card with a reason) stays, and the row, the audit and the observers name them admin:<username>, or account:<id> when an ordinary username reads as an address. A requester with such a username is no approver of their own gated request. An AST walk holds every writer of source_user_email to utils.person_label."
-    },
-    {
-      "file": "unit/test_ent1630_who_can_answer.py",
-      "feature": "abilityai/trinity-enterprise#1630",
-      "added": "2026-12-23",
-      "categories": [
-        "unit",
-        "operator-queue",
-        "asks",
-        "role-addressing",
-        "security"
-      ],
-      "description": "An approval is filed only for somebody who can answer it, where seats are kept: the seated primary who can open the agent; seated and none can, refused role_cannot_open_agent and never routed around; nobody seated, the owner with an email who can open it; else the seated approvers, fenced like an ask to approver and stamped so; else refused with both remedies. Seats or access that cannot be read are refused as role_unavailable, try again. No seats module, questions, alerts and an approval addressed to operators keep today's behaviour, and no refusal text suggests the operators. A waiting approval whose last primary leaves goes to an owner who can answer it or waits for the next primary; a primary seated later takes it over from an approver standing in."
-    },
-    {
-      "file": "unit/test_ent1630_gates.py",
-      "feature": "abilityai/trinity-enterprise#1630",
-      "added": "2026-12-23",
-      "categories": [
-        "unit",
-        "skill-gate",
-        "role-addressing",
-        "security"
-      ],
-      "description": "A gated skill asks the same reader as an ask. With no primary, the owner approves another person's request and an approver approves when the owner cannot; nobody who stands in approves their own request, which goes to the next person or is refused. A waiting gate card follows the seats. Saving a gate nobody could approve is refused with the reason and writes nothing, an outage says try again, other edits of a stored gate still save, and the gate map says who stands in."
-    },
-    {
-      "file": "unit/test_ent1632_whose_turn_ended_it.py",
-      "feature": "abilityai/trinity-enterprise#1632",
-      "added": "2026-12-23",
-      "categories": [
-        "unit",
-        "operator-queue",
-        "asks",
-        "migration"
-      ],
-      "description": "Whose turn an agent withdrew or replaced its own ask in. turn_author names the person or the schedule of the turn the request names, only while that turn runs on the key's agent, nobody when no account is behind it, and nothing when it is not known (no header, manual, a foreign or finished run, an unreadable schedule, continuation, account or read). The ending and its audit row carry it; the owner reads the person's name, anybody else only their own; no agent key and no Workspace client reads the field. Both migration tracks add the column."
-    },
-    {
       "file": "unit/test_ent1629_primary_answer_fence.py",
       "feature": "trinity-enterprise#1629",
       "added": "2026-12-14",
@@ -6938,6 +6889,55 @@
         "unit"
       ],
       "description": "trinity-enterprise#751: from an ending to the run, exactly once — approve dispatches once and tells the requester, reject/expiry/stale/unreachable run nothing, an approval from someone not addressed is denied, two resolvers that both read pending dispatch once, the observer and the sweep (unknown, never re-run), person notices, may_end (addressee only; admin cancels, never approves; bulk skips), the real approved dispatch (admitted / queued / backlog full), and delete/rename cancellation."
+    },
+    {
+      "file": "unit/test_ent1670_username_is_no_email.py",
+      "feature": "abilityai/trinity-enterprise#1670",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "operator-queue",
+        "asks",
+        "security"
+      ],
+      "description": "An account's username is never read as an email address. An admin with no email whose username is a decider's address is refused on every fenced ask and on a card addressed to the owner, and the card offers them no control; what an admin does by role (answering a question, cancelling a fenced card with a reason) stays, and the row, the audit and the observers name them admin:<username>, or account:<id> when an ordinary username reads as an address. A requester with such a username is no approver of their own gated request. An AST walk holds every writer of source_user_email to utils.person_label."
+    },
+    {
+      "file": "unit/test_ent1630_who_can_answer.py",
+      "feature": "abilityai/trinity-enterprise#1630",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "operator-queue",
+        "asks",
+        "role-addressing",
+        "security"
+      ],
+      "description": "An approval is filed only for somebody who can answer it, where seats are kept: the seated primary who can open the agent; seated and none can, refused role_cannot_open_agent and never routed around; nobody seated, the owner with an email who can open it; else the seated approvers, fenced like an ask to approver and stamped so; else refused with both remedies. Seats or access that cannot be read are refused as role_unavailable, try again. No seats module, questions, alerts and an approval addressed to operators keep today's behaviour, and no refusal text suggests the operators. A waiting approval whose last primary leaves goes to an owner who can answer it or waits for the next primary; a primary seated later takes it over from an approver standing in."
+    },
+    {
+      "file": "unit/test_ent1630_gates.py",
+      "feature": "abilityai/trinity-enterprise#1630",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "skill-gate",
+        "role-addressing",
+        "security"
+      ],
+      "description": "A gated skill asks the same reader as an ask. With no primary, the owner approves another person's request and an approver approves when the owner cannot; nobody who stands in approves their own request, which goes to the next person or is refused. A waiting gate card, whatever role it names, leaves a person taken out of the seat in every case and goes to who a fresh request would reach, else to the person seated now or to nobody until the next change. Saving a gate nobody could approve is refused with the reason and writes nothing, an outage says try again, other edits of a stored gate still save, and the gate map says who stands in."
+    },
+    {
+      "file": "unit/test_ent1632_whose_turn_ended_it.py",
+      "feature": "abilityai/trinity-enterprise#1632",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "operator-queue",
+        "asks",
+        "migration"
+      ],
+      "description": "Whose turn an agent withdrew or replaced its own ask in. turn_author names the person or the schedule of the turn the request names, only while that turn runs on the key's agent, nobody when no account is behind it, and nothing when it is not known (no header, manual, a foreign or finished run, an unreadable schedule, continuation, account or read). The ending and its audit row carry it; the owner reads the person's name, anybody else only their own; no agent key and no Workspace client reads the field. Both migration tracks add the column."
     },
     {
       "file": "unit/test_ent751_gate_guards.py",

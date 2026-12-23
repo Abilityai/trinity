@@ -51,13 +51,22 @@ export function standInNote(item) {
 export const NOBODY_CAN_ANSWER = 'Nobody can answer this until a primary person is assigned.'
 
 /**
- * A pending approval whose primary seat emptied and nobody may stand in: it
- * waits for the next primary (#1630). The admin seat is never "nobody".
+ * A pending approval whose seat emptied and nobody may stand in: it waits for
+ * the next person seated (#1630). The admin seat is never "nobody".
  */
 export function waitsForNobody(item) {
   return addressedReadOnly(item) && item.status === 'pending'
     && !(item.addressed.waiting_on || []).length
-    && ['primary', 'owner', 'approver'].includes(item.addressed.waiting_on_seat || (isGateCard(item) && item.to_role))
+    && /^(primary|owner|approver|role:.+)$/.test(item.addressed.waiting_on_seat || (isGateCard(item) && item.to_role) || '')
+}
+
+/** Who a gate card nobody can answer waits for, by the role it was put to. */
+export function nobodyUntil(item) {
+  const label = item.gate?.waiting_role?.label
+  if (item.to_role === 'approver') return 'nobody, until an approver is assigned'
+  return String(item.to_role).startsWith('role:') && label
+    ? `nobody, until someone is assigned as ${label}`
+    : 'nobody, until a primary person is assigned'
 }
 
 /** The note beside a picked Reject is the reason the requester is told. */

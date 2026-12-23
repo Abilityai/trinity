@@ -4506,6 +4506,10 @@ class DatabaseManager:
         # allowlist (the agent's raises, gated-skill approvals), raw address.
         return self._operator_queue_ops.list_pending_role_addressed(agent_name, to_role)
 
+    def list_pending_gate_cards(self, agent_name):
+        # trinity-enterprise#1630: gated-skill approvals put to another role.
+        return self._operator_queue_ops.list_pending_gate_cards(agent_name)
+
     def readdress_operator_queue_item(self, item_id, people, single, *, expect_single,
                                       expect_resolved_raw, context=None, expect_context_raw=None):
         # trinity-enterprise#1095: rewrite a pending row's audience under CAS.

@@ -1224,37 +1224,59 @@ def readdress_role(agent_name: str, role: str, *, reason: str) -> Dict[str, int]
 
     The fresh audience is what a fresh raise would get: an agent's row through
     `_address` (the one resolution rule), a gate approval through the gate's
-    own `_approvers` (ent#881 reachability applied), so a moved approval
+    own `waiting_audience` (ent#881 reachability applied), so a moved approval
     reaches exactly who `enforce` would ask today. Nobody filling `primary`
     leaves a question with NO audience — it falls to the operators exactly as a
     fresh no-primary raise does — and is re-addressed when a primary is set
     again. An APPROVAL a seat addressed keeps its fence instead
     (abilityai/trinity-enterprise#1630): it waits for the next primary, and
-    never opens to everybody (`_fresh_decider_audience`). A refused role (`approver`/`viewer` unfilled, nobody seated who can
-    open the agent) leaves the rows AS THEY WERE: an empty snapshot on an
-    approver row would un-fence it (ent#1053). A credential row keeps exactly
+    never opens to everybody (`_fresh_decider_audience`). A refused role
+    (`approver`/`viewer` unfilled, nobody seated who can open the agent) leaves
+    the agent's own rows AS THEY WERE: an empty snapshot on an approver row
+    would un-fence it (ent#1053). A credential row keeps exactly
     one reader (ent#1066): it moves only to a single person, and an agent's
     credential row only to one who can open its secret field (#4579,
     `_fresh_credential_audience`).
+
+    A GATE card never stays with the person taken out
+    (abilityai/trinity-enterprise#1630, `skill_gate_service.waiting_audience`):
+    it waits for whoever is seated now, or for nobody until the next change. It
+    is fenced whoever it names, so an empty one opens to nobody.
 
     `role` is one of `ASK_ROLES`; anything else is a programming error. One
     audit row per changed row (`readdress_item`), and ONE agent-keyed `/ws`
     trigger per call when anything changed — a replace is two writes
     (delete, then create) and each announces once. Returns the counts.
     """
-    from services import operator_queue_service as oqs
-
     if role not in ASK_ROLES:
         raise ValueError(f"readdress_role: role must be one of {ASK_ROLES}, got {role!r}")
     if reason not in PLATFORM_READDRESS_REASONS:
         raise ValueError(f"platform readdress reason must be one of {PLATFORM_READDRESS_REASONS}, got {reason!r}")
-    rows = db.list_pending_role_addressed_operator_queue_items(agent_name, role)
+    return _readdress_rows(
+        agent_name, db.list_pending_role_addressed_operator_queue_items(agent_name, role), reason)
+
+
+def readdress_gate_cards(agent_name: str, *, reason: str) -> Dict[str, int]:
+    """Who is seated on `agent_name` changed: move its waiting gate cards put to
+    `approver` or to a canon role (abilityai/trinity-enterprise#1630), by the
+    rule `readdress_role` moves the ones put to the primary, so nobody taken out
+    of a seat releases a skill. The agent's own asks to those roles keep their
+    people. Returns the counts."""
+    if reason not in PLATFORM_READDRESS_REASONS:
+        raise ValueError(f"platform readdress reason must be one of {PLATFORM_READDRESS_REASONS}, got {reason!r}")
+    return _readdress_rows(agent_name, db.list_pending_gate_cards(agent_name), reason)
+
+
+def _readdress_rows(agent_name: str, rows: List[Dict[str, Any]], reason: str) -> Dict[str, int]:
+    from services import operator_queue_service as oqs
+
     out = {"readdressed": 0, "unchanged": 0}
     if not rows:
         return out
     fresh: Dict[Tuple, Optional[Tuple[List[str], Optional[str], Optional[str]]]] = {}
     first_changed: Optional[str] = None
     for row in rows:
+        role = row["to_role"]
         gate = row.get("raised_by") == "gate"
         # #4579: an agent's credential row follows the rule its raise used —
         # the reader must be able to open the secret field.
@@ -1265,15 +1287,13 @@ def readdress_role(agent_name: str, role: str, *, reason: str) -> Dict[str, int]
         # A gate card put to the primary also leaves its requester out, so its
         # audience is its own.
         asker = _gate_asker(row)
-        if _primary_gate(row):
-            seat = _decider_seat(row)
-        key = (gate, own_credential, _primary_approval(row), seat, asker)
+        key = (role, gate, own_credential, _primary_approval(row), seat, asker)
         if key not in fresh:
             try:
                 fresh[key] = (_fresh_credential_audience(agent_name) if own_credential
                               else _fresh_decider_audience(agent_name, seat) if _primary_approval(row)
                               else _fresh_audience(agent_name, role, gate=gate, asker=asker,
-                                                   waits_on=seat))
+                                                   seats_changed=True))
             except _RuleRefused:
                 # A refused rule leaves the rows as they were, and is cached so
                 # each row does not resolve (and log) it again.
@@ -1344,25 +1364,22 @@ def _fresh_credential_audience(agent_name: str) -> Tuple[List[str], Optional[str
 
 
 def _fresh_audience(agent_name: str, role: str, *, gate: bool, asker: Optional[str] = None,
-                    waits_on: Optional[str] = None) -> Tuple[List[str], Optional[str], Optional[str]]:
+                    seats_changed: bool = False) -> Tuple[List[str], Optional[str], Optional[str]]:
     """`(people, single, stamp)` the role reaches NOW, by the rule the row's
     raiser uses. Raises `_RuleRefused` when the role refuses and the rows must
     stay as they were. Nobody filling `primary` is `([], None, None)` — the
     operators — for both. `stamp` is the decider seat a fresh agent primary
     approval would carry (`_primary_stamp`, trinity-enterprise#1629), taken
     from the same resolution as the people. A gate card put to the primary
-    carries one only while somebody stands in for the empty seat; `asker` (whose
-    request it holds) and `waits_on` (its stamp now) are read for it alone
-    (abilityai/trinity-enterprise#1630)."""
+    carries one only while somebody stands in for the empty seat, and `asker` is
+    whose request it holds; `seats_changed` makes a gate card leave the person it
+    named even when the rule refuses (abilityai/trinity-enterprise#1630)."""
     stamp: Optional[str] = None
     if gate:
         from services import role_addressing
         from services import skill_gate_service as sgs
         try:
-            if role == "primary":
-                people, stamp = sgs.waiting_audience(agent_name, asker, waits_on)
-            else:
-                people = sgs._approvers(agent_name, role)
+            people, stamp = sgs.waiting_audience(agent_name, role, asker, seats_changed=seats_changed)
         except sgs.SkillGateRefused as e:
             if role == "primary" and e.code == "role_unassigned":
                 people = []
@@ -1596,8 +1613,7 @@ def admin_readdress(item_id: str, *, to: str, reason: str, actor: Actor) -> Dict
                                      else _fresh_decider_audience(agent_name, _decider_seat(row))
                                      if _primary_approval(row)
                                      else _fresh_audience(agent_name, row["to_role"], gate=gate,
-                                                          asker=_gate_asker(row),
-                                                          waits_on=_decider_seat(row)))
+                                                          asker=_gate_asker(row)))
         except _RuleRefused as refusal:
             raise ReaddressRefused(
                 409, "rule_refused",

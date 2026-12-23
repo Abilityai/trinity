@@ -44,8 +44,8 @@
 
 ## Dropped candidates
 - **A person seated with no email reads as nobody.** The seat reader has always left them out because they cannot be reached; the owner, else an approver, decides. No outsider gains a decision.
-- **A failed seat read while a primary is removed leaves the ask with them.** They must still have the agent shared, and an admin can re-address it. A stated limit.
-- **A gate card stays with the old person when the new primary cannot open the agent.** Not introduced here; pinned by an existing test.
+- **A failed seat read while a primary is removed leaves the agent's own ask with them.** A gate card goes to nobody instead. They must still have the agent shared, and an admin can re-address it. A stated limit.
+- **A gate card stays with the old person when the new primary cannot open the agent.** Older behaviour, now closed in this branch: on any change of the seats a waiting gate card leaves the person taken out, also on a gate put to `approver` or a role, and also when nobody could answer a fresh request (`waiting_audience`, `readdress_gate_cards`).
 
 ## Coverage gaps
 - No Docker pass and no request through a running instance.

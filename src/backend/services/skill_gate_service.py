@@ -575,33 +575,44 @@ def asker_of(row: Mapping[str, Any]) -> Optional[str]:
     return _record_asker(db.get_gate_request(row.get("request_id") or ""))
 
 
-def waiting_audience(agent_name: str, asker: Optional[str],
-                     waits_on: Optional[str]) -> Tuple[List[str], Optional[str]]:
-    """Who a WAITING card put to the primary waits for now: `(people, seat)`
-    (abilityai/trinity-enterprise#1630). A seated primary who can open the agent
-    takes it; one who cannot leaves it where it is (ent#1095), unlike an agent's
-    own ask. While nobody is seated the owner stands in, and the approvers only on a card
-    already waiting on them; nobody at all is `([], waits_on)`: it waits for
-    the next primary. Never `asker` as a stand-in. Raises `SkillGateRefused`
-    when the card must stay where it is."""
+def waiting_audience(agent_name: str, role: str, asker: Optional[str], *,
+                     seats_changed: bool) -> Tuple[List[str], Optional[str]]:
+    """Who a WAITING card put to `role` waits for now: `(people, seat)`, the
+    people a fresh request would reach (abilityai/trinity-enterprise#1630).
+    `asker` never stands in on their own request.
+
+    With `seats_changed` the card always leaves the person it named, also when a
+    fresh request would be refused: it then waits for the person seated now, who
+    can decide it as soon as they can open the agent, else for nobody
+    (`([], None)`) until the seats change again. Seats that cannot be read count
+    as nobody: the old holder may be the one just taken out. Without it (an admin
+    re-running the rule) every refusal is raised as `SkillGateRefused`, and the
+    card stays where it is."""
+    people: Optional[List[str]] = None
     try:
-        seats = role_addressing.who_is_seated(agent_name)
-        if seats.seated:
-            people = [p.casefold() for p in seats.people]
-            can_open = _reach(agent_name, people)   # one read of the seats decides
-            able = [p for p in people if can_open[p]]
-            if not able:
-                raise (_not_checked if None in can_open.values() else _cannot_open)(agent_name, "primary")
-            return able, None
-        if seats.vacant:
-            found, _ = role_addressing.stand_in(agent_name, reach=_reach, asked=_asked_by(asker),
-                                                approver=waits_on == "approver")
-            if found is None:
-                return [], waits_on
-            return [p.casefold() for p in found.people], "owner" if found.stood_in else "approver"
-    except role_addressing.RoleRefused:   # only ever "could not read"
-        raise _not_checked(agent_name, "primary") from None
-    return _approvers(agent_name, "primary"), None   # nothing keeps seats here
+        if role == "primary":
+            seats = role_addressing.who_is_seated(agent_name)   # one read of the seats decides
+            if seats.vacant:
+                found, _ = role_addressing.stand_in(agent_name, reach=_reach, asked=_asked_by(asker),
+                                                    approver=True)
+                if found is None:
+                    return [], None
+                return [p.casefold() for p in found.people], "owner" if found.stood_in else "approver"
+            if seats.seated:
+                people = [p.casefold() for p in seats.people]
+        elif seats_changed:
+            people = [p.casefold() for p in _named(agent_name, role).people]
+    except role_addressing.RoleRefused:   # could not read, or nobody fills it
+        if seats_changed:
+            return [], None
+        raise _not_checked(agent_name, role) from None
+    if people is None:   # nothing keeps seats here, or an admin re-runs the rule
+        return _approvers(agent_name, role), None
+    can_open = _reach(agent_name, people)
+    able = [p for p in people if can_open[p]]
+    if able or seats_changed:
+        return able or people, None
+    raise (_not_checked if None in can_open.values() else _cannot_open)(agent_name, role)
 
 
 def approver_reason(agent_name: str, role: str) -> Optional[str]:
