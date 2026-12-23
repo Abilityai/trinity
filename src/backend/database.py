@@ -1295,6 +1295,9 @@ class DatabaseManager:
     def get_volume_base_name(self, agent_name: str):
         return self._agent_ops.get_volume_base_name(agent_name)
 
+    def get_volume_base_pin(self, agent_name: str):
+        return self._agent_ops.get_volume_base_pin(agent_name)
+
     # #4889: who holds a name, and moving a deleted agent off it.
     def get_name_holder(self, agent_name: str):
         return self._agent_ops.get_name_holder(agent_name)
@@ -1352,6 +1355,9 @@ class DatabaseManager:
     def unshare_agent(self, agent_name: str, owner_username: str, share_with_email: str):
         return self._agent_ops.unshare_agent(agent_name, owner_username, share_with_email)
 
+    def unshare_agent_withdrawing_edges(self, agent_name: str, owner_username: str, share_with_email: str):
+        return self._agent_ops.unshare_agent_withdrawing_edges(agent_name, owner_username, share_with_email)
+
     def get_agent_shares(self, agent_name: str):
         return self._agent_ops.get_agent_shares(agent_name)
 
@@ -1370,6 +1376,10 @@ class DatabaseManager:
     def agents_shared_with_user(self, agent_names, username: str):
         # #4671: the batch form of `is_agent_shared_with_user`.
         return self._agent_ops.agents_shared_with_user(agent_names, username)
+
+    def share_pairs(self, agent_names, emails):
+        # trinity-enterprise#1623: the shares among agents × emails, one query.
+        return self._agent_ops.share_pairs(agent_names, emails)
 
     def can_user_share_agent(self, username: str, agent_name: str):
         return self._agent_ops.can_user_share_agent(username, agent_name)
@@ -1886,6 +1896,15 @@ class DatabaseManager:
     def set_default_model_if(self, agent_name: str, expected, model):
         return self._agent_ops.set_default_model_if(agent_name, expected, model)
 
+    def get_recorded_runtime(self, agent_name: str):
+        return self._agent_ops.get_recorded_runtime(agent_name)
+
+    def set_recorded_runtime(self, agent_name: str, runtime: str, model: str, *, only_if_blank: bool = False):
+        return self._agent_ops.set_recorded_runtime(agent_name, runtime, model, only_if_blank=only_if_blank)
+
+    def list_agents_without_recorded_runtime(self):
+        return self._agent_ops.list_agents_without_recorded_runtime()
+
     # =========================================================================
     # MCP API Key Management (delegated to db/mcp_keys.py)
     # =========================================================================
@@ -2081,9 +2100,12 @@ class DatabaseManager:
         """The running row that set that depth, for a refusal to name (#4357)."""
         return self._schedule_ops.get_deepest_running_chain_row(agent_name)
 
-    def get_running_turn_attribution(self, agent_name: str):
-        """Who each of the agent's running turns is for (trinity-enterprise#926)."""
-        return self._schedule_ops.get_running_turn_attribution(agent_name)
+    def get_running_turn_attribution(self, agent_name: str, since: Optional[str] = None):
+        """Who each of the agent's running turns is for (trinity-enterprise#926);
+        with ``since``, also the turns that ended at or after that instant."""
+        if since is None:
+            return self._schedule_ops.get_running_turn_attribution(agent_name)
+        return self._schedule_ops.get_running_turn_attribution(agent_name, since=since)
 
     def create_schedule_execution(
         self,
@@ -2201,11 +2223,14 @@ class DatabaseManager:
         return self._schedule_ops.get_execution_failure_stamp(execution_id)
 
     def get_fan_out_executions(self, agent_name: str, fan_out_id: str, limit: int = 200, *,
-                               source_user_id=None, started_by=None):
+                               source_user_id=None, started_by=None, dispatched_with=None):
         """Every execution row of one fan-out batch (#2670). `started_by`
-        (#4173) adds the legs one turn started to a narrowed read."""
+        (#4173) adds the legs one turn started to a narrowed read, and
+        `dispatched_with` (trinity-enterprise#1844) the legs one agent's key
+        dispatched."""
         return self._schedule_ops.get_fan_out_executions(
-            agent_name, fan_out_id, limit, source_user_id=source_user_id, started_by=started_by)
+            agent_name, fan_out_id, limit, source_user_id=source_user_id, started_by=started_by,
+            dispatched_with=dispatched_with)
 
     def get_all_agents_execution_stats(self, hours: int = 24):
         """Get execution statistics for all agents."""

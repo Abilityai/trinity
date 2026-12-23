@@ -50,6 +50,7 @@ from services.template_plugins import normalize_declared_plugins
 from services.template_skills import normalize_declared_library_skills
 from services import metric_registry
 from services import agent_model_seed
+from services import agent_runtime_record
 from services import git_service
 from services import github_token_provider
 from services import model_source_provider  # trinity-enterprise#1597
@@ -71,7 +72,8 @@ from .fork_to_own import (
 )
 from . import snapshot_import
 from . import custom_instructions  # #4890
-from .helpers import validate_base_image, is_claude_runtime, validate_runtime, validate_runtime_model
+from . import folder_volumes  # #1669
+from .helpers import validate_base_image, is_claude_runtime, validate_runtime, validate_runtime_model, consumed_shared_folders
 from utils.template_runtime import template_runtime
 from services import runtime_catalog
 from .lifecycle import RESTRICTED_CAPABILITIES, FULL_CAPABILITIES
@@ -2067,8 +2069,11 @@ def _check_runtime(config: AgentConfig) -> None:
     # trinity-enterprise#1383: neither the template nor the request named a
     # runtime, so the instance default decides (Claude Code until an admin
     # changes it). Written onto the config, so every later reader sees one value.
+    # A ghost never takes a registered provider's derived default
+    # (ent#1350): it gets the stored row or Claude Code, as before.
     if not config.runtime:
-        config.runtime = runtime_catalog.get_default_runtime()
+        config.runtime = runtime_catalog.get_default_runtime(
+            derived=not getattr(config, "ephemeral", None))
     validate_runtime(config.runtime)
     config.runtime = config.runtime.lower()
     validate_runtime_model(config.runtime, config.runtime_model)
@@ -2077,7 +2082,11 @@ def _check_runtime(config: AgentConfig) -> None:
     # here, before any reservation, and is never created on Claude Code instead.
     # Absent reads as "not the template's", the stricter side: the check runs.
     if not getattr(config, "_runtime_from_template", False):
-        runtime_catalog.require_ready(config.runtime, config.runtime_model)
+        # trinity-enterprise#1350: a create the managed model source will pay
+        # for has its provider; asked for OpenCode only (inert with no provider).
+        managed = config.runtime == "opencode" and model_source_provider.would_manage(
+            config.name, config.runtime, config)
+        runtime_catalog.require_ready(config.runtime, config.runtime_model, managed=managed)
 
 
 def _resolve_local_template_dir(raw_name: str) -> Path:
@@ -2925,13 +2934,10 @@ def _apply_gemini_and_otel_env(config: AgentConfig, env_vars: dict) -> None:
     if config.runtime == 'gemini-cli' or config.runtime == 'gemini':
         # ent#582: the saved Settings key first, then GEMINI_API_KEY/GOOGLE_API_KEY
         # env — the resolver every other Gemini reader uses. Lazy: the creation
-        # harnesses stub `services.*` selectively at load.
-        from services.settings_service import get_gemini_api_key
-        google_api_key = get_gemini_api_key()
-        if google_api_key:
-            env_vars['GEMINI_API_KEY'] = google_api_key  # Gemini CLI expects this name
-        else:
-            logger.warning("Gemini runtime selected but no Gemini key configured (Settings or GEMINI_API_KEY/GOOGLE_API_KEY)")
+        # harnesses stub `services.*` selectively at load. #5118: one writer,
+        # shared with the rebuild of an agent that has no container left.
+        from services.settings_service import apply_gemini_api_key_env
+        apply_gemini_api_key_env(env_vars, config.runtime)
 
     # OpenTelemetry Configuration (enabled by default)
     # Claude Code has built-in OTel support - these vars enable metrics export
@@ -3168,6 +3174,11 @@ async def _ask_model_source(config: AgentConfig, current_user=None) -> bool:
             "code": "model_source_unavailable",
             "message": "The model source could not be prepared for this agent. Try again later.",
         }) from None
+    if not prepared and not getattr(config, "_runtime_from_template", False):
+        # trinity-enterprise#1350: `_check_runtime` let this create through
+        # because the source would pay. It does not, so the check it skipped
+        # runs now: never an OpenCode agent with no provider.
+        runtime_catalog.require_ready(config.runtime, config.runtime_model)
     return prepared
 
 
@@ -3216,10 +3227,15 @@ async def _workspace_volume_mount(config: AgentConfig, volumes: dict) -> None:
 
 
 async def _shared_folder_mounts(
-    config: AgentConfig, volumes: dict, template_shared_folders: Optional[dict]
+    config: AgentConfig, volumes: dict, template_shared_folders: Optional[dict],
+    *, owner_username: Optional[str] = None,
 ) -> None:
     """Phase 9.11: apply the template-defined shared-folder config, then create/
-    mount the expose volume and mount any consumable peer shared volumes."""
+    mount the expose volume and mount any consumable peer shared volumes.
+
+    ``owner_username`` is the creator: the ownership row is written after the
+    container is built, and the consume mounts' mode follows the owner's
+    authority on each source (core-agent.md §9.3 FR-1)."""
     # First, write template-defined shared folder config to DB (if defined)
     if template_shared_folders:
         try:
@@ -3263,14 +3279,14 @@ async def _shared_folder_mounts(
 
         # If agent consumes shared folders, mount available shared volumes
         if shared_folder_config.consume_enabled:
-            available_folders = db.get_available_shared_folders(config.name)
-            for source_agent in available_folders:
-                source_volume = db.get_shared_volume_name(source_agent)
+            for source_agent, mode in consumed_shared_folders(config.name, owner_username):
+                source_volume = await folder_volumes.folder_volume(
+                    source_agent, folder_volumes.SHARED, db_ops=db)
                 mount_path = db.get_shared_mount_path(source_agent)
                 # Only mount if the source volume exists
                 try:
                     await volume_get(source_volume)
-                    volumes[source_volume] = {'bind': mount_path, 'mode': 'rw'}
+                    volumes[source_volume] = {'bind': mount_path, 'mode': mode}
                 except docker.errors.NotFound:
                     # Source agent hasn't started yet or doesn't have shared volume
                     pass
@@ -3312,6 +3328,8 @@ async def _build_volume_mounts(
     template_volume: Optional[dict],
     cred_files_volume: Optional[dict],
     template_shared_folders: Optional[dict],
+    *,
+    owner_username: Optional[str] = None,
 ) -> dict:
     """Assemble the container volume-mount spec: config/creds/encrypted-data
     binds, the durable workspace (skipped for volume-less ghosts, ent#69), the
@@ -3344,7 +3362,7 @@ async def _build_volume_mounts(
     if cred_files_volume:
         volumes.update(cred_files_volume)
 
-    await _shared_folder_mounts(config, volumes, template_shared_folders)
+    await _shared_folder_mounts(config, volumes, template_shared_folders, owner_username=owner_username)
     await _public_volume_mount(config, volumes)
     return volumes
 
@@ -3712,6 +3730,14 @@ def _register_agent(
             agent_model_seed.seed_default_model(config.name, _own_model, config.runtime, db_ops=db)
     except Exception as e:
         logger.warning(f"Could not seed the model of {config.name}: {type(e).__name__}")
+
+    # #5118: the runtime its container was just given, so a rebuild after the
+    # container is lost does not have to guess. The boot fill retries a miss.
+    try:
+        agent_runtime_record.record_created(
+            config.name, config.runtime, config.runtime_model, db_ops=db)
+    except Exception as e:
+        logger.warning(f"Could not record the runtime of {config.name}: {type(e).__name__}")
 
     # trinity-enterprise#69 Part 2: auto-grant the parent→child
     # permission edge so the spawning agent can immediately
@@ -4874,6 +4900,10 @@ async def create_agent_internal(
     # refused here, before any side effect — never a success that drops them.
     _check_custom_instructions(config)
 
+    # trinity-enterprise#1350: a ghost never takes the derived default.
+    if not config.ephemeral:
+        await runtime_catalog.warm_derived_default()
+
     # trinity-enterprise#591: the template-source bound — the choke point every
     # creation path shares (fork, copy, clone, system-deploy members). Before the
     # ghost pre-gates, which spend a per-parent spawn-rate token.
@@ -5130,6 +5160,7 @@ async def create_agent_internal(
                 template_volume,
                 cred_files_volume,
                 tr.template_shared_folders,
+                owner_username=current_user.username,
             )
             # #2215: allocate the SSH port HERE — inside the rollback fence and
             # as close to `containers.run` as possible. Two reasons it is not

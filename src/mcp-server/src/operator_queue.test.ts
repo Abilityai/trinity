@@ -615,6 +615,20 @@ describe("trinity-enterprise#1367 a re-raised alert's history", () => {
     assert.ok(tools.askOperator.description.length <= 1800);
   });
 
+  it("says what not_approvable is where a person reads or answers a queue row (trinity-enterprise#1749)", () => {
+    // A person's key reads the row with no card: the tool text IS the card there.
+    for (const t of [tools.listOperatorQueue, tools.getOperatorQueueItem, tools.respondToOperatorQueue]) {
+      assert.ok(t.description.includes("not_approvable"), t.name);
+      assert.ok(t.description.includes("you may not give"), t.name);
+      assert.ok(t.description.length <= 2048, `${t.name} description is ${t.description.length} characters`);
+    }
+    // The reads name its shape; an agent key's read never carries it.
+    for (const t of [tools.listOperatorQueue, tools.getOperatorQueueItem]) {
+      assert.ok(t.description.includes("{text, options}"), t.name);
+    }
+    assert.ok(tools.getOperatorQueueItem.description.includes("never on an agent key's read"));
+  });
+
   it("the replaces parameter says a repeated alert keeps its age and stays quiet", () => {
     const param = (tools.askOperator.parameters as any).shape.replaces.description as string;
     assert.ok(param.includes("first raised"));
@@ -787,6 +801,9 @@ describe("trinity-enterprise#1007 ask_operator to a canon role", () => {
       assert.ok(d.includes(code), code);
     }
     assert.match(d, /your own roster/);
+    // An agent may hold the seat: what is missing is a person.
+    assert.ok(d.includes("role_unassigned (no person fills the role"), d);
+    assert.ok(!d.includes("nobody is seated"), d);
   });
 
   it("the tool description keeps its headroom and the field set is unchanged", () => {

@@ -206,9 +206,10 @@ async def get_opencode_provider_settings(current_user: User = Depends(get_curren
             },
             "default_provider_base_url": settings_service.get_opencode_default_provider_base_url() or None,
             # trinity-enterprise#1383: the model an OpenCode agent runs when nothing
-            # names one, and whether a new OpenCode agent could run it today.
+            # names one (None where the managed model source would pay, ent#1350),
+            # and whether a new OpenCode agent could run it today.
             "default_model": settings_service.get_platform_default_model("opencode"),
-            "effective_model": runtime_catalog.opencode_model(),
+            "effective_model": opencode["model"],
             "ready": opencode["available"],
             "reason": opencode["reason"],
             "fix": opencode["fix"],
@@ -345,7 +346,9 @@ async def connect_model_source(
     only if it answered and has the model; otherwise 400 `model_source_refused`
     names the field and the reason, and nothing is stored. On an instance with
     no Claude credential, new agents then default to OpenCode, which is what
-    runs on either source.
+    runs on either source. Agents that already run on OpenCode take the saved
+    model as their default and get the key or address when they are stopped
+    and started: `opencode_agents` is how many (null when Docker could not say).
     """
     assert_admin(current_user)
     try:

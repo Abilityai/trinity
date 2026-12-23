@@ -137,6 +137,11 @@
           class="mt-1 text-sm font-medium"
           :data-testid="`${tid.prefix}-run-${ask.id}`"
         >Open the run</router-link>
+        <p
+          v-if="!isEnded(ask) && starterNotice(ask)"
+          class="mt-2 rounded-lg bg-status-info-50 dark:bg-status-info-900/20 px-3 py-2 text-sm text-status-info-700 dark:text-status-info-300"
+          :data-testid="`${tid.prefix}-starter-${ask.id}`"
+        >{{ starterNotice(ask) }}</p>
         <details class="mt-2" :data-testid="`${tid.prefix}-details-${ask.id}`">
           <summary class="cursor-pointer text-xs">Details</summary>
           <QueueProposal :proposal="ask.proposal" :uncapped="ask.approval_run?.code === 'approver'" class="mt-1" />
@@ -273,7 +278,7 @@
                consequence as the button's description; otherwise chips. -->
           <div class="mt-2 flex gap-2" :class="stacked(ask) ? 'flex-col' : 'flex-wrap'">
             <button
-              v-for="(opt, i) in offeredChips(ask)"
+              v-for="(opt, i) in chipsOf(ask)"
               :key="`${i}:${opt}`"
               type="button"
               :disabled="busyId === ask.id"
@@ -474,7 +479,7 @@ import { briefImpactFor } from '@/utils/operatorQueue'
 import { isGateCard, gateRejecting } from '@/utils/skillGateCard'
 // #3242: the reserved off-menu approval answer.
 import { SOMETHING_ELSE, SOMETHING_ELSE_LABEL, offeredChips, decidedByOptions } from '@/utils/operatorQueue'
-import { approvalRunNotice } from '@/utils/operatorQueue'
+import { approvalRunNotice, notApprovable, answerableChips } from '@/utils/operatorQueue'
 // trinity-enterprise#1749: a workflow run's approval / stop request.
 import { isWorkflowRequest, workflowOptionWord, workflowRunPath, canOpenWorkflowRun } from '@/utils/workflowRequest'
 import { useAuthStore } from '@/stores/auth'
@@ -635,6 +640,12 @@ const optionText = (ask, opt) => (isWorkflowRequest(ask) ? workflowOptionWord(op
 const authStore = useAuthStore()
 const canOpenRun = computed(() => canOpenWorkflowRun(authStore.user?.role))
 const runLinkOf = (ask) => (canOpenRun.value ? workflowRunPath(ask) : null)
+// trinity-enterprise#1749 follow-up: an answer this person may not give (a
+// workflow run's starter may not approve a step that cannot be undone). The
+// platform works it out for this viewer alone (`not_approvable`); told before
+// pressing anything, and the withheld answer is not offered. Reject stays theirs.
+const starterNotice = (ask) => notApprovable(ask)?.text || null
+const chipsOf = (ask) => answerableChips(ask)
 const stacked = (ask) => Object.keys(impactOf(ask)).length > 0
 const impactId = (ask, i) => `${tid.value.prefix}-impact-${ask.id}-${i}`
 // B3: a quick pick FILLS the answer and focuses it; the person still sends.

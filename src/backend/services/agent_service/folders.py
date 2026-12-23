@@ -12,8 +12,20 @@ from database import db
 from dependencies import agent_may_reach
 from services.docker_service import get_agent_container
 from services.docker_utils import container_reload
+from services.agent_service import folder_volumes  # #1669
+from .helpers import consumed_shared_folders, shared_folder_mount_mode
 
 logger = logging.getLogger(__name__)
+
+
+async def _shared_volume(agent_name: str) -> str:
+    """The volume to show for an agent's shared folder. Display only, so an
+    unreadable Docker shows the plain name and never fails the read."""
+    try:
+        return await folder_volumes.folder_volume(agent_name, folder_volumes.SHARED, db_ops=db)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[#1669] shared volume of %s not resolved: %s", agent_name, type(e).__name__)
+        return db.get_shared_volume_name(agent_name)
 
 
 async def get_agent_folders_logic(
@@ -52,25 +64,26 @@ async def get_agent_folders_logic(
         for m in mounts
     )
 
-    # Build list of consumed folders
+    # Build list of consumed folders. `access_mode` is the mode the rule gives
+    # (core-agent.md §9.3 FR-1); `currently_mounted` keeps its meaning (the
+    # folder is mounted, in any mode) and `mode_differs` says it is mounted with
+    # the other mode. Either difference counts toward restart_required below.
     consumed_folders = []
     if consume_enabled:
-        available = db.get_available_shared_folders(agent_name)
-        for source_agent in available:
+        for source_agent, mode in consumed_shared_folders(agent_name):
             mount_path = db.get_shared_mount_path(source_agent)
-            source_volume = db.get_shared_volume_name(source_agent)
 
-            # Check if this volume is actually mounted
-            is_mounted = any(
-                m.get("Destination") == mount_path
-                for m in mounts
-            )
+            # Check if this volume is actually mounted, and with which mode
+            mount = next((m for m in mounts if m.get("Destination") == mount_path), None)
+            is_mounted = mount is not None
+            mode_differs = is_mounted and bool(mount.get("RW", True)) != (mode == "rw")
 
             consumed_folders.append({
                 "source_agent": source_agent,
                 "mount_path": mount_path,
-                "access_mode": "rw",
-                "currently_mounted": is_mounted
+                "access_mode": mode,
+                "currently_mounted": is_mounted,
+                "mode_differs": mode_differs,
             })
 
     # Determine if restart is required
@@ -79,18 +92,32 @@ async def get_agent_folders_logic(
 
     # Also check consume status
     if consume_enabled and consumed_folders:
-        # Check if any expected mounts are missing
+        # Check if any expected mounts are missing or mounted with the other mode
         for folder in consumed_folders:
-            if not folder["currently_mounted"]:
+            if not folder["currently_mounted"] or folder["mode_differs"]:
                 restart_required = True
                 break
+
+    # A shared-in mount the rule no longer gives (the edge or the owner's
+    # authority went, or consuming was turned off) stays until the next start
+    # (§9.3 FR-4), so it counts too.
+    expected_paths = {folder["mount_path"] for folder in consumed_folders}
+    if any(
+        (m.get("Destination") or "").startswith("/home/developer/shared-in/")
+        and m.get("Destination") not in expected_paths
+        for m in mounts
+    ):
+        restart_required = True
 
     return {
         "agent_name": agent_name,
         "expose_enabled": expose_enabled,
         "consume_enabled": consume_enabled,
-        "exposed_volume": db.get_shared_volume_name(agent_name) if expose_enabled else None,
+        "exposed_volume": await _shared_volume(agent_name) if expose_enabled else None,
         "exposed_path": "/home/developer/shared-out",
+        # #1669: volumes a rename left behind, for whoever manages the agent.
+        "older_volumes": (await folder_volumes.left_behind_for(
+            current_user, agent_name, folder_volumes.SHARED, db_ops=db) if expose_enabled else []),
         "consumed_folders": consumed_folders,
         "restart_required": restart_required,
         "status": container.status
@@ -160,16 +187,15 @@ async def get_available_shared_folders_logic(
     if not container:
         raise HTTPException(status_code=404, detail="Agent not found")
 
-    available = db.get_available_shared_folders(agent_name)
-
-    # Build detailed list with mount info
+    # Build detailed list with mount info (the mode per §9.3 FR-1)
     available_folders = []
-    for source_agent in available:
+    for source_agent, mode in consumed_shared_folders(agent_name):
         source_container = get_agent_container(source_agent)
         available_folders.append({
             "source_agent": source_agent,
-            "volume_name": db.get_shared_volume_name(source_agent),
+            "volume_name": await _shared_volume(source_agent),
             "mount_path": db.get_shared_mount_path(source_agent),
+            "access_mode": mode,
             "source_status": source_container.status if source_container else "not_found"
         })
 
@@ -205,10 +231,17 @@ async def get_folder_consumers_logic(
 
     consumer_list = []
     for consumer_agent in consumers:
+        # §9.3 FR-1: each consumer mounts with its own owner's authority here,
+        # and one whose owner cannot open this agent mounts nothing.
+        owner = db.get_agent_owner(consumer_agent)
+        mode = shared_folder_mount_mode(owner.get("owner_username") if owner else None, agent_name)
+        if not mode:
+            continue
         consumer_container = get_agent_container(consumer_agent)
         consumer_list.append({
             "agent_name": consumer_agent,
             "mount_path": db.get_shared_mount_path(agent_name),
+            "access_mode": mode,
             "status": consumer_container.status if consumer_container else "not_found"
         })
 

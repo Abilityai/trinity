@@ -61,6 +61,7 @@ def wait_for_agent_ready(monkeypatch):
         "services.agent_service.helpers": types.SimpleNamespace(
             validate_base_image=None,
             check_shared_folder_mounts_match=None,
+            consumed_shared_folders=None,  # added to lifecycle.py import (shared-folder mount mode)
             check_api_key_env_matches=None,
             check_github_pat_env_matches=None,
             check_resource_limits_match=None,
@@ -68,6 +69,7 @@ def wait_for_agent_ready(monkeypatch):
             check_guardrails_env_matches=None,
             check_agent_auth_token_env_matches=None,  # added to lifecycle.py import (#1159)
             check_agent_name_env_matches=None,  # added to lifecycle.py import (#3813)
+            check_opencode_provider_env_matches=None,  # added to lifecycle.py import (trinity-enterprise#1388)
             check_pull_mode_env_matches=None,  # added to lifecycle.py import (#3590)
             check_agent_mcp_key_matches=None,  # added to lifecycle.py import (#1854)
             check_base_image_matches=None,  # added to lifecycle.py import (#1809)

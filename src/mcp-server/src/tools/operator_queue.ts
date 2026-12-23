@@ -149,6 +149,7 @@ const askOperatorParameters = z.object({
   // lower-cases the id, so a retry spelt differently still replays). A union
   // publishes as `anyOf`, which strictJsonSchema leaves alone. trinity-enterprise#1053:
   // the answer to an `approver` ask is fenced to the seat (`ask_service.may_end`).
+  // trinity-enterprise#1629: so is the answer to an approval to a seated `primary`.
   // trinity-enterprise#1134: `project` — the platform resolves the person from
   // the turn's project; the answer is fenced to them like a role id's.
   to: z
@@ -158,8 +159,8 @@ const askOperatorParameters = z.object({
     ])
     .optional()
     .describe(
-      "Who should answer: primary (your owner — it also shows in their Workspace; the default for approval and question) or operator (the platform's operators; the default for alert). approver and viewer are refused with role_unassigned until someone fills them. approver: it reaches the seated approvers who can open you, and is refused with role_cannot_open_agent when none of them can (ask your owner or an admin to make sure you are shared with them and that they can sign in, or try again when the message says the platform could not check; do not send the approval to someone else instead); only a person seated as approver can answer (anyone else is refused with not_addressee). A role several people fill reaches every one of them: the first answer wins. " +
-        "Or role:<id> — a canon role on your own roster, reaching every person seated in it who can open you; refused by name with role_unavailable (the assignments module is absent, has no answer for the role or could not answer: address primary or operator), role_unassigned (nobody is seated) or role_cannot_open_agent (nobody seated can open you: ask your owner or an admin to make sure you are shared with them and that they can sign in, or try again when the message says the platform could not check). " +
+      "Who should answer: primary (your owner — it also shows in their Workspace; the default for approval and question) or operator (the platform's operators; the default for alert). approver and viewer are refused with role_unassigned until someone fills them. approver: it reaches the seated approvers who can open you, and is refused with role_cannot_open_agent when none of them can (ask your owner or an admin to make sure you are shared with them and that they can sign in, or try again when the message says the platform could not check; do not send the approval to someone else instead); only a person seated as approver can answer (anyone else is refused with not_addressee). An approval to primary, where seats are assigned, can be answered only by the person it waits on: your seated primary, or your owner when nobody is (anyone else is refused with not_addressee); questions and alerts to primary stay open. A role several people fill reaches every one of them: the first answer wins. " +
+        "Or role:<id> — a canon role on your own roster, reaching every person seated in it who can open you; refused by name with role_unavailable (the assignments module is absent, has no answer for the role or could not answer: address primary or operator), role_unassigned (no person fills the role; an agent holding its seat does not) or role_cannot_open_agent (nobody seated can open you: ask your owner or an admin to make sure you are shared with them and that they can sign in, or try again when the message says the platform could not check). " +
         "Or project — from a chat or room turn on a project you work on, reaching that project's steward, else its creator, even if they cannot open you; only they can answer; refused by name with project_unavailable (not on this install), not_in_project_turn (this turn is not on such a project) or project_unreachable (nobody on it can be reached): address primary or operator instead.",
     ),
   expires_at: z
@@ -194,7 +195,7 @@ const askForCredentialParameters = z.object({
     .min(1)
     .max(64)
     .describe(
-      "The environment variable the credential will be stored under, e.g. OP_SERVICE_ACCOUNT_TOKEN: letters, digits and '_', not starting with a digit, at most 64 characters. Names the platform or the agent runtime writes itself (TRINITY_*, ANTHROPIC_API_KEY and the like) are refused with invalid_credential_name.",
+      "The environment variable the credential will be stored under, e.g. OP_SERVICE_ACCOUNT_TOKEN: letters, digits and '_', not starting with a digit, at most 64 characters, ending in _API_KEY, _KEY, _TOKEN, _SECRET, _PASSWORD, _PASSPHRASE, _PAT or _CREDENTIAL (any case; OpenCode's documented .env settings excepted). A variable that is not a secret (a URL, a path, a program option) cannot be asked for: the agent's owner sets it directly. Names the platform sets itself, or that the agent's runtime or tools read for their own account (TRINITY_*, GIT_*, GITHUB_PAT, GH_TOKEN, ANTHROPIC_*, CLAUDE_*, and your runtime's own model key) are refused too, with invalid_credential_name.",
     ),
   why: z
     .string()
@@ -232,7 +233,7 @@ const askForCredentialParameters = z.object({
         .min(1)
         .max(64)
         .optional()
-        .describe("Older form, with instance_url: the NAME of the variable in YOUR OWN environment that holds your key to that Trinity. The key itself never travels: the platform reads it by name when it delivers."),
+        .describe("Older form, with instance_url: the NAME of the variable in YOUR OWN environment that holds your key to that Trinity. The key itself never travels: the platform reads it by name when it delivers. The name ends in _API_KEY, _KEY, _TOKEN, _SECRET, _PASSWORD, _PASSPHRASE, _PAT or _CREDENTIAL and is not one the platform sets for you or a program it runs for you reads for its own account (your runtime's own model key included); any other is refused with destination_key_env_invalid."),
     })
     .superRefine((v, ctx) => {
       // trinity-enterprise#1158: exactly one shape — {instance, agent_name} or
@@ -361,9 +362,7 @@ export function createOperatorQueueTools(
       description:
         "List Operating Room (operator queue) items — alerts, questions, and " +
         "approval requests raised by agents for an operator to triage. Omit " +
-        "agent_name for a broad listing across every agent you can access; pass " +
-        "agent_name to scope to one agent (your own, or another you have " +
-        "permission for). Filters: status " +
+        "agent_name for every agent you can access, or pass it to scope to one. Filters: status " +
         "(pending/responded/acknowledged/expired/cancelled), type " +
         "(alert/question/approval), priority (critical/high/medium/low), since " +
         "(ISO 8601 timestamp). Read-only. Access control: agent-scoped keys see " +
@@ -384,7 +383,7 @@ export function createOperatorQueueTools(
         "whether an ask is already open, pass status=pending. A person's read also " +
         "carries approval_run on a pending ask: approver (answering with its option " +
         "runs the proposed action once as the answerer's own turn), limited (no answer " +
-        "does) or no_wake.",
+        "does) or no_wake; not_approvable, {text, options}: options you may not give, and why.",
       parameters: z.object({
         agent_name: z
           .string()
@@ -558,7 +557,10 @@ export function createOperatorQueueTools(
         "permission for. A person's read also carries approval_run on a pending " +
         "ask: approver (answering with its option runs the proposed action once, " +
         "with owner-level access, or for the primary or approver it went to with the " +
-        "access the agent has when they chat with it), limited (no answer does) or no_wake.",
+        "access the agent has when they chat with it), limited (no answer does) or no_wake; " +
+        "and not_approvable, {text, options}: the options you may not give on a pending " +
+        "platform request (such as a workflow run's starter approving a step that cannot be " +
+        "undone) and the sentence that says why; null otherwise, never on an agent key's read.",
       parameters: z.object({
         item_id: z.string().min(1).describe("Operator queue item id."),
       }),
@@ -761,8 +763,8 @@ export function createOperatorQueueTools(
         "could fill it can open you in their Workspace, or the platform could not " +
         "check; the message names the remedy: an admin makes sure you are shared " +
         "with that person and that they can sign in, or assigns a primary person, " +
-        "or you try again), 422 invalid_credential_name (a malformed " +
-        "or reserved name; reason says which), 429 rate_limited or queue_full. Acts " +
+        "or you try again), 422 invalid_credential_name (reason: malformed, " +
+        "reserved, or not a secret: ask the owner), 429 rate_limited or queue_full. Acts " +
         "as the agent your key belongs to; there is no agent parameter. For an " +
         "agent on another Trinity, set destination with the registered instance (see the parameter).",
       parameters: askForCredentialParameters,
@@ -914,7 +916,8 @@ export function createOperatorQueueTools(
         "When the item's approval_run is approver, answering with its option runs the " +
         "proposed action once, in a new turn recorded as yours: with owner-level access, " +
         "or for the primary or approver it went to with the access the agent has when " +
-        "they chat with it. Read its proposal first (get_operator_queue_item).",
+        "they chat with it. Read its proposal first (get_operator_queue_item). An option " +
+        "listed in the item's not_approvable is one you may not give: it is refused.",
       // The route refuses every principal but a person (reject_non_person_principal,
       // trinity-enterprise#611), so it is listed to user keys only
       // (abilityai/trinity-enterprise#719).

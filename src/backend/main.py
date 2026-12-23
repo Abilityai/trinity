@@ -937,6 +937,12 @@ async def _schedule_watch_loops() -> None:
     from services import fleet_image_service as _fleet_image_boot
     _fleet_image_boot.fleet_image_check_service.start()
 
+    # core-agent.md §9.3 FR-4: running consumers whose shared-folder mount gives
+    # more than their owner's authority are rebuilt once idle. Leader-locked
+    # (fails closed); cadence and rationale live in the service.
+    from services import shared_folder_mount_sweep as _sf_sweep_boot
+    _sf_sweep_boot.mount_sweep.start()
+
 
 async def _run_startup_recovery() -> None:
     """Orphaned-execution recovery (#128). Opens the #748 warming-up gate in `finally`.
@@ -968,6 +974,11 @@ async def _run_startup_recovery() -> None:
         # Don't fail startup - recovery is important but not critical
     finally:
         mark_startup_recovery_complete()
+
+    # #5118: ONE-SHOT fill of each agent's blank recorded runtime, from its
+    # container (fill-blank and conditional, so every worker may run it).
+    from services import agent_runtime_record as _agent_runtime_record_boot
+    _agent_runtime_record_boot.schedule_boot_fill()
 
 
 async def _start_slack_transport(app: FastAPI) -> None:
@@ -1237,6 +1248,10 @@ async def _shutdown_loops_and_transports(app: FastAPI) -> None:
     from services import fleet_image_service as _fleet_image_stop
     _fleet_image_stop.fleet_image_check_service.stop()
 
+    # core-agent.md §9.3 FR-4: the shared-folder mount sweep's leader lease.
+    from services import shared_folder_mount_sweep as _sf_sweep_stop
+    _sf_sweep_stop.mount_sweep.stop()
+
     # #4635: the queue-stall monitor's leader lease, so a restarted worker need
     # not wait out its TTL before the monitor runs again. Never raises.
     from services import queue_stall_service as _queue_stall_stop
@@ -1455,7 +1470,9 @@ async def add_security_headers(request: Request, call_next):
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
-    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    # A default, as the resource policy below: the pages of the MCP sign-in send
+    # no referrer and leave the window that opened them alone.
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=()"
     # ent#461: the DEFAULT, never a clobber. This middleware runs after every
     # route, so a plain assignment silently overwrote a header a route had
@@ -1465,7 +1482,7 @@ async def add_security_headers(request: Request, call_next):
     # those clients embedding or previewing it. Every other route keeps the
     # strict default, because absence still resolves to it.
     response.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
-    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
 
     # HSTS only when we know the wire is HTTPS — checking both the
     # direct scheme and the X-Forwarded-Proto header set by upstream

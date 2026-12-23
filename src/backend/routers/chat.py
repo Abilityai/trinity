@@ -28,7 +28,9 @@ from dependencies import (
     resolve_source_agent,
     ops_write_route,
     acting_turn_reach,
+    own_dispatch_reach,
     row_is_acting_turns,
+    row_is_own_agents_dispatch,
     row_is_viewers,
     viewer_row_scope,
 )
@@ -49,6 +51,7 @@ from services import dispatch_admission_service
 from services import chat_execution_service
 from services import chat_persistence_service
 from services import connector_service
+from services import mcp_sign_in_gate  # trinity-enterprise#1752
 from services.chat_signals import (
     ChatAdmissionReplay,
     ChatDispatchError,
@@ -232,6 +235,11 @@ async def chat_with_agent(
     x_source_agent = resolve_source_agent(
         current_user, x_source_agent, endpoint=f"/api/agents/{name}/chat"
     )
+    # trinity-enterprise#1752: a person signed in from an app is held to the
+    # limits of the Workspace chat door, on its keys, so the two doors are one
+    # budget. After the sign-in fence and the access check (the dependencies
+    # above), before any check that reads the request, any claim, slot or row.
+    mcp_sign_in_gate.count_chat_turn(current_user, name)
     # trinity-enterprise#1681: a connector key sends the message and the wait
     # the connector tools send, nothing else, and is answered the reply and the
     # run's identity, nothing else. Refused before any check that reads the
@@ -265,7 +273,8 @@ async def chat_with_agent(
     # Abilityai/lilu#652: runtime-aware — an OpenCode agent takes `provider/model`.
     try:
         request.model = model_source_provider.validate_dispatch(
-            name, request.model, get_agent_runtime(name)
+            name, request.model, get_agent_runtime(name),
+            owner_tier=lambda: _owner_tier_person(current_user, name),
         )
     except InvalidModelError as e:
         raise HTTPException(status_code=422, detail=str(e))
@@ -397,6 +406,7 @@ async def chat_with_agent(
             capacity=capacity,
             chain_depth=admission.chain_depth,
             isolated_session=ctx.isolated_session,
+            person_conversation=ctx.person_conversation,
         )
     except ChatDispatchError as e:
         detail = e.detail
@@ -512,6 +522,9 @@ async def execute_parallel_task(
             )
         # trinity-enterprise#872: the admin bypass is for an admin PERSON; an
         # agent key carrying its owner's role is checked for ownership too.
+        # trinity-enterprise#1837: "belongs" means every run that used the
+        # session is the caller's. One run of theirs is not enough: the plain
+        # chat route gave every caller a run under one shared conversation.
         if not _sees_every_user(current_user) and not db.resume_session_belongs_to_user(
             name, rid, current_user.id
         ):
@@ -524,7 +537,8 @@ async def execute_parallel_task(
     # Abilityai/lilu#652: runtime-aware — an OpenCode agent takes `provider/model`.
     try:
         request.model = model_source_provider.validate_dispatch(
-            name, request.model, get_agent_runtime(name)
+            name, request.model, get_agent_runtime(name),
+            owner_tier=lambda: _owner_tier_person(current_user, name),
         )
     except InvalidModelError as e:
         raise HTTPException(status_code=422, detail=str(e))
@@ -661,6 +675,8 @@ async def reset_agent_chat_history(
 
     #3127: also forgets the Claude ids of the agent's chat sessions, so each
     user's next pulled /chat turn on a pull pilot starts a fresh conversation.
+    trinity-enterprise#1837: those ids are every person's own `/chat`
+    conversation on a push agent too, so the clear ends them as well.
     """
     container = get_agent_container(name)
     if not container:
@@ -1080,6 +1096,12 @@ async def get_persistent_chat_history(
     }
 
 
+def _owner_tier_person(current_user: User, name: str) -> bool:
+    """The agent's owner or an admin, as a person, never a key: who may name a
+    dearer level for one turn on the model source (trinity-enterprise#1350)."""
+    return dependencies.agent_viewer_tier(current_user, name) == dependencies.VIEWER_OWNER
+
+
 def _sees_every_user(current_user: User) -> bool:
     """Whether a history read spans every user's conversations with the agent:
     an admin PERSON, never an agent key. An agent key carries its owner's role,
@@ -1386,12 +1408,16 @@ async def stream_execution_log(
         # also streams that turn's own row and the runs it started. Checked
         # once, when the stream opens.
         reach = acting_turn_reach(current_user, scope)
+        # trinity-enterprise#1844: and a run the key's own agent dispatched
+        # here with this key. Also decided before the row.
+        own = own_dispatch_reach(current_user, name, scope)
         _row = db.get_execution(execution_id)
         if (
             not _row
             or getattr(_row, "agent_name", None) != name
             or not (row_is_viewers(scope, getattr(_row, "source_user_id", None))
-                    or row_is_acting_turns(reach, _row, live=True))
+                    or row_is_acting_turns(reach, _row, live=True)
+                    or row_is_own_agents_dispatch(own, _row, live=True))
         ):
             raise HTTPException(status_code=404, detail="Execution not found")
 

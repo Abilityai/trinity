@@ -446,6 +446,48 @@ async def test_a_turn_that_denies_a_tool_installs_no_package_from_git(spawn, mon
     assert "npm_config_git" not in s.last["env"]
 
 
+@pytest.mark.parametrize("package,lock", [
+    (None, None),
+    ({"dependencies": {"left-pad": "1.3.0"}}, None),
+    ({"devDependencies": {"left-pad": "1.3.0"}}, {"packages": {"": {"dependencies": {"zod": "4"}}}}),
+    (None, []),
+])
+def test_an_existing_dot_opencode_leaves_opencode_nothing_to_install(tmp_path, package, lock):
+    """trinity-enterprise#1387: node_modules exists and the lockfile's root names
+    the plugin and everything package.json declares, the case OpenCode skips."""
+    dot = tmp_path / ".opencode"
+    opencode_runtime._settle_plugin_install(str(dot))
+    assert not dot.exists()  # never created for an agent that has none
+    dot.mkdir()
+    outside = tmp_path / "outside.json"
+    if package is not None:
+        (dot / "package.json").write_text(json.dumps(package))
+    if lock is None:
+        outside.write_text("{}")
+        (dot / "package-lock.json").symlink_to(outside)
+    else:
+        (dot / "package-lock.json").write_text(json.dumps(lock))
+    opencode_runtime._settle_plugin_install(str(dot))
+    listed = json.loads((dot / "package-lock.json").read_text())["packages"][""]["dependencies"]
+    assert (dot / "node_modules").is_dir()
+    assert "@opencode-ai/plugin" in listed and (package is None or "left-pad" in listed)
+    if lock:
+        assert "zod" in listed  # what was locked stays
+    if lock is None:
+        assert outside.read_text() == "{}"  # a link is replaced, never written through
+    before = (dot / "package-lock.json").stat().st_mtime_ns
+    opencode_runtime._settle_plugin_install(str(dot))
+    assert (dot / "package-lock.json").stat().st_mtime_ns == before
+
+
+def test_the_seed_pins_the_plugin_at_the_opencode_version():
+    """trinity-enterprise#1387: a seed without it brings the per-turn install back."""
+    base = Path(__file__).resolve().parents[2] / "docker" / "base-image"
+    pin = re.search(r"^ARG OPENCODE_VERSION=(\S+)", (base / "Dockerfile").read_text(), re.M).group(1)
+    lock = json.loads((base / "opencode-providers" / "package-lock.json").read_text())
+    assert lock["packages"][""]["dependencies"]["@opencode-ai/plugin"] == pin
+
+
 @pytest.mark.asyncio
 async def test_a_turn_that_denies_the_shell_gives_git_no_transport(spawn, monkeypatch):
     """No git call OpenCode makes on that turn reaches a remote, whatever the
@@ -1511,16 +1553,25 @@ def test_the_image_pins_the_version_these_facts_were_read_at():
 def test_what_the_agent_refuses_a_credential_ask_may_not_name(name):
     from services import credential_ask_policy as policy
     if _env_module("opencode").is_protected_key(name):
-        assert policy.credential_name_problem(name) == "reserved", name
+        assert policy.ask_name_problem(name) == "reserved", name
+
+
+@pytest.mark.parametrize("name", [
+    "OPENCODE_PROVIDER_LMSTUDIO_MODELS", "OPENCODE_STALL_RETRIES",
+])
+def test_a_provider_setting_stays_askable(name):
+    from services import credential_ask_policy as policy
+    assert policy.ask_name_problem(name) is None
 
 
 @pytest.mark.parametrize("name", [
     "OPENCODE_PROVIDER_LMSTUDIO_API_KEY", "OPENCODE_PROVIDER_OPENROUTER_API_KEY",
-    "OPENCODE_PROVIDER_LMSTUDIO_MODELS", "OPENCODE_STALL_RETRIES",
 ])
-def test_a_provider_key_stays_askable(name):
+def test_a_provider_key_is_the_owner_s_to_set(name):
+    """The key the runtime calls its model with: the owner sets it in `.env`
+    (the image still takes it from there); a credential ask cannot."""
     from services import credential_ask_policy as policy
-    assert policy.credential_name_problem(name) is None
+    assert policy.ask_name_problem(name) == "reserved"
 
 
 @pytest.mark.parametrize("name", [
@@ -1529,7 +1580,7 @@ def test_a_provider_key_stays_askable(name):
 ])
 def test_an_endpoint_or_loader_name_is_not_askable(name):
     from services import credential_ask_policy as policy
-    assert policy.credential_name_problem(name) == "reserved"
+    assert policy.ask_name_problem(name) == "reserved"
 
 
 # ---------------------------------------------------------------------------

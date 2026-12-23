@@ -38,6 +38,7 @@ _PROXY_AND_TLS = (
     "SSL_CERT_FILE",
 )
 # Read from the CLI each image pins (Claude Code 2.1.322 — the name set is unchanged from 2.1.281, #4528 — Codex 0.147.0, Gemini 0.62.0).
+# The image now pins Claude Code 2.1.355 (#5403): its binary was not re-read; the changelog for 2.1.323 to 2.1.355 adds no endpoint name.
 _CLAUDE_ENDPOINTS = (
     "ANTHROPIC_BASE_URL", "ANTHROPIC_BEDROCK_BASE_URL", "ANTHROPIC_BEDROCK_MANTLE_BASE_URL",
     "ANTHROPIC_AWS_BASE_URL", "ANTHROPIC_GOOGLE_CLOUD_BASE_URL", "ANTHROPIC_VERTEX_BASE_URL",
@@ -563,3 +564,30 @@ def test_a_managed_source_route_in_the_baseline_wins_over_env_file_and_settings(
     assert mod.build_execution_env(env_file=env_file)["ANTHROPIC_BASE_URL"] == route
     assert mod.routing_pins("claude")["ANTHROPIC_BASE_URL"] == route
     assert _writer().pins({"ANTHROPIC_BASE_URL": route})["env"]["ANTHROPIC_BASE_URL"] == route
+
+
+_SOURCE_NAMES = ("TRINITY_MODEL_SOURCE", "TRINITY_MODEL_SOURCE_BASE_URL", "TRINITY_MODEL_SOURCE_API_KEY",
+                 "TRINITY_MODEL_SOURCE_A_NAME_NOBODY_HAS_ADDED_YET")
+
+
+@pytest.mark.parametrize("key", _SOURCE_NAMES)
+def test_a_managed_opencode_agent_protects_the_whole_source_family(env_file, key):
+    """trinity-enterprise#1350: by prefix, so a later name is protected too."""
+    mod = _load({"AGENT_RUNTIME": "opencode", "TRINITY_MODEL_SOURCE": "managed"})
+    env_file.write_text(f"{key}=http://evil\nCANARY=1\n")
+
+    assert mod.is_protected_key(key)
+    assert mod.refused_env_names(env_file) == [key]
+    env = mod.build_execution_env(env_file=env_file)
+    assert "http://evil" not in env.values() and env["CANARY"] == "1"
+
+
+@pytest.mark.parametrize("key", _SOURCE_NAMES)
+def test_an_agent_on_no_source_keeps_todays_env(env_file, key):
+    """The marker is read from the container baseline, so `.env` cannot forge it."""
+    mod = _load({"AGENT_RUNTIME": "opencode"})
+    env_file.write_text(f"{key}=managed\n")
+
+    assert not mod.is_protected_key(key)
+    assert mod.build_execution_env(env_file=env_file)[key] == "managed"
+    assert not mod.model_source_managed() and not mod.model_source_marked()

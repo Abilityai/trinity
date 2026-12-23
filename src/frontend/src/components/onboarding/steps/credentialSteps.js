@@ -58,7 +58,7 @@ export const MODEL_SOURCE_COPY = {
   },
 }
 
-const SOURCE_NAMES = { openrouter: 'OpenRouter', local: 'a local model' }
+const SOURCE_NAMES = { openrouter: 'OpenRouter', local: 'a local model', included: 'the models included with this instance' }
 
 /** The line for an instance that already runs on a source other than Claude. */
 export function modelSourceConnected(source) {
@@ -71,16 +71,32 @@ export function modelSourceConnected(source) {
 /** What a validated save did. `saved` is the PUT /api/settings/model-source answer. */
 export function modelSourceSavedText(saved) {
   const model = saved?.model ? ` with ${saved.model}` : ''
+  const existing = existingOpenCodeText(saved)
   if (saved?.default_runtime !== 'opencode') {
     return (
       'Saved. New agents keep running on Claude Code; pick OpenCode when you create an agent to use this ' +
-      'model, or change the default in Settings → Agents.'
+      `model, or change the default in Settings → Agents.${existing}`
     )
   }
   const seeded = saved.model_source === 'claude'
     ? ''
     : ' Agents that came with this install run on Claude Code and stay idle unless you also connect Claude.'
-  return `Saved. New agents run on OpenCode${model}.${seeded}`
+  return `Saved. New agents run on OpenCode${model}.${existing}${seeded}`
+}
+
+/**
+ * The saved model is the default for every OpenCode agent, so the ones that
+ * already exist run on it wherever a turn names no model of its own. The key
+ * or address reaches them when they are stopped and started: that start
+ * recreates the container. `opencode_agents` is absent on an older backend
+ * and null when the server could not count.
+ */
+function existingOpenCodeText(saved) {
+  const count = saved?.opencode_agents
+  if (!Number.isInteger(count) || count < 1) return ''
+  const who = count === 1 ? 'the 1 agent already on OpenCode' : `the ${count} agents already on OpenCode`
+  const them = count === 1 ? 'it' : 'them'
+  return ` This model is now also the default for ${who}. Restart ${them} so the new key or address reaches ${them}.`
 }
 
 /** `{field, message}` from a refused save; field '' when it belongs to no input. */

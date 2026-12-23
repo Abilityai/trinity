@@ -4,7 +4,7 @@ import json
 import logging
 from dataclasses import asdict
 from datetime import datetime
-from typing import Optional, List, Dict, Tuple
+from typing import NamedTuple, Optional, List, Dict, Tuple
 
 from sqlalchemy import select, insert, update, and_, func, or_
 
@@ -25,6 +25,7 @@ from utils.helpers import (
 )
 from ._common import _norm_ts
 from utils import request_memo
+from utils.sign_in_token import is_sign_in_grant
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,16 @@ def _short_error(error: Optional[str]) -> Optional[str]:
     if len(line) > _SHORT_ERROR_MAX:
         line = line[: _SHORT_ERROR_MAX - 1].rstrip() + "…"
     return line
+
+
+class ExecutionRequester(NamedTuple):
+    """Who a run is for (`get_execution_requester`). `source_mcp_key_id` is an
+    MCP key's id or a sign-in grant (`utils/sign_in_token.py`)."""
+    agent_name: str
+    status: str
+    source_agent_name: Optional[str]
+    source_mcp_key_id: Optional[str]
+
 
 # #378: Error-message marker written by cleanup_service._process_stale_slot_reclaims
 # when Phase 3 fails an execution. Used to scope the residual-race WARNING log
@@ -290,7 +301,7 @@ class ScheduleExecutionsMixin:
             ).first()
         return dict(row._mapping) if row is not None else None
 
-    def get_running_turn_attribution(self, agent_name: str) -> List[Dict]:
+    def get_running_turn_attribution(self, agent_name: str, since: Optional[str] = None) -> List[Dict]:
         """Who each of `agent_name`'s RUNNING turns is for (trinity-enterprise#926).
 
         The columns `turn_tier_service` rates a turn by (its `LEDGER_COLUMNS`),
@@ -298,6 +309,9 @@ class ScheduleExecutionsMixin:
         delegated turn by the agent that dispatched it. Like the chain-depth
         read, only `running` counts: every row is inserted RUNNING, so a turn
         whose process could be making a request is always here.
+
+        With ``since`` (an ISO-Z instant), also every row that ended at or
+        after it: the turns that were running at some moment since then.
         """
         stmt = (
             select(
@@ -315,7 +329,10 @@ class ScheduleExecutionsMixin:
             )
             .where(and_(
                 schedule_executions.c.agent_name == agent_name,
-                schedule_executions.c.status == TaskExecutionStatus.RUNNING,
+                schedule_executions.c.status == TaskExecutionStatus.RUNNING if since is None else or_(
+                    schedule_executions.c.status == TaskExecutionStatus.RUNNING,
+                    schedule_executions.c.completed_at >= since,
+                ),
             ))
         )
         # No LIMIT: a row cut off here would be a share turn missed, which
@@ -464,7 +481,12 @@ class ScheduleExecutionsMixin:
     def resume_session_belongs_to_user(
         self, agent_name: str, claude_session_id: str, user_id: int
     ) -> bool:
-        """Does an execution on ``agent_name`` carry ``claude_session_id`` and belong to ``user_id``?
+        """Is ``claude_session_id`` on ``agent_name`` a conversation of ``user_id`` alone?
+
+        Yes when at least one execution on the agent carries the id and every
+        execution that carries it belongs to ``user_id``. A row that names
+        nobody counts as someone else's: who drove it cannot be told (a
+        connector key, a visitor, a schedule).
 
         The authorization primitive behind EXEC-023 "Continue as Chat" (#1672).
         ``resume_session_id`` becomes ``claude --resume <id>`` inside the container,
@@ -472,28 +494,42 @@ class ScheduleExecutionsMixin:
         (``accessible_agent_names``), not user-scoped, and the row's
         ``claude_session_id`` is returned in the execution payload — so on a *shared*
         agent one operator can read another's session id and resume their private
-        conversation (IDOR). The caller gates on this: no owning row → 404 (uniform
-        with the Session tab's per-user 404 in ``routers/sessions.py``, which
-        deliberately does not leak session-id existence).
+        conversation (IDOR). The caller gates on this: not theirs alone → 404
+        (uniform with the Session tab's per-user 404 in ``routers/sessions.py``,
+        which deliberately does not leak session-id existence).
+
+        "Alone" is trinity-enterprise#1837. One row of the caller used to be
+        enough, and the plain chat route gave every caller a row under the one
+        conversation the agent kept, so each of them could resume what the
+        others wrote. The same rule decides whether the chat route sends a
+        person the conversation id kept for them
+        (``chat_conversation.resume_id_for``).
 
         Matches a session id a turn actually ran under (Claude ``str(uuid4())`` or a
         Codex ``thread_id``) — the ``'dispatched'`` / ``'dispatched_async'`` dispatch
         sentinels are also stored in this column but are never a resumable session, so
         the caller rejects them before ever reaching here.
         """
-        stmt = (
+        carries = and_(
+            schedule_executions.c.agent_name == agent_name,
+            schedule_executions.c.claude_session_id == claude_session_id,
+        )
+        theirs = schedule_executions.c.source_user_id == user_id
+        own = select(schedule_executions.c.id).where(and_(carries, theirs)).limit(1)
+        # The NULL arm is spelled out: `!=` alone is NULL for a row that names
+        # nobody, and would skip exactly those rows.
+        other = (
             select(schedule_executions.c.id)
-            .where(
-                and_(
-                    schedule_executions.c.agent_name == agent_name,
-                    schedule_executions.c.claude_session_id == claude_session_id,
-                    schedule_executions.c.source_user_id == user_id,
-                )
-            )
+            .where(and_(carries, or_(
+                schedule_executions.c.source_user_id.is_(None),
+                schedule_executions.c.source_user_id != user_id,
+            )))
             .limit(1)
         )
         with get_engine().connect() as conn:
-            return conn.execute(stmt).first() is not None
+            if conn.execute(own).first() is None:
+                return False
+            return conn.execute(other).first() is None
 
     def update_execution_status(
         self,
@@ -864,6 +900,7 @@ class ScheduleExecutionsMixin:
         self, agent_name: str, fan_out_id: str, limit: int = 200,
         *, source_user_id: Optional[int] = None,
         started_by: Optional[Tuple[str, str]] = None,
+        dispatched_with: Optional[Tuple[str, str]] = None,
     ) -> List[dict]:
         """Every execution row of one fan-out batch, oldest first (#2670).
 
@@ -916,6 +953,17 @@ class ScheduleExecutionsMixin:
                 mine = or_(mine, and_(
                     schedule_executions.c.continues_execution_id == link,
                     schedule_executions.c.source_agent_name == caller,
+                ))
+            # trinity-enterprise#1844: or the legs one agent's key dispatched,
+            # `dispatched_with` = (the agent, the key's id). Both must be
+            # non-empty: no agent is not "source agent IS NULL". A sign-in
+            # grant is no key's id (trinity-enterprise#1752).
+            agent, key_id = dispatched_with or (None, None)
+            if (isinstance(agent, str) and agent and isinstance(key_id, str) and key_id
+                    and not is_sign_in_grant(key_id)):
+                mine = or_(mine, and_(
+                    schedule_executions.c.source_agent_name == agent,
+                    schedule_executions.c.source_mcp_key_id == key_id,
                 ))
             stmt = stmt.where(mine)
         with get_engine().connect() as conn:
@@ -999,11 +1047,10 @@ class ScheduleExecutionsMixin:
             row = conn.execute(stmt).first()
         return (row.agent_name, row.status) if row else None
 
-    def get_execution_requester(self, execution_id: str) -> Optional[tuple]:
-        """`(agent_name, status, source_agent_name, source_mcp_key_id)` of one
-        execution, or None — who a run is for, as the platform wrote it, for
-        the skill-gate hook's peer check (abilityai/trinity-enterprise#925).
-        Four columns, never the row's response or log."""
+    def get_execution_requester(self, execution_id: str) -> Optional[ExecutionRequester]:
+        """Who a run is for, as the platform wrote it, for the skill-gate
+        hook's peer check (abilityai/trinity-enterprise#925). Four columns,
+        never the row's response or log."""
         c = schedule_executions.c
         stmt = select(c.agent_name, c.status, c.source_agent_name, c.source_mcp_key_id).where(
             c.id == execution_id
@@ -1012,7 +1059,8 @@ class ScheduleExecutionsMixin:
             row = conn.execute(stmt).first()
         if not row:
             return None
-        return (row.agent_name, row.status, row.source_agent_name, row.source_mcp_key_id)
+        return ExecutionRequester(row.agent_name, row.status, row.source_agent_name,
+                                  row.source_mcp_key_id)
 
     def get_execution_failure_stamp(self, execution_id: str) -> Optional[tuple]:
         """`(status, error, completed_at)` of one execution, or None (#3245).

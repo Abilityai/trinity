@@ -164,7 +164,14 @@ Sign-in / reload on bare /workspace
               utils/workflowRequest.js): the rows behind a closed "Details", options read
               with a capital — the value sent stays the option — and "Open the run" to
               the run page only for a platform role above `user` (the run route checks
-              `workflow_runs`; the card reads no operator store, #837); only a run-page-shaped path is linked) → the approval-run notice (`approval_run`,
+              `workflow_runs`; the card reads no operator store, #837); only a run-page-shaped path is linked;
+              an answer the viewer may not give (a run's starter, when the step it releases
+              cannot be undone) arrives as the card's per-viewer `not_approvable`
+              (`{text, options}`, `ask_service.withheld_answer` over a provider the raising
+              family registers; never written on the row, so no other addressee reads it):
+              the card shows `text` before any button and drops those options
+              (`utils/operatorQueue.js::notApprovable` / `answerableChips`, shared with the
+              operator queue card, item detail and `/m`); the server still refuses the answer) → the approval-run notice (`approval_run`,
               trinity-enterprise#1437: who it runs as, where it came from, where the
               reply goes; operating-room.md) → QueueBrief lead (Why now → "{agent}
               recommends") → options (stacked with an impact hint when the brief has one)
@@ -651,7 +658,9 @@ fence instead: the platform chose the addressee; the roster was never its fence.
   note, a project consent card, a reach row) never moves. `readdress_item` is
   the one-row primitive beneath it (compare-and-set on the address columns
   and `status='pending'`; the Workspace chat keys dropped on a single-addressee
-  change and the new person's Main re-attached). Nobody filling `primary` →
+  change and the new person's Main re-attached). An agent's `primary`
+  approval is re-stamped with the seat that chose its new audience, so its
+  answer fence follows the seat (trinity-enterprise#1629). Nobody filling `primary` →
   NULL audience (the operators, as a fresh raise); an unfilled `approver` /
   `viewer` → rows untouched (ent#1053), and so is an `approver` seat nobody
   in it can open (#4501: an agent's `approver` ask records only the seated
