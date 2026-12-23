@@ -21,7 +21,9 @@ What was taken out here stays out. A hard reset also brings back the old ignore
 list, under which the next `git add -A` would commit the live file, new turns
 included; such a path gets a line in `.git/info/exclude`, which is local and
 weaker than any `.gitignore` rule. A file the repository started to ship is the
-opposite case and is left to Git.
+opposite case and is left to Git; a local copy it would have replaced is set
+aside beside it. A hard reset also gets the paths that are ignored before it, so
+files no commit ever held do not become untracked ones.
 
 By STATE, not by name: whatever the platform, a Push or the agent untracked is
 covered, also under an ignore rule added tomorrow.
@@ -32,6 +34,8 @@ reports it, and the next operation puts it back first.
 """
 from __future__ import annotations
 
+import errno
+import json
 import logging
 import os
 import shutil
@@ -39,13 +43,17 @@ import stat
 import subprocess
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterable, Iterator, List, Optional, Set
+from typing import Callable, Dict, Iterable, Iterator, List, Set
 
 from .registered_run import run_registered
 
 logger = logging.getLogger(__name__)
 
 HOLD_DIR_NAME = "trinity-held-files"
+# Inside it: the files, and what to do with them. The list is written first and
+# removed last, so an operation cut short anywhere is finished by the next one.
+_FILES = "files"
+_LIST = "list.json"
 
 _TIMEOUT_SECONDS = 60
 # Paths per `git ls-files` call; far below the kernel's argument limit.
@@ -67,28 +75,32 @@ def _reason(exc: BaseException) -> str:
 
 
 def _git(home_dir: Path, *args: str) -> subprocess.CompletedProcess:
-    return run_registered(
-        ["git", *args], cwd=str(home_dir), timeout=_TIMEOUT_SECONDS,
-        errors="surrogateescape",
-    )
+    return run_registered(["git", *args], cwd=str(home_dir), timeout=_TIMEOUT_SECONDS,
+                          raw=True)
+
+
+def _out(result: subprocess.CompletedProcess) -> str:
+    return os.fsdecode(result.stdout).strip()
 
 
 def _paths(home_dir: Path, *args: str) -> List[str]:
     result = _git(home_dir, *args)
     if result.returncode != 0:
         raise HoldError(f"git {args[0].lstrip('-')} exited {result.returncode}")
-    return [path for path in result.stdout.split("\0") if path]
+    return [path for path in os.fsdecode(result.stdout).split("\0") if path]
 
 
 def _among(home_dir: Path, flags: Iterable[str], paths: List[str]) -> List[str]:
-    """`git ls-files <flags>` restricted to exactly these paths."""
+    """`git ls-files <flags>` restricted to exactly these paths. Exactly: a path
+    that is a directory by now would answer with everything below it."""
     found: List[str] = []
     for start in range(0, len(paths), _BATCH):
         found += _paths(
             home_dir, "--literal-pathspecs", "ls-files", *flags,
             "--exclude-standard", "-z", "--", *paths[start:start + _BATCH],
         )
-    return found
+    asked = set(paths)
+    return [path for path in found if path in asked]
 
 
 def _git_path(home_dir: Path, name: str) -> Path:
@@ -98,7 +110,7 @@ def _git_path(home_dir: Path, name: str) -> Path:
     result = _git(home_dir, "rev-parse", "--git-path", name)
     if result.returncode != 0:
         raise HoldError("the git directory could not be read")
-    return home_dir / result.stdout.strip()
+    return home_dir / _out(result)
 
 
 def _is_file(path: Path) -> bool:
@@ -109,42 +121,81 @@ def _is_file(path: Path) -> bool:
     return stat.S_ISREG(mode) or stat.S_ISLNK(mode)
 
 
-def _commits(home_dir: Path, refs: Iterable[str]) -> List[str]:
-    """The refs that exist. One that does not cannot overwrite anything, and the
-    operation itself reports it."""
-    return [
-        ref for ref in refs
-        if _git(home_dir, "rev-parse", "-q", "--verify", f"{ref}^{{commit}}").returncode == 0
-    ]
+def _exists(home_dir: Path, ref: str) -> bool:
+    return _git(home_dir, "rev-parse", "-q", "--verify", f"{ref}^{{commit}}").returncode == 0
 
 
-def _hold(home_dir: Path, root: Path, refs: Iterable[str]) -> Set[str]:
-    """Link the files at risk into `root`. Returns those that were taken out of
-    Git HERE, as opposed to files only the other side has."""
-    targets = _commits(home_dir, refs)
+def _copy(source: Path, target: Path) -> None:
+    part = target.with_name(target.name + ".trinity-part")
+    shutil.copy2(source, part, follow_symlinks=False)
+    os.replace(part, target)
+
+
+def _link(source: Path, held: Path) -> None:
+    """A hard link: a program that has the file open goes on writing into the
+    held one. A mounted folder inside the home is another file system, where
+    only a copy is possible. Any other refusal is one."""
+    if source.is_symlink():
+        os.symlink(os.readlink(source), held)
+        return
+    try:
+        os.link(source, held)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+        _copy(source, held)
+
+
+def _move(held: Path, target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.replace(held, target)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+        _copy(held, target)
+        held.unlink()
+
+
+def _write_list(root: Path, todo: Dict[str, List[str]]) -> None:
+    part = root / (_LIST + ".part")
+    part.write_text(json.dumps(todo), encoding="ascii")
+    os.replace(part, root / _LIST)
+
+
+def _hold(home_dir: Path, root: Path, refs: Iterable[str], reset: bool) -> None:
+    """Link the files at risk into `root`. `ours` are those that were taken out
+    of Git HERE, as opposed to files only the other side has."""
     in_targets: Set[str] = set()
     ours: Set[str] = set()
-    if _commits(home_dir, ["HEAD"]):
+    if _exists(home_dir, "HEAD"):
         ours.update(_paths(home_dir, "ls-tree", "-r", "-z", "--name-only", "HEAD"))
-    for ref in targets:
+    for ref in refs:
+        if not _exists(home_dir, ref):
+            raise HoldError(f"{ref} is not known here")
         in_targets.update(_paths(home_dir, "ls-tree", "-r", "-z", "--name-only", ref))
         base = _git(home_dir, "merge-base", "HEAD", ref)
         if base.returncode == 0:
-            ours.update(_paths(home_dir, "ls-tree", "-r", "-z", "--name-only",
-                               base.stdout.strip()))
+            ours.update(_paths(home_dir, "ls-tree", "-r", "-z", "--name-only", _out(base)))
             ours.update(_paths(home_dir, "log", "--no-renames", "--name-only",
                                "--format=", "-z", f"{ref}..HEAD"))
     on_disk = sorted(p for p in in_targets | ours if _is_file(home_dir / p))
     # `-o -i`: on disk, not in the index, and ignored.
     wanted = _among(home_dir, ("-o", "-i"), on_disk)
+    # `!! path`, a directory once and with a trailing slash when a rule covers it.
+    ignored = [entry[3:] for entry in _paths(
+        home_dir, "status", "--porcelain", "-z", "--no-renames", "--ignored=matching",
+        "--untracked-files=all") if entry.startswith("!! ")] if reset else []
+    if not wanted and not ignored:
+        return
+    (root / _FILES).mkdir(parents=True)
+    _write_list(root, {"paths": wanted, "ours": sorted(ours.intersection(wanted)),
+                       "ignored": ignored})
     for rel in wanted:
-        source, held = home_dir / rel, root / rel
+        held = root / _FILES / rel
         try:
             held.parent.mkdir(parents=True, exist_ok=True)
-            if source.is_symlink():
-                os.symlink(os.readlink(source), held)
-            else:
-                os.link(source, held)
+            _link(home_dir / rel, held)
         except OSError as exc:
             raise HoldError(f"{rel!a}: {_reason(exc)}") from exc
     # A local commit that ADDED the file is replayed onto a tree without it, and
@@ -152,27 +203,51 @@ def _hold(home_dir: Path, root: Path, refs: Iterable[str]) -> Set[str]:
     for rel in wanted:
         if rel not in in_targets:
             (home_dir / rel).unlink()
-    return ours.intersection(wanted)
 
 
-def _git_wrote(home_dir: Path, rel: str) -> bool:
-    """Is the file now on disk a version Git has stored?"""
-    blob = _git(home_dir, "hash-object", "--", rel)
+def _git_wrote(home_dir: Path, path: Path) -> bool:
+    """Is this file's content a version Git has stored?"""
+    blob = _git(home_dir, "hash-object", "--", str(path))
     if blob.returncode != 0:
         return True
-    return _git(home_dir, "cat-file", "-e", blob.stdout.strip()).returncode == 0
+    return _git(home_dir, "cat-file", "-e", _out(blob)).returncode == 0
 
 
 def _held_copy_wins(home_dir: Path, rel: str, held: Path) -> bool:
     current = home_dir / rel
     if not os.path.lexists(current) or held.is_symlink() or current.is_symlink():
         return True
-    if _git_wrote(home_dir, rel):
+    if _git_wrote(home_dir, current):
         return True
     # A program wrote it while Git ran. Its version is the newer one, except for
     # an append-only log whose file had vanished: there it holds one line, and
     # the held copy holds the conversation.
     return rel.endswith(".jsonl") and held.stat().st_size > current.stat().st_size
+
+
+def _taken_part(home_dir: Path, rel: str) -> int:
+    """How many parts of `rel` lead to something of the other kind: a directory
+    in the file's place, or a file in one of its directories'. 0: none."""
+    parts = Path(rel).parts
+    for count in range(1, len(parts) + 1):
+        path = home_dir.joinpath(*parts[:count])
+        if not os.path.lexists(path):
+            return 0
+        if path.is_dir() == (count == len(parts)):
+            return count
+    return 0
+
+
+def _aside(home_dir: Path, rel: str) -> str:
+    """A free name beside the place `rel` cannot have."""
+    parts = list(Path(rel).parts)
+    at = (_taken_part(home_dir, rel) or len(parts)) - 1
+    name, number = parts[at], 1
+    while True:
+        parts[at] = f"{name}.kept" + (f"-{number}" if number > 1 else "")
+        if not os.path.lexists(home_dir.joinpath(*parts[:at + 1])):
+            return str(Path(*parts))
+        number += 1
 
 
 def _exclude_line(rel: str) -> str:
@@ -182,48 +257,17 @@ def _exclude_line(rel: str) -> str:
     return "/" + text.replace("\n", "?").replace("\r", "?")
 
 
-def _put_back(home_dir: Path, root: Path, ours: Optional[Set[str]] = None) -> None:
-    """Empty the hold: every file back in its place, or dropped when the one in
-    its place is right. Entry by entry, so a second run after a crash only sees
-    what is left. `ours` is `_hold`'s answer; after a crash it is not known, and
-    every file counts as taken out here."""
-    if not root.exists():
+def _exclude(home_dir: Path, paths: List[str]) -> None:
+    if not paths:
         return
-    paths: List[str] = []
-    for folder, folders, names in os.walk(root):
-        links = [name for name in folders if os.path.islink(os.path.join(folder, name))]
-        paths += [os.path.relpath(os.path.join(folder, name), root) for name in names + links]
-    paths.sort()
-    # Shipped by the repository now, and no longer ignored: Git's file stands.
-    shipped: Set[str] = set()
-    if ours is not None:
-        others = [rel for rel in paths if rel not in ours]
-        shipped = set(_among(home_dir, ("-c",), others)) - set(
-            _among(home_dir, ("-c", "-i"), others))
-    failed: List[str] = []
-    for rel in paths:
-        held, current = root / rel, home_dir / rel
-        try:
-            if not held.is_symlink() and os.path.lexists(current) and os.path.samestat(
-                    os.lstat(held), os.lstat(current)):
-                held.unlink()
-            elif rel in shipped and os.path.lexists(current):
-                held.unlink()
-            elif _held_copy_wins(home_dir, rel, held):
-                current.parent.mkdir(parents=True, exist_ok=True)
-                os.replace(held, current)
-            else:
-                held.unlink()
-        except (OSError, subprocess.SubprocessError) as exc:
-            logger.error("held file could not be put back: %s", _reason(exc))
-            failed.append(rel)
-    if failed:
-        raise HoldError(
-            f"{len(failed)} file(s) could not be put back after a Git operation, "
-            f"first: {failed[0]!a}. They are safe in .git/{HOLD_DIR_NAME} and the next "
-            "Git operation tries again.")
-    _keep_out(home_dir, [rel for rel in paths if rel not in shipped])
-    shutil.rmtree(root)
+    exclude = _git_path(home_dir, "info/exclude")
+    try:
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        with open(exclude, "a", encoding="utf-8", errors="surrogateescape") as handle:
+            handle.write("\n# Kept out of Git by Trinity\n")
+            handle.writelines(f"{_exclude_line(rel)}\n" for rel in paths)
+    except OSError as exc:
+        raise HoldError(f"{paths[0]!a} is no longer ignored: {_reason(exc)}") from exc
 
 
 def _keep_out(home_dir: Path, paths: List[str]) -> None:
@@ -234,57 +278,135 @@ def _keep_out(home_dir: Path, paths: List[str]) -> None:
         result = _git(home_dir, "--literal-pathspecs", "rm", "-q", "-f", "--cached",
                       "--ignore-unmatch", "--", *tracked[start:start + _BATCH])
         if result.returncode != 0:
-            raise HoldError("a file that was taken out of Git is tracked again")
-    exposed = _among(home_dir, ("-o",), paths)
-    if not exposed:
+            raise HoldError(
+                f"{tracked[start]!a} was taken out of Git and is tracked again; the next "
+                "Git operation takes it out first")
+    _exclude(home_dir, _among(home_dir, ("-o",), paths))
+
+
+def _stay_ignored(home_dir: Path, ignored: List[str]) -> None:
+    """What was ignored before a reset is ignored after it, whatever the ignore
+    list the reset brought says."""
+    if not ignored:
         return
-    exclude = _git_path(home_dir, "info/exclude")
+    entries, exposed = set(ignored), set()
+    for rel in _paths(home_dir, "ls-files", "-o", "--exclude-standard", "-z"):
+        parts = rel.split("/")
+        above = ("/".join(parts[:count]) + "/" for count in range(1, len(parts)))
+        exposed.update(entries.intersection([rel, *above]))
+    _exclude(home_dir, sorted(exposed))
+
+
+def _put_back(home_dir: Path, root: Path) -> None:
+    """Empty the hold: every file back in its place, or dropped when the one in
+    its place is right. Safe to repeat: a file that is out of the hold is never
+    put back again, and the index is checked until it is right."""
+    if root.is_symlink():
+        root.unlink()
+    if not root.exists():
+        return
     try:
-        exclude.parent.mkdir(parents=True, exist_ok=True)
-        with open(exclude, "a", encoding="utf-8", errors="surrogateescape") as handle:
-            handle.write("\n# Taken out of Git before a reset (Trinity)\n")
-            handle.writelines(f"{_exclude_line(rel)}\n" for rel in exposed)
-    except OSError as exc:
+        todo = json.loads((root / _LIST).read_text(encoding="ascii"))
+    except FileNotFoundError:  # stopped before the first file was held
+        shutil.rmtree(root)
+        return
+    paths, ours = todo["paths"], set(todo["ours"])
+    _stay_ignored(home_dir, todo["ignored"])
+    # Tracked, and not by us: the repository ships it. Git's file stands.
+    shipped = set(_among(home_dir, ("-c",), [rel for rel in paths if rel not in ours]))
+    failed: List[str] = []
+    for rel in list(paths):
+        held, current = root / _FILES / rel, home_dir / rel
+        try:
+            if not os.path.lexists(held):
+                continue
+            taken = bool(_taken_part(home_dir, rel))
+            there = not taken and os.path.lexists(current)
+            if there and not held.is_symlink() and os.path.samestat(
+                    os.lstat(held), os.lstat(current)):
+                held.unlink()
+            elif taken or (there and rel in shipped):
+                if rel in shipped and not held.is_symlink() and _git_wrote(home_dir, held):
+                    held.unlink()
+                    continue
+                kept = _aside(home_dir, rel)
+                todo["paths"].append(kept)
+                todo["ours"].append(kept)
+                ours.add(kept)
+                _write_list(root, todo)
+                _move(held, home_dir / kept)
+                logger.warning("the repository has its own %a; the agent's copy is %a",
+                               rel, kept)
+            elif _held_copy_wins(home_dir, rel, held):
+                _move(held, current)
+            else:
+                held.unlink()
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.error("held file could not be put back: %s", _reason(exc))
+            failed.append(rel)
+    if failed:
         raise HoldError(
-            f"{exposed[0]!a} is no longer ignored: {_reason(exc)}") from exc
+            f"{len(failed)} file(s) could not be put back after a Git operation, "
+            f"first: {failed[0]!a}. They are safe in .git/{HOLD_DIR_NAME} and the next "
+            "Git operation tries again.")
+    _keep_out(home_dir, [rel for rel in todo["paths"] if rel not in shipped])
+    shutil.rmtree(root)
 
 
 def recover_held_files(home_dir: Path) -> None:
-    """Put back what a killed operation left in the hold. No-op without one."""
+    """Finish what a killed or failed operation left. No-op without a hold."""
     if str(home_dir) in _ACTIVE or not (home_dir / ".git").exists():
         return
     root = _git_path(home_dir, HOLD_DIR_NAME)
-    if root.exists():
+    if os.path.lexists(root):
         logger.warning("restoring files held by a Git operation that did not finish")
+        _finish(home_dir, root)
+
+
+def _finish(home_dir: Path, root: Path) -> None:
+    try:
         _put_back(home_dir, root)
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
+        raise HoldError(f"held files could not be put back: {_reason(exc)}") from exc
 
 
 @contextmanager
-def keep_untracked_files(home_dir: Path, *refs: str) -> Iterator[None]:
+def keep_untracked_files(home_dir: Path, *refs: str,
+                         reset: bool = False) -> Iterator[Callable[[], None]]:
     """Run a Git operation that rewrites the working tree towards `refs`.
 
     Raises `HoldError` before the operation when a file cannot be held, and
     after it when one cannot be put back.
+
+    `reset`: the operation is a hard reset, which also swaps the ignore list.
+    Call what this yields right after it, before anything that acts on untracked
+    files (`git clean`, `git add -A`).
     """
     key = str(home_dir)
     if key in _ACTIVE:
-        yield
+        yield lambda: None
         return
     _ACTIVE.add(key)
     try:
         root = _git_path(home_dir, HOLD_DIR_NAME)
-        _put_back(home_dir, root)
+        _finish(home_dir, root)
         try:
-            ours = _hold(home_dir, root, refs)
+            _hold(home_dir, root, refs, reset)
         except (OSError, subprocess.SubprocessError, HoldError) as exc:
-            _put_back(home_dir, root)
+            _finish(home_dir, root)
             raise HoldError(
                 "files that are no longer tracked by Git could not be protected "
                 f"({exc if isinstance(exc, HoldError) else _reason(exc)}), so nothing was run"
             ) from exc
+
+        def stay_ignored() -> None:
+            listed = root / _LIST
+            if listed.exists():
+                _stay_ignored(home_dir, json.loads(listed.read_text("ascii"))["ignored"])
+
         try:
-            yield
+            yield stay_ignored
         finally:
-            _put_back(home_dir, root, ours)
+            _finish(home_dir, root)
     finally:
         _ACTIVE.discard(key)

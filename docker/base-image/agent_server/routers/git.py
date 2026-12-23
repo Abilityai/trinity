@@ -768,8 +768,6 @@ def _reap_stale_git_litter(home_dir: Path, *, repack_budget_seconds: int) -> Non
     git_dir = home_dir / ".git"
     if not git_dir.exists():
         return
-    # trinity-enterprise#1845: a Git child killed mid-operation leaves files held.
-    recover_held_files(home_dir)
     now = time.time()
     # #4001: `objects/maintenance.lock` too — git never expires it, and with
     # `--auto` a stale one disables auto-maintenance for good, silently.
@@ -1484,6 +1482,8 @@ def _run_pull_once(home_dir: Path) -> Dict:
         _reap_stale_git_litter(
             home_dir, repack_budget_seconds=_maintenance_timeout_seconds()
         )
+        # trinity-enterprise#1845: finish what a killed Git operation left held.
+        recover_held_files(home_dir)
         running = _executions_in_flight()
         if running is None or running > 0:
             return _record_pull(home_dir, "skipped", error=(
@@ -1602,6 +1602,8 @@ def _run_auto_sync_once(home_dir: Path) -> Dict:
         _reap_stale_git_litter(
             home_dir, repack_budget_seconds=_maintenance_timeout_seconds()
         )
+        # trinity-enterprise#1845: finish what a killed Git operation left held.
+        recover_held_files(home_dir)
 
         def _fail(err: str, behind: Optional[int] = None) -> Dict:
             _write_sync_state_file(
@@ -1748,6 +1750,10 @@ def _run_git_maintenance_once(home_dir: Path) -> Dict:
         _reap_stale_git_litter(
             home_dir, repack_budget_seconds=_maintenance_timeout_seconds()
         )
+        try:  # trinity-enterprise#1845; repo upkeep goes on without it
+            recover_held_files(home_dir)
+        except HoldError as exc:
+            logger.warning("git maintenance: %s", exc)
         stats = _collect_git_object_stats(home_dir)
         gdb = _git_dir_bytes(home_dir)
         maintenance = _maybe_run_git_maintenance(home_dir, stats)
@@ -2426,6 +2432,9 @@ async def sync_to_github(request: GitSyncRequest):
         raise HTTPException(status_code=400, detail="Git sync not enabled for this agent")
 
     try:
+        # trinity-enterprise#1845: before anything is staged.
+        recover_held_files(home_dir)
+
         # Get current branch
         branch_result = subprocess.run(
             ["git", "rev-parse", "--abbrev-ref", "HEAD"],
@@ -2840,7 +2849,8 @@ async def pull_from_github(request: GitPullRequest = GitPullRequest()):
 
         # Execute strategy
         if strategy == "force_reset":
-            with keep_untracked_files(home_dir, f"origin/{pull_branch}"):
+            with keep_untracked_files(home_dir, f"origin/{pull_branch}",
+                                      reset=True) as stay_ignored:
                 # Discard all local changes and reset to remote
                 reset_result = subprocess.run(
                     ["git", "reset", "--hard", f"origin/{pull_branch}"],
@@ -2851,6 +2861,8 @@ async def pull_from_github(request: GitPullRequest = GitPullRequest()):
                 )
                 if reset_result.returncode != 0:
                     raise HTTPException(status_code=500, detail=f"Git reset failed: {reset_result.stderr}")
+
+                stay_ignored()
 
                 # Clean untracked files too
                 subprocess.run(
@@ -3117,7 +3129,7 @@ def reset_to_main_preserve_state_impl(
     (backup_dir / "files.txt").write_text("\n".join(files_preserved) + "\n")
 
     try:
-        with keep_untracked_files(home_dir, "origin/main"):
+        with keep_untracked_files(home_dir, "origin/main", reset=True):
             reset_res = _git(["reset", "--hard", "origin/main"], home_dir)
             if reset_res.returncode != 0:
                 return {"error": "reset_failed", "stderr": reset_res.stderr}

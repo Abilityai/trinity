@@ -240,6 +240,7 @@ def _is_conversation(path: str) -> bool:
     """Is this untracked path a stored conversation (trinity-enterprise#1845)?"""
     from . import gitignore  # call-time import, see `_shadowed_negations`
 
+    path = path.strip('"')  # git quotes a name with a quote, tab or line break
     if path.startswith(".claude/projects/"):
         return path.endswith(".jsonl")
     return any(
@@ -330,7 +331,9 @@ async def _emit_gitignore_untracked_alert(
         # trinity-enterprise#1845: a conversation is never advised back into the
         # repository, and its owner must hear that old copies are still there.
         talks = sum(_is_conversation(path) for path in sweep.removed)
-        only_talks = bool(talks) and talks == len(sweep.removed)
+        # `removed` is capped, `removed_count` is not.
+        only_talks = bool(talks) and talks == sweep.removed_count
+        counted = str(talks) if len(sweep.removed) == sweep.removed_count else f"at least {talks}"
         parts = []
         if sweep.removed and not only_talks:
             parts.append(
@@ -341,8 +344,8 @@ async def _emit_gitignore_untracked_alert(
             )
         if talks:
             parts.append(
-                f"stopped syncing {sweep.removed_count if only_talks else talks} "
-                "stored conversation file(s): what people wrote to the agent and "
+                ("stopped" if only_talks else "with that, stopped")
+                + f" syncing {counted} stored conversation file(s): what people wrote to the agent and "
                 "what it answered. The files stay on the agent"
                 + ("; the next auto-sync commits and pushes the removal. "
                    if at_start else ". ")

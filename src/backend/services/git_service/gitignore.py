@@ -159,6 +159,7 @@ _CONVERSATION_PATTERNS: Tuple[str, ...] = (
 _GUARD_GATED_UNTRACK_PATTERNS: Tuple[str, ...] = (
     *_DROPPED_DOCUMENT_PATTERNS,
     *_CONVERSATION_PATTERNS,
+    ".claude/projects/**/*.jsonl",  # ignored by `.claude/projects/` below
 )
 _UNTRACK_GUARD_PROBE_TOKEN = "keep_untracked_files"
 
@@ -682,7 +683,7 @@ def _build_rm_cached_ignored_command(git_dir: str) -> str:
     script = (
         f"cd {q(git_dir)} && "
         f"{{ {_untrack_guard_probe()} && set -- || set -- {gated}; }} && "
-        f'ignored=$(git ls-files -ci --exclude-standard -- . {exempt} "$@") && '
+        f'ignored=$(git -c core.quotePath=false ls-files -ci --exclude-standard -- . {exempt} "$@") && '
         'if [ -n "$ignored" ]; then '
         f'git ls-files -ci -z --exclude-standard -- . {exempt} "$@" | '
         "xargs -0 git rm --cached --quiet -r --; "

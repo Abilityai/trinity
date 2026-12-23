@@ -426,16 +426,24 @@ test fails a new one outside it.
 - **What** is chosen by state: on disk, ignored, not in the index, and in a tree
   or commit involved (target, HEAD, their merge base, the local commits).
 - **Hold**: a hard link in `.git/trinity-held-files/`, so a turn being written
-  goes on in the same file. Never in a commit; emptied when the operation ends.
+  goes on in the same file. A mounted folder inside the home gets a copy, since
+  no link can cross file systems. A list of what to do is written before the
+  first link and removed last. Never in a commit; emptied when the operation ends.
 - **After**: the file is put back where it is missing or Git wrote its own copy,
   and taken out of the index again. After a reset, which brings the old ignore
   list back, the path also gets a line in `.git/info/exclude`; a `!rule` in
-  `.gitignore` still wins over it.
+  `.gitignore` still wins over it. The same line keeps files that were ignored
+  before the reset and never committed away from `git clean` and `git add -A`.
+- **The repository's own file wins** when the repository added it and the agent
+  never had it in Git, or when someone brought it back. The agent's differing
+  copy goes beside it as `<name>.kept`, ignored. So does a file whose place was
+  taken by a folder, or the reverse.
 - **Fails closed**: a file that cannot be held stops the operation before Git
   runs. The auto-sync cycle also takes its own commit back and records `failed`,
   naming the file.
-- **Crash**: `_reap_stale_git_litter` puts a leftover hold back at the start of
-  every cycle.
+- **Cut short** (a kill, or the agent's own git holding `index.lock`):
+  `recover_held_files` finishes from the list at the start of every cycle and
+  before a Push stages anything.
 - **Not covered**: a Git command the agent runs itself.
 
 ### 1c. Durability owner and `.claude/settings.json` (trinity-enterprise#708)

@@ -118,7 +118,7 @@ def _build_untrack_personal_files_command(git_dir: str) -> str:
     own negation is the way to keep it, and the next sync commits the removal.
 
     Narrow by construction: the pathspecs are derived from
-    ``gitignore._GUARD_GATED_UNTRACK_PATTERNS`` plus Claude Code's transcripts, and ``ls-files -ci --exclude-standard``
+    ``gitignore._GUARD_GATED_UNTRACK_PATTERNS``, and ``ls-files -ci --exclude-standard``
     still asks git whether each file is ignored, so an agent's own negation
     (``!inbox/<folder>/<file>``) keeps a document tracked. Index only — the
     working tree is untouched. Does nothing in a container whose agent server
@@ -130,12 +130,12 @@ def _build_untrack_personal_files_command(git_dir: str) -> str:
     q = shlex.quote
     specs = " ".join(
         q(gitignore._pathspec(p))
-        for p in (*gitignore._GUARD_GATED_UNTRACK_PATTERNS, ".claude/projects/**/*.jsonl")
+        for p in gitignore._GUARD_GATED_UNTRACK_PATTERNS
     )
     script = (
         f"cd {q(git_dir)} && "
         f"{{ {gitignore._untrack_guard_probe()} || exit 0; }} && "
-        f"ignored=$(git ls-files -ci --exclude-standard -- {specs}) && "
+        f"ignored=$(git -c core.quotePath=false ls-files -ci --exclude-standard -- {specs}) && "
         'if [ -n "$ignored" ]; then '
         f"git ls-files -ci -z --exclude-standard -- {specs} | "
         "xargs -0 git rm --cached --quiet -r --; "

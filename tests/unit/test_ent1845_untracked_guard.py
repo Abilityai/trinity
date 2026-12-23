@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import errno
 import os
 import subprocess
 from pathlib import Path
@@ -423,6 +424,191 @@ def test_an_awkward_name_is_ignored_literally(world):
     _git(agent, "add", "-A")
     tracked = _git(agent, "ls-files", "-z").stdout.split("\0")
     assert name not in tracked and "a b c" in tracked
+
+
+# --- states an agent can be in for a long time --------------------------------
+
+@pytest.mark.parametrize("then", ["auto-sync", "push"])
+def test_an_index_that_was_locked_is_finished_by_the_next_operation(world, then):
+    """The file is back, but the index could not be written (the agent's own git
+    held the lock). Nothing may commit before it is out again."""
+    from agent_server.utils import untracked_guard
+    agent, origin, _other = world
+    _untrack(agent, CHAT)
+    lock = agent / ".git" / "index.lock"
+    with pytest.raises(untracked_guard.HoldError, match="tracked again"):
+        with untracked_guard.keep_untracked_files(agent, "HEAD", reset=True):
+            _git(agent, "reset", "-q", "--hard", "HEAD")
+            lock.touch()
+    assert (agent / CHAT).read_text() == LIVE
+    lock.unlink()
+
+    if then == "push":
+        assert _sync()["success"]
+    else:
+        assert git_router._run_auto_sync_once(agent)["status"] == "success"
+
+    _assert_kept(agent, CHAT)
+    assert CHAT not in _out(origin, "ls-tree", "-r", "--name-only", "main")
+
+
+NEW_CHAT = ".gemini/tmp/developer/chats/session-2026-12-03T10-20-0cf1a2b3.jsonl"
+NEW_DOC = "inbox/bob-2b3c4d5e/new.pdf"
+
+
+def test_force_reset_spares_an_ignored_file_no_commit_ever_held(world):
+    """The reset brings the old ignore list back; `git clean -fd` follows."""
+    agent, _origin, other = world
+    _untrack(agent, CHAT)
+    _write(agent, "scratch.txt", "not ignored: discarded, as asked\n")
+    for rel in (NEW_CHAT, NEW_DOC):
+        _write(agent, rel, LIVE)
+    _remote_moves(other)
+    assert _pull("force_reset")["success"]
+    assert git_router._run_auto_sync_once(agent)["status"] == "success"
+    _assert_kept(agent, CHAT, NEW_CHAT, NEW_DOC)
+    assert not (agent / "scratch.txt").exists()
+
+
+def test_reset_to_main_does_not_push_an_ignored_file_no_commit_ever_held(world):
+    agent, origin, other = world
+    for rel in (NEW_CHAT, NEW_DOC):
+        _write(agent, rel, LIVE)
+    _write(agent, ".gitignore", NEW_RULES)
+    _remote_moves(other)
+    result = git_router.reset_to_main_preserve_state_impl(agent, read_allowlist=lambda: [])
+    assert "error" not in result, result
+    _assert_kept(agent, NEW_CHAT, NEW_DOC)
+    pushed = _out(origin, "ls-tree", "-r", "--name-only", "main")
+    assert NEW_CHAT not in pushed and NEW_DOC not in pushed
+
+
+def test_a_file_on_a_mounted_folder_is_held_as_a_copy(world, monkeypatch):
+    """A shared folder is its own file system. No link can cross it, now or
+    later, so refusing would end this agent's sync for good."""
+    agent, _origin, other = world
+    _untrack(agent, SETTINGS)
+    _remote_moves(other)
+    replace = os.replace
+
+    def link(*_a, **_kw):
+        raise OSError(errno.EXDEV, "Cross-device link")
+
+    def across(source, target, **kw):
+        inside = [HOLD in str(path) for path in (source, target)]
+        if inside[0] != inside[1]:
+            raise OSError(errno.EXDEV, "Cross-device link")
+        return replace(source, target, **kw)
+
+    HOLD = "trinity-held-files"
+    monkeypatch.setattr(os, "link", link)
+    monkeypatch.setattr(os, "replace", across)
+    assert git_router._run_auto_sync_once(agent)["status"] == "success"
+    _assert_kept(agent, SETTINGS)
+
+
+@pytest.mark.parametrize("to_folder", [True, False])
+def test_the_repository_put_something_else_in_its_place(world, to_folder):
+    """A file became a folder, or the folder above it a file. The agent's copy
+    goes beside it, and the sync goes on."""
+    agent, _origin, other = world
+    _untrack(agent, SETTINGS)
+    if to_folder:
+        (other / SETTINGS).unlink()
+        _write(other, SETTINGS + "/x", "theirs\n")
+        kept = SETTINGS + ".kept"
+    else:
+        _git(other, "rm", "-rq", ".gemini")
+        _write(other, ".gemini", "theirs\n")
+        # Nothing else of the agent's may block the checkout itself.
+        _git(agent, "rm", "-q", "--cached", CHAT)
+        (agent / CHAT).unlink()
+        kept = ".gemini.kept/settings.json"
+    _git(other, "add", "-A", "-f")
+    _git(other, "commit", "-q", "-m", "other shape")
+    _git(other, "push", "-q", "origin", "main")
+
+    assert _pull("force_reset")["success"]
+
+    assert (agent / kept).read_text() == LIVE
+    assert not _hold_dir(agent).exists()
+    assert git_router._run_auto_sync_once(agent)["status"] == "success"
+    assert kept not in _tracked(agent)
+    if to_folder:
+        assert SETTINGS + "/x" in _tracked(agent), "only the exact path is taken out"
+
+
+def _ship(agent, other, rel):
+    """The agent ignores its own `rel`; the repository adds one with `-f`."""
+    _write(other, ".gitignore", RULES + rel + "\n")
+    _remote_moves_with_edits(other)
+    _git(agent, "pull", "-q", "--rebase", "origin", "main")
+    _write(agent, rel, "local\n")
+    _write(other, rel, "shipped\n")
+    _git(other, "add", "-f", rel)
+    _remote_moves_with_edits(other)
+
+
+def test_a_file_the_repository_ships_despite_the_rule_stays_shipped(world):
+    """`git add -f` on a file a rule still covers. It must not be removed from
+    the repository, and the agent's own copy is not lost."""
+    agent, origin, other = world
+    _ship(agent, other, "setup.sh")
+    for _ in range(2):
+        assert git_router._run_auto_sync_once(agent)["status"] == "success"
+    assert (agent / "setup.sh").read_text() == "shipped\n"
+    assert (agent / "setup.sh.kept").read_text() == "local\n"
+    assert _out(origin, "show", "main:setup.sh") == "shipped"
+    assert "setup.sh.kept" not in _tracked(agent)
+
+
+def test_a_shipped_file_stays_shipped_after_a_crash(world):
+    from agent_server.utils import untracked_guard
+    agent, origin, other = world
+    _ship(agent, other, "setup.sh")
+    _git(agent, "fetch", "-q", "origin")
+    guard = untracked_guard.keep_untracked_files(agent, "origin/main")
+    guard.__enter__()
+    _git(agent, "rebase", "-q", "origin/main")
+    untracked_guard._ACTIVE.clear()
+    assert git_router._run_auto_sync_once(agent)["status"] == "success"
+    assert _out(origin, "show", "main:setup.sh") == "shipped"
+    assert (agent / "setup.sh.kept").read_text() == "local\n"
+
+
+def test_a_reverted_removal_does_not_lose_the_last_turns(world):
+    """Someone brings the file back in the repository. That is their decision;
+    what the agent had written since is set aside, not lost."""
+    agent, _origin, other = world
+    _untrack(agent, CHAT)
+    assert git_router._run_auto_sync_once(agent)["status"] == "success"
+    _git(other, "pull", "-q", "--rebase", "origin", "main")
+    _git(other, "revert", "--no-edit", "HEAD")
+    _git(other, "push", "-q", "origin", "main")
+    assert git_router._run_auto_sync_once(agent)["status"] == "success"
+    assert (agent / (CHAT + ".kept")).read_text() == LIVE
+    assert CHAT + ".kept" not in _tracked(agent)
+
+
+def test_a_carriage_return_in_a_name(world):
+    agent, _origin, other = world
+    name = ".gemini/tmp/Icon\r"
+    _write(agent, name, OLD)
+    _git(agent, "add", "-A")
+    _git(agent, "commit", "-q", "-m", "icon")
+    _git(agent, "push", "-q", "origin", "main")
+    _untrack(agent, name)
+    _remote_moves(other)
+    assert git_router._run_auto_sync_once(agent)["status"] == "success"
+    assert (agent / name).read_text() == LIVE
+
+
+def test_an_unknown_target_is_refused(world):
+    from agent_server.utils import untracked_guard
+    agent, _origin, _other = world
+    with pytest.raises(untracked_guard.HoldError, match="origin/nowhere is not known here"):
+        with untracked_guard.keep_untracked_files(agent, "origin/nowhere"):
+            pytest.fail("the operation ran")
 
 
 # --- every call site ---------------------------------------------------------

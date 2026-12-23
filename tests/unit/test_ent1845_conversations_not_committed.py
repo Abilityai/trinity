@@ -157,14 +157,14 @@ def test_an_older_image_gets_the_ignore_lines_only(tmp_path, monkeypatch, image)
     repo = tmp_path / "repo"
     repo.mkdir()
     git = _init_repo(repo)
-    _commit(repo, git, *CONVERSATIONS, DOC, ".env", "node_modules/p/i.js")
+    _commit(repo, git, *CONVERSATIONS, CLAUDE_CHAT, DOC, ".env", "node_modules/p/i.js")
     _merge(gs, repo)
 
     assert not _start_sweep(gs, gc, repo).changed_tracking
     report = _push_sweep(gs, repo)
 
     assert set(report.removed) == {".env", "node_modules/p/i.js"}
-    assert {*CONVERSATIONS, DOC} <= _tracked(git)
+    assert {*CONVERSATIONS, CLAUDE_CHAT, DOC} <= _tracked(git)
     fresh = CHAT.replace("a88a6ce7", "d8168462")
     _write(repo, fresh)
     git("add", "-A")
@@ -246,3 +246,24 @@ def test_a_mixed_alert_covers_both(monkeypatch):
     assert "removed 2 file(s)" in item["question"]
     assert "1 stored conversation file(s)" in item["question"]
     assert "git add -f" in item["question"]
+
+
+def test_a_name_git_would_quote_is_still_a_conversation(tmp_path, monkeypatch):
+    gs = _load_gitignore(monkeypatch)
+    git = _init_repo(tmp_path)
+    chat = ".gemini/tmp/Zo\u00eb/chats/session-1.jsonl"
+    _commit(tmp_path, git, chat)
+    _merge(gs, tmp_path)
+    report = _push_sweep(gs, tmp_path)
+    assert report.removed == (chat,)
+    item = _capture_alert(
+        gs, monkeypatch, gs.gitignore_sweep.GitignoreSweep(removed=report.removed))
+    assert item["title"] == "Push untracked stored conversations"
+
+
+def test_a_capped_list_is_not_counted_as_all_conversations(monkeypatch):
+    gs = _load_gitignore(monkeypatch)
+    item = _capture_alert(gs, monkeypatch, gs.gitignore_sweep.GitignoreSweep(
+        removed=(CHAT, CLAUDE_CHAT), removed_total=7))
+    assert "at least 2 stored conversation file(s)" in item["question"]
+    assert item["title"] == "Push untracked files that now match .gitignore"
