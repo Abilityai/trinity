@@ -125,6 +125,8 @@ Trinity's own git runs **no git hooks**. That covers the auto-sync cycle, the sc
 
 So lint, commit-message checks, pre-push tests and post-merge installs you set up as hooks do not run when Trinity syncs. They still run for git the agent runs in a chat or task, and for git you run in the agent's terminal. To check what an agent commits, run the check as a step of the agent's own work, or in CI on the repository.
 
+Git LFS uploads its files from a pre-push hook, so it does not run on Trinity's pushes either. Git LFS is not in the standard agent image; on a custom image that has it, a Trinity push sends only the small pointer files, and a clone elsewhere cannot fetch the large files behind them. Push those files with git the agent runs in a task, or with `git lfs push --all origin` in the agent's terminal.
+
 ### Sync health polling
 
 Trinity reads the git status of every git-enabled agent once a minute. Each read runs a `git fetch` inside the agent, so on a large fleet you can poll less often by setting `SYNC_HEALTH_POLL_INTERVAL_SECONDS` in the backend's `.env` (default `60`; see [Single-Server Deployment → `.env` reference](../guides/deploying/single-server.md#observability)). When an agent's consecutive sync failures reach three, an alert lands in the [Operating Room](../operations/operating-room.md#sync-health-alerts). When the failures are refused pushes, the alert is titled **Git token can't push**: the token can read the repository but not write to it, so the failures will not stop on their own. Give the token write access (fine-grained: **Contents: Read and write**; classic: the `repo` scope) or set a per-agent token that has it, and the next sync pushes everything that is waiting.

@@ -1690,7 +1690,7 @@ Working - credential-free remotes + git credential helper (trinity-enterprise#61
 
 | Date | Changes |
 |------|---------|
-| 2026-12-18 | trinity-enterprise#1770: the platform's own git runs no repository hook (agent server, `startup.sh`, the backend's in-container git); see [Hooks During Platform Syncs](#hooks-during-platform-syncs-trinity-enterprise1770). Git in a turn is unchanged. |
+| 2026-12-23 | trinity-enterprise#1770: the platform's own git runs no repository hook (agent server, `startup.sh`, the backend's in-container git); see [Hooks During Platform Syncs](#hooks-during-platform-syncs-trinity-enterprise1770). Git in a turn is unchanged. |
 | 2026-09-27 | trinity-enterprise#706 (journey impact): the sync-health dot and the schedule freeze change their definition of "failing". A work agent diverged from origin for more than 24 h is now red and, when its owner opted in, has its schedules paused, not only one whose pushes failed 3 times; the dot renders a backend-owned state and reason. Details: [git-sync-health.md](git-sync-health.md) §2b, §5. |
 | 2026-09-22 | #2957: git status reads porcelain -z; first unstaged path no longer loses its first character; rename path = new path + additive orig_path; quoted paths returned raw; decoded with `errors="backslashreplace"` so a non-UTF-8 filename (raw under `-z`) cannot 500 the status. |
 | 2026-09-13 | ent#615: remote URLs carry no credential; the `trinity` git credential helper resolves it per operation; conditional restart rewrite + fleet remediation sweep. |
