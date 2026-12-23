@@ -142,8 +142,9 @@ ROUTING_KEYS = frozenset({
 })
 
 # Each runtime's own endpoint names, protected on that runtime only, read from
-# the CLI version the image pins (Claude Code 2.1.322, Codex 0.147.0, Gemini
-# 0.62.0). A Claude agent's `.env` may still carry `OPENAI_BASE_URL` for its own
+# the CLI version the image pinned then (Claude Code 2.1.322, Codex 0.147.0,
+# Gemini 0.62.0). Claude Code is now 2.1.355 (#5403): its binary was not
+# re-read, and the changelog for 2.1.323 to 2.1.355 adds no endpoint name. A Claude agent's `.env` may still carry `OPENAI_BASE_URL` for its own
 # MCP servers and scripts (`${OPENAI_BASE_URL}/v1` is a documented `.mcp.json`
 # shape): Claude Code never reads it, and neither does that Codex.
 RUNTIME_ENDPOINT_KEYS = {
@@ -923,7 +924,7 @@ def auth_override_env_layers(override) -> tuple:
 # prompt tells the model to save there when "the user explicitly asks you to
 # remember something". On a turn that serves someone other than the owner that
 # competes with `write_user_memory` and can land a person's note where every
-# other user's turn reads it. Claude Code (2.1.281 through the pinned 2.1.322) reads this
+# other user's turn reads it. Claude Code (2.1.281 through 2.1.322; the pin is now 2.1.355) reads this
 # variable: truthy (1/true/yes/on) takes the memory system out of the spawn.
 AUTO_MEMORY_OFF_ENV = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 
