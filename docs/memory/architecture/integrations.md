@@ -50,6 +50,10 @@ A tagged group turn is answered with the group's recent conversation. Policy liv
 - **Context off ⇒ nothing recorded**: per-group `context_enabled` (default ON, human-only via the group PUT). Off skips every group write — observed messages, tagged turns and replies, broadcasts — and the OFF write purges the group's sessions, so re-enabling starts empty rather than replaying the window.
 - **Status** (`context_status`): evidence (`last_untagged_seen_at`) beats the `getMe.can_read_all_group_messages` flag; storing a `False` flag clears the evidence, so re-enabling Privacy Mode does not leave a stale "sees all messages" badge.
 
+### Approvals answered in a private Telegram chat (abilityai/trinity-enterprise#1631)
+
+`services/channel_approval_service.py` owns two platform commands, `/approvals` and `/answer`, which `TelegramAdapter.handle_command` hands over before any agent turn. The model never decides: a person's words to the agent are not an answer. The service holds no rule of its own about who decides: it asks `door_match_detail` and `role_addressing.decides_detail` (through the `assignment_provider` seam, so without a provider nobody decides) and writes through `ask_service.answer`, the one sink. The door trusts the person who holds the bot's credentials as it trusts the agent's owner, so it answers only an agent's own approvals and never a gate. Slack and WhatsApp have no such command. Flow: `feature-flows/telegram-integration.md` → Answering an Approval.
+
 ### Outbound File Sharing (FILES-001)
 
 Per-agent opt-in (`agent_ownership.file_sharing_enabled`). The agent writes to `/home/developer/public/` (Docker volume `agent-{name}-public`); on share, the backend extracts the named file via Docker SDK `get_archive` (never mounts the workspace — isolated blast radius) and stores bytes at `/data/agent-files/{file_id}`. `agent_shared_files_service.py` handles path validation, MIME blocklist, quota, extraction, URL building.

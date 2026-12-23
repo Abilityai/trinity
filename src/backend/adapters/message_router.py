@@ -316,11 +316,24 @@ def _matched_account(
     on the message, and a message without one is never matched. A lookup that
     fails raises: the caller refuses the turn.
     """
+    return matched_account_detail(adapter, message, agent_name, is_group, verified_email)[0]
+
+
+def matched_account_detail(
+    adapter: ChannelAdapter,
+    message: NormalizedMessage,
+    agent_name: str,
+    is_group: bool,
+    verified_email: Optional[str],
+) -> Tuple[Optional[int], Optional[str]]:
+    """`_matched_account` with the reason nobody was matched
+    (`turn_tier_service.door_match_detail`), for a platform command that tells
+    the sender what to do next (abilityai/trinity-enterprise#1631)."""
     if not verified_email or is_group or message.metadata.get("is_dm") is False:
-        return None
+        return None, turn_tier_service.NO_ADDRESS
     if adapter.email_identifies_sender(message, verified_email) is not True:
-        return None
-    return turn_tier_service.door_match(
+        return None, turn_tier_service.NO_ADDRESS
+    return turn_tier_service.door_match_detail(
         db, agent_name, verified_email,
         link_verified_at=message.metadata.get(ChannelAdapter.CHAT_LINK_VERIFIED_AT_KEY),
     )

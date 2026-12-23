@@ -6,12 +6,12 @@ EXISTS``: a fresh PostgreSQL build meets the table already made from the schema
 (the 0052 rule). Mirrors the SQLite ``slack_sign_ins`` migration.
 
 Revision ID: 0135_slack_sign_ins
-Revises: 0132_agent_ownership_runtime
+Revises: 0133_operator_queue_answered_via
 """
 from alembic import op
 
 revision = "0135_slack_sign_ins"
-down_revision = "0132_agent_ownership_runtime"
+down_revision = "0133_operator_queue_answered_via"
 branch_labels = None
 depends_on = None
 

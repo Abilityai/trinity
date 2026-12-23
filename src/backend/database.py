@@ -4476,12 +4476,12 @@ class DatabaseManager:
     def respond_to_operator_queue_item(self, item_id, response, response_text,
                                         responded_by_id, responded_by_email,
                                         divergence_acknowledged=False, terminal=False,
-                                        expect_address=None):
+                                        expect_address=None, answered_via=None):
         # trinity-enterprise#1096: `expect_address` adds the address to the CAS.
         return self._operator_queue_ops.respond_to_item(
             item_id, response, response_text, responded_by_id, responded_by_email,
             divergence_acknowledged=divergence_acknowledged, terminal=terminal,
-            expect_address=expect_address,
+            expect_address=expect_address, answered_via=answered_via,
         )
 
     def withdraw_operator_queue_item(self, agent_name, item_id, *, reason):
