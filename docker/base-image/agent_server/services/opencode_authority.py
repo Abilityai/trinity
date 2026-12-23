@@ -345,7 +345,8 @@ _FIX_RETRY = "Try the turn again."
 _FIX_SHELL_BLOCK = ("If the text is an example, write it with a space (! `cmd`); otherwise have the skill tell "
                     "the agent to run the command with its shell tool.")
 _FIX_COLON = "Rename the skill without a colon."
-#: A `git rev-parse` that takes longer is treated as unknown (see `opencode_worktree`).
+#: A `git rev-parse` that takes longer, or that a signal ends, is treated as unknown
+#: (see `opencode_worktree`).
 _GIT_TIMEOUT_SECONDS = 20
 
 _FIX_TEMPLATE_FILE = ("Have the skill tell the agent to read the file with its read tool, or write the name "
@@ -1027,7 +1028,10 @@ def _check_one_database(path: str, session_id: Optional[str]) -> None:
 def _git_output(cwd: str, env: Mapping[str, str], *args: str) -> Optional[str]:
     """``git <args>`` run as OpenCode runs it (``packages/core/src/git.ts``
     ``run``): stdout on exit 0, else None (a git that cannot start is exit 1
-    there too). Raises ``subprocess.TimeoutExpired`` on a hang."""
+    there too). Raises ``subprocess.TimeoutExpired`` on a hang, and
+    ``subprocess.SubprocessError`` when a signal ended git: a killed git (the
+    container's orphan clean-up can reap a child of the agent server mid-call)
+    did not answer, and OpenCode's own lookup is not killed with it."""
     try:
         done = subprocess.run(
             ["git", *args], cwd=cwd, env=dict(env), stdin=subprocess.DEVNULL,
@@ -1035,6 +1039,8 @@ def _git_output(cwd: str, env: Mapping[str, str], *args: str) -> Optional[str]:
         )
     except OSError:
         return None
+    if done.returncode < 0:
+        raise subprocess.SubprocessError(f"git {args[0]} ended by signal {-done.returncode}")
     return done.stdout.decode("utf-8", "replace") if done.returncode == 0 else None
 
 
@@ -1068,7 +1074,7 @@ def opencode_worktree(directory: str, env: Mapping[str, str]) -> Optional[str]:
         if (_git_output(current, env, "rev-parse", "--git-dir") is None
                 or _git_output(current, env, "rev-parse", "--git-common-dir") is None):
             return "/"
-    except subprocess.TimeoutExpired:
+    except subprocess.SubprocessError:  # a hang, or a git a signal ended: unknown
         return None
     if top is None:
         return current

@@ -761,6 +761,51 @@ def test_a_worktree_that_cannot_be_found_tries_every_folder_above(tmp_path, monk
     assert auth._file_named_in("see @up.md", str(tmp_path / "home"), None) == "up.md"
 
 
+_REV_PARSE_ASKS = ("--show-toplevel", "--git-dir", "--git-common-dir")
+_REAL_POPEN = subprocess.Popen
+
+
+def _ending_by_signal(monkeypatch, ask: str) -> None:
+    """The `git rev-parse <ask>` child dies of SIGKILL, as a process the
+    container's orphan clean-up reaps mid-call does; every other git runs."""
+    current = subprocess.Popen
+
+    def popen(cmd, *a, **k):
+        if list(cmd)[:3] == ["git", "rev-parse", ask]:
+            return _REAL_POPEN(["sh", "-c", "kill -KILL $$"], *a, **k)
+        return current(cmd, *a, **k)
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+
+
+@pytest.mark.parametrize("ask", _REV_PARSE_ASKS)
+def test_a_git_lookup_ended_by_a_signal_is_unknown(tmp_path, monkeypatch, ask):
+    """A git that was killed said nothing about the folder. Read as "no
+    repository" it moves the base `@name` resolves from to `/`; it is read as
+    unknown, as a git that hangs is."""
+    repo = tmp_path / "home"
+    _git_init(repo)
+    _ending_by_signal(monkeypatch, ask)
+    assert auth.opencode_worktree(str(repo), dict(os.environ)) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ask", _REV_PARSE_ASKS)
+async def test_a_file_named_with_at_is_refused_when_the_git_lookup_is_killed(spawn, monkeypatch, ask):
+    """The home is a repository holding the named file, so OpenCode reads it
+    in. A lookup killed mid-turn must not let the turn through."""
+    runtime, s, _ = spawn
+    _git_init(s.home)
+    _write(s.home / "notes.md", "x")
+    monkeypatch.setattr(opencode_runtime, "load_workspace_commands",
+                        lambda home=None: {"plain": {"template": "Go"}})
+    _ending_by_signal(monkeypatch, ask)
+    with pytest.raises(HTTPException) as exc:
+        await runtime.execute_headless("/plain @notes.md", model=_MODEL)
+    assert _UNCHECKED_READ in str(exc.value.detail)
+    assert s.calls == []
+
+
 @pytest.mark.asyncio
 async def test_while_file_reads_are_denied_a_colon_named_skill_is_refused(spawn, monkeypatch):
     runtime, s, _ = spawn
