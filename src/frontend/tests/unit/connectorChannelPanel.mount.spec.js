@@ -14,7 +14,7 @@ import ConnectorChannelPanel from '../../src/components/ConnectorChannelPanel.vu
 const U = '/api/agents/atlas/connector'
 const MAIN = 'https://trinity.example.com/mcp'
 const HELP = 'Off: nobody can use this agent through its connector, signed in or with a connector key.'
-const KEY = 'For scripts and tools that cannot sign in. Whoever holds a key is a visitor, not you.'
+const KEY = 'For scripts and tools that cannot sign in.'
 const REPLACED = 'Email sign-in inside the chat is being replaced by "Share this address".'
 const SNIPPET = { client: 'claude-code', label: 'Claude Code', content: 'claude mcp add x', note: '' }
 
@@ -83,6 +83,9 @@ describe('ConnectorChannelPanel', () => {
   it.each([[false], [true]])('says who a key is for, key present: %s', async (has_key) => {
     const w = await open({ has_key, key_prefix: has_key ? 'trinity_mcp_ab' : null })
     expect(w.text()).toContain(KEY)
+    expect(w.text()).not.toContain('Whoever holds a key')
+    expect(w.text()).toContain('No agent credential reaches the client.')
+    expect(w.text()).not.toContain('Only a scoped, revocable key')
     expect(w.get('[data-testid="connector-key-visitor-note"]').text()).toContain('Channel and public visitors may run commands')
   })
 

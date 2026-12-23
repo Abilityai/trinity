@@ -4,7 +4,7 @@
     <p class="text-sm text-gray-500 dark:text-gray-400 mb-4">
       Let someone add this agent to their AI client (Claude Code, Cursor, Claude Desktop) in one line.
       The agent's skills become tools they can run; the agent keeps all credentials server-side.
-      Only a scoped, revocable key reaches the client.
+      No agent credential reaches the client.
     </p>
     <!-- Loading -->
     <div v-if="loading" class="flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400">
@@ -65,7 +65,7 @@
             class="inline-flex items-center px-4 py-2 text-sm font-medium rounded-md text-white bg-action-primary-600 hover:bg-action-primary-700 disabled:opacity-50"
           >{{ busy ? 'Generating…' : 'Generate connector key' }}</button>
         </template>
-        <p :class="[HELP_CLASS, 'mt-3']">For scripts and tools that cannot sign in. Whoever holds a key is a visitor, not you.</p>
+        <p :class="[HELP_CLASS, 'mt-3']">For scripts and tools that cannot sign in.</p>
         <p :class="HELP_CLASS" data-testid="connector-key-visitor-note">
           Whoever uses this key is a visitor: answers, and commands only while
           <strong>Channel and public visitors may run commands</strong> is on in Guardrails.
