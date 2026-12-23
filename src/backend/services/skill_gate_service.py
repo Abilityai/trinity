@@ -3024,7 +3024,7 @@ async def _notify(record: Dict[str, Any], outcome: str, *, decider: Optional[str
                 record, shown, execution_id=execution_id, detail=detail, reason=reason),
                 to_chat=outcome != "approved",
                 room_text=lambda room_id: room_outcome_text(
-                    record, shown, decider=_room_decider(room_id, decider)),
+                    record, outcome, decider=_room_decider(room_id, decider)),
                 room_line=lambda room_id: agent_room_outcome_text(
                     record, shown, decider=_room_decider(room_id, decider)))
         elif delivery == OUTCOME_DELIVERY_ROOM:
