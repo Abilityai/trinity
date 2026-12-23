@@ -30,6 +30,7 @@ from services.agent_auth import derive_agent_token, merge_auth_headers
 from services.settings_service import get_anthropic_api_key, get_github_pat, get_agent_full_capabilities, settings_service
 from utils.helpers import sanitize_agent_name
 from services import tool_access_profiles
+from services.agent_service import folder_volumes  # #1669
 from services import model_source_provider  # trinity-enterprise#1597
 
 logger = logging.getLogger(__name__)
@@ -821,10 +822,10 @@ async def check_shared_folder_mounts_match(container, agent_name: str, *, strict
     if config.consume_enabled:
         for source_agent, mode in consumed_shared_folders(agent_name):
             mount_path = db.get_shared_mount_path(source_agent)
-            source_volume = db.get_shared_volume_name(source_agent)
             # Check if volume exists (async to avoid blocking)
             try:
-                await volume_get(source_volume)
+                await volume_get(await folder_volumes.folder_volume(
+                    source_agent, folder_volumes.SHARED, db_ops=db))
             except docker.errors.NotFound:
                 continue  # Volume doesn't exist yet, OK to skip
             except Exception:
@@ -1042,6 +1043,33 @@ def check_agent_name_env_matches(container, agent_name: str) -> bool:
         return True
     env_name = env_dict.get("AGENT_NAME")
     return (env_name is None or env_name == agent_name) and (label is None or label == agent_name)
+
+
+def check_opencode_provider_env_matches(container) -> bool:
+    """trinity-enterprise#1388: an OpenCode container carries the platform's
+    current OpenRouter key and default provider address. ``False`` (→ recreate)
+    when either differs from what ``apply_opencode_provider_env`` would write
+    now, a removed setting included.
+
+    The two names reach a container only when it is created or recreated, so
+    without this a stop and start after a save brought the old values back.
+    Any other runtime matches: its env never carries these names. Unreadable
+    attrs or settings match, never a 500 on the start path.
+    """
+    try:
+        config = container.attrs.get("Config", {}) or {}
+        env_list = config.get("Env", []) or []
+        env_dict = {e.split("=", 1)[0]: e.split("=", 1)[1] for e in env_list if "=" in e}
+        runtime = env_dict.get("AGENT_RUNTIME") or (config.get("Labels") or {}).get("trinity.agent-runtime")
+        if (runtime or "").strip().lower() != "opencode":
+            return True
+        # Imported here: tests that load this module beside a stand-in settings
+        # module must not need the two names.
+        from services.settings_service import OPENCODE_PROVIDER_ENV_KEYS, get_opencode_provider_env
+        expected = get_opencode_provider_env()
+    except Exception:  # noqa: BLE001 — attrs absent or shaped differently, settings unreadable
+        return True
+    return all(env_dict.get(key) == expected.get(key) for key in OPENCODE_PROVIDER_ENV_KEYS)
 
 
 def check_agent_mcp_key_matches(container, agent_name: str) -> bool:
