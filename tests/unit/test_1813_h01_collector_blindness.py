@@ -221,8 +221,8 @@ class TestRosterFailureReportsRealEvidence:
         from canary import snapshot as snapshot_module
 
         src = inspect.getsource(snapshot_module.collect_snapshot)
-        # docker, redis, and #4000's git-stats read.
-        assert src.count("collectors_ran.add(") == 3
+        # docker, redis, #4000's git-stats read, and #5260's agent registries.
+        assert src.count("collectors_ran.add(") == 4
         assert "finally:" in src
 
 

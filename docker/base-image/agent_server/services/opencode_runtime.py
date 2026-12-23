@@ -1970,7 +1970,11 @@ class OpenCodeRuntime(AgentRuntime):
                 os.close(instructions_fd)
         process_pgid = _capture_pgid(process)
         registry.register(
-            execution_id, process, metadata={"type": "opencode", "pgid": process_pgid}
+            execution_id, process, metadata={
+                "type": "task" if concurrent_reader else "chat",
+                "runtime": "opencode",
+                "pgid": process_pgid,
+            }
         )
         # The write precedes the try/finally that unregisters, so a failed
         # handoff (BrokenPipeError: the child died at startup) must end the

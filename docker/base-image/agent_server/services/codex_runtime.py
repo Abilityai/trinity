@@ -1305,7 +1305,11 @@ class CodexRuntime(AgentRuntime):
         )
         process_pgid = _capture_pgid(process)
         registry.register(
-            execution_id, process, metadata={"type": "codex", "pgid": process_pgid}
+            execution_id, process, metadata={
+                "type": "task" if concurrent_reader else "chat",
+                "runtime": "codex",
+                "pgid": process_pgid,
+            }
         )
         # Same guard as the Claude and Gemini runtimes (#2433): the
         # `finally: registry.unregister()` below starts after this write, so a
