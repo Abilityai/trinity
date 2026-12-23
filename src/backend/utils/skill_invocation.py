@@ -7,6 +7,10 @@ up — keeps the check to one read per dispatch and leaves no tokeniser to
 disagree with the runtime about where a name ends: ``/pay-invoice.`` at the end
 of a sentence is ``pay-invoice``, while ``/pay-invoice.v2`` is a different skill.
 
+`cli_skill_name` reads one name as the CLI does; the in-container hook holds
+the same rule (`docker/base-image/hooks/_skill_gate.py`), and one test compares
+both copies with one list.
+
 A pure leaf (``re`` + ``unicodedata`` only), so the gate service, the entry
 points and their tests can import it without pulling in the dispatch stack.
 
@@ -39,6 +43,11 @@ _INVISIBLE = re.compile(_INVISIBLE_CHAR)
 # inside a long run with no slash after it rescans the rest — quadratic time.
 _INVISIBLE_BEFORE_SLASH = re.compile("(?<!" + _INVISIBLE_CHAR + ")" + _INVISIBLE_CHAR + "+(?=/)")
 
+# What the CLI trims from a skill name.
+_CLI_TRIM = (
+    "\t\n\x0b\x0c\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009"
+    "\u200a\u2028\u2029\u202f\u205f\u3000\ufeff")
+
 # Before the slash: anything except a letter, a dot or another slash — so
 # `run:/x`, a backtick, a quote, a bracket, `-/x`, `_/x_` and `1/x` precede an
 # invocation, while `docs/x`, `https://host/x`, `a.b/x` and `//x` are paths
@@ -50,6 +59,16 @@ _INVISIBLE_BEFORE_SLASH = re.compile("(?<!" + _INVISIBLE_CHAR + ")" + _INVISIBLE
 # Every change since #751 only widens what matches (a property test holds it).
 _BEFORE = r"(?<![a-z./])/"
 _AFTER = r"(?![a-z0-9])(?![_-]+[a-z0-9])(?!\.[a-z0-9])"
+
+
+def cli_trim(text: str) -> str:
+    return text.strip(_CLI_TRIM)
+
+
+def cli_skill_name(name: str) -> str:
+    """A skill name as the CLI reads it: trimmed, one leading `/` off."""
+    name = cli_trim(name)
+    return cli_trim(name[1:]) if name.startswith("/") else name
 
 
 def _normalise(text: str, invisible: str = "") -> str:

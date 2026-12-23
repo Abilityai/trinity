@@ -155,6 +155,12 @@ REFUSED_WITHOUT_WORDS = (
     "Trinity refused to load this skill into the run. Do not carry out its steps another way."
 )
 
+# What the CLI trims from a name. `utils/skill_invocation.py` holds the
+# platform's copy; one test compares both.
+_CLI_TRIM = (
+    "\t\n\x0b\x0c\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009"
+    "\u200a\u2028\u2029\u202f\u205f\u3000\ufeff")
+
 _SKILL_TOOLS = ("Skill",)
 _AGENT_TOOLS = ("Agent", "Task")
 
@@ -242,13 +248,17 @@ def _config_dir(claude_env: Dict[str, str]) -> Optional[str]:
     return value if value.startswith("/") else None
 
 
+def _cli_trim(text: str) -> str:
+    return text.strip(_CLI_TRIM)
+
+
 def _invoked_name(raw) -> Optional[str]:
     """The CLI trims the name and strips one leading `/`."""
     if not isinstance(raw, str):
         return None
-    name = raw.strip()
+    name = _cli_trim(raw)
     if name.startswith("/"):
-        name = name[1:].strip()
+        name = _cli_trim(name[1:])
     if not name or len(name) > MAX_NAME_LEN:
         return None
     return name
@@ -260,11 +270,11 @@ def _subagent_call(tool_input, claude_env: Dict[str, str]) -> Optional[Call]:
     `subagent_type` means `general-purpose`, which a user or project
     definition of that name overrides."""
     raw = tool_input.get("subagent_type") if isinstance(tool_input, dict) else None
-    if raw is None or (isinstance(raw, str) and not raw.strip()):
+    if raw is None or (isinstance(raw, str) and not _cli_trim(raw)):
         raw = "general-purpose"
     if not isinstance(raw, str):
         return Call("subagent_preload", None, [], False, None)
-    subagent = raw.strip()
+    subagent = _cli_trim(raw)
     if len(subagent) > MAX_NAME_LEN:
         return Call("subagent_preload", None, [], False, None)
     home = _user_home()
@@ -280,7 +290,7 @@ def _subagent_call(tool_input, claude_env: Dict[str, str]) -> Optional[Call]:
     resolved = lookup.resolved
     roots = skill_roots(home, _project_dir(), config)
     for skill in lookup.skills:
-        found, complete = resolve_skill_names(skill, roots)
+        found, complete = resolve_skill_names(_cli_trim(skill), roots)
         resolved = resolved and complete
         for name in found:
             if name not in names:
@@ -292,7 +302,7 @@ def _call_names(invoked: str) -> List[str]:
     """The invoked name and its last `:` segment — a plugin skill (`acme:pay`)
     and a nested one (`apps/web:pay`) also answer to the bare last segment."""
     names = [invoked]
-    last = invoked.rsplit(":", 1)[-1].strip()
+    last = _cli_trim(invoked.rsplit(":", 1)[-1])
     if last and last not in names:
         names.append(last)
     return names
@@ -402,7 +412,8 @@ def _skill_dir_aliases(root: str, entry: str) -> Tuple[List[str], bool]:
         for name in [_fm_name_751(text), *names]:
             if name and name not in aliases:
                 aliases.append(name)
-    return aliases, readable
+    # Trimmed like the call, so both sides of a comparison are read alike.
+    return [a for a in dict.fromkeys(map(_cli_trim, aliases)) if a], readable
 
 
 def _read_text(path: str, limit: int) -> Optional[str]:
@@ -619,11 +630,11 @@ def find_subagent(subagent_type: str, home: Optional[str], cwd: Optional[str],
     not found cannot be resolved; any other is a built-in, which preloads
     nothing — unless some definition's name could not be read, which may be
     the one the CLI uses."""
-    if not isinstance(subagent_type, str) or not subagent_type.strip():
+    if not isinstance(subagent_type, str) or not _cli_trim(subagent_type):
         return SubagentLookup(False, [], False)
-    wanted = subagent_type.strip()
+    wanted = _cli_trim(subagent_type)
     plugin = ":" in wanted
-    last = wanted.rsplit(":", 1)[-1].casefold()
+    last = _cli_trim(wanted.rsplit(":", 1)[-1]).casefold()
     if plugin:
         trees = [os.path.join(base, "plugins")
                  for base in ([os.path.join(home, ".claude")] if home else []) + ([config_dir] if config_dir else [])]
@@ -643,8 +654,8 @@ def find_subagent(subagent_type: str, home: Optional[str], cwd: Optional[str],
         front = front_matter(text)
         if front is None and readable:
             continue                       # no front matter at all: not a definition
-        stem = os.path.basename(path)[:-3].casefold()
-        if last in {n.casefold() for n in names} or stem == last:
+        stem = _cli_trim(os.path.basename(path)[:-3]).casefold()
+        if last in {_cli_trim(n).casefold() for n in names} or stem == last:
             matched.append(front)          # None: opened and never closed — its skills are unknown
         elif not readable:
             unknown = True                 # its name cannot be read: it may be this one

@@ -31,6 +31,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import uuid
 from dataclasses import dataclass
 from datetime import timedelta
@@ -62,7 +63,7 @@ from utils import request_memo
 from utils.credential_sanitizer import sanitize_text
 from utils.helpers import to_utc_iso, utc_now
 from utils.sign_in_token import is_sign_in_grant
-from utils.skill_invocation import find_gated_invocations
+from utils.skill_invocation import cli_skill_name, cli_trim, find_gated_invocations
 
 logger = logging.getLogger(__name__)
 
@@ -1290,6 +1291,22 @@ def peer_could_not_tell_text(*, caller: str, agent_name: str, subagent: Optional
             f"{what}. Do not carry out its steps another way.")
 
 
+def _reported_names(via: str, invoked: Optional[str], names: List[str],
+                    resolved: bool) -> Tuple[Optional[str], List[str], bool]:
+    """What the hook reported, read as the CLI reads it, for the gate and the
+    peer rule alike. The platform reads the names itself as well; one the hook
+    read differently is "could not tell". A preload entry may name several
+    skills."""
+    reported = [n for n in [invoked, *(names or [])] if n]
+    if any(cli_trim(n).strip() != n.strip() for n in reported):
+        resolved = False
+    read = [cli_skill_name(n) for n in names or []]
+    if via == "subagent_preload":
+        read += [cli_skill_name(part) for n in read for part in re.split(r"[,\s]+", n)]
+    return (cli_skill_name(invoked) if invoked else invoked,
+            [n for n in dict.fromkeys(read) if n], resolved)
+
+
 async def check_invocation(agent_name: str, *, via: str, invoked: Optional[str],
                            names: List[str], resolved: bool, subagent: Optional[str] = None,
                            execution_id: Optional[str] = None, marker: Optional[bool] = None,
@@ -1311,6 +1328,7 @@ async def check_invocation(agent_name: str, *, via: str, invoked: Optional[str],
     """
     gates = read_gates(agent_name)
     _heal_marker(agent_name, has_gates=bool(gates), reported=marker)
+    invoked, names, resolved = _reported_names(via, invoked, names, resolved)
     who = _one_line(subagent) if via == "subagent_preload" else None
     run = execution_id if execution_id and execution_id != "manual" else None
     peer = await _peer_verdict(agent_name, via=via, invoked=invoked, names=names,
