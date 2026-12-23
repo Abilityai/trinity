@@ -12499,6 +12499,82 @@
       "description": "The run page mounted: a run started over a sign-in says `Signed in from: <host>` and shows no key line and no id; a run started with an MCP key is as before."
     },
     {
+      "file": "unit/test_ent1753_sign_in_part_two.py",
+      "feature": "abilityai/trinity-enterprise#1753",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "backend",
+        "security",
+        "mcp"
+      ],
+      "description": "The backend half of the tools for a person signed in from an app: the named answers of the sign-in fence and check, the list of usable agents made on request only and never shortened by a failed read, a Workspace block, the addresses an owner may share, the count of app connections after a password change, and two first sign-ins that meet on one new account."
+    },
+    {
+      "file": "unit/test_ent1753_agent_not_running.py",
+      "feature": "abilityai/trinity-enterprise#1753",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "backend",
+        "mcp"
+      ],
+      "description": "An agent that is stopped, being started or without a container is named on X-Trinity-Error-Code by the chat route and the playbook read; status, body and Retry-After stay."
+    },
+    {
+      "file": "unit/test_ent1753_connector_off.py",
+      "feature": "abilityai/trinity-enterprise#1753",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "backend",
+        "security",
+        "mcp"
+      ],
+      "description": "A connector key starts nothing through the chat route while the connector is off, as on its other routes; a session and an own key are not affected."
+    },
+    {
+      "file": "../src/mcp-server/src/connector-sign-in.test.ts",
+      "feature": "abilityai/trinity-enterprise#1753",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "mcp-server",
+        "security"
+      ],
+      "description": "A real FastMCP server over HTTP with a stand-in backend: the four tools of a signed-in person, which agent a call without a name uses, one sentence per named refusal, and 'try again' only where nothing can have run."
+    },
+    {
+      "file": "../src/frontend/tests/unit/connectorChannelPanel.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1753",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "frontend"
+      ],
+      "description": "The connector panel mounted: on and off without a key, one switch, the address to share, what a revoke says, and the email sign-in inside the chat where its replacement exists."
+    },
+    {
+      "file": "../src/frontend/tests/unit/shareAddress.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1753",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "frontend"
+      ],
+      "description": "The share block mounted: one or two addresses, the copy button, and each reason why there is no address."
+    },
+    {
+      "file": "../src/frontend/tests/unit/claudeAddressPanel.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1753",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "frontend"
+      ],
+      "description": "The Settings field for the claude.ai address mounted: read, save, clear, and the server's reason on a refusal."
+    },
+    {
       "file": "unit/test_5226_public_link_suspended_account.py",
       "feature": "#5226",
       "added": "2026-12-17",

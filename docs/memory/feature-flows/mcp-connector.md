@@ -27,7 +27,7 @@ the public repo and the entitlement gate was dropped front and back. Part B
 
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
-| GET | `/{name}/connector` | `OwnedAgentByName` | Owner status: enabled, allow-list, `has_key`, `key_prefix`, `mcp_url`, snippets (placeholder key) |
+| GET | `/{name}/connector` | `OwnedAgentByName` | Owner status: enabled, allow-list, `has_key`, `key_prefix`, `mcp_url`, snippets (placeholder key), `sign_in` (the addresses where a person can sign in; `null` without a sign-in provider) |
 | PUT | `/{name}/connector` | `require_person` + `OwnedAgentByName` | Set enable + `exposed_playbooks` (or `expose_all_playbooks` to clear the allow-list) |
 | POST | `/{name}/connector/key` | `require_interactive` + `OwnedAgentByName` | Mint/regenerate the scoped key — **secret returned once**; auto-enables; snippets embed the real key. Atomic delete-old + insert-new (single-active-key invariant) |
 | DELETE | `/{name}/connector/key` | `require_person` + `OwnedAgentByName` | Revoke all connector-scoped keys (idempotent) |
@@ -39,8 +39,18 @@ the public repo and the entitlement gate was dropped front and back. Part B
 - **Scoped key**: a row in the OSS `mcp_api_keys` table with `scope='connector'`,
   `agent_name` bound. Generated/hashed via `McpKeyOperations` so
   `validate_mcp_api_key` recognizes it. The OSS auth fence fences a connector key
-  to exactly `POST /{agent}/chat` + `GET /{agent}/connector/playbooks` — it cannot
-  reach owner ops or any other agent.
+  to exactly `POST /{agent}/chat` + `GET /{agent}/connector/playbooks`, `/receipt` and
+  `/result` — it cannot reach owner ops or any other agent.
+- **One switch, with or without a key (trinity-enterprise#1753).** `enabled` turns the
+  connector on for everybody: people who sign in (Part E) and holders of a key. The panel
+  shows it, the address to share and the skill list whether or not a key exists, and
+  revoking the key leaves the connector on and says so. Off refuses a key on every route it
+  has, the chat included (`connector_service.refuse_key_while_off`, 403
+  `Connector is disabled for this agent`); a sign-in gets the uniform 404 of its fence.
+- **An agent that is not up has a name (trinity-enterprise#1753).** The chat route and the
+  playbook list set `X-Trinity-Error-Code: agent_not_running` or `agent_starting`, with the
+  status, body and `Retry-After` they had. A 503 alone is also a run that started and
+  failed.
 - **Allow-list** (`enterprise_connectors.exposed_playbooks`, JSON array; NULL ⇒ all
   `user_invocable`): `resolve_exposed_playbooks` drops `user_invocable:false`
   unconditionally (even if explicitly listed); `automation:gated` is passed through
@@ -66,6 +76,10 @@ Alembic `0006_mcp_connector` is neutralized to a no-op (its descendant
 An external user on the agent's `agent_sharing` allow-list signs in from their MCP
 client with the 6-digit email code and uses the connector **without a pre-minted
 key**. Flag-gated `MCP_INLINE_AUTH_ENABLED`, **default OFF**. Requirements: `docs/memory/requirements/mcp.md` §7.6.
+
+**Being replaced by Part E** where a sign-in provider is registered. An address that offers
+sign-in answers a call without a credential with the browser sign-in, so this one never
+opens there; the panel says so and shows no keyless setup for such an address.
 
 ```
 MCP client (no key in config)
@@ -430,3 +444,32 @@ the upgrade stay in the minting user's session.
 **Tests.** `tests/unit/test_ent1681_connector_chat_answer.py` (the route, driven with its
 three service calls replaced: fresh, replayed, receipt, failed, refused fields, the other
 principals), `src/mcp-server/src/connector.test.ts` (the tools).
+
+## Part E — a person signed in to the MCP server (trinity-enterprise#1753)
+
+One address, `/mcp`, for every agent the person can use. Rules: requirements `mcp.md` §7.9.
+
+```
+app → POST /mcp (Bearer <sign-in token>)        server.ts authenticate
+  │  GET /api/mcp/validate                       whose token; the scope `oauth`
+  ▼
+list_playbooks / run_playbook / ask / get_result tools/connector.ts  resolveSignedInAgent
+  │  agent named      → used as it is; the backend decides
+  │  not named        → GET /api/mcp/validate?agents=1, read now, never remembered
+  │                     none → said so · one → used · several → named, to choose from
+  ▼
+the four connector routes                        dependencies → mcp_sign_in_gate.enforce_routes
+  │  connector off, not shared, no such agent → one 404 `sign_in_no_access`
+  ▼
+answer                                           signInRefusal(err, starts)
+     each named refusal is one sentence. "Try again" is said only where nothing can have
+     run; a run that may have started asks the person to check first.
+```
+
+The owner's side is `components/connector/ShareAddress.vue` on the connector panel, fed by
+`ConnectorStatus.sign_in` and `external_access`.
+
+Tests: `src/mcp-server/src/connector-sign-in.test.ts`,
+`tests/unit/test_ent1753_sign_in_part_two.py`, `test_ent1753_agent_not_running.py`,
+`test_ent1753_connector_off.py`, `src/frontend/tests/unit/connectorChannelPanel.mount.spec.js`,
+`shareAddress.mount.spec.js`.

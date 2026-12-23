@@ -60,7 +60,7 @@
 
 ## 7.6 MCP Inline Email Auth (#848)
 
-- **Status**: 🚧 In Progress
+- **Status**: 🚧 In Progress. Deprecated where sign-in at the MCP address (§7.9) is offered: that address answers a call without a credential with the browser sign-in, so this one does not open there. It stays for instances without it.
 - **GitHub Issue**: #848 (public) — Part B of trinity-enterprise#118
 - **Description**: Let an external user authenticate to Trinity **from inside their MCP
   client** using the existing 6-digit email-code flow, with no pre-minted API key and no
@@ -321,18 +321,21 @@ outcomes ARE audit-logged (`AuditEventType.AUTHENTICATION`, `login_success`/`log
 
 ### 7.9 Signing in to the MCP server as a person (trinity-enterprise#1752)
 
-- **Status**: 🚧 The mechanism is in place and nothing is offered: with no sign-in provider registered, every address below answers as before. Parent: abilityai/trinity#1210.
+- **Status**: 🚧 Offered where a sign-in provider is registered and external MCP access is on; without a provider every address below answers as before. Parts: trinity-enterprise#1752 (the mechanism), trinity-enterprise#1753 (the tools and the pages around it). Parent: abilityai/trinity#1210.
 - **Description**: an app (Claude, an editor) connects to the one `/mcp` address without a pasted key. A refused call tells the app where to sign in; the person signs in there and allows the app; the app then calls with a token of that sign-in. The core owns what such a token is worth. Who may sign in, the pages and the tokens belong to the registered provider.
 - **Rules**:
-  - **The slot.** `services/mcp_sign_in_gate.py`: `offer()` (the addresses where sign-in is offered), `resolve(token)` (whose token it is, or nothing; a fault raises), `end_for_user(user_id)`. No provider: a sign-in token is an unknown bearer.
+  - **The slot.** `services/mcp_sign_in_gate.py`: `offer()` (the addresses where sign-in is offered), `resolve(token)` (whose token it is, or nothing; a fault raises), `end_for_user(user_id)`, and optionally `count_for_user(user_id)`. No provider: a sign-in token is an unknown bearer.
   - **The scope.** A signed-in caller is the person's account with `mcp_scope = "oauth"`. The value is in no allowlist (`ADMIN_GATE_SCOPES`, `PERSON_SCOPES`, `OPERATOR_SCOPES`), so a new route or tool refuses it until someone decides otherwise. Its one permission, `agents:use`, opens the four routes behind the connector tools, on an agent whose connector is on.
+  - **The tools (trinity-enterprise#1753).** A signed-in person gets `list_playbooks`, `run_playbook`, `ask` and `get_result`, and nothing else. `agent` may be left out: one usable agent is used, several are named for the app to choose from, none is said. An agent is usable when the person can already use it in Trinity and its connector is on. The list is read at each call, so an ended share counts at once.
+  - **Refusals are sentences.** Each named refusal (no access, stopped, starting, refused for who the turn is for, limit, terms, signed out, not readable) is one fixed sentence. "Try again" is said only where nothing can have run.
+  - **Sharing (trinity-enterprise#1753).** The owner turns the connector on without making a key and copies the address from the connector panel. Off means off for both: signed in or with a key.
   - **The chat limit.** A signed-in person's chat counts against the same per-person, per-agent limits as the Workspace chat door (`services/person_chat_limit.py`, `PORTAL_CHAT_BURST_LIMIT` and `PORTAL_CHAT_HOURLY_LIMIT`): one budget for both. Past it the call is refused with 429 `too_many_messages` before anything runs, and the connector tool tells the app to try again later.
   - **One entry.** `dependencies._resolve_platform_credential` is the only place a token becomes a principal, and only together with the MCP server's internal secret: a token is issued for the MCP address and is worth nothing at the API by itself. 401 signs the app in again; 503 (the answer could not be read) does not.
   - **The pointer.** A 401 to a caller outside the server carries `WWW-Authenticate: Bearer resource_metadata="…"` while sign-in is offered at that address. There, a call without a credential gets this 401 before the inline sign-in (§7.6) would open a session; at any other address §7.6 works as before. A call with a valid key is not affected. A caller on this computer's loopback or on the agent network is never pointed anywhere.
   - **Addresses come from configuration**: the saved MCP address, else the instance's own public address. A request's Host chooses among them and never builds one.
   - **A run remembers the sign-in, not a key.** The run row's key column holds `signin:<id>` for such a run. It is never looked up as an MCP key, never shown as one, and is filed in the audit log under the account (`details.sign_in_grant`). The run page says `Signed in from: <host>`.
-  - **Ends.** Suspension refuses at the next call. A password change with "revoke keys" ticked also ends the person's app sign-ins.
-- **Tests**: `tests/unit/test_ent1752_sign_in_gate.py`, `tests/unit/test_ent1752_sign_in_chat_limit.py`, `tests/unit/test_ent1752_sign_in_route_walk.py`, `tests/unit/test_ent1752_run_key_readers.py`, `tests/unit/test_ent1752_grant_in_run_row.py`, `tests/unit/test_sign_in_token.py`, `tests/unit/test_sign_in_page_headers.py`, `tests/unit/test_public_document_fetch.py`, `src/mcp-server/src/sign-in.test.ts`, `src/mcp-server/src/sign-in-token.test.ts`.
+  - **Ends.** Suspension refuses at the next call. A password change with "revoke keys" ticked also ends the person's app sign-ins; without it the answer says how many app connections still work (`apps_connected`).
+- **Tests**: `tests/unit/test_ent1752_sign_in_gate.py`, `tests/unit/test_ent1752_sign_in_chat_limit.py`, `tests/unit/test_ent1752_sign_in_route_walk.py`, `tests/unit/test_ent1752_run_key_readers.py`, `tests/unit/test_ent1752_grant_in_run_row.py`, `tests/unit/test_sign_in_token.py`, `tests/unit/test_sign_in_page_headers.py`, `tests/unit/test_public_document_fetch.py`, `src/mcp-server/src/sign-in.test.ts`, `src/mcp-server/src/sign-in-token.test.ts`, `tests/unit/test_ent1753_sign_in_part_two.py`, `tests/unit/test_ent1753_agent_not_running.py`, `tests/unit/test_ent1753_connector_off.py`, `src/mcp-server/src/connector-sign-in.test.ts`.
 
 ---
 
