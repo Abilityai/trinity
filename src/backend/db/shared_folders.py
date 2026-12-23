@@ -172,24 +172,21 @@ class SharedFolderOperations:
         mounts before the ownership row exists (core-agent.md §9.3 FR-1);
         everyone else is bounded by the recorded owner.
 
+        Raises `OwnerBoundUnreadable` when the owner bound could not be read
+        (trinity#5380): "no" here removes a mount, so an unknown is not a no,
+        and each caller decides what it means (helpers.consumed_shared_folders).
+        A fixed number of queries however many agents expose a folder.
+
         Returns list of agent names.
         """
-        # Get all agents exposing folders
         exposing_agents = self.get_agents_exposing_folders()
-
-        # Filter by permission
-        available = []
-        for agent in exposing_agents:
-            if agent == requesting_agent:
-                continue
-            # Check if requesting agent has permission to access this agent
-            if not self._permission_ops.is_permitted(requesting_agent, agent):
-                continue
-            if not self._permission_ops.owner_can_use_edge(requesting_agent, agent, owner_username):
-                continue
-            available.append(agent)
-
-        return available
+        permitted = set(self._permission_ops.get_permitted_agents(requesting_agent))
+        candidates = [a for a in exposing_agents if a != requesting_agent and a in permitted]
+        if not candidates:
+            return []
+        usable = self._permission_ops.read_owner_usable_targets(
+            requesting_agent, candidates, owner_username)
+        return [a for a in candidates if a in usable]
 
     def get_consuming_agents(self, source_agent: str) -> List[str]:
         """
@@ -213,12 +210,16 @@ class SharedFolderOperations:
             consuming_agents = [row["agent_name"] for row in conn.execute(stmt).mappings()]
 
         # Filter by permission (target agent must have permission to call source,
-        # and its owner must be able to open the source — trinity#4577)
+        # and its owner must be able to open the source — trinity#4577). A bound
+        # that cannot be read raises `OwnerBoundUnreadable` (trinity#5380).
+        # Per agent on purpose: each consumer has its own owner, which the
+        # batch form (one source, many targets) does not cover, and the only
+        # reader is the one-agent consumers listing.
         available = []
         for agent in consuming_agents:
             if not self._permission_ops.is_permitted(agent, source_agent):
                 continue
-            if not self._permission_ops.owner_can_use_edge(agent, source_agent):
+            if not self._permission_ops.read_owner_bound(agent, source_agent):
                 continue
             available.append(agent)
 

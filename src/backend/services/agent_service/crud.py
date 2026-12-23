@@ -22,6 +22,7 @@ from fastapi import HTTPException, Request
 from models import AgentConfig, AgentCreateStatus, AgentStatus, User
 from db_models import ScheduleCreate
 from database import db
+from db.permissions import OwnerBoundUnreadable
 from services.docker_service import (
     docker_client,
     get_agent_by_name,
@@ -3280,7 +3281,21 @@ async def _shared_folder_mounts(
 
         # If agent consumes shared folders, mount available shared volumes
         if shared_folder_config.consume_enabled:
-            for source_agent, mode in consumed_shared_folders(config.name, owner_username):
+            try:
+                consumed = consumed_shared_folders(config.name, owner_username)
+            except OwnerBoundUnreadable as e:
+                # trinity#5380: the owner bound could not be read. A new
+                # container has nothing mounted yet, so building it without the
+                # folders takes nothing away, and nothing is mounted that could
+                # not be checked; the next start's drift check adds them once
+                # the bound reads.
+                logger.warning(
+                    "[#5380] shared-folder owner bound for new agent %s could not be read (%s: %s); "
+                    "creating it without consumed shared folders",
+                    config.name, type(e.__cause__).__name__, e.__cause__,
+                )
+                consumed = []
+            for source_agent, mode in consumed:
                 source_volume = db.get_shared_volume_name(source_agent)
                 mount_path = db.get_shared_mount_path(source_agent)
                 # Only mount if the source volume exists

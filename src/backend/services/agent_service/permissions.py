@@ -10,6 +10,7 @@ from fastapi import HTTPException, Request
 
 from models import User
 from database import db
+from db.permissions import OwnerBoundUnreadable
 from dependencies import agent_may_reach, principal_reach
 from services.docker_service import agent_container_states, get_agent_container
 from .helpers import get_accessible_agents
@@ -35,10 +36,20 @@ def _may_manage(current_user: User, agent_name: str) -> bool:
 def _owner_access(agent_name: str, names, current_user: User):
     """`{name: owner_has_access}` for a caller who may manage `agent_name`,
     else None (trinity#4577). A shared viewer is not told what the owner can
-    open. Recorded owner, one batch read."""
+    open. Recorded owner, one batch read.
+
+    A bound that could not be read is ``None`` on every row (trinity#5380):
+    not "no access", which the tab and the MCP tool would present as an edge
+    with no effect, and not a failed read, since the edges themselves are
+    known. Both readers treat only ``False`` as "no effect"."""
     if not _may_manage(current_user, agent_name):
         return None
-    usable = db.owner_usable_targets(agent_name, list(names))
+    try:
+        usable = db.read_owner_usable_targets(agent_name, list(names))
+    except OwnerBoundUnreadable as e:
+        logger.warning("[#5380] owner bound for %s could not be read (%s: %s); reporting it as unknown",
+                       agent_name, type(e.__cause__).__name__, e.__cause__)
+        return {name: None for name in names}
     return {name: name in usable for name in names}
 
 
