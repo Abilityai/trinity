@@ -65,7 +65,7 @@ describe('subscription', () => {
     store.status = { subscribing: false }
     await store.openAccount()
     expect(track).not.toHaveBeenCalled()
-    store.status = { subscribing: true }
+    store.status = { subscribing: true, plan_offered: 'grow' }
     api.get.mockResolvedValueOnce({ data: { version: '1' } })
     await store.openAccount('Dashboard')
     expect(track).toHaveBeenCalledWith('subscription_page_opened', { from: 'Dashboard' })
@@ -73,7 +73,7 @@ describe('subscription', () => {
 
   it('subscription_started once the start answered, never when it failed', async () => {
     const store = useAssistantStore()
-    store.status = { subscribing: true }
+    store.status = { subscribing: true, plan_offered: 'grow' }
     api.post.mockRejectedValueOnce({ response: { status: 502, data: { detail: 'down' } } })
     await store.subscribe({})
     expect(track).not.toHaveBeenCalledWith('subscription_started')

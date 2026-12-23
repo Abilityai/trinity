@@ -112,14 +112,14 @@ describe('agent_created from the assistant build', () => {
 describe('subscription_page_opened from', () => {
   it('carries the route name the panel was opened from', async () => {
     const store = useAssistantStore()
-    store.status = { subscribing: true }
+    store.status = { subscribing: true, plan_offered: 'grow' }
     await store.openAccount('AgentDetail')
     expect(track).toHaveBeenCalledWith('subscription_page_opened', { from: 'AgentDetail' })
   })
 
   it('the upgrade card passes the screen it was answered on', async () => {
     const store = useAssistantStore()
-    store.status = { subscribing: true }
+    store.status = { subscribing: true, plan_offered: 'grow' }
     store.messages = [{ id: 'm1', role: 'assistant', text: '', cards: [{ id: 'c1', state: 'open', label: 'Upgrade', card: { action: 'upgrade' } }] }]
     await store.answerCard('m1', 'c1', true, { name: 'Settings', path: '/settings' })
     await flush()
