@@ -242,8 +242,9 @@ class TestWhoReadsIt:
         run = _row(A, "chat", source_user_id=world.ids[MATE])
         rows = [withdrawn(run) for _ in range(4)]
         read, reads = r.db.get_user_by_id, []
-        monkeypatch.setattr(type(r.db), "get_user_by_id",
-                            lambda self, uid: reads.append(uid) or read(uid), raising=False)
+        # On the object, not its class: an attribute another test left on it wins.
+        monkeypatch.setattr(r.db, "get_user_by_id", lambda uid: reads.append(uid) or read(uid),
+                            raising=False)
         views = r._for_principal(rows, self._person(world, OWNER, OWNER_EMAIL))
         assert [v["ended_turn"]["name"] for v in views] == [MATE_EMAIL] * 4
         assert reads.count(world.ids[MATE]) == 1
