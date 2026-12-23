@@ -2953,6 +2953,11 @@ class DatabaseManager:
         # trinity#4577: the batch form of `owner_can_use_edge`.
         return self._permission_ops.owner_usable_targets(source_agent, target_agents, owner_username)
 
+    def read_owner_usable_targets(self, source_agent: str, target_agents, owner_username: str = None):
+        # trinity#5380: the same answer, but a read error raises
+        # `db.permissions.OwnerBoundUnreadable` instead of reading as "no".
+        return self._permission_ops.read_owner_usable_targets(source_agent, target_agents, owner_username)
+
     # =========================================================================
     # Shared Folder Configuration (delegated to db/shared_folders.py) - Phase 9.11
     # =========================================================================

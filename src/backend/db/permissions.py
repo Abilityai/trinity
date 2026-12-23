@@ -26,6 +26,16 @@ from utils.helpers import utc_now_iso
 logger = logging.getLogger(__name__)
 
 
+class OwnerBoundUnreadable(Exception):
+    """The owner bound on an edge could not be read (trinity#5380).
+
+    Raised by the ``read_*`` forms below, with the read error as ``__cause__``.
+    It is neither "usable" nor "unusable": the caller decides what an unknown
+    means for it. The use gates call `owner_can_use_edge` /
+    `owner_usable_targets`, which turn it into "no".
+    """
+
+
 class PermissionOperations:
     """Agent-to-agent permission database operations."""
 
@@ -153,8 +163,8 @@ class PermissionOperations:
         row = self._agent_ops.get_agent_owner(agent_name)
         return row.get("owner_username") if row else None
 
-    def owner_can_use_edge(self, source_agent: str, target_agent: str,
-                           owner_username: Optional[str] = None) -> bool:
+    def read_owner_bound(self, source_agent: str, target_agent: str,
+                         owner_username: Optional[str] = None) -> bool:
         """May an edge `source_agent` -> `target_agent` have an effect?
 
         Itself: yes. A target with no live ownership row: no. Otherwise the
@@ -162,7 +172,8 @@ class PermissionOperations:
         predicate — where `owner` is `owner_username` when given (the `/reach`
         answer for an agent's own key passes the key's user, so it predicts the
         gate for that key) and the source's recorded owner otherwise; a source
-        with no owner is no. Fails closed: any read error is no.
+        with no owner is no. A read error is neither: it raises
+        `OwnerBoundUnreadable` (trinity#5380).
         """
         if not source_agent or not target_agent:
             return False
@@ -176,17 +187,29 @@ class PermissionOperations:
                 return False
             return bool(self._agent_ops.can_user_access_agent(owner, target_agent))
         except Exception as e:
+            raise OwnerBoundUnreadable(f"{source_agent} -> {target_agent}") from e
+
+    def owner_can_use_edge(self, source_agent: str, target_agent: str,
+                           owner_username: Optional[str] = None) -> bool:
+        """The use gates' form of `read_owner_bound`: fails closed, so a read
+        error is no. A reader whose "no" takes something away (the shared-folder
+        accessors) calls `read_owner_bound` instead."""
+        try:
+            return self.read_owner_bound(source_agent, target_agent, owner_username)
+        except OwnerBoundUnreadable as e:
             # Fails closed, so this line is what tells a read error from a
             # real "no": it carries the exception.
+            cause = e.__cause__
             logger.warning("[#4577] owner bound %s -> %s could not be read (%s: %s); treating as unusable",
-                           source_agent, target_agent, type(e).__name__, e, exc_info=True)
+                           source_agent, target_agent, type(cause).__name__, cause, exc_info=cause)
             return False
 
-    def owner_usable_targets(self, source_agent: str, target_agents: Iterable[str],
-                             owner_username: Optional[str] = None) -> set:
-        """The batch form of `owner_can_use_edge`: which of `target_agents` an
+    def read_owner_usable_targets(self, source_agent: str, target_agents: Iterable[str],
+                                  owner_username: Optional[str] = None) -> set:
+        """The batch form of `read_owner_bound`: which of `target_agents` an
         edge from `source_agent` may use. A fixed number of queries however
-        many names (two owner reads, two user reads, one share read)."""
+        many names (two owner reads, two user reads, one share read). A read
+        error raises `OwnerBoundUnreadable` (trinity#5380)."""
         names = [n for n in dict.fromkeys(target_agents or []) if isinstance(n, str) and n]
         usable = {source_agent} & set(names)
         rest = [n for n in names if n != source_agent]
@@ -206,9 +229,20 @@ class PermissionOperations:
                 [n for n in live if n not in owned], owner)
             return usable | owned | (set(shared) & set(live))
         except Exception as e:
+            raise OwnerBoundUnreadable(f"{source_agent} -> {len(rest)} agents") from e
+
+    def owner_usable_targets(self, source_agent: str, target_agents: Iterable[str],
+                             owner_username: Optional[str] = None) -> set:
+        """The use gates' form of `read_owner_usable_targets`: fails closed, so
+        on a read error only the source itself is usable."""
+        target_agents = list(target_agents or [])
+        try:
+            return self.read_owner_usable_targets(source_agent, target_agents, owner_username)
+        except OwnerBoundUnreadable as e:
+            cause = e.__cause__
             logger.warning("[#4577] owner bound for %s could not be read (%s: %s); treating its edges as unusable",
-                           source_agent, type(e).__name__, e, exc_info=True)
-            return {source_agent} & set(names)
+                           source_agent, type(cause).__name__, cause, exc_info=cause)
+            return {source_agent} & {n for n in target_agents if isinstance(n, str) and n}
 
     def add_permission(self, source_agent: str, target_agent: str, created_by: str) -> Optional[AgentPermission]:
         """

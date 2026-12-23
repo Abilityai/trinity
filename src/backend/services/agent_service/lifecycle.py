@@ -16,6 +16,7 @@ import httpx
 from fastapi import HTTPException
 
 from database import db
+from db.permissions import OwnerBoundUnreadable
 from services.docker_service import (
     docker_client,
     get_agent_container,
@@ -1632,7 +1633,22 @@ async def _provision_folders_and_run_agent_container(
 
         if shared_config.consume_enabled:
             # §9.3 FR-1: the mode follows the consumer owner's authority on the source.
-            for source_agent, mode in consumed_shared_folders(agent_name):
+            try:
+                consumed = consumed_shared_folders(agent_name)
+            except OwnerBoundUnreadable as e:
+                # trinity#5380: the owner bound could not be read. The drift
+                # check no longer recreates on this, so a rebuild meets it only
+                # when the read fails between that check and this one. The
+                # container is built without the consumed folders, as before
+                # the bound could tell an unknown from a no; the next start's
+                # drift check adds them once the bound reads.
+                logger.warning(
+                    "[#5380] shared-folder owner bound for %s could not be read (%s: %s); "
+                    "rebuilding it without consumed shared folders",
+                    agent_name, type(e.__cause__).__name__, e.__cause__,
+                )
+                consumed = []
+            for source_agent, mode in consumed:
                 source_volume = db.get_shared_volume_name(source_agent)
                 mount_path = db.get_shared_mount_path(source_agent)
                 try:

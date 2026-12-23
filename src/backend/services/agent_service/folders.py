@@ -9,12 +9,27 @@ from fastapi import HTTPException, Request
 
 from models import User
 from database import db
+from db.permissions import OwnerBoundUnreadable
 from dependencies import agent_may_reach
 from services.docker_service import get_agent_container
 from services.docker_utils import container_reload
 from .helpers import consumed_shared_folders, shared_folder_mount_mode
 
 logger = logging.getLogger(__name__)
+
+# trinity#5380: the folder routes report what is mounted and what would be. An
+# owner bound that could not be read is neither, so they answer 503 instead of
+# an empty list (or a "no restart needed") built on a guess.
+_BOUND_UNREADABLE = "Shared-folder access could not be read right now. Try again in a moment."
+
+
+def _consumed_or_503(agent_name: str):
+    try:
+        return consumed_shared_folders(agent_name)
+    except OwnerBoundUnreadable as e:
+        logger.warning("[#5380] shared-folder owner bound for %s could not be read (%s: %s)",
+                       agent_name, type(e.__cause__).__name__, e.__cause__)
+        raise HTTPException(status_code=503, detail=_BOUND_UNREADABLE)
 
 
 async def get_agent_folders_logic(
@@ -59,7 +74,7 @@ async def get_agent_folders_logic(
     # the other mode. Either difference counts toward restart_required below.
     consumed_folders = []
     if consume_enabled:
-        for source_agent, mode in consumed_shared_folders(agent_name):
+        for source_agent, mode in _consumed_or_503(agent_name):
             mount_path = db.get_shared_mount_path(source_agent)
 
             # Check if this volume is actually mounted, and with which mode
@@ -175,7 +190,7 @@ async def get_available_shared_folders_logic(
 
     # Build detailed list with mount info (the mode per §9.3 FR-1)
     available_folders = []
-    for source_agent, mode in consumed_shared_folders(agent_name):
+    for source_agent, mode in _consumed_or_503(agent_name):
         source_container = get_agent_container(source_agent)
         available_folders.append({
             "source_agent": source_agent,
@@ -213,7 +228,12 @@ async def get_folder_consumers_logic(
         raise HTTPException(status_code=404, detail="Agent not found")
 
     # Get agents that can consume from this agent
-    consumers = db.get_consuming_agents(agent_name)
+    try:
+        consumers = db.get_consuming_agents(agent_name)
+    except OwnerBoundUnreadable as e:
+        logger.warning("[#5380] shared-folder owner bound for consumers of %s could not be read (%s: %s)",
+                       agent_name, type(e.__cause__).__name__, e.__cause__)
+        raise HTTPException(status_code=503, detail=_BOUND_UNREADABLE)
 
     consumer_list = []
     for consumer_agent in consumers:

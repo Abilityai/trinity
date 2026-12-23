@@ -18,6 +18,7 @@ from models import User, AgentStatus
 from database import db
 from dependencies import principal_reach
 from db.agents import SYSTEM_AGENT_NAME
+from db.permissions import OwnerBoundUnreadable
 from services.docker_service import (
     docker_client,
     list_all_agents,
@@ -688,6 +689,12 @@ def consumed_shared_folders(agent_name: str, owner_username: Optional[str] = Non
     ``owner_username`` is passed only by the create path, which builds mounts
     before the ownership row exists; everyone else reads the live owner, and an
     agent with no owner mounts nothing.
+
+    Raises `OwnerBoundUnreadable` when the edges' owner bound could not be read
+    (trinity#5380). That is not "mounts nothing": each caller decides. The
+    drift check keeps the mounts the container has (`strict` raises), the
+    create path builds without them, the rebuild tail builds without them
+    and says so in the log, and the folder routes answer 503.
     """
     creating = owner_username is not None
     if not creating:
@@ -764,7 +771,8 @@ async def check_shared_folder_mounts_match(container, agent_name: str, *, strict
     for a reason other than NotFound instead of keeping the mount. The start
     path wants "unknown" to mean "do not recreate"; a caller that REPORTS the
     answer (system apply's `restart_required`) must not present an unknown
-    as "matches".
+    as "matches". The same holds for a shared-folder owner bound that could
+    not be read (trinity#5380): kept, or raised under ``strict``.
     """
     config = db.get_shared_folder_config(agent_name)
     if not config:
@@ -796,7 +804,24 @@ async def check_shared_folder_mounts_match(container, agent_name: str, *, strict
     # grant's mount survive every restart.
     expected = set()
     if config.consume_enabled:
-        for source_agent, mode in consumed_shared_folders(agent_name):
+        try:
+            consumed = consumed_shared_folders(agent_name)
+        except OwnerBoundUnreadable as e:
+            # trinity#5380: the owner bound could not be read, which is not
+            # "no longer permitted". Like an unreadable volume below (#2196),
+            # an unknown must not read as drift and recreate the container
+            # without its folders: keep the shared-in mounts it has. Everything
+            # above already matched. A caller that reports the answer (`strict`)
+            # must not present an unknown as "matches".
+            if strict:
+                raise
+            logger.warning(
+                "[#5380] shared-folder owner bound for %s could not be read (%s: %s); "
+                "keeping its shared-in mounts as they are",
+                agent_name, type(e.__cause__).__name__, e.__cause__,
+            )
+            return True
+        for source_agent, mode in consumed:
             mount_path = db.get_shared_mount_path(source_agent)
             source_volume = db.get_shared_volume_name(source_agent)
             # Check if volume exists (async to avoid blocking)
