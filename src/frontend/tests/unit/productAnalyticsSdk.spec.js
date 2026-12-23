@@ -23,6 +23,7 @@ const requests = vi.hoisted(() => {
   return seen
 })
 import { gunzipSync, strFromU8 } from 'fflate'
+import { PostHog } from 'posthog-js/dist/module.full.no-external'
 import {
   BLOCK_SELECTOR, MASK, buildConfig, makeBeforeSend, pinnedRemoteConfig, rewriteUrl, start, _client,
 } from '../../src/utils/productAnalyticsSdk'
@@ -95,12 +96,12 @@ describe('the pinned config', () => {
       collectFonts: false, recordCrossOriginIframes: false })
   })
 
-  it('preloads its own remote config: recording and heatmaps on, everything else off, no flags', () => {
+  it('preloads its own remote config: recording, heatmaps and autocapture on, everything else off, no flags', () => {
     const rc = pinnedRemoteConfig()
     expect(rc.sessionRecording.endpoint).toBe('/s/')
     expect(rc.sessionRecording.consoleLogRecordingEnabled).toBe(false)
     expect(rc.sessionRecording.canvasRecording).toEqual({ enabled: false })
-    expect(rc).toMatchObject({ heatmaps: true, autocaptureExceptions: false, surveys: false, hasFeatureFlags: false, siteApps: [] })
+    expect(rc).toMatchObject({ heatmaps: true, autocapture_opt_out: false, autocaptureExceptions: false, surveys: false, hasFeatureFlags: false, siteApps: [] })
   })
 })
 
@@ -141,13 +142,12 @@ describe('before_send', () => {
     expect(heat.properties.$heatmap_data).toEqual({ 'https://inst.example.org/agents/:name': [{ x: 1 }, { x: 2 }] })
   })
 
-  it('strips text, hrefs and attributes from autocapture elements', () => {
+  it('keeps tag and position of a chain-only element and drops an unreadable chain', () => {
     const out = beforeSend({ event: '$autocapture', properties: {
-      $elements: [{ tag_name: 'a', href: '/agents/acme-secret', $el_text: 'acme-secret', attributes: { 'attr__aria-label': 'acme-secret' } }],
-      $elements_chain: 'a:href="/agents/acme-secret"text="acme-secret"attr__title="acme-secret"nth-child="1"',
+      $elements_chain: 'a.c-acme:attr__aria-label="x;y\\"acme"attr_id="acme"href="/agents/acme"nth-child="2"nth-of-type="1"text="acme";div:nth-child="1"nth-of-type="1"',
     } })
-    expect(JSON.stringify(out)).not.toContain('acme-secret')
-    expect(out.properties.$elements_chain).toContain('nth-child="1"')
+    expect(out.properties.$elements_chain).toBe('a:nth-child="2"nth-of-type="1";div:nth-child="1"nth-of-type="1"')
+    expect(beforeSend({ event: '$autocapture', properties: { $elements_chain: 'a:attr_id="open' } })).toBeNull()
   })
 
   it('drops everything while the screen is not measured, and drops on any error', () => {
@@ -217,5 +217,89 @@ describe('the real pinned SDK, in jsdom', () => {
     expect(chat.path).toBe('e/')
     expect(chat.e.properties).toMatchObject({ surface: 'agent', instance_id: 'inst-1', distinct_id: 'p-ref' })
     expect(sent.find((s) => s.e.event === '$snapshot').path).toBe('s/')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// What the real pinned SDK hands `before_send` for a click, with a name in
+// every attribute of the clicked element and its parent: the shape is the
+// SDK's own, recorded before our hook sees it, never written by hand.
+describe('autocapture: the shape the real SDK produces leaves with tag and position only', () => {
+  const NAME = 'zorkagent'
+  // `elements` and `chain` run the app's config as it is; `unmasked` runs it
+  // with the SDK's own attribute and text masking off, the one shape in which
+  // the SDK writes `attr__*`, `href` and text, so the strip is what is tested.
+  const raw = { elements: [], chain: [], unmasked: [] }
+
+  /** A second client with the app's config whose hook records and sends nothing. */
+  function recorder(token, into, remote, options = {}) {
+    window._POSTHOG_REMOTE_CONFIG = { ...(window._POSTHOG_REMOTE_CONFIG || {}), [token]: { config: { ...pinnedRemoteConfig(), ...remote } } }
+    const client = new PostHog()
+    client.init(token, {
+      ...buildConfig({ relay: `${window.location.origin}/api/enterprise/assistant/analytics/relay/1.2.abc`, where }),
+      ...options,
+      before_send: (event) => {
+        if (event?.event === '$autocapture') into.push(structuredClone(event))
+        return null
+      },
+    }, token)
+    return client
+  }
+
+  beforeAll(async () => {
+    document.body.innerHTML = `
+      <div id="wrap-${NAME}" class="panel-${NAME}" aria-label="Panel ${NAME}">
+        <a id="link-${NAME}" class="c-${NAME}" name="n-${NAME}" aria-label="Let ${NAME} run" title="t-${NAME}"
+           href="/agents/${NAME}/files">Open ${NAME}</a>
+        <button id="btn-${NAME}" class="b-${NAME}" name="nm-${NAME}" aria-label="Edit ${NAME}"
+                data-ph-capture-attribute-who="${NAME}">Edit ${NAME}</button>
+      </div>`
+    document.addEventListener('click', (e) => e.preventDefault())
+    recorder('raw_elements_1872', raw.elements, {})
+    recorder('raw_chain_1872', raw.chain, { elementsChainAsString: true })
+    recorder('raw_unmasked_1872', raw.unmasked, {}, { mask_all_element_attributes: false, mask_all_text: false })
+    for (const id of [`btn-${NAME}`, `link-${NAME}`]) {
+      document.getElementById(id).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: 3, clientY: 4 }))
+    }
+    await vi.waitFor(() => {
+      expect(raw.elements.length).toBeGreaterThanOrEqual(2)
+      expect(raw.chain.length).toBeGreaterThanOrEqual(2)
+      expect(raw.unmasked.length).toBeGreaterThanOrEqual(2)
+    }, { timeout: 10000, interval: 20 })
+  }, 15000)
+
+  it('the recorded events are the real shape and carry the names (the test is not vacuous)', () => {
+    // Masked, the SDK already leaves attributes out; the button's
+    // `data-ph-capture-attribute-*` value still rides along as a property.
+    for (const list of [raw.elements, raw.chain]) expect(list.some((e) => JSON.stringify(e.properties).includes(NAME))).toBe(true)
+    for (const e of raw.unmasked) expect(JSON.stringify(e.properties)).toContain(NAME)
+    for (const e of raw.chain) {
+      expect(e.properties.$elements).toBeUndefined()
+      expect(typeof e.properties.$elements_chain).toBe('string')
+    }
+    // Unmasked, the SDK writes every attribute as a flat `attr__<name>` key, the
+    // link's href as `attr__href`, and the text; each carries the name.
+    const els = raw.unmasked.flatMap((e) => e.properties.$elements)
+    for (const attr of ['attr__id', 'attr__class', 'attr__name', 'attr__aria-label', 'attr__href']) {
+      expect(els.some((el) => String(el[attr] ?? '').includes(NAME)), attr).toBe(true)
+    }
+    expect(els.some((el) => String(el.$el_text ?? '').includes(NAME))).toBe(true)
+    for (const token of ['attr__id=', 'attr__aria-label=', 'href=', 'text=']) {
+      expect(raw.unmasked.some((e) => e.properties.$elements_chain.includes(token)), token).toBe(true)
+    }
+  })
+
+  it.each([['$elements', 'elements'], ['$elements_chain only', 'chain'], ['unmasked by the SDK', 'unmasked']])('%s: no attribute, id, class, name, href or text survives', (_label, which) => {
+    const beforeSend = makeBeforeSend(where)
+    for (const event of raw[which]) {
+      const out = beforeSend(structuredClone(event))
+      expect(out, 'the event is kept').not.toBeNull()
+      expect(JSON.stringify(out).includes(NAME), JSON.stringify(out.properties)).toBe(false)
+      for (const el of out.properties.$elements || []) {
+        expect(Object.keys(el).sort()).toEqual(['nth_child', 'nth_of_type', 'tag_name'])
+      }
+      expect(out.properties.$elements_chain).toMatch(/^[a-z][a-z0-9-]*:nth-child="\d+"nth-of-type="\d+"(;[a-z][a-z0-9-]*:nth-child="\d+"nth-of-type="\d+")*$/)
+      expect(out.properties.$el_text).toBeUndefined()
+    }
   })
 })

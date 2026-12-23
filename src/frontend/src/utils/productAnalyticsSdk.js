@@ -14,8 +14,9 @@
  *   2. element attributes are masked, for autocapture and for the recording;
  *   3. `[data-analytics-block]` subtrees, images, canvas, media and frames are
  *      not serialised at all;
- *   4. `before_send` drops anything not in `analyticsEvents.js` and rewrites
- *      every URL, path, referrer and recorded `href` to the route template.
+ *   4. `before_send` drops anything not in `analyticsEvents.js`, rewrites
+ *      every URL, path, referrer and recorded `href` to the route template, and
+ *      cuts every clicked element down to its tag and position.
  *
  * The pinned SDK sends to two paths only, `e/` (events and heatmaps) and
  * `s/` (recordings), both through the instance's own relay. Its one worker
@@ -46,6 +47,9 @@ export function pinnedRemoteConfig() {
       eventTriggers: [],
     },
     heatmaps: true,
+    // Without an answer here the SDK keeps autocapture off for good; it is on,
+    // and what it sends is cut down by `rewriteElements` below.
+    autocapture_opt_out: false,
     autocaptureExceptions: false,
     capturePerformance: false,
     captureDeadClicks: false,
@@ -99,19 +103,66 @@ function rewriteHrefs(node, here, depth = 0) {
   }
 }
 
-function rewriteElements(props) {
-  if (Array.isArray(props.$elements)) {
-    for (const el of props.$elements) {
-      if (!el || typeof el !== 'object') continue
-      delete el.href
-      delete el.$el_text
-      for (const k of Object.keys(el.attributes || {})) delete el.attributes[k]
+/** What may leave of one clicked element: its tag and its position, nothing else. */
+function bareElement(el) {
+  const tag = el && typeof el.tag_name === 'string' && /^[a-z][a-z0-9-]*$/i.test(el.tag_name)
+    ? el.tag_name.toLowerCase() : ''
+  const position = (n) => (Number.isInteger(n) && n >= 0 ? n : 0)
+  return { tag_name: tag, nth_child: position(el?.nth_child), nth_of_type: position(el?.nth_of_type) }
+}
+
+function chainOf(elements) {
+  return elements.map((el) => `${el.tag_name}:nth-child="${el.nth_child}"nth-of-type="${el.nth_of_type}"`).join(';')
+}
+
+/**
+ * Read the SDK's chain string (`tag.class:key="value"…;…`) back to bare
+ * elements. Quoted values may hold any character, so it is scanned, not split.
+ * Anything it cannot read throws, and the event is dropped.
+ */
+function elementsOfChain(chain) {
+  const out = []
+  const head = /([A-Za-z][A-Za-z0-9-]*)?[^:;"]*/y
+  const pair = /([^=";]*)="((?:[^"\\]|\\.)*)"/y
+  let i = 0
+  while (i < chain.length) {
+    head.lastIndex = i
+    const h = head.exec(chain)
+    i = head.lastIndex
+    const el = { tag_name: h[1] || '' }
+    if (chain[i] === ':') {
+      i += 1
+      pair.lastIndex = i
+      for (let p = pair.exec(chain); p && p[0]; p = pair.exec(chain)) {
+        if (p[1] === 'nth-child') el.nth_child = Number(p[2])
+        else if (p[1] === 'nth-of-type') el.nth_of_type = Number(p[2])
+        i = pair.lastIndex
+      }
     }
+    out.push(bareElement(el))
+    if (chain[i] === ';') i += 1
+    else if (i < chain.length) throw new Error('unreadable element chain')
+  }
+  return out
+}
+
+/**
+ * Autocapture and rage clicks: every clicked element keeps its tag and
+ * position only. No attribute (`attr__*`, id, class, aria-label, name), no
+ * href and no text survives, in `$elements` or in `$elements_chain`.
+ */
+function rewriteElements(props) {
+  let bare = null
+  if (Array.isArray(props.$elements)) {
+    bare = props.$elements.map(bareElement)
+    props.$elements = bare
   }
   if (typeof props.$elements_chain === 'string') {
-    props.$elements_chain = props.$elements_chain
-      .replace(/(attr__[A-Za-z0-9_-]+|href|text)="(?:[^"\\]|\\.)*"/g, '$1=""')
+    props.$elements_chain = chainOf(bare || elementsOfChain(props.$elements_chain))
   }
+  delete props.$el_text
+  // CSS selectors of matched elements name ids and classes too.
+  delete props.$element_selectors
 }
 
 /**
