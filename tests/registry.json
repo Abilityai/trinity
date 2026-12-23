@@ -12773,6 +12773,19 @@
         "database"
       ],
       "description": "abilityai/trinity-enterprise#1844: an agent's key narrowed by the tier rule reads back, by id, a run its own agent dispatched with that same key (row names the agent AND carries the key's id). Through the real /task and fan-out writers in a member's and a delegated turn: detail, log, stream and the fan-out batch open, the batch only for legs carrying both; the lists do not change. Stays closed: another agent's dispatch, a dispatch with no source agent, a row naming the agent with another key or none, a reused agent name, a replaced key and a rename (the stated limits), any read while a shared person's turn runs, and a turn header naming another person's finished turn. Decided before the row; only the by-id readers call it."
+    },
+    {
+      "file": "unit/test_ent1631_channel_approval.py",
+      "feature": "trinity-enterprise#1631",
+      "added": "2026-12-23",
+      "categories": [
+        "backend",
+        "unit",
+        "security",
+        "channels",
+        "database"
+      ],
+      "description": "abilityai/trinity-enterprise#1631: a seated person answers an agent's own approval from a verified private Telegram chat with /approvals and /answer. Through the real webhook, adapter, ask sink and queue: the person and the door are recorded, the agent is woken once and never sees the command; refused with nothing written for a group, a forwarded message, an old chat link, no account, no access, no seat (or no seat provider), a gate decision, an ended ask, a code made for another sender or another text, and the 21st command in 10 minutes. A lookup that fails says try again, never nothing waits. The code's secret is the backend's own: its readers are pinned and no agent environment carries it."
     }
   ]
 }
