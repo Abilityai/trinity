@@ -249,11 +249,13 @@ def test_per_model_flags():
 
     # Claude-5 / 5.1 families + prior Opus generation: both flags True (#1660 lists).
     current = (
+        "claude-opus-5-6",
         "claude-opus-5-5",
         "claude-opus-5",
         "claude-fable-5-2",
         "claude-fable-5-1",
         "claude-fable-5",
+        "claude-sonnet-5-6",
         "claude-sonnet-5-5",
         "claude-sonnet-5",
         "claude-opus-4-8",
@@ -384,36 +386,40 @@ def test_opus_5_5_is_present_and_selectable_end_to_end():
     assert is_valid_public_channel_model(
         "claude-opus-5-5"
     ), "PUT /api/agents/{name}/public-channel-model would still 422 claude-opus-5-5"
-    # The Workspace composer's closed allow-list (ent#403) — the security gate on
-    # `PortalChatRequest.model`, so membership here is what makes it selectable.
-    assert "claude-opus-5-5" in model_catalog.WORKSPACE_MODELS
-    assert entry.workspace_tier == "Most capable"
+    # The Workspace composer's closed allow-list (ent#403) is the security gate
+    # on `PortalChatRequest.model`. The "Most capable" slot is one option and it
+    # moved to Opus 5.6 (#5403), so 5.5 is no longer offered there.
+    assert "claude-opus-5-5" not in model_catalog.WORKSPACE_MODELS
+    assert entry.workspace_tier == ""
 
 
-def test_the_latest_marker_names_exactly_one_opus_and_it_is_5_5():
+def test_the_latest_marker_names_exactly_one_opus_and_it_is_5_6():
     """`(latest)` is a CLAIM about the lineup, and a stale one misleads the
 
     operator the picker is written for. Two entries carrying it is the drift this
     asserts against — #2987 shipped because Opus 5 still said "(latest)" after
-    5.5 existed.
+    5.5 existed. The marker moved again with Opus 5.6 (#5403).
     """
     model_catalog = _catalog()
     opus_latest = [
         m for m in model_catalog.MODEL_CATALOG
         if m.id.startswith("claude-opus-5") and "(latest)" in m.note
     ]
-    assert [m.id for m in opus_latest] == ["claude-opus-5-5"], (
+    assert [m.id for m in opus_latest] == ["claude-opus-5-6"], (
         "exactly one Opus entry may claim (latest), and it must be the current "
         f"tier — found {[m.id for m in opus_latest]}"
     )
-    # …and the prior point release keeps every selectable dimension. It is still
-    # served; demoting its flags would remove a working option, not fix a label.
-    prior = {m.id: m for m in model_catalog.MODEL_CATALOG}["claude-opus-5"]
-    assert prior.public_channel and prior.admin_default_selectable
-    assert not prior.workspace, (
-        "the Workspace 'Most capable' tier is ONE option — two entries claiming "
-        "it would render a duplicate primary label"
-    )
+    # …and the prior point releases keep every selectable dimension. They are
+    # still served; demoting their flags would remove a working option, not fix
+    # a label.
+    by_id = {m.id: m for m in model_catalog.MODEL_CATALOG}
+    for prior_id in ("claude-opus-5-5", "claude-opus-5"):
+        prior = by_id[prior_id]
+        assert prior.public_channel and prior.admin_default_selectable
+        assert not prior.workspace, (
+            "the Workspace 'Most capable' tier is ONE option — two entries claiming "
+            "it would render a duplicate primary label"
+        )
 
 
 # --- sonnet-5.5 selectable end-to-end (#4528) -------------------------------
@@ -432,8 +438,11 @@ def test_sonnet_5_5_is_present_and_selectable_end_to_end():
     assert is_valid_public_channel_model(
         "claude-sonnet-5-5"
     ), "PUT /api/agents/{name}/public-channel-model would still 422 claude-sonnet-5-5"
-    assert "claude-sonnet-5-5" in model_catalog.WORKSPACE_MODELS
-    assert entry.workspace_tier == "Balanced \u2014 fast and smart"
+    # The Workspace "Balanced" slot is one option and it moved to Sonnet 5.6
+    # (#5403). Sonnet 5.5 is still the recommended fleet default.
+    assert "claude-sonnet-5-5" not in model_catalog.WORKSPACE_MODELS
+    assert entry.workspace_tier == ""
+    assert entry.recommended
     assert model_catalog.unrunnable_reason("claude-sonnet-5-5", "claude-code") is None
 
 
@@ -469,7 +478,7 @@ def test_the_prior_haiku_keeps_its_flags_and_gives_up_the_workspace_slot():
     assert not prior.workspace
 
 
-def test_the_latest_marker_names_exactly_one_sonnet_and_it_is_5_5():
+def test_the_latest_marker_names_exactly_one_sonnet_and_it_is_5_6():
     """One `(latest)` per tier; the prior point release keeps its flags and
     gives up the Workspace "Balanced" slot, which is one option."""
     model_catalog = _catalog()
@@ -477,10 +486,54 @@ def test_the_latest_marker_names_exactly_one_sonnet_and_it_is_5_5():
         m for m in model_catalog.MODEL_CATALOG
         if m.id.startswith("claude-sonnet-5") and "(latest)" in m.note
     ]
-    assert [m.id for m in sonnet_latest] == ["claude-sonnet-5-5"]
-    prior = {m.id: m for m in model_catalog.MODEL_CATALOG}["claude-sonnet-5"]
-    assert prior.public_channel and prior.admin_default_selectable
-    assert not prior.workspace
+    assert [m.id for m in sonnet_latest] == ["claude-sonnet-5-6"]
+    by_id = {m.id: m for m in model_catalog.MODEL_CATALOG}
+    for prior_id in ("claude-sonnet-5-5", "claude-sonnet-5"):
+        prior = by_id[prior_id]
+        assert prior.public_channel and prior.admin_default_selectable
+        assert not prior.workspace
+
+
+# --- opus-5.6 and sonnet-5.6 selectable end-to-end (#5403) ------------------
+
+
+@pytest.mark.parametrize(
+    "model_id,label,workspace_tier",
+    [
+        ("claude-opus-5-6", "Claude Opus 5.6", "Most capable"),
+        ("claude-sonnet-5-6", "Claude Sonnet 5.6", "Balanced \u2014 fast and smart"),
+    ],
+)
+def test_the_5_6_models_are_selectable_end_to_end(model_id, label, workspace_tier):
+    """The same four surfaces as the 5.5 tests above: the picker and admin
+    default (catalog flags), the public-channel gate that answers 422 for an
+    unknown id, and the Workspace composer's closed list."""
+    model_catalog = _catalog()
+    by_id = {m.id: m for m in model_catalog.MODEL_CATALOG}
+    assert model_id in by_id, f"{model_id} missing from the catalog"
+    entry = by_id[model_id]
+    assert entry.label == label
+    assert entry.public_channel and entry.admin_default_selectable
+    assert "(latest)" in entry.note
+    from services.settings_service import is_valid_public_channel_model
+
+    assert is_valid_public_channel_model(model_id)
+    assert model_id in model_catalog.WORKSPACE_MODELS
+    assert entry.workspace_tier == workspace_tier
+    assert model_catalog.unrunnable_reason(model_id, "claude-code") is None
+
+
+def test_the_5_6_models_change_no_default():
+    """Adding a model is not a policy change: the fleet default and the model
+    a new agent gets stay where they were."""
+    model_catalog = _catalog()
+    from services.agent_model_seed import NEW_AGENT_DEFAULT_MODEL
+    from services.settings_service import PLATFORM_DEFAULT_MODEL_VALUE
+
+    assert PLATFORM_DEFAULT_MODEL_VALUE == "claude-sonnet-5-5"
+    assert NEW_AGENT_DEFAULT_MODEL == "claude-opus-5-5"
+    recommended = [m.id for m in model_catalog.MODEL_CATALOG if m.recommended]
+    assert recommended == ["claude-sonnet-5-5"]
 
 
 def test_the_workspace_tiers_are_unique():
