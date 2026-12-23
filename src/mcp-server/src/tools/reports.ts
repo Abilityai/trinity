@@ -14,6 +14,7 @@ import { z } from "zod";
 import { TrinityClient, reportListTarget } from "../client.js";
 import type { McpAuthContext } from "../types.js";
 import { ACT_AS_PARAM_DESCRIPTION, accessDenied, actingClient, resolveActingAgent } from "../access.js";
+import { toolFailed } from "../audit.js";
 
 
 /**
@@ -356,12 +357,12 @@ export function createReportTools(client: TrinityClient, requireApiKey: boolean)
           } catch (error) {
             const cause = error instanceof Error ? error.message : String(error);
             console.error(`[list_reports] permissions read failed for '${caller}': ${cause}`);
-            return JSON.stringify({
+            return toolFailed(context, {
               error: "permissions_unavailable",
               cause,
               retryable: true,
               fix: "Retry the broad listing, or read one agent with agent_name=<name>.",
-            }, null, 2);
+            });
           }
         }
 
@@ -376,14 +377,14 @@ export function createReportTools(client: TrinityClient, requireApiKey: boolean)
         if (allowed) {
           const bytes = Buffer.byteLength(reportListTarget(fleetParams), "utf8");
           if (allowed.size > AGENT_NAMES_MAX || bytes > REQUEST_TARGET_MAX_BYTES) {
-            return JSON.stringify({
+            return toolFailed(context, {
               error: "permit_set_too_large",
               cause:
                 `${allowed.size} agents (${bytes}-byte request); the limit is ` +
                 `${AGENT_NAMES_MAX} agents and ${REQUEST_TARGET_MAX_BYTES} bytes`,
               retryable: false,
               fix: "read per agent with agent_name=<name>",
-            }, null, 2);
+            });
           }
         }
 
@@ -428,7 +429,7 @@ export function createReportTools(client: TrinityClient, requireApiKey: boolean)
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
           console.error(`[list_reports] error: ${msg}`);
-          return JSON.stringify({ error: msg }, null, 2);
+          return toolFailed(context, { error: msg });
         }
       },
     },
@@ -489,7 +490,7 @@ export function createReportTools(client: TrinityClient, requireApiKey: boolean)
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
           console.error(`[get_report] error: ${msg}`);
-          return JSON.stringify({ error: msg }, null, 2);
+          return toolFailed(context, { error: msg });
         }
       },
     },

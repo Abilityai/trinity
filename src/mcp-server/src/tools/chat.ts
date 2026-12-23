@@ -7,7 +7,8 @@
 
 import { z } from "zod";
 import { createHash } from "crypto";
-import { TrinityClient, isDepthRefusal, isGateResult, isRateLimitedRun, type DepthRefusal } from "../client.js";
+import { TrinityClient, isDepthRefusal, isGateResult, isRateLimitedRun, type DepthRefusal, type GateResult } from "../client.js";
+import { toolFailed, toolUnsure, type ToolCallContext } from "../audit.js";
 import { MANUAL_EXECUTION_ID, isWellFormedExecutionId, resolveExecutionId } from "./execution_id.js";
 import type { McpAuthContext, AgentAccessCheckResult } from "../types.js";
 import { accessDenied, checkAgentEdge, resolveClient, uniformDenial } from "../access.js";
@@ -151,11 +152,19 @@ export const WAKE_PARAM_DESCRIPTION =
  * verbatim (`retryable: false` and its "do not retry" message), logged so the
  * refusal is visible in the MCP server's own output.
  */
-function depthRefusalResult(refusal: DepthRefusal): string {
+function depthRefusalResult(refusal: DepthRefusal, context: ToolCallContext | undefined): string {
   console.log(
     `[Chain Depth #2806] refused -> ${refusal.agent} (depth ${refusal.depth} > ${refusal.max_depth})`,
   );
-  return JSON.stringify(refusal, null, 2);
+  return toolFailed(context, { ...refusal });
+}
+
+/**
+ * ent#1760: a gate's refusal is a refusal on the result. An approval it is
+ * waiting for is not a refusal, and nothing has run: the result says `unsure`.
+ */
+function gateAnswer(gate: GateResult, context: ToolCallContext | undefined): string {
+  return gate.status === "refused" ? toolFailed(context, { ...gate }) : toolUnsure(context, { ...gate });
 }
 
 /**
@@ -867,13 +876,13 @@ export async function runAgentChat(
     );
 
     // trinity-enterprise#751: a gated skill — not run; a result, not an error.
-    if (isGateResult(response)) return JSON.stringify(response, null, 2);
+    if (isGateResult(response)) return gateAnswer(response, context);
 
     // #2661: the parallel branch surfaces the gateway-timeout receipt exactly
     // as the sequential branch does below. Without the log line the two routes
     // are indistinguishable in the MCP server's own output, which is how the
     // 2026-09-08 cascade read as "chat_with_agent just fails sometimes".
-    if (isDepthRefusal(response)) return depthRefusalResult(response);
+    if (isDepthRefusal(response)) return depthRefusalResult(response, context);
     if ('status' in response && response.status === 'queued_timeout') {
       console.log(`[Task Timeout Recovery] Agent '${agent_name}' execution_id=${response.execution_id} — caller should poll get_execution_result (#2661)`);
     }
@@ -908,8 +917,8 @@ export async function runAgentChat(
       idempotencyKey,
       callerTurn
     );
-    if (isGateResult(receipt)) return JSON.stringify(receipt, null, 2);
-    if (isDepthRefusal(receipt)) return depthRefusalResult(receipt);
+    if (isGateResult(receipt)) return gateAnswer(receipt, context);
+    if (isDepthRefusal(receipt)) return depthRefusalResult(receipt, context);
     return JSON.stringify(withWake(withReportBack(asyncReceipt(agent_name, receipt), reportBack.fields), wakeFields("receipt", receipt)), null, 2);
   }
 
@@ -921,10 +930,10 @@ export async function runAgentChat(
 
   // trinity-enterprise#751: a gated skill — pending approval or refused by
   // name. Nothing ran; the model must not retry it or report it as done.
-  if (isGateResult(response)) return JSON.stringify(response, null, 2);
+  if (isGateResult(response)) return gateAnswer(response, context);
 
   // #2806: chain-depth refusal — a result the model must stop on, not an error.
-  if (isDepthRefusal(response)) return depthRefusalResult(response);
+  if (isDepthRefusal(response)) return depthRefusalResult(response, context);
 
   // #914: MCP-server gateway timeout — task still running on agent.
   // Surface the structured receipt so the caller polls rather than retries.
@@ -955,13 +964,15 @@ export async function runAgentChat(
   // reads as answered inline, never `requested`.
   if (isRateLimitedRun(response)) {
     console.log(`[Rate Limited] Agent '${agent_name}' answered 429 after dispatch, execution_id=${response.execution_id ?? "unknown"} (#3244)`);
-    return JSON.stringify(withWake(withReportBack(response, chatRouteFields(reportBack, "inline")), wakeFields("inline", response)), null, 2);
+    // ent#1760: whether it ran is not known, so it is not reported as done.
+    return toolUnsure(context, { ...withWake(withReportBack(response, chatRouteFields(reportBack, "inline")), wakeFields("inline", response)) });
   }
 
   // Check if response is a queue status (agent busy)
   if ('queue_status' in response) {
     console.log(`[Queue Full] Agent '${agent_name}' is busy, queue is full`);
-    return JSON.stringify(withWake(withReportBack({
+    // ent#1760: nothing ran; a refusal on the result.
+    return toolFailed(context, withWake(withReportBack({
       status: "agent_busy",
       agent: agent_name,
       queue_status: response.queue_status,
@@ -970,7 +981,7 @@ export async function runAgentChat(
         `Please wait ${response.retry_after} seconds before retrying, or try a different agent. ` +
         `Consider using parallel=true for independent tasks.`,
       details: response.details,
-    }, chatRouteFields(reportBack, "busy")), wakeFields("busy")), null, 2);
+    }, chatRouteFields(reportBack, "busy")), wakeFields("busy")), "agent_busy");
   }
 
   return JSON.stringify(withWake(withReportBack(response, chatRouteFields(reportBack, "inline")), wakeFields("inline", response)), null, 2);
@@ -1420,9 +1431,33 @@ export function createChatTools(
           idempotencyKey
         );
 
-        if (isDepthRefusal(response)) return depthRefusalResult(response);
-        return JSON.stringify(response, null, 2);
+        if (isDepthRefusal(response)) return depthRefusalResult(response, context);
+        return fanOutAnswer(response, context);
       },
     },
   };
+}
+
+/**
+ * ent#1760: a fan-out whose every task failed did not work; one where only some
+ * tasks completed, some wait for an approval, some are still running or the
+ * batch ran out of time is `unsure`. A task still open at the deadline keeps
+ * running and may yet land (#2524), so a batch past its deadline with one task
+ * failed and none completed is `unsure`, not a refusal. An accepted (async)
+ * batch and a fully completed one are as before.
+ */
+function fanOutAnswer(response: unknown, context: ToolCallContext | undefined): string {
+  const r = (response ?? {}) as {
+    status?: unknown; total?: unknown; completed?: unknown; failed?: unknown; pending_approval?: unknown; results?: unknown;
+  };
+  const n = (v: unknown) => (typeof v === "number" ? v : 0);
+  const body = { ...(response as Record<string, unknown>) };
+  const rows = Array.isArray(r.results) ? r.results : [];
+  const total = typeof r.total === "number" ? r.total : rows.length;
+  // Every task is accounted for as failed: nothing landed and nothing still may.
+  if (n(r.failed) > 0 && n(r.failed) >= total) return toolFailed(context, body, "fan_out: every task failed");
+  if (n(r.failed) > 0 || n(r.pending_approval) > 0 || r.status === "deadline_exceeded" || r.status === "partial" || r.status === "running") {
+    return toolUnsure(context, body);
+  }
+  return JSON.stringify(response, null, 2);
 }

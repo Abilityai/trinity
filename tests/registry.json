@@ -5991,6 +5991,18 @@
       "description": "A denial every MCP gate RETURNS (the `{error: \"Access denied\"}` envelope agents parse) was audited as `success: true`, because withAudit labels by throw/no-throw. The deny sites now serialise through access.ts::accessDenied, which stamps `context.outcome = {kind: denied, reason}` on the per-call context, and the wrapper reads it after execute: `success: false`, `denied: true`, `error: <reason>`; a thrown backend 403 is marked too. Pins the row for chat_with_agent, a dedicated chat_with_<slug> tool, fan_out, get_report's uniform refusal and the ent#628 enforce wrapper (audit POST captured through a fetch stub, envelopes byte-identical), that the stamp lives on the root context and never on the shared session object, that a stamp-then-throw and a plain throw are labelled correctly -- and, the mechanism half, that every `!allowed` branch and every `error: \"Access denied\"` envelope under src/ reaches the helper."
     },
     {
+      "file": "mcp-server/src/tool-outcome.test.ts",
+      "feature": "trinity-enterprise#1760",
+      "added": "2026-12-18",
+      "categories": [
+        "mcp-server",
+        "typescript",
+        "audit",
+        "integration"
+      ],
+      "description": "A call that did not work says so on its MCP result: `_meta[\"ai.trinity/outcome\"]` is `failed`/`denied` for a call stamped by toolFailed/accessDenied or returning a top-level {success:false}, and `unsure` for an answer toolUnsure serialised (a 429 after dispatch, a gate's pending approval, a schedule already running, a partial deploy/apply/restart/fan-out). Driven over the real transport with a person's key; text and isError unchanged; a long answer whose rows read success:false stays unmarked. Plus a source guard over src/tools/** that fails a serialised error-keyed / ok:false / status refused|failed|error literal, a module constant of that shape, a named refusal or a gate answer that bypasses the stamp, and a stamp handed an explicit undefined context."
+    },
+    {
       "file": "mcp-server/src/tools/executions.test.ts",
       "feature": "abilityai/trinity-enterprise#653",
       "added": "2026-09-19",

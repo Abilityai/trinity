@@ -11,6 +11,7 @@ import type { McpAuthContext } from "../types.js";
 import { resolveExecutionId } from "./execution_id.js";
 import { DELEGATION_RULE } from "../delegation_contract.js";
 import { INTENT_KEY_TEACHING, intentKeyParams, intentResultFields } from "./intent_key.js";
+import { toolFailed } from "../audit.js";
 
 /** What the agent is told after a Workspace delivery (ent#1221). */
 const WORKSPACE_INBOX_NOTE =
@@ -246,7 +247,7 @@ export function createMessageTools(
           // substring check below can misclassify it.
           const refusal = structuredRefusal(error);
           if (refusal) {
-            return JSON.stringify(refusal, null, 2);
+            return toolFailed(context, refusal);
           }
 
           // Parse specific error types.

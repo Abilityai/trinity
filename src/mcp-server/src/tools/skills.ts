@@ -15,6 +15,7 @@
 import { z } from "zod";
 import { TrinityClient } from "../client.js";
 import type { McpAuthContext } from "../types.js";
+import { toolFailed } from "../audit.js";
 
 /** ent#530: a skill SET wherever a skill name is accepted — `:` never occurs in a skill name. */
 const SET_PREFIX = "set:";
@@ -685,18 +686,18 @@ export function createSkillsTools(
         try {
           const runnable = await apiClient.getRunnableSkills();
           if (!runnable.enabled) {
-            return JSON.stringify({
+            return toolFailed(context, {
               error: "skill_runner_disabled",
               message: "Skill execution is not enabled on this platform.",
-            }, null, 2);
+            });
           }
           available = runnable.skills.map((s) => s.name);
           if (!available.includes(skill_name)) {
-            return JSON.stringify({
+            return toolFailed(context, {
               error: "skill_not_permitted",
               message: `You are not permitted to run "${skill_name}".`,
               available,
-            }, null, 2);
+            });
           }
         } catch {
           // Availability lookup failed (feature absent in an OSS build, network
@@ -709,11 +710,11 @@ export function createSkillsTools(
           const result = await apiClient.runSkill(skill_name, input);
           return JSON.stringify(result, null, 2);
         } catch (e) {
-          return JSON.stringify({
+          return toolFailed(context, {
             error: "skill_run_failed",
             message: e instanceof Error ? e.message : String(e),
             ...(available.length ? { available } : {}),
-          }, null, 2);
+          });
         }
       },
     },
