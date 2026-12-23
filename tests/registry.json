@@ -6957,6 +6957,29 @@
       "description": "trinity-enterprise#752: which names a call loads — generous resolution is a superset of #751's _FINGERPRINT_SCRIPT (every key it resolves is sent whichever name the skill is invoked by), YAML-faithful front matter (BOM, quotes, comments, beyond 4 KiB), the skills: forms of a subagent definition, subagent lookup by front-matter name."
     },
     {
+      "file": "unit/test_skill_gate_name_reading.py",
+      "feature": "ent#752",
+      "added": "2026-12-23",
+      "categories": [
+        "agent",
+        "backend",
+        "security",
+        "unit"
+      ],
+      "description": "trinity-enterprise#752: the hook and the platform read a skill name as the CLI does — one trimmed set compared with both copies, the hook's question for skills, subagents and preloads, and the real check route for the gate and the peer rule (a name the hook did not look up is could not tell)."
+    },
+    {
+      "file": "unit/test_skill_gate_front_matter.py",
+      "feature": "ent#752",
+      "added": "2026-12-23",
+      "categories": [
+        "agent",
+        "security",
+        "unit"
+      ],
+      "description": "trinity-enterprise#752: the hook reads a listed form of front matter as the CLI does or reports it unresolved — the forms a subagent is called by, the skills: forms, block delimiters, a skill's own name, an unreadable definition beside a match, and the log entry naming the file."
+    },
+    {
       "file": "unit/test_ent752_check_endpoint.py",
       "feature": "ent#752",
       "added": "2026-10-05",
