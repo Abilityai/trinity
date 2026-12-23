@@ -31,9 +31,8 @@ from utils.safe_yaml import (  # ent#314
     load_hardened_yaml as _load_hardened_yaml,
 )
 
-# #1028/#2529: the sweep REPORT lives next door; reached through the module
-# object so a test patching it reaches every caller here. The credential file
-# classes and their untrack live next door too.
+# #1028/#2529: the sweep REPORT and the credential file classes live next door;
+# reached through the module objects so a test patching one reaches every caller.
 from . import gitignore_credentials, gitignore_sweep
 
 logger = logging.getLogger(__name__)
@@ -419,9 +418,8 @@ _GITIGNORE_CREDENTIAL_PATTERNS: Tuple[str, ...] = (
     "!.mcp.json.example",
 )
 
-# What the untrack without a Push matches (start, creation, auto-sync on,
-# initialization, and the Push alert's credential wording): the protected
-# credential rules plus every other catalogued secret class.
+# What the untrack without a Push matches (start, creation, auto-sync on, init,
+# the Push alert's wording): the protected rules plus every catalogued secret class.
 _GITIGNORE_UNTRACK_PATTERNS: Tuple[str, ...] = (
     *_GITIGNORE_CREDENTIAL_PATTERNS,
     *gitignore_credentials.CATALOGUED_SECRET_PATTERNS,
