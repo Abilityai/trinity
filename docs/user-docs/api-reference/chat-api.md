@@ -41,7 +41,7 @@ On an agent that still runs an older base image, a turn that is not in the agent
 | 409 | `agent_image_outdated` | The agent's image is from a 0.9 release. Its owner updates the base image, then stops and starts the agent. |
 | 502 | `isolation_check_failed` | Trinity could not check what the agent supports. Try again in a moment. |
 
-The owner's own turns are not affected.
+The owner's own turns are not affected, with one exception: a skill that requires approval and that the owner approves for themselves runs outside the agent's own conversation, so it is checked too. On an agent with a 0.9 image it gets the 409 above.
 
 `POST /task` with `resume_session_id` ("Continue as Chat") resumes a conversation only when every run of the agent that used it was yours; an admin signed in may resume any.
 

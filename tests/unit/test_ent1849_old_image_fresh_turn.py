@@ -238,6 +238,16 @@ def test_the_task_carries_the_turn_and_nothing_that_names_a_conversation(old):
                 "persist_session"} & set(body)
 
 
+def test_a_task_never_names_a_conversation_to_continue():
+    # The chat path clears the kept conversation before it builds the payload,
+    # so no turn reaches this strip with an id today. A Codex task honours one.
+    kept = {"message": "hi", "model": "m", "system_prompt": "s", "execution_id": "e",
+            "disable_auto_memory": True}
+    chat = {**kept, "stream": False, "isolated_session": True, "resume_session_id": "someone"}
+    assert _ISO.task_payload(chat) == kept
+    assert chat["resume_session_id"] == "someone"      # the chat's own payload is not changed
+
+
 def test_the_answer_reads_like_a_chat_answer(old):
     old.agent.runs("codex", "1.0")
     answer = asyncio.run(old.router.chat_with_agent(
