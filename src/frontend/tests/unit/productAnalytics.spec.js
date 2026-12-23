@@ -209,6 +209,40 @@ describe('what is reported, on which screen', () => {
   })
 })
 
+describe('the page view raised before the SDK loads (review #11)', () => {
+  const pageviews = () => sdk.calls.capture.filter(([n]) => n === '$pageview')
+
+  it('the latest one is kept and sent once by start(); a renew does not send it again', async () => {
+    setup([{ data: ON }])
+    expect(analytics.page({ name: 'Dashboard', meta: { requiresAuth: true }, matched: [{ path: '/' }] })).toBe(false)
+    expect(analytics.page(measuredRoute)).toBe(false)
+    expect(await analytics.start()).toBe(true)
+    expect(pageviews()).toEqual([['$pageview', { screen: 'AgentDetail', tab: 'files' }]])
+    await timers.at(-1).fn()
+    await analytics.start()
+    expect(pageviews()).toHaveLength(1)
+    analytics.page(measuredRoute)
+    expect(pageviews()).toHaveLength(2)
+  })
+
+  it('an unmeasured screen last before the load sends nothing', async () => {
+    setup([{ data: ON }])
+    analytics.page(measuredRoute)
+    analytics.page({ name: 'Login', meta: { requiresAuth: false }, matched: [{ path: '/login' }] })
+    await analytics.start()
+    expect(pageviews()).toEqual([])
+  })
+
+  it('an off answer sends nothing; the next start that answers on sends that screen\'s page view once', async () => {
+    setup([{ data: { offered: false, on: false } }, { data: ON }])
+    analytics.page(measuredRoute)
+    await analytics.start()
+    expect(loadSdk).not.toHaveBeenCalled()
+    await analytics.start()
+    expect(pageviews()).toEqual([['$pageview', { screen: 'AgentDetail', tab: 'files' }]])
+  })
+})
+
 describe('wiring: the real router and the store main.js binds', () => {
   function signedIn(on) {
     localStorage.setItem('token', 'T')
@@ -265,6 +299,58 @@ describe('wiring: the real router and the store main.js binds', () => {
     expect(sdk.calls.stop).toBe(1)
     expect(store.on).toBe(false)
     expect(store.offered).toBe(false)
+  })
+
+  it('the first page view of a session leaves exactly once (review #11)', async () => {
+    setup([{ data: ON }])
+    signedIn(true)
+    await router.push('/agents/acme?tab=schedules')
+    expect(sdk.chunk.start).not.toHaveBeenCalled()
+    const store = useProductAnalyticsStore()
+    store.bind(new EventTarget())
+    await flushPromises()
+    expect(sdk.calls.capture.filter(([n]) => n === '$pageview'))
+      .toEqual([['$pageview', { screen: 'AgentDetail', tab: 'schedules' }]])
+  })
+
+  it.each([
+    ['not offered', { data: { offered: false, on: false } }],
+    ['offered, key withheld', { data: { offered: true, on: false } }],
+    ['an OSS build: 404', new Error('404')],
+  ])('off (%s): a return to the tab makes no second read; signing in again does (review #5)', async (_label, answer) => {
+    setup([answer])
+    const auth = signedIn(true)
+    const store = useProductAnalyticsStore()
+    const win = new EventTarget()
+    store.bind(win)
+    await flushPromises()
+    expect(reads).toHaveBeenCalledTimes(1)
+    win.dispatchEvent(new Event('focus'))
+    win.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(reads).toHaveBeenCalledTimes(1)
+    expect(timers).toEqual([])
+    auth.isAuthenticated = false
+    await flushPromises()
+    auth.isAuthenticated = true
+    await flushPromises()
+    expect(reads).toHaveBeenCalledTimes(2)
+  })
+
+  it('on, then a re-read answers off: later returns to the tab make no read (review #5)', async () => {
+    setup([{ data: ON }, { data: { offered: false, on: false } }])
+    signedIn(true)
+    const store = useProductAnalyticsStore()
+    const win = new EventTarget()
+    store.bind(win)
+    await flushPromises()
+    win.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(reads).toHaveBeenCalledTimes(2)
+    expect(analytics.isRunning()).toBe(false)
+    win.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(reads).toHaveBeenCalledTimes(2)
   })
 })
 

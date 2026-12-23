@@ -3,8 +3,10 @@
  * stops, and what the Settings note reads.
  *
  * `bind()` runs once at boot. It starts the facade when a person is signed
- * in, stops it on sign-out (whichever path signed them out), and reads the
- * config again whenever the tab regains focus. The note reads `offered`/`on`.
+ * in, stops it on sign-out (whichever path signed them out), and, while
+ * analytics is on, reads the config again whenever the tab regains focus. An
+ * off answer is not asked again until the next page load or sign-in. The
+ * note reads `offered`/`on`.
  */
 import { defineStore } from 'pinia'
 import { watch } from 'vue'
@@ -37,7 +39,7 @@ export const useProductAnalyticsStore = defineStore('productAnalytics', {
       this.bound = true
       const auth = useAuthStore()
       watch(() => auth.isAuthenticated, () => { this.refresh() }, { immediate: true })
-      win?.addEventListener?.('focus', () => { if (auth.isAuthenticated) this.refresh() })
+      win?.addEventListener?.('focus', () => { if (auth.isAuthenticated && analytics.renews()) this.refresh() })
     },
   },
 })

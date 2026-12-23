@@ -12,10 +12,14 @@
  * pages, public chat links, shared canvases and a client's Workspace session
  * send nothing, and the recording is switched off while one is on screen.
  *
- * Staying current: the relay ticket lives 15 minutes, so the config is read
- * again before it ends and on every return to the tab. A read that answers
- * off (or fails) stops everything: the SDK resets its identity, stops
- * recording and clears what it kept. Sign-out stops it too.
+ * Staying current: while on, the relay ticket lives 15 minutes, so the
+ * config is read again before it ends and on every return to the tab. A read
+ * that answers off (or fails) stops everything: the SDK resets its identity,
+ * stops recording and clears what it kept, and nothing reads the config again
+ * until the next page load or sign-in (`renews()`). Sign-out stops it too.
+ *
+ * The page view of the screen on show when the SDK arrives was raised before
+ * it existed; the latest one is kept and `start()` sends it once.
  *
  * The relay answers 200 `{}` with `x-analytics-relay: off` when it refuses
  * because analytics is off. The pinned SDK shows page code no response
@@ -51,6 +55,7 @@ const state = {
   template: '/',      // the current route's template, never its real path
   measured: false,    // is the current screen one that may be reported and recorded
   generation: 0,      // bumped by stop(), so a start that loses the race does nothing
+  pending: null,      // the page view raised before the SDK loaded (the latest only)
 }
 
 /** For tests only: swap the collaborators and forget every state. */
@@ -60,10 +65,19 @@ export function _configure(overrides = {}) {
   state.view = { offered: false, on: false }
   state.template = '/'
   state.measured = false
+  state.pending = null
 }
 
 export function isRunning() {
   return !!state.sdk
+}
+
+/**
+ * May the config be read again without a page load or sign-in (a return to
+ * the tab)? Only while analytics is on: an off answer is not asked again.
+ */
+export function renews() {
+  return state.view.on
 }
 
 /** What the private module last answered: `{offered, on}`. */
@@ -125,6 +139,9 @@ export function start() {
       }
       state.config = answer.data
       schedule()
+      const pending = state.pending
+      state.pending = null
+      if (pending && state.measured) track('$pageview', pending)
       return true
     } catch {
       // A chunk that will not load (a stale deploy, a blocker) leaves the page as it was.
@@ -195,13 +212,19 @@ export function page(route, options = {}) {
   const measured = isMeasured(route, options)
   const changed = measured !== state.measured
   state.measured = measured
-  if (!state.sdk) return false
+  const tab = typeof route?.query?.tab === 'string' ? route.query.tab : undefined
+  const view = measured ? { screen: route.name, tab } : null
+  if (!state.sdk) {
+    // Kept for start(): the latest screen only, sent once when the SDK arrives.
+    state.pending = view
+    return false
+  }
+  state.pending = null
   if (changed) {
     try { state.sdk.record(measured) } catch { /* recording is best effort */ }
   }
-  if (!measured) return false
-  const tab = typeof route?.query?.tab === 'string' ? route.query.tab : undefined
-  return track('$pageview', { screen: route.name, tab })
+  if (!view) return false
+  return track('$pageview', view)
 }
 
 /** A file's kind for `file_opened`, from its MIME type only: never its name. */

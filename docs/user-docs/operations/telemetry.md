@@ -89,7 +89,7 @@ It also removes both vendor hosts from the browser's Content-Security-Policy. Wi
 
 ### Product analytics on a hosted instance
 
-A self-installed instance never loads product analytics: the app asks once whether it is offered, the answer is no, and nothing else is requested or sent.
+A self-installed instance never loads product analytics: the app asks once whether it is offered (when the page loads or you sign in), the answer is no, and nothing else is requested or sent; returning to the tab does not ask again.
 
 On an instance hosted for you, the operator app may send which screens are opened and what is clicked, with masked session recordings. Text on the screen, messages, agent output, file content, credentials and anything typed are hidden before anything leaves the browser. Sign-in and setup pages, public chat links, shared canvases and your clients' Workspace sessions are never measured.
 
