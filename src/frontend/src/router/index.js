@@ -572,7 +572,8 @@ router.afterEach((to) => {
 // only, and the Workspace only in an operator's own session, never a client's.
 router.afterEach((to) => {
   let platformSession = false
-  try { platformSession = !!useClientPortalStore().isPlatformSession } catch { /* no store yet */ }
+  // No store yet: the default (false) stands.
+  try { platformSession = !!useClientPortalStore().isPlatformSession } catch { platformSession = false }
   analyticsPage(to, { platformSession })
 })
 
