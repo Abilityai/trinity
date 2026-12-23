@@ -5834,6 +5834,24 @@ def _migrate_agent_ownership_runtime(cursor, conn):
     conn.commit()
 
 
+def _migrate_agent_ownership_opencode_provider(cursor, conn):
+    """trinity-enterprise#1385 — the owner's own OpenCode model provider.
+
+    Adds ``opencode_provider TEXT`` (nullable) to ``agent_ownership``: JSON
+    ``{id, base_url}``, NULL = none. No backfill: before this an owner's
+    provider could only live in the agent-writable ``.env``, which is exactly
+    what this column replaces. No key is stored. Mirrored by Alembic revision
+    0133_agent_ownership_opencode_provider.
+    """
+    _safe_add_column(
+        cursor,
+        "agent_ownership",
+        "opencode_provider",
+        "ALTER TABLE agent_ownership ADD COLUMN opencode_provider TEXT",
+    )
+    conn.commit()
+
+
 def _migrate_agent_memory_facts(cursor, conn):
     """trinity-enterprise#1022 (MEM-002) — retrieval memory facts.
 
@@ -6475,4 +6493,5 @@ MIGRATIONS = [
     ("execution_script_run", _migrate_execution_script_run),
     ("git_config_via_token_provider", _migrate_git_config_via_token_provider),
     ("agent_ownership_runtime", _migrate_agent_ownership_runtime),
+    ("agent_ownership_opencode_provider", _migrate_agent_ownership_opencode_provider),
 ]

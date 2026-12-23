@@ -138,7 +138,9 @@ PROVIDER_ENV_FIELDS = ("BASE_URL", "API_KEY", "MODELS", "NPM")
 #: present.
 ADDRESS_NOT_FROM_ENV = (
     "A provider's address and driver are not taken from the agent's .env: "
-    "the agent can write that file."
+    "the agent can write that file. The agent's owner sets the agent's own "
+    "provider under the agent's Settings -> General -> Your own model provider; "
+    "the agent uses it after its next stop and start."
 )
 
 #: Platform-tier Ollama base URL, injected by the backend from the

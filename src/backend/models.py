@@ -338,6 +338,18 @@ class AgentLabelUpdate(BaseModel):
         return normalize_display_label(v)
 
 
+class AgentOpenCodeProviderUpdate(BaseModel):
+    """PUT body — the owner's own model provider for an OpenCode agent
+    (trinity-enterprise#1385): the provider id (the part before ``/`` in the
+    agent's model id) and its endpoint's address. Checked by
+    ``agent_opencode_provider_service.validate``; unknown fields are rejected.
+    No key: that stays the agent's own credential."""
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(max_length=200)
+    base_url: str = Field(max_length=2000)
+
+
 class AgentStatus(BaseModel):
     """Status of an agent container. (#2104: no `type` — the taxonomy is retired.)"""
     name: str

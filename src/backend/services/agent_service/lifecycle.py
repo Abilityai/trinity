@@ -1303,7 +1303,7 @@ async def recreate_container_with_updated_config(
 
     # Abilityai/lilu#653: OpenCode's platform provider tier follows the current
     # settings on every recreate, exactly as the platform Anthropic key does.
-    apply_opencode_provider_env(env_vars, _runtime)
+    apply_opencode_provider_env(env_vars, _runtime, agent_name)
 
     # ent#109: the whole GitHub-sync env block is derived from persisted DB
     # state by the single shared owner. Before this, THIS path re-derived only
@@ -2136,7 +2136,7 @@ def _apply_persisted_auth_env(
     in `recreate_container_with_updated_config` (subscription token vs platform
     key, per-agent GitHub PAT, guardrails, stall-limit, derived agent token)."""
     apply_claude_auth_env(agent_name, env_vars, runtime, non_claude_drops_api_key=True)
-    apply_opencode_provider_env(env_vars, runtime)  # Abilityai/lilu#653
+    apply_opencode_provider_env(env_vars, runtime, agent_name)  # Abilityai/lilu#653
     # #5118: create gives a Gemini agent the platform key, and there is no old
     # container here to take it from. Lazy: harnesses that load this module
     # beside a stand-in settings module must not need the name.

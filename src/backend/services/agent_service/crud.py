@@ -2850,7 +2850,7 @@ def _build_base_env(config: AgentConfig) -> dict:
 
     # Abilityai/lilu#653: the platform OpenCode provider tier (OpenRouter key,
     # default Ollama base URL) — `runtime == opencode` only; a no-op otherwise.
-    apply_opencode_provider_env(env_vars, config.runtime)
+    apply_opencode_provider_env(env_vars, config.runtime, config.name)
 
     # #1369: operator-configurable headless per-tool stall-watchdog ceiling.
     # Only propagate when the backend env sets it — an unset value leaves the
