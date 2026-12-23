@@ -568,7 +568,7 @@ The component uses raw `axios` (matching the existing pattern in this file) rath
 ### WebSocket Broadcasts
 | Event | When | Payload |
 |-------|------|---------|
-| `agent_shared` | Access request approved (calls `db.share_agent` internally) | `{name, shared_with: email}` |
+| `agent_shared` | Access request approved (calls `db.share_agent` internally) | `{name}` (the agent only; the share list is the owner's to read) |
 
 ### Email
 On `/login email`, an email is sent via `EmailService.send_verification_code` — same path as web email auth (see [email-authentication.md](email-authentication.md)).

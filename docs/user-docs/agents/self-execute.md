@@ -72,10 +72,10 @@ Self-tasks appear in the activity panel with:
   "type": "agent_activity",
   "activity_type": "self_task",
   "activity_state": "started",
-  "action": "Background task: Research competitor...",
+  "action": "Background task",
   "details": {
     "execution_id": "exec-123",
-    "inject_result": true
+    "triggered_by": "self_task"
   }
 }
 ```
@@ -87,12 +87,13 @@ Self-tasks appear in the activity panel with:
   "activity_type": "self_task",
   "activity_state": "completed",
   "details": {
-    "cost_usd": 0.05,
-    "execution_time_ms": 45000,
-    "result_injected": true
+    "execution_id": "exec-123",
+    "triggered_by": "self_task"
   }
 }
 ```
+
+The events say that the task started or ended and which execution it is. Its prompt, answer, cost and duration are read from the execution: `GET /api/agents/{name}/executions/{execution_id}`.
 
 ## Chat Display
 

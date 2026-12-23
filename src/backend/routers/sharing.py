@@ -122,10 +122,13 @@ async def share_agent_endpoint(
     # login whitelist or the Users table. Whitelist rows earlier shares wrote
     # stay, and now yield Workspace-only `user` accounts.
 
+    # trinity-enterprise#1856: the agent's name only. Every `/ws` client that
+    # may see the agent gets this event, and who it is shared with is the
+    # owner's to read (`GET /shares`).
     if manager:
         await manager.broadcast(json.dumps({
             "event": "agent_shared",
-            "data": {"name": agent_name, "shared_with": share_request.email}
+            "data": {"name": agent_name}
         }))
 
     # SEC-001: audit share
@@ -217,7 +220,7 @@ async def unshare_agent_endpoint(
     if manager:
         await manager.broadcast(json.dumps({
             "event": "agent_unshared",
-            "data": {"name": agent_name, "removed_user": email}
+            "data": {"name": agent_name}
         }))
 
     # SEC-001: audit unshare
@@ -523,7 +526,7 @@ async def decide_access_request_endpoint(
         if manager:
             await manager.broadcast(json.dumps({
                 "event": "agent_shared",
-                "data": {"name": agent_name, "shared_with": existing["email"]},
+                "data": {"name": agent_name},
             }))
 
         # #951: notify the requester on their originating channel. Fire-and-
