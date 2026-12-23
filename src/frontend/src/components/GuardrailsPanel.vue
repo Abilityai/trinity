@@ -107,14 +107,22 @@
           />
           <p :class="HELP_CLASS">
             On: people seated on this agent as primary, approver or collaborator can have it run
-            commands, its own playbooks and the tools you added, also on a Gemini or Codex agent
-            and when another agent calls it during their turn. A viewer seat gives none of this.
+            commands, its own playbooks and the tools you added, also on a Gemini, Codex or OpenCode
+            agent and when another agent calls it during their turn. A viewer seat gives none of this.
             During their turn the agent still cannot use Trinity to change its settings,
-            credentials, instructions or sharing, or to set up schedules, loops and reminders. The
+            credentials, instructions or sharing, or to set up loops and reminders. It can set up a
+            schedule for them on this agent; the schedule is theirs and ends with the seat. The
             shell reaches everything the agent can: its own files, which it can also edit (its
             instructions and .env included), and the agent's own key, so on means you trust these
-            people with what the agent can reach. Off: they get answers without running commands,
-            like anyone else you share the agent with. Applies to the next message.
+            people with what the agent can reach. Off: they get what anyone else you
+            share the agent with gets: answers, with no commands but those you allow for everyone.
+            A Gemini, Codex or OpenCode agent refuses their messages. Applies to the next message.
+          </p>
+          <!-- trinity-enterprise#1621: the one way the reach goes past the
+               agent itself; its own paragraph, no warning colour. -->
+          <p :class="HELP_CLASS">
+            A Trinity user key in an agent's environment gives every seated person with reach that
+            key's role on the whole instance; keep only the agent's own key there.
           </p>
         </div>
       </form>
