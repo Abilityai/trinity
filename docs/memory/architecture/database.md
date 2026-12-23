@@ -903,6 +903,8 @@ CREATE TABLE operator_queue (
     -- trinity-enterprise#1367 (SQLite `operator_queue_raise_history` / Alembic `0127_operator_queue_raise_history`; nullable, no backfill, no index):
     first_raised_at TEXT,               -- on an alert that replaced the agent's own pending alert: the FIRST raise in the chain (ISO-Z). Oldest-first orders and the aging bound read coalesce(first_raised_at, created_at); created_at stays this copy's filing time
     raise_count INTEGER,                -- how many times that condition was raised (>= 2 when set); written with first_raised_at in the replace's transaction, never from the agent's input
+    ended_for TEXT,                     -- whose turn the agent withdrew or replaced its own ask in: user:<id> | schedule:<id> | nobody | NULL (not known). Written in
+                                        -- the same UPDATE as the ending; person view only, as `ended_turn` (trinity-enterprise#1632; Alembic 0133)
     FOREIGN KEY (responded_by_id) REFERENCES users(id)
 );
 CREATE INDEX idx_operator_queue_agent ON operator_queue(agent_name);
