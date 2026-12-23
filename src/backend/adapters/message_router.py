@@ -558,6 +558,11 @@ class ChannelMessageRouter:
         ):
             return
 
+        # 3c. abilityai/trinity-enterprise#1688: a sign-in message is answered
+        # by the adapter and never reaches the agent, running or not.
+        if await adapter.handle_sign_in(message, agent_name, bot_token) is True:
+            return
+
         # 4. Agent availability.
         container = await self._ensure_agent_available(
             adapter, message, agent_name, bot_token, channel

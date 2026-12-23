@@ -64,7 +64,7 @@ After #311, all three channels share one gate, one allow-list (`agent_sharing`),
 | Channel | `resolve_verified_email` source | `prompt_auth` UX |
 |---------|---------------------------------|------------------|
 | Telegram | `telegram_chat_links.verified_email` (set by `/login`) | HTML message with `/login` instructions |
-| Slack | `slack_service.get_user_email(bot_token, user_id)` (workspace OAuth) | Default text (rarely triggered — OAuth always resolves) |
+| Slack | In a DM of a signed-in person, the address `slack_sign_in.choose_address` picked; otherwise `slack_service.get_user_email(bot_token, user_id)` (`users.info`) | In a DM: `login your@email.com`; in a channel: write a direct message |
 | WhatsApp (Twilio) | `whatsapp_chat_links.verified_email` (set by `/login`) | WhatsApp message with `*/login*` instructions (WA-native markdown) |
 | Web public link | Session token's verified email (6-digit email verification, see [public-agent-links.md](public-agent-links.md)) | Public chat page prompts for email verification before chat is enabled |
 
@@ -609,9 +609,9 @@ The gate above decides whether a sender gets in. Right after it, `_run_agent_tas
 | Channel | `email_identifies_sender` | Verified by |
 |---|---|---|
 | Telegram, WhatsApp | `True` for the chat link's address | `/login <code>`, the platform sign-in code; the link is written nowhere else. Matched only while the link's `verified_at` (put on the message by `resolve_verified_email` under `ChannelAdapter.CHAT_LINK_VERIFIED_AT_KEY`, handed to `door_match` as `link_verified_at`) is strictly under 30 days old and not before the account's `created_at` |
-| Slack | `False` (the base method): never matched, a DM included | not verified by the platform: the profile address is the Slack workspace's word, which a workspace admin or the workspace's provisioning can set. Stated limit; bringing it back would need an opt-in on the workspace connection |
+| Slack | `True` in a DM, for the sign-in address when it matches an account on this agent; `False` for a profile address and in every channel | `login <address>` and the emailed code in a DM (abilityai/trinity-enterprise#1688), written to `slack_sign_ins` and matched under the same 30-day and account-age rule. The profile address is the Slack workspace's word, which a workspace admin or the workspace's provisioning can set. See [slack-integration.md](slack-integration.md#signing-in-abilityaitrinity-enterprise1688) |
 
-Any Slack message, a group (the email is the unlocker's), a sender with no account or no access, a chat link 30 days old or more (or with no readable `verified_at`, or older than the account): no match, a visitor as before. The router passes `link_verified_at` for every channel, so a channel whose adapter vouches for an address but puts no time on the message is never matched. A `door_match` lookup that raises lands in the step's `except` and the sender gets the failure line: the turn is refused, never guessed. Tests: `tests/unit/test_ent1625_door_match_tier.py` (the real router and the real adapters' identity code, per channel: owner, admin, shared, stranger, no-account share, seat, groups; a Slack DM from the owner, an admin or a shared person stays a visitor).
+A Slack channel message, a Slack sender known by the profile address only, a group (the email is the unlocker's), a sender with no account or no access, a chat link 30 days old or more (or with no readable `verified_at`, or older than the account): no match, a visitor as before. The router passes `link_verified_at` for every channel, so a channel whose adapter vouches for an address but puts no time on the message is never matched. A `door_match` lookup that raises lands in the step's `except` and the sender gets the failure line: the turn is refused, never guessed. Tests: `tests/unit/test_ent1625_door_match_tier.py` (the real router and the real adapters' identity code, per channel: owner, admin, shared, stranger, no-account share, seat, groups; a Slack DM with only a profile address stays a visitor); Slack sign-in: `tests/unit/test_ent1688_slack_sign_in.py`).
 
 ---
 

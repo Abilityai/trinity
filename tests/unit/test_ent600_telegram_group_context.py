@@ -335,6 +335,7 @@ def _make_adapter() -> MagicMock:
     a.on_response_sent = AsyncMock()
     a.group_context_enabled = AsyncMock(return_value=True)
     a.note_untagged_seen = AsyncMock()
+    a.handle_sign_in = AsyncMock(return_value=False)
     a.get_bot_token = MagicMock(return_value="tok")
     a.get_rate_key = MagicMock(return_value="rk")
     a.get_session_identifier = MagicMock(return_value="77:group:-100")

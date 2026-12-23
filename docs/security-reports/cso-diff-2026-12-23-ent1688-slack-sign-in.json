@@ -1,0 +1,111 @@
+{
+ "version": "1.2.3",
+ "date": "2026-12-23",
+ "mode": "daily",
+ "scope": "diff",
+ "branch": "feature/1688-slack-sign-in-door",
+ "merge_base": "e1c3fbbee",
+ "issue": "abilityai/trinity-enterprise#1688",
+ "counts_as_full_run": false,
+ "docker_note": "not used: no image was built and no stack was started",
+ "phases_run": [
+  0,
+  1,
+  2,
+  4,
+  5,
+  6,
+  7,
+  8,
+  9,
+  10,
+  11,
+  12,
+  13,
+  14
+ ],
+ "phases_skipped_no_overlap": [
+  3
+ ],
+ "stack_cve_quicklist": [
+  {
+   "component": "all rows",
+   "verdict": "no overlap with the diff"
+  }
+ ],
+ "attack_surface": {
+  "endpoints_added": 0,
+  "mcp_tools_added": 0,
+  "websocket_channels_added": 0,
+  "agent_context_ingress_added": 0,
+  "behaviour_change": "a Slack direct message can be rated as the sender's account for 30 days after an emailed code"
+ },
+ "findings": [
+  {
+   "id": 1,
+   "severity": "MEDIUM",
+   "confidence": 8,
+   "status": "VERIFIED",
+   "evidence": "SUPPORTED",
+   "state": "fixed on branch",
+   "category": "uncounted-guesses-name-an-account",
+   "owasp_2025": "A07",
+   "asi": "ASI03",
+   "llm": null,
+   "phase": 9,
+   "file": "src/backend/adapters/slack_adapter.py",
+   "title": "with Redis down the older code step counts no guesses, and its redeemed code would also have been stored as a sign-in",
+   "exploit": "on a workspace connected to one public link that asks for a verified email, while Redis is down, a Slack member gives somebody else's address in a direct message and sends guesses inside sentences longer than 40 characters, which the new flow leaves alone; one right guess in the code's 10 minutes (about 300 tries against a million) makes their direct messages that person's account for 30 days"
+  },
+  {
+   "id": 2,
+   "severity": "LOW",
+   "confidence": 9,
+   "status": "VERIFIED",
+   "evidence": "SUPPORTED",
+   "state": "fixed on branch",
+   "category": "live-code-in-agent-history",
+   "owasp_2025": "A09",
+   "asi": null,
+   "llm": "LLM02",
+   "phase": 7,
+   "file": "src/backend/adapters/slack_sign_in.py",
+   "title": "`login code 123456` was passed to the agent while the code was awaited",
+   "exploit": "none by itself: the code opens only the same Slack user's sign-in; it would be stored in the conversation"
+  },
+  {
+   "id": 3,
+   "severity": "LOW",
+   "confidence": 8,
+   "status": "VERIFIED",
+   "evidence": "SUPPORTED",
+   "state": "open, stated limit",
+   "category": "suspension-check-skipped-on-failed-lookup",
+   "owasp_2025": "A10",
+   "asi": null,
+   "llm": null,
+   "phase": 9,
+   "file": "src/backend/adapters/slack_sign_in.py",
+   "title": "when Slack's profile lookup fails, a suspended account behind the profile address is not seen",
+   "exploit": "a person whose profile address belongs to a suspended account signs in with a second active account of their own and writes while the lookup fails; they get that second account's rights and nothing of the suspended one"
+  }
+ ],
+ "hypotheses": [],
+ "coverage_gaps": [
+  "no live Slack workspace",
+  "several workers guessing at once: the budget check and count are one step per worker only",
+  "no image built, no dependency scanner (no dependency changed)"
+ ],
+ "supply_chain_summary": {
+  "scanner": null,
+  "note": "no dependency change"
+ },
+ "totals": {
+  "critical": 0,
+  "high": 0,
+  "medium": 1,
+  "low": 2,
+  "open": 1
+ },
+ "trend": "diff run: none"
+}

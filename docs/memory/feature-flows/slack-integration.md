@@ -716,24 +716,11 @@ Reload status (refresh UI)
 
 > **Canonical reference**: [unified-channel-access-control.md](unified-channel-access-control.md). This section only describes the Slack-specific pieces — the policy model, `access_requests` table, router gate, and approval UI live in that flow.
 
-Issue #311 introduced a single per-agent access policy shared across all channels (web public links, Slack, Telegram). Slack's role in that flow is minimal: the workspace OAuth token already proves user identity, so the adapter just looks up the sender's email via Slack's `users.info` API. No 6-digit verification round-trip is needed (unlike Telegram's `/login`), which makes Slack the simplest channel to wire in.
+Issue #311 introduced a single per-agent access policy shared across all channels (web public links, Slack, Telegram). To let a sender in, the adapter looks up their email via Slack's `users.info` API; no code is needed for that. To be treated as their account, a person signs in with an emailed code ([Signing In](#signing-in-abilityaitrinity-enterprise1688)).
 
-### New adapter method: `resolve_verified_email`
+### `resolve_verified_email`
 
-Added to `SlackAdapter` at `src/backend/adapters/slack_adapter.py:51-67`:
-
-```python
-async def resolve_verified_email(self, message: NormalizedMessage) -> Optional[str]:
-    bot_token = self.get_bot_token(message)
-    if not bot_token:
-        return None
-    try:
-        email = await slack_service.get_user_email(bot_token, message.sender_id)
-    except Exception as e:
-        logger.warning(f"Slack resolve_verified_email failed: {e}")
-        return None
-    return email.lower() if email else None
-```
+In a direct message of a person who signed in ([Signing In](#signing-in-abilityaitrinity-enterprise1688)) it returns the address chosen there. Otherwise it returns `SlackAdapter.profile_address(message)`, the address `users.info` reports:
 
 - `get_bot_token(message)` resolves the workspace token via `slack_workspaces` (new path) with `slack_link_connections` as a legacy fallback (see lines 69-81 in the same file).
 - `slack_service.get_user_email(bot_token, user_id)` calls Slack's `users.info` API (`services/slack_service.py:239-268`).
@@ -754,15 +741,46 @@ Channel-wide (non-DM) group messages bypass the gate entirely — see the "Group
 
 For `resolve_verified_email` to return a value, the Slack app must be installed with the **`users:read.email`** OAuth scope (already present in the scope list at `slack_service.py:92-106` — `im:history,chat:write,users:read.email`).
 
-If the scope is missing, or the user has hidden their profile email, `users.info` returns `null` and `resolve_verified_email` returns `None`. When the agent's policy has `require_email=true`, the router then falls back to `adapter.prompt_auth` — the default text reply from the ABC — since `SlackAdapter` does not override `prompt_auth` (there's no Slack-native "send a verification code" flow the way Telegram has `/login`).
+If the scope is missing, or the user has hidden their profile email, `users.info` returns `null` and `resolve_verified_email` returns `None`. When the agent's policy has `require_email=true`, the router calls `SlackAdapter.prompt_auth`: in a direct message it says to send `login your@email.com`, in a channel to write a direct message instead. Signing in does not open the agent in a channel (stated limit).
 
 ### Relation to `slack_user_verifications`
 
 The existing `slack_user_verifications` + `slack_pending_verifications` tables (see Database Schema above) power the **per-public-link** email verification flow from SLACK-001 (used when a link has `require_email=true` but the workspace can't auto-resolve email).
 
-The #311 gate — for **workspace-connected agents** routed via the channel adapter (SLACK-002) — does not use these tables. It reads directly from the Slack API on each message. The tables remain in place for the legacy public-link path; no new per-message persistence is added.
+The #311 gate — for **workspace-connected agents** routed via the channel adapter (SLACK-002) — does not use these tables. It reads directly from the Slack API on each message. The tables remain in place for the legacy public-link path, whose code step now charges wrong codes to the address's sign-in budget and refuses a suspended account (abilityai/trinity-enterprise#1688).
 
-**Turn tier (abilityai/trinity-enterprise#1625).** A Slack sender is never rated as the account its address names: every Slack turn, a DM included, stays a visitor. The address `users.info` returns lets a sender in through the gate above, but it is the Slack workspace's word, not a code the platform sent: a workspace admin or the workspace's provisioning can set a member's address to the owner's or a platform admin's. `SlackAdapter` keeps the base `ChannelAdapter.email_identifies_sender` (`False`), so the message router never asks `door_match` for a Slack turn. Bringing Slack back would need an opt-in on the workspace connection (stated limit). See [Unified Channel Access Control](unified-channel-access-control.md#the-turn-is-rated-as-the-matched-account-abilityaitrinity-enterprise1625).
+### Signing in (abilityai/trinity-enterprise#1688)
+
+A direct message can be rated as the sender's account, for 30 days after they redeemed an emailed code. The profile address alone never is: it is the Slack workspace's word, which a workspace admin or the workspace's provisioning can set to anyone's address.
+
+```
+_handle_message_inner: agent + token -> blocked? -> rate limits
+  -> SlackAdapter.handle_sign_in(message, agent_name, bot_token)
+       slack_sign_in.answer: parse -> claim the delivery (Redis) -> command
+         login <address> -> login_code_request_allowed -> awaited address in Redis
+                            -> login policy -> email_login_codes -> email
+         <code>          -> attempt budget -> login policy -> verify (purpose) -> suspended?
+                            -> slack_sign_ins -> matched / admitted / access request
+         logout, whoami, login, a bad address -> one reply
+       handled -> stop: no session, no execution, nothing stored
+       not handled, a DM, signed in -> choose_address -> on the message
+  -> container -> handle_verification -> access gate -> _matched_account -> door_match
+```
+
+| Piece | Where |
+|---|---|
+| Words, codes, address choice | `src/backend/adapters/slack_sign_in.py` |
+| Seam (base: `False`) | `ChannelAdapter.handle_sign_in`, called by `ChannelMessageRouter._handle_message_inner` |
+| Rows | `slack_sign_ins`; `get_sign_in` / `set_sign_in` / `delete_sign_in` in `src/backend/db/slack.py` |
+
+- **Words.** Whole messages only, case ignored; a leading bot mention or "/" is dropped and Slack's `<mailto:…>` form unwrapped. A message of up to 40 characters with six digits in it is a code only while one is awaited. "login page is broken" goes to the agent. In a channel only an address or a code is caught, and refused in the thread; a code typed there is no longer awaited.
+- **Scope.** One sign-in per Slack user and workspace, for the shared bot and the dedicated bots. Rights are decided per agent and per message.
+- **Address of a DM** (`choose_address`). A suspended account behind the profile or the sign-in address: refused. Then the sign-in address if it matches an account here; the profile address if it has access; the sign-in address if it has access; the profile address, or the sign-in address when there is none. Only the first case sets the link time, so only it identifies the sender. A match that rests on a seat gives way when the access gate would refuse it and the profile address has access.
+- **Failures.** Redis down: no code is made, a typed one is not passed to the agent. Sign-in or account unreadable: "Please try again in a moment", no turn; this is decided at the seam because the gate swallows a failing `resolve_verified_email`. A sign-in message delivered twice, or to two bots in one channel, is answered once; an ordinary message with six digits is never claimed, so each bot gets it.
+- **The older code step** (`handle_verification`) lets a signed-in person pass, and in a DM its redeemed code also signs them in, except while Redis is down: guesses are not counted then. Starting one flow ends the other.
+- Tests: `tests/unit/test_ent1688_slack_sign_in.py`, on the Slack stand-in `tests/unit/_slack_world.py`.
+
+See [Unified Channel Access Control](unified-channel-access-control.md#the-turn-is-rated-as-the-matched-account-abilityaitrinity-enterprise1625).
 
 ### See also
 

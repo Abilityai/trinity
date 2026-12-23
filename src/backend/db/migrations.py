@@ -5834,6 +5834,24 @@ def _migrate_agent_ownership_runtime(cursor, conn):
     conn.commit()
 
 
+def _migrate_slack_sign_ins(cursor, conn):
+    """Who confirmed an emailed code in a Slack direct message
+    (abilityai/trinity-enterprise#1688). A new table; no row is copied from
+    `slack_user_verifications`, whose codes had no attempt limit. Mirrored by
+    Alembic revision 0135_slack_sign_ins.
+    """
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS slack_sign_ins (
+            team_id TEXT NOT NULL,
+            slack_user_id TEXT NOT NULL,
+            verified_email TEXT NOT NULL,
+            verified_at TEXT NOT NULL,
+            PRIMARY KEY (team_id, slack_user_id)
+        )
+    """)
+    conn.commit()
+
+
 def _migrate_agent_memory_facts(cursor, conn):
     """trinity-enterprise#1022 (MEM-002) — retrieval memory facts.
 
@@ -6475,4 +6493,5 @@ MIGRATIONS = [
     ("execution_script_run", _migrate_execution_script_run),
     ("git_config_via_token_provider", _migrate_git_config_via_token_provider),
     ("agent_ownership_runtime", _migrate_agent_ownership_runtime),
+    ("slack_sign_ins", _migrate_slack_sign_ins),
 ]

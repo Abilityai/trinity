@@ -1661,6 +1661,19 @@ TABLES = {
         )
     """,
 
+    # A Slack user who confirmed an emailed code in a direct message
+    # (abilityai/trinity-enterprise#1688). Only these identify an account; an
+    # address from the Slack profile is never written here.
+    "slack_sign_ins": """
+        CREATE TABLE IF NOT EXISTS slack_sign_ins (
+            team_id TEXT NOT NULL,
+            slack_user_id TEXT NOT NULL,
+            verified_email TEXT NOT NULL,
+            verified_at TEXT NOT NULL,
+            PRIMARY KEY (team_id, slack_user_id)
+        )
+    """,
+
     # -------------------------------------------------------------------------
     # Multi-Agent Slack Tables (SLACK-002)
     # -------------------------------------------------------------------------

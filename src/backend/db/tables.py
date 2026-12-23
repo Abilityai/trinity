@@ -1401,6 +1401,15 @@ slack_pending_verifications = Table(
     Column("state", Text),
 )
 
+slack_sign_ins = Table(
+    "slack_sign_ins",
+    metadata,
+    Column("team_id", Text, primary_key=True),
+    Column("slack_user_id", Text, primary_key=True),
+    Column("verified_email", Text, nullable=False),
+    Column("verified_at", Text, nullable=False),
+)
+
 slack_workspaces = Table(
     "slack_workspaces",
     metadata,
