@@ -48,16 +48,26 @@ _PAT_SAFE_RE = re.compile(r"^[\x21-\x7E]+$")
 def _validate_pat_secret(v: SecretStr) -> SecretStr:
     """Strip surrounding whitespace and reject a header-unsafe GitHub token."""
     raw = v.get_secret_value().strip()
+    if (refusal := github_pat_charset_error(raw)):
+        raise ValueError(refusal)
+    return SecretStr(raw)
+
+
+def github_pat_charset_error(value: str) -> Optional[str]:
+    """The refusal message for ``value`` as a GitHub token, or None when it
+    passes: for a route that answers a refusal in its own shape (ent#1149).
+    Each message is fixed text, chosen here rather than read off an exception,
+    and never echoes the value — that is the leak this guard exists to prevent."""
+    raw = value.strip()
     if not raw:
-        raise ValueError("github_pat must not be empty")
+        return "github_pat must not be empty"
     if not _PAT_SAFE_RE.match(raw):
-        # Never echo the value — that is the leak this guard exists to prevent.
-        raise ValueError(
+        return (
             "github_pat contains characters that are not valid in a GitHub "
             "token (whitespace, line breaks or control characters). Copy the "
             "token again without surrounding whitespace."
         )
-    return SecretStr(raw)
+    return None
 
 
 class ForkToOwnRequest(BaseModel):
@@ -361,6 +371,10 @@ class AgentStatus(BaseModel):
     # label. None = unknown (created before the label, rebuilt by
     # recreate_missing_container, or the system agent) — never a default.
     kind: Optional[Literal["agent", "deployment"]] = None
+    # #5118: the container was rebuilt with nothing on record saying which
+    # runtime it had, so `runtime` is a guess. Read from its label, so it holds
+    # however the agent was started.
+    runtime_assumed: bool = False
 
     class Config:
         json_encoders = {

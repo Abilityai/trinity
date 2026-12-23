@@ -1501,6 +1501,7 @@ async def portal_chat(
                                           # delegate-minted session is one, unproven.
                                           gate_is_person=principal.self_approves,
                                           gate_credential=principal.credential,
+                                          gate_username=principal.username,
                                           person_tags=person_tags)
     except service.ChatTagError as e:
         raise HTTPException(status_code=e.status_code, detail=e.detail)
@@ -2288,6 +2289,7 @@ async def portal_chat_stream(
             reply_context=reply_context,
             gate_is_person=principal.self_approves,   # trinity-enterprise#751, same rule
             gate_credential=principal.credential,     # #3404, same rule
+            gate_username=principal.username,         # same rule
             # #3265 — same resolution as the sync path above.
             attachments=await service.resolve_turn_attachments(
                 agent_name, email, getattr(body, "attachments", None)),

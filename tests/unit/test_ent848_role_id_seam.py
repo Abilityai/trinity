@@ -325,3 +325,66 @@ def test_the_kind_rule_still_refuses_a_role_id_as_an_unknown_role(provider):
     with pytest.raises(role_addressing.RoleRefused) as info:
         role_addressing.resolve(AGENT, "role:finance")
     assert info.value.code == "invalid_to"
+
+
+# ---------------------------------------------------------------------------
+# resolve_role_holder — whether an AGENT holds the seat (wording only)
+# ---------------------------------------------------------------------------
+
+
+class _Holder(FakeProvider):
+    def __init__(self, answer, **kw):
+        super().__init__(**kw)
+        self.answer = answer
+
+    def role_holder_for(self, agent_name, role_id):
+        self.calls.append(("role_holder_for", agent_name, role_id))
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+@pytest.mark.parametrize("answer, expected", [
+    ({"holder": "self"}, "self"),
+    ({"holder": "agent"}, "agent"),
+    ({"holder": None}, None),
+    ({"holder": "agent", "agent_name": "sibling-bot"}, "agent"),   # a name never crosses
+])
+def test_the_holder_answer_is_self_agent_or_none(provider, answer, expected):
+    p = _Holder(answer)
+    assignment_provider.register_provider(p)
+    got = assignment_provider.resolve_role_holder(AGENT, "finance")
+    assert got == expected
+    assert p.calls == [("role_holder_for", AGENT, "finance")]
+
+
+@pytest.mark.parametrize("answer", [None, "self", ["self"], {"holder": "sibling-bot"},
+                                    {"holder": True}, {"held": "self"}, 42])
+def test_any_other_holder_answer_is_none(provider, answer):
+    assignment_provider.register_provider(_Holder(answer))
+    assert assignment_provider.resolve_role_holder(AGENT, "finance") is None
+
+
+def test_no_provider_or_one_without_the_method_names_no_holder(provider):
+    assert assignment_provider.resolve_role_holder(AGENT, "finance") is None
+    provider(role_people={"finance": {"emails": []}})          # predates the method
+    assert assignment_provider.resolve_role_holder(AGENT, "finance") is None
+
+
+def test_a_raising_holder_read_is_none_with_a_warning(provider, caplog):
+    assignment_provider.register_provider(_Holder(RuntimeError("db down")))
+    with caplog.at_level("WARNING"):
+        assert assignment_provider.resolve_role_holder(AGENT, "finance") is None
+    assert "role_holder_for" in caplog.text
+
+
+def test_a_held_seat_fills_nothing(provider):
+    """The holder answer words a refusal. It is never read as a person: a role
+    only an agent holds still resolves to nobody, for the gate and for an ask."""
+    assignment_provider.register_provider(
+        _Holder({"holder": "self"}, role_people={"finance": {"emails": []}}))
+    assert assignment_provider.resolve_role_id_people(AGENT, "finance") == []
+    with pytest.raises(role_addressing.RoleRefused) as info:
+        role_addressing.resolve_role_id(AGENT, "finance")
+    assert info.value.code == "role_unassigned"
+    assert role_addressing.fills_deciding_role(AGENT, "role:finance", "dana@example.com") is False

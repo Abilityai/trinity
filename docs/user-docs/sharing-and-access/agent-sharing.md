@@ -58,6 +58,8 @@ An agent acts for whoever is chatting with it, so Trinity holds the agent to tha
 
 Calling another agent never adds reach: the agent that is called rates the same person by their own place on it. Owning an agent with a permission to call this one gives no one more here.
 
+To give someone else the agent in full, see [Who gets an agent in full](../getting-started/roles-and-permissions.md#who-gets-an-agent-in-full).
+
 When the agent refuses something for these reasons it says so, so the person can ask the owner. A turn the platform starts to continue earlier work (for example the agent waking up when an ask it raised is answered, or when a delegated run finishes) is held to the same limits as the turn it continues. If the person who answered an ask could not stand as the asking turn (a shared person answering the owner's ask, say), the wake-up is held to a shared person's limits. Work that names no one (a task the agent sends while acting for a visitor or for someone without an account, or a wake-up for an ask that recorded no turn) is held to a shared person's limits too, whatever the visitor switch says, and cannot place a phone call.
 
 Enforcement notes:

@@ -180,6 +180,47 @@ def test_both_workspace_routes_withhold_self_approval_from_a_delegate_session(mo
         assert calls[path]["gate_credential"] == "portal_session:delegate", path
 
 
+@pytest.mark.parametrize("platform, username", [(True, "olga"), (False, None)])
+def test_both_workspace_routes_pass_the_platform_account_and_a_portal_token_has_none(
+        monkeypatch, platform, username):
+    """The gate words a refusal for the agent's owner by account, never by
+    email: a portal token proves an email and no account here."""
+    from starlette.requests import Request
+    from client_portal.models import PortalChatRequest
+    from client_portal.portal_auth import PortalPrincipal
+
+    portal_router = _stub_route(monkeypatch)
+    calls: dict = {}
+
+    async def _chat(*a, **kw):
+        calls["sync"] = kw
+        return {"response": "ok", "cost": 0.0, "session_id": "s1", "message_id": None}
+
+    async def _start(*a, **kw):
+        calls["stream"] = kw
+        return {"execution_id": "e1", "session_id": "s1", "wait_budget_seconds": 60}
+
+    monkeypatch.setattr(portal_router.service, "portal_chat", _chat)
+    monkeypatch.setattr(portal_router.service, "start_portal_turn", _start)
+    principal = PortalPrincipal(_P_EMAIL, platform, True, self_approves=True, username=username)
+    body = PortalChatRequest(message="/pay-invoice 1")
+    asyncio.run(portal_router.portal_chat(AGENT, body, principal=principal))
+    request = Request({"type": "http", "headers": [], "method": "POST", "path": "/"})
+    asyncio.run(portal_router.portal_chat_stream(AGENT, body, request, principal=principal))
+    assert {k: v["gate_username"] for k, v in calls.items()} == {"sync": username, "stream": username}
+
+
+def test_the_turn_tells_the_gate_which_account_asked(svc, monkeypatch):
+    from client_portal.service import ClientPortalError
+
+    for given, expected in (({"gate_username": "olga"}, "olga"), ({}, None)):
+        seen = _portal_turn_raising(svc, monkeypatch, _refused())
+        with pytest.raises(ClientPortalError):
+            asyncio.run(svc.portal_chat(AGENT, "hi", _P_EMAIL, session_id=_P_SESSION,
+                                        gate_is_person=True, **given))
+        assert seen["gate_requester"].username == expected
+
+
 def test_the_turn_tells_the_gate_which_credential_asked(svc, monkeypatch):
     from client_portal.service import ClientPortalError
 
