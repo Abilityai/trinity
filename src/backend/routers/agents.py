@@ -1,4 +1,4 @@
-# mcp: agents.ts (list_agents, get_agent, get_agent_info, create_agent, delete_agent, start_agent, stop_agent, deploy_local_agent); monitoring.ts and chat.ts cover the health/log/queue reads; the per-agent switches (label, mcp-exposed, circuit-breaker, operator-resume, voice-replies PUTs) are person-only grants, deliberately unexposed (Invariant #8); heartbeat and execution result are the agent runtime surface, not tools
+# mcp: agents.ts (list_agents, get_agent, get_agent_info, create_agent, list_runtimes, delete_agent, start_agent, stop_agent, deploy_local_agent); monitoring.ts and chat.ts cover the health/log/queue reads; the per-agent switches (label, mcp-exposed, circuit-breaker, operator-resume, voice-replies PUTs) are person-only grants, deliberately unexposed (Invariant #8); heartbeat and execution result are the agent runtime surface, not tools
 """
 Agent management routes for the Trinity backend.
 
@@ -47,10 +47,13 @@ from services.docker_service import (
 from services.docker_utils import (
     container_stop, container_remove,
 )
+from services import agent_runtime_record
 from services import heartbeat_service
 from services import wake_policy
 from services import idempotency_service
 from services import template_source_policy
+from services import runtime_catalog
+from services import model_source_provider
 from services.platform_audit_service import (
     platform_audit_service,
     AuditEventType,
@@ -256,7 +259,7 @@ async def get_agents_execution_stats(
                     "success_count": 0,
                     "failed_count": 0,
                     "running_count": 0,
-                    "success_rate": 0,
+                    "success_rate": None,  # #5127: no finished run, no rate
                     "total_cost": 0,
                     "last_execution_at": None,
                     "schedules_total": agent_schedules["total"],
@@ -268,7 +271,7 @@ async def get_agents_execution_stats(
                         "success_count_7d": 0,
                         "failed_count_7d": 0,
                         "running_count_7d": 0,
-                        "success_rate_7d": 0,
+                        "success_rate_7d": None,
                         "total_cost_7d": 0,
                         "last_execution_at_7d": None
                     })
@@ -352,6 +355,7 @@ async def get_subscription_pressure(
     `/{agent_name}` (Invariant #4).
     """
     from services.agent_service.helpers import visible_agent_names
+    from services import model_source_provider
     from services.subscription_service import derive_auth_mode
     from services.subscription_headroom_service import pressure_states
 
@@ -377,7 +381,8 @@ async def get_subscription_pressure(
             source = "anthropic"
         rows.append(AgentSubscriptionPressure(
             agent_name=agent_name,
-            auth_mode=derive_auth_mode(bool(sid), m["use_platform_api_key"]),
+            auth_mode=derive_auth_mode(bool(sid), m["use_platform_api_key"],
+                                       managed=model_source_provider.is_managed(agent_name)),
             subscription_name=m["subscription_name"],
             failure_events_24h=int(state.get("failure_events_24h", 0)),
             auth_failures_24h=int(state.get("auth_failures_24h", 0)),
@@ -437,6 +442,17 @@ async def get_all_agent_slots(
         timestamp=utc_now_iso(),
         circuit_breakers=circuit_breakers,
     )
+
+
+@router.get("/runtimes")
+async def list_agent_runtimes(current_user: User = Depends(get_current_user)):
+    """The runtimes a new agent can be created on: what each needs, whether
+    this instance has it, and which one a create with none named gets
+    (trinity-enterprise#1383). No key is returned, masked or otherwise."""
+    return {
+        "default": await asyncio.to_thread(runtime_catalog.get_default_runtime),
+        "runtimes": await asyncio.to_thread(runtime_catalog.list_runtimes),
+    }
 
 
 @router.get("/permissions-edges")
@@ -825,34 +841,44 @@ async def delete_agent_endpoint(agent_name: str, request: Request, current_user:
     # cleanup — exactly what the ephemeral branch above already does for the same
     # "live row, no container" residue. An already-soft-deleted agent still 404s:
     # it is deleted, and `is_agent_live` is False for it.
-    container = get_agent_container(agent_name)
-    if not container and not db.is_agent_live(agent_name):
-        raise HTTPException(status_code=404, detail="Agent not found")
+    #
+    # core-agent.md §9.3 FR-4: the shared-folder sweep is held off this agent
+    # from before the container is read until it is removed, so a platform
+    # rebuild never brings the agent back.
+    from services.shared_folder_mount_sweep import hold_for_person_action
+    async with hold_for_person_action(agent_name):
+        container = get_agent_container(agent_name)
+        if not container and not db.is_agent_live(agent_name):
+            raise HTTPException(status_code=404, detail="Agent not found")
 
-    # Issue #834 Phase 1a: agent delete is now a SOFT-delete. We stop +
-    # remove the container (Docker containers are ephemeral by design
-    # per the issue), and mark `agent_ownership.deleted_at`. Everything
-    # else — workspace/shared/public volumes, schedules, chat history,
-    # sharing, permissions, MCP key, credentials, avatars — is
-    # preserved until the retention sweep in cleanup_service.py runs
-    # `purge_agent_ownership()` after `agent_soft_delete_retention_days`
-    # (default 180). At that point the #816 cascade_delete primitive
-    # tears down all the child rows and on-disk artifacts in one shot.
+        # Issue #834 Phase 1a: agent delete is now a SOFT-delete. We stop +
+        # remove the container (Docker containers are ephemeral by design
+        # per the issue), and mark `agent_ownership.deleted_at`. Everything
+        # else — workspace/shared/public volumes, schedules, chat history,
+        # sharing, permissions, MCP key, credentials, avatars — is
+        # preserved until the retention sweep in cleanup_service.py runs
+        # `purge_agent_ownership()` after `agent_soft_delete_retention_days`
+        # (default 180). At that point the #816 cascade_delete primitive
+        # tears down all the child rows and on-disk artifacts in one shot.
 
-    if container:
-        try:
-            await container_stop(container)
-            await container_remove(container)
-        except Exception as e:
-            logger.warning(f"Error stopping/removing container: {e}")
-    else:
-        # Nothing to tear down. Everything below — soft-delete, queue cancel,
-        # Redis keyspace clearing, name reservation — keys off the agent NAME,
-        # so the delete completes normally without a container (#1747).
-        logger.info(
-            f"Deleting {agent_name} with no container present (#1747) — "
-            "proceeding with the ownership-row delete"
-        )
+        if container:
+            # #5118: the container is about to go, and it may be the only place
+            # that says which runtime this agent runs on.
+            await asyncio.to_thread(
+                agent_runtime_record.record_from_container, agent_name, container, db_ops=db)
+            try:
+                await container_stop(container)
+                await container_remove(container)
+            except Exception as e:
+                logger.warning(f"Error stopping/removing container: {e}")
+        else:
+            # Nothing to tear down. Everything below — soft-delete, queue cancel,
+            # Redis keyspace clearing, name reservation — keys off the agent NAME,
+            # so the delete completes normally without a container (#1747).
+            logger.info(
+                f"Deleting {agent_name} with no container present (#1747) — "
+                "proceeding with the ownership-row delete"
+            )
 
     # BACKLOG-001: in-flight queued tasks can't be recovered (the
     # container is gone), so cancel them now rather than waiting for
@@ -986,7 +1012,7 @@ async def start_agent_endpoint(agent_name: AuthorizedAgentByName, request: Reque
             await filtered_manager.broadcast_filtered(event)
 
         return {
-            "message": f"Agent {agent_name} started",
+            "message": result.get("message") or f"Agent {agent_name} started",
             "credentials_injection": credentials_status,
             "credentials_result": credentials_result,
             # #2991: skill delivery, mirroring the credentials pair. Dropping it
@@ -1006,9 +1032,16 @@ async def start_agent_endpoint(agent_name: AuthorizedAgentByName, request: Reque
             # whitelist, NOT start_agent_internal's return value, so a field
             # added there does not reach the API unless it is also added here.
             "recreate_deferred": result.get("recreate_deferred"),
+            # #5118: True when this start rebuilt a lost container and nothing
+            # said which runtime it had; `message` says so in words.
+            "runtime_assumed": result.get("runtime_assumed") is True,
         }
     except HTTPException:
         raise
+    except model_source_provider.ModelSourceUnavailable as e:
+        # trinity-enterprise#1597 (ruling 4): the source refused this start —
+        # its code and sentence, never a 500. The sentence carries no key.
+        raise HTTPException(status_code=409, detail={"code": e.code, "message": str(e)}) from None
     except Exception as e:
         raise HTTPException(
             status_code=500,
@@ -1030,48 +1063,53 @@ async def stop_agent_endpoint(agent_name: AuthorizedAgentByName, request: Reques
     # trinity-enterprise#69 Part 2: agent-scoped callers manage only agents
     # they spawned (interim until #948 capability tokens).
     enforce_agent_spawn_scope(current_user, agent_name)
-    container = get_agent_container(agent_name)
-    if not container:
-        raise HTTPException(status_code=404, detail="Agent not found")
+    # core-agent.md §9.3 FR-4: the shared-folder sweep is held off this agent
+    # from before the container is read until the stop ends, so a platform
+    # rebuild never undoes it.
+    from services.shared_folder_mount_sweep import hold_for_person_action
+    async with hold_for_person_action(agent_name):
+        container = get_agent_container(agent_name)
+        if not container:
+            raise HTTPException(status_code=404, detail="Agent not found")
 
-    try:
-        await container_stop(container)
-        invalidate_context_stats_cache()  # PERF-269
+        try:
+            await container_stop(container)
+            invalidate_context_stats_cache()  # PERF-269
 
-        # SEC-001: audit after container_stop returns cleanly.
-        await platform_audit_service.log(
-            event_type=AuditEventType.AGENT_LIFECYCLE,
-            event_action="stop",
-            source="api",
-            actor_user=current_user,
-            actor_ip=request.client.host if request.client else None,
-            target_type="agent",
-            target_id=agent_name,
-            endpoint=request.scope["path"],
-        )
+            # SEC-001: audit after container_stop returns cleanly.
+            await platform_audit_service.log(
+                event_type=AuditEventType.AGENT_LIFECYCLE,
+                event_action="stop",
+                source="api",
+                actor_user=current_user,
+                actor_ip=request.client.host if request.client else None,
+                target_type="agent",
+                target_id=agent_name,
+                endpoint=request.scope["path"],
+            )
 
-        event = {
-            "event": "agent_stopped",
-            "type": "agent_stopped",  # Normalized type field for filtering
-            "name": agent_name,
-            "data": {"name": agent_name}
-        }
-        if manager:
-            await manager.broadcast(json.dumps(event))
-        # Also broadcast to filtered manager (Trinity Connect /ws/events)
-        if filtered_manager:
-            await filtered_manager.broadcast_filtered(event)
+            event = {
+                "event": "agent_stopped",
+                "type": "agent_stopped",  # Normalized type field for filtering
+                "name": agent_name,
+                "data": {"name": agent_name}
+            }
+            if manager:
+                await manager.broadcast(json.dumps(event))
+            # Also broadcast to filtered manager (Trinity Connect /ws/events)
+            if filtered_manager:
+                await filtered_manager.broadcast_filtered(event)
 
-        return {"message": f"Agent {agent_name} stopped"}
-    except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            # py/stack-trace-exposure (#1917, the PR #1912 pattern).
-            detail=(
-                f"Failed to stop agent "
-                f"({e.__class__.__name__} — details in backend logs)"
-            ),
-        )
+            return {"message": f"Agent {agent_name} stopped"}
+        except Exception as e:
+            raise HTTPException(
+                status_code=500,
+                # py/stack-trace-exposure (#1917, the PR #1912 pattern).
+                detail=(
+                    f"Failed to stop agent "
+                    f"({e.__class__.__name__} — details in backend logs)"
+                ),
+            )
 
 
 # ============================================================================
@@ -2028,7 +2066,7 @@ async def agent_execution_result(
     # `terminal_from_callback_payload` (services/execution_envelope.py) since
     # #2944, because the cleanup watchdog now reads the same envelope shape off
     # an agent's retained terminal — one classification, two callers.
-    envelope = terminal_from_callback_payload(payload, execution_id)
+    envelope = terminal_from_callback_payload(payload, execution_id, agent_name)
 
     svc = get_task_execution_service()
     result = await svc.apply_result(

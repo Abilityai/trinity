@@ -197,6 +197,10 @@ function statusLabel (s) {
     return s.last_sync ? `Synced ${new Date(s.last_sync).toLocaleString()}` : 'Synced'
   }
   if (s.last_sync_status === 'failed') return 'Last sync failed'
+  // #5017: the checkout on disk is still the previous ref's content.
+  if (s.sync_pending) {
+    return `Not yet synced to ${s.ref} — syncs at the next start, or now with Sync`
+  }
   return 'Never synced'
 }
 

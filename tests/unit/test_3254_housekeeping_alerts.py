@@ -133,13 +133,20 @@ def _boot(seed, cornelius_action="none"):
 
     seed.monkeypatch.setattr(sss.cornelius_agent_service, "ensure_seeded", cornelius)
     seed.monkeypatch.setattr(sss, "_connect_seeded_agents", lambda *results: None)
+    _quiet_chief_of_staff(seed)
+    return asyncio.run(sss.ensure_first_run_seeded())
+
+
+def _quiet_chief_of_staff(seed):
+    """The Chief of Staff seeder answers "nothing to do". The real one creates an
+    agent from a GitHub template through the host's Docker daemon, which reads
+    GitHub on a clean daemon (#4971)."""
 
     async def chief(fresh=None):
         return {"agent_name": "corbin", "action": "none", "status": "skipped", "message": ""}
 
     # ent#1416: the Chief of Staff's own alarm is pinned in test_ent1416_core_agents_seed.py.
     seed.monkeypatch.setattr(sss.chief_of_staff_agent_service, "ensure_seeded", chief)
-    return asyncio.run(sss.ensure_first_run_seeded())
 
 
 def _raise_seed_alarm(kind):
@@ -473,6 +480,7 @@ def test_a_raising_cornelius_seeder_keeps_its_alarm(seed, db):
         AsyncMock(return_value={"action": "none"}),
     )
     seed.monkeypatch.setattr(sss, "_connect_seeded_agents", lambda *results: None)
+    _quiet_chief_of_staff(seed)
     asyncio.run(sss.ensure_first_run_seeded())
     row = _seed_row(db, "cornelius-failed")
     assert row["status"] == "pending" and row["context"]["seen_count"] == 2
@@ -492,6 +500,7 @@ def test_a_missing_cornelius_result_keeps_its_alarm(seed, db):
         AsyncMock(return_value={"action": "none"}),
     )
     seed.monkeypatch.setattr(sss, "_connect_seeded_agents", lambda *results: None)
+    _quiet_chief_of_staff(seed)
     asyncio.run(sss.ensure_first_run_seeded())
     row = _seed_row(db, "cornelius-failed")
     assert row["status"] == "pending" and row["context"]["seen_count"] == 1

@@ -176,6 +176,7 @@ import ModelSelector from './ModelSelector.vue'
 import { apiErrorMessage } from '../utils/apiError'
 import { isGateRefusal, pendingApprovalMessage, storedChatMessage } from '../utils/skillGate'
 import { mergeSessionMessages, panelMessage } from '../utils/chatSessionMerge'
+import { failureTextForPerson } from '../utils/executionFailure'
 import { getStatusFromStreamEvent, MIN_LABEL_DISPLAY_MS, HEARTBEAT_TIMEOUT_MS } from '../utils/execution-status'
 
 const props = defineProps({
@@ -670,7 +671,7 @@ const sendMessage = async (userMessage, files = []) => {
           timestamp: new Date().toISOString()
         })
       } else if (execution.status === 'failed') {
-        error.value = execution.error || 'Task execution failed'
+        error.value = failureTextForPerson(execution.error) || 'Task execution failed'
       } else if (execution.status === 'cancelled') {
         error.value = 'Task was cancelled'
       }

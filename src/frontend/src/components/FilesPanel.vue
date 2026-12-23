@@ -369,6 +369,9 @@ const showHidden = ref(localStorage.getItem('filesPanel.showHidden') === 'true')
 // ent#820: what the server says this caller may do. `tier` is owner | share |
 // key; `hiddenWithheld` is true below the owner tier.
 const tier = ref(null)
+// trinity-enterprise#1579: `{ cause, message }` when the agent's whole home is
+// held below the owner tier, and why; null otherwise.
+const runHold = ref(null)
 const hiddenWithheld = ref(false)
 const HIDDEN_WITHHELD_NOTE = "Hidden files are shown only to the agent's owner or an admin"
 
@@ -441,13 +444,25 @@ const isDeleteProtected = computed(() => isRestricted('delete'))
 const isEditProtected = computed(() => isRestricted('write'))
 const isReadRestricted = computed(() => isRestricted('read'))
 
+// trinity-enterprise#1637: a node held by the owner's allowed commands says
+// which of their two locks holds it (`restricted_rule` on the listed node).
+const LOCK_NOTES = {
+  allowed_command_folder:
+    'A command the owner allows for everyone depends on this, so only the owner or an admin changes it.',
+  allowed_command_hidden_path:
+    "While the owner allows commands for everyone, only the owner or an admin changes hidden files at the top of the agent's home.",
+}
+
 // One line saying why an action is unavailable: below the owner tier it is the
 // share's limit, for the owner it is a protected system file.
 const restrictionNote = computed(() => {
   if (!selectedFile.value || !(isDeleteProtected.value || isEditProtected.value || isReadRestricted.value)) return ''
   if (selectedFile.value.type === 'link') return 'This is a link. Open the file it points to.'
   if (tier.value === 'owner') return 'This is a protected system file and cannot be changed here.'
-  return "Only the agent's owner or an admin can change this. A share covers the agent's files except credentials, runtime config and its instructions."
+  if (LOCK_NOTES[selectedFile.value.restricted_rule]) return LOCK_NOTES[selectedFile.value.restricted_rule]
+  const share = "Only the agent's owner or an admin can change this. A share covers the agent's files except credentials, runtime config, its instructions, its scripts folder and the other files it runs."
+  // trinity-enterprise#1579: when the whole home is held, say why.
+  return runHold.value?.message ? `${share} ${runHold.value.message}` : share
 })
 
 // A refusal's detail is either a string or `{ code, message }` (ent#819/#820).
@@ -484,6 +499,7 @@ const loadFiles = async () => {
     const data = await agentsStore.listAgentFiles(props.agentName, '/home/developer', showHidden.value)
     fileTree.value = data.tree || []
     tier.value = data.tier || null
+    runHold.value = data.run_hold || null
     hiddenWithheld.value = !!data.hidden_withheld
   } catch (e) {
     error.value = errorText(e)

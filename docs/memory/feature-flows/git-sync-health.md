@@ -591,7 +591,9 @@ SyncHealthService._poll_loop (SYNC_HEALTH_POLL_INTERVAL_SECONDS, default 60 s)
     │     ├── if consecutive_failures crossed 3 (or is still ≥ 3, re-read ≤ once per 6 h):
     │     │     └── platform_alerts.observe(agent, 'sync_failing', agent,
     │     │           priority='high', …) — row type 'sync_failing' kept;
-    │     │         the falling edge prior ≥ 3 > new → platform_alerts.clear
+    │     │         any poll with a `success` cycle → platform_alerts.clear
+    │     │         if a row is pending (#4509: looked up, a "no row" trusted
+    │     │         ≤ 6 h; not only on the falling edge prior ≥ 3 > new)
     │     │         #2107: when last_error_summary is a refused push
     │     │         (git_service.is_push_denied) the item is titled
     │     │         "Git token can't push", says it will not recover on
@@ -601,11 +603,13 @@ SyncHealthService._poll_loop (SYNC_HEALTH_POLL_INTERVAL_SECONDS, default 60 s)
     │     │     divergence: platform_alerts.observe(agent, 'sync_diverged',
     │     │     agent) — row type 'sync_diverged' kept; the subject makes it
     │     │     ONE row per episode across polls, restarts and a fail-open
-    │     │     double leader; the episode ending (diverged_since cleared)
-    │     │     → platform_alerts.clear; counts + recommendation only
-    │     ├── #1595 git_bloat alerts (same edge-trigger pattern; two kinds,
-    │     │   row type 'git_bloat' on both; size cleared when .git falls back
-    │     │   under the bound, maintenance only on the agent's own 'repacked …'):
+    │     │     double leader; any poll with a computable tuple and no
+    │     │     episode (#4509) → platform_alerts.clear; counts +
+    │     │     recommendation only
+    │     ├── #1595 git_bloat alerts (filed on the crossing; two kinds,
+    │     │   row type 'git_bloat' on both; size cleared on any poll whose own
+    │     │   measurement is under the bound (#4509), maintenance only on the
+    │     │   agent's own 'repacked …'):
     │     │     ├── git_dir_bytes crossed GIT_DIR_ALERT_BYTES (10 GiB) → git_bloat_size
     │     │     └── maintenance_failures crossed 3 → git_bloat_maintenance
     │     └── #2742 WARNING on a newly observed lock_recovery / index_lock_stuck

@@ -13,12 +13,15 @@ existing routers and services.
 import hashlib
 import json
 import logging
+import re
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
+from types import SimpleNamespace
 from typing import Any, Dict, Optional
 
 from database import db
+from utils.sign_in_token import split_key_ref
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +56,22 @@ class AuditEventType(str, Enum):
     # agent Files routes (human clicks and capability writes, not a stream).
     AGENT_FILES = "agent_files"
     SYSTEM = "system"
+
+
+# A caller-named system actor id: ``<prefix>:<name>``. The ``:`` keeps it from
+# reading as an agent name (which cannot hold one) or a user id (digits), and
+# ``trinity-system`` has none, so it can never be spelled. A prefix that names
+# an actor kind (or the platform) is reserved, so a system row's id never reads
+# as a user's, an agent's, a key's or an admin's to a person scanning the column.
+_SYSTEM_ACTOR_ID = re.compile(r"[a-z]{2,16}:[A-Za-z0-9_-]{1,64}")
+_SYSTEM_ACTOR_ID_RESERVED_PREFIXES = frozenset({
+    "trinity", "user", "agent", "system", "admin", "mcp", "external"})
+
+
+def valid_system_actor_id(value: Any) -> bool:
+    """Is ``value`` a usable ``system_actor_id`` (see ``log``)?"""
+    return (isinstance(value, str) and _SYSTEM_ACTOR_ID.fullmatch(value) is not None
+            and value.split(":", 1)[0] not in _SYSTEM_ACTOR_ID_RESERVED_PREFIXES)
 
 
 class AuditActorType(str, Enum):
@@ -109,6 +128,12 @@ class PlatformAuditService:
         # without this the row is unattributable. Never overrides an email the
         # resolver established from a real user.
         actor_email: Optional[str] = None,
+        # Which system act wrote the row, in place of the fixed
+        # ``trinity-system`` id. Used ONLY when the resolver attributes the row
+        # to the system (no user, agent, external agent or key); never a new
+        # actor type. ``<prefix>:<name>`` (``valid_system_actor_id``); a bad
+        # value is refused with a warning and the row keeps ``trinity-system``.
+        system_actor_id: Optional[str] = None,
         # MCP context (when via MCP API key)
         mcp_key_id: Optional[str] = None,
         mcp_key_name: Optional[str] = None,
@@ -165,6 +190,18 @@ class PlatformAuditService:
                 if mcp_scope is None:
                     mcp_scope = getattr(actor_user, "mcp_scope", None)
 
+            # A sign-in grant is not an MCP key: it leaves the key columns for
+            # `details`, so no filter, list or export shows it as one, and the
+            # row is the account's. The MCP server's own rows carry no
+            # principal, only the email the token resolved to.
+            mcp_key_id, grant = split_key_ref(mcp_key_id)
+            if grant:
+                details = {**(details or {}), "sign_in_grant": grant,
+                           "sign_in_client": mcp_key_name}
+                mcp_key_name = None
+                if actor_user is None and not actor_agent_name:
+                    actor_user = self._signed_in_account(actor_email)
+
             actor_type, actor_id, resolved_email = self._resolve_actor(
                 actor_user=actor_user,
                 actor_agent_name=actor_agent_name,
@@ -172,6 +209,12 @@ class PlatformAuditService:
                 mcp_key_id=mcp_key_id,
                 actor_external_id=actor_external_id,
             )
+            if system_actor_id is not None and actor_type == AuditActorType.SYSTEM.value:
+                if valid_system_actor_id(system_actor_id):
+                    actor_id = system_actor_id
+                else:
+                    logger.warning("[PlatformAuditService] system_actor_id refused (%s/%s); "
+                                   "the row keeps trinity-system", event_type, event_action)
             # Resolver wins when it found a real identity; the explicit value is
             # a fallback, not an override.
             actor_email = resolved_email or actor_email
@@ -220,6 +263,13 @@ class PlatformAuditService:
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _signed_in_account(email: Optional[str]) -> Any:
+        """The account behind a sign-in, by the email its token resolved to. An
+        email with no account keeps the row a person's, named by that email."""
+        account = (db.get_user_by_email(email) if email else None) or {}
+        return SimpleNamespace(id=account.get("id") or email, email=account.get("email") or email)
 
     @staticmethod
     def _resolve_actor(

@@ -754,13 +754,40 @@ export function proposalRows(proposal) {
 }
 
 /**
- * trinity-enterprise#1437 — what an owner's or admin's answer to a pending ask
- * will do, said on the card BEFORE they answer. The platform computes it per
- * viewer (`approval_run`, person rows only): `approver` — choosing the named
- * option runs the proposed action once, in a new turn with owner-level access;
- * `limited` — no answer runs it with that access; `no_wake` — the agent is not
- * woken by answers at all. One rule for Operations, `/m` and the Workspace
- * Inbox; null when there is nothing to say. Every value interpolates as text.
+ * trinity-enterprise#1749 — the answers THIS viewer may not give on a pending
+ * request, and the sentence they read instead (e.g. a workflow run's starter
+ * may not approve a step that cannot be undone). The platform works it out per
+ * viewer (`not_approvable` on the person's row and the Workspace card), so
+ * nobody else receives it; every surface shows the text and drops the withheld
+ * options. Presentation only — the platform still refuses those answers.
+ * Returns `{ text, options }` or null.
+ */
+export function notApprovable(item) {
+  const n = item?.not_approvable
+  if (!n || typeof n !== 'object' || item.status !== 'pending') return null
+  if (typeof n.text !== 'string' || !n.text.trim()) return null
+  const options = Array.isArray(n.options) ? n.options.filter((o) => typeof o === 'string' && o) : []
+  return options.length ? { text: n.text, options } : null
+}
+
+/** The chips this viewer may press: `offeredChips` less what `notApprovable` withholds. */
+export function answerableChips(item) {
+  const withheld = notApprovable(item)?.options || []
+  return offeredChips(item).filter((o) => !withheld.includes(o))
+}
+
+/**
+ * trinity-enterprise#1437 — what an answer to a pending ask will do, said on
+ * the card BEFORE answering. The platform computes it per viewer
+ * (`approval_run`, person rows only): `approver` — choosing the named option
+ * runs the proposed action once, in a new turn recorded as theirs; `limited` —
+ * no answer runs it that way; `no_wake` — the agent is not woken by answers at
+ * all. `reach` (abilityai/trinity-enterprise#1675) says whose access: `owner`
+ * (the owner or an admin), `seat` (the primary or approver the ask went to: the
+ * access the agent has when they chat with it) or `none` (they decide it, but
+ * the owner turned seat reach off). One rule for Operations, `/m` and the
+ * Workspace Inbox; null when there is nothing to say. Every value
+ * interpolates as text.
  */
 export function approvalRunNotice(item) {
   const run = item?.approval_run
@@ -770,9 +797,20 @@ export function approvalRunNotice(item) {
     const reply = run.reply
       ? `The agent's reply is posted to ${source}.`
       : `It came from ${source}; nothing is posted back there.`
-    return `Choosing “${run.option}” runs the proposed action once, in a new turn with owner-level ` +
-      `access; a note you add goes with it. ${reply} Any other answer, or an instruction typed ` +
+    const access = run.reach === 'seat'
+      ? 'with the access the agent has when you chat with it, commands included'
+      : 'with owner-level access'
+    return `Choosing “${run.option}” runs the proposed action once, in a new turn recorded as yours, ` +
+      `${access}; a note you add goes with it. ${reply} Any other answer, or an instruction typed ` +
       'instead of choosing, does not run it with that access.'
+  }
+  if (run.code === 'limited' && run.reach === 'seat') {
+    return 'Your answer goes back to the agent, which cannot run shell commands for this. ' +
+      'To have it done, message the agent yourself.'
+  }
+  if (run.code === 'limited' && run.reach === 'none') {
+    return 'Your answer goes back to the agent, which cannot run shell commands for this. ' +
+      'To have the action run, ask the agent\'s owner.'
   }
   if (run.code === 'limited') {
     return 'Your answer goes back to the agent without owner-level access: it cannot run shell ' +
@@ -785,7 +823,7 @@ export function approvalRunNotice(item) {
   return null
 }
 
-/** Whether choosing `option` runs the proposed action with owner-level access (#1437). */
+/** Whether choosing `option` runs the proposed action as the chooser's own turn (#1437, ent#1675). */
 export function approvalRunLifts(item, option) {
   const run = item?.approval_run
   return !!run && run.code === 'approver' && typeof option === 'string' && option === run.option

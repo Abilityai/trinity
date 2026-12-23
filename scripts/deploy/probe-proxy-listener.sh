@@ -32,8 +32,15 @@ probe() {
     # PROXY v2: 12-byte signature, version 2 + PROXY command (0x21), TCP over
     # IPv4 (0x11), 12 address bytes: src 127.0.0.1, dst 127.0.0.1, src port
     # 0xC000 (49152), dst port 0x0050 (80). Then one plain HTTP/1.1 request.
-    printf '\015\012\015\012\000\015\012\121\125\111\124\012\041\021\000\014\177\000\000\001\177\000\000\001\300\000\000\120' >&3
-    printf 'GET / HTTP/1.1\r\nHost: localhost\r\nUser-Agent: trinity-proxy-probe\r\nConnection: close\r\n\r\n' >&3
+    # Sent as ONE write. nginx parses the PROXY header out of its first read and
+    # answers a partial one with "broken header" and a reset; bash line-buffers
+    # printf, and the v2 signature holds four newlines, so a bare `printf >&3`
+    # reaches the socket as five small writes that nginx can read apart (#5150).
+    # dd with an output block larger than the request regroups them.
+    {
+        printf '\015\012\015\012\000\015\012\121\125\111\124\012\041\021\000\014\177\000\000\001\177\000\000\001\300\000\000\120'
+        printf 'GET / HTTP/1.1\r\nHost: localhost\r\nUser-Agent: trinity-proxy-probe\r\nConnection: close\r\n\r\n'
+    } | dd obs=4096 2>/dev/null >&3
     IFS= read -r -t "$2" status <&3 || return 1
     exec 3<&- 3>&-
     case "$status" in

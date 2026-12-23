@@ -1,7 +1,7 @@
 /**
  * ent#1101 — external MCP access is off by default on a fresh install.
  *
- * Two leaves, no fastmcp dependency:
+ * Three leaves, no fastmcp dependency:
  *
  *  - `classifyPeer`: a socket peer is ON-BOX when it is loopback or inside the
  *    agent network (`trinity-agent-network`, 172.28.0.0/16) but NOT that
@@ -10,6 +10,10 @@
  *    ingress /24 (nginx, cloudflared), every other bridge gateway, 172.29/16,
  *    public addresses, IPv6 ULAs (IPv6-enabled daemons are unsupported for
  *    the gate and read as off-box), and a socket that is already gone.
+ *
+ *  - `edgeHeader`: the address alone trusts how a tunnel route is set up, so
+ *    a request that carries one of Cloudflare's request headers is OFF-BOX
+ *    even from an on-box address. Presence only, and it can only restrict.
  *
  *  - `ExternalAccessGate`: the backend is the SOLE resolver of the switch
  *    (Settings row → `MCP_EXTERNAL_ACCESS` env opt-in → default off); this
@@ -50,6 +54,24 @@ export function classifyPeer(remoteAddress: string | undefined): PeerClass {
   return ((n & SUBNET_MASK) >>> 0) === ipv4ToInt(SUBNET_BASE) ? "on-box" : "off-box";
 }
 
+/**
+ * Request headers Cloudflare adds on the way to an origin, lower case as node
+ * reports them. Any one marks a request that came through Cloudflare. One
+ * alone can be absent (a Cloudflare setting removes the visitor address), so
+ * the set is three.
+ */
+export const EDGE_HEADERS = ["cf-connecting-ip", "cf-ray", "cdn-loop"] as const;
+
+/**
+ * The name of the first Cloudflare header a request carries, by presence
+ * alone. No value is read: a caller can send any of them, so the answer may
+ * only restrict (session-front.ts turns an on-box peer into an off-box one
+ * with it, never the reverse).
+ */
+export function edgeHeader(headers: Record<string, unknown>): string | undefined {
+  return EDGE_HEADERS.find((name) => headers[name] !== undefined);
+}
+
 export type Verdict =
   | { kind: "on"; source: string }
   | { kind: "off"; source: string }
@@ -63,6 +85,35 @@ export interface ExternalAccessSource {
   /** The verdict without waiting, when the cache is fresh; undefined when it must be fetched. */
   cached(): Verdict | undefined;
   verdict(): Promise<Verdict>;
+}
+
+/**
+ * trinity-enterprise#1752: where a person signs in, for the address a request
+ * came in on. The pointer (a metadata URL), `undefined` when sign-in is not
+ * offered there, or "unknown" while the backend has not said.
+ */
+export interface SignInSource {
+  signInAt(hostHeader: string | undefined): string | "unknown" | undefined;
+}
+
+/** host name → metadata URL, or undefined when the backend could not say. */
+function readOffer(value: unknown): Map<string, string> | undefined {
+  if (value === undefined) return new Map(); // a backend without sign-in
+  if (!Array.isArray(value)) return undefined;
+  const offer = new Map<string, string>();
+  for (const entry of value) {
+    const { host, metadata_url: url } = (entry ?? {}) as { host?: unknown; metadata_url?: unknown };
+    // The URL is quoted inside a response header.
+    if (typeof host !== "string" || typeof url !== "string" || !/^https?:\/\/[^\s"\\]+$/.test(url)) return undefined;
+    offer.set(host, url);
+  }
+  return offer;
+}
+
+/** The host name of a Host header, as the backend names one; undefined when it is not just that. */
+function hostName(header: string | undefined): string | undefined {
+  if (!header || !/^(\[[0-9a-f:.]+\]|[^\s:/?#@\\]+)(:\d+)?$/i.test(header)) return undefined;
+  return header.replace(/:\d+$/, "").replace(/^\[|\]$/g, "").toLowerCase();
 }
 
 export interface ExternalAccessGateOptions {
@@ -82,7 +133,7 @@ export interface ExternalAccessGateOptions {
 
 export const DEFAULT_TTL_MS = 10_000;
 
-export class ExternalAccessGate implements ExternalAccessSource {
+export class ExternalAccessGate implements ExternalAccessSource, SignInSource {
   private readonly url: string;
   private readonly secret: string;
   private readonly fetchImpl: (url: string, init: any) => Promise<any>;
@@ -94,6 +145,8 @@ export class ExternalAccessGate implements ExternalAccessSource {
   private readonly log: (message: string) => void;
   private last: { verdict: Verdict; at: number } | undefined;
   private inFlight: Promise<Verdict> | undefined;
+  /** The last offer the backend stated; kept through a fault, like the verdict. */
+  private offer: Map<string, string> | undefined;
 
   constructor(opts: ExternalAccessGateOptions) {
     this.url = `${opts.trinityApiUrl.replace(/\/+$/, "")}/api/internal/mcp-external-access`;
@@ -111,6 +164,12 @@ export class ExternalAccessGate implements ExternalAccessSource {
     if (!this.secret) return { kind: "unverified", reason: REASON_NO_SECRET };
     if (!this.last || this.now() - this.last.at > this.ttlMs) return undefined;
     return this.last.verdict;
+  }
+
+  signInAt(hostHeader: string | undefined): string | "unknown" | undefined {
+    if (!this.offer) return "unknown";
+    const name = hostName(hostHeader);
+    return name === undefined ? undefined : this.offer.get(name);
   }
 
   /** Fetch once, with bounded retries; resolves whatever happened (the gate reports unverified). */
@@ -146,6 +205,9 @@ export class ExternalAccessGate implements ExternalAccessSource {
       const body = await res.json();
       if (!body || typeof body.enabled !== "boolean") throw new Error("malformed body");
       const source = typeof body.source === "string" ? body.source : "unknown";
+      const offer = readOffer(body.sign_in);
+      if (offer) this.offer = offer;
+      else if (this.offer === undefined) this.log("[sign-in] the backend could not say where sign-in is offered");
       this.last = { verdict: body.enabled ? { kind: "on", source } : { kind: "off", source }, at: this.now() };
       return true;
     } catch (error) {

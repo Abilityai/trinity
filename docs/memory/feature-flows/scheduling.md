@@ -151,13 +151,14 @@ turn_tier_service.schedule_read_fields(lookups, agent, schedule, show_creator, v
         -> schedule_run_tier(lookups, agent, schedule) -> RunTier(tier, kind, cause, creator_id)
              _schedule_tier  (the creator rule; turn_actor reads the same function)
              schedule_run_cause (total: a failed lookup -> "unknown", the tier stands)
-        -> {runs_as, runs_as_reason{code,message}, created_by_you, created_by}
+        -> {runs_as, runs_as_reason{code,message}, created_by_you, created_by, created_by_has_access}
 ```
 
-- `runs_as`: `owner` | `shared_person` | null (the tier lookup failed; never a guessed owner).
-- Causes: `creator_owner_tier`, `no_recorded_creator` (owner); `creator_not_owner_tier`, `creator_missing`, `agent_has_no_owner` (shared person); `unknown`.
-- `created_by` (display name, else username) only for viewer tier owner or key; a share holder, or an agent key acting for one, gets `created_by_you` only.
-- The fleet read preloads the memo with `db.get_agent_owners` + `db.get_users_by_ids` (two queries in all).
+- `runs_as`: `owner` | `seat` (a seated creator, trinity-enterprise#1623) | `shared_person` | null (the tier lookup failed; never a guessed owner).
+- Causes: `creator_owner_tier`, `no_recorded_creator` (owner); `creator_seated` (seat); `creator_not_owner_tier`, `seat_reach_off`, `creator_lost_access`, `creator_missing`, `agent_has_no_owner` (shared person); `unknown`. `creator_lost_access` and `creator_missing` do not run at all (below). An access read that fails leaves the cause as it would be without it.
+- `created_by_has_access` (trinity-enterprise#1623): beside `created_by`, for a schedule the viewer did not create, whether that creator can still open the agent (`turn_tier_service.creator_lost_access`); null when not shown or not readable.
+- `created_by` (display name, else username) only for viewer tier owner or key; a share holder, an agent key acting for one, or an agent key on an agent its owner does not own (trinity-enterprise#1844) gets `created_by_you` only.
+- The fleet read preloads the memo with `db.get_agent_owners` + `db.get_users_by_ids` + `db.share_pairs` (three queries in all; the last fills the access rule for every creator × agent, trinity-enterprise#1623).
 - Create (enabled), `POST .../enable` and a PUT that turns a disabled schedule on: on a Gemini/Codex agent, a shared-person rating is 409 `schedule_cannot_run_for_creator_on_runtime` (`_refuse_if_it_could_never_run`). On Claude Code it is allowed and the response says so. The runtime comes from `docker_utils.agent_runtime_async`, which falls back to Claude Code.
 - The agent's hook reads the same answer at run time: `GET /api/agents/{name}/executions/{id}/turn-tier` adds `cause`, `schedule`, `creator`, `remedy` (`take_over` | `repair_agent_owner`) for a schedule-backed shared turn (`turn_tier_service.turn_tier_answer`).
 
@@ -193,9 +194,9 @@ audit authorization/schedule_taken_over {schedule_id, previous_creator_id, new_c
 -> ScheduleResponse (runs_as owner)
 ```
 
-- **The former creator's in-flight writes**: `update_schedule` and `delete_schedule` add `owner_id = <caller>` for a non-admin; `generate_webhook_token(schedule_id, creator_id=)` adds it when the router allowed the caller at share tier (as creator). A write authorized just before the take-over gets rowcount 0 → 403.
-- **`ScheduleResponse.can_take_over`** (`schedule_take_over_service.can_take_over`): a person at owner tier (`_ScheduleView.owner_tier_person`), not the creator, `runs_as == shared_person` with cause `creator_not_owner_tier` or `creator_missing`.
-- **Run now**: `trigger_schedule` calls `_refuse_key_run_of_a_shared_persons_schedule` — a non-person principal on a schedule not rated owner → 409 `schedule_runs_as_shared_person` before the scheduler hop. A person's manual run has the person's tier. MCP `trigger_agent_schedule` tells the 409s apart (`schedules.ts::triggerConflictDetail`): the scheduler's running lock (body exactly `{"detail": "Schedule is already executing"}`) → `already_running`; any other 409 → `refused` with the backend's `code` and `message` (test: `src/mcp-server/src/tools/schedules.trigger-conflict.test.ts`). The backend sends that lock detail only when the scheduler's 409 says `status: already_running` (`_scheduler_conflict_body`); any other scheduler 409 is relayed as `{code, message}`, `code` defaulting to `scheduler_conflict`. **In flight, not just locked (#4892):** the scheduler lock covers only the dispatch (released once the backend accepts the run), so `_trigger_handler` also reads `get_inflight_execution_for_schedule` (`running`/`queued`, any `triggered_by`) under the lock and answers 409 `already_running` with that run's `execution_id`; the backend relays the id as `X-Execution-Id` (detail string unchanged) and in the 409 body beside the unchanged detail (`execution_id`, `message` naming the run), and the MCP tool returns it as `execution_id` (tests: `tests/unit/test_4892_schedule_trigger_dedup.py`). A run that died without ending holds triggers until the cleanup sweep fails it (agent timeout + `SLOT_TTL_BUFFER`; `queued` rows: backlog expiry, 24 h). A cron fire while a MANUAL run of the schedule is in flight records a `skipped` row naming that run and advances only `next_run_at` (`_execute_schedule_with_lock`); an earlier cron run in flight still overlaps as before (#132) (tests: `tests/unit/test_4892_stuck_run_and_cron_overlap.py`). Create and a real rename (trimmed, case-folded name changes) refuse a name another live schedule of the agent has — `_refuse_taken_schedule_name`, run off the event loop, 409 `schedule_name_taken`; an unchanged name is never checked, so pre-existing duplicates stay savable through the full form (`tests/unit/test_4892_schedule_name_taken_and_trigger_relay.py`).
+- **The former creator's in-flight writes**: `update_schedule` and `delete_schedule_with_outcome` add `owner_id = <caller>` for a non-admin (the owner's delete adds the creator it read instead, trinity-enterprise#1627); `generate_webhook_token(schedule_id, creator_id=)` adds it when the router allowed the caller at share tier (as creator). A write authorized just before the take-over gets rowcount 0 → 403.
+- **`ScheduleResponse.can_take_over`** (`schedule_take_over_service.can_take_over`): a person at owner tier (`_ScheduleView.owner_tier_person`), not the creator, `runs_as == shared_person` with cause `creator_not_owner_tier`, `creator_missing`, `creator_lost_access` or `seat_reach_off` (the last two since trinity-enterprise#1623).
+- **Run now**: a schedule whose creator can no longer open the agent → 409 `schedule_creator_lost_access` before anything else is checked or recorded, whoever calls (trinity-enterprise#1623; off the event loop). Then `trigger_schedule` calls `_refuse_key_run_of_a_shared_persons_schedule` — a non-person principal on a schedule not rated owner → 409 `schedule_runs_as_shared_person` before the scheduler hop; on a schedule whose creator is a seated person (rated owner with the kind `seat`, trinity-enterprise#1318) → 409 `schedule_runs_as_seated_person`, whose text offers no take-over. A person's manual run has the person's tier only from a reviewed version: when `turn_tier_service.run_now_lifts` (the caller's rating differs from the schedule's), the payload carries no `source_user_id`; if a person sent `expected_updated_at`, it is forwarded (UTC ISO) for the scheduler to compare (`_trigger_handler` 409 `schedule_changed_since_review`; `_execute_schedule_with_lock` fails the row on an edit before dispatch) with the caller as `reviewed_by_user_id`, which the scheduler records as the run's person only once the version matched (`reviewed_version: true` in its answer; without it `run_access` is `schedule`). When there is no lift and someone else created the schedule, the caller is `source_user_id` and the stored `updated_at` is forwarded as `expected_updated_at`, so the run is held to the version it was rated on. Without a reviewed version a lifted run is the schedule's own (`run_access: schedule`, the caller kept as `source_user_email` + key). Its retries are always rated as the schedule's own (`_rating_person`). MCP `trigger_agent_schedule` tells the 409s apart (`schedules.ts::triggerConflictDetail`): the scheduler's running lock (body exactly `{"detail": "Schedule is already executing"}`) → `already_running`; any other 409 → `refused` with the backend's `code` and `message` (test: `src/mcp-server/src/tools/schedules.trigger-conflict.test.ts`). The backend sends that lock detail only when the scheduler's 409 says `status: already_running` (`_scheduler_conflict_body`); any other scheduler 409 is relayed as `{code, message}`, `code` defaulting to `scheduler_conflict`. **In flight, not just locked (#4892):** the scheduler lock covers only the dispatch (released once the backend accepts the run), so `_trigger_handler` also reads `get_inflight_execution_for_schedule` (`running`/`queued`, any `triggered_by`) under the lock and answers 409 `already_running` with that run's `execution_id`; the backend relays the id as `X-Execution-Id` (detail string unchanged) and in the 409 body beside the unchanged detail (`execution_id`, `message` naming the run), and the MCP tool returns it as `execution_id` (tests: `tests/unit/test_4892_schedule_trigger_dedup.py`). A run that died without ending holds triggers until the cleanup sweep fails it (agent timeout + `SLOT_TTL_BUFFER`; `queued` rows: backlog expiry, 24 h). A cron fire while a MANUAL run of the schedule is in flight records a `skipped` row naming that run and advances only `next_run_at` (`_execute_schedule_with_lock`); an earlier cron run in flight still overlaps as before (#132) (tests: `tests/unit/test_4892_stuck_run_and_cron_overlap.py`). Create and a real rename (trimmed, case-folded name changes) refuse a name another live schedule of the agent has — `_refuse_taken_schedule_name`, run off the event loop, 409 `schedule_name_taken`; an unchanged name is never checked, so pre-existing duplicates stay savable through the full form (`tests/unit/test_4892_schedule_name_taken_and_trigger_relay.py`).
 - Tests: `tests/unit/test_4281_schedule_take_over.py`.
 
 **A restricted run says so, and the operator is told once per creator:**
@@ -243,13 +244,63 @@ SchedulesPanel.vue
                  delivers_to_another_person (decided before the version, so a delivery added after
                  the open arrives as this code) / schedule_not_found reload the list and show the
                  current version (confirm disabled if nothing to adopt, or if the reload fails)
-  Run now -> requestRun: warnsOnRunNow(schedule, ownerTier) -> ConfirmDialog "this one run has your access"
+  Run now -> requestRun: warnsOnRunNow(schedule, ownerTier) (the read's run_now_lifts; shared_person when absent)
+       no  -> POST .../trigger {} (no version)
+       yes -> ScheduleRunNowDialog.vue (BaseModal) on a COPY: full prompt, tools, model, Workspace delivery,
+              validation (on: "this run is not validated"), "this one run has your access",
+              "retries have the schedule's own access"; focus on Cancel
+           -> confirm: utils/scheduleRunTier.js::runNowBody(copy) = {expected_updated_at}
+           -> POST .../trigger   200 -> close
+              409 schedule_changed_since_review -> reviewAgain: confirm disabled, focus on Cancel;
+                  reload, show the current version + runNowRefusalText; confirm stays disabled until
+                  "I've reviewed this version" or the notice is closed (and for good if it is gone
+                  or the reload failed)
+       a coded 409 is shown as its message; only an uncoded 409 reads "already running"
+  doesNotRun(schedule) (cause creator_lost_access | creator_missing, trinity-enterprise#1623):
+       badge "Does not run", Run now disabled with DOES_NOT_RUN_TITLE; a 409
+       schedule_creator_lost_access on a stale list shows its message and reloads
+  seatNote(schedule): runs_as seat + created_by -> "Runs with {creator}'s seat access." (no badge)
+  disable / delete of someone else's schedule: created_by_has_access === false -> the texts that
+       promise no notice (trinity-enterprise#1627 dialogs otherwise)
   create dialog: !ownerTier -> the share-holder notice; a named refusal on save shows detail.message
   history row / execution modal: RestrictedRunMarker (badge / line) from exec.turn_integrity.restricted_turn
 ```
 
 - `TasksPanel.vue` rows and `ExecutionDetail.vue` carry the same marker (`task-run-restricted`, `execution-restricted-line`).
-- Tests: `src/frontend/tests/unit/scheduleRunTier4281.spec.js`, `schedulesPanelRunTier4281.mount.spec.js`, `restrictedRunMarker4281.mount.spec.js`.
+- Tests: `src/frontend/tests/unit/scheduleRunTier4281.spec.js`, `schedulesPanelRunTier4281.mount.spec.js`, `scheduleRunNowReviewAgain.mount.spec.js`, `restrictedRunMarker4281.mount.spec.js`, `scheduleSeat1623.mount.spec.js`; backend `tests/unit/test_schedule_run_now_version.py`, `test_schedule_retry_rating.py`, `test_schedule_run_now_validation.py`.
+
+#### A seated person's schedules, and a creator who lost access (trinity-enterprise#1623)
+
+```
+POST /api/agents/{name}/schedules   (the agent's key, X-Trinity-Execution-Id = a seated turn)
+  dependencies.get_current_user -> _enforce_standing_work_fence
+     route_tier_service.refused_in_restricted_turn -> "standing_work"
+     the path's agent is the key's own (a sibling keeps the 403)
+     route_tier_service.records_seat_turn_person   (row flag seat_turn_records_person; create only)
+     turn_tier_service.seat_turn_schedule_person(db, principal) -> P | None
+        the named turn is RUNNING and rates (owner, seat, P); every running turn that
+        restricts standing work is P's own seated turn (the owner's own may run beside it)
+     P -> principal._seat_turn_person = P, admitted | None -> the 403 as before
+  create_schedule -> _schedule_creator(current_user): P's account (gone/suspended -> 403)
+     delivery checks as P (the key may address only its owner, P may not -> no Workspace delivery)
+     db.create_schedule(name, P.username, ...) -> sync_for(name, schedule)
+
+PUT /api/agents/{name}/guardrails  (primary_reach in the body, after the write committed)
+  -> schedule_tier_alerts.sync_agent(name)  (off the loop): sync for every creator on the agent
+       seat reach off -> a seated creator's row, cause seat_reach_off; on -> cleared
+
+POST /api/internal/execute-task   (every schedule run: timer, Run now, webhook, retry)
+  -> schedule_tier_alerts.lost_creator_refusal(agent, execution_id)   (off the loop)
+       turn_tier_service.schedule_of_run (whoever started it) + creator_lost_access
+       True -> sync(agent, creator) [row cause creator_lost_access], run row FAILED,
+               idempotency fail, 422 {error: schedule_creator_lost_access, message, execution_id}
+       False | None (no creator, the owner, an active admin, a read that failed) -> dispatch as before
+       (a suspended creator who does not own the agent rates as a shared person: _schedule_tier)
+
+schedule_stop_notice._notify: _creator_can_open false (or unreadable) -> no notification, no mail
+```
+
+- Tests: `tests/unit/test_ent1623_seat_schedules.py`; the seated-turn cases in `test_ent1318_seat_reach.py` and `test_ent1624_visitor_shell_default.py`.
 
 ### 1b. Make Repeatable Flow (Create Schedule from Task)
 
@@ -487,20 +538,28 @@ POST .../trigger                  |
 ```
 Frontend                          Backend                           Dedicated Scheduler
 --------                          -------                           -------------------
-SchedulesPanel.vue               schedules.py:200/218              (within 60s)
-POST .../enable or disable        enable_schedule()                 _sync_schedules()
-                                  disable_schedule()                Detects enabled change
-                                  ↓                                 APScheduler add/remove job
-                                  db/schedules.py:set_schedule_enabled()
-                                  (recalculates next_run_at)
+SchedulesPanel.vue               schedules.py                      (within 60s)
+toggleSchedule()                  enable_schedule()                 _sync_schedules()
+ (owner tier, someone else's:     disable_schedule()                Detects enabled change
+  "Disable this schedule?")       ↓                                 APScheduler add/remove job
+switchSchedule()                  db.switch_schedule(id, on, actor_id=)
+ owner tier: POST .../enable|disable  (CAS on enabled; next_run_at;
+ share holder: PUT {enabled}           webhook off on another's disable,
+                                       back on with any enable)
+                                  ↓ changed
+                                  _record_change(): audit row
+                                  + schedule_stop_notice.tell_creator (after the response)
 ```
 
-**Access Control:** Uses `AuthorizedAgent` dependency - only users with agent access can toggle.
+**Access Control:** `OwnedAgent` on `/enable` and `/disable` (owner or admin). The creator switches their own schedule through `PUT .../schedules/{id}` with `{enabled}`, which takes `AuthorizedAgent` and the same `switch_schedule` pinned to the creator (trinity-enterprise#1627).
+
+**Stopping someone else's schedule (trinity-enterprise#1627):** a disable by anyone but the creator also stops its webhook (`webhook_enabled = 0`, token kept; the webhook route answers 403 "Webhook is disabled for this schedule"), a new URL made for it meanwhile stays off too (`generate_webhook_token`), and any enable restores it. On a schedule already off (a webhook-only schedule) the disable stops the webhook alone: `switch_schedule` compare-and-sets on `webhook_enabled`, answers `unchanged` with `webhook_stopped: true`, and the route records and tells as for any stop (`_switch_changed`); the panel offers it as **Turn off** in the webhook section, since the row's switch would enable the schedule (trinity-enterprise#1623). The edit form's save never does it: a PUT whose `enabled` matches the stored state changes nothing. A switch that changed the schedule writes `configuration/schedule_enabled|schedule_disabled`; a disable of someone else's tells the creator: a notification on the agent (category `schedule`, not broadcast) and, when this install's own mail provider can send, a mail to their account address. The Edit form sends `enabled` only when it was changed.
 
 **Files:**
-- `src/frontend/src/components/SchedulesPanel.vue` - toggleSchedule() method
-- `src/backend/routers/schedules.py:200-233` - enable/disable endpoints with AuthorizedAgent
-- `src/backend/db/schedules.py:290-315` - set_schedule_enabled() with next_run_at recalculation
+- `src/frontend/src/components/SchedulesPanel.vue` - toggleSchedule() / switchSchedule()
+- `src/backend/routers/schedules.py` - enable/disable endpoints, `_record_change`
+- `src/backend/db/schedules/crud.py` - switch_schedule() (set_schedule_enabled() wraps it)
+- `src/backend/services/schedule_stop_notice.py` - the creator's notification and mail
 - `src/scheduler/service.py:224-316` - _sync_schedules() detects enabled state changes
 
 ### 5. Delete Schedule Flow
@@ -512,20 +571,22 @@ POST .../enable or disable        enable_schedule()                 _sync_schedu
 ```
 Frontend                          Backend                           Dedicated Scheduler
 --------                          -------                           -------------------
-SchedulesPanel.vue               schedules.py:174                  (within 60s)
+SchedulesPanel.vue               schedules.py                      (within 60s)
 DELETE .../schedules/{id}         delete_schedule()                 _sync_schedules()
-                                  ↓                                 Detects deleted schedule
-                                  db.delete_schedule()              APScheduler remove_job()
-                                  DELETE executions
-                                  DELETE schedule
+ (owner tier, someone else's:     ↓                                 Detects deleted schedule
+  "Delete this schedule?")        db.delete_schedule_with_outcome() APScheduler remove_job()
+                                  (soft delete: sets deleted_at;
+                                   run history kept)
+                                  ↓ changed
+                                  _record_change(): audit row + creator's notice
 ```
 
-**Access Control:** Uses `CurrentUser` dependency with manual ownership check via `db.delete_schedule()`.
+**Access Control:** `AuthorizedAgent` (uniform 404 for a creator who lost access), then the writer: the creator, an admin, or the agent's owner as a person (`as_agent_owner=_is_person(...)`, pinned to the creator it read and the caller's live ownership). An agent or connector key may not delete a schedule its owner did not create (403 `schedule_created_by_another_person`). An admin can restore a deleted schedule for a limited time (`POST /api/admin/soft-deleted/schedules/{id}/recover`).
 
 **Files:**
 - `src/frontend/src/components/SchedulesPanel.vue` - deleteSchedule() method
-- `src/backend/routers/schedules.py:174-196` - delete_schedule endpoint
-- `src/backend/db/schedules.py` - db.delete_schedule()
+- `src/backend/routers/schedules.py` - delete_schedule endpoint
+- `src/backend/db/schedules/crud.py` - delete_schedule_with_outcome(), the only schedule delete (the caller gets what the audit row and the notice need)
 - `src/scheduler/service.py:224-316` - _sync_schedules() detects deleted schedules
 
 ### 6. View All Executions (Tasks Tab)

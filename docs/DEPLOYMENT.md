@@ -472,6 +472,25 @@ For the explicit upgrade path, `./scripts/deploy/update.sh` wraps preflight +
 backup + checkout + rebuild + restart + published-URL verification, and
 rebuilds whichever platform images the update needs (#3007).
 
+**"400 Request Header Or Cookie Too Large" behind a sign-in proxy**
+
+An authenticating reverse proxy in front of Trinity (oauth2-proxy and similar)
+keeps its session in cookies split into 4 KB chunks and sets a CSRF cookie for
+every sign-in it starts, and other applications on the same parent domain add
+their own cookies. The bundled frontend reads request headers with 4 x 32k
+buffers, four times nginx's default. If the browser still gets this error, raise
+the buffer size for the frontend in `.env` and recreate the frontend container:
+
+```bash
+TRINITY_CLIENT_HEADER_BUFFER_SIZE=64k   # 8k, 16k, 32k (default) or 64k
+docker compose -f docker-compose.hosted.yml up -d frontend
+```
+
+Any other value stops the frontend container at start with a message naming
+the variable. If you previously mounted your own `large_client_header_buffers`
+file into `/etc/nginx/conf.d/`, remove it: the setting above takes precedence
+over it.
+
 **Redis connection errors**
 - Ensure Redis is running: `docker compose ps redis`
 - Check Redis logs: `docker compose logs redis`

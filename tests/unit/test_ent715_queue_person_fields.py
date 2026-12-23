@@ -229,9 +229,13 @@ class TestTheMachineView:
         # waits on and whether this person may decide it (None on any other row).
         # trinity-enterprise#1437: and `approval_run`, what THIS person's answer
         # will do (None unless they are the agent's owner or an admin).
+        # trinity-enterprise#1749: and `not_approvable`, the answer THIS person
+        # may not give on a pending platform request and why (None on any other
+        # row); worked out per reader, never a column, never on the machine view.
         assert set(row) == MACHINE_ROW_KEYS | WITHHELD | {"decided_by_options", "gate", "agent_ending",
-                                                          "addressed", "approval_run"}
+                                                          "addressed", "approval_run", "not_approvable"}
         assert row["gate"] is None
+        assert row["not_approvable"] is None
         assert row["agent_ending"] is None
         assert row["addressed"] is None
         assert (row["responded_by_email"], row["responded_by_id"], row["addressed_to_email"],
@@ -241,6 +245,7 @@ class TestTheMachineView:
     def test_the_two_sides_do_not_overlap_and_the_readback_sits_inside_the_machine_view(self):
         from routers import operator_queue as r
         assert not MACHINE_ROW_KEYS & WITHHELD
+        assert "not_approvable" not in MACHINE_ROW_KEYS and "not_approvable" not in r._MACHINE_ROW_FIELDS
         assert set(r._READBACK_FIELDS) <= MACHINE_ROW_KEYS
 
 
@@ -1056,6 +1061,9 @@ _ROW_READERS = {
         "internal", "trinity-enterprise#1437: the gate ask's answer, read to decide whether the "
                     "approval runs as its approver's own turn (the response and the approver's "
                     "account id); nothing of the row reaches the run or any reader"),
+    (_GATE, "_card_requester"): (
+        "internal", "trinity-enterprise#1675: the label the gate card shows its decider as \"Requested "
+                    "by\", for that decider's own Inbox notice only; never an agent's"),
     (_GATE, "_decider_of"): (
         "internal", "who ended a gate ask, for the gate's own record; an agent's notice never names them"),
     (_GATE, "_pending_from_record"): ("internal", "a gate ask's deadline only"),
@@ -1075,6 +1083,9 @@ _ROW_READERS = {
     ("services/sync_health_service.py", "SyncHealthService._divergence_reported"): (
         "internal", "the agent's pending `sync_diverged` row: whether its `diverged_since` is this "
                     "episode (#3254); a boolean, nothing leaves"),
+    ("services/sync_health_service.py", "SyncHealthService._row_to_end"): (
+        "internal", "whether a recovered condition still has a pending row to end (#4509); "
+                    "a boolean, nothing leaves"),
 }
 
 

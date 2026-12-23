@@ -8,6 +8,7 @@ import docker
 from models import AgentStatus
 from redis_breaker_util import get_breaker_redis
 from utils.helpers import parse_iso_timestamp, utc_now
+from services.agent_runtime_record import RUNTIME_ASSUMED_LABEL  # #5118
 
 logger = logging.getLogger(__name__)
 
@@ -97,21 +98,26 @@ def get_agent_claude_code_version(name: str) -> Optional[str]:
         return None
 
 
-def read_runtime_model(name: str) -> Optional[str]:
+def read_runtime_model(name: str, *, strict: bool = False) -> Optional[str]:
     """The container's ``AGENT_RUNTIME_MODEL`` (its template's ``runtime.model``),
     or None (#4442). Running or stopped; blocking, so call it off the loop.
 
     Only that one key is taken. The env also holds credentials, so neither the
     env nor ``attrs`` is returned or logged, and a failure logs its type only
-    (a traceback can carry ``attrs``).
+    (a traceback can carry ``attrs``). ``strict`` raises when there was nothing
+    to read, for a caller that must tell "none set" from "unknown".
     """
     try:
         container = get_agent_container(name)
         if container is None:
+            if strict:
+                raise LookupError("no container")
             return None
         env = ((container.attrs or {}).get("Config") or {}).get("Env") or []
     except Exception as e:  # noqa: BLE001 — no exc_info, see above
         logger.warning("could not read %s's runtime model: %s", name, type(e).__name__)
+        if strict:
+            raise RuntimeError("runtime model unreadable") from None
         return None
     for item in env:
         if isinstance(item, str) and item.startswith("AGENT_RUNTIME_MODEL="):
@@ -192,6 +198,7 @@ def get_agent_status_from_container(container) -> AgentStatus:
         base_image_version=base_image_version,
         ephemeral=labels.get("trinity.ephemeral") == "true",  # trinity-enterprise#69
         kind=kind_from_labels(labels),  # trinity-enterprise#1007
+        runtime_assumed=labels.get(RUNTIME_ASSUMED_LABEL) == "true",  # #5118
     )
 
 
@@ -293,6 +300,7 @@ def list_all_agents_fast() -> List[AgentStatus]:
                 base_image_version=labels.get("trinity.base-image-version"),  # Label only, no image lookup
                 ephemeral=labels.get("trinity.ephemeral") == "true",  # trinity-enterprise#69
                 kind=kind_from_labels(labels),  # trinity-enterprise#1007
+                runtime_assumed=labels.get(RUNTIME_ASSUMED_LABEL) == "true",  # #5118
             )
             agents.append(agent)
 

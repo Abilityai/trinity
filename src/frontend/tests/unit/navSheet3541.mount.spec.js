@@ -134,6 +134,17 @@ describe('NavSheet (#3541)', () => {
     expect(document.querySelector('[data-nav-sheet-badge]')).toBeNull()
     expect(trigger().getAttribute('aria-label')).toBe('Open navigation')
   })
+  it('sits on the bottom edge: its panel overrides BaseModal\'s centring my-auto', async () => {
+    await open(buildNavLinks({ path: '/' }))
+    // BaseModal centres the panel with my-auto (#3571), which wins over the
+    // overlay's items-end; without these overrides the sheet floats mid-screen.
+    const panel = sheet().firstElementChild
+    expect(panel.classList.contains('my-auto')).toBe(true)
+    expect(panel.classList.contains('!my-0')).toBe(true)
+    expect(panel.classList.contains('!mt-auto')).toBe(true)
+    expect(sheet().classList.contains('!items-end')).toBe(true)
+  })
+
   it('is named by its heading', async () => {
     await open(buildNavLinks({ path: '/' }))
     const id = sheet().getAttribute('aria-labelledby')

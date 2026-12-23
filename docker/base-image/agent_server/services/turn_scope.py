@@ -55,6 +55,15 @@ REFUSED_VISITOR = (
     "not allowed those to run on {runtime}. The owner can allow it in the agent's "
     "Guardrails settings."
 )
+# trinity-enterprise#1318: a person seated on the agent, held back by the
+# owner's switch (`reason` on a share answer). The hook's copy says the same
+# (`hooks/turn-tier-guard.py`); the words name no seat kind.
+SEAT_REACH_OFF = "seat_reach_off"
+REFUSED_SEAT_REACH_OFF = (
+    "This turn is for a person seated on this agent, and the agent's owner has turned off "
+    "the agent working in full for them here, so it does not run on {runtime}. The owner can "
+    "turn it back on in the agent's Guardrails settings."
+)
 # The class the backend and the pull sink read off the refusal (ent#926).
 ERROR_CODE = "turn_refused"
 
@@ -159,7 +168,8 @@ def schedule_refusal(runtime: str, detail: dict) -> str:
 
 async def fetch_turn(agent: str, run: str):
     """(tier, may_run, kind, schedule) for this turn; may_run is False unless the
-    platform says True; kind is `person` or `visitor` for a share turn, else
+    platform says True; kind is `person` or `visitor` for a share turn, or
+    `seat_reach_off` for a seated person the owner's switch holds back, else
     None; schedule is `schedule_detail` for a share turn, else None."""
     key = os.getenv("TRINITY_MCP_API_KEY")
     if not key or not agent:
@@ -169,7 +179,14 @@ async def fetch_turn(agent: str, run: str):
     try:
         async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as client:
             response = await client.get(url, headers={"Authorization": f"Bearer {key}"})
-    except httpx.HTTPError:
+    except Exception as exc:
+        # Any failure to ask is no answer, as in the hook's request loop (`ask_turn`): httpx also
+        # raises outside `httpx.HTTPError` (`InvalidURL` for a backend URL that does
+        # not parse, an encoding error for a key that cannot go in a header, an
+        # httpcore error it failed to map), and an escape would reach the caller as
+        # a bare 500 instead of the typed 502 (#4396). Cancellation still propagates.
+        # The class only: the message can carry the URL or a piece of the key.
+        logger.warning(f"event=turn_scope_unreachable error={type(exc).__name__}")
         return "unreachable", False, None, None
     if response.status_code == 404:
         return "unknown", False, None, None
@@ -183,6 +200,9 @@ async def fetch_turn(agent: str, run: str):
     if tier not in ("owner", "share"):
         return "unreachable", False, None, None
     kind = answer.get("kind") if answer.get("kind") in ("person", "visitor") else None
+    # Only on a share answer: the reason chooses words, it never widens.
+    if tier == "share" and answer.get("reason") == SEAT_REACH_OFF:
+        kind = SEAT_REACH_OFF
     schedule = schedule_detail(answer) if tier == "share" else None
     return tier, answer.get("shell") is True, kind, schedule
 
@@ -202,7 +222,8 @@ async def require_owner_tier(runtime: str, execution_id: Optional[str]) -> None:
     if schedule:
         text = schedule_refusal(runtime, schedule)
     else:
-        text = (REFUSED_VISITOR if kind == "visitor" else REFUSED).format(runtime=runtime)
+        text = {"visitor": REFUSED_VISITOR, SEAT_REACH_OFF: REFUSED_SEAT_REACH_OFF}.get(
+            kind, REFUSED).format(runtime=runtime)
     # A typed body: the pull sink reads `error_code` off it (#3012), and the
     # backend answers 403, so no caller retries a refusal that cannot change.
     raise HTTPException(status_code=403, detail={"message": text, "error_code": ERROR_CODE})

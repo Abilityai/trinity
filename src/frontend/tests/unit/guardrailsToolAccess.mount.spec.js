@@ -70,15 +70,21 @@ describe('the visitor-shell toggle and a stored profile (ent#926 × #341)', () =
     return store.setGuardrails.mock.calls[0][1]
   }
 
+  // abilityai/trinity-enterprise#1624: absent reads off, so a click turns it on.
   it('leaves the profile and its tool list out once a profile is stored', async () => {
     const sent = await flipVisitorShell({
       max_turns_chat: 5, disallowed_tools: SEND, tool_access: { profile: 'workspace_only' },
     })
-    expect(sent).toEqual({ max_turns_chat: 5, visitor_shell: false })
+    expect(sent).toEqual({ max_turns_chat: 5, visitor_shell: true })
   })
 
   it('an agent with no profile keeps its list, as before', async () => {
     const sent = await flipVisitorShell({ disallowed_tools: ['Bash'] })
+    expect(sent).toEqual({ disallowed_tools: ['Bash'], visitor_shell: true })
+  })
+
+  it('a stored true flips off', async () => {
+    const sent = await flipVisitorShell({ disallowed_tools: ['Bash'], visitor_shell: true })
     expect(sent).toEqual({ disallowed_tools: ['Bash'], visitor_shell: false })
   })
 })

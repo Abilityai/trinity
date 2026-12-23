@@ -144,7 +144,7 @@ from db.skill_gates import SkillGateOperations
 from db.seat_decisions import SeatDecisionOperations
 from db.seat_ask_class_state import SeatAskClassStateOperations
 from db.skill_sources import SkillSourcesOperations
-from db.public_chat import PublicChatOperations
+from db.public_chat import PublicChatOperations, SessionIdentifierInUseError
 from db.tags import TagOperations
 from db.system_views import SystemViewOperations
 from db.notifications import NotificationOperations
@@ -1295,6 +1295,9 @@ class DatabaseManager:
     def get_volume_base_name(self, agent_name: str):
         return self._agent_ops.get_volume_base_name(agent_name)
 
+    def get_volume_base_pin(self, agent_name: str):
+        return self._agent_ops.get_volume_base_pin(agent_name)
+
     # #4889: who holds a name, and moving a deleted agent off it.
     def get_name_holder(self, agent_name: str):
         return self._agent_ops.get_name_holder(agent_name)
@@ -1352,6 +1355,9 @@ class DatabaseManager:
     def unshare_agent(self, agent_name: str, owner_username: str, share_with_email: str):
         return self._agent_ops.unshare_agent(agent_name, owner_username, share_with_email)
 
+    def unshare_agent_withdrawing_edges(self, agent_name: str, owner_username: str, share_with_email: str):
+        return self._agent_ops.unshare_agent_withdrawing_edges(agent_name, owner_username, share_with_email)
+
     def get_agent_shares(self, agent_name: str):
         return self._agent_ops.get_agent_shares(agent_name)
 
@@ -1370,6 +1376,10 @@ class DatabaseManager:
     def agents_shared_with_user(self, agent_names, username: str):
         # #4671: the batch form of `is_agent_shared_with_user`.
         return self._agent_ops.agents_shared_with_user(agent_names, username)
+
+    def share_pairs(self, agent_names, emails):
+        # trinity-enterprise#1623: the shares among agents × emails, one query.
+        return self._agent_ops.share_pairs(agent_names, emails)
 
     def can_user_share_agent(self, username: str, agent_name: str):
         return self._agent_ops.can_user_share_agent(username, agent_name)
@@ -1886,6 +1896,15 @@ class DatabaseManager:
     def set_default_model_if(self, agent_name: str, expected, model):
         return self._agent_ops.set_default_model_if(agent_name, expected, model)
 
+    def get_recorded_runtime(self, agent_name: str):
+        return self._agent_ops.get_recorded_runtime(agent_name)
+
+    def set_recorded_runtime(self, agent_name: str, runtime: str, model: str, *, only_if_blank: bool = False):
+        return self._agent_ops.set_recorded_runtime(agent_name, runtime, model, only_if_blank=only_if_blank)
+
+    def list_agents_without_recorded_runtime(self):
+        return self._agent_ops.list_agents_without_recorded_runtime()
+
     # =========================================================================
     # MCP API Key Management (delegated to db/mcp_keys.py)
     # =========================================================================
@@ -1893,19 +1912,20 @@ class DatabaseManager:
     def create_mcp_api_key(self, username: str, key_data: McpApiKeyCreate):
         return self._mcp_key_ops.create_mcp_api_key(username, key_data)
 
-    def create_agent_mcp_api_key(self, agent_name: str, owner_username: str, description: str = None):
-        return self._mcp_key_ops.create_agent_mcp_api_key(agent_name, owner_username, description)
+    def create_agent_mcp_api_key(self, agent_name: str, owner_username: str, description: str = None,
+                                 scope: str = "agent"):
+        return self._mcp_key_ops.create_agent_mcp_api_key(agent_name, owner_username, description, scope)
 
     def get_agent_mcp_api_key(self, agent_name: str):
         return self._mcp_key_ops.get_agent_mcp_api_key(agent_name)
 
-    def list_active_agent_key_ids(self, agent_name: str):
-        """#1854: ids of the agent's ACTIVE scope='agent' keys (rotation capture)."""
-        return self._mcp_key_ops.list_active_agent_key_ids(agent_name)
+    def list_active_agent_key_ids(self, agent_name: str, scope: str = "agent"):
+        """#1854: ids of the agent's ACTIVE keys of `scope` (rotation capture)."""
+        return self._mcp_key_ops.list_active_agent_key_ids(agent_name, scope)
 
-    def delete_superseded_agent_keys(self, agent_name: str, keep_id: str, key_ids):
-        """#1854: DELETE the named superseded scope='agent' rows (connector-safe)."""
-        return self._mcp_key_ops.delete_superseded_agent_keys(agent_name, keep_id, key_ids)
+    def delete_superseded_agent_keys(self, agent_name: str, keep_id: str, key_ids, scope: str = "agent"):
+        """#1854: DELETE the named superseded rows of `scope` (connector-safe)."""
+        return self._mcp_key_ops.delete_superseded_agent_keys(agent_name, keep_id, key_ids, scope)
 
     def find_mcp_key_by_hash(self, key_hash: str):
         """#1854: metadata-only key lookup by SHA-256 hash (probe + drift predicate)."""
@@ -1982,8 +2002,9 @@ class DatabaseManager:
     def update_schedule(self, schedule_id: str, username: str, updates: dict):
         return self._schedule_ops.update_schedule(schedule_id, username, updates)
 
-    def delete_schedule(self, schedule_id: str, username: str):
-        return self._schedule_ops.delete_schedule(schedule_id, username)
+    def delete_schedule_with_outcome(self, schedule_id: str, username: str, *, as_agent_owner: bool = False):
+        return self._schedule_ops.delete_schedule_with_outcome(
+            schedule_id, username, as_agent_owner=as_agent_owner)
 
     def purge_schedule(self, schedule_id: str):
         return self._schedule_ops.purge_schedule(schedule_id)
@@ -2034,6 +2055,10 @@ class DatabaseManager:
     def set_schedule_enabled(self, schedule_id: str, enabled: bool):
         return self._schedule_ops.set_schedule_enabled(schedule_id, enabled)
 
+    def switch_schedule(self, schedule_id: str, enabled: bool, *, actor_id=None, creator_pin=None):
+        return self._schedule_ops.switch_schedule(
+            schedule_id, enabled, actor_id=actor_id, creator_pin=creator_pin)
+
     def update_schedule_run_times(self, schedule_id: str, last_run_at=None, next_run_at=None):
         return self._schedule_ops.update_schedule_run_times(schedule_id, last_run_at, next_run_at)
 
@@ -2075,9 +2100,12 @@ class DatabaseManager:
         """The running row that set that depth, for a refusal to name (#4357)."""
         return self._schedule_ops.get_deepest_running_chain_row(agent_name)
 
-    def get_running_turn_attribution(self, agent_name: str):
-        """Who each of the agent's running turns is for (trinity-enterprise#926)."""
-        return self._schedule_ops.get_running_turn_attribution(agent_name)
+    def get_running_turn_attribution(self, agent_name: str, since: Optional[str] = None):
+        """Who each of the agent's running turns is for (trinity-enterprise#926);
+        with ``since``, also the turns that ended at or after that instant."""
+        if since is None:
+            return self._schedule_ops.get_running_turn_attribution(agent_name)
+        return self._schedule_ops.get_running_turn_attribution(agent_name, since=since)
 
     def create_schedule_execution(
         self,
@@ -2117,6 +2145,19 @@ class DatabaseManager:
     def set_execution_chat_session(self, execution_id: str, chat_session_id: str) -> bool:
         """#3380 — name the /chat thread this turn answers."""
         return self._schedule_ops.set_execution_chat_session(execution_id, chat_session_id)
+
+    def set_execution_script_run(self, execution_id: str, script_run: dict, *,
+                                 claim_terminal: bool = False,
+                                 unclaimed_only: bool = False) -> bool:
+        """#1512 — write the record of a script playbook run (JSON); with
+        ``claim_terminal`` only while no terminal stands (one-terminal claim)."""
+        return self._schedule_ops.set_execution_script_run(
+            execution_id, script_run, claim_terminal=claim_terminal,
+            unclaimed_only=unclaimed_only)
+
+    def get_execution_script_run(self, execution_id: str):
+        """#1512 — a row's script-run record, or None for a model run."""
+        return self._schedule_ops.get_execution_script_run(execution_id)
 
     def get_execution_chat_session_id(self, execution_id: str):
         """#3380 — the /chat thread a turn answers, or None."""
@@ -2182,11 +2223,14 @@ class DatabaseManager:
         return self._schedule_ops.get_execution_failure_stamp(execution_id)
 
     def get_fan_out_executions(self, agent_name: str, fan_out_id: str, limit: int = 200, *,
-                               source_user_id=None, started_by=None):
+                               source_user_id=None, started_by=None, dispatched_with=None):
         """Every execution row of one fan-out batch (#2670). `started_by`
-        (#4173) adds the legs one turn started to a narrowed read."""
+        (#4173) adds the legs one turn started to a narrowed read, and
+        `dispatched_with` (trinity-enterprise#1844) the legs one agent's key
+        dispatched."""
         return self._schedule_ops.get_fan_out_executions(
-            agent_name, fan_out_id, limit, source_user_id=source_user_id, started_by=started_by)
+            agent_name, fan_out_id, limit, source_user_id=source_user_id, started_by=started_by,
+            dispatched_with=dispatched_with)
 
     def get_all_agents_execution_stats(self, hours: int = 24):
         """Get execution statistics for all agents."""
@@ -2262,11 +2306,13 @@ class DatabaseManager:
         instance_id: str,
         sync_paths=None,
         source_branch: str = "main",
-        source_mode: bool = False
+        source_mode: bool = False,
+        via_token_provider: bool = False,
     ):
         return self._schedule_ops.create_git_config(
             agent_name, github_repo, working_branch, instance_id, sync_paths,
-            source_branch=source_branch, source_mode=source_mode
+            source_branch=source_branch, source_mode=source_mode,
+            via_token_provider=via_token_provider,
         )
 
     def get_git_config(self, agent_name: str):
@@ -2627,6 +2673,9 @@ class DatabaseManager:
         return self._skill_gate_request_ops.transition_gate_request(
             request_id, to_state, detail=detail)
 
+    def correct_gate_request_failure(self, request_id: str) -> bool:
+        return self._skill_gate_request_ops.correct_gate_request_failure(request_id)
+
     def mark_gate_request_notified(self, request_id: str) -> bool:
         return self._skill_gate_request_ops.mark_gate_request_notified(request_id)
 
@@ -2644,6 +2693,11 @@ class DatabaseManager:
 
     def list_gate_requests_dispatched_unrecorded(self, claimed_before: str, limit: int = 200):
         return self._skill_gate_request_ops.list_gate_requests_dispatched_unrecorded(claimed_before, limit)
+
+    def list_gate_requests_failed_now_succeeded(self, *, succeeded_after=None,
+                                                succeeded_before=None, limit: int = 200):
+        return self._skill_gate_request_ops.list_gate_requests_failed_now_succeeded(
+            succeeded_after=succeeded_after, succeeded_before=succeeded_before, limit=limit)
 
     def list_gate_requests_without_live_ask(self, created_before: str, limit: int = 200):
         return self._skill_gate_request_ops.list_gate_requests_without_live_ask(created_before, limit)
@@ -3301,11 +3355,16 @@ class DatabaseManager:
     # Public Chat Sessions (delegated to db/public_chat.py) - Phase 12.2.5
     # =========================================================================
 
-    def get_or_create_public_chat_session(self, link_id: str, session_identifier: str, identifier_type: str):
-        return self._public_chat_ops.get_or_create_session(link_id, session_identifier, identifier_type)
+    def get_or_create_public_chat_session(
+        self, link_id: str, session_identifier: str, identifier_type: str,
+        reclaim_identifier: bool = False,
+    ):
+        return self._public_chat_ops.get_or_create_session(
+            link_id, session_identifier, identifier_type, reclaim_identifier=reclaim_identifier
+        )
 
-    def get_public_chat_session_by_identifier(self, link_id: str, session_identifier: str):
-        return self._public_chat_ops.get_session_by_identifier(link_id, session_identifier)
+    def get_public_chat_session_by_identifier(self, link_id: str, session_identifier: str, identifier_type: str):
+        return self._public_chat_ops.get_session_by_identifier(link_id, session_identifier, identifier_type)
 
     def get_public_chat_session(self, session_id: str):
         return self._public_chat_ops.get_session(session_id)
@@ -4130,6 +4189,9 @@ class DatabaseManager:
     def get_whatsapp_verified_email(self, binding_id, wa_user_phone):
         return self._whatsapp_channel_ops.get_verified_email(binding_id, wa_user_phone)
 
+    def get_whatsapp_verified_link(self, binding_id, wa_user_phone):
+        return self._whatsapp_channel_ops.get_verified_link(binding_id, wa_user_phone)
+
     def set_whatsapp_verified_email(self, binding_id, wa_user_phone, email):
         return self._whatsapp_channel_ops.set_verified_email(binding_id, wa_user_phone, email)
 
@@ -4224,6 +4286,9 @@ class DatabaseManager:
 
     def list_agent_delegation_history(self, agent_name, limit=10):
         return self._nevermined_delegation_ops.list_delegation_history(agent_name, limit)
+
+    def agent_delegation_bound_elsewhere(self, delegation_id, agent_name):
+        return self._nevermined_delegation_ops.delegation_bound_elsewhere(delegation_id, agent_name)
 
     def insert_agent_delegation(self, agent_name, delegation_id, payment_method_id, provider,
                                 environment, api_key_injected, created_by):

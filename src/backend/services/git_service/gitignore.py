@@ -90,7 +90,9 @@ _TRINITY_AUTHORED_PATHS: Tuple[str, ...] = (
 # committing a deletion. The marker and the key list are passed as argv so the
 # programs need no string literals: the whole constant is spliced into
 # `bash -c "cd <dir> && <cmd>"` and docker-py `shlex.split`s it, so it must
-# carry no double quotes, `$`, backslash or backtick. `_CREDENTIAL_SETTINGS_KEYS`
+# carry no double quotes, `$`, backslash or backtick. `-I`: both run in the
+# agent's git folder and import nothing from it (trinity-enterprise#1684).
+# `_CREDENTIAL_SETTINGS_KEYS`
 # below must equal the agent server's tuple of the same name (parity-tested in
 # test_ent708_settings_json_guard.py).
 _CREDENTIAL_SETTINGS_KEYS: Tuple[str, ...] = (
@@ -106,12 +108,12 @@ _SETTINGS_PARSE = (
     "h=isinstance(d,dict) and a[1] in json.dumps(d.get(a[2]));"
 )
 _SETTINGS_CHECK = (
-    "python3 -c '" + _SETTINGS_PARSE
+    "python3 -I -c '" + _SETTINGS_PARSE
     + "sys.exit(int(not isinstance(d,dict) or h or any(d.get(k) for k in a[3:])))' "
     "/opt/trinity/ hooks " + " ".join(_CREDENTIAL_SETTINGS_KEYS) + " 2>/dev/null"
 )
 _SETTINGS_HEAL_CHECK = (
-    "python3 -c '" + _SETTINGS_PARSE + "sys.exit(int(not h))' "
+    "python3 -I -c '" + _SETTINGS_PARSE + "sys.exit(int(not h))' "
     "/opt/trinity/ hooks 2>/dev/null"
 )
 CONTAINER_ONLY_SETTINGS_GUARD = (
