@@ -20,7 +20,7 @@ On a self-installed instance the app makes one config read, is told `offered: fa
 
 ## Track points
 
-`track()` calls sit at the point an action succeeded, e.g. `stores/agents.js` (`agent_created`, page create), `stores/assistant.js` (`agent_created` with `source: 'assistant'` and `created_count` when the panel reads back a finished build, counted once per card; `subscription_page_opened` with `from`, the route name), `HelpChatWidget.vue` (`help_opened` with `tab`), `stores/workflows.js`, `stores/clientPortal.js` (the operator's own Workspace only).
+`track()` calls sit at the point an action succeeded, e.g. `stores/agents.js` (`agent_created`, page create), `stores/assistant.js` (`agent_created` with `source: 'assistant'` and `created_count` when the panel reads back a finished build, counted once per card; `subscription_page_opened` with `from`, the route name), `HelpChatWidget.vue` (`help_opened` with `tab`, one of `HELP_TABS`; any other value is sent as `other`), `stores/workflows.js`, `stores/clientPortal.js` (the operator's own Workspace only).
 
 ## Guards
 
@@ -28,6 +28,6 @@ On a self-installed instance the app makes one config read, is told `offered: fa
 |---|---|
 | `tests/unit/test_ent1872_no_vendor_host.py` | No tracked file names a vendor host or holds a project key; the served CSP and compose files name no vendor. |
 | `src/frontend/tests/unit/productAnalyticsMasking.spec.js` | The real pinned SDK records a page seeded with sentinel strings; every outgoing body is decoded and no sentinel is found, and a full snapshot was captured. |
-| `src/frontend/tests/unit/analyticsBlock.spec.js` | The sensitive containers carry `data-analytics-block`. |
+| `src/frontend/tests/unit/analyticsBlock.spec.js` | The sensitive containers carry `data-analytics-block`, including the operator Workspace's message list, room transcript, file preview, credential field and inbox reading pane. |
 | `src/frontend/tests/unit/analyticsEvents.spec.js` | Unlisted events and properties are dropped. |
 | `src/frontend/tests/unit/productAnalytics*.spec.js` | Inert when off, stop on off/sign-out, the track points fire on success with no names. |
