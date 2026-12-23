@@ -148,10 +148,11 @@ def test_a_schedule_rated_below_the_owner_is_refused_by_name(runtime, monkeypatc
 
 @pytest.mark.parametrize("entry", ENTRY_POINTS)
 @pytest.mark.parametrize("tier,kind", [("owner", None), ("owner", "member"), ("owner", "delegated"),
-                                       ("share", "visitor")])
+                                       ("owner", "seat"), ("share", "visitor")])
 def test_a_turn_the_platform_allows_reaches_the_cli(runtime, monkeypatch, entry, tier, kind):
-    """The owner's turn, an owner-by-rule turn (a member, a delegated turn), and a
-    channel visitor while the owner leaves `visitor_shell` on."""
+    """The owner's turn, an owner-by-rule turn (a member, a delegated turn, a
+    seated person's, trinity-enterprise#1621), and a channel visitor while the
+    owner leaves `visitor_shell` on."""
     _platform_says(monkeypatch, tier, True, kind)
     # The runtime maps whatever the spawn raises at its boundary; what matters
     # is that the turn got as far as the spawn.
