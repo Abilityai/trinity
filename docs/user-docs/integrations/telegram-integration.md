@@ -164,7 +164,7 @@ When an agent asks for approval and the approval is put to you as its primary, i
 
 The bot confirms what was recorded, and you get an email with the approval's title and your answer. The approval's card shows that it was answered via Telegram.
 
-Writing "yes" or "I approve" to the agent is an ordinary message, not an answer. The code works only for you and only for the text you were shown.
+Writing "yes" or "I approve" to the agent is an ordinary message, not an answer: nothing is recorded. Trinity instructs the agent not to act on such words while the approval waits, but that is guidance to the model, not a hold. The code works only for you and only for the text you were shown.
 
 The door trusts the person who holds the bot's credentials as it trusts the agent's owner, so it answers only an agent's own approvals and never a gate.
 

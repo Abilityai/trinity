@@ -118,7 +118,7 @@ There are three ways to say yes to an agent, and each runs something different:
 
 | Kind | What it is | What a yes runs |
 |---|---|---|
-| A yes in chat | You tell the agent to go on in your own conversation | Your own turn goes on. Nothing is recorded as an approval; use it only for what can be undone |
+| A yes in chat | You tell the agent to go on in your own conversation | Your own turn goes on. Nothing is recorded as an approval; use it only for what can be undone. When an approval request already waits for the action, answer the request instead: Trinity instructs the agent not to act on words in chat then, but that is guidance to the model, not a hold |
 | An approval request | The agent asks and shows a proposed action. It is advisory: the agent holds the action back, Trinity does not | The first option runs that action once, when the person who answers may decide it and has the access: the owner, an admin, or the primary or approver it was addressed to ([who may answer](#asks-addressed-to-a-workspace-user)). Any other answer goes back to the agent. Use it for decisions that can be undone |
 | A gated skill | The owner or an admin marked the skill; Trinity holds every request that names it | Approve runs the held request once, exactly as shown. Use a gate for money, production and anything sent out |
 
