@@ -347,8 +347,8 @@ def gate(monkeypatch):
     passed = []
     real = turn_scope.require_owner_tier
 
-    async def checked(runtime, execution_id):
-        await real(runtime, execution_id)
+    async def checked(runtime, execution_id, **kwargs):
+        await real(runtime, execution_id, **kwargs)
         passed.append((runtime, execution_id))
         raise _PastTheCheck()
     monkeypatch.setattr(turn_scope, "require_owner_tier", checked)
