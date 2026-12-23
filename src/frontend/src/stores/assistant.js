@@ -336,7 +336,7 @@ function usageWords(a) {
  * trinity-enterprise#1876: the plans an instance can be on, by the name a person reads.
  * Any other value (no plan, a retired one, one this build does not know) is no plan.
  */
-const PLAN_NAMES = Object.freeze({ start: 'Start', grow: 'Grow' })
+const PLAN_NAMES = Object.freeze({ start: 'Start', grow: 'Grow', scale: 'Scale' })
 function planName(plan) {
   return typeof plan === 'string' && Object.hasOwn(PLAN_NAMES, plan) ? PLAN_NAMES[plan] : ''
 }
@@ -428,11 +428,11 @@ export const useAssistantStore = defineStore('assistant', {
     available: (state) => !state.absent && Boolean(state.status?.available),
     /** ent#1320: `{ reason, message }` when the instance has the assistant off; else null. */
     off: (state) => offOf(state),
-    // trinity-enterprise#1876: on Start or Grow; anything else is no plan.
+    // trinity-enterprise#1876: on Start, Grow or Scale; anything else is no plan.
     subscribed: (state) => Boolean(planName(state.status?.plan)),
-    /** The plan's name ("Start", "Grow"), or '' when the instance is on none. */
+    /** The plan's name ("Start", "Grow", "Scale"), or '' when the instance is on none. */
     planName: (state) => planName(state.status?.plan),
-    /** ent#1876: the plan the status offers to subscribe to (`start` / `grow`), or '' when it names none. */
+    /** ent#1876: the plan the status offers to subscribe to (`start` / `grow` / `scale`), or '' when it names none. */
     offeredPlan: (state) => (planName(state.status?.plan_offered) ? state.status.plan_offered : ''),
     offeredPlanName: (state) => planName(state.status?.plan_offered),
     // trinity-enterprise#1663: subscribing is offered only when Trinity says so

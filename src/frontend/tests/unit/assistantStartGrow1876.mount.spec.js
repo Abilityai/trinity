@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
- * trinity-enterprise#1876 (instance half): the panel knows the two plans an
- * instance can be on, `start` and `grow`. On either it is subscribed, its header
+ * trinity-enterprise#1876 (instance half): the panel knows the plans an
+ * instance can be on, `start`, `grow` and a third, `scale`. On any of them it is subscribed, its header
  * names the plan and never the retired one nor a trial, and with no credits in
  * the allowance it is never called "Free". An instance with no plan shows the
  * notice the status sends. Subscribing is offered only for a plan the status
@@ -45,7 +45,7 @@ vi.mock('@/stores/agents', () => ({ useAgentsStore: () => ({ fetchAgents: async 
 import AssistantWidget from '@/components/assistant/AssistantWidget.vue'
 import { useAssistantStore } from '@/stores/assistant'
 
-describe('Start and Grow, and no plan (ent#1876)', () => {
+describe('Start, Grow and Scale, and no plan (ent#1876)', () => {
   let wrapper
 
   const show = async (plan, allowance, more = {}) => {
@@ -74,7 +74,7 @@ describe('Start and Grow, and no plan (ent#1876)', () => {
 
   afterEach(() => wrapper.unmount())
 
-  describe.each([['start', 'Start'], ['grow', 'Grow']])('on %s', (plan, name) => {
+  describe.each([['start', 'Start'], ['grow', 'Grow'], ['scale', 'Scale']])('on %s', (plan, name) => {
     it('is subscribed, and the header names the plan', async () => {
       await show(plan, { ...MESSAGES, credits: credits() })
       expect(useAssistantStore().subscribed).toBe(true)
@@ -157,7 +157,7 @@ describe('Start and Grow, and no plan (ent#1876)', () => {
       expect(useAssistantStore().subscribing).toBe(false)
     })
 
-    it.each([['start', 'Start'], ['grow', 'Grow']])('a named plan (%s) is offered by name and sent with the start', async (offered, name) => {
+    it.each([['start', 'Start'], ['grow', 'Grow'], ['scale', 'Scale']])('a named plan (%s) is offered by name and sent with the start', async (offered, name) => {
       await show('free', { ...MESSAGES }, { subscribing: true, plan_offered: offered })
       const store = useAssistantStore()
       expect(store.subscribing).toBe(true)
@@ -172,13 +172,13 @@ describe('Start and Grow, and no plan (ent#1876)', () => {
       expect(start.body).toEqual({ plan: offered })
     })
 
-    it('the by-code confirm sends the named plan too', async () => {
-      await show('free', { ...MESSAGES }, { subscribing: true, plan_offered: 'grow' })
+    it.each(['grow', 'scale'])('the by-code confirm sends the named plan (%s) too', async (offered) => {
+      await show('free', { ...MESSAGES }, { subscribing: true, plan_offered: offered })
       const store = useAssistantStore()
       store.account = { ...store.account, step: 'sub-code', ticked: true, subTerms: { version: 's1' } }
       await store.confirmSubscription('123456', { path: '/' })
       const confirm = posted.find((p) => p.url === '/api/enterprise/assistant/subscription/confirm')
-      expect(confirm.body).toEqual({ code: '123456', accept: true, version: 's1', plan: 'grow' })
+      expect(confirm.body).toEqual({ code: '123456', accept: true, version: 's1', plan: offered })
     })
   })
 })
