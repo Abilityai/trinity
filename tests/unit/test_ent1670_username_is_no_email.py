@@ -183,6 +183,21 @@ class TestTheRecordedPerson:
         assert M._person_email(9) == "bob@example.com"
         assert M._rated_as_the_addressee(object(), "bob@example.com") is True
 
+    def test_it_opens_no_a2a_door_named_for_that_address(self, monkeypatch):
+        import routers.a2a as a2a
+        from fastapi import HTTPException
+        monkeypatch.setattr(a2a, "db", SimpleNamespace(
+            get_a2a_exposed=lambda n: True, can_user_access_agent=lambda u, n: True))
+        monkeypatch.setattr(a2a, "agent_may_reach", lambda u, n: True)
+        monkeypatch.setattr(a2a.a2a_gate, "check_inbound_allowed",
+                            lambda n, who: who in ("bob@example.com", "ci-bot"))
+        with pytest.raises(HTTPException) as exc:
+            a2a._authorize_inbound(SimpleNamespace(id=9, username="bob@example.com", email=None), "a")
+        assert exc.value.status_code == 403
+        for user in (SimpleNamespace(id=1, username="x", email="bob@example.com"),
+                     SimpleNamespace(id=2, username="ci-bot", email=None)):
+            a2a._authorize_inbound(user, "a")
+
     def test_no_writer_falls_back_to_the_username(self):
         """Every `source_user_email=` (and the names that feed one) goes through
         the helper; a bare `email or username` there is the defect."""
