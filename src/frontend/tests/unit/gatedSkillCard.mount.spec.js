@@ -139,6 +139,16 @@ describe('the card itself', () => {
     expect(tid(w, 'gate-card-input').find('img').exists()).toBe(false)
   })
 
+  it('ent#1630: says who stands in for an empty primary seat, or that nobody can answer', () => {
+    const waits = (waiting_on, seat, to_role = 'primary') => tid(card({
+      to_role, gate: gate({ can_decide: false, waiting_on }),
+      addressed: { can_decide: false, waiting_on, waiting_on_seat: seat } }), 'gate-card-waiting-on').text()
+    expect(waits(['Dana Reyes'], 'approver')).toBe('Dana Reyes (an approver, until a primary person is assigned)')
+    expect(waits(['Dana Reyes'], 'owner')).toBe("Dana Reyes (the agent's owner, until a primary person is assigned)")
+    expect(waits([], 'owner')).toBe('nobody, until a primary person is assigned')
+    expect(waits([], undefined)).toBe('nobody, until a primary person is assigned')
+  })
+
   it('says who it is waiting on only to someone who cannot decide it', () => {
     expect(tid(card(), 'gate-card-waiting-on').exists()).toBe(false)
     const w = card({ gate: gate({ can_decide: false, waiting_on: ['Dana Reyes', 'sam@example.com'] }) })

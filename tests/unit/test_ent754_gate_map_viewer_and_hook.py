@@ -173,7 +173,7 @@ def test_oss_lists_primary_only_and_the_owner_fills_it(env):
 
     assert body["approver_kinds"] == ["primary"]
     assert _kinds(body) == {"primary": {"kind": "primary", "reachable": True, "viewer_fills": True,
-                                        "label": None, "role_id": None, "unreachable": None}}
+                                        "label": None, "role_id": None, "unreachable": None, "stood_in": None}}
 
 
 def test_the_compare_is_casefolded_like_enforce(env):
@@ -198,7 +198,7 @@ def test_an_owner_without_an_email_reaches_nobody(env):
     k = _kinds(_get(env, OWNER))["primary"]
 
     assert k == {"kind": "primary", "reachable": False, "viewer_fills": False,
-                 "label": None, "role_id": None, "unreachable": "unfilled"}
+                 "label": None, "role_id": None, "unreachable": "unfilled", "stood_in": None}
 
 
 def test_an_agent_key_never_fills_a_kind_even_for_its_owners_address(env):
@@ -216,9 +216,9 @@ def test_enterprise_lists_both_kinds_with_their_own_reach(env):
     assert body["approver_kinds"] == ["primary", "approver"]
     assert _kinds(body) == {
         "primary": {"kind": "primary", "reachable": True, "viewer_fills": True,
-                    "label": None, "role_id": None, "unreachable": None},
+                    "label": None, "role_id": None, "unreachable": None, "stood_in": None},
         "approver": {"kind": "approver", "reachable": False, "viewer_fills": False,
-                     "label": None, "role_id": None, "unreachable": "unfilled"},
+                     "label": None, "role_id": None, "unreachable": "unfilled", "stood_in": None},
     }
 
 
@@ -248,9 +248,9 @@ def test_no_person_data_in_the_new_field(env):
     body = _get(env, OWNER)
 
     # trinity-enterprise#848 added `label` / `role_id` (null for a kind); #881
-    # added `unreachable`, a reason code — still no person data.
+    # added `unreachable`, a reason code; #1630 added `stood_in`, a seat — still no person data.
     assert set(body["approvers"][0]) == {"kind", "reachable", "viewer_fills", "label", "role_id",
-                                         "unreachable"}
+                                         "unreachable", "stood_in"}
     assert "example.com" not in str(body["approvers"]).lower()
 
 

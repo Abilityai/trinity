@@ -1262,12 +1262,18 @@ def readdress_role(agent_name: str, role: str, *, reason: str) -> Dict[str, int]
         # abilityai/trinity-enterprise#1630: a primary approval follows its own
         # rule, which also reads the seat it waits on now.
         seat = _decider_seat(row) if _primary_approval(row) else None
-        key = (gate, own_credential, _primary_approval(row), seat)
+        # A gate card put to the primary also leaves its requester out, so its
+        # audience is its own.
+        asker = _gate_asker(row)
+        if _primary_gate(row):
+            seat = _decider_seat(row)
+        key = (gate, own_credential, _primary_approval(row), seat, asker)
         if key not in fresh:
             try:
                 fresh[key] = (_fresh_credential_audience(agent_name) if own_credential
                               else _fresh_decider_audience(agent_name, seat) if _primary_approval(row)
-                              else _fresh_audience(agent_name, role, gate=gate))
+                              else _fresh_audience(agent_name, role, gate=gate, asker=asker,
+                                                   waits_on=seat))
             except _RuleRefused:
                 # A refused rule leaves the rows as they were, and is cached so
                 # each row does not resolve (and log) it again.
@@ -1291,7 +1297,7 @@ def readdress_role(agent_name: str, role: str, *, reason: str) -> Dict[str, int]
         # chose its audience, as a fresh raise would stamp it now — None
         # removes a stale one (the row then falls open, to the operators).
         restamp = ({oqs._WORKSPACE_DECIDER_SEAT_KEY: stamp}
-                   if _primary_approval(row) else None)
+                   if _primary_approval(row) or _primary_gate(row) else None)
         if readdress_item(row["id"], people, single, reason=reason, trigger=False,
                           platform_context=restamp):
             out["readdressed"] += 1
@@ -1337,20 +1343,26 @@ def _fresh_credential_audience(agent_name: str) -> Tuple[List[str], Optional[str
     return people, (people[0] if len(people) == 1 else None), None
 
 
-def _fresh_audience(agent_name: str, role: str, *,
-                    gate: bool) -> Tuple[List[str], Optional[str], Optional[str]]:
+def _fresh_audience(agent_name: str, role: str, *, gate: bool, asker: Optional[str] = None,
+                    waits_on: Optional[str] = None) -> Tuple[List[str], Optional[str], Optional[str]]:
     """`(people, single, stamp)` the role reaches NOW, by the rule the row's
     raiser uses. Raises `_RuleRefused` when the role refuses and the rows must
     stay as they were. Nobody filling `primary` is `([], None, None)` — the
     operators — for both. `stamp` is the decider seat a fresh agent primary
     approval would carry (`_primary_stamp`, trinity-enterprise#1629), taken
-    from the same resolution as the people."""
+    from the same resolution as the people. A gate card put to the primary
+    carries one only while somebody stands in for the empty seat; `asker` (whose
+    request it holds) and `waits_on` (its stamp now) are read for it alone
+    (abilityai/trinity-enterprise#1630)."""
     stamp: Optional[str] = None
     if gate:
         from services import role_addressing
         from services import skill_gate_service as sgs
         try:
-            people = sgs._approvers(agent_name, role)
+            if role == "primary":
+                people, stamp = sgs.waiting_audience(agent_name, asker, waits_on)
+            else:
+                people = sgs._approvers(agent_name, role)
         except sgs.SkillGateRefused as e:
             if role == "primary" and e.code == "role_unassigned":
                 people = []
@@ -1583,7 +1595,9 @@ def admin_readdress(item_id: str, *, to: str, reason: str, actor: Actor) -> Dict
             people, single, stamp = (_fresh_credential_audience(agent_name) if credential
                                      else _fresh_decider_audience(agent_name, _decider_seat(row))
                                      if _primary_approval(row)
-                                     else _fresh_audience(agent_name, row["to_role"], gate=gate))
+                                     else _fresh_audience(agent_name, row["to_role"], gate=gate,
+                                                          asker=_gate_asker(row),
+                                                          waits_on=_decider_seat(row)))
         except _RuleRefused as refusal:
             raise ReaddressRefused(
                 409, "rule_refused",
@@ -1595,6 +1609,9 @@ def admin_readdress(item_id: str, *, to: str, reason: str, actor: Actor) -> Dict
             # body names that seat — None when the row is now open.
             stamps = {oqs._WORKSPACE_DECIDER_SEAT_KEY: stamp}
             seat = stamp
+        elif _primary_gate(row):
+            stamps = {oqs._WORKSPACE_DECIDER_SEAT_KEY: stamp}
+            seat = stamp or seat
         if row.get("type") == "credential" and not single:
             raise ReaddressRefused(409, "rule_refused",
                                    "A credential ask must reach exactly one person, and its role "
@@ -1612,12 +1629,12 @@ def admin_readdress(item_id: str, *, to: str, reason: str, actor: Actor) -> Dict
             raise ReaddressRefused(409, "not_pending", "This card ended while it was being moved.")
         waiting = _resolved_people(fresh)
         now_seat = _decider_seat(fresh) or fresh.get("to_role")
-        if not waiting and _primary_approval(row):
+        if not waiting and now_seat != ADMIN_SEAT and (_primary_approval(row) or _primary_gate(row)):
             # abilityai/trinity-enterprise#1630: "waits for an instance admin"
             # would be false — nobody may answer it, or (never fenced) everybody.
             text = ("This approval waits for nobody until a primary person is assigned. "
                     "Assign one, or end it with a reason."
-                    if _primary_seated(fresh) else
+                    if _primary_seated(fresh) or _primary_gate(row) else
                     "This approval waits for the operators, and nobody else can take it: this "
                     "agent has no primary person. Assign one, or answer it.")
             raise ReaddressRefused(409, "audience_unchanged", text, waiting_on=[], seat=now_seat)
@@ -2727,6 +2744,19 @@ def _primary_approval(row: Mapping[str, Any]) -> bool:
     decider stamp belongs on (trinity-enterprise#1629)."""
     return (row.get("raised_by") == "agent" and row.get("type") == "approval"
             and row.get("to_role") == "primary")
+
+
+def _primary_gate(row: Mapping[str, Any]) -> bool:
+    """A gated-skill approval put to the primary."""
+    return _gate_approval(row) and row.get("to_role") == "primary"
+
+
+def _gate_asker(row: Mapping[str, Any]) -> Optional[str]:
+    """Whose own request a gate card put to the primary holds, or None."""
+    if not _primary_gate(row):
+        return None
+    from services import skill_gate_service as sgs
+    return sgs.asker_of(row)
 
 
 def _primary_stamp(role: str, resolution: Any) -> Optional[str]:
