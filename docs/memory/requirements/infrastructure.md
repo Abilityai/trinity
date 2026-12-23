@@ -718,20 +718,11 @@
   yields the same output. No LLM reasoning anywhere in the canary path.
 - **Phase 2 / 3 (shipped, #882)**: S-02, E-01, E-05, B-01 (Phase 2) and
   S-03, B-02, R-01 (Phase 3). E-06 shipped separately (#1472).
-- **Phase 4 (shipped, #1077)**: four pure single-table predicates over
-  `schedule_executions`, no new source types. E-03 (completed rows populated —
-  `completed_at IS NOT NULL`, `completed_at`-only predicate) and G-03 (clock
-  sanity — `started_at ≤ completed_at`, ~1s tolerance, UTC-aware parse) ride a
-  shared terminal-row collector (`_collect_terminal_rows`, windowed on
-  `started_at`, `LIMIT 5000`). E-04 (queued-row metadata integrity —
-  `queued_at NOT NULL` AND `backlog_metadata` non-NULL + JSON-parseable) and
-  G-04 (no raw credentials in `backlog_metadata` — secret-prefix regex scan)
-  ride the queued-row metadata `_collect_executions` captures, scoped strictly
-  to `status='queued'` rows (so #1449's deferred terminal-row NULL-out can't
-  false-fire). E-04/G-04 are stacked on #1450's queued-read rework and land
-  after it. **Credential safety:** E-04/G-04 violations persist to
-  `canary_violations`, so neither ever echoes the raw `backlog_metadata` — E-04
-  reports the failed-predicate reason code, G-04 the matched pattern name only.
+- **Not checked by the canary (#5266)**: E-03 (terminal row has
+  `completed_at`), E-04 (queued row has `queued_at` + JSON `backlog_metadata`)
+  and G-04 (no credentials in `backlog_metadata`) are guaranteed by the write
+  paths — see the catalog entries. G-03 (`started_at ≤ completed_at`) is not
+  checked: low value for its cost.
 - **Phase 5 (shipped, #1813)**: **H-01 collector blindness** — the harness's
   first *self*-check, and the reason the `H-` (harness health) id family exists:
   every other invariant means "the system is broken", H-01 means "the observer
@@ -779,7 +770,7 @@
   `collect_snapshot` ran, so H-01 never executed), with transition detection
   falling back to `canary:last_cycle_red` so a persistent outage chirps once
   rather than every cycle. Scoped to the roster read
-  ONLY: on a live-but-quiet fleet `terminal_rows`/`enabled_schedules`/
+  ONLY: on a live-but-quiet fleet `enabled_schedules`/
   `orphan_refs`/`terminal_exec_statuses` are all legitimately empty, so a
   general "any SQL collector reads zero" rule would false-alarm on every idle
   install. Dual-track by construction (a pure function over the `Snapshot`; it
@@ -798,7 +789,7 @@
   `tests/unit/test_1880_canary_alert_parity.py`, bidirectionally (a stale or
   typo'd id fails too). Source the name from the invariant module's own
   docstring title, **not** the catalog: a catalog title can over-claim what
-  shipped (G-03/G-04 carry an "implemented predicate deviates" note), so a
+  shipped, so a
   catalog-sourced name can confidently mislabel a live alert. The ids
   themselves agree since #2337: the catalog's `E-06` had named the
   unimplemented #129 orphan check while the registry's `E-06` was "no overdue

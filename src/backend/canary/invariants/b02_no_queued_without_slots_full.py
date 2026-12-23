@@ -228,9 +228,8 @@ def pull_pool_state(
 
 def oldest_queued_age(agent: AgentSnapshot, now: float) -> Optional[float]:
     """Seconds the agent's oldest claimable queued row has waited, or None.
-    Shared with B-08. NULL / unparseable `queued_at` is E-04's finding, and an
-    eid absent from `queued_meta` means the columns do not exist; both are
-    skipped. So is a row whose conversation already has a running turn
+    Shared with B-08. A NULL / unparseable `queued_at`, and an eid absent
+    from `queued_meta` (the column does not exist), are both skipped. So is a row whose conversation already has a running turn
     (#2843): no worker may take it yet. A future-dated value floors at age 0."""
     times = []
     for eid in agent.queued_exec_ids:
