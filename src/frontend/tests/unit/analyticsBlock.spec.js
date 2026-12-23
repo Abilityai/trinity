@@ -7,7 +7,9 @@
  * on the containers that hold private content: chat transcripts and
  * composers, the assistant panel's messages, agent output and logs, the file
  * viewer, the terminal, credential forms and lists, operator queue items,
- * report bodies and canvases.
+ * report bodies and canvases; and, in the operator's own Workspace (review
+ * #4), the conversation's message list, the room transcript, the file
+ * preview, the credential field and the inbox reading pane.
  *
  * @source-text-pin: a named-file allowlist, held equal to the tree in both
  * directions. A file that loses the attribute fails; a file dropped from the
@@ -41,6 +43,12 @@ const BLOCKED = [
   'components/file-manager/FilePreview.vue',
   'components/operator/QueueCard.vue',
   'components/operator/QueueItemDetail.vue',
+  // The operator's own Workspace (review #4): it is measured, so its content is blocked too.
+  'components/portal/PortalConversation.vue',
+  'components/portal/PortalCredentialField.vue',
+  'components/portal/PortalFilePreview.vue',
+  'components/portal/PortalInboxPane.vue',
+  'components/portal/PortalRoom.vue',
   'components/reports/ReportRenderer.vue',
   'views/ExecutionDetail.vue',
 ]
