@@ -190,6 +190,10 @@ def _format_model_name(model_id: str) -> str:
         "claude-sonnet-5-5": "Claude Sonnet 5.5",
         "claude-fable-5-2": "Claude Fable 5.2",
         "claude-haiku-5-5": "Claude Haiku 5.5",
+        # #5403: the same for the two 5.6 ids. Neither is a prefix of, or
+        # prefixed by, another mapped entry, so their place here is free.
+        "claude-opus-5-6": "Claude Opus 5.6",
+        "claude-sonnet-5-6": "Claude Sonnet 5.6",
         "claude-sonnet-4": "Claude Sonnet 4",
         "claude-opus-4": "Claude Opus 4",
         "claude-haiku-4": "Claude Haiku 4",

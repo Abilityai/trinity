@@ -104,33 +104,45 @@ class ModelEntry:
 
 # The ordered catalog. Order is preserved into the picker and the admin dropdown.
 # Model ids verified against the ``claude-api`` skill (do not state ids from
-# memory): ``claude-opus-5-5`` is the current Opus tier and ``claude-opus-5`` the
-# prior point release within it (still served, still selectable), and
-# ``claude-sonnet-5-5`` / ``claude-sonnet-5`` are the same pair one tier down;
+# memory): ``claude-opus-5-6`` is the current Opus tier, and ``claude-opus-5-5``
+# and ``claude-opus-5`` are the prior point releases within it (still served,
+# still selectable); ``claude-sonnet-5-6`` / ``claude-sonnet-5-5`` /
+# ``claude-sonnet-5`` are the same three one tier down;
 # ``claude-fable-5-2`` and ``claude-haiku-5-5`` are the current Fable and Haiku; the ``-5``
 # family and ``claude-sonnet-4-6`` are current; ``opus-4-8/4-7/4-6`` are the
 # prior Opus generation (legacy). The date-suffixed ids are kept verbatim.
 #
 # Canonical lineup (keep this comment as the bump-anchor):
 #     https://platform.claude.com/docs/en/about-claude/models/overview
-# Last synced: 2026-11-18 (#4528 — Claude Sonnet 5.5, Haiku 5.5, Fable 5.2)
+# Last synced: 2026-12-23 (#5403 — Claude Opus 5.6, Sonnet 5.6)
 MODEL_CATALOG: tuple[ModelEntry, ...] = (
     # Current generation.
     ModelEntry(
-        "claude-opus-5-5",
-        "Claude Opus 5.5",
+        "claude-opus-5-6",
+        "Claude Opus 5.6",
         "Most capable Opus (latest)",
         True,
         True,
         False,
         workspace=True,
         workspace_tier="Most capable",
+        min_claude_code="2.1.354",
+    ),
+    # The prior point releases in the SAME tier — still served and still
+    # selectable, so they keep public-channel and admin-default. Each lost only
+    # the two things that became false when the next one shipped (#2987, then
+    # #5403): the "(latest)" marker and the Workspace "Most capable" slot,
+    # which is one option, not a list (ent#403). Opus 5.5 is still the default
+    # model of a new agent (NEW_AGENT_DEFAULT_MODEL), which is a separate choice.
+    ModelEntry(
+        "claude-opus-5-5",
+        "Claude Opus 5.5",
+        "Most capable Opus (prior point release)",
+        True,
+        True,
+        False,
         min_claude_code="2.1.280",
     ),
-    # The prior point release in the SAME tier — still served and still
-    # selectable, so it keeps public-channel and admin-default. It loses only the
-    # two things that are now false: the "(latest)" marker and the Workspace
-    # "Most capable" slot, which is one option, not a list (ent#403).
     ModelEntry(
         "claude-opus-5",
         "Claude Opus 5",
@@ -166,21 +178,32 @@ MODEL_CATALOG: tuple[ModelEntry, ...] = (
         True,
         False,
     ),
+    # #5403: the current Sonnet. It takes the tier's "(latest)" marker and the
+    # Workspace "Balanced" slot (one option, not a list). It is NOT the fleet
+    # default: `recommended` stays on Sonnet 5.5 with PLATFORM_DEFAULT_MODEL_VALUE.
     ModelEntry(
-        "claude-sonnet-5-5",
-        "Claude Sonnet 5.5",
+        "claude-sonnet-5-6",
+        "Claude Sonnet 5.6",
         "Fast + smart, 1M context (latest)",
         True,
         True,
-        True,  # the recommended fleet default (PLATFORM_DEFAULT_MODEL_VALUE, #4757)
+        False,
         workspace=True,
         workspace_tier="Balanced \u2014 fast and smart",
+        min_claude_code="2.1.354",
+    ),
+    ModelEntry(
+        "claude-sonnet-5-5",
+        "Claude Sonnet 5.5",
+        "Fast + smart, 1M context (prior point release)",
+        True,
+        True,
+        True,  # the recommended fleet default (PLATFORM_DEFAULT_MODEL_VALUE, #4757)
         min_claude_code="2.1.284",
     ),
-    # The prior point release in the Sonnet tier (#4528) — the same treatment
-    # Opus 5 got in #2987: still served, still selectable, and without the two
-    # things that moved to 5.5, the "(latest)" marker and the Workspace
-    # "Balanced" slot (one option, not a list).
+    # The older point release in the Sonnet tier (#4528) — the same treatment
+    # Opus 5 got in #2987: still served, still selectable, without the
+    # "(latest)" marker and the Workspace "Balanced" slot.
     ModelEntry(
         "claude-sonnet-5",
         "Claude Sonnet 5",
