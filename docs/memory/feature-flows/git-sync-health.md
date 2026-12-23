@@ -409,6 +409,35 @@ so it reconciles (all under `_REPO_LOCK`, every child via `run_registered`):
   lacked, before the rebase) and `last_successful_push_at` (stamped on success)
   in `sync-state.json`, for the divergence-age work (trinity-enterprise#706).
 
+### 1b-2. Files taken out of Git survive the reconcile (trinity-enterprise#1845)
+
+The platform untracks files a new ignore rule covers (uploaded
+documents, stored conversations, credentials). An ignored file is one Git may overwrite: a
+rebase onto a remote that still tracks it checked the old copy out over the live
+one, then replayed the removal and deleted it, exit 0. A `git stash pop` tracked
+it again, and the next `git add -A` committed it.
+
+`agent_server/utils/untracked_guard.py::keep_untracked_files(home, *refs)` wraps
+every operation in `routers/git.py` that rewrites the working tree: the auto-sync
+rebase, `_with_stash` (both automatic integrations and the clean Pull), the Push
+with `pull_first`, `stash_reapply`, `force_reset`, and the reset to main. An AST
+test fails a new one outside it.
+
+- **What** is chosen by state: on disk, ignored, not in the index, and in a tree
+  or commit involved (target, HEAD, their merge base, the local commits).
+- **Hold**: a hard link in `.git/trinity-held-files/`, so a turn being written
+  goes on in the same file. Never in a commit; emptied when the operation ends.
+- **After**: the file is put back where it is missing or Git wrote its own copy,
+  and taken out of the index again. After a reset, which brings the old ignore
+  list back, the path also gets a line in `.git/info/exclude`; a `!rule` in
+  `.gitignore` still wins over it.
+- **Fails closed**: a file that cannot be held stops the operation before Git
+  runs. The auto-sync cycle also takes its own commit back and records `failed`,
+  naming the file.
+- **Crash**: `_reap_stale_git_litter` puts a leftover hold back at the start of
+  every cycle.
+- **Not covered**: a Git command the agent runs itself.
+
 ### 1c. Durability owner and `.claude/settings.json` (trinity-enterprise#708)
 
 **Ruling (2026-09-25): on a deployed agent the platform heartbeat owns

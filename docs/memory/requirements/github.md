@@ -1052,3 +1052,14 @@
 - **GitHub Issue**: abilityai/trinity-enterprise#1279
 
 ---
+
+### 11.23 Conversations and Untracked Files Stay on the Agent (trinity-enterprise#1845)
+- **Status**: ✅ Implemented (2026-12-23)
+- **Problem**: the agent's home is its repository. Git sync committed every conversation the Gemini CLI stores under `.gemini/tmp/`. Taking such a file out of Git could delete it: when the remote had moved, the next rebase removed the live copy.
+- **Rules**:
+  - No sync commits a conversation a runtime stores in the home: the managed defaults cover the Gemini CLI, Codex and Claude Code. Authored files (`GEMINI.md`, `.gemini/commands/`, skills) keep syncing. The Gemini CLI's login and token files join the protected floor.
+  - Conversations already committed are untracked at the next start of an auto-sync agent and at the next Push. The files stay on the agent, and the owner's notice says that earlier copies remain in the history.
+  - A file taken out of Git survives every pull, rebase and reset the platform runs, with its latest content, and is not tracked again. If it cannot be protected, the operation does not run.
+  - Every conversation path in the Files policy has an ignore rule (pinned by a test).
+- **Stated limits**: an image without the guard gets the ignore lines only; copies already pushed stay in the history; a running auto-sync agent gets the rules at its next Push or start; a Git command the agent runs itself is not guarded.
+- **Flow**: `docs/memory/feature-flows/git-sync-health.md` §1b-2
