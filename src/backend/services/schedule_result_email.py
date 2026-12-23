@@ -348,12 +348,17 @@ def has_own_address(user) -> bool:
 def delivery_answer() -> Optional[bool]:
     """Whether this instance can deliver a mail now (`email_service.can_deliver`,
     #3655): a provider of its own, or a relay that is available. The console
-    provider counts as no. None when the check itself raised. Reads settings,
-    so call it off the event loop.
+    provider counts as no. Reads settings, so call it off the event loop.
+
+    ``can_deliver`` answers its own failures: a provider config it cannot read
+    counts as yes, and a relay that cannot say whether it is available counts
+    as no relay. So a real config failure reads True here, the start is
+    offered, and the send then fails (502 ``email_not_sent``). None is only
+    an unexpected raise from the check itself.
 
     Each use picks its own side for None: offering or accepting a turn-on
-    fails closed (``_can_deliver``), while saying "no mail goes" or skipping a
-    send needs a real no (#4969), so a check that failed claims nothing."""
+    fails closed (``may_start``), while saying "no mail goes" or skipping a
+    send needs a real no (#4969), so a check that raised claims nothing."""
     from services.email_service import email_service
 
     try:
@@ -363,30 +368,19 @@ def delivery_answer() -> Optional[bool]:
         return None
 
 
-def _can_deliver() -> bool:
-    """``delivery_answer`` failing closed: a check that fails counts as no, for
-    the read's offer and for ``enable`` alike, so neither offers nor accepts
-    what it could not check."""
-    return delivery_answer() is True
-
-
 def may_start(user, answer: Optional[bool]) -> bool:
-    """``can_start`` from a ``delivery_answer`` the caller already has, so a
-    read that also needs the answer for another field asks once."""
-    return has_own_address(user) and answer is True
-
-
-def can_start(user) -> bool:
     """Whether ``user`` may try to turn result mail on for themselves on this
-    instance: they have an address, and the instance can deliver. The one rule
-    behind both the schedule read's ``can_email_results`` and ``enable``'s
-    refusals (abilityai/trinity-enterprise#1401), so the control a client shows
-    and the answer it gets cannot drift. Eligibility, not success: the send can
-    still be refused (a relay's recipient rule or daily limit).
+    instance, given a ``delivery_answer`` the caller already has: they have an
+    address, and the instance can deliver. The one rule behind both the
+    schedule read's ``can_email_results`` and ``enable``'s refusals
+    (abilityai/trinity-enterprise#1401), so the control a client shows and the
+    answer it gets cannot drift. Eligibility, not success: the send can still
+    be refused (a relay's recipient rule or daily limit).
 
-    Synchronous (it reads settings): call it off the event loop. Never raises;
-    a check that fails offers nothing (``_can_deliver``)."""
-    return bool(_own_address(user)) and _can_deliver()
+    Fails closed: an answer of None (the check raised) offers and accepts
+    nothing. Taking the answer lets a read that also needs it for another
+    field ask once."""
+    return has_own_address(user) and answer is True
 
 
 def _latest_finished(schedule_id: str):
@@ -416,14 +410,14 @@ async def enable(*, agent_name: str, schedule, user) -> dict:
     delivered is not a working channel. Raises EmailResultsRefused with the
     real reason (a relay refusal's own sentence) when it did not, and before
     sending anything when the caller has no address or this instance cannot
-    deliver (``can_start``'s rule). Stopping (``disable``) is never gated.
+    deliver (``may_start``'s rule). Stopping (``disable``) is never gated.
     """
     address = _own_address(user)
     if not address:
         raise EmailResultsRefused("no_email_address", "Your account has no email address, so there is nowhere to send it.")
     # Where no mail can reach anyone (the console provider and no relay), say
     # so instead of "a confirmation went" (abilityai/trinity-enterprise#1401).
-    if not await asyncio.to_thread(_can_deliver):
+    if not may_start(user, await asyncio.to_thread(delivery_answer)):
         raise EmailResultsRefused("email_unavailable", UNAVAILABLE)
     latest = await asyncio.to_thread(_latest_finished, schedule.id)
     try:

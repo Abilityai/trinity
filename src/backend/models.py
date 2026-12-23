@@ -4947,7 +4947,7 @@ class ScheduleResponse(BaseModel):
     email_results_error_at: Optional[str] = None
     # abilityai/trinity-enterprise#1401: whether THIS caller may try to turn
     # result mail on for themselves here: a person at the owner tier, with an
-    # address, on an instance that can deliver (`schedule_result_email.can_start`,
+    # address, on an instance that can deliver (`schedule_result_email.may_start`,
     # the rule the email-me route refuses by). An affordance, never authorization,
     # and not a promise: the send can still be refused, and the route checks
     # everything again. Never an address. Defaults False, like the other

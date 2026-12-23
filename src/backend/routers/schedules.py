@@ -294,7 +294,7 @@ class _ScheduleView:
 
         The offer is a person at the owner tier (the email-me route's own
         gates), with an address, on an instance that can deliver:
-        `schedule_result_email.can_start`'s rule, failing closed. "Cannot
+        `schedule_result_email.may_start`'s rule, failing closed. "Cannot
         deliver" needs a real no (#4969). Reads settings: call it off the
         event loop."""
         may_offer = self.owner_tier_person and schedule_result_email.has_own_address(self._user)
