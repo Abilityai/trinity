@@ -451,11 +451,11 @@ One address, `/mcp`, for every agent the person can use. Rules: requirements `mc
 
 ```
 app → POST /mcp (Bearer <sign-in token>)        server.ts authenticate
-  │  GET /api/mcp/validate                       whose token; the scope `oauth`
+  │  POST /api/mcp/validate                      whose token; the scope `oauth`
   ▼
-list_playbooks / run_playbook / ask / get_result tools/connector.ts  resolveSignedInAgent
+list_playbooks / run_playbook / ask / get_result tools/connector.ts  resolveAgent
   │  agent named      → used as it is; the backend decides
-  │  not named        → GET /api/mcp/validate?agents=1, read now, never remembered
+  │  not named        → POST /api/mcp/validate?agents=1, read now, never remembered
   │                     none → said so · one → used · several → named, to choose from
   ▼
 the four connector routes                        dependencies → mcp_sign_in_gate.enforce_routes

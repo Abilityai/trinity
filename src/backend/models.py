@@ -2677,9 +2677,12 @@ class McpExternalAccessStatus(BaseModel):
 
 class ConnectorSignIn(BaseModel):
     """Where a person this agent is shared with can sign in from an app
-    (trinity-enterprise#1753). `readable` False: it cannot be said right now."""
+    (trinity-enterprise#1753). `readable` False: it cannot be said right now.
+    `opens_browser`: a call without a key to the status's own `mcp_url` gets the
+    browser sign-in, so a setup without a key does not work there."""
     addresses: List[str] = Field(default_factory=list)
     readable: bool = True
+    opens_browser: bool = False
 
 
 class ConnectorStatus(BaseModel):

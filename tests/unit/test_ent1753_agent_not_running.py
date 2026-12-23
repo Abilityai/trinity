@@ -23,6 +23,7 @@ CODE = "X-Trinity-Error-Code"
     (SimpleNamespace(status="exited"), True, 503, "agent_starting"),
     (SimpleNamespace(status="created", attrs={}), False, 503, "agent_starting"),
     (None, False, 404, "agent_not_running"),
+    (None, True, 404, "agent_starting"),   # between remove and create
 ])
 def test_the_chat_route_names_it(world, monkeypatch, container, starting, status, code):  # noqa: F811
     from services import agent_run_state
@@ -31,14 +32,17 @@ def test_the_chat_route_names_it(world, monkeypatch, container, starting, status
     answer = world.send()
     assert (answer.status_code, answer.headers[CODE]) == (status, code)
     assert isinstance(answer.json()["detail"], str), "the body other callers read is unchanged"
-    assert ("Retry-After" in answer.headers) == (code == "agent_starting")
+    assert ("Retry-After" in answer.headers) == (status == 503 and code == "agent_starting")
     assert world.seen["admitted"] == 0
 
 
 @pytest.mark.parametrize("reason, status, starting, code", [
     ("not_running", 503, False, "agent_not_running"), ("not_running", 503, True, "agent_starting"),
-    ("not_found", 404, False, "agent_not_running"), ("unreachable", 504, False, "agent_starting"),
-    ("unreachable", 503, False, None), ("agent_error", 500, False, None)])
+    ("not_found", 404, False, "agent_not_running"), ("not_found", 404, True, "agent_starting"),
+    ("unreachable", 504, False, "agent_starting"),
+    ("unreachable", 503, False, None), ("agent_error", 500, False, "agent_error"),
+    # The agent's own 401 is not the person's sign-in.
+    ("agent_error", 401, False, "agent_error")])
 def test_the_playbook_read_names_it(monkeypatch, reason, status, starting, code):
     import asyncio
 

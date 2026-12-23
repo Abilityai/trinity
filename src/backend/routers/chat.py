@@ -257,8 +257,12 @@ async def chat_with_agent(
     check_requested_project(request, current_user, name)
     container = get_agent_container(name)
     if not container:
+        # No container either way: a stopped agent whose container is gone, or one
+        # between remove and create.
         raise HTTPException(status_code=404, detail="Agent not found",
-                            headers={ERROR_CODE_HEADER: agent_run_state.NOT_RUNNING_CODE})
+                            headers={ERROR_CODE_HEADER: (
+                                agent_run_state.STARTING_CODE if agent_run_state.is_starting(name)
+                                else agent_run_state.NOT_RUNNING_CODE)})
 
     if container.status != "running":
         # #4891: the one refusal every work-starting path answers — stopped,

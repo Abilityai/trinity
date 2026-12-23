@@ -12545,6 +12545,16 @@
       "description": "A real FastMCP server over HTTP with a stand-in backend: the four tools of a signed-in person, which agent a call without a name uses, one sentence per named refusal, and 'try again' only where nothing can have run."
     },
     {
+      "file": "../src/frontend/tests/unit/settingsClaudeAddress.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1753",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "frontend"
+      ],
+      "description": "The real Settings view: the address for Claude connectors is there for an administrator, on MCP Keys, where sign-in is part of the build, and nowhere else."
+    },
+    {
       "file": "../src/frontend/tests/unit/connectorChannelPanel.mount.spec.js",
       "feature": "abilityai/trinity-enterprise#1753",
       "added": "2026-12-23",

@@ -174,7 +174,7 @@ const messageError = ref(false)
 
 // An address that offers sign-in answers a call without a key with the browser
 // sign-in, so the no-key config for that address would never open the chat one.
-const keylessWorks = computed(() => !status.value.sign_in?.addresses?.includes(status.value.mcp_url))
+const keylessWorks = computed(() => !status.value.sign_in?.opens_browser)
 
 const notify = (text, isError = false) => {
   message.value = text

@@ -148,8 +148,9 @@ class McpSignInProvider(Protocol):
     def end_for_user(self, user_id: int) -> int:
         ...
 
-    # Optional: a module from before trinity-enterprise#1753 has no such method.
+    # Optional: a module from before trinity-enterprise#1753 has no such methods.
     # def count_for_user(self, user_id: int) -> int: ...
+    # def available(self) -> bool: ...   # False: present, but not in use here
 
 
 _provider: Optional[McpSignInProvider] = None
@@ -216,19 +217,26 @@ def offer() -> List[Address]:
     return list(by_host.values())
 
 
-def to_share() -> Optional[dict]:
+def to_share(shown: Optional[str] = None) -> Optional[dict]:
     """What an owner may hand out: the https addresses that offer sign-in now, the
     main one first. An address on this computer is for a local trial, not for
-    sharing. None without a module, where there is nothing to share or explain;
-    ``readable`` False when the module cannot say."""
+    sharing. None without a module in use, where there is nothing to share or
+    explain; ``readable`` False when it cannot be said, or when what is missing is
+    not an address. ``opens_browser``: a call without a key to ``shown`` is
+    answered with the browser sign-in, decided as at the door, by host name."""
     if _provider is None:
         return None
     try:
-        return {"addresses": [a.resource for a in offer() if a.resource.startswith("https://")],
-                "readable": True}
+        available = getattr(_provider, "available", None)
+        if available is not None and not available():
+            return None
+        offered = offer()
+        return {"addresses": [a.resource for a in offered if a.resource.startswith("https://")],
+                "readable": bool(os.getenv("INTERNAL_API_SECRET")),
+                "opens_browser": bool(shown) and offered_at(urlsplit(shown).netloc) is not None}
     except Exception:  # noqa: BLE001: the rest of the page works without this answer
         logger.exception("[mcp_sign_in_gate] the sign-in offer could not be read")
-        return {"addresses": [], "readable": False}
+        return {"addresses": [], "readable": False, "opens_browser": False}
 
 
 def offered_at(host_header: Optional[str]) -> Optional[Address]:

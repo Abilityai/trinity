@@ -21,7 +21,7 @@ const SNIPPET = { client: 'claude-code', label: 'Claude Code', content: 'claude 
 const state = (over = {}) => ({
   agent_name: 'atlas', enabled: false, has_key: false, key_prefix: null, mcp_url: MAIN,
   inline_auth_available: false, keyless_snippets: [], external_access: { enabled: true, source: 'settings' },
-  sign_in: { addresses: [MAIN], readable: true }, ...over,
+  sign_in: { addresses: [MAIN], readable: true, opens_browser: true }, ...over,
 })
 
 let server
@@ -103,7 +103,7 @@ describe('ConnectorChannelPanel', () => {
     it('says that the connector is still on, and who can use it', async () => {
       expect(await revoke()).toContain('Connector key revoked. The connector is still on: people this agent is shared with can sign in.')
     })
-    it.each([[{ sign_in: null }], [{ sign_in: { addresses: [], readable: true } }]])('without sign-in it names nobody: %j', async (over) => {
+    it.each([[{ sign_in: null }], [{ sign_in: { addresses: [], readable: true, opens_browser: false } }]])('without sign-in it names nobody: %j', async (over) => {
       const said = await revoke(over)
       expect(said).toContain('Connector key revoked. The connector is still on.')
       expect(said).not.toContain('can sign in')
@@ -118,16 +118,16 @@ describe('ConnectorChannelPanel', () => {
   describe('the email sign-in inside the chat', () => {
     const inline = { inline_auth_available: true, keyless_snippets: [SNIPPET] }
     it('is said to be replaced only where its replacement exists', async () => {
-      expect((await open({ ...inline, sign_in: { addresses: [], readable: true } })).text()).toContain(REPLACED)
+      expect((await open({ ...inline, sign_in: { addresses: [], readable: true, opens_browser: false } })).text()).toContain(REPLACED)
       const core = await open({ ...inline, sign_in: null })
       expect(core.text()).not.toContain(REPLACED)
       expect(button(core, 'Show setup')).toBeDefined()
     })
     it('has no setup to copy for an address that offers sign-in: it would open the browser instead', async () => {
-      const w = await open(inline)
+      const w = await open({ ...inline, mcp_url: 'http://trinity.example.com:8080/mcp' })
       expect(w.text()).toContain(REPLACED)
       expect(button(w, 'Show setup')).toBeUndefined()
-      const other = await open({ ...inline, mcp_url: 'http://10.0.0.5:8080/mcp' })
+      const other = await open({ ...inline, sign_in: { addresses: [MAIN], readable: true, opens_browser: false } })
       expect(button(other, 'Show setup')).toBeDefined()
     })
     it('is absent when it is off', async () => {

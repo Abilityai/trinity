@@ -144,11 +144,13 @@ async def fetch_live_playbooks(agent_name: str) -> List[dict]:
         detail = {"not_running": "Agent is not running.",
                   "agent_error": f"Agent error: {e.agent_text}"}.get(e.reason, e.detail)
         code = None
-        if e.reason == "not_running":
+        if e.reason in ("not_running", "not_found"):
+            # Between remove and create an agent has no container either.
             code = (agent_run_state.STARTING_CODE if agent_run_state.is_starting(agent_name)
                     else agent_run_state.NOT_RUNNING_CODE)
-        elif e.reason == "not_found":
-            code = agent_run_state.NOT_RUNNING_CODE
+        elif e.reason == "agent_error":
+            # Named, so the agent's own 401 is not read as the caller's.
+            code = "agent_error"
         elif e.reason == "unreachable" and e.status_code == 504:
             code = agent_run_state.STARTING_CODE
         raise HTTPException(status_code=e.status_code, detail=detail,

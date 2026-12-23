@@ -413,9 +413,10 @@ export function readHeader(value: string | string[] | undefined): string | undef
   return value;
 }
 
-/** What a client says about itself, cut to one harmless word for a log line. */
+/** What a client says about itself, cut to one harmless word for a log line:
+ *  no line break, and no address of a person. */
 export function oneWord(value: unknown): string {
-  return (typeof value === "string" && /^[\w.+/@-]{1,60}/.exec(value)?.[0]) || "unknown";
+  return (typeof value === "string" && /^[\w.+/-]{1,60}/.exec(value)?.[0]) || "unknown";
 }
 
 /** The longest an unanswered credential check may hold a request. */

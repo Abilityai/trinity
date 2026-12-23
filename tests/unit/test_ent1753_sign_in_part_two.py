@@ -133,13 +133,31 @@ def test_the_addresses_to_share_are_the_https_ones(world):  # noqa: F811
     from services.mcp_sign_in_gate import Address
     second = "https://tunnel.example.com/mcp"
     world.module.addresses = [Address("http://localhost:8080/mcp"), Address(RESOURCE), Address(second)]
-    assert world.gate.to_share() == {"addresses": [RESOURCE, second], "readable": True}
+    assert world.gate.to_share() == {"addresses": [RESOURCE, second], "readable": True, "opens_browser": False}
     world.module.addresses = []
-    assert world.gate.to_share() == {"addresses": [], "readable": True}
+    assert world.gate.to_share() == {"addresses": [], "readable": True, "opens_browser": False}
     world.module.addresses = OSError("away")
-    assert world.gate.to_share() == {"addresses": [], "readable": False}
+    assert world.gate.to_share() == {"addresses": [], "readable": False, "opens_browser": False}
     world.gate.clear_provider()
     assert world.gate.to_share() is None, "nothing to share, and nothing to explain"
+
+
+@pytest.mark.parametrize("url, opens", [
+    (RESOURCE, True), ("http://trinity.example.com:8080/mcp", True), ("https://TRINITY.example.com:443/mcp", True),
+    ("http://localhost:8080/mcp", True), ("https://other.example.com/mcp", False), (None, False)])
+def test_whether_the_shown_address_opens_the_browser_is_decided_as_at_the_door(world, url, opens):  # noqa: F811
+    """By host name, as a call there is; not by comparing two spellings."""
+    from services.mcp_sign_in_gate import Address
+    world.module.addresses = [Address(RESOURCE), Address("http://localhost:8080/mcp")]
+    assert world.gate.to_share(url)["opens_browser"] is opens
+
+
+def test_a_missing_address_is_not_blamed_for_another_reason(world, monkeypatch):  # noqa: F811
+    monkeypatch.delenv("INTERNAL_API_SECRET")
+    assert world.gate.to_share()["readable"] is False, "the address is right; the server's secret is missing"
+    monkeypatch.setenv("INTERNAL_API_SECRET", "x")
+    world.module.available = lambda: False
+    assert world.gate.to_share() is None, "a module that is not in use has nothing to share or explain"
 
 
 def test_the_panels_status_carries_it(world, monkeypatch):  # noqa: F811
@@ -148,7 +166,7 @@ def test_the_panels_status_carries_it(world, monkeypatch):  # noqa: F811
     monkeypatch.setattr(world.db, "get_connector_key_prefix", lambda _a: None)
     monkeypatch.setattr(connector, "resolve_mcp_url", lambda _r: RESOURCE)
     status = connector._status(AGENT, None)
-    assert status.sign_in.model_dump() == {"addresses": [RESOURCE], "readable": True} and status.enabled is False
+    assert status.sign_in.model_dump() == {"addresses": [RESOURCE], "readable": True, "opens_browser": True} and status.enabled is False
     world.gate.clear_provider()
     assert connector._status(AGENT, None).sign_in is None
 
@@ -204,6 +222,36 @@ def test_a_race_lost_on_the_username_is_the_same_lost_race(tmp_path, monkeypatch
     # The winner writes on its own connection, so ours must not hold the file.
     account = EmailAuthOperations(ops).get_or_create_email_user("new@example.com")
     assert account["id"] == winner[0]["id"]
+
+
+def test_the_plain_account_is_role_user_and_says_who_made_it(tmp_path, monkeypatch):
+    """For a page open to the internet: the allow list's role is not read, and
+    only the call that made the account says so."""
+    monkeypatch.setenv("TRINITY_DB_PATH", str(tmp_path / "plain.db"))
+    import db.connection as connection
+    monkeypatch.setattr(connection, "DB_PATH", str(tmp_path / "plain.db"))
+    from db.engine import get_engine
+    from db.tables import email_whitelist, metadata, users
+    metadata.create_all(get_engine(), tables=[users, email_whitelist])
+    from db.email_auth import EmailAuthOperations
+    from db.users import UserOperations
+    from db.users import EmailInUseError
+    users_db = UserOperations()
+    ops = EmailAuthOperations(users_db)
+    monkeypatch.setattr(ops, "get_whitelist_default_role", lambda _email: "admin")
+    account, made = ops.get_or_make_plain_email_user("new@example.com")
+    assert (account["role"], made) == ("user", True)
+    assert ops.get_or_make_plain_email_user("new@example.com") == (account, False)
+
+    look = users_db.get_user_by_email
+    seen = iter([None])
+    monkeypatch.setattr(users_db, "get_user_by_email", lambda email: next(seen, look(email)))
+
+    def lost(*_):
+        raise EmailInUseError("new@example.com")
+    monkeypatch.setattr(users_db, "insert_email_user", lost)
+    again, made = ops.get_or_make_plain_email_user("new@example.com")
+    assert (again["id"], made) == (account["id"], False), "the race was lost: somebody else made it"
 
 
 def test_another_uniqueness_fault_is_still_a_fault(tmp_path, monkeypatch):

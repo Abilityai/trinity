@@ -13,7 +13,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ListRootsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
-import { createServer } from "./server.js";
+import { createServer, oneWord } from "./server.js";
 
 const SECRET = "ci-not-a-real-secret-for-sign-in";
 const TOKEN = `trinity_sit_a_${"0123456789abcdef".repeat(2)}_${"A".repeat(43)}`;
@@ -262,6 +262,12 @@ describe("the connector tools for a person signed in from an app", () => {
     }
   }
 
+  it("an agent that refuses the platform is not the person signed out", async () => {
+    over["GET /connector/playbooks"] = { status: 401, body: { detail: "Agent error" }, headers: { "X-Trinity-Error-Code": "agent_error" } };
+    await start();
+    assert.equal((await call(await connect(), "list_playbooks", {})).error, "trinity_unavailable");
+  });
+
   it("a turn the agent refused for who it is for", async () => {
     over["POST /chat"] = { status: 403, headers: { "X-Trinity-Error-Code": "turn_refused" }, body: { detail: {
       error: "turn_refused", message: "This agent isn't taking conversations from connected apps right now. Please contact its owner." } } };
@@ -307,6 +313,12 @@ describe("the connector tools for a person signed in from an app", () => {
     const raw: any = await client.callTool({ name: "list_playbooks", arguments: {} });
     assert.equal(raw.isError, true, "unchanged for a key");
     assert.equal(seen.filter((s) => s.query).length, 0);
+  });
+
+  it("a client that names itself after a person leaves no address in the log", () => {
+    assert.equal(oneWord("ana@example.com"), "ana");
+    assert.equal(oneWord("@ana"), "unknown");
+    assert.equal(oneWord("claude-code/2.1"), "claude-code/2.1");
   });
 
   it("one log line per session names the revision and the app, on one line", async () => {
