@@ -326,6 +326,8 @@ def _project(item: dict, *, viewer_email: Optional[str] = None,
         ended_at=ended_at,
         ended_by=ended_by,
         answered_by=_answered_by(item, ended_by),
+        answered_through=(item.get("answered_through")
+                          if ended_by in ("you", "someone_else") else None),
         **_own_answer(item, ended_by),
         shared=_is_shared(item),
         chat_id=chat_id if isinstance(chat_id, str) else None,
@@ -892,7 +894,8 @@ def answer_ask(item_id: str, email: str, is_platform: bool,
 async def provide_credential(item_id: str, email: str, is_platform: bool, value: str, *,
                              actor_ip: Optional[str] = None,
                              endpoint: Optional[str] = None,
-                             request_id: Optional[str] = None) -> WorkspaceAsk:
+                             request_id: Optional[str] = None,
+                             via: Optional[str] = None) -> WorkspaceAsk:
     """The secret field's sink (trinity-enterprise#1066): store ``value`` as the
     credential a `credential` ask names, then answer the ask BY NAME.
 
@@ -960,7 +963,7 @@ async def provide_credential(item_id: str, email: str, is_platform: bool, value:
     try:
         ending = ask_service.answer(
             item, response="provided", response_text=None,
-            actor=ask_service.Actor(email=email, ip=actor_ip, endpoint=endpoint),
+            actor=ask_service.Actor(email=email, ip=actor_ip, endpoint=endpoint, via=via),
             responded_by_id=None, via_credential_sink=True,
         )
     except (ask_service.AskNotFound, ask_service.AskConflict):
