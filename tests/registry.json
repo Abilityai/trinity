@@ -12786,6 +12786,41 @@
       "description": "Two runs at once on an OpenCode agent do not kill each other. The `opencode --version` availability probe (driven through a fake `opencode` on PATH, a real child process) is on the sweep allowlist while it runs and dropped after, is not spawned again once the CLI answered, is asked again after a failure, and a probe killed by SIGKILL is not reported as a missing CLI while a missing or failing CLI still is. A drain sweep that starts while a run is between Popen and its registry entry waits under the spawn guard and keeps the new run's pid. The allowlist keeps a reparented member of an in-flight run's process group and never expands the sweeper's own group. The real-binary half (two concurrent headless turns in one home, both finish, no stall retry) is in test_ent1387_opencode_real_binary.py."
     },
     {
+      "file": "unit/test_ent1621_workspace_reach.py",
+      "feature": "abilityai/trinity-enterprise#1621",
+      "added": "2026-12-18",
+      "categories": [
+        "backend",
+        "unit",
+        "security",
+        "auth"
+      ],
+      "description": "A seated person sees what their seat gives them on an agent. turn_tier_service.seat_reach_view answers from the turn's own rating: True while the person's own turn there is rated (owner, seat, them), False while they are seated and rated a shared person only because primary_reach reads false, None for the owner and an admin (also when seated), a person a member provider rates owner (switch on or off), a seat that gives no reach, a share without a seat, a seat without access, a suspended account, the built-in system agent, no seat provider, a provider that raises, an unreadable switch, an unknown person and a database that raises. The Workspace agent page carries it as works_in_full: through the real build_page for a signed-in person found by their email (case and spaces folded), None for a portal token, a key that is not a person, an unknown address and a caller that does not pass the principal; the PortalAgentPage response model keeps true, false and null; through the real portal_agent_page handler a person gets their answer and a portal token or a non-person key gets None. A Workspace session is rated by its email's account, as its turn is. Beside false, turn_runs says whether the agent takes this person's messages: true on Claude Code with its hooks, false on Gemini CLI, Codex and OpenCode and while Claude Code skips the hooks, null when unreadable."
+    },
+    {
+      "file": "../src/frontend/tests/unit/portalSeatReach1621.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1621",
+      "added": "2026-12-18",
+      "categories": [
+        "frontend",
+        "unit"
+      ],
+      "description": "The agent's Info tab in the Workspace shows Your access for a seated person. Mounts PortalAgentReach: true renders the works-in-full text word for word, false the owner-turned-it-off text word for word, null, undefined and a missing prop render nothing (no Boolean casting to the off text), and neither text names a seat kind. Shallow-mounts PortalAgentDetails over a mocked page fetch: works_in_full true, false and null reach the block as its prop, a payload without the field passes null, and the block sits under the description and above the role card. With the switch off, turn_runs picks the second sentence (runs, refused, or none when unknown)."
+    },
+    {
+      "file": "unit/test_ent1621_seat_reach_in_full.py",
+      "feature": "abilityai/trinity-enterprise#1621",
+      "added": "2026-12-18",
+      "categories": [
+        "backend",
+        "unit",
+        "security",
+        "auth",
+        "agent-server"
+      ],
+      "description": "What the agent in full gives a seated person, item by item, on every runtime, through the join: the turn-tier route's own handler builds the answer for a seated person's turn (switch on: owner, seat, shell; off: share with reason seat_reach_off) and a local HTTP server serves that JSON to each consumer. Claude Code's real turn-tier hook asks the platform and allows a command, an owner MCP tool, both MCP resource tools, reading and editing .env, writing the instructions, reading a transcript and a search of the home; with the switch off it refuses the shell and the owner's servers with the seat-reach-off codes and the owner-only files and searches with their own. Claude Code with its hooks skipped runs the seated turn through both of its entry points and refuses it with the switch off. Gemini CLI, Codex and OpenCode, both entry points each, call the real owner-tier check, which lets the seated turn through and, switched off, refuses it with the seat-reach-off words before the CLI starts. What stays the person's: the settings and credential routes are owner rows of the route-tier table, a seated person's own signed-in session is refused the owner dependencies and the owner check inside a handler without the seat being asked, and the Files routes rate them at share tier while .env is an owner-tier read. The hook cells need a Linux home path (on macOS /home resolves elsewhere and the hook never asks)."
+    },
+    {
       "file": "unit/test_ent1631_channel_approval.py",
       "feature": "trinity-enterprise#1631",
       "added": "2026-12-23",
