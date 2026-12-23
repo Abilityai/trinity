@@ -1,0 +1,49 @@
+name: In-App Report Hold and Notice
+
+# abilityai/trinity-enterprise#1729: issues that come in through the Help
+# widget's report path carry `source:in-app`. When one opens, this workflow
+#
+#   * holds it out of the backlog until a person has read it: an in-app issue
+#     with no priority label gets `status-incubating`, which the backlog,
+#     roadmap and claim queries already leave out; and
+#   * tells a maintainer about a burst the same day: the third in-app issue
+#     from one author within 24 hours is assigned to the GitHub login in the
+#     repository variable `IN_APP_REPORT_NOTIFY`, once per window. A burst
+#     with no one named there fails the run, so it is never silent.
+#
+# The rules live in `scripts/ci/in-app-report-notice.js`, which a test runs.
+#
+# `issues` runs from the DEFAULT branch, so the checkout below is that branch's
+# code, never text from the issue. The issue's title and body are never read:
+# no `run:` step, and nothing from the event is put into a script. The token
+# can read this repository's code and write issues, nothing else.
+# `tests/unit/test_ent1729_in_app_report_workflow.py` pins each of those.
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  hold-and-notice:
+    if: contains(github.event.issue.labels.*.name, 'source:in-app')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check out the workflow script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci/in-app-report-notice.js
+          sparse-checkout-cone-mode: false
+
+      - name: Hold the issue and tell a maintainer about a burst
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
+        env:
+          IN_APP_REPORT_NOTIFY: ${{ vars.IN_APP_REPORT_NOTIFY }}
+        with:
+          script: |
+            const { run } = require(`${process.env.GITHUB_WORKSPACE}/scripts/ci/in-app-report-notice.js`);
+            await run({ github, context, core, notify: (process.env.IN_APP_REPORT_NOTIFY || '').trim() });

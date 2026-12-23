@@ -45,3 +45,34 @@ export function scrub(text) {
 export function scrubLines(lines) {
   return Array.isArray(lines) ? lines.map(scrub) : [];
 }
+
+// abilityai/trinity-enterprise#1729: a report's title is published as an issue
+// title and quoted in the team email, so it leaves the browser as one plain
+// line. The intake applies the same rules again; keep the two aligned.
+//
+//   1. every control character and Unicode line or paragraph separator → space
+//   2. a markdown image or link (inline `![t](u)` / `[t](u)`, or reference
+//      `[t][r]`) → its text; repeated, so a link around an image goes too
+//   3. `<` and `>` are dropped, so no tag or autolink survives
+//   4. runs of whitespace → one space, trimmed
+//   5. leading `#` marks are dropped, so the line cannot read as a heading
+const CONTROL_OR_LINE_BREAK = /[\u0000-\u001F\u007F-\u009F\u2028\u2029]/g;
+const MD_IMAGE = /!\[([^\]]*)\]\([^)]*\)/g;
+const MD_LINK = /\[([^\]]*)\]\([^)]*\)/g;
+const MD_REF_LINK = /\[([^\]]*)\]\[[^\]]*\]/g;
+
+/**
+ * Reduce a title to one plain line. Non-strings return ''.
+ * @param {unknown} text
+ * @returns {string}
+ */
+export function plainTitle(text) {
+  if (typeof text !== 'string' || text.length === 0) return '';
+  let out = text.replace(CONTROL_OR_LINE_BREAK, ' ');
+  for (let prev = null; prev !== out;) {
+    prev = out;
+    out = out.replace(MD_IMAGE, '$1').replace(MD_LINK, '$1').replace(MD_REF_LINK, '$1');
+  }
+  out = out.replace(/[<>]/g, '').replace(/\s+/g, ' ').trim();
+  return out.replace(/^(?:#+\s*)+/, '');
+}

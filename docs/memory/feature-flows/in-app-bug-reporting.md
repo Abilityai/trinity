@@ -2,11 +2,39 @@
 
 > Users report **bugs**, submit **feature requests**, and send general
 > **feedback** from the floating **Help widget** without the deployed instance
-> holding any GitHub credentials. Bugs and feature requests are filed as
-> labelled GitHub issues in `abilityai/trinity`; **feedback is private** —
-> emailed to the Trinity team only, never made public. Every report also emails
-> the team. Reporters may optionally leave a contact email for follow-up (kept
-> private — see below).
+> holding any GitHub credentials. Every report is emailed to the Trinity team.
+> Bugs and feature requests are **held privately until a person has read
+> them**; a person then files the public issue in `abilityai/trinity` by hand
+> (see [Held until read](#held-until-read-trinity-enterprise1729)).
+> **Feedback is private** — emailed to the team only, never made public.
+> Reporters may optionally leave a contact email for follow-up (kept private —
+> see below).
+
+## Held until read (trinity-enterprise#1729)
+
+Decided: an in-app Bug or Feature report does not become a public issue until a
+person on the Trinity team has read it. The intake delivers it to the team the
+way it already delivers Feedback (the private email), and a person files the
+public issue after reading it. Nothing unread is published under the
+operator's GitHub account. The reporter is told the report went to the team and
+gets no link.
+
+What each part does. The intake lives outside this repo
+(`trinity-ops-agent/bug-intake/`); its rows are its contract with the widget,
+and the widget handles an answer with or without an issue link either way.
+
+| Part | Where | Behaviour |
+|---|---|---|
+| Title | widget (`utils/scrub.js::plainTitle`) and intake | One plain line: control characters and line breaks become spaces; a markdown image or link keeps only its text; `<` and `>` are dropped; leading `#` marks are dropped. A title left empty by this is refused on the form. |
+| Daily limits | intake | Over the limit a report is refused (HTTP 429), never stored. There is a limit per instance and per network address, and a ceiling across all instances. A refusal for the per-instance or per-address limit carries `limit` and `window_hours`, and the widget then names them ("Reports are limited to 3 reports every 24 hours"); any other refusal reads "No more reports can be sent right now". |
+| Success screen | widget | An answer with no `issue_url` means the report was held: "Sent to the Trinity team — thanks!", and "A person reads it before anything is made public". An answer that does carry an `issue_url` still shows "View the GitHub issue". |
+| Out of the backlog | `.github/workflows/in-app-report-notice.yml` | An issue opened with `source:in-app` and no `priority-*` label gets `status-incubating`, which the backlog, roadmap and `/claim` queries already leave out. A person filing a read report adds its priority, so it is not held again. |
+| A burst is told | the same workflow, and the intake's team email | The third `source:in-app` issue from one author within 24 hours is assigned to the GitHub login in the repository variable `IN_APP_REPORT_NOTIFY`, once per 24-hour window; with that variable empty the run fails, so a burst is never silent. The intake also emails the team the first time a limit refuses a report that day. |
+
+The workflow runs on `issues: opened`, which GitHub runs from the **default
+branch**, so it acts once it is on `main`. Its token reads code and writes
+issues only; it never reads an issue's title or body, and every action is
+pinned to a commit. The decisions are in `scripts/ci/in-app-report-notice.js`.
 
 ## Why a hosted intake
 
@@ -31,17 +59,17 @@ HelpChatWidget tabs: Ask · Bug · Feature · Feedback
   → client builds diagnostics + CLIENT-SIDE SCRUB (utils/scrub.js)
   → REVIEW screen (see-before-send): scrubbed preview + public/private warning
   → POST {type, title, description, email?, install_id, diagnostics} → intake Worker
-       Worker: guards → SERVER-SIDE re-scrub → soft per-install cap → dedupe (type+content)
-               bug/feature → create GitHub issue (type-bug | type-feature, + source:in-app)
-               feedback    → NO issue (private)
+       Worker: guards → SERVER-SIDE re-scrub + plain title → daily limits → dedupe (type+content)
+               bug/feature/feedback → NO issue: held for a person to read
                → email the team via Resend (reply-to = reporter email if given)
-       ← { ok, type, deduped, issue_url? }   // issue_url only for bug/feature
-  → success state (issue link for bug/feature; "sent" for feedback)
+       ← { ok, type, deduped }   // or 429 { ok:false, error, limit?, window_hours? }
+  → success state ("sent to the team" when held; an issue link when the
+    answer carries one; "sent" for feedback)
 ```
 
-`type` is `bug` (default), `feature`, or `feedback`. Bugs get `type-bug`,
-feature requests `type-feature` (both + `source:in-app`) for human triage;
-**feedback files no issue** — it is delivered only as the private team email.
+`type` is `bug` (default), `feature`, or `feedback`. None of them opens an
+issue on arrival. A person who files a read Bug or Feature report uses
+`type-bug` / `type-feature` plus `source:in-app` and a priority.
 
 ## Frontend (in this repo)
 
@@ -53,8 +81,13 @@ feature requests `type-feature` (both + `source:in-app`) for human triage;
   Form takes title, description, and an **optional contact email** (not scrubbed;
   shown in the review behind a "private — not published" note). The review stage
   is the explicit opt-in confirm (verified: no auto-submit) and renders exactly
-  what will be sent. Returned `issue_url` is link-rendered only if it matches
-  `https://github.com/` (href-injection guard). Gated by `bugReportingEnabled`.
+  what will be sent, including the title already reduced to one plain line.
+  The Bug/Feature review warning says the report *can become* a public issue.
+  Returned `issue_url` is link-rendered only if it matches
+  `https://github.com/` (href-injection guard); with none, the success screen
+  says the report went to the team. Gated by `bugReportingEnabled`.
+  Tests: `tests/unit/helpWidgetReportPath1729.mount.spec.js`,
+  `tests/unit/scrubPlainTitle1729.spec.js`.
 - `src/utils/consoleBuffer.js` — capped ring buffer (60 entries) of recent
   `console.error`/`warn` + `window.error`/`unhandledrejection`, installed in
   `src/main.js` **before app mount** so early errors are captured.
@@ -94,36 +127,36 @@ Cloudflare Worker. `GITHUB_TOKEN` is a Worker secret (least-privilege
 fine-grained PAT, `Issues: write` on `abilityai/trinity` only) — never client-exposed.
 
 Defense-in-depth: Cloudflare edge DDoS (native) + a per-IP Rate Limiting Rule;
-Worker method/`Content-Type`/256 KB body guards; KV soft per-`install_id` daily
-cap; content-hash dedupe (a flapping client gets the existing issue URL back, no
-duplicates); **second server-side scrub** (never trusts the client); optional
-Turnstile.
+Worker method/`Content-Type`/256 KB body guards; daily limits per instance, per
+network address and across all instances, refused with 429; content-hash
+dedupe (a repeat gets `deduped: true`, no second email); **second server-side
+scrub** and the plain-title rule (never trusts the client); optional Turnstile.
 
-**Report kind:** `type` selects routing — `bug` → `type-bug`, `feature` →
-`type-feature` (both `+ source:in-app`, public issue); `feedback` → **no GitHub
-issue at all**, delivered only as the private team email. Dedupe is keyed on
-`(type, scrubbed content)` (feedback stores a sentinel, not a URL).
+**Report kind:** `type` selects the email's heading; no kind opens an issue on
+arrival (see [Held until read](#held-until-read-trinity-enterprise1729)).
+Dedupe is keyed on `(type, scrubbed content)`.
 
 **Optional contact email:** rides only the private team notification (as its
 `reply-to`) and is **never** written to the public issue — the body just notes
 "a contact email was provided." It is exempt from the email-masking scrub since
 the submitter intends to share it.
 
-**Team notification (Resend):** on each NEW issue (not dedupe hits) the Worker
-fires a best-effort email via Resend (`ctx.waitUntil`, non-blocking; a failure
-never fails the report) to `NOTIFY_EMAIL_TO` from the Resend-verified
-`NOTIFY_EMAIL_FROM` (`noreply@abilityai.dev`) — type, title, scrubbed
-description, diagnostics, issue link, `reply-to` = reporter email when given.
-`RESEND_API_KEY` is a Worker secret; absent → email silently skipped.
+**Team notification (Resend):** on each new report (not dedupe hits) the
+Worker emails `NOTIFY_EMAIL_TO` from the Resend-verified `NOTIFY_EMAIL_FROM`
+(`noreply@abilityai.dev`) — type, title, scrubbed description, diagnostics,
+`reply-to` = reporter email when given. `RESEND_API_KEY` is a Worker secret.
+For a held report the email **is** the delivery, so the Worker answers success
+only once the email was accepted; a failed send answers 502 `retryable` and the
+widget asks the reporter to retry.
 
-21 unit tests (scrubber + email/issue-body builders); verified live end-to-end
+At #1116: 21 unit tests (scrubber + email/issue-body builders); verified live end-to-end
 against `abilityai/trinity` (bug + feature filing, correct labels, feedback
 files NO issue, secret scrubbing, submitter email kept out of the public body,
 dedupe, 400 guards, Resend delivery).
 
 ## Security notes (public repo)
 
-Reports land in a PUBLIC, indexed repo. Tokens (`Bearer`, `trinity_mcp_*`,
+A filed report lands in a PUBLIC, indexed repo. Tokens (`Bearer`, `trinity_mcp_*`,
 `sk-*`, `gh*_`, `xox*`, `AIza*`, `AKIA*`, JWTs), URL credentials/signed tokens,
 `key=value` secrets, emails, and RFC-1918 IPs are scrubbed **on both the client
 and the server**. The screenshot path is deferred precisely because an image

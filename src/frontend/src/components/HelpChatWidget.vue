@@ -220,7 +220,7 @@
               🔒 This feedback is sent <strong>privately</strong> to the Trinity team — it is not posted publicly. Review before sending.
             </div>
             <div v-else class="p-3 rounded-lg bg-status-warning-50 dark:bg-status-warning-900/20 border border-status-warning-200 dark:border-status-warning-800 text-xs text-status-warning-700 dark:text-status-warning-300">
-              ⚠️ This creates a <strong>public</strong> GitHub issue in <code>abilityai/trinity</code> — anyone on the internet can read it. Review everything below before sending.
+              ⚠️ A bug report or feature request can become a <strong>public</strong> GitHub issue in <code>abilityai/trinity</code>, which anyone on the internet can read. Review everything below before sending.
             </div>
 
             <div>
@@ -283,9 +283,7 @@
                 </svg>
               </div>
               <h3 class="text-sm font-medium text-gray-900 dark:text-white">
-                {{ bugDeduped
-                  ? (mode === 'feedback' ? 'Already received — thanks!' : 'Matches an existing report')
-                  : (mode === 'feedback' ? 'Thanks — feedback sent!' : (mode === 'feature' ? 'Thanks — feature request filed!' : 'Thanks — report filed!')) }}
+                {{ successHeading }}
               </h3>
               <a
                 v-if="bugResult"
@@ -296,7 +294,7 @@
               >
                 View the GitHub issue ↗
               </a>
-              <p v-else class="text-xs text-gray-500 dark:text-gray-400">{{ mode === 'feedback' ? 'Your feedback was sent to the team.' : 'Your report was filed successfully.' }}</p>
+              <p v-else class="text-xs text-gray-500 dark:text-gray-400">{{ mode === 'feedback' ? 'Your feedback was sent to the team.' : 'A person reads it before anything is made public, so there is no public link yet.' }}</p>
               <div>
                 <button @click="resetBug" class="text-xs text-gray-500 dark:text-gray-400 hover:underline">
                   Report another
@@ -318,7 +316,7 @@
 <script setup>
 import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import ChatBubble from './chat/ChatBubble.vue'
-import { scrub, scrubLines } from '@/utils/scrub'
+import { plainTitle, scrub, scrubLines } from '@/utils/scrub'
 import { getConsoleBuffer } from '@/utils/consoleBuffer'
 import { useBuildInfo } from '@/composables/useBuildInfo'
 
@@ -394,6 +392,31 @@ const messagesRef = ref(null)
 const inputRef = ref(null)
 
 const canReview = computed(() => bugTitle.value.trim() && bugDescription.value.trim())
+
+// abilityai/trinity-enterprise#1729: a Bug or Feature report that comes back
+// without an issue link was held for a person to read first, so the screen
+// says it went to the team rather than that something was filed.
+const successHeading = computed(() => {
+  if (mode.value === 'feedback') return bugDeduped.value ? 'Already received — thanks!' : 'Thanks — feedback sent!'
+  if (bugResult.value) {
+    if (bugDeduped.value) return 'Matches an existing report'
+    return mode.value === 'feature' ? 'Thanks — feature request filed!' : 'Thanks — report filed!'
+  }
+  return bugDeduped.value ? 'Already received — thanks!' : 'Sent to the Trinity team — thanks!'
+})
+
+// A refusal over the limit names the limit only when it carries whole,
+// positive numbers. Without them nothing says which limit was reached, so the
+// message does not blame this instance.
+function limitMessage(data) {
+  const ok = (n) => Number.isInteger(n) && n > 0 && n <= 10000
+  if (data && ok(data.limit) && ok(data.window_hours)) {
+    const n = data.limit
+    const h = data.window_hours
+    return `Reports are limited to ${n} report${n === 1 ? '' : 's'} every ${h} hour${h === 1 ? '' : 's'}. Please try again later.`
+  }
+  return 'No more reports can be sent right now. Please try again later.'
+}
 
 // Type-aware copy for the shared report form (bug | feature | feedback).
 const reportCopy = computed(() => {
@@ -556,10 +579,17 @@ async function reviewReport() {
     return
   }
   try { await loadBuildInfo() } catch { /* build info is best-effort */ }
+  // #1729: the title is sent as one plain line, cleaned here so the review
+  // screen shows the title exactly as it will be sent.
+  const title = plainTitle(scrub(bugTitle.value.trim())).slice(0, MAX_TITLE)
+  if (!title) {
+    bugFormError.value = 'The title needs some words, not only links, images or symbols.'
+    return
+  }
   const consoleLines = scrubLines(getConsoleBuffer(50))
   pendingPayload.value = {
     type: ['bug', 'feature', 'feedback'].includes(mode.value) ? mode.value : 'bug',
-    title: scrub(bugTitle.value.trim()).slice(0, MAX_TITLE),
+    title,
     description: scrub(bugDescription.value.trim()).slice(0, MAX_DESC),
     install_id: getInstallId(),
     // Contact email is intentionally NOT scrubbed; the server keeps it out of
@@ -594,11 +624,11 @@ async function submitReport() {
     try { data = await response.json() } catch { /* non-JSON error body */ }
 
     if (response.status === 429) {
-      bugError.value = 'You\'ve hit the report limit for this instance. Please try again later.'
+      bugError.value = limitMessage(data)
       return
     }
     if (!response.ok || !data.ok) {
-      bugError.value = (data && data.error) ? `Couldn't file the report: ${data.error}` : 'Couldn\'t file the report. Please try again.'
+      bugError.value = (data && data.error) ? `Couldn't send the report: ${data.error}` : 'Couldn\'t send the report. Please try again.'
       return
     }
     // Only trust an https github.com URL as a clickable link (guards against a
