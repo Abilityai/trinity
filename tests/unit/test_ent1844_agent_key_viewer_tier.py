@@ -636,8 +636,8 @@ def _session_of(uid, agent=TARGET):
 @pytest.fixture
 def chat_session(monkeypatch):
     monkeypatch.setattr(chat, "get_agent_container", lambda n: SimpleNamespace(status="running"))
-    monkeypatch.setattr(chat.db, "get_chat_session", lambda sid: _session_of(MATE_ID))
-    monkeypatch.setattr(chat.db, "get_chat_messages", lambda sid, limit=100: [])
+    monkeypatch.setattr(chat.db, "get_chat_session", lambda sid, **_kw: _session_of(MATE_ID))
+    monkeypatch.setattr(chat.db, "get_chat_messages", lambda sid, limit=100, **_kw: [])
     monkeypatch.setattr(chat.db, "close_chat_session", lambda sid: True)
 
 

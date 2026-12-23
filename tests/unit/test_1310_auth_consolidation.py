@@ -448,9 +448,9 @@ def _stub_chat_session(monkeypatch, mod, agent_name=_AGENT, user_id=_OWNER_ID):
     monkeypatch.setattr(mod, "get_agent_container", lambda name: object(), raising=False)
     monkeypatch.setattr(
         mod.db, "get_chat_session",
-        lambda _sid: _session_stub(agent_name, user_id), raising=False,
+        lambda _sid, **_kw: _session_stub(agent_name, user_id), raising=False,
     )
-    monkeypatch.setattr(mod.db, "get_chat_messages", lambda _sid, limit=100: [], raising=False)
+    monkeypatch.setattr(mod.db, "get_chat_messages", lambda _sid, limit=100, **_kw: [], raising=False)
     monkeypatch.setattr(mod.db, "close_chat_session", lambda _sid: True, raising=False)
 
 

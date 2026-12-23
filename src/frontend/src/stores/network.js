@@ -347,8 +347,25 @@ export const useNetworkStore = defineStore('network', () => {
     }
   }
 
-  async function fetchHistoricalCollaborations(hours = null) {
-    isLoadingHistory.value = true
+  // `quiet`: a re-read that follows a live event (trinity-enterprise#1856). It
+  // swaps the rows in place and leaves the Refresh spinner alone.
+  // What the Dashboard timeline shows: these activity types, and of the chats
+  // only the runs (an agent's call, an MCP call, a schedule, a task). A person's
+  // own chat is not a timeline run. The HTTP read and the live handler apply
+  // the same two rules, so a bar is never drawn and then dropped by the next read.
+  const TIMELINE_ACTIVITY_TYPES = [
+    'agent_collaboration', 'schedule_start', 'schedule_end', 'chat_start', 'chat_end', 'self_task'
+  ]
+  const isPlainUserChat = (activityType, triggeredBy, parallelMode) =>
+    Boolean(activityType) && activityType.startsWith('chat_') && triggeredBy === 'user' && !parallelMode
+  // The live event is a trigger and carries no `parallel_mode`. No producer sets
+  // it on a person's chat today; if one does, that bar arrives with the next read.
+  const timelineDrawsLive = (event) =>
+    TIMELINE_ACTIVITY_TYPES.includes(event.activity_type) &&
+    !isPlainUserChat(event.activity_type, event.details?.triggered_by, false)
+
+  async function fetchHistoricalCollaborations(hours = null, { quiet = false } = {}) {
+    if (!quiet) isLoadingHistory.value = true
 
     try {
       const hoursToQuery = hours || timeRangeHours.value
@@ -359,7 +376,7 @@ export const useNetworkStore = defineStore('network', () => {
 
       // Fetch ALL execution types (not just collaborations)
       const params = {
-        activity_types: 'agent_collaboration,schedule_start,schedule_end,chat_start,chat_end,self_task',
+        activity_types: TIMELINE_ACTIVITY_TYPES.join(','),
         start_time: startTime.toISOString(),
         limit: 500
       }
@@ -380,7 +397,7 @@ export const useNetworkStore = defineStore('network', () => {
 
             // Keep: agent-initiated, mcp-triggered, schedule-triggered, or manual tasks (parallel_mode)
             // Skip: regular user chat sessions (triggered_by='user' without parallel_mode)
-            if (activity.triggered_by === 'user' && !details.parallel_mode) {
+            if (isPlainUserChat(activity.activity_type, activity.triggered_by, details.parallel_mode)) {
               return false
             }
           }
@@ -442,7 +459,7 @@ export const useNetworkStore = defineStore('network', () => {
         console.error('Authentication required for historical data')
       }
     } finally {
-      isLoadingHistory.value = false
+      if (!quiet) isLoadingHistory.value = false
     }
   }
 
@@ -1038,26 +1055,69 @@ export const useNetworkStore = defineStore('network', () => {
     }
   }
 
+  // trinity-enterprise#1856: the live event is a trigger. It says which activity
+  // changed state and carries no text of the run, so the hover text, the error
+  // text and the duration are re-read over HTTP, which gives each person what
+  // their tier may read. One pending re-read covers a burst of events.
+  const TIMELINE_REREAD_DELAY_MS = 5000
+  // On a busy fleet a run ends every few seconds. After one re-read the next
+  // waits this long, so an open timeline reads at most four times a minute.
+  const TIMELINE_REREAD_MIN_GAP_MS = 15000
+  let timelineRereadTimer = null
+  let timelineRereadEndedAt = null
+  let activityEventsSeen = 0
+
+  // The timeline is on screen: the Dashboard's fallback poll runs only then.
+  const timelineIsLive = () => Boolean(activityRefreshInterval.value) && isTimelineMode.value
+
+  function scheduleTimelineReread() {
+    if (timelineRereadTimer || !timelineIsLive()) return
+    const sinceLastRead = timelineRereadEndedAt === null
+      ? TIMELINE_REREAD_MIN_GAP_MS
+      : Date.now() - timelineRereadEndedAt
+    const delay = Math.max(TIMELINE_REREAD_DELAY_MS, TIMELINE_REREAD_MIN_GAP_MS - sinceLastRead)
+    timelineRereadTimer = setTimeout(async () => {
+      timelineRereadTimer = null
+      // Leaving the timeline cancels this timer (stopActivityRefresh), so here
+      // it is on screen. PERF-269, as the poll: no read in a background tab.
+      if (document.hidden) return
+      const seenBefore = activityEventsSeen
+      await fetchHistoricalCollaborations(null, { quiet: true })
+      timelineRereadEndedAt = Date.now()
+      // The read replaces the list. An event that arrived while it was on its
+      // way may be missing from it: read once more.
+      if (activityEventsSeen !== seenBefore) scheduleTimelineReread()
+    }, delay)
+  }
+
+  function cancelTimelineReread() {
+    if (timelineRereadTimer) {
+      clearTimeout(timelineRereadTimer)
+      timelineRereadTimer = null
+    }
+  }
+
   // Handle activity status changes (completion, failure) from WebSocket
   function handleActivityStatusChange(event) {
     _updateWorkingState(event)
+    activityEventsSeen++
     // Update activity in historicalCollaborations
     const activity = historicalCollaborations.value.find(
       a => a.activity_id === event.activity_id
     )
+    // A run that ended has an answer, a duration and maybe an error to read.
+    if (event.activity_state !== 'started') scheduleTimelineReread()
 
     if (activity) {
       // Update status - this is the key fix for timeline bars not completing
       activity.status = event.activity_state
-      activity.duration_ms = event.details?.duration_ms || activity.duration_ms
-      activity.error = event.error
 
       console.log(`[Collaboration] Activity ${event.activity_id} updated to ${event.activity_state}`)
 
       // Trigger Vue reactivity
       historicalCollaborations.value = [...historicalCollaborations.value]
-    } else if (event.activity_state === 'started') {
-      // New activity started - add to list
+    } else if (event.activity_state === 'started' && timelineDrawsLive(event)) {
+      // New activity started - add to list (only what the timeline read keeps)
       const newActivity = {
         source_agent: event.agent_name,
         target_agent: event.details?.target_agent || null,
@@ -1068,7 +1128,7 @@ export const useNetworkStore = defineStore('network', () => {
         duration_ms: null,
         activity_type: event.activity_type,
         triggered_by: event.details?.triggered_by || 'system',
-        schedule_name: event.details?.schedule_name || null,
+        schedule_name: null,
         error: null
       }
 
@@ -1578,7 +1638,9 @@ export const useNetworkStore = defineStore('network', () => {
       // Only refresh if we're in timeline mode (to avoid unnecessary API calls)
       if (isTimelineMode.value) {
         console.log('[Collaboration] Activity refresh polling triggered')
-        fetchHistoricalCollaborations()
+        // A scheduled refresh: no spinner, the rows stay on screen until the
+        // answer replaces them (design-system contract, data-loading motion).
+        fetchHistoricalCollaborations(null, { quiet: true })
       }
     }, 60000) // Every 60 seconds
 
@@ -1587,6 +1649,7 @@ export const useNetworkStore = defineStore('network', () => {
 
   // Stop polling activity data
   function stopActivityRefresh() {
+    cancelTimelineReread()
     if (activityRefreshInterval.value) {
       clearInterval(activityRefreshInterval.value)
       activityRefreshInterval.value = null
