@@ -130,18 +130,29 @@ async def fetch_live_playbooks(agent_name: str) -> List[dict]:
     Shared by the owner-facing connector route and the #848 inline-auth route so
     the two surfaces can never disagree about what an agent advertises. Raises
     the same HTTP mapping both callers already relied on: 404 no container, 503
-    not running / unreachable, 504 starting up.
+    not running / unreachable, 504 starting up. An agent that is not up has a name
+    on ``X-Trinity-Error-Code`` (trinity-enterprise#1753).
     """
     # trinity-enterprise#754: the one proxy (it also refreshes the agent's
     # last-known listing); the HTTP mapping above is unchanged.
-    from services import agent_skills_listing
+    from services import agent_run_state, agent_skills_listing
+    from services.chat_execution_service import ERROR_CODE_HEADER
 
     try:
         body = await agent_skills_listing.fetch_live(agent_name)
     except agent_skills_listing.SkillsListUnavailable as e:
         detail = {"not_running": "Agent is not running.",
                   "agent_error": f"Agent error: {e.agent_text}"}.get(e.reason, e.detail)
-        raise HTTPException(status_code=e.status_code, detail=detail)
+        code = None
+        if e.reason == "not_running":
+            code = (agent_run_state.STARTING_CODE if agent_run_state.is_starting(agent_name)
+                    else agent_run_state.NOT_RUNNING_CODE)
+        elif e.reason == "not_found":
+            code = agent_run_state.NOT_RUNNING_CODE
+        elif e.reason == "unreachable" and e.status_code == 504:
+            code = agent_run_state.STARTING_CODE
+        raise HTTPException(status_code=e.status_code, detail=detail,
+                            headers={ERROR_CODE_HEADER: code} if code else None)
     if not isinstance(body, dict):
         # A body that is not a listing is the agent's failure, never "no skills".
         raise HTTPException(status_code=500, detail="Agent returned an unreadable skills listing")
@@ -248,6 +259,17 @@ def is_connector_principal(current_user) -> bool:
     that is not a non-empty string is not a connector key."""
     bound = getattr(current_user, "connector_agent", None)
     return (isinstance(bound, str) and bool(bound)) or is_sign_in_principal(current_user)
+
+
+def refuse_key_while_off(current_user, agent_name: str) -> None:
+    """403 for a connector key while its connector is off, as on the key's other
+    routes. A sign-in is refused by its own fence before any route."""
+    bound = getattr(current_user, "connector_agent", None)
+    if not (isinstance(bound, str) and bound):
+        return
+    config = db.get_connector_config(agent_name)
+    if config and not config["enabled"]:
+        raise HTTPException(status_code=403, detail="Connector is disabled for this agent")
 
 
 def refused_chat_fields(request) -> List[str]:

@@ -165,6 +165,9 @@ const SAY = {
   none:
     "There is no agent you can use yet. Ask the person who shared an agent with you to turn on its connector. " +
     "If the agent is yours, turn it on in the agent's settings.",
+  notRunning: "This agent is not running. Its owner can start it.",
+  starting: "This agent is starting. Try again in a minute.",
+  refused: "This agent can't run for you with the access you have. Ask its owner to let it work for you in full.",
   notFinished: "The run did not finish. It may have done part of the work, so check before you ask again.",
 } as const;
 
@@ -178,6 +181,9 @@ export function signInRefusal(err: unknown, starts: boolean): { error: string; m
   const { status, code } = err instanceof ApiError ? err : { status: undefined, code: undefined };
   if (code === NO_ACCESS_CODE || code === "sign_in_route_not_allowed") return { error: "no_access", message: SAY.noAccess };
   if (code === "terms_required") return { error: "terms_required", message: SAY.terms };
+  if (code === "agent_not_running") return { error: code, message: SAY.notRunning };
+  if (code === "agent_starting") return { error: code, message: SAY.starting };
+  if (code === "turn_refused") return { error: code, message: SAY.refused };
   // The token check's own 401 has no name; one with a name is somebody else's.
   if (status === 401 && code === undefined) return { error: "signed_out", message: SAY.signedOut };
   if (code === "sign_in_unavailable" || !starts) return { error: "trinity_unavailable", message: SAY.unavailable };

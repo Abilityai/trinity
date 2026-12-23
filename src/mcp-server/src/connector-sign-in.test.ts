@@ -27,6 +27,9 @@ const T23 = "You are signed out of Trinity. Reconnect to continue.";
 const T24 = "Trinity is not answering right now. Try again in a minute.";
 const N5 = 'You can use several agents. Call this tool again with "agent" set to one of them.';
 const N6 = "There is no agent you can use yet. Ask the person who shared an agent with you to turn on its connector. If the agent is yours, turn it on in the agent's settings.";
+const N7 = "This agent is not running. Its owner can start it.";
+const N7B = "This agent is starting. Try again in a minute.";
+const N8 = "This agent can't run for you with the access you have. Ask its owner to let it work for you in full.";
 const N13 = "The run did not finish. It may have done part of the work, so check before you ask again.";
 
 interface Reply { status: number; body: unknown; headers?: Record<string, string> }
@@ -245,6 +248,29 @@ describe("the connector tools for a person signed in from an app", () => {
       });
     }
   }
+
+  for (const [tool, args, route] of CALLS.slice(0, 3)) {
+    for (const [code, status, error, message] of [
+      ["agent_not_running", 503, "agent_not_running", N7], ["agent_not_running", 404, "agent_not_running", N7],
+      ["agent_starting", 503, "agent_starting", N7B],
+    ] as const) {
+      it(`${tool}: ${code} (${status}) says so, not that a run may have happened`, async () => {
+        over[route] = { status, body: { detail: "Agent is not running" }, headers: { "X-Trinity-Error-Code": code } };
+        await start();
+        assert.deepEqual(await call(await connect(), tool, args), { error, message, agent: "atlas" });
+      });
+    }
+  }
+
+  it("a turn the agent refused for who it is for", async () => {
+    over["POST /chat"] = { status: 403, headers: { "X-Trinity-Error-Code": "turn_refused" }, body: { detail: {
+      error: "turn_refused", message: "This agent isn't taking conversations from connected apps right now. Please contact its owner." } } };
+    await start();
+    const client = await connect();
+    assert.deepEqual(await call(client, "ask", { message: "x" }), { error: "turn_refused", message: N8, agent: "atlas" });
+    const key: any = await (await connect(KEY)).callTool({ name: "ask", arguments: { message: "x" } });
+    assert.match(key.content[0].text, /isn't taking conversations from connected apps/, "a key keeps its own words");
+  });
 
   it("a run that started and failed is never followed by 'try again'", async () => {
     over["POST /chat"] = { status: 503, body: { detail: { error: "network", message: "The run failed or did not finish in this call." } }, headers: { "X-Trinity-Error-Code": "network", "X-Trinity-Execution-Id": RUN } };
