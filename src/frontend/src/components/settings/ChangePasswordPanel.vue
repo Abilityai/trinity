@@ -90,11 +90,25 @@
         <router-link to="/settings?tab=mcp-keys" class="underline">Settings → MCP Keys</router-link>.
       </p>
       <p
+        v-if="done && done.apps_disconnected"
+        class="text-sm text-gray-600 dark:text-gray-300"
+        data-testid="apps-disconnected"
+      >
+        Disconnected {{ done.apps_disconnected }} app {{ done.apps_disconnected === 1 ? 'connection' : 'connections' }}.
+      </p>
+      <p
+        v-if="done && done.apps_disconnected === null"
+        class="text-sm text-status-warning-700 dark:text-status-warning-400"
+        data-testid="apps-not-disconnected"
+      >
+        Your app connections could not be ended. Ask your administrator to disconnect them.
+      </p>
+      <p
         v-if="done && done.apps_connected"
         class="text-sm text-status-warning-700 dark:text-status-warning-400"
         data-testid="apps-connected"
       >
-        {{ done.apps_connected }} app connection(s) still work. To disconnect, remove Trinity in the app or ask your administrator.
+        {{ done.apps_connected }} app {{ done.apps_connected === 1 ? 'connection still works' : 'connections still work' }}. To disconnect, remove Trinity in the app or ask your administrator.
       </p>
       <p
         v-if="done && !done.other_sessions_signed_out"

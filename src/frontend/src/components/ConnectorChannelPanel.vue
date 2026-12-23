@@ -24,7 +24,7 @@
            with a key (trinity-enterprise#1753). -->
       <div>
         <BaseToggle label="Connector on" :model-value="status.enabled" :disabled="busy" @update:model-value="setEnabled" />
-        <p :class="HELP_CLASS">Off: nobody can use this agent through its connector, signed in or with a connector key.</p>
+        <p :class="HELP_CLASS">Off: nobody can use this agent through its connector{{ canSignIn ? ', signed in or with a connector key' : '' }}.</p>
       </div>
 
       <ShareAddress :sign-in="status.sign_in" :external-access="status.external_access" />
@@ -65,8 +65,8 @@
             class="inline-flex items-center px-4 py-2 text-sm font-medium rounded-md text-white bg-action-primary-600 hover:bg-action-primary-700 disabled:opacity-50"
           >{{ busy ? 'Generating…' : 'Generate connector key' }}</button>
         </template>
-        <p :class="[HELP_CLASS, 'mt-3']">For scripts and tools that cannot sign in.</p>
-        <p :class="HELP_CLASS" data-testid="connector-key-visitor-note">
+        <p v-if="canSignIn" :class="[HELP_CLASS, 'mt-3']">For scripts and tools that cannot sign in.</p>
+        <p :class="[HELP_CLASS, { 'mt-3': !canSignIn }]" data-testid="connector-key-visitor-note">
           Whoever uses this key is a visitor: answers, and commands only while
           <strong>Channel and public visitors may run commands</strong> is on in Guardrails.
           It never acts as you. To use your own access, connect as yourself.
@@ -171,6 +171,10 @@ const freshSnippets = ref([])
 const showKeyless = ref(false)
 const message = ref('')
 const messageError = ref(false)
+
+// Without a sign-in module and without the email sign-in in the chat, a key is
+// the only way in, so signing in is not spoken of.
+const canSignIn = computed(() => !!status.value.sign_in || !!status.value.inline_auth_available)
 
 // An address that offers sign-in answers a call without a key with the browser
 // sign-in, so the no-key config for that address would never open the chat one.

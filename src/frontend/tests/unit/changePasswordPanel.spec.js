@@ -172,10 +172,30 @@ describe('ChangePasswordPanel', () => {
       expect(mount(ChangePasswordPanel).text()).toContain(BOTH)
     })
 
-    it('says how many still work', async () => {
-      const wrapper = await change(['mcp_sign_in'], { apps_connected: 2 })
+    it.each([[1, '1 app connection still works.'], [2, '2 app connections still work.']])('says how many still work: %s', async (apps_connected, words) => {
+      const wrapper = await change(['mcp_sign_in'], { apps_connected })
       expect(wrapper.get('[data-testid="apps-connected"]').text()).toBe(
-        '2 app connection(s) still work. To disconnect, remove Trinity in the app or ask your administrator.')
+        `${words} To disconnect, remove Trinity in the app or ask your administrator.`)
+    })
+
+    it.each([[1, 'Disconnected 1 app connection.'], [2, 'Disconnected 2 app connections.']])('says how many it ended: %s', async (apps_disconnected, words) => {
+      const wrapper = await change(['mcp_sign_in'], { apps_disconnected })
+      expect(wrapper.get('[data-testid="apps-disconnected"]').text()).toBe(words)
+      expect(wrapper.find('[data-testid="apps-not-disconnected"]').exists()).toBe(false)
+    })
+
+    it('says so when they could not be ended', async () => {
+      const wrapper = await change(['mcp_sign_in'], { apps_disconnected: null })
+      const note = wrapper.get('[data-testid="apps-not-disconnected"]')
+      expect(note.text()).toBe('Your app connections could not be ended. Ask your administrator to disconnect them.')
+      expect(note.classes()).toContain('text-status-warning-700')
+      expect(wrapper.find('[data-testid="apps-disconnected"]').exists()).toBe(false)
+    })
+
+    it.each([[0], [undefined]])('says nothing about ending any for %s', async (apps_disconnected) => {
+      const wrapper = await change(['mcp_sign_in'], { apps_disconnected })
+      expect(wrapper.find('[data-testid="apps-disconnected"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="apps-not-disconnected"]').exists()).toBe(false)
     })
 
     it.each([[0], [null], [undefined]])('says nothing for %s', async (apps_connected) => {

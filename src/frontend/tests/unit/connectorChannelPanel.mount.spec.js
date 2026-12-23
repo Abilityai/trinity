@@ -14,6 +14,7 @@ import ConnectorChannelPanel from '../../src/components/ConnectorChannelPanel.vu
 const U = '/api/agents/atlas/connector'
 const MAIN = 'https://trinity.example.com/mcp'
 const HELP = 'Off: nobody can use this agent through its connector, signed in or with a connector key.'
+const HELP_PLAIN = 'Off: nobody can use this agent through its connector.'
 const KEY = 'For scripts and tools that cannot sign in.'
 const REPLACED = 'Email sign-in inside the chat is being replaced by "Share this address".'
 const SNIPPET = { client: 'claude-code', label: 'Claude Code', content: 'claude mcp add x', note: '' }
@@ -46,6 +47,19 @@ describe('ConnectorChannelPanel', () => {
     vi.restoreAllMocks()
   })
   afterEach(() => wrappers.splice(0).forEach((w) => w.unmount()))
+
+  it('speaks of signing in only where a person can', async () => {
+    const none = await open({ sign_in: null })
+    expect(none.text()).toContain(HELP_PLAIN)
+    expect(none.text()).not.toContain('signed in or with a connector key')
+    expect(none.text()).not.toContain(KEY)
+    expect(has(none, 'connector-key-visitor-note'), 'who a key is stays said').toBe(true)
+    for (const over of [{}, { sign_in: { addresses: [], readable: true, opens_browser: false } }, { sign_in: null, inline_auth_available: true }]) {
+      const w = await open(over)
+      expect(w.text()).toContain(HELP)
+      expect(w.text()).toContain(KEY)
+    }
+  })
 
   it('can be switched on without a key, and off again', async () => {
     const w = await open()
