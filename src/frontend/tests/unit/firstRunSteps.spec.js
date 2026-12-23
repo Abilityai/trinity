@@ -88,10 +88,17 @@ describe('the registry', () => {
   it('names a real Settings tab (or the dashboard) as every skip destination', () => {
     // The spec's "Settings → Privacy" / "Settings → Setup" do not exist.
     for (const s of FIRST_RUN_STEPS) {
-      expect(['Settings → General', 'Settings → Integrations', 'the dashboard'], s.key).toContain(
-        s.settingsPath
-      )
+      expect(
+        ['Settings → General', 'Settings → General → Re-run setup', 'Settings → Integrations', 'the dashboard'],
+        s.key
+      ).toContain(s.settingsPath)
     }
+  })
+
+  it('sends the model step back to setup, the one door that finishes it on any source', () => {
+    // A key or address saved in Settings → Integrations does not make OpenCode
+    // the default runtime, so OpenRouter and a local model are not finished there.
+    expect(FIRST_RUN_STEPS.find((s) => s.key === 'claude').settingsPath).toBe('Settings → General → Re-run setup')
   })
 
   it('a fresh marketplace admin gets every step', () => {

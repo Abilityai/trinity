@@ -670,7 +670,9 @@ async def initialize_github_sync(
     except HTTPException:
         raise
     except GitHubError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        # The error's text is logged with the PAT masked, never answered (ent#1149).
+        logger.warning("GitHub sync initialize for %s failed: %s", agent_name, masked_traceback(e, github_pat))
+        raise HTTPException(status_code=400, detail=f"Failed to initialize GitHub sync ({github_error_words(type(e), getattr(e, 'status', None))})")
     except Exception as e:
         # The PAT is masked out of the logged traceback (utils.log_masking).
         _log_redacted_failure("GitHub sync initialize", agent_name, e, github_pat)
@@ -973,7 +975,7 @@ None - this is a one-time configuration operation
 | Repo creation failed | 400 | "Failed to create repository: {message}" | Check PAT permissions |
 | Git command failed | 400 | "Git initialization failed: {error}" | Check container logs |
 | Git verification failed | 400 | "Git initialization failed: Git initialization verification failed" | Check container state |
-| GitHubError | 400 | Exception message | Check PAT and permissions |
+| GitHubError | 400 | "Failed to initialize GitHub sync (GitHubError[, HTTP {status}] — details in backend logs)"; the error's text is logged with the PAT masked | Check PAT and permissions |
 | Unexpected failure | 500 | "Failed to initialize GitHub sync ({ExceptionClass} — details in backend logs)"; the traceback is logged with the PAT masked | Check backend logs |
 
 ---

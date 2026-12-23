@@ -346,7 +346,9 @@ async def connect_model_source(
     only if it answered and has the model; otherwise 400 `model_source_refused`
     names the field and the reason, and nothing is stored. On an instance with
     no Claude credential, new agents then default to OpenCode, which is what
-    runs on either source.
+    runs on either source. Agents that already run on OpenCode take the saved
+    model as their default and get the key or address when they are stopped
+    and started: `opencode_agents` is how many (null when Docker could not say).
     """
     assert_admin(current_user)
     try:

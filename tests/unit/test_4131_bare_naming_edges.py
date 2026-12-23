@@ -472,7 +472,7 @@ class TestRestartAndGetOverABareSystem:
         client, started = _restart_client(world, monkeypatch, rows)
         r = client.post(f"/api/systems/{SYSTEM}/restart")
         assert r.status_code == 200, r.text
-        assert r.json() == {"restarted": ["writer"], "failed": []}
+        assert r.json() == {"restarted": ["writer"], "failed": [], "runtime_assumed": []}
         assert started == ["writer"]
 
     def test_get_shows_the_bare_member_only(self, world, monkeypatch):

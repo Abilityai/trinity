@@ -73,8 +73,8 @@ The curated set (three):
 
 | id | tier | why |
 |---|---|---|
-| `claude-opus-5-5` | Most capable | the top tier (#2987) |
-| `claude-sonnet-5-5` | Balanced — fast and smart | the everyday choice (#4528) |
+| `claude-opus-5-6` | Most capable | the top tier (#5403) |
+| `claude-sonnet-5-6` | Balanced — fast and smart | the everyday choice (#5403) |
 | `claude-haiku-5-5` | Fastest | the cheap/quick tier (#4528) |
 
 `claude-fable-5` is out: its `note` also reads "Most capable", and Opus-vs-Fable is an
@@ -119,7 +119,7 @@ construction.
                          "source": "agent" } }      // "agent" | "platform"
   ],
   "model_options": [                                 // INSTANCE-level, not per card
-    { "id": "claude-opus-5-5", "tier": "Most capable", "label": "Claude Opus 5.5" }
+    { "id": "claude-opus-5-6", "tier": "Most capable", "label": "Claude Opus 5.6" }
   ]
 }
 ```

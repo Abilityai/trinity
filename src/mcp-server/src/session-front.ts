@@ -46,7 +46,7 @@ import {
   randomBytes,
   timingSafeEqual,
 } from "node:crypto";
-import { classifyPeer, REASON_UNREACHABLE, refusalFor, type ExternalAccessSource, type PeerClass, type SignInSource, type Verdict } from "./external-access.js";
+import { classifyPeer, edgeHeader, REASON_UNREACHABLE, refusalFor, type ExternalAccessSource, type PeerClass, type SignInSource, type Verdict } from "./external-access.js";
 import { BACKEND_SILENT, parseSignInToken } from "./sign-in-token.js";
 
 type Listener = (req: IncomingMessage, res: ServerResponse) => void;
@@ -54,6 +54,8 @@ type Listener = (req: IncomingMessage, res: ServerResponse) => void;
 const HEADER = "mcp-session-id";
 /** ent#1101 — set by `front()` on every forwarded request; an incoming copy is stripped. No consumer yet. */
 export const PEER_CLASS_HEADER = "x-trinity-peer-class";
+/** Inside addresses named in the Cloudflare-header warning after a start; later ones are refused or served without a line. */
+const MAX_EDGE_WARNINGS = 8;
 /**
  * ent#1101 — the ONLY off-box requests that pass while the switch is off (or
  * unverified): the fastmcp health path (default `/health`, no `basePath` set
@@ -275,6 +277,9 @@ export async function startWithSessionFront(
 
   const classify = opts.classifyPeer ?? ((req: IncomingMessage) => classifyPeer(req.socket?.remoteAddress));
   let warnedBridgePeer = false;
+  // One line per distinct inside address, so one caller cannot use up the line
+  // of a tunnel route that is set up wrong. Bounded, so it cannot flood the log.
+  const warnedEdgeAddrs = new Set<string>();
 
   // ent#1101: the listener is captured UNCONDITIONALLY — the external-access
   // gate must front every request whether or not a secret enables revival —
@@ -288,7 +293,14 @@ export async function startWithSessionFront(
     if (!listener) return (original as any).apply(http, args);
     inner = listener;
     const rest = args.filter((a) => a !== listener);
-    return (original as any).call(http, ...rest, front);
+    const server = (original as any).call(http, ...rest, front);
+    // Past node's default count of 1,000 header lines the answer depends on
+    // the version: 22.23.0 and 24.16.0 drop the extra lines and serve the
+    // request, which would hide a Cloudflare header from the rule in `front`;
+    // 22.24 and 24.19 answer 431. With no count limit the rule depends on
+    // neither. Node's header SIZE limit (16 KiB) still answers 431.
+    server.maxHeadersCount = 0;
+    return server;
   };
   try {
     await start();
@@ -455,24 +467,40 @@ export async function startWithSessionFront(
     // session layer. The peer class is stamped on every forwarded request.
     // Off-box, the decision is an ALLOWLIST on the parsed path: only the
     // health probe and a session DELETE pass without an "on" verdict.
-    const peer = classify(req);
+    //
+    // The socket address is not the whole answer: a tunnel route that reaches
+    // this server under a name other than the pinned ones arrives from the
+    // agent network. A request that carries one of Cloudflare's request
+    // headers came from outside whatever its address, so an on-box peer with
+    // one is off-box. It can only restrict, and it sits here, after the peer
+    // rule, so an injected rule gets it too.
+    let peer = classify(req);
+    const edge = peer === "on-box" ? edgeHeader(req.headers) : undefined;
+    if (edge) {
+      peer = "off-box";
+      const addr = req.socket?.remoteAddress ?? "unknown";
+      if (warnedEdgeAddrs.size < MAX_EDGE_WARNINGS && !warnedEdgeAddrs.has(addr)) {
+        warnedEdgeAddrs.add(addr);
+        console.warn(`[external-access] a request from an inside address (${addr}) carries the Cloudflare header ${edge}: it is treated as an outside caller, so External MCP access applies to it. A tunnel route that reaches the MCP server over the agent network looks like this; the bundled tunnel reaches it through the frontend or as http://trinity-mcp-server:8080. Logged once per address, for the first ${MAX_EDGE_WARNINGS} addresses after a start.`);
+      }
+    }
     setRequestHeader(req, PEER_CLASS_HEADER, peer);
     if (peer === "off-box" && !offBoxAlwaysOpen(req.method, req.url)) {
       const fresh = opts.externalAccess.cached();
       if (fresh) {
-        if (fresh.kind !== "on") return refuse(req, res, fresh);
+        if (fresh.kind !== "on") return refuse(req, res, fresh, edge !== undefined);
         return outside(req, res);
       }
       req.pause();
       opts.externalAccess.verdict().then(
         (verdict) => {
-          if (verdict.kind !== "on") return refuse(req, res, verdict);
+          if (verdict.kind !== "on") return refuse(req, res, verdict, edge !== undefined);
           req.resume();
           outside(req, res);
         },
         (error) => {
           console.error("[ent#1101] external-access verdict failed:", error);
-          refuse(req, res, { kind: "unverified", reason: REASON_UNREACHABLE });
+          refuse(req, res, { kind: "unverified", reason: REASON_UNREACHABLE }, edge !== undefined);
         }
       );
       return;
@@ -516,10 +544,11 @@ export async function startWithSessionFront(
     };
   }
 
-  function refuse(req: IncomingMessage, res: ServerResponse, verdict: Verdict): void {
+  /** `byHeader`: the peer was on-box by its address and off-box by a Cloudflare header, so it is no bridge gateway. */
+  function refuse(req: IncomingMessage, res: ServerResponse, verdict: Verdict, byHeader: boolean): void {
     const refusal = refusalFor(verdict)!;
     const addr = req.socket?.remoteAddress ?? "";
-    if (!warnedBridgePeer && /^(::ffff:)?172\./.test(addr)) {
+    if (!byHeader && !warnedBridgePeer && /^(::ffff:)?172\./.test(addr)) {
       warnedBridgePeer = true;
       console.warn(`[ent#1101] refused an off-box MCP peer at ${addr} that looks like a Docker bridge address (a host-forwarded raw-port caller, or an IPv6-enabled daemon); agents on trinity-agent-network are never refused. First occurrence only.`);
     }

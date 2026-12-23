@@ -202,15 +202,17 @@ RUN git config --system gc.auto 0 && \
 # Pinned, never `@latest` (#3012). Docker caches a RUN layer by its text, so
 # `@latest` is resolved once and then reused by every rebuild: an instance
 # rebuilt on 2026-09-24 still shipped 2.1.278, and `claude-opus-5-5` needs
-# >= 2.1.280 (`claude-fable-5-2` needs >= 2.1.321, #4528). The ARG value is
+# >= 2.1.280 (`claude-fable-5-2` needs >= 2.1.321, #4528; `claude-opus-5-6` and
+# `claude-sonnet-5-6` need >= 2.1.354, #5403). The ARG value is
 # part of the layer's cache key, so bumping it is
 # what actually upgrades the CLI. `MODEL_CATALOG[*].min_claude_code`
 # (src/backend/services/model_catalog.py) must not exceed this value;
 # tests/unit/test_3012_claude_code_pin.py fails the build when it does.
-# Moving it also fails three tests that record the release the hook and
-# telemetry facts were checked on (ent#752, ent#787, ent#1093): re-check, then
-# move those markers in the same change.
-ARG CLAUDE_CODE_VERSION=2.1.322
+# Moving it also fails five tests that record the release the hook, output
+# scanner, telemetry and skill-shell facts were checked on (ent#752, ent#165,
+# ent#787, ent#1093, ent#1492): re-check, then move those markers in the same
+# change.
+ARG CLAUDE_CODE_VERSION=2.1.355
 RUN set -eu; \
     npm install -g --include=optional --no-ignore-scripts --foreground-scripts \
         "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"; \
@@ -489,7 +491,7 @@ RUN chown -R root:root /etc/claude-code/managed-settings.d && \
 # commands are exempt. Its own drop-in, so a key a later CLI rejects voids only
 # this file and never the hooks. The CLI reads the policy value first and only
 # `true` counts, so `false` in an agent-writable settings file cannot turn it
-# back on (checked on 2.1.322 with no network: tests/unit/test_ent1492_skill_shell_off.py).
+# back on (checked on 2.1.355 with no network: tests/unit/test_ent1492_skill_shell_off.py).
 # When Claude Code holds a server-managed settings payload the managed files are
 # skipped (trinity-enterprise#1176), so the agent server also passes the same
 # key with `--settings` on every turn (SKILL_SHELL_OFF_ARGS).
