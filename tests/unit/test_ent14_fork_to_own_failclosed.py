@@ -281,6 +281,8 @@ def github(monkeypatch):
         return None, None
 
     monkeypatch.setattr(crud, "_validate_github_access", _ok)
+    from unit._offline_network import stub_github_reads
+    stub_github_reads(monkeypatch, crud)
     monkeypatch.setattr(crud, "_reserve_git_instance", _instance)
 
     class GitHub:
@@ -314,6 +316,9 @@ def github(monkeypatch):
             )
             config = types.SimpleNamespace(
                 template=template, fork_to_own=None,
+                # What `AgentConfig` always carries; the `github:` branch checks
+                # the runtime before it reserves anything (#4723).
+                runtime="claude-code", runtime_model=None,
                 source_branch=None, source_mode=True,
                 import_intent=None,  # ent#15 (#2040)
                 # trinity-enterprise#705: the two attributes the real AgentConfig

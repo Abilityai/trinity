@@ -19,7 +19,7 @@ from typing import Optional, Union
 import yaml
 from fastapi import HTTPException, Request
 
-from models import AgentConfig, AgentStatus, User
+from models import AgentConfig, AgentCreateStatus, AgentStatus, User
 from db_models import ScheduleCreate
 from database import db
 from services.docker_service import (
@@ -50,7 +50,10 @@ from services.template_plugins import normalize_declared_plugins
 from services.template_skills import normalize_declared_library_skills
 from services import metric_registry
 from services import agent_model_seed
+from services import agent_runtime_record
 from services import git_service
+from services import github_token_provider
+from services import model_source_provider  # trinity-enterprise#1597
 from services.settings_service import apply_opencode_provider_env, get_anthropic_api_key, resolve_github_pat, resolve_github_pat_candidates, get_agent_full_capabilities, get_agent_quota_for_role, get_agent_default_resources, get_agent_default_require_email, get_ephemeral_agent_quota, get_ephemeral_ttl_ceiling_seconds
 from services.entitlement_service import entitlement_service
 from services import rate_limiter
@@ -60,6 +63,7 @@ from services.github_service import GitHubService, GitHubError, github_error_wor
 from services.agent_auth import derive_agent_token
 from utils.helpers import parse_iso_timestamp, sanitize_agent_name, to_utc_iso, utc_now_iso
 from utils.safe_yaml import HardenedYamlError, load_template_yaml
+from utils import run_limits as run_limits_policy  # trinity-enterprise#1512
 from utils import avatar_paths
 from utils.log_masking import masked_traceback
 from .fork_to_own import (
@@ -67,7 +71,11 @@ from .fork_to_own import (
     saved_token_needs_a_session,
 )
 from . import snapshot_import
-from .helpers import validate_base_image, is_claude_runtime, validate_runtime, validate_runtime_model
+from . import custom_instructions  # #4890
+from . import folder_volumes  # #1669
+from .helpers import validate_base_image, is_claude_runtime, validate_runtime, validate_runtime_model, consumed_shared_folders
+from utils.template_runtime import template_runtime
+from services import runtime_catalog
 from .lifecycle import RESTRICTED_CAPABILITIES, FULL_CAPABILITIES
 from .capabilities import (
     AGENT_TMPFS_MOUNT,
@@ -76,6 +84,7 @@ from .capabilities import (
     AGENT_RESTART_POLICY,
     normalize_cpu,
     normalize_memory,
+    VALID_MEMORY,
 )
 from services.agent_ssh_binding import (
     AgentSshBindAddressError,
@@ -390,6 +399,9 @@ class _TemplateResolution:
     github_repo_for_agent: Optional[str] = None
     github_pat_for_agent: Optional[str] = None
     github_pat_tier: str = "none"  # ent#162: per_user/fork → persist per-agent PAT
+    # trinity-enterprise#1278: bake the token-broker flag where the platform
+    # PAT would have been baked.
+    git_token_broker: bool = False
     git_instance_id: Optional[str] = None
     git_working_branch: Optional[str] = None
     fork_upstream_repo: Optional[str] = None
@@ -426,9 +438,13 @@ class _TemplateResolution:
     declared_library_skills: list = field(default_factory=list)
     # #4442: the model the template declares (`runtime.model`, else a top-level
     # `model:`), fed by both resolver branches. Seeds the agent's own model
-    # (`default_model`) at registration; the `github:` path never set
-    # `config.runtime_model`, so its agents' wakes ran on the platform default.
+    # (`default_model`) at registration. Before #4442 nothing did on the
+    # `github:` path, so its agents' wakes ran on the platform default; since
+    # #4723 that path also gives the container the same model.
     declared_model: Optional[str] = None
+    # trinity-enterprise#1512: the template's `run_limits:` (validated, named
+    # 400 on a bad one), fed by every resolver branch. None = not declared.
+    declared_run_limits: Optional[dict] = None
     # trinity-enterprise#15: staged backend-materialized snapshot for the
     # "copy" import intent. When set, `github_repo_for_agent` stays None by
     # design — the container gets NO GitHub env, no git-config row, no PAT.
@@ -466,6 +482,9 @@ class _RollbackHandles:
     # the #1667 leftover-volume guard from 409ing the user's retry).
     copy_staging_dir: Optional[str] = None
     copy_volume_name: Optional[str] = None
+    # trinity-enterprise#1597 (E5): the provider prepared the managed model
+    # source for this create, so a rollback tells it to abandon.
+    model_source_prepared: bool = False
 
 
 def _apply_ephemeral_pregates(config: AgentConfig, current_user: User) -> Optional[str]:
@@ -596,24 +615,60 @@ class CreateVolumeRefusal:
     detail: str  # create's 409 text, also apply's blocker detail
 
 
+async def side_volumes_present(name: str) -> list[str]:
+    """#4889: which of `agent-<name>-public` / `-shared` exist. Create mounts
+    both by name (get-then-create), so a leftover one would hand a new agent
+    another agent's files. RAISES when it cannot answer (no Docker client, or
+    Docker cannot say): unknown is never "absent"."""
+    if not docker_client:
+        raise RuntimeError("Docker is not available")
+    present = []
+    for suffix in ("public", "shared"):
+        vol = f"agent-{name}-{suffix}"
+        try:
+            await volume_get(vol)
+        except docker.errors.NotFound:
+            continue
+        present.append(vol)
+    return present
+
+
+def leftover_side_volumes_detail(name: str, present: list[str]) -> str:
+    """Create's 409 for leftover public/shared volumes (#4889)."""
+    return (
+        f"Data volume(s) {', '.join(present)} still exist from an earlier agent "
+        f"named '{name}', so the new agent would mount them. Refusing until "
+        "they are removed: labelled volumes are reclaimed automatically after a grace "
+        "period, an admin can remove them now (docker volume rm), or pick a different name.")
+
+
 async def create_volume_refusal(name: str) -> Optional[CreateVolumeRefusal]:
     """Does create refuse `name` over a leftover volume? None -> it proceeds.
 
     The one answer both callers use, so they agree by construction
-    (trinity-enterprise#984): create's guard raises it as a 409
-    (`_guard_leftover_workspace_volume`), and apply's snapshot
-    (`system_service.read_apply_snapshot`) refuses the member before its dry
-    run can say `create`. A new create-time volume refusal goes HERE.
+    (trinity-enterprise#984): create's guards raise it as a 409
+    (`_guard_leftover_workspace_volume`, `_guard_leftover_side_volumes`), and
+    apply's snapshot (`system_service.read_apply_snapshot`) refuses the member
+    before its dry run can say `create`. A new create-time volume refusal goes
+    HERE.
 
     RAISES when it cannot answer (including no Docker client); each caller
-    picks its own policy: create proceeds, apply refuses with a retryable
-    read failure.
+    picks its own policy: create proceeds on a workspace probe error and
+    refuses (503) on a public/shared one, apply refuses with a retryable read
+    failure.
     """
     if await workspace_volume_exists(name):
         return CreateVolumeRefusal(
             kind="workspace_volume_leftover",
             volume=f"agent-{name}-workspace",
             detail=leftover_workspace_volume_detail(name),
+        )
+    present = await side_volumes_present(name)
+    if present:
+        return CreateVolumeRefusal(
+            kind="data_volume_leftover",
+            volume=" ".join(present),
+            detail=leftover_side_volumes_detail(name, present),
         )
     return None
 
@@ -641,6 +696,31 @@ async def _guard_leftover_workspace_volume(
             return
         if refusal is not None:
             raise HTTPException(status_code=409, detail=refusal.detail)
+
+
+async def _guard_leftover_side_volumes(config: AgentConfig) -> None:
+    """#4889 (trinity-pm ruling): refuse a name while
+    `agent-<name>-public` or `-shared` still exists — for EVERY caller and
+    whatever the adopt flag, which only ever covers the workspace deploy-local
+    just wrote. The classic case is a deleted agent's originals that could not
+    be removed after its record moved to an archive name. The name is blocked
+    until they are gone (the orphan sweep reclaims a labelled one; an admin
+    removes the rest). The probe and the 409 text are `create_volume_refusal`'s
+    (`side_volumes_present`), so apply's dry run refuses the same name. Fails
+    CLOSED when Docker is reachable but cannot answer; no Docker client at all
+    builds nothing."""
+    if config.ephemeral or not docker_client:
+        return
+    try:
+        present = await side_volumes_present(config.name)
+    except Exception as e:  # noqa: BLE001 — unknown is never "absent"
+        logger.warning("[#4889] could not probe the data volumes of %s: %s", config.name, e)
+        raise HTTPException(status_code=503, detail=(
+            f"Could not check whether the name '{config.name}' still has "
+            "another agent's data volumes; nothing was created. Retry."))
+    if present:
+        raise HTTPException(
+            status_code=409, detail=leftover_side_volumes_detail(config.name, present))
 
 
 # ent#123: owner/repo charset guard. The repo path is interpolated into
@@ -707,7 +787,84 @@ _TIER_LABELS = {
     "global": "platform GitHub token",
     "none": "anonymous API read",
     "anonymous": "anonymous read",
+    "app": "the GitHub App",
 }
+
+# trinity-enterprise#1279: ceiling on the create-time app-tier lookup. A cold
+# cache costs an installation lookup plus a mint.
+_APP_TOKEN_TIMEOUT = 20
+
+
+async def _create_time_token(repo: str, owner_id: Optional[int]) -> tuple:
+    """``(token, tier)`` for the create-time GitHub reads of ``repo``.
+
+    The PAT ladder of ``resolve_github_pat`` with the GitHub App between the
+    per-user and the platform token (trinity-enterprise#1279,
+    ``settings_service.resolve_github_token``). A tier ``"app"`` token expires
+    within the hour: it is used for this create's reads and probes and never
+    baked or persisted (the container gets the broker flag instead).
+
+    A covered repo whose token cannot be produced is a 503, never a fall back
+    to the platform PAT.
+
+    An app installed on "All repositories" is a 400. The repositories picked on
+    GitHub are the list creators may build agents from, and Trinity does not
+    check a creator's own access to them. Running agents are not affected.
+
+    When the installation's repository selection is unknown (a provider that
+    does not report it, or a grant that is gone by the second read), the app's
+    token is not used: the create gets the PAT ladder's answer, as on an
+    install with no provider.
+    """
+    if not github_token_provider.has_provider():
+        # No provider registered (every OSS install): the PAT ladder as before.
+        return resolve_github_pat(owner_id=owner_id)
+
+    from services.settings_service import resolve_github_token
+
+    async def _resolve() -> tuple:
+        token, tier, _expires_at = await resolve_github_token(repo, owner_id=owner_id)
+        # The provider caches the token, so reading the grant mints nothing new.
+        grant = await github_token_provider.token_for_repo(repo) if tier == "app" else None
+        return token, tier, grant
+
+    try:
+        token, tier, grant = await asyncio.wait_for(_resolve(), _APP_TOKEN_TIMEOUT)
+    except (github_token_provider.GithubTokenUnavailable, asyncio.TimeoutError):
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": (
+                    f"The GitHub App covers '{repo}' but could not issue a "
+                    f"token for it. Check that the app is installed and not "
+                    f"suspended, then retry."
+                ),
+                "code": "GITHUB_APP_TOKEN_UNAVAILABLE",
+            },
+        ) from None
+    if tier == "app" and (grant is None or grant.repository_selection is None):
+        # The selected-repositories list is the allowlist. A provider that does
+        # not report it, or a grant that vanished between the two reads, cannot
+        # be checked, so the app's token is not used for the create: it gets
+        # the PAT ladder's answer, as with no provider.
+        return resolve_github_pat(owner_id=owner_id)
+    if grant is not None and grant.repository_selection == "all":
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": (
+                    "The GitHub App is installed on all repositories of the "
+                    "account, so no agent can be created through it. In the "
+                    "app's installation settings on GitHub, choose 'Only "
+                    "select repositories' and pick the agents' repositories, "
+                    "then retry in about 5 minutes."
+                ),
+                "code": "GITHUB_APP_ALL_REPOSITORIES",
+            },
+        )
+    return token or "", tier
+
+
 _DEFAULT_GIT_BASE_URL = "https://github.com"
 
 
@@ -801,6 +958,11 @@ async def _read_source_template(
     attempts.append({"tier": tier, "status": _attempt_status(reason)})
     if not metadata_reason_is_unreadable(reason):
         return TemplateRead(metadata, reason, tier, pat, preferred_reason, attempts)
+    if tier == "app":
+        # trinity-enterprise#1279: the app covers this repo, so the PAT tiers
+        # and the credential-free path are not consulted (no PAT fallback for
+        # a covered repo, 11.20 FR-4). The reason stands as the app's answer.
+        return TemplateRead({}, reason, None, None, preferred_reason, attempts)
 
     # Step 2 — the remaining token tiers. Only a 200 answers.
     tried = {pat} if pat else set()
@@ -889,6 +1051,25 @@ def _declared_plugins_for_snapshot(snapshot) -> dict:
         return {}
 
 
+def _template_for_snapshot(snapshot) -> dict:
+    """The staged tree's parsed `template.yaml` for a copy-intent agent, or `{}`
+    when it is absent or unreadable (#4723). Read for the runtime and the
+    declared model, which this branch used to leave at the defaults. Non-fatal,
+    like its siblings: `{}` declares nothing, so both stay as they were."""
+    template_yaml = Path(snapshot.staging_dir) / "template.yaml"
+    if not template_yaml.is_file():
+        return {}
+    try:
+        metadata = load_template_yaml(template_yaml.read_text(encoding="utf-8"))
+    except Exception as e:  # noqa: BLE001 — advisory, never fatal
+        logger.warning(
+            "snapshot-import: could not read template.yaml runtime for %s: %s",
+            snapshot.source_repo, e,
+        )
+        return {}
+    return metadata if isinstance(metadata, dict) else {}
+
+
 def _declared_library_skills_for_snapshot(snapshot) -> list:
     """Normalized `library_skills:` for a copy-intent agent, read from the
     STAGED tree (§21.3.4) — twin of `_declared_plugins_for_snapshot`. Non-fatal:
@@ -969,19 +1150,38 @@ def _gate_tokenless_request(
                 "your GitHub token in Settings (or ask an admin to configure "
                 "the platform token), or create the agent in source mode "
                 "(pull-only)."
+                + _app_not_installed_note()
             ),
         )
     return None
 
 
+def _app_not_installed_note(repo: Optional[str] = None) -> str:
+    """trinity-enterprise#1279: with a GitHub App configured, a create that
+    found no token for the repo means the app is not installed on it."""
+    if not github_token_provider.is_configured():
+        return ""
+    where = f"'{repo}'" if repo else "this repository"
+    return (f" The GitHub App configured on this platform is not installed on "
+            f"{where}; installing it there also works.")
+
+
 def _resolve_github_repo_and_pat(
-    config: AgentConfig, current_user: User, template_lookup: str, repo_path: str
+    config: AgentConfig, current_user: User, template_lookup: str, repo_path: str,
+    resolved: Optional[tuple] = None,
 ) -> tuple[Optional[dict], str, Optional[str], str]:
     """Resolve `(gh_template, github_repo, github_pat, github_pat_tier)` for a
     github template. Prefers the predefined catalog entry; otherwise treats the
     ref as a dynamic `owner/repo`. Mutates `config.resources`/`config.mcp_servers`
-    for a predefined template."""
+    for a predefined template.
+
+    ``resolved`` (trinity-enterprise#1279) is the ``(token, tier)`` the caller
+    already resolved with ``_create_time_token``, which can answer tier
+    ``"app"``. Without it the PAT ladder is resolved here."""
     gh_template = get_github_template(template_lookup)
+
+    def _resolve(owner_id):
+        return resolved if resolved is not None else resolve_github_pat(owner_id=owner_id)
 
     # ent#162: the PAT resolver prefers THIS creator's personal token
     # over the shared admin PAT. `current_user.id` is the owner user id
@@ -1004,7 +1204,7 @@ def _resolve_github_repo_and_pat(
         # non-admin is not confined to the admin PAT's repo scope.
         # Fork-to-own (#93) doesn't need it — the user's PAT is the
         # write identity and public templates clone unauthenticated.
-        github_pat, github_pat_tier = resolve_github_pat(owner_id=creator_user_id)
+        github_pat, github_pat_tier = _resolve(creator_user_id)
         github_pat = _gate_tokenless_request(config, github_pat)
 
         config.resources = gh_template.get("resources", config.resources)
@@ -1022,7 +1222,7 @@ def _resolve_github_repo_and_pat(
     # Resolve the GitHub PAT: per-agent → this owner's per-user
     # (live) → global (ent#162). Prefers the creator's own token so a
     # non-admin can clone a private repo the admin PAT can't see.
-    github_pat, github_pat_tier = resolve_github_pat(owner_id=creator_user_id)
+    github_pat, github_pat_tier = _resolve(creator_user_id)
     github_pat = _gate_tokenless_request(config, github_pat)
 
     logger.info(f"Using dynamic GitHub template: {repo_path} (branch: {config.source_branch})")
@@ -1355,6 +1555,12 @@ async def _apply_agent_kind_default(
     if config.fork_to_own or fork_upstream:
         return {**decision, "reason": "fork-to-own: the agent owns its fork"}
     if "source_mode" in config.model_fields_set:
+        if github_pat_tier == "app" and not config.source_mode:
+            # trinity-enterprise#1279: the app needs no credential from the
+            # creator, so an explicit working-branch request still has to
+            # pass the shared-repository and write-grant checks.
+            await _refuse_app_working_branch(
+                config, github_repo, catalog_template)
         return {**decision, "reason": "source_mode set explicitly"}
     if kind == "deployment":
         return {**decision, "reason": "a deployment of a codebase: pull-only"}
@@ -1362,6 +1568,10 @@ async def _apply_agent_kind_default(
         return {**decision, "reason": "ephemeral agents never auto-push (ent#69)"}
     if not github_pat:
         return {**decision, "reason": "no GitHub token: pull-only"}
+    if github_pat_tier == "app":
+        return await _apply_app_kind_default(
+            config, decision, github_repo, github_pat, catalog_template
+        )
     if github_pat_tier not in ("per_agent", "per_user"):
         return {**decision, "reason": (
             "only the platform-wide GitHub token is available, which does not "
@@ -1396,6 +1606,139 @@ async def _apply_agent_kind_default(
         return {**decision, "reason": (
             f"the token cannot push to {github_repo}: pull-only. Fork it to "
             f"your own repository to keep this agent's work in git"
+        )}
+    return {**decision, "reason": "push access could not be verified: pull-only"}
+
+
+async def _app_can_write(github_repo: str) -> Optional[bool]:
+    """Does the GitHub App installation grant ``contents: write`` on the repo?
+    None when the lookup failed, timed out or found the repo uncovered.
+
+    A provider that reports no permissions mints with ``contents: write`` by
+    default, and GitHub refuses that mint on a read-only installation, so a
+    token from it is a write grant."""
+    try:
+        grant = await asyncio.wait_for(
+            github_token_provider.token_for_repo(github_repo), _APP_TOKEN_TIMEOUT)
+    except (github_token_provider.GithubTokenUnavailable, asyncio.TimeoutError):
+        return None
+    if grant is None:
+        return None
+    if not grant.permissions:
+        return True
+    return grant.permissions.get("contents") in ("write", "admin")
+
+
+async def _refuse_app_working_branch(
+    config: AgentConfig, github_repo: str, catalog_template: bool
+) -> None:
+    """400 for an explicit working branch through the GitHub App on a catalog
+    template or a repository another agent already uses (the ent#162 class),
+    or on a repository the installation cannot write to (every push would
+    fail)."""
+    shared = catalog_template or any(
+        n != config.name for n in await asyncio.to_thread(
+            db.get_git_config_agent_names_for_repo, github_repo))
+    if shared:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": (
+                    f"{github_repo} is shared (a catalog template, or already "
+                    f"used by another agent; a deleted agent counts until it "
+                    f"is purged), so the GitHub App will not give "
+                    f"this agent a working branch on it. Create it in source "
+                    f"mode (pull-only), fork it to your own repository, or use "
+                    f"your own GitHub token."
+                ),
+                "code": "GITHUB_APP_SHARED_REPO",
+            },
+        )
+    can_write = await _app_can_write(github_repo)
+    if can_write is None:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": (
+                    f"Could not check whether the GitHub App can write to "
+                    f"{github_repo}. Retry, or create the agent in source mode "
+                    f"(pull-only)."
+                ),
+                "code": "GITHUB_APP_TOKEN_UNAVAILABLE",
+            },
+        )
+    if not can_write:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": (
+                    f"The GitHub App can read {github_repo} but cannot write "
+                    f"to it, so this agent cannot have a working branch there. "
+                    f"Give the app Repository permissions → Contents: Read and "
+                    f"write, create the agent in source mode (pull-only), or "
+                    f"use your own GitHub token."
+                ),
+                "code": "GITHUB_APP_NO_WRITE",
+            },
+        )
+
+
+async def _apply_app_kind_default(
+    config: AgentConfig,
+    decision: dict,
+    github_repo: str,
+    token: str,
+    catalog_template: bool,
+) -> dict:
+    """trinity-enterprise#1279: the git mode for a create read through the
+    GitHub App.
+
+    The login rule above does not apply: ``GET /user`` answers 403 for an
+    installation token, and the repo owner always equals the installation
+    account (a private app installs only on the account that owns it). What
+    decides is what the installation grants and whether the repo is shared:
+
+    - a catalog template is shared by definition: pull-only
+    - the installation does not grant ``contents: write``: pull-only
+    - another agent is already bound to the repo, so it is a shared upstream
+      (the ent#162 class): pull-only
+    - the push probe refused or could not answer: pull-only
+    - otherwise: a working branch
+    """
+    if catalog_template:
+        return {**decision, "reason": (
+            f"{github_repo} is a shared catalog template: pull-only. Fork it to "
+            f"your own repository to keep this agent's work in git"
+        )}
+    can_write = await _app_can_write(github_repo)
+    if can_write is None:
+        return {**decision, "reason": (
+            f"could not check whether the GitHub App can write to "
+            f"{github_repo}: pull-only"
+        )}
+    if not can_write:
+        return {**decision, "reason": (
+            f"the GitHub App can read {github_repo} but cannot write to it "
+            f"(it needs Repository permissions → Contents: Read and write): "
+            f"pull-only"
+        )}
+    others = [n for n in await asyncio.to_thread(
+                  db.get_git_config_agent_names_for_repo, github_repo)
+              if n != config.name]
+    if others:
+        # Never name them: the other agents may belong to someone else.
+        return {**decision, "reason": (
+            f"{github_repo} is already used by another agent (a deleted agent "
+            f"counts until it is purged), so it is a shared repository: pull-only"
+        )}
+    outcome, _detail = await git_service.probe_push_access(github_repo, token)
+    if outcome == "ok":
+        config.source_mode = False
+        return {**decision, "source_mode": False, "push_verified": True,
+                "reason": "the GitHub App can push: working branch"}
+    if outcome == "denied":
+        return {**decision, "reason": (
+            f"the GitHub App cannot push to {github_repo}: pull-only"
         )}
     return {**decision, "reason": "push access could not be verified: pull-only"}
 
@@ -1436,6 +1779,7 @@ async def _validate_github_access(
                     f"Repository '{github_repo_for_agent}' was not found or is "
                     f"private. If it is private, add your GitHub token in "
                     f"Settings or ask an admin to configure the platform token."
+                    + _app_not_installed_note(github_repo_for_agent)
                 ),
             )
         if outcome != "ok":
@@ -1605,7 +1949,8 @@ async def _validate_push_access(github_repo: str, github_pat: str) -> None:
 
 
 async def _reserve_git_instance(
-    config: AgentConfig, current_user: User, github_repo_for_agent: str
+    config: AgentConfig, current_user: User, github_repo_for_agent: str,
+    via_app: bool = False,
 ) -> tuple[Optional[str], Optional[str]]:
     """S7 Layer 0 (#382): reserve the working branch atomically (writes the
     `agent_git_config` row that the except-block rolls back), then re-check the
@@ -1624,8 +1969,38 @@ async def _reserve_git_instance(
             github_repo=github_repo_for_agent,
             source_branch=config.source_branch or "main",
             source_mode=config.source_mode,
+            **({"via_token_provider": True} if via_app else {}),
         )
     )
+
+    # trinity-enterprise#1279: the shared-repository check ran before this row
+    # existed, so two creates at once can both have passed it. Each looks again
+    # now that its own row is in: whichever inserted second sees the other and
+    # is refused. Both are refused when the inserts overlap.
+    if via_app and not config.source_mode and any(
+        n != config.name
+        for n in await asyncio.to_thread(
+            db.get_git_config_agent_names_for_repo, github_repo_for_agent)
+    ):
+        try:
+            await asyncio.to_thread(db.delete_git_config, config.name)
+        except Exception as cleanup_exc:
+            logger.warning(
+                "app working branch: failed to roll back git config for %s: %s",
+                config.name, cleanup_exc,
+            )
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": (
+                    f"Another agent was created on {github_repo_for_agent} at "
+                    f"the same time, so this one cannot have a working branch "
+                    f"there. Retry. If the other agent now uses the repo, the new "
+                    f"agent is pull-only."
+                ),
+                "code": "GITHUB_APP_SHARED_REPO",
+            },
+        )
 
     # trinity-enterprise#93: the destination-binding pre-check above is
     # check-then-act with the entire fork copy (minutes) in between,
@@ -1656,6 +2031,62 @@ async def _reserve_git_instance(
                 },
             )
     return git_instance_id, git_working_branch
+
+
+def _apply_template_runtime(config: AgentConfig, template_data) -> None:
+    """Take the container's runtime and model from the template (#4723).
+
+    Shared by the `local:` and the `github:` create paths. What the template
+    declares wins over the request; what it does not declare leaves the
+    request's value (or the default) in place. The `github:` branches check
+    the result at once (`_check_runtime`), before the fork and the reservation;
+    `create_agent_internal` checks it again for every path.
+    """
+    declared_type, declared_model = template_runtime(template_data)
+    if declared_type is not None:
+        config.runtime = declared_type
+        # A template that names its runtime brings that runtime's credentials
+        # too, so the platform-provider check below is not applied to it.
+        config._runtime_from_template = True
+    if declared_model is not None:
+        config.runtime_model = declared_model
+
+
+def _check_runtime(config: AgentConfig) -> None:
+    """Refuse an unknown runtime or a runtime/model pair that cannot run (400),
+    and store the runtime lowercased. Idempotent.
+
+    #1187: `validate_runtime` accepts mixed case and does not normalize, while
+    the `AGENT_RUNTIME` env var and the `trinity.agent-runtime` label are read
+    by exact-case checks (startup.sh's Codex block, the Gemini key injection),
+    so a template `runtime: Codex` would pass and then skip its setup.
+
+    #2981: the pairing is checked after the lowercase, so a template
+    `runtime: OpenCode` is checked and not skipped. OpenCode's `-m` takes
+    `provider/model`; a bare id would otherwise fail inside the container long
+    after creation reported success.
+    """
+    # trinity-enterprise#1383: neither the template nor the request named a
+    # runtime, so the instance default decides (Claude Code until an admin
+    # changes it). Written onto the config, so every later reader sees one value.
+    # A ghost never takes a registered provider's derived default
+    # (ent#1350): it gets the stored row or Claude Code, as before.
+    if not config.runtime:
+        config.runtime = runtime_catalog.get_default_runtime(
+            derived=not getattr(config, "ephemeral", None))
+    validate_runtime(config.runtime)
+    config.runtime = config.runtime.lower()
+    validate_runtime_model(config.runtime, config.runtime_model)
+    # OpenCode chosen by the request or by the instance default runs on the
+    # platform's provider. With none configured the create is refused by name
+    # here, before any reservation, and is never created on Claude Code instead.
+    # Absent reads as "not the template's", the stricter side: the check runs.
+    if not getattr(config, "_runtime_from_template", False):
+        # trinity-enterprise#1350: a create the managed model source will pay
+        # for has its provider; asked for OpenCode only (inert with no provider).
+        managed = config.runtime == "opencode" and model_source_provider.would_manage(
+            config.name, config.runtime, config)
+        runtime_catalog.require_ready(config.runtime, config.runtime_model, managed=managed)
 
 
 def _resolve_local_template_dir(raw_name: str) -> Path:
@@ -1775,12 +2206,7 @@ def _resolve_local_template(config: AgentConfig) -> tuple[dict, Optional[dict]]:
             if mcp_servers:
                 config.mcp_servers = mcp_servers
             # Multi-runtime support - extract runtime config from template
-            runtime_config = template_data.get("runtime", {})
-            if isinstance(runtime_config, dict):
-                config.runtime = runtime_config.get("type", config.runtime)
-                config.runtime_model = runtime_config.get("model", config.runtime_model)
-            elif isinstance(runtime_config, str):
-                config.runtime = runtime_config
+            _apply_template_runtime(config, template_data)
             # Phase 9.11: Extract shared folder config from template
             shared_folders_config = template_data.get("shared_folders", {})
             if shared_folders_config:
@@ -1944,7 +2370,8 @@ async def _resolve_template(
                 # copy never pushes. `github_repo_for_agent` stays None so the
                 # container gets no GitHub env, no git-config row is reserved,
                 # and the PAT-persist site below never fires.
-                gh_template = get_github_template(template_lookup)
+                # #4671: a network read on a cache miss, so off the event loop.
+                gh_template = await asyncio.to_thread(get_github_template, template_lookup)
                 if (gh_template or {}).get("fork_to_own") == "required":
                     raise HTTPException(
                         status_code=400,
@@ -1971,8 +2398,8 @@ async def _resolve_template(
                             detail="Invalid GitHub template format. Use: github:owner/repo or github:owner/repo@branch",
                         )
                     copy_repo = repo_path
-                copy_pat, _copy_tier = resolve_github_pat(
-                    owner_id=current_user.id
+                copy_pat, _copy_tier = await _create_time_token(
+                    copy_repo, current_user.id
                 )
                 # GIT-002 parity with startup.sh (`-b` only when ≠ "main"):
                 # the default "main" means "the repo's default branch".
@@ -1998,15 +2425,36 @@ async def _resolve_template(
                 tr.declared_library_skills = _declared_library_skills_for_snapshot(
                     tr.copy_snapshot
                 )
+                # #4723: a copy of a `github:` source is a `github:` create too.
+                _snapshot_template = _template_for_snapshot(tr.copy_snapshot)
+                tr.declared_model = agent_model_seed.declared_model(_snapshot_template)
+                tr.declared_run_limits = _template_run_limits(_snapshot_template)  # ent#1512
+                _apply_template_runtime(config, _snapshot_template)
+                _check_runtime(config)
                 return tr
 
+            _app = await _create_time_token(
+                (get_github_template(template_lookup) or {}).get("github_repo")
+                or repo_path,
+                current_user.id,
+            ) if github_token_provider.has_provider() and not config.fork_to_own else ("", "none")
+            # Fork-to-own acts as the person and is PAT-only; a failed app
+            # lookup must not block it.
             (
                 gh_template,
                 tr.github_repo_for_agent,
                 tr.github_pat_for_agent,
                 tr.github_pat_tier,
-            ) = _resolve_github_repo_and_pat(
-                config, current_user, template_lookup, repo_path
+            ) = await asyncio.to_thread(
+                # #4671: reads the template from GitHub on a cache miss (227 ms
+                # measured on the event loop), so it runs in a thread.
+                _resolve_github_repo_and_pat,
+                config, current_user, template_lookup, repo_path,
+                # trinity-enterprise#1279: the app tier needs an await, so it
+                # is resolved here for the repo the template names and handed
+                # in only when it answered. Every other answer is the PAT
+                # ladder the function resolves itself.
+                **({"resolved": _app} if _app[1] == "app" else {}),
             )
             # Read the SOURCE template's declarations here, before
             # `_apply_fork_to_own` swaps in the user's fork + PAT: this pairing
@@ -2070,6 +2518,20 @@ async def _resolve_template(
                 source_metadata.get("library_skills")
             )
             tr.declared_model = agent_model_seed.declared_model(source_metadata)
+            tr.declared_run_limits = _template_run_limits(source_metadata)  # ent#1512
+            # #4723: the container's runtime and model, from the same read. A
+            # `github:` create used to set neither, so a Gemini, Codex or
+            # OpenCode template got a Claude Code container, and a Claude one
+            # chatted on the CLI default while its backend turns ran on the
+            # declared model. An unreadable template is `{}` here and declares
+            # nothing, so both stay as they were.
+            _apply_template_runtime(config, source_metadata)
+            # Checked now, not only once the template is resolved: the fork
+            # and the `agent_git_config` reservation come next, and a 400
+            # raised after them is before the rollback handles exist. A typo
+            # in the template's runtime would leave the reserved row behind
+            # and fail the next create under that name.
+            _check_runtime(config)
             (
                 tr.github_repo_for_agent,
                 tr.github_pat_for_agent,
@@ -2124,7 +2586,8 @@ async def _resolve_template(
                 will_push=will_push,
             )
             tr.git_instance_id, tr.git_working_branch = await _reserve_git_instance(
-                config, current_user, tr.github_repo_for_agent
+                config, current_user, tr.github_repo_for_agent,
+                **({"via_app": True} if tr.github_pat_tier == "app" else {}),
             )
             # ent#1173 (AC-2): try to fetch a bundled avatar from the template
             # repo. Best-effort — a missing file or fetch failure does not
@@ -2164,7 +2627,69 @@ async def _resolve_template(
                 tr.template_data.get("library_skills")
             )
             tr.declared_model = agent_model_seed.declared_model(tr.template_data)
+            tr.declared_run_limits = _template_run_limits(tr.template_data)  # ent#1512
     return tr
+
+
+def _apply_memory_ceiling(config: AgentConfig, ceiling: str) -> None:
+    """Cap ``config.resources['memory']`` at ``ceiling`` (trinity-enterprise#1416).
+
+    Runs after the template's resources are applied and before
+    `_stage_config_files` normalizes and writes them, so the config file,
+    labels and container limit all carry the capped value. A smaller
+    declared limit is kept. An invalid declared value is left for the
+    normalizer's named 400. A fresh dict is assigned, never an in-place
+    write: `config.resources` may be the template catalog's own dict.
+    """
+    try:
+        cap = normalize_memory(ceiling, ceiling)
+        current = normalize_memory(
+            (config.resources or {}).get("memory"), _get_default_resource("memory")
+        )
+    except ValueError:
+        return
+    if VALID_MEMORY.index(current) > VALID_MEMORY.index(cap):
+        config.resources = {**(config.resources or {}), "memory": cap}
+
+
+def _check_custom_instructions(config: AgentConfig) -> None:
+    """#4890: refuse instructions that cannot reach the agent's CLAUDE.md.
+
+    Blank text is treated as none. A `github:` agent that stays git-synced
+    (clone, fork) is refused with a named 422: its CLAUDE.md is a tracked file
+    of the repository, so writing into it would be pushed upstream by an
+    auto-syncing agent or collide with the next pull. A `copy` import has no
+    git tie and takes them like any other workspace; the refusal says that a
+    copy is cut off from the repository, and does not offer it to an
+    ephemeral agent, which cannot be a copy.
+    """
+    text = config.custom_instructions
+    if not isinstance(text, str):
+        return
+    if not text.strip():
+        config.custom_instructions = None
+        return
+    template = config.template
+    if isinstance(template, str) and template.startswith("github:") and config.import_intent != "copy":
+        reason = (
+            "custom_instructions cannot be applied to an agent that stays "
+            "git-synced with its repository: its CLAUDE.md belongs to the "
+            "repository. Put the instructions in the repository's CLAUDE.md"
+        )
+        if config.ephemeral:
+            # A copy import cannot be ephemeral, so offering it here would only
+            # lead to a second refusal.
+            remedy = ", or create the helper without them."
+        else:
+            remedy = (
+                ", or create with import_intent='copy'. A copy takes the "
+                "repository's files once and cuts the agent off from the "
+                "repository for good: it never pulls from it again."
+            )
+        raise HTTPException(
+            status_code=422,
+            detail={"error": reason + remedy, "code": "CUSTOM_INSTRUCTIONS_NOT_APPLICABLE"},
+        )
 
 
 def _stage_config_files(
@@ -2347,6 +2872,14 @@ def _build_base_env(config: AgentConfig) -> dict:
     # GUARD-001: per-agent guardrails overrides (empty by default; baseline
     # is always applied inside the container).
     _guardrails = db.get_guardrails_config(config.name)
+    # trinity-enterprise#1512: a new agent has no row yet; its declared run
+    # limits are baked here and stored by `_store_declared_run_limits`, so the
+    # first start already runs with them (and the drift check agrees).
+    if not _guardrails and config.run_limits:
+        _guardrails = dict(config.run_limits)
+    # trinity-enterprise#1597: a managed source's denied tools join the deny
+    # list the container is built with; nothing is stored.
+    _guardrails = model_source_provider.container_guardrails(config.name, config.runtime, _guardrails)
     if _guardrails:
         import json as _json
         env_vars['AGENT_GUARDRAILS'] = _json.dumps(_guardrails)
@@ -2401,13 +2934,10 @@ def _apply_gemini_and_otel_env(config: AgentConfig, env_vars: dict) -> None:
     if config.runtime == 'gemini-cli' or config.runtime == 'gemini':
         # ent#582: the saved Settings key first, then GEMINI_API_KEY/GOOGLE_API_KEY
         # env — the resolver every other Gemini reader uses. Lazy: the creation
-        # harnesses stub `services.*` selectively at load.
-        from services.settings_service import get_gemini_api_key
-        google_api_key = get_gemini_api_key()
-        if google_api_key:
-            env_vars['GEMINI_API_KEY'] = google_api_key  # Gemini CLI expects this name
-        else:
-            logger.warning("Gemini runtime selected but no Gemini key configured (Settings or GEMINI_API_KEY/GOOGLE_API_KEY)")
+        # harnesses stub `services.*` selectively at load. #5118: one writer,
+        # shared with the rebuild of an agent that has no container left.
+        from services.settings_service import apply_gemini_api_key_env
+        apply_gemini_api_key_env(env_vars, config.runtime)
 
     # OpenTelemetry Configuration (enabled by default)
     # Claude Code has built-in OTel support - these vars enable metrics export
@@ -2455,6 +2985,7 @@ def _apply_github_env(
     github_pat_for_agent: Optional[str],
     fork_upstream_repo: Optional[str],
     git_working_branch: Optional[str],
+    token_broker: bool = False,
 ) -> None:
     """Bake the GitHub sync env (#1574/#93/#389) for a GitHub-native agent —
     repo/PAT/gh-CLI tokens, upstream remote, auto-sync heartbeat flag, and
@@ -2462,7 +2993,14 @@ def _apply_github_env(
     public-template clone) gets repo + sync flags but NO token vars."""
     if github_repo_for_agent:
         env_vars['GITHUB_REPO'] = github_repo_for_agent
-        if github_pat_for_agent:
+        if token_broker:
+            # trinity-enterprise#1278: no token is baked. The credential
+            # helper fetches a short-lived one per git operation.
+            env_vars[github_token_provider.BROKER_ENV] = '1'
+        elif github_pat_for_agent and not github_pat_for_agent.startswith("ghs_"):
+            # trinity-enterprise#1279: a `ghs_` installation token expires
+            # within the hour and is never baked; tier "app" always runs in
+            # broker mode (create_agent_internal refuses otherwise).
             env_vars['GITHUB_PAT'] = github_pat_for_agent
             # #1574: the SAME managed token also authenticates the `gh` CLI
             # and the REST API (which read GH_TOKEN/GITHUB_TOKEN), not just
@@ -2533,7 +3071,15 @@ def _build_env_vars(
     """Assemble the full container env in the monolith's exact sequence and
     return `(env_vars, auto_assigned_subscription_id)`."""
     env_vars = _build_base_env(config)
-    auto_assigned_subscription_id = _apply_subscription_env(config, env_vars)
+    # trinity-enterprise#1597: an agent created on the managed model source is
+    # paid through it, so no subscription is auto-assigned. Inert (None) with no
+    # provider, for non-Claude runtimes and for the system agent.
+    managed = model_source_provider.agent_env(config.name, config.runtime)
+    if managed is not None:
+        model_source_provider.apply_env(env_vars, managed)
+        auto_assigned_subscription_id = None
+    else:
+        auto_assigned_subscription_id = _apply_subscription_env(config, env_vars)
     _apply_gemini_and_otel_env(config, env_vars)
     _apply_mcp_and_auth_env(config, env_vars, agent_mcp_key, trinity_mcp_url)
     _apply_github_env(
@@ -2543,6 +3089,7 @@ def _build_env_vars(
         tr.github_pat_for_agent,
         tr.fork_upstream_repo,
         tr.git_working_branch,
+        token_broker=tr.git_token_broker,
     )
 
     # #946 / #1081 Phase 2: opt an allowlisted pilot agent into the pull worker
@@ -2551,6 +3098,88 @@ def _build_env_vars(
     from services.agent_service.pull_mode import apply_pull_mode_env
     apply_pull_mode_env(config.name, env_vars)
     return env_vars, auto_assigned_subscription_id
+
+
+async def _create_env_with_model_source(
+    config: AgentConfig,
+    agent_mcp_key,
+    trinity_mcp_url: str,
+    tr: _TemplateResolution,
+    *,
+    prepared: Optional[bool] = None,
+) -> tuple[dict, Optional[str], bool]:
+    """trinity-enterprise#1597 (E5): ask the model source provider whether the
+    new agent starts on the managed source BEFORE the env is built, so its first
+    container starts there and no subscription is auto-assigned. Returns
+    `(env_vars, auto_assigned_subscription_id, model_source_prepared)`; with no
+    provider this is exactly `_build_env_vars` and `False`. `prepared` is the
+    answer already asked by the orchestrator (`_ask_model_source`, ruling 3)."""
+    if prepared is None:
+        prepared = await _ask_model_source(config)
+    try:
+        env_vars, auto_assigned_subscription_id = _build_env_vars(
+            config, agent_mcp_key, trinity_mcp_url, tr
+        )
+    except BaseException:
+        if prepared:
+            model_source_provider.abandon_create(config.name)
+        raise
+    return env_vars, auto_assigned_subscription_id, prepared
+
+
+_MODEL_SOURCE_NEEDS_A_PERSON = {
+    "code": "model_source_needs_a_person",
+    "message": (
+        "An agent cannot choose the model source or level for an agent it creates. "
+        "A person chooses them on the agent's page."
+    ),
+}
+
+
+def _refuse_agent_named_model_source(config: AgentConfig, current_user) -> None:
+    """ent#1597 (F1, ruled): who pays for an agent is a person's choice. The
+    choose/change routes take `require_person`, so an explicit `model_source`
+    or `model_tier` on a create by any principal that is not a person (an
+    agent-scoped key, a loopback vouched for an agent, a system, ops or
+    connector key; ghost creates included) is refused here, before the provider
+    is asked and so before anything is minted. Same predicate as
+    `dependencies.assert_person`: a signed-in session or the person's own
+    `user` key."""
+    if current_user is None:
+        return
+    import dependencies
+    if dependencies.is_person_principal(current_user) and not getattr(
+        current_user, "vouched_source_agent", None
+    ):
+        return
+    if (config.model_source or "").strip() or (config.model_tier or "").strip():
+        raise HTTPException(status_code=403, detail=dict(_MODEL_SOURCE_NEEDS_A_PERSON))
+
+
+async def _ask_model_source(config: AgentConfig, current_user=None) -> bool:
+    """The provider's answer for a create (E5), as an HTTP refusal when it
+    refuses. False with no provider.
+
+    An agent principal that names neither field still reaches the provider:
+    the instance default level is the admin's standing choice, and it applies
+    to an agent-made agent as to any other create."""
+    _refuse_agent_named_model_source(config, current_user)
+    try:
+        prepared = await model_source_provider.prepare_create(config.name, config.runtime, config)
+    except model_source_provider.ModelSourceCreateRefused as e:
+        raise HTTPException(status_code=e.status_code,
+                            detail={"code": e.code, "message": e.message}) from None
+    except model_source_provider.ModelSourceUnavailable:
+        raise HTTPException(status_code=503, detail={
+            "code": "model_source_unavailable",
+            "message": "The model source could not be prepared for this agent. Try again later.",
+        }) from None
+    if not prepared and not getattr(config, "_runtime_from_template", False):
+        # trinity-enterprise#1350: `_check_runtime` let this create through
+        # because the source would pay. It does not, so the check it skipped
+        # runs now: never an OpenCode agent with no provider.
+        runtime_catalog.require_ready(config.runtime, config.runtime_model)
+    return prepared
 
 
 async def _workspace_volume_mount(config: AgentConfig, volumes: dict) -> None:
@@ -2598,10 +3227,15 @@ async def _workspace_volume_mount(config: AgentConfig, volumes: dict) -> None:
 
 
 async def _shared_folder_mounts(
-    config: AgentConfig, volumes: dict, template_shared_folders: Optional[dict]
+    config: AgentConfig, volumes: dict, template_shared_folders: Optional[dict],
+    *, owner_username: Optional[str] = None,
 ) -> None:
     """Phase 9.11: apply the template-defined shared-folder config, then create/
-    mount the expose volume and mount any consumable peer shared volumes."""
+    mount the expose volume and mount any consumable peer shared volumes.
+
+    ``owner_username`` is the creator: the ownership row is written after the
+    container is built, and the consume mounts' mode follows the owner's
+    authority on each source (core-agent.md §9.3 FR-1)."""
     # First, write template-defined shared folder config to DB (if defined)
     if template_shared_folders:
         try:
@@ -2645,14 +3279,14 @@ async def _shared_folder_mounts(
 
         # If agent consumes shared folders, mount available shared volumes
         if shared_folder_config.consume_enabled:
-            available_folders = db.get_available_shared_folders(config.name)
-            for source_agent in available_folders:
-                source_volume = db.get_shared_volume_name(source_agent)
+            for source_agent, mode in consumed_shared_folders(config.name, owner_username):
+                source_volume = await folder_volumes.folder_volume(
+                    source_agent, folder_volumes.SHARED, db_ops=db)
                 mount_path = db.get_shared_mount_path(source_agent)
                 # Only mount if the source volume exists
                 try:
                     await volume_get(source_volume)
-                    volumes[source_volume] = {'bind': mount_path, 'mode': 'rw'}
+                    volumes[source_volume] = {'bind': mount_path, 'mode': mode}
                 except docker.errors.NotFound:
                     # Source agent hasn't started yet or doesn't have shared volume
                     pass
@@ -2694,6 +3328,8 @@ async def _build_volume_mounts(
     template_volume: Optional[dict],
     cred_files_volume: Optional[dict],
     template_shared_folders: Optional[dict],
+    *,
+    owner_username: Optional[str] = None,
 ) -> dict:
     """Assemble the container volume-mount spec: config/creds/encrypted-data
     binds, the durable workspace (skipped for volume-less ghosts, ent#69), the
@@ -2726,7 +3362,7 @@ async def _build_volume_mounts(
     if cred_files_volume:
         volumes.update(cred_files_volume)
 
-    await _shared_folder_mounts(config, volumes, template_shared_folders)
+    await _shared_folder_mounts(config, volumes, template_shared_folders, owner_username=owner_username)
     await _public_volume_mount(config, volumes)
     return volumes
 
@@ -2881,6 +3517,15 @@ def _install_bundled_avatar(config: AgentConfig) -> bool:
         source = os.path.normpath(os.path.join(template_dir, filename))
         if not source.startswith(template_roots):
             return False
+        # The check above is on the name. What is read is where the name leads,
+        # so that has to stay inside this template as well (ent#1363).
+        real_source = os.path.realpath(source)
+        if not real_source.startswith(os.path.join(os.path.realpath(template_dir), "")):
+            logger.warning(
+                "[AVATAR-003] bundled avatar %s of %s is a link out of its template; skipped",
+                filename, config.template)
+            continue
+        source = real_source
         if not os.path.isfile(source) or os.path.getsize(source) > _BUNDLED_AVATAR_MAX_BYTES:
             continue
         from PIL import Image
@@ -2982,6 +3627,46 @@ def _install_bundled_avatar_bytes(agent_name: str, data: bytes) -> bool:
     return True
 
 
+def _template_run_limits(metadata) -> Optional[dict]:
+    """A template's `run_limits:` (trinity-enterprise#1512), validated against
+    the guardrails route's bounds. A bad one refuses the create with its
+    named code: an agent built without the limits its template declares
+    would run with the wrong ones and nobody would know."""
+    from utils import run_limits
+    if not isinstance(metadata, dict):
+        return None
+    try:
+        return run_limits.parse(metadata.get("run_limits"), "The template's")
+    except run_limits.RunLimitsError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+def _run_limits_admitted(current_user) -> bool:
+    """trinity-enterprise#1512: may this caller write the new agent's run
+    limits? The guardrails route's own gate (`require_person_or_capability(
+    "agents.manage")` + owner). The creator owns what it creates, so the owner
+    half holds by construction; an agent key needs the grant."""
+    from dependencies import _is_capability_agent_key, capability_refusal, is_person_principal
+    if _is_capability_agent_key(current_user):
+        return capability_refusal(current_user, "agents.manage") is None
+    return is_person_principal(current_user) and not getattr(
+        current_user, "vouched_source_agent", None)
+
+
+def _store_declared_run_limits(agent_name: str, limits: dict) -> None:
+    """Store the declared run limits on the row `_register_agent` just made,
+    with the record of what was declared (trinity-enterprise#1512).
+    Best-effort like the other post-registration writes: the container
+    already runs with them (baked into AGENT_GUARDRAILS), so a failed write
+    is logged, never a failed create."""
+    try:
+        db.set_guardrails_config(
+            agent_name,
+            run_limits_policy.stored_with_declared(db.get_guardrails_config(agent_name), limits))
+    except Exception as e:
+        logger.warning("Could not store run limits for %s: %s", agent_name, e)
+
+
 def _register_agent(
     config: AgentConfig,
     current_user: User,
@@ -3036,12 +3721,23 @@ def _register_agent(
     # #4442: seed the agent's own model, the one its wakes and other
     # platform-started turns run on, from the request's runtime model or the
     # template's declared one. Fill-blank only, so another writer's value stays.
-    _own_model = config.runtime_model or declared_model
-    if _own_model:
-        try:
+    # #4922: a new Claude Code agent that names neither starts on
+    # `NEW_AGENT_DEFAULT_MODEL` (None where it must follow the platform default).
+    try:
+        _own_model = (config.runtime_model or declared_model
+                      or agent_model_seed.new_agent_model(config.name, config.runtime))
+        if _own_model:
             agent_model_seed.seed_default_model(config.name, _own_model, config.runtime, db_ops=db)
-        except Exception as e:
-            logger.warning(f"Could not seed the model of {config.name}: {type(e).__name__}")
+    except Exception as e:
+        logger.warning(f"Could not seed the model of {config.name}: {type(e).__name__}")
+
+    # #5118: the runtime its container was just given, so a rebuild after the
+    # container is lost does not have to guess. The boot fill retries a miss.
+    try:
+        agent_runtime_record.record_created(
+            config.name, config.runtime, config.runtime_model, db_ops=db)
+    except Exception as e:
+        logger.warning(f"Could not record the runtime of {config.name}: {type(e).__name__}")
 
     # trinity-enterprise#69 Part 2: auto-grant the parent→child
     # permission edge so the spawning agent can immediately
@@ -3377,12 +4073,19 @@ async def _materialize_agent_files(
     library_skills_assigned_by_agent: Optional[str] = None,
     current_user=None,
     request: Optional[Request] = None,
-) -> None:
+    defer_library_skill_delivery: bool = False,
+) -> bool:
     """Materialize the S4 persistent-state allowlist (#383), the declared
     data_paths (#1169), the declared `plugins:` (#1704) and the declared
     `schedules:` (trinity-enterprise#89) into the agent, reconcile the declared
     `metrics:` into the registry (ent#477), then opt non-source-mode GitHub
-    agents into the auto-sync heartbeat (#389). All are non-fatal."""
+    agents into the auto-sync heartbeat (#389). All are non-fatal.
+
+    #4890: with `defer_library_skill_delivery`, assigned library skills are
+    not delivered from here; the return value is True when a delivery is owed,
+    and the caller starts it (`_spawn_library_skill_delivery`) once the
+    instructions given at creation are in CLAUDE.md."""
+    library_skill_delivery_owed = False
     # S4 (#383): Materialize persistent-state allowlist into the agent.
     # Runtime sync/reset paths read `.trinity/persistent-state.yaml`;
     # template.yaml is only read at creation (10-min cache), so this
@@ -3456,7 +4159,10 @@ async def _materialize_agent_files(
                 current_user=current_user, request=request,
             )
             if assigned:
-                _spawn_library_skill_delivery(config.name)
+                if defer_library_skill_delivery:
+                    library_skill_delivery_owed = True
+                else:
+                    _spawn_library_skill_delivery(config.name)
         except Exception as e:  # noqa: BLE001
             logger.warning(
                 f"[§21.3.4] Failed to assign template library skills to "
@@ -3557,6 +4263,7 @@ async def _materialize_agent_files(
         config, github_repo_for_agent, github_pat_for_agent, fork_upstream_repo
     ):
         git_service.spawn_gitignore_merge_after_clone(config.name)
+    return library_skill_delivery_owed
 
 
 def _rollback_failed_creation(handles: _RollbackHandles) -> None:
@@ -3571,6 +4278,10 @@ def _rollback_failed_creation(handles: _RollbackHandles) -> None:
     container. The container is now reclaimed by
     ``_reclaim_failed_creation_container``, called right after this one.
     """
+    # trinity-enterprise#1597 (E5): a create prepared on the managed model
+    # source is abandoned (the provider queues its key's revoke; DB only).
+    if handles.model_source_prepared:
+        model_source_provider.abandon_create(handles.agent_name)
     # S7 Layer 0 (#382): if anything after the reservation fails,
     # roll back the agent_git_config row so the working branch is
     # released and a retry can claim it fresh.
@@ -3987,12 +4698,16 @@ async def _reclaim_failed_creation_container(
 
 
 def _release_ephemeral_on_no_docker(handles: _RollbackHandles) -> None:
-    """The docker-unavailable else-branch cleanup (PRESERVED exactly): release
-    ONLY the ephemeral quota slot. The MCP key and git-config reservation are
+    """The docker-unavailable else-branch cleanup: release the ephemeral quota
+    slot and abandon a prepared model source (ent#1597). The MCP key and git-config reservation are
     deliberately NOT rolled back here (a pre-existing, preserved leak)."""
     # trinity-enterprise#69 (review M2): release the quota reservation on
     # the Docker-unavailable path too — otherwise repeated attempts during
     # an outage consume the owner's ghost quota for the counter TTL.
+    # trinity-enterprise#1597: a create prepared on the model source is
+    # abandoned here too, so the provider queues its key's revoke.
+    if handles.model_source_prepared:
+        model_source_provider.abandon_create(handles.agent_name)
     if handles.ephemeral_slot_reserved and handles.ephemeral_owner_id is not None:
         try:
             ephemeral_service.release_ephemeral_slot(handles.ephemeral_owner_id)
@@ -4023,41 +4738,34 @@ def agent_name_is_taken(name: str) -> bool:
     )
 
 
-def _check_name_availability(config: AgentConfig) -> None:
+def _check_name_availability(config: AgentConfig, current_user: User):
     """Refuse a name already taken (#834 existence guard, incl. soft-deleted) or
     whose data volumes another agent still owns after a rename (#1664). Both
-    raise 409 before any side effect."""
-    # #834: the name-reservation check must also catch soft-deleted agents.
-    # `get_agent_owner` filters them out (user-facing 404 transparency), so
-    # we use the unfiltered `is_agent_name_reserved` here. Without this the
-    # create flow walks past the existence guard, the container ends up
-    # created, and the agent_ownership INSERT hits a UNIQUE constraint
-    # IntegrityError leaving the system half-built.
-    if agent_name_is_taken(config.name):
-        raise HTTPException(status_code=409, detail="Agent already exists")
+    raise 409 before any side effect, with a sentence that says why and what
+    to do (#4889 ruling 2).
 
-    # #1664: the name being free does NOT mean its volumes are. Rename frees the
-    # NAME while the agent keeps its volumes under the old base (Docker can
-    # rename neither a volume nor its label), so `agent-{name}-workspace` can
-    # still be a live agent's `/home/developer`. The volume block below is
-    # get-then-create — an existing volume is REUSED, not rejected — so without
-    # this gate a new agent created under a freed name silently boots on the
-    # renamed agent's home volume: its `.env`, its `.credentials.enc`, its
-    # workspace, with both containers writing the same disk. The owners need not
-    # be the same person, which makes it a cross-tenant credential disclosure,
-    # not just corruption. Refuse instead: the volumes are somebody's live data
-    # until their owning row is purged.
-    # Ghosts are exempt: they are volume-less by construction (the volume block
-    # below is `if not config.ephemeral`), so there is nothing to collide with —
-    # and this would put a DB read on the burst-spawn path for no reason.
-    if not config.ephemeral and db.is_volume_base_reserved(config.name):
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "Agent name unavailable: its data volumes still belong to "
-                "another agent (it was renamed). Pick a different name."
-            ),
-        )
+    #4889 ruling 1: a name held by a soft-deleted agent this caller may manage
+    (its owner, or an admin) is NOT refused — the returned claim is
+    `reusable`, and the create path moves that agent to an archive name
+    (`name_claims.free_deleted_name`) once its own pre-gates have passed.
+
+    The answer comes from `name_claims.classify_name`, the one predicate the
+    deploy/apply previews read too, so a dry run cannot say `valid` where this
+    refuses (ruling 3). It still covers every source the old check did: a live
+    or soft-deleted ownership row (#834 — without it the INSERT hits the UNIQUE
+    constraint after the container exists), another row's pinned volume base
+    (#1664 — a new agent would boot on the renamed agent's home volume, a
+    cross-tenant credential disclosure), and a container with no row.
+    """
+    from . import name_claims
+
+    # Ghosts are volume-less and server-suffixed: no volume-base read on the
+    # burst-spawn path, and never a reuse (a ghost name is never a person's).
+    claim = name_claims.classify_name(
+        config.name, current_user, ephemeral=bool(config.ephemeral))
+    if claim.refused:
+        raise claim.http_error()
+    return claim
 
 
 def _enforce_role_quota(config: AgentConfig, current_user: User) -> None:
@@ -4143,11 +4851,15 @@ async def create_agent_internal(
     ws_manager=None,
     adopt_existing_workspace: bool = False,
     allow_unforked_pull_only: bool = False,
+    memory_ceiling: Optional[str] = None,
 ) -> AgentStatus:
     """
     Internal function to create an agent.
 
     Used by both the API endpoint and system deployment.
+
+    `memory_ceiling` (trinity-enterprise#1416) caps the memory limit the
+    template declares; it never raises one. Only the first-run seeders pass it.
 
     `request` is optional: the HTTP request object is not dereferenced anywhere
     in this function, so boot-time / background callers with no live request
@@ -4184,6 +4896,14 @@ async def create_agent_internal(
     if not config.name:
         raise HTTPException(status_code=400, detail="Invalid agent name - must contain at least one alphanumeric character")
 
+    # #4890: instructions given at creation reach CLAUDE.md or the call is
+    # refused here, before any side effect — never a success that drops them.
+    _check_custom_instructions(config)
+
+    # trinity-enterprise#1350: a ghost never takes the derived default.
+    if not config.ephemeral:
+        await runtime_catalog.warm_derived_default()
+
     # trinity-enterprise#591: the template-source bound — the choke point every
     # creation path shares (fork, copy, clone, system-deploy members). Before the
     # ghost pre-gates, which spend a per-parent spawn-rate token.
@@ -4195,14 +4915,18 @@ async def create_agent_internal(
     ephemeral_expires_at = _apply_ephemeral_pregates(config, current_user)
 
     # #834 existence guard + #1664 volume-base guard (both 409, pre-side-effect).
-    _check_name_availability(config)
+    name_claim = _check_name_availability(config, current_user)
+    reuse_deleted_name = bool(name_claim is not None and name_claim.reusable)
 
     # #1667: the gate above covers a volume some ROW still claims (the rename
     # case). This covers the volume NOTHING claims — refuse a leftover workspace
     # volume unless the caller (deploy-local #950) explicitly declares an adopt.
     # Raised HERE, before the docker try-block, so the 409 isn't flattened to a
     # generic 500 (nothing is built yet, so nothing to roll back).
-    await _guard_leftover_workspace_volume(config, adopt_existing_workspace)
+    # #4889: a reusable deleted name still has the deleted agent's volumes, so
+    # its guard runs after they are moved to the archive (below).
+    if not reuse_deleted_name:
+        await _guard_leftover_workspace_volume(config, adopt_existing_workspace)
 
     # #1560: reaching here means the name is free — but `is_agent_name_reserved`
     # only stops matching once the retention purge hard-deletes the row, and the
@@ -4217,12 +4941,29 @@ async def create_agent_internal(
     # `clear_agent_breakers`: that also runs on every start.
     from services import agent_skills_listing
     agent_skills_listing.forget(config.name)
+    # trinity-enterprise#165: and the guardrail-event reporter record, for the
+    # same two reasons (a teardown whose fail-open Redis clear failed, or an
+    # ingest in flight during the delete writing it back). Its
+    # `first_report_at` would otherwise date the new agent's coverage before
+    # the agent existed: history it never reported would read as covered.
+    from services import guardrail_event_service
+    guardrail_event_service.clear_reporter(config.name)
 
     # QUOTA-001: per-role durable-agent quota (429; ephemeral agents bypass it).
     _enforce_role_quota(config, current_user)
 
     # SEC-172: Validate base image against allowlist before any Docker operations
     validate_base_image(config.base_image)
+
+    # #4889 ruling 1: the name belongs to a soft-deleted agent this caller may
+    # manage. Every cheap pre-gate has passed, so move that agent (record,
+    # history and data volumes) to an archive name now; the new agent then
+    # inherits nothing of it. Raises (409/503, nothing lost) when it cannot.
+    if reuse_deleted_name:
+        from . import name_claims
+        await name_claims.free_deleted_name(name_claim, current_user)
+        await _guard_leftover_workspace_volume(config, adopt_existing_workspace)
+    await _guard_leftover_side_volumes(config)
 
     # Resolve template (github incl. fork-to-own, or local). The whole github
     # phase — including the real fork-to-own GitHub write and its structured
@@ -4233,25 +4974,9 @@ async def create_agent_internal(
     # #1187: runtime is final here (request value, possibly overridden by the
     # template). Reject an unknown one now (clear 400) instead of letting the
     # agent container crash-loop on boot when get_runtime() can't resolve it.
-    validate_runtime(config.runtime)
-
-    # #1187: normalize the stored runtime to lowercase so the AGENT_RUNTIME env
-    # var and the `trinity.agent-runtime` label agree with the exact-case checks
-    # downstream — startup.sh's `[ "${AGENT_RUNTIME}" = "codex" ]` Codex setup
-    # block and the Gemini key-injection branch below (`config.runtime ==
-    # 'gemini-cli'`). validate_runtime() accepts mixed case (it lowercases only
-    # for the membership test) but does not normalize the stored value, so a
-    # template `runtime: Codex` would pass validation yet silently skip Codex's
-    # startup setup (AGENTS.md mirror / CODEX_HOME) or Gemini's credential inject.
-    if config.runtime:
-        config.runtime = config.runtime.lower()
-
-    # The runtime is final, so the runtime/model PAIRING can be checked too
-    # (#2981). OpenCode's `-m` takes `provider/model`; a bare model id would
-    # otherwise surface as a failed turn inside the container, long after
-    # creation reported success. Runs AFTER the lowercase normalization above so
-    # a template `runtime: OpenCode` is checked, not skipped.
-    validate_runtime_model(config.runtime, config.runtime_model)
+    # The `github:` branches already checked a template's declaration before
+    # reserving anything; this covers `local:` and a request with no template.
+    _check_runtime(config)
 
     # #2215: the SSH-port allocation moved INTO the docker try-block below (just
     # before the container run) — see the comment there. `config.port` is
@@ -4263,27 +4988,92 @@ async def create_agent_internal(
     # The agent starts without credentials and they are added via Quick Inject
     # or imported from .credentials.enc files.
 
-    (
-        config_path,
-        credentials_path,
-        template_volume,
-        cred_files_volume,
-    ) = _stage_config_files(config, tr.template_data, tr.github_template_path)
+    if memory_ceiling:
+        _apply_memory_ceiling(config, memory_ceiling)
 
-    # Phase: Agent-to-Agent Collaboration — mint the agent-scoped MCP key
-    # (a rollback handle, rolled back in the except below).
-    agent_mcp_key, trinity_mcp_url = _mint_agent_mcp_key(config, current_user)
+    # trinity-enterprise#1597 (ruling 3): the model source provider is asked
+    # before anything is minted or staged, so a refused create leaves no MCP
+    # key, file or row. With no provider this is False and nothing else runs.
+    model_source_prepared = await _ask_model_source(config, current_user)
+    # ent#1597: one abandon window from the mint to the env build, so a raise in
+    # the token-coverage or run-limits code below also abandons a prepared source.
+    env_reached = False
+    try:
+        (
+            config_path,
+            credentials_path,
+            template_volume,
+            cred_files_volume,
+        ) = _stage_config_files(config, tr.template_data, tr.github_template_path)
 
-    env_vars, auto_assigned_subscription_id = _build_env_vars(
-        config, agent_mcp_key, trinity_mcp_url, tr
-    )
+        # Phase: Agent-to-Agent Collaboration — mint the agent-scoped MCP key
+        # (a rollback handle, rolled back in the except below).
+        agent_mcp_key, trinity_mcp_url = _mint_agent_mcp_key(config, current_user)
+
+        # trinity-enterprise#1278: a covered repo takes the broker flag only where
+        # the platform PAT would have been baked. Unknown coverage bakes the PAT;
+        # the next start's drift check converts the container. The container
+        # authenticates its token fetch with the agent key, so no key means no
+        # broker.
+        #
+        # trinity-enterprise#1279: a create read through the app (tier "app") is
+        # covered by definition and takes the broker flag; without an agent key it
+        # cannot, and the create is refused inside the rollback block below.
+        if tr.github_pat_tier == "app":
+            tr.git_token_broker = bool(tr.github_repo_for_agent and agent_mcp_key)
+        else:
+            tr.git_token_broker = github_token_provider.wants_broker(
+                coverage=(
+                    await github_token_provider.coverage(tr.github_repo_for_agent)
+                    if tr.github_repo_for_agent and tr.github_pat_tier == "global" and agent_mcp_key
+                    else False
+                ),
+                carried_flag=False,
+                would_bake_pat=bool(tr.github_pat_for_agent),
+                has_own_pat=False,
+            )
+        # trinity-enterprise#1512: the run limits this agent is created with — the
+        # caller's (a manifest member's) over the template's, field by field —
+        # written only for a caller the guardrails route would let set them.
+        _declared_limits = run_limits_policy.merge_declared(tr.declared_run_limits, config.run_limits)
+        if _declared_limits and not _run_limits_admitted(current_user):
+            logger.warning(
+                "run_limits_held_back: %s is created with the default run limits; the "
+                "declared ones need the guardrails route's gate (a person, or an agent "
+                "holding agents.manage)", config.name)
+            _declared_limits = {}
+        # Operator ruling 2026-12-05: a declared turn limit below the platform
+        # default is raised to it (never refused: a refused build blocks the
+        # client), and the create answer says so. Every create — a template, a
+        # manifest member, a caller's body — passes this one funnel.
+        _limits_raised = run_limits_policy.raised(_declared_limits)
+        if _limits_raised:
+            logger.info("run_limit_raised_to_default: %s — %s", config.name,
+                        run_limits_policy.raised_listing(_limits_raised))
+        config.run_limits = run_limits_policy.floored(_declared_limits) or None
+
+        # From here the env build abandons a prepared source itself.
+        env_reached = True
+        env_vars, auto_assigned_subscription_id, model_source_prepared = (
+            await _create_env_with_model_source(config, agent_mcp_key, trinity_mcp_url, tr,
+                                                prepared=model_source_prepared)
+        )
+    except BaseException:
+        if model_source_prepared and not env_reached:
+            model_source_provider.abandon_create(config.name)
+        raise
 
     # trinity-enterprise#69: atomic ephemeral quota reservation, placed
     # immediately before the docker block so every later failure path releases
     # it via the except/else rollback below.
-    ephemeral_slot_reserved, ephemeral_owner_id = _reserve_ephemeral_slot(
-        config, current_user
-    )
+    try:
+        ephemeral_slot_reserved, ephemeral_owner_id = _reserve_ephemeral_slot(
+            config, current_user
+        )
+    except BaseException:
+        if model_source_prepared:
+            model_source_provider.abandon_create(config.name)
+        raise
 
     # AC #3: assemble the rollback handles the except/else read. Only the
     # orchestrator populates them; each field mirrors a value fixed BEFORE the
@@ -4304,6 +5094,7 @@ async def create_agent_internal(
         copy_staging_dir=(
             tr.copy_snapshot.staging_dir if tr.copy_snapshot else None
         ),
+        model_source_prepared=model_source_prepared,
     )
 
     if docker_client:
@@ -4312,6 +5103,21 @@ async def create_agent_internal(
         # reclaim re-derives it by name under provenance gates.
         created_container = None
         try:
+            # trinity-enterprise#1279: an app-tier agent without an agent key
+            # cannot fetch its token, and baking the platform PAT instead
+            # would hand a working-branch agent the install-wide credential.
+            if tr.github_pat_tier == "app" and tr.github_repo_for_agent and not tr.git_token_broker:
+                raise HTTPException(
+                    status_code=503,
+                    detail={
+                        "error": (
+                            "The agent's platform key could not be issued, and "
+                            "an agent reading its repository through the GitHub "
+                            "App needs it to fetch git tokens. Retry the create."
+                        ),
+                        "code": "GITHUB_APP_AGENT_KEY_MISSING",
+                    },
+                )
             # Persist the resolved PAT as the per-agent PAT (#347) onto the
             # agent_git_config row the reservation above just created. Inside
             # this try so a failure hits the except below and rolls back the
@@ -4354,6 +5160,7 @@ async def create_agent_internal(
                 template_volume,
                 cred_files_volume,
                 tr.template_shared_folders,
+                owner_username=current_user.username,
             )
             # #2215: allocate the SSH port HERE — inside the rollback fence and
             # as close to `containers.run` as possible. Two reasons it is not
@@ -4399,6 +5206,7 @@ async def create_agent_internal(
             # Set after the broadcast on purpose: /ws is unfiltered (#918) and the
             # reason names the repo, so it rides the create response only.
             agent_status.git_mode = tr.git_mode_decision
+            agent_status.run_limits_raised = _limits_raised or None  # ent#1512
             _register_agent(
                 config,
                 current_user,
@@ -4407,6 +5215,8 @@ async def create_agent_internal(
                 auto_assigned_subscription_id,
                 declared_model=tr.declared_model,
             )
+            if config.run_limits:
+                await asyncio.to_thread(_store_declared_run_limits, config.name, config.run_limits)
             # Nothing is assigned to an ephemeral agent, so the fence is not
             # run for one: it would leave a capability audit row for a
             # capability that was neither used nor refused.
@@ -4432,7 +5242,7 @@ async def create_agent_internal(
                     # Only after a successful install: a URL to a file that was
                     # never written breaks the image instead of showing initials.
                     _stamp_bundled_avatar(config.name, tr.bundled_avatar_prompt)
-            await _materialize_agent_files(
+            library_skill_delivery_owed = await _materialize_agent_files(
                 config,
                 tr.template_data,
                 tr.github_repo_for_agent,
@@ -4446,8 +5256,10 @@ async def create_agent_internal(
                 library_skills_assigned_by_agent=_library_skills_attribution(current_user),
                 current_user=current_user,
                 request=request,
+                # #4890: the library-skills delivery rewrites CLAUDE.md, so on
+                # a create that carries instructions it starts after them.
+                defer_library_skill_delivery=bool(config.custom_instructions),
             )
-            return agent_status
         except Exception as e:
             _rollback_failed_creation(handles)
             # ent#313: and the container + its name-keyed Redis state, which the
@@ -4459,7 +5271,27 @@ async def create_agent_internal(
             # keeps the #1667 guard from 409ing the retry.
             _cleanup_copy_artifacts(handles)
             logger.error(f"Failed to create agent {config.name}: {e}")
+            if (isinstance(e, HTTPException) and isinstance(e.detail, dict)
+                    and e.detail.get("code") == "GITHUB_APP_AGENT_KEY_MISSING"):
+                raise
             raise HTTPException(status_code=500, detail="Failed to create agent. Please try again.")
+        # #4890: after the rollback fence on purpose. The agent exists whatever
+        # happens here, and the answer says plainly whether the instructions
+        # reached CLAUDE.md. The delivery never raises.
+        if config.custom_instructions:
+            verdict = await custom_instructions.deliver_custom_instructions(
+                config.name, config.custom_instructions
+            )
+            # Only this answer carries the verdict: AgentStatus itself has no
+            # such key, so every other payload keeps its shape.
+            agent_status = AgentCreateStatus(
+                **agent_status.model_dump(), custom_instructions_delivery=verdict
+            )
+        # The skill delivery starts only once the instructions are in
+        # CLAUDE.md (validation z9dvuNP3tut); both writes also compare.
+        if library_skill_delivery_owed:
+            _spawn_library_skill_delivery(config.name)
+        return agent_status
     else:
         _release_ephemeral_on_no_docker(handles)
         raise HTTPException(

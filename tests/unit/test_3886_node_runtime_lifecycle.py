@@ -55,10 +55,7 @@ _NODE_EOL = {
 
 # Declarations deliberately exempt, keyed by repo-relative path, with the
 # reason. Keep this tiny — every entry is a job running an unpatched runtime.
-_ALLOWLIST = {
-    ".github/workflows/frontend-build.yml": "#3598 — frontend CI on Node 20, bump tracked there",
-    ".github/workflows/frontend-e2e.yml": "#3598 — frontend CI on Node 20, bump tracked there",
-}
+_ALLOWLIST: dict[str, str] = {}
 
 # `FROM node:22-alpine`, `FROM --platform=$BUILDPLATFORM node:22 AS b`,
 # `FROM docker.io/library/node:22`. A floating tag (`node:lts`) has no major

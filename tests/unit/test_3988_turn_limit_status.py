@@ -41,10 +41,11 @@ from services.execution_envelope import TaskExecutionErrorCode
 pytestmark = pytest.mark.unit
 
 
-def _turn_limit_detail(
+def _turn_limit_body(
     cap: int = 2, cli_text: str | None = None, source: str = "guardrail"
-) -> str:
-    """The agent's own 422 detail, produced by the real executor.
+) -> dict:
+    """The agent's own 422 body, produced by the real executor. Structured
+    since #2887: the message, the turn's metadata and its transcript.
 
     ``source`` is the cap that stopped the turn: the agent words the remedy
     differently when the caller's per-task ``max_turns`` bound (#2328).
@@ -67,7 +68,15 @@ def _turn_limit_detail(
     with pytest.raises(HTTPException) as exc:
         _finalize_headless_result(ctx)
     assert exc.value.status_code == 422
+    assert isinstance(exc.value.detail, dict)
     return exc.value.detail
+
+
+def _turn_limit_detail(
+    cap: int = 2, cli_text: str | None = None, source: str = "guardrail"
+) -> str:
+    """The message of the agent's own 422: the text every reader matches on."""
+    return _turn_limit_body(cap, cli_text, source)["message"]
 
 
 def _result(error: str, code):
@@ -88,9 +97,11 @@ def test_the_pull_sinks_max_turns_prefix_round_trips():
     ``_split_error_code`` gives back the code and the bare text."""
     from services.task_execution_service import _split_error_code
 
-    detail = _turn_limit_detail()
-    body = _failed_result_body_from_http("tok", HTTPException(422, detail=detail))
+    agent_body = _turn_limit_body()
+    detail = agent_body["message"]
+    body = _failed_result_body_from_http("tok", HTTPException(422, detail=agent_body))
     assert body["error_code"] == "max_turns"
+    assert body["content"] == detail
 
     code, text = _split_error_code(f"[{body['error_code']}] {detail}")
     assert code is not None and code.value == "max_turns"
@@ -101,7 +112,7 @@ def test_the_callback_maps_a_max_turns_terminal_to_the_code():
     """#1083: the callback labels the agent's 422 by terminal_reason only."""
     from services.execution_envelope import terminal_from_callback_payload
 
-    env = _envelope_from_http_exception(HTTPException(422, detail=_turn_limit_detail()))
+    env = _envelope_from_http_exception(HTTPException(422, detail=_turn_limit_body()))
     assert env["error_code"] is None and env["terminal_reason"] == "max_turns"
     payload = SimpleNamespace(status="failed", error_code=env["error_code"],
                               terminal_reason=env["terminal_reason"], error=env.get("error"),
@@ -138,9 +149,9 @@ def _assert_wording(detail: str, source: str) -> None:
 @_SOURCES
 @pytest.mark.parametrize("cap", [2, 401])
 def test_execute_task_codes_the_agents_turn_limit(cap, source):
-    detail = _turn_limit_detail(cap, source=source)
-    _assert_wording(detail, source)
-    result, ctx, legacy = _run_task(422, detail)
+    body = _turn_limit_body(cap, source=source)
+    _assert_wording(body["message"], source)
+    result, ctx, legacy = _run_task(422, body)
     assert result.error_code is not None and result.error_code.value == "max_turns"
     assert ctx.agent_call_count == 1
     ctx.switch.assert_not_awaited()

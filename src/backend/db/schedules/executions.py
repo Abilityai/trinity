@@ -1,9 +1,10 @@
 """Execution-row create/update lifecycle, dispatch marker, and execution getters."""
 
+import json
 import logging
 from dataclasses import asdict
 from datetime import datetime
-from typing import Optional, List, Dict
+from typing import NamedTuple, Optional, List, Dict, Tuple
 
 from sqlalchemy import select, insert, update, and_, func, or_
 
@@ -24,8 +25,37 @@ from utils.helpers import (
 )
 from ._common import _norm_ts
 from utils import request_memo
+from utils.sign_in_token import is_sign_in_grant
 
 logger = logging.getLogger(__name__)
+
+# #4891: list rows carry a short reason, never the full error text.
+_ERROR_HEAD_CHARS = 1000
+_SHORT_ERROR_MAX = 200
+
+
+def _short_error(error: Optional[str]) -> Optional[str]:
+    """The first non-empty line of an execution's error, cut to
+    ``_SHORT_ERROR_MAX`` characters (ending in an ellipsis when cut); None
+    when the row carries no error."""
+    if not error:
+        return None
+    line = next((ln.strip() for ln in error.splitlines() if ln.strip()), "")
+    if not line:
+        return None
+    if len(line) > _SHORT_ERROR_MAX:
+        line = line[: _SHORT_ERROR_MAX - 1].rstrip() + "…"
+    return line
+
+
+class ExecutionRequester(NamedTuple):
+    """Who a run is for (`get_execution_requester`). `source_mcp_key_id` is an
+    MCP key's id or a sign-in grant (`utils/sign_in_token.py`)."""
+    agent_name: str
+    status: str
+    source_agent_name: Optional[str]
+    source_mcp_key_id: Optional[str]
+
 
 # #378: Error-message marker written by cleanup_service._process_stale_slot_reclaims
 # when Phase 3 fails an execution. Used to scope the residual-race WARNING log
@@ -112,6 +142,11 @@ class ScheduleExecutionsMixin:
             # The platform-recorded turn this row continues (ent#1225).
             continues_execution_id=row["continues_execution_id"]
                 if "continues_execution_id" in row_keys else None,
+            # The record of a script playbook run (#1512); NULL = a model run.
+            script_run=row["script_run"] if "script_run" in row_keys else None,
+            # The account a door verified and matched at dispatch (abilityai/trinity-enterprise#1625).
+            source_matched_user_id=row["source_matched_user_id"]
+                if "source_matched_user_id" in row_keys else None,
         )
 
     # =========================================================================
@@ -126,8 +161,13 @@ class ScheduleExecutionsMixin:
         fields: Optional[TaskExecutionFields] = None,
         *,
         execution_id: Optional[str] = None,
+        schedule_id: Optional[str] = None,
     ) -> Optional[ScheduleExecution]:
         """Create a new execution record for a manual/API-triggered task (no schedule).
+
+        `schedule_id` (trinity-enterprise#1437): the one exception — the replay
+        of a schedule's run that a skill gate held, so it is rated by the
+        schedule's creator as its run would have been. None is `__manual__`.
 
         Args:
             agent_name: Target agent name
@@ -168,7 +208,9 @@ class ScheduleExecutionsMixin:
             conn.execute(
                 insert(schedule_executions).values(
                     id=execution_id,
-                    schedule_id="__manual__",  # Special marker for manual/API-triggered tasks
+                    # Special marker for manual/API-triggered tasks; a gated
+                    # schedule replay keeps its schedule (trinity-enterprise#1437).
+                    schedule_id=schedule_id or "__manual__",
                     agent_name=agent_name,
                     status=TaskExecutionStatus.RUNNING,
                     started_at=now,
@@ -183,7 +225,7 @@ class ScheduleExecutionsMixin:
         f.pop("fan_out_task_id")
         return ScheduleExecution(
                 id=execution_id,
-                schedule_id="__manual__",
+                schedule_id=schedule_id or "__manual__",
                 agent_name=agent_name,
                 status=TaskExecutionStatus.RUNNING,
                 started_at=datetime.fromisoformat(now),
@@ -259,7 +301,7 @@ class ScheduleExecutionsMixin:
             ).first()
         return dict(row._mapping) if row is not None else None
 
-    def get_running_turn_attribution(self, agent_name: str) -> List[Dict]:
+    def get_running_turn_attribution(self, agent_name: str, since: Optional[str] = None) -> List[Dict]:
         """Who each of `agent_name`'s RUNNING turns is for (trinity-enterprise#926).
 
         The columns `turn_tier_service` rates a turn by (its `LEDGER_COLUMNS`),
@@ -267,6 +309,9 @@ class ScheduleExecutionsMixin:
         delegated turn by the agent that dispatched it. Like the chain-depth
         read, only `running` counts: every row is inserted RUNNING, so a turn
         whose process could be making a request is always here.
+
+        With ``since`` (an ISO-Z instant), also every row that ended at or
+        after it: the turns that were running at some moment since then.
         """
         stmt = (
             select(
@@ -279,10 +324,15 @@ class ScheduleExecutionsMixin:
                 schedule_executions.c.source_user_email,
                 schedule_executions.c.source_agent_name,
                 schedule_executions.c.continues_execution_id,
+                schedule_executions.c.source_mcp_key_id,
+                schedule_executions.c.source_matched_user_id,
             )
             .where(and_(
                 schedule_executions.c.agent_name == agent_name,
-                schedule_executions.c.status == TaskExecutionStatus.RUNNING,
+                schedule_executions.c.status == TaskExecutionStatus.RUNNING if since is None else or_(
+                    schedule_executions.c.status == TaskExecutionStatus.RUNNING,
+                    schedule_executions.c.completed_at >= since,
+                ),
             ))
         )
         # No LIMIT: a row cut off here would be a share turn missed, which
@@ -431,7 +481,12 @@ class ScheduleExecutionsMixin:
     def resume_session_belongs_to_user(
         self, agent_name: str, claude_session_id: str, user_id: int
     ) -> bool:
-        """Does an execution on ``agent_name`` carry ``claude_session_id`` and belong to ``user_id``?
+        """Is ``claude_session_id`` on ``agent_name`` a conversation of ``user_id`` alone?
+
+        Yes when at least one execution on the agent carries the id and every
+        execution that carries it belongs to ``user_id``. A row that names
+        nobody counts as someone else's: who drove it cannot be told (a
+        connector key, a visitor, a schedule).
 
         The authorization primitive behind EXEC-023 "Continue as Chat" (#1672).
         ``resume_session_id`` becomes ``claude --resume <id>`` inside the container,
@@ -439,28 +494,42 @@ class ScheduleExecutionsMixin:
         (``accessible_agent_names``), not user-scoped, and the row's
         ``claude_session_id`` is returned in the execution payload — so on a *shared*
         agent one operator can read another's session id and resume their private
-        conversation (IDOR). The caller gates on this: no owning row → 404 (uniform
-        with the Session tab's per-user 404 in ``routers/sessions.py``, which
-        deliberately does not leak session-id existence).
+        conversation (IDOR). The caller gates on this: not theirs alone → 404
+        (uniform with the Session tab's per-user 404 in ``routers/sessions.py``,
+        which deliberately does not leak session-id existence).
+
+        "Alone" is trinity-enterprise#1837. One row of the caller used to be
+        enough, and the plain chat route gave every caller a row under the one
+        conversation the agent kept, so each of them could resume what the
+        others wrote. The same rule decides whether the chat route sends a
+        person the conversation id kept for them
+        (``chat_conversation.resume_id_for``).
 
         Matches a session id a turn actually ran under (Claude ``str(uuid4())`` or a
         Codex ``thread_id``) — the ``'dispatched'`` / ``'dispatched_async'`` dispatch
         sentinels are also stored in this column but are never a resumable session, so
         the caller rejects them before ever reaching here.
         """
-        stmt = (
+        carries = and_(
+            schedule_executions.c.agent_name == agent_name,
+            schedule_executions.c.claude_session_id == claude_session_id,
+        )
+        theirs = schedule_executions.c.source_user_id == user_id
+        own = select(schedule_executions.c.id).where(and_(carries, theirs)).limit(1)
+        # The NULL arm is spelled out: `!=` alone is NULL for a row that names
+        # nobody, and would skip exactly those rows.
+        other = (
             select(schedule_executions.c.id)
-            .where(
-                and_(
-                    schedule_executions.c.agent_name == agent_name,
-                    schedule_executions.c.claude_session_id == claude_session_id,
-                    schedule_executions.c.source_user_id == user_id,
-                )
-            )
+            .where(and_(carries, or_(
+                schedule_executions.c.source_user_id.is_(None),
+                schedule_executions.c.source_user_id != user_id,
+            )))
             .limit(1)
         )
         with get_engine().connect() as conn:
-            return conn.execute(stmt).first() is not None
+            if conn.execute(own).first() is None:
+                return False
+            return conn.execute(other).first() is None
 
     def update_execution_status(
         self,
@@ -782,6 +851,9 @@ class ScheduleExecutionsMixin:
                 schedule_executions.c.business_status,
                 schedule_executions.c.validation_execution_id,
                 schedule_executions.c.turn_integrity,
+                # #4891: the head of the error only, so a list of failed runs
+                # reads as reasons without hauling a long trace per row.
+                func.substr(schedule_executions.c.error, 1, _ERROR_HEAD_CHARS).label("error"),
             )
             .where(schedule_executions.c.agent_name == agent_name)
             .order_by(schedule_executions.c.started_at.desc())
@@ -805,6 +877,7 @@ class ScheduleExecutionsMixin:
                 # reported TasksPanel relative-time shift).
                 d["started_at"] = _norm_ts(d.get("started_at"))
                 d["completed_at"] = _norm_ts(d.get("completed_at"))
+                d["error"] = _short_error(d.get("error"))
                 rows.append(d)
             return rows
 
@@ -826,6 +899,8 @@ class ScheduleExecutionsMixin:
     def get_fan_out_executions(
         self, agent_name: str, fan_out_id: str, limit: int = 200,
         *, source_user_id: Optional[int] = None,
+        started_by: Optional[Tuple[str, str]] = None,
+        dispatched_with: Optional[Tuple[str, str]] = None,
     ) -> List[dict]:
         """Every execution row of one fan-out batch, oldest first (#2670).
 
@@ -869,7 +944,28 @@ class ScheduleExecutionsMixin:
         # trinity-enterprise#875: a share holder reads back only the rows they
         # dispatched (in the WHERE; the platform's own callers pass nothing).
         if source_user_id is not None:
-            stmt = stmt.where(schedule_executions.c.source_user_id == source_user_id)
+            mine = schedule_executions.c.source_user_id == source_user_id
+            # #4173: or the legs one turn started, `started_by` = (the
+            # dispatching agent, the link each leg records). It only widens a
+            # narrowed read, and a missing link never means "link IS NULL".
+            caller, link = started_by or (None, None)
+            if isinstance(caller, str) and caller and isinstance(link, str) and link:
+                mine = or_(mine, and_(
+                    schedule_executions.c.continues_execution_id == link,
+                    schedule_executions.c.source_agent_name == caller,
+                ))
+            # trinity-enterprise#1844: or the legs one agent's key dispatched,
+            # `dispatched_with` = (the agent, the key's id). Both must be
+            # non-empty: no agent is not "source agent IS NULL". A sign-in
+            # grant is no key's id (trinity-enterprise#1752).
+            agent, key_id = dispatched_with or (None, None)
+            if (isinstance(agent, str) and agent and isinstance(key_id, str) and key_id
+                    and not is_sign_in_grant(key_id)):
+                mine = or_(mine, and_(
+                    schedule_executions.c.source_agent_name == agent,
+                    schedule_executions.c.source_mcp_key_id == key_id,
+                ))
+            stmt = stmt.where(mine)
         with get_engine().connect() as conn:
             rows = []
             for row in conn.execute(stmt).mappings():
@@ -934,7 +1030,7 @@ class ScheduleExecutionsMixin:
         stmt = select(
             c.id, c.agent_name, c.source_user_id, c.schedule_id, c.triggered_by,
             c.source_channel, c.source_user_email, c.source_agent_name,
-            c.continues_execution_id, c.status,
+            c.continues_execution_id, c.source_mcp_key_id, c.source_matched_user_id, c.status,
         ).where(c.id == execution_id)
         with get_engine().connect() as conn:
             row = conn.execute(stmt).mappings().first()
@@ -951,11 +1047,10 @@ class ScheduleExecutionsMixin:
             row = conn.execute(stmt).first()
         return (row.agent_name, row.status) if row else None
 
-    def get_execution_requester(self, execution_id: str) -> Optional[tuple]:
-        """`(agent_name, status, source_agent_name, source_mcp_key_id)` of one
-        execution, or None — who a run is for, as the platform wrote it, for
-        the skill-gate hook's peer check (abilityai/trinity-enterprise#925).
-        Four columns, never the row's response or log."""
+    def get_execution_requester(self, execution_id: str) -> Optional[ExecutionRequester]:
+        """Who a run is for, as the platform wrote it, for the skill-gate
+        hook's peer check (abilityai/trinity-enterprise#925). Four columns,
+        never the row's response or log."""
         c = schedule_executions.c
         stmt = select(c.agent_name, c.status, c.source_agent_name, c.source_mcp_key_id).where(
             c.id == execution_id
@@ -964,7 +1059,8 @@ class ScheduleExecutionsMixin:
             row = conn.execute(stmt).first()
         if not row:
             return None
-        return (row.agent_name, row.status, row.source_agent_name, row.source_mcp_key_id)
+        return ExecutionRequester(row.agent_name, row.status, row.source_agent_name,
+                                  row.source_mcp_key_id)
 
     def get_execution_failure_stamp(self, execution_id: str) -> Optional[tuple]:
         """`(status, error, completed_at)` of one execution, or None (#3245).
@@ -981,6 +1077,50 @@ class ScheduleExecutionsMixin:
         with get_engine().connect() as conn:
             row = conn.execute(stmt).first()
         return (row.status, row.error, row.completed_at) if row else None
+
+    def backfill_failed_execution_evidence(
+        self,
+        execution_id: str,
+        *,
+        execution_log: Optional[str] = None,
+        tool_calls: Optional[str] = None,
+        claude_session_id: Optional[str] = None,
+        cost: Optional[float] = None,
+        context_used: Optional[int] = None,
+        context_max: Optional[int] = None,
+    ) -> bool:
+        """Fill the EMPTY evidence columns of a FAILED row (#2887). True iff a
+        row was written.
+
+        Not a terminal write: the status, the error and the timestamps are never
+        touched, and it applies only while the row is still ``failed`` and has no
+        transcript. Each column is written only where it is NULL, so a value a
+        terminal writer recorded is never replaced. For the backend's own
+        timeout, which has to write its terminal before the agent has finished
+        tearing the turn down and can hand its transcript over."""
+        c = schedule_executions.c
+        given = {
+            c.execution_log: execution_log,
+            c.tool_calls: tool_calls,
+            c.claude_session_id: claude_session_id,
+            c.cost: cost,
+            c.context_used: context_used,
+            c.context_max: context_max,
+        }
+        values = {
+            col.name: func.coalesce(col, value)
+            for col, value in given.items()
+            if value is not None
+        }
+        if not values:
+            return False
+        stmt = update(schedule_executions).where(and_(
+            c.id == execution_id,
+            c.status == "failed",
+            c.execution_log.is_(None),
+        )).values(**values)
+        with get_engine().begin() as conn:
+            return (conn.execute(stmt).rowcount or 0) > 0
 
     # ent#525 — the in-flight rows a Workspace chat is waiting on.
     _CHAT_INFLIGHT_STATUSES = ("running", "queued")
@@ -1110,6 +1250,70 @@ class ScheduleExecutionsMixin:
             )
             return result.rowcount > 0
 
+    def set_execution_script_run(self, execution_id: str, script_run: Dict, *,
+                                 claim_terminal: bool = False,
+                                 unclaimed_only: bool = False) -> bool:
+        """Write the record of a script playbook run (#1512).
+
+        `script_run` is the whole record (a non-empty dict), stored as JSON; a
+        second write replaces the first (the runner writes the start record,
+        then the full record before the terminal write). NULL is the model-run
+        mark, so this setter never writes it. Returns whether a row was updated.
+
+        The same UPDATE clears ``model_used``: every door stamps a model before
+        the script step knows the call is a script (the scheduler and loops at
+        creation, `execute_task` on resolve), and no model ran.
+
+        ``claim_terminal=True`` is the one-terminal claim (ruling 2026-12-08):
+        the record carries ``terminal`` and is written only while the row is
+        non-terminal AND no earlier record claimed a terminal. One atomic
+        UPDATE, so of a cancel and a natural exit arriving together exactly
+        one gets ``True``; the other writes nothing and must not settle.
+
+        ``unclaimed_only=True`` writes under the same two conditions without
+        naming a terminal: the runner's start record never overwrites a record
+        a cancel already claimed (review H1).
+        """
+        if not isinstance(script_run, dict) or not script_run:
+            raise ValueError("script_run must be a non-empty object")
+        conds = [schedule_executions.c.id == execution_id]
+        if claim_terminal and not script_run.get("terminal"):
+            raise ValueError("a terminal claim names its terminal")
+        if claim_terminal or unclaimed_only:
+            conds += [
+                schedule_executions.c.status.notin_((
+                    TaskExecutionStatus.SUCCESS, TaskExecutionStatus.FAILED,
+                    TaskExecutionStatus.CANCELLED, TaskExecutionStatus.SKIPPED)),
+                or_(schedule_executions.c.script_run.is_(None),
+                    schedule_executions.c.script_run.notlike('%"terminal":%')),
+            ]
+        with get_engine().begin() as conn:
+            result = conn.execute(
+                update(schedule_executions)
+                .where(and_(*conds))
+                .values(script_run=json.dumps(script_run, sort_keys=True), model_used=None)
+            )
+            return result.rowcount > 0
+
+    def get_execution_script_run(self, execution_id: str) -> Optional[Dict]:
+        """The script-run record of a row, or None for a model run / no row (#1512).
+
+        A stored value that does not parse as an object reads as
+        `{"unreadable": True}`: still a script run, never a model run.
+        """
+        with get_engine().connect() as conn:
+            raw = conn.execute(
+                select(schedule_executions.c.script_run)
+                .where(schedule_executions.c.id == execution_id)
+            ).scalar()
+        if raw is None:
+            return None
+        try:
+            value = json.loads(raw)
+        except (TypeError, ValueError):
+            return {"unreadable": True}
+        return value if isinstance(value, dict) else {"unreadable": True}
+
     def get_execution_chat_session_id(self, execution_id: str) -> Optional[str]:
         """The /chat thread a turn answers, or None for any other turn (#3380)."""
         with get_engine().connect() as conn:
@@ -1128,8 +1332,9 @@ class ScheduleExecutionsMixin:
         model left the row NULL while it ran on the resolved one.
 
         Guarded on ``model_used IS NULL``: it only ever FILLS a blank. A row
-        stamped at creation with an explicit model is never rewritten. Returns
-        whether the stamp landed.
+        stamped at creation with an explicit model is never rewritten, and a
+        script playbook run (#1512) stays blank: no model ran. Returns whether
+        the stamp landed.
         """
         if not execution_id or not model:
             return False
@@ -1138,6 +1343,7 @@ class ScheduleExecutionsMixin:
             .where(and_(
                 schedule_executions.c.id == execution_id,
                 schedule_executions.c.model_used.is_(None),
+                schedule_executions.c.script_run.is_(None),
             ))
             .values(model_used=model)
         )

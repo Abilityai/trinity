@@ -574,11 +574,47 @@ function relativeAgo(iso, now) {
  * ended row, a row seen once, and anything that is not a platform alert.
  */
 export function queueSeenLine(item, now = Date.now()) {
-  if (!item || item.status !== 'pending' || !isPlatformAlert(item)) return ''
+  if (!item || item.status !== 'pending') return ''
+  // trinity-enterprise#1367: an agent's alert raised again says so in the same
+  // slot. Read first: the count is a platform-written column, where
+  // `context.seen_count` on an agent's row is whatever the agent wrote.
+  const raised = queueRaisedLine(item, now)
+  if (raised) return raised
+  if (!isPlatformAlert(item)) return ''
   const n = Number(item.context && item.context.seen_count)
   if (!Number.isInteger(n) || n < 2) return ''
   const ago = item.last_seen_at ? relativeAgo(item.last_seen_at, now) : null
   return ago ? `seen ${n} times · last seen ${ago}` : `seen ${n} times`
+}
+
+/**
+ * trinity-enterprise#1367 — an agent's alert that replaced its own pending
+ * alert is the same condition raised again; the server carries the first raise
+ * and a count on the new row. "raised N times · first raised 3d ago" on a
+ * pending row raised more than once, else `''`. Reads an operator-queue row and
+ * a Workspace ask alike (both carry `raise_count` / `first_raised_at`).
+ */
+export function queueRaisedLine(item, now = Date.now()) {
+  if (!item || item.status !== 'pending') return ''
+  const n = Number(item.raise_count)
+  if (!Number.isInteger(n) || n < 2) return ''
+  const ago = item.first_raised_at ? relativeAgo(item.first_raised_at, now) : null
+  return ago ? `raised ${n} times · first raised ${ago}` : `raised ${n} times`
+}
+
+/** The Workspace's form of the line: it stands alone in a badge or on its own
+ *  line, so it starts with a capital. */
+export function workspaceRaisedText(ask, now = Date.now()) {
+  const line = queueRaisedLine(ask, now)
+  return line ? line[0].toUpperCase() + line.slice(1) : ''
+}
+
+/** trinity-enterprise#1367 — what a pending row has waited since: the first
+ *  raise of a re-raised alert, else its own filing time. Every OLDEST-first
+ *  order sorts on this; a newest-first order and the small time label keep
+ *  `created_at`, the latest raise. */
+export function queueWaitingSince(item) {
+  return (item && (item.first_raised_at || item.created_at)) || ''
 }
 
 /** What the resolved feed sorts by (#627 AC6): when the item ended; a legacy
@@ -715,6 +751,82 @@ export function proposalRows(proposal) {
     key,
     value: typeof value === 'string' ? value : JSON.stringify(value),
   }))
+}
+
+/**
+ * trinity-enterprise#1749 — the answers THIS viewer may not give on a pending
+ * request, and the sentence they read instead (e.g. a workflow run's starter
+ * may not approve a step that cannot be undone). The platform works it out per
+ * viewer (`not_approvable` on the person's row and the Workspace card), so
+ * nobody else receives it; every surface shows the text and drops the withheld
+ * options. Presentation only — the platform still refuses those answers.
+ * Returns `{ text, options }` or null.
+ */
+export function notApprovable(item) {
+  const n = item?.not_approvable
+  if (!n || typeof n !== 'object' || item.status !== 'pending') return null
+  if (typeof n.text !== 'string' || !n.text.trim()) return null
+  const options = Array.isArray(n.options) ? n.options.filter((o) => typeof o === 'string' && o) : []
+  return options.length ? { text: n.text, options } : null
+}
+
+/** The chips this viewer may press: `offeredChips` less what `notApprovable` withholds. */
+export function answerableChips(item) {
+  const withheld = notApprovable(item)?.options || []
+  return offeredChips(item).filter((o) => !withheld.includes(o))
+}
+
+/**
+ * trinity-enterprise#1437 — what an answer to a pending ask will do, said on
+ * the card BEFORE answering. The platform computes it per viewer
+ * (`approval_run`, person rows only): `approver` — choosing the named option
+ * runs the proposed action once, in a new turn recorded as theirs; `limited` —
+ * no answer runs it that way; `no_wake` — the agent is not woken by answers at
+ * all. `reach` (abilityai/trinity-enterprise#1675) says whose access: `owner`
+ * (the owner or an admin), `seat` (the primary or approver the ask went to: the
+ * access the agent has when they chat with it) or `none` (they decide it, but
+ * the owner turned seat reach off). One rule for Operations, `/m` and the
+ * Workspace Inbox; null when there is nothing to say. Every value
+ * interpolates as text.
+ */
+export function approvalRunNotice(item) {
+  const run = item?.approval_run
+  if (!run || typeof run !== 'object' || item.status !== 'pending') return null
+  if (run.code === 'approver' && typeof run.option === 'string' && run.option) {
+    const source = typeof run.source === 'string' && run.source ? run.source : 'the person who asked'
+    const reply = run.reply
+      ? `The agent's reply is posted to ${source}.`
+      : `It came from ${source}; nothing is posted back there.`
+    const access = run.reach === 'seat'
+      ? 'with the access the agent has when you chat with it, commands included'
+      : 'with owner-level access'
+    return `Choosing “${run.option}” runs the proposed action once, in a new turn recorded as yours, ` +
+      `${access}; a note you add goes with it. ${reply} Any other answer, or an instruction typed ` +
+      'instead of choosing, does not run it with that access.'
+  }
+  if (run.code === 'limited' && run.reach === 'seat') {
+    return 'Your answer goes back to the agent, which cannot run shell commands for this. ' +
+      'To have it done, message the agent yourself.'
+  }
+  if (run.code === 'limited' && run.reach === 'none') {
+    return 'Your answer goes back to the agent, which cannot run shell commands for this. ' +
+      'To have the action run, ask the agent\'s owner.'
+  }
+  if (run.code === 'limited') {
+    return 'Your answer goes back to the agent without owner-level access: it cannot run shell ' +
+      'commands for this. To have it done with that access, message the agent yourself.'
+  }
+  if (run.code === 'no_wake') {
+    return 'This agent is not woken by answers, so approving will not run the proposed action now. ' +
+      'The agent reads your answer on its next run.'
+  }
+  return null
+}
+
+/** Whether choosing `option` runs the proposed action as the chooser's own turn (#1437, ent#1675). */
+export function approvalRunLifts(item, option) {
+  const run = item?.approval_run
+  return !!run && run.code === 'approver' && typeof option === 'string' && option === run.option
 }
 
 /** `POST /api/operator-queue/bulk-cancel` takes at most this many ids (`models.BulkCancelRequest`). */

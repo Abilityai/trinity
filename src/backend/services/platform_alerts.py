@@ -183,6 +183,10 @@ _BUILTIN_KINDS = (
     Kind("fleet_base_image_stale", "base-image-stale-fleet-", _N, CLEARS_HOOK,
          escalates=_a_new_agent_failed),
     Kind("circuit_dormant", "cb-dormant-", _N, CLEARS_HOOK),
+    # trinity-enterprise#1176: one row naming every agent whose Claude Code is
+    # not applying the managed hooks; a newly named agent breaks a snooze.
+    Kind("managed_hooks_skipped", "managed-hooks-skipped-", _N, CLEARS_HOOK,
+         escalates=_a_new_agent_failed),
     # -- every other in-repo platform emitter -----------------------------
     Kind("skills_reconcile_refused", "skills-reconcile-", _N, CLEARS_HOOK,
          escalates=_orphans_at_least_doubled),
@@ -227,12 +231,21 @@ _BUILTIN_KINDS = (
     Kind("validation_failed", "val_", _D, CLEARS_LIFETIME_ONLY),
     # -- a person must act: no lifetime ----------------------------------
     Kind("poison", "poison-", None, CLEARS_PERSON),
+    # #1408: a paid turn's settle may or may not have charged the payer. Never
+    # retried; one row per agent, which a person reconciles in Nevermined.
+    Kind("settle_unknown", "settle-unknown-", None, CLEARS_PERSON,
+         material_keys=("execution_id",)),
     Kind("portal_inbox_collision", "portal-inbox-collision-", None, CLEARS_PERSON,
          material_keys=("claimants_digest",), person_ending_is_final=True),
     Kind("gitignore_untracked", "gitignore-untracked-", None, CLEARS_PERSON,
          budgeted_type="gitignore_untracked", material_keys=("push_id",)),
     Kind("workspace_problem_report", "workspace-problem-", None, CLEARS_PERSON,
          budgeted_type="workspace_problem_report"),
+    # abilityai/trinity-enterprise#1624: one row per agent that kept
+    # `visitor_shell` on through the change of its default, filed once at boot
+    # from the migration's record. A person's ending is final.
+    Kind("visitor_shell_default_changed", "visitor-shell-default-", None, CLEARS_PERSON,
+         person_ending_is_final=True),
 )
 
 KINDS: Dict[str, Kind] = {k.name: k for k in _BUILTIN_KINDS}

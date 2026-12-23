@@ -9,9 +9,9 @@ The load-bearing cases, in the order they matter:
   * **empty final text is a FAILED turn** (#520) — live on qwen3.6:27b via
     Ollama, which answers in a non-standard ``reasoning`` field with
     ``content: ""`` *while reporting success*. Exit code 0 is not proof.
-  * **no cost double-count** — ``tokens.reasoning`` ⊂ ``tokens.output`` and
-    ``tokens.cache.read`` ⊂ ``tokens.input``. Cost is native, so the assertion
-    is that nothing is added to it and no pricing table exists.
+  * **token buckets and native cost** — OpenCode's ``input``/``cache`` and
+    ``output``/``reasoning`` are disjoint and get summed; cost is native, so no
+    pricing table exists.
   * **final text is the LAST step's text**, not every text ever emitted.
   * error→HTTP: auth 503, rate 429, generic 500 (NOT 503 — that is the
     backend's AUTH signal and the dispatch breaker counts AUTH only), pipe
@@ -50,6 +50,19 @@ from agent_server.models import ExecutionMetadata  # noqa: E402
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def _an_owners_turn(monkeypatch):
+    """Every turn in this file is the owner's. The runtime asks the platform
+    whose turn it is before it starts the CLI (trinity-enterprise#1384, pinned
+    in `test_ent1384_opencode_turn_scope.py`); with no platform to ask, a test
+    that passes an execution id would be refused."""
+    from agent_server.services import turn_scope
+
+    async def owner(agent, run):
+        return "owner", True, None, None
+    monkeypatch.setattr(turn_scope, "fetch_turn", owner)
+
+
 def _lines(*events) -> list:
     return [json.dumps(e) for e in events]
 
@@ -84,8 +97,8 @@ def test_parse_populates_metadata_and_session():
 
     assert outcome == FINAL_OK
     assert text == "the answer"
-    assert metadata.input_tokens == 1000
-    assert metadata.output_tokens == 500
+    assert metadata.input_tokens == 1300
+    assert metadata.output_tokens == 800
     assert metadata.cache_read_tokens == 200
     assert metadata.cost_usd == pytest.approx(0.0042)
     assert metadata.session_id == "ses_1"
@@ -169,19 +182,28 @@ def test_error_event_is_recorded_on_metadata():
 # cost: native, and no double-count
 # ---------------------------------------------------------------------------
 
-def test_reasoning_tokens_are_not_added_to_output():
-    """`tokens.reasoning` is a SUBSET of `tokens.output`. Adding it would
-    inflate every thinking-model turn's billed output."""
-    lines = _step("x", tokens={"input": 10, "output": 500, "reasoning": 400})
+def test_reasoning_tokens_are_counted_as_output():
+    """OpenCode reports ``tokens.output`` WITHOUT reasoning (``getUsage``
+    subtracts it), so a thinking-model turn's output is the sum of both (#4824)."""
+    lines = (
+        _step("x", tokens={"input": 10, "output": 100, "reasoning": 400})
+        + _step("y", tokens={"input": 10, "output": 5, "reasoning": 20})
+    )
     _text, _log, metadata, _raw, _outcome = parse_opencode_jsonl(lines)
-    assert metadata.output_tokens == 500, "reasoning must not be summed into output"
+    assert metadata.output_tokens == 525
 
 
-def test_cache_read_is_not_added_to_input():
-    """`tokens.cache.read` is a SUBSET of `tokens.input`."""
-    lines = _step("x", tokens={"input": 1000, "output": 1, "cache": {"read": 900}})
+def test_cached_tokens_are_part_of_the_context_size():
+    """OpenCode reports ``tokens.input`` WITHOUT cache reads/writes, while
+    ``metadata.input_tokens`` includes them. A mostly cached last step must
+    not read as an almost empty context (#4824)."""
+    lines = (
+        _step("a", tokens={"input": 1000, "output": 1})
+        + _step("b", tokens={"input": 0, "output": 1,
+                             "cache": {"read": 900, "write": 150}})
+    )
     _text, _log, metadata, _raw, _outcome = parse_opencode_jsonl(lines)
-    assert metadata.input_tokens == 1000
+    assert metadata.input_tokens == 1050
     assert metadata.cache_read_tokens == 900
 
 
@@ -261,6 +283,7 @@ async def test_empty_turn_raises_500_even_on_exit_zero(monkeypatch, tmp_path):
     """The end-to-end half: the runtime must refuse to report the reasoning-only
     turn as a success, even though the process exited 0."""
     runtime = OpenCodeRuntime()
+    _an_ollama_endpoint(monkeypatch)
     monkeypatch.setattr(runtime, "is_available", lambda: True)
     monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(tmp_path))
 
@@ -519,11 +542,11 @@ def test_turn_cleanup_does_not_follow_the_shared_symlink(monkeypatch, tmp_path):
     """The provider tree is SYMLINKED in, so cleanup must unlink, never
     recurse — deleting the seeded tree would make every later cold turn reach
     the npm registry."""
-    shared = tmp_path / "config" / "opencode"
+    shared = tmp_path / "seed"
     (shared / "node_modules" / "pkg").mkdir(parents=True)
     (shared / "node_modules" / "pkg" / "index.js").write_text("x")
     monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(tmp_path))
-    monkeypatch.setattr(opencode_runtime, "_shared_config_dir", lambda: str(shared))
+    monkeypatch.setattr(opencode_runtime, "_SEEDED_PROVIDER_DIR", str(shared))
 
     turn_dir = opencode_runtime._prepare_turn_config("exec-1", None)
     opencode_runtime._cleanup_turn_dir(turn_dir)
@@ -570,6 +593,19 @@ class _FakeStdin:
         self.closed = True
 
 
+def _an_ollama_endpoint(monkeypatch):
+    """A turn on an `ollama/...` model is refused before it spawns unless the
+    provider has a base URL, and the runtime reads that from the environment
+    captured when `execution_env` was first imported. A test that runs such a
+    turn sets it there itself: these used to pass only when the variable
+    happened to be in the process environment at that first import, and failed
+    alone or in a different order."""
+    monkeypatch.setitem(
+        opencode_runtime.build_execution_env.__globals__["INITIAL_ENV"],
+        "OPENCODE_PROVIDER_OLLAMA_BASE_URL", "http://127.0.0.1:11434",
+    )
+
+
 def _install_fake_subprocess(monkeypatch, *, stdout_lines, return_code=0, stderr=""):
     """Replace ``subprocess.Popen`` in the runtime module with a stub that
     replays ``stdout_lines``. The real binary is never invoked in CI."""
@@ -609,9 +645,16 @@ def _install_fake_subprocess(monkeypatch, *, stdout_lines, return_code=0, stderr
 
     monkeypatch.setattr(opencode_runtime, "get_process_registry", lambda: _FakeRegistry())
     monkeypatch.setattr(opencode_runtime, "_capture_pgid", lambda p: 4242)
-    monkeypatch.setattr(
-        opencode_runtime, "_drain_bounded", lambda *a, **k: None
-    )
+
+    def _join_readers(process, *threads, **_):
+        # The real drain waits for the reader threads, so the stand-in must
+        # too: otherwise the exit code is classified before the output has
+        # been parsed, and the turn's own error event is lost (#4870).
+        for thread in threads:
+            if thread is not None:
+                thread.join(timeout=5)
+
+    monkeypatch.setattr(opencode_runtime, "_drain_bounded", _join_readers)
     monkeypatch.setattr(
         opencode_runtime, "_terminate_process_group", lambda *a, **k: None
     )
@@ -855,10 +898,12 @@ async def test_lilu652_headless_with_no_model_uses_the_agent_default(monkeypatch
 # unattended-safe: read-only, deny-list, max_turns, error parity (Abilityai/lilu#654)
 # ---------------------------------------------------------------------------
 
+import asyncio
 import os  # noqa: E402
 import shutil  # noqa: E402
 import subprocess  # noqa: E402
 import threading  # noqa: E402
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
 
 from agent_server.services._runtime_config import (  # noqa: E402
@@ -873,6 +918,9 @@ def _read_only(monkeypatch, tmp_path, enabled=True):
     cfg = tmp_path / "read-only-config.json"
     cfg.write_text(json.dumps({"enabled": enabled}))
     monkeypatch.setattr(opencode_runtime, "_READ_ONLY_CONFIG", cfg)
+    # The root-owned file decides while it exists (trinity-enterprise#1382);
+    # absent here, so the home copy above does.
+    monkeypatch.setattr(opencode_runtime, "_ROOT_READ_ONLY_CONFIG", tmp_path / "no-root-config.json")
 
 
 def _turn_config(monkeypatch, tmp_path, guardrails=None):
@@ -906,17 +954,20 @@ def test_read_only_deny_overrides_an_operator_allow(monkeypatch, tmp_path):
     (shared / "opencode.json").write_text(json.dumps({"permission": {"bash": "allow", "webfetch": "ask"}}))
     _read_only(monkeypatch, tmp_path, enabled=True)
     config = _turn_config(monkeypatch, tmp_path)
-    assert config["permission"] == {"bash": "deny", "webfetch": "ask", "edit": "deny"}
+    # trinity-enterprise#1385: the agent-writable shared file is not read at
+    # all now, so neither its allow nor its other entries reach the turn.
+    assert config["permission"] == {"edit": "deny", "bash": "deny"}
 
 
 def test_disallowed_tools_are_mapped_or_surfaced(monkeypatch, tmp_path, caplog):
     _read_only(monkeypatch, tmp_path, enabled=False)
-    guardrails = {"disallowed_tools": ["Bash", "Write", "MultiEdit", "WebSearch", "NotebookEdit", "mcp__x__y"]}
+    guardrails = {"disallowed_tools": ["Bash", "Write", "MultiEdit", "WebSearch", "NotebookEdit", "mcp__x__y", "mcp__x__"]}
     with caplog.at_level("WARNING"):
         config = _turn_config(monkeypatch, tmp_path, guardrails)
-    assert config["tools"] == {"bash": False, "write": False, "edit": False, "websearch": False}
+    # An MCP name maps to OpenCode's `<server>_<tool>` id (trinity-enterprise#1382).
+    assert config["tools"] == {"bash": False, "write": False, "edit": False, "websearch": False, "x_y": False}
     warning = " ".join(r.getMessage() for r in caplog.records)
-    assert "NotebookEdit" in warning and "mcp__x__y" in warning
+    assert "NotebookEdit" in warning and "mcp__x__" in warning and "mcp__x__y" not in warning
     # Platform-denied harness tools have no OpenCode counterpart: absence is
     # the deny, so they are neither mapped nor warned about every turn.
     for name in PLATFORM_DENIED_TOOLS:
@@ -963,6 +1014,7 @@ class _SlowProcess:
 @pytest.mark.asyncio
 async def test_max_turns_kills_and_returns_422_with_turn_limit_prefix(monkeypatch, tmp_path):
     runtime = OpenCodeRuntime()
+    _an_ollama_endpoint(monkeypatch)
     monkeypatch.setattr(runtime, "is_available", lambda: True)
     monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(tmp_path))
     _install_fake_subprocess(monkeypatch, stdout_lines=[])
@@ -986,11 +1038,189 @@ async def test_max_turns_kills_and_returns_422_with_turn_limit_prefix(monkeypatc
         )
     assert exc.value.status_code == 422
     assert str(exc.value.detail).startswith("Task exceeded turn limit:")
+    # trinity-enterprise#1512: the same plain words and one step as Claude Code's.
+    assert ("raise \"Max turns (task)\" in the agent's Settings › Guardrails, or split the "
+            "work into smaller tasks.") in str(exc.value.detail)
+    assert "max_turns_task in guardrails" not in str(exc.value.detail)
     assert proc.killed.is_set()
     # Same literal the Claude headless path raises — one classifier for both.
     import inspect
     from agent_server.services import headless_executor
-    assert 'detail=f"Task exceeded turn limit: ' in inspect.getsource(headless_executor)
+    assert 'f"Task exceeded turn limit: ' in inspect.getsource(headless_executor)
+
+
+# -- max_turns counts model calls, as Claude Code's does ----------------------
+# Claude Code (`--max-turns N`) makes at most N model calls: an answer on call N
+# completes, and a call N that asks for a tool runs the tool and then ends the
+# turn as `error_max_turns`, without a call N+1. OpenCode reports one step per
+# model call, and its loop starts another step after one that finishes with
+# `tool-calls` (or `unknown`, or with no reason) or that called a tool.
+
+
+def _tool_step(n: int, *, reason="tool-calls") -> list:
+    finish = {"type": "step_finish", "sessionID": "s"}
+    if reason is not None:
+        finish["part"] = {"type": "step-finish", "reason": reason}
+    return _lines(
+        {"type": "step_start", "sessionID": "s"},
+        {"type": "tool_use", "sessionID": "s", "id": f"t{n}", "tool": "read", "input": {}},
+        finish,
+    )
+
+
+def _answer_step(text="done", *, reason="stop") -> list:
+    return _lines(
+        {"type": "step_start", "sessionID": "s"},
+        {"type": "text", "sessionID": "s", "text": text},
+        {"type": "step_finish", "sessionID": "s", "part": {"type": "step-finish", "reason": reason}},
+    )
+
+
+class _LaggingLines:
+    """A pipe whose lines reach the reader a little after they were written."""
+
+    def __init__(self, lines):
+        self._lines = [line + "\n" for line in lines]
+
+    def readline(self):
+        time.sleep(0.02)
+        return self._lines.pop(0) if self._lines else ""
+
+
+class _ExitedProcess(_SlowProcess):
+    """Wrote its whole stream and exited 0 at once; the reader is still
+    catching up with the pipe when the exit is seen."""
+
+    def __init__(self, lines):
+        super().__init__(lines)
+        self.stdout = _LaggingLines(lines)
+
+    def wait(self, timeout=None):
+        return 0
+
+    def poll(self):
+        return 0
+
+
+def _headless_turn(monkeypatch, tmp_path, stream, *, exits_at_once):
+    runtime = OpenCodeRuntime()
+    _an_ollama_endpoint(monkeypatch)
+    monkeypatch.setattr(runtime, "is_available", lambda: True)
+    monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(tmp_path))
+    _install_fake_subprocess(monkeypatch, stdout_lines=stream, return_code=0)
+    kills = []
+    proc = _SlowProcess(stream) if not exits_at_once else _ExitedProcess(stream)
+    monkeypatch.setattr(opencode_runtime.subprocess, "Popen", lambda *a, **k: proc)
+
+    def _kill(p, **_k):
+        kills.append(True)
+        p.kill()
+
+    monkeypatch.setattr(opencode_runtime, "_terminate_process_group", _kill)
+    return runtime, kills
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("max_turns", [3, 4])
+async def test_max_turns_an_answer_on_the_last_allowed_step_completes(
+    monkeypatch, tmp_path, max_turns
+):
+    stream = _tool_step(1) + _tool_step(2) + _answer_step("done")
+    runtime, kills = _headless_turn(monkeypatch, tmp_path, stream, exits_at_once=True)
+    response, _log, _metadata, _sid = await runtime.execute_headless(
+        "read two files", model="ollama/m", max_turns=max_turns, timeout_seconds=30,
+    )
+    assert response == "done"
+    assert kills == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exits_at_once", [True, False])
+async def test_max_turns_a_tool_call_on_the_last_allowed_step_ends_the_turn(
+    monkeypatch, tmp_path, exits_at_once
+):
+    """The third of three allowed steps asks for a tool, so OpenCode would make
+    a fourth model call. The turn ends there, before that call, as a 422,
+    whether or not OpenCode has already exited."""
+    stream = _tool_step(1) + _tool_step(2) + _tool_step(3)
+    runtime, kills = _headless_turn(monkeypatch, tmp_path, stream, exits_at_once=exits_at_once)
+    with pytest.raises(HTTPException) as exc:
+        await runtime.execute_headless(
+            "read files forever", model="ollama/m", max_turns=3, timeout_seconds=10,
+        )
+    assert exc.value.status_code == 422
+    assert str(exc.value.detail).startswith("Task exceeded turn limit:")
+    assert "max_turns=3" in str(exc.value.detail)
+    assert kills, "the process group was not ended"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exits_at_once", [True, False])
+async def test_max_turns_an_answer_on_the_step_after_the_limit_is_a_422(
+    monkeypatch, tmp_path, exits_at_once
+):
+    """Three tool steps and then the answer, under max_turns=3: Claude Code ends
+    this turn as `error_max_turns` after its third call, and so does OpenCode,
+    even when the process has already printed the answer and exited."""
+    stream = _tool_step(1) + _tool_step(2) + _tool_step(3) + _answer_step("too late")
+    runtime, kills = _headless_turn(monkeypatch, tmp_path, stream, exits_at_once=exits_at_once)
+    with pytest.raises(HTTPException) as exc:
+        await runtime.execute_headless(
+            "read three files", model="ollama/m", max_turns=3, timeout_seconds=10,
+        )
+    assert exc.value.status_code == 422
+    assert "too late" not in str(exc.value.detail)
+    assert kills
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exits_at_once", [True, False])
+async def test_max_turns_a_step_beyond_the_limit_always_ends_the_turn(
+    monkeypatch, tmp_path, exits_at_once
+):
+    """A step that starts beyond the limit ends the turn even when the step
+    before it finished without asking for another (OpenCode starts one of its
+    own to compact a long conversation)."""
+    stream = (_tool_step(1) + _tool_step(2) + _answer_step("first", reason="stop")
+              + _answer_step("second"))
+    runtime, kills = _headless_turn(monkeypatch, tmp_path, stream, exits_at_once=exits_at_once)
+    with pytest.raises(HTTPException) as exc:
+        await runtime.execute_headless(
+            "read two files", model="ollama/m", max_turns=3, timeout_seconds=10,
+        )
+    assert exc.value.status_code == 422
+    assert kills
+
+
+@pytest.mark.parametrize(
+    "reason,tools,more",
+    [
+        ("tool-calls", 1, True),
+        ("tool-calls", 0, True),
+        ("unknown", 0, True),
+        (None, 0, True),
+        ("stop", 1, True),
+        ("stop", 0, False),
+        ("length", 0, False),
+        ("content-filter", 0, False),
+        ("error", 0, False),
+        ("other", 0, False),
+    ],
+)
+def test_a_step_asks_for_another_as_opencode_decides(reason, tools, more):
+    """Mirrors the pinned OpenCode loop: another step follows unless the step
+    finished with a reason other than `tool-calls` or `unknown` and called no
+    tool."""
+    state = opencode_runtime._OpenCodeParseState(execution_log=[], metadata=ExecutionMetadata())
+    events = [{"type": "step_start"}] + [
+        {"type": "tool_use", "id": f"t{n}", "tool": "read"} for n in range(tools)
+    ]
+    finish = {"type": "step_finish", "part": {"type": "step-finish"}}
+    if reason is not None:
+        finish["part"]["reason"] = reason
+    for event in events + [finish]:
+        opencode_runtime._process_opencode_event(event, state)
+    assert opencode_runtime._step_asks_for_another(finish, state) is more
 
 
 @pytest.mark.asyncio
@@ -1024,6 +1254,7 @@ async def test_unknown_model_error_is_a_400_model_unsupported(monkeypatch, tmp_p
     """The event is the one the pinned CLI emitted for an OpenAI-compatible
     endpoint answering like Ollama does for an unpulled model."""
     runtime = OpenCodeRuntime()
+    _an_ollama_endpoint(monkeypatch)
     monkeypatch.setattr(runtime, "is_available", lambda: True)
     monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(tmp_path))
     _install_fake_subprocess(monkeypatch, stdout_lines=_lines(_OLLAMA_404), return_code=1)
@@ -1033,6 +1264,37 @@ async def test_unknown_model_error_is_a_400_model_unsupported(monkeypatch, tmp_p
     assert exc.value.detail["error_code"] == "model_unsupported"
     assert exc.value.detail["message"].startswith("Model unsupported: ")
     assert "does-not-exist" in exc.value.detail["message"]
+
+
+@pytest.mark.asyncio
+async def test_a_late_stdout_reader_is_read_before_the_exit_code_is_classified(monkeypatch, tmp_path):
+    """The runtime drains its reader threads before it classifies the exit
+    code, and the fake subprocess has to wait for them as the real drain does.
+    While the fake's drain was a no-op, a stdout reader that started late lost
+    the race: the turn's own error event was not parsed yet, and the test above
+    answered 500 "see agent logs" on a loaded runner (#4870)."""
+    import time
+
+    class _LateStdoutReader(threading.Thread):
+        def __init__(self, *args, target=None, **kwargs):
+            self._late = getattr(target, "__name__", "") == "read_stdout"
+            super().__init__(*args, target=target, **kwargs)
+
+        def run(self):
+            if self._late:
+                time.sleep(0.1)
+            super().run()
+
+    monkeypatch.setattr(threading, "Thread", _LateStdoutReader)
+    runtime = OpenCodeRuntime()
+    _an_ollama_endpoint(monkeypatch)
+    monkeypatch.setattr(runtime, "is_available", lambda: True)
+    monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(tmp_path))
+    _install_fake_subprocess(monkeypatch, stdout_lines=_lines(_OLLAMA_404), return_code=1)
+    with pytest.raises(HTTPException) as exc:
+        await runtime.execute_headless("t", model="ollama/does-not-exist")
+    assert exc.value.status_code == 400
+    assert exc.value.detail["error_code"] == "model_unsupported"
 
 
 @pytest.mark.parametrize(
@@ -1085,23 +1347,38 @@ def test_health_reports_config_enforcement_for_opencode_only(monkeypatch):
 # Every opencode.json key the runtime relies on is proven here by a real turn of
 # opencode 1.18.32 against a local fake OpenAI-compatible model (127.0.0.1, no
 # network, no live model). Skipped when the binary is absent (CI does not build
-# the base image); run with OPENCODE_BIN=/path/to/opencode or it on PATH.
+# the base image); run with OPENCODE_BIN=/path/to/opencode or it on PATH. With
+# TRINITY_REQUIRE_OPENCODE_BIN=1 an absent binary fails them instead, as in
+# test_ent1387_opencode_real_binary.py, so a job meant to run them cannot pass
+# by skipping.
 
 _OPENCODE_BIN = os.environ.get("OPENCODE_BIN") or shutil.which("opencode")
-_needs_binary = pytest.mark.skipif(not _OPENCODE_BIN, reason="pinned opencode binary not available")
+_OPENCODE_BIN_REQUIRED = os.environ.get(
+    "TRINITY_REQUIRE_OPENCODE_BIN", ""
+).strip().lower() in ("1", "true", "yes")
+_needs_binary = pytest.mark.skipif(
+    not _OPENCODE_BIN and not _OPENCODE_BIN_REQUIRED,
+    reason="pinned opencode binary not available",
+)
 
 
 class _FakeModel(BaseHTTPRequestHandler):
     calls: list = []
     tool = ("write", {"filePath": "rw-probe.txt", "content": "x"})
     loop = False
+    # When set, the model asks for this many tool calls, one per step, and
+    # then answers.
+    tool_steps = None
     status = None
+    delay = 0.0  # seconds before answering a request that offers tools (a slow model)
 
     def log_message(self, *a):
         pass
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if type(self).delay and body.get("tools"):
+            time.sleep(type(self).delay)
         if type(self).status:
             code, msg = type(self).status
             self.send_response(code)
@@ -1114,7 +1391,12 @@ class _FakeModel(BaseHTTPRequestHandler):
             "tools": [t["function"]["name"] for t in body.get("tools") or []],
             "tool_results": [m.get("content") for m in msgs if m.get("role") == "tool"],
         })
-        if not type(self).loop and any(m.get("role") == "tool" for m in msgs):
+        results = sum(1 for m in msgs if m.get("role") == "tool")
+        if type(self).tool_steps is not None:
+            answer = results >= type(self).tool_steps
+        else:
+            answer = not type(self).loop and results > 0
+        if answer:
             delta, finish = {"role": "assistant", "content": "done"}, "stop"
         else:
             name, args = type(self).tool
@@ -1136,7 +1418,9 @@ class _FakeModel(BaseHTTPRequestHandler):
 def fake_model():
     _FakeModel.calls = []
     _FakeModel.loop = False
+    _FakeModel.tool_steps = None
     _FakeModel.status = None
+    _FakeModel.delay = 0.0
     _FakeModel.tool = ("write", {"filePath": "rw-probe.txt", "content": "x"})
     server = ThreadingHTTPServer(("127.0.0.1", 0), _FakeModel)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -1147,12 +1431,16 @@ def fake_model():
 @pytest.fixture
 def real_runtime(monkeypatch, tmp_path, fake_model):
     """The real `_execute_opencode` driving the real binary at the fake model."""
+    if not _OPENCODE_BIN:
+        pytest.fail("TRINITY_REQUIRE_OPENCODE_BIN is set but no opencode binary was found")
     shared = tmp_path / "shared"
     shared.mkdir()
-    (shared / "opencode.json").write_text(json.dumps({"provider": {"fake": {
-        "npm": "@ai-sdk/openai-compatible", "name": "Fake",
-        "options": {"baseURL": f"http://127.0.0.1:{fake_model.server_address[1]}/v1", "apiKey": "x"},
-        "models": {"m": {"name": "m", "tool_call": True}}}}}))
+    # trinity-enterprise#1385: the shared file is not read; a provider is
+    # declared through the container env, as an owner's is.
+    from agent_server.services import execution_env
+    monkeypatch.setitem(execution_env.INITIAL_ENV, "OPENCODE_PROVIDER_FAKE_BASE_URL",
+                        f"http://127.0.0.1:{fake_model.server_address[1]}/v1")
+    monkeypatch.setitem(execution_env.INITIAL_ENV, "OPENCODE_PROVIDER_FAKE_API_KEY", "x")
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(tmp_path / "root"))
@@ -1246,7 +1534,88 @@ async def test_real_binary_max_turns_kills_a_looping_model(monkeypatch, tmp_path
         await runtime.execute_headless("count to 1000", model="fake/m", max_turns=3, timeout_seconds=90)
     assert exc.value.status_code == 422
     assert str(exc.value.detail).startswith("Task exceeded turn limit:")
-    assert len([c for c in _FakeModel.calls if c["tools"]]) <= 5
+    # Exactly the three calls max_turns allows, as on Claude Code: the third
+    # asks for a tool, and the turn ends before a fourth is made.
+    await asyncio.sleep(1)
+    assert len(_FakeModel.calls) == 3, len(_FakeModel.calls)
+
+
+@_needs_binary
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_steps,max_turns,completes", [
+    (2, 3, True),   # the answer on the last allowed call
+    (3, 3, False),  # the last allowed call asks for a tool; the answer would be a fourth
+    (0, 1, True),
+    (1, 1, False),
+])
+async def test_real_binary_max_turns_counts_model_calls_as_claude_code_does(
+    monkeypatch, tmp_path, real_runtime, tool_steps, max_turns, completes
+):
+    """`max_turns=N` allows N model calls. An answer on call N completes; a
+    call N that asks for a tool ends the turn as a 422 without call N+1, so no
+    answer is paid for and then thrown away. Claude Code 2.1.322 gives the same
+    outcome and the same number of calls in each of these cases."""
+    runtime, _home = real_runtime
+    _read_only(monkeypatch, tmp_path, enabled=False)
+    monkeypatch.setattr(opencode_runtime, "_load_guardrails", dict)
+    _FakeModel.tool = ("read", {"filePath": "x"})
+    _FakeModel.tool_steps = tool_steps
+    if completes:
+        response, *_rest = await runtime.execute_headless(
+            "read the files", model="fake/m", max_turns=max_turns, timeout_seconds=90
+        )
+        assert response == "done"
+        assert len(_FakeModel.calls) == tool_steps + 1
+    else:
+        with pytest.raises(HTTPException) as exc:
+            await runtime.execute_headless(
+                "read the files", model="fake/m", max_turns=max_turns, timeout_seconds=90
+            )
+        assert exc.value.status_code == 422
+        await asyncio.sleep(1)
+        assert len(_FakeModel.calls) == max_turns, len(_FakeModel.calls)
+
+
+@_needs_binary
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dot_opencode", [None, {}, {"dependencies": {"left-pad": "1.3.0"}}])
+async def test_real_binary_a_turn_asks_the_npm_registry_for_nothing(
+    monkeypatch, tmp_path, real_runtime, dot_opencode
+):
+    """trinity-enterprise#1387: OpenCode installs its plugin with npm as a turn
+    starts, and a turn whose model is still answering when that install ends
+    hangs. Whether it ends in time depends on the network, so this asserts the
+    cause: no turn starts an install, in its own config folder or in
+    ``~/.opencode``. A local server stands in for the registry."""
+    if not os.path.isdir(os.path.join(opencode_runtime._SEEDED_PROVIDER_DIR, "node_modules/@opencode-ai/plugin")):
+        (pytest.fail if _OPENCODE_BIN_REQUIRED else pytest.skip)("the image's OpenCode provider seed is not installed")
+    asked = []
+
+    class _Registry(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            asked.append(self.path)
+            self.send_error(404)
+
+    registry = ThreadingHTTPServer(("127.0.0.1", 0), _Registry)
+    threading.Thread(target=registry.serve_forever, daemon=True).start()
+    runtime, home = real_runtime
+    _read_only(monkeypatch, tmp_path, enabled=False)
+    monkeypatch.setattr(opencode_runtime, "_load_guardrails", lambda: {})
+    from agent_server.services import execution_env
+    monkeypatch.setitem(execution_env.INITIAL_ENV, "npm_config_registry", f"http://127.0.0.1:{registry.server_address[1]}/")
+    if dot_opencode is not None:
+        (home / ".opencode").mkdir()
+        (home / ".opencode" / "package.json").write_text(json.dumps(dot_opencode))
+    _FakeModel.delay = 2.0  # long enough for an install to reach the registry
+    try:
+        await runtime.execute_headless("create a file named rw-probe.txt", model="fake/m", timeout_seconds=60)
+    finally:
+        registry.shutdown()
+    assert (home / "rw-probe.txt").exists()
+    assert asked == []
 
 
 @_needs_binary
@@ -1327,10 +1696,10 @@ def test_split_slash_command(prompt, expected):
 
 def test_turn_config_carries_the_command_map(monkeypatch, tmp_path):
     monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(tmp_path / "oc"))
-    monkeypatch.setattr(
-        opencode_runtime, "_load_shared_config",
-        lambda: {"command": {"deploy": {"template": "operator's own"}}},
-    )
+    shared = tmp_path / "oc" / "config" / "opencode"
+    shared.mkdir(parents=True)
+    (shared / "opencode.json").write_text(json.dumps({"command": {"deploy": {"template": "operator's own"}}}))
+    monkeypatch.setattr(opencode_runtime, "_shared_config_dir", lambda: str(shared))
     monkeypatch.setattr(opencode_runtime, "apply_mcp_config", lambda config: None)
     turn_dir = opencode_runtime._prepare_turn_config(
         "e-cmd", None, None,
@@ -1339,8 +1708,9 @@ def test_turn_config_carries_the_command_map(monkeypatch, tmp_path):
     with open(f"{turn_dir}/opencode/opencode.json") as fh:
         config = json.load(fh)
     assert config["command"]["self-diagnostic"] == {"template": "x"}
-    # Additive: the operator's declared command keeps its name.
-    assert config["command"]["deploy"] == {"template": "operator's own"}
+    # trinity-enterprise#1385: the agent-writable shared file is not read, so
+    # the mirrored skill is the command.
+    assert config["command"]["deploy"] == {"template": "mirrored"}
 
 
 class _Seen(list):

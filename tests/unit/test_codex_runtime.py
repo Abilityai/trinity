@@ -1238,8 +1238,8 @@ async def test_execute_fresh_session_does_not_resume(available_runtime, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_execute_updates_session_rollups(available_runtime, monkeypatch):
-    """A successful chat turn folds cost/tokens/context into agent_state."""
+async def test_execute_updates_session_context(available_runtime, monkeypatch):
+    """The runtime tracks context and leaves cost and output totals to the chat router."""
     meta = ExecutionMetadata()
     meta.cost_usd = 0.05
     meta.output_tokens = 340
@@ -1252,13 +1252,14 @@ async def test_execute_updates_session_rollups(available_runtime, monkeypatch):
     monkeypatch.setattr(available_runtime, "_execute_codex", _fake)
     # Force the context-tokens high-water comparison to take the update branch.
     monkeypatch.setattr(codex_runtime.agent_state, "session_context_tokens", 0)
-    before_cost = codex_runtime.agent_state.session_total_cost
-    before_out = codex_runtime.agent_state.session_total_output_tokens
+    monkeypatch.setattr(codex_runtime.agent_state, "session_context_window", 0)
+    monkeypatch.setattr(codex_runtime.agent_state, "session_total_cost", 0.5)
+    monkeypatch.setattr(codex_runtime.agent_state, "session_total_output_tokens", 100)
 
     response, _, _, _ = await available_runtime.execute("hi")
     assert response == "answer"
-    assert codex_runtime.agent_state.session_total_cost == pytest.approx(before_cost + 0.05)
-    assert codex_runtime.agent_state.session_total_output_tokens == before_out + 340
+    assert codex_runtime.agent_state.session_total_cost == 0.5
+    assert codex_runtime.agent_state.session_total_output_tokens == 100
     assert codex_runtime.agent_state.session_context_tokens == 9_000
     assert codex_runtime.agent_state.session_context_window == codex_runtime.CODEX_CONTEXT_WINDOW
 

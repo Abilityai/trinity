@@ -350,6 +350,25 @@ where they enter (`connector_service.resolve_exposed_playbooks` →
 `capabilities_state` (the card's `briefing_state`), so the rail's empty arm can tell
 "never answered" from "published nothing".
 
+**The reader's own reach (trinity-enterprise#1621):** `/page` also carries `works_in_full`
+for the person reading it. `agent_page.works_in_full` takes a platform sign-in's account from
+the principal, and finds a Workspace session's by email (as its turn is rated), and asks `turn_tier_service.seat_reach_view`, which reads the rating a turn of theirs
+would get (`_person_tier`): `true` while it is `(owner, seat, them)`, `false` while they are
+seated and held back only by the owner's `primary_reach` switch, `null` for everyone else
+(the owner, an admin, a person a provider rates owner, a seat that gives no reach, an
+email with no account, a key that is not a person) and whenever the answer cannot be read. It fails toward
+silence, never toward a claim: `null` renders nothing, and without a seat provider it is
+always `null`. `PortalAgentReach.vue` shows it on the Info tab under **Your access**. It
+shows; the turn decides, so the block can be one page load behind the switch.
+Beside `false`, `turn_runs` says whether the agent takes that person's messages at all:
+`agent_page.turn_runs` asks `shell_allowed` for a shared person, then
+`managed_hooks_check_service.restricted_turn_runs`, which mirrors the agent server's two
+start checks: `false` on Gemini CLI, Codex and OpenCode, and on Claude Code while `/health`
+reports the hooks `skipped`. The runtime is read strictly (`read_agent_runtime`, never the
+`claude-code` fallback). A stopped or silent Claude Code agent, or an unreadable container, is
+`null`, and the block then says only that the owner turned full work off. The two reads run
+only for a reader whose `works_in_full` is `false`.
+
 **Briefing hint grid is bounded (#2101):** with no connector allow-list configured every
 `user_invocable` skill becomes a "Things you can ask" card, so the hint set is belted
 server-side (`_agent_briefing` ships ≤24 — one final slice at the return so it binds
@@ -765,6 +784,21 @@ next — turn-taking is mechanical: **you are woken iff you were @mentioned**.
   stamp only for a seated answerer; mention reach = the moderator rebuilt from its row);
   closed / departed / over budget / capped / lock-busy declines with one clause and the
   resume service runs today's wake. Normative text: `requirements/security.md` §26.9, §26.12.
+- **A held request's outcome** (trinity#4549): a gated request a room turn raised is
+  answered in that room. The gate posts one line per decision (`post_gate_line`, the
+  decider by seated identity only) and, at the approved run's terminal, its reply through
+  `post_message` under a `Waker(kind="gate")` as the agent's own message (or one line:
+  `gate_run_ending`), as its own task. The run itself stays a detached execution of the
+  approved card, framed for the room at approval time (`gate_run_framing`); no session,
+  attachment or newer delta rides along. Detail: `feature-flows/skill-gate.md`.
+- **An agent's gated request from its room turn** (trinity#4977): when an agent asked
+  another agent for a gated skill from a room turn, the outcome continues it in that
+  room through the same turn as the ask return (`return_gate_to_room`, sharing
+  `_room_return`'s declines) under a `Waker(kind="gate")` that names nobody, on a
+  room-safe outcome block; one line per decision, and one when the approved run ends,
+  names who asked (`post_agent_gate_line`, only for an agent seated there), so a
+  continuation turn that fails still leaves the ending in the room. An agent never
+  seated there is declined silently.
 - **Turn engine** (`service.py::post_message` → `_wake_agent`): mentions resolve against
   participants; each woken agent runs an **ordinary** `execute_task(triggered_by="room")`,
   so slots, the circuit breaker, cost and observability come for free, and its reply is
@@ -793,6 +827,17 @@ next — turn-taking is mechanical: **you are woken iff you were @mentioned**.
   already receive): `_fit_transcript` keeps whole messages from the newest backwards,
   always keeps the newest and the latest one that mentions the agent, and replaces each
   omitted run with one line. The read cursor still advances over the **full** delta.
+  Each post is one sender's in that transcript (`_format_delta`): its first line carries the
+  sender's label, and every further line (any break `str.splitlines()` honours) starts with
+  `TRANSCRIPT_CONTINUATION` (`  | `, the gate card's prefix), so no line of one post reads as
+  another sender's. A further line costs its prefix, so a post of many short lines renders
+  longer than its text; when the two posts a wake always shows would then exceed the budget,
+  a post past its share keeps its first and last lines around one further line saying how many
+  are left out (`_fit_post`); a post within its share is whole. What the agent is shown and what
+  the skill gate reads are the same lines. The room's name and topic are rendered on the prompt's first line with
+  their whitespace collapsed. A room's posts are read for a turn only by the room service;
+  the mention page answers each post as its own field (pinned by a census in the same test
+  file). Tests: `tests/unit/test_room_transcript_sender_lines.py`.
   Two consequences to know: every agent woken after a long reply re-reads it, so long
   replies raise a room's spend per message (the turn prompt suggests sharing a file plus a
   summary for a long deliverable); and `GET /api/rooms/{id}` is unpaginated, so a room's
@@ -1006,7 +1051,12 @@ companion's half (`routers/seat_decisions.py`, MCP `record_decision` /
 `list_seat_decisions`) resolves the seat from `execution_id` and returns no email.
 The seat's active decisions ride the shared memory block into every turn
 (`platform_prompt_service.format_user_memory_block`), which is what makes a criterion
-reusable and `cites` — the health metric — non-zero. `PortalAgentDecisions.vue` in
+reusable and `cites` — the health metric — non-zero. In a run addressed to the seat (a
+schedule delivered to that person, ent#637) they ride inside the memory envelope as the
+seat's remembered material, and only the autonomy dial's lines (the platform's verdict per
+ask class, each class named as recorded) stay standing text. Every caller of
+`format_user_memory_block` is one of the two (the person's own turn, or a run addressed to
+them), pinned in `tests/unit/test_seat_run_decisions_framing.py`. `PortalAgentDecisions.vue` in
 Agent details. Requirement §5.37 of `core-agent.md`; flow in `workspace-seat-decisions.md`.
 
 ## Suggestions — what you can do with this agent, and what is waiting (ent#465)
@@ -1785,7 +1835,9 @@ is the edition-agnostic surface it plugs into:
   (`ProjectMaterial.vue`, reusing `ReportRenderer`). An invited guest gets one
   narrow view (the server omits the log, tasks, decisions and members); the
   controls it cannot use are absent, not disabled. `ProjectImportModal.vue`
-  imports a folder project once. A contributor edits a task's title, objective
+  imports a folder project once, and names what the folder held that was not
+  brought over before it opens the project; a folder whose import brought no
+  task and no log entry is offered again (trinity#4904). A contributor edits a task's title, objective
   and definition of done as fields in the detail form's one Save / one dirty
   path, so the rendered objective and definition-of-done blocks render only
   when those fields are NOT offered (a reader, an archived project, or a task

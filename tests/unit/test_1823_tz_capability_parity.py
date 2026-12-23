@@ -61,13 +61,14 @@ _TZ_RESOLVING_IMAGES = (
     "docker/scheduler/Dockerfile",
 )
 
-# Where each tz-resolving image installs its Python packages from. The backend
-# inlines a pip list in its Dockerfile; the scheduler installs from a
-# requirements FILE. Enumerating the SURFACE, not one file — #1891's `ea3c9d82`
+# Where each tz-resolving image installs its Python packages from. Both install
+# from a requirements FILE: the backend's moved out of an inline Dockerfile pip
+# list into src/backend/requirements.txt (trinity-enterprise#1124).
+# Enumerating the SURFACE, not one file — #1891's `ea3c9d82`
 # had to fix exactly this blindness ("scan every image dep source, not just the
 # backend Dockerfile").
 _IMAGE_DEP_SOURCES = (
-    "docker/backend/Dockerfile",
+    "src/backend/requirements.txt",
     "docker/scheduler/requirements.txt",
 )
 
@@ -282,11 +283,11 @@ def test_backend_and_scheduler_pin_the_same_apscheduler() -> None:
     numbers with nothing tying them together, which is the #1891 shape this
     file exists to refuse.
     """
-    backend = _pinned_version("docker/backend/Dockerfile", "apscheduler")
+    backend = _pinned_version("src/backend/requirements.txt", "apscheduler")
     scheduler = _pinned_version("docker/scheduler/requirements.txt", "apscheduler")
 
     assert backend is not None, (
-        "docker/backend/Dockerfile no longer pins `apscheduler` exactly, so the "
+        "src/backend/requirements.txt no longer pins `apscheduler` exactly, so the "
         "backend's CronTrigger can drift away from the scheduler's (#1823)"
     )
     assert scheduler is not None, (

@@ -35,6 +35,36 @@ def _console_body_allowed() -> bool:
 SMTP_TIMEOUT_SECONDS = 30
 
 
+# -- instance-wide ceiling on verification emails (trinity-enterprise#1265) ---
+# Each sign-in surface caps its own requests (per address, sender, IP, bot);
+# this bounds the total the instance sends. One fixed limiter key, so nothing a
+# caller sends ends up in it. Over the ceiling the mail is not sent and the
+# send answers True: every caller's reply stays what it would have been.
+VERIFICATION_EMAIL_CEILING_KEY = "verification_email_ceiling:instance"
+VERIFICATION_EMAIL_CEILING_WINDOW_SECONDS = 60
+VERIFICATION_EMAIL_CEILING_ENV = "VERIFICATION_EMAIL_MAX_PER_MINUTE"
+DEFAULT_VERIFICATION_EMAILS_PER_MINUTE = 60
+
+
+def _verification_ceiling() -> int:
+    """The ceiling per window. Read per send, like `_console_body_allowed`.
+
+    Unset or blank gives the default; anything but a positive whole number
+    gives the default and a WARN naming the variable."""
+    raw = os.getenv(VERIFICATION_EMAIL_CEILING_ENV)
+    if raw is None or not raw.strip():
+        return DEFAULT_VERIFICATION_EMAILS_PER_MINUTE
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        value = 0
+    if value < 1:
+        logger.warning("[email] %s=%r is not a positive whole number; using the default %d",
+                       VERIFICATION_EMAIL_CEILING_ENV, raw, DEFAULT_VERIFICATION_EMAILS_PER_MINUTE)
+        return DEFAULT_VERIFICATION_EMAILS_PER_MINUTE
+    return value
+
+
 # -- relay -------------------------------------------------------------------
 # An install with no mail provider configured cannot deliver anything itself:
 # the `console` provider prints the message to the log. A module may register a
@@ -45,12 +75,37 @@ SMTP_TIMEOUT_SECONDS = 30
 _relay: Optional[dict] = None
 
 
-def register_relay(available: Callable[[], bool], send: Callable[[str, str, dict], Awaitable[bool]]) -> None:
+class EmailRefused(Exception):
+    """The relay refused a mail and said why (trinity-enterprise#1391).
+
+    ``code`` is the relay's reason code, ``message`` a sentence written for the
+    person. A relay's ``send`` may raise this instead of answering False; it
+    reaches only a caller that asked for it (``send_html(raise_refusal=True)``),
+    every other caller still reads False."""
+
+    def __init__(self, code: str, message: str, status_code: int = 422):
+        super().__init__(message)
+        self.code, self.message, self.status_code = code, message, status_code
+
+
+# A module reads this before passing ``withheld`` (an older platform has no such
+# argument), so either side may be upgraded first (trinity-enterprise#1320).
+RELAY_SUPPORTS_WITHHELD = True
+
+
+def register_relay(available: Callable[[], bool], send: Callable[[str, str, dict], Awaitable[bool]],
+                   withheld: Callable[[], str | None] | None = None) -> None:
     """Register the relay. ``available()`` is cheap and synchronous (it is read
     on the unauthenticated auth-mode path); ``send(kind, to, fields)`` delivers
-    one mail and answers whether it did. Neither may raise."""
+    one mail and answers whether it did. ``available`` may not raise; ``send``
+    may raise only ``EmailRefused``, for a refusal with a reason.
+
+    ``withheld()``, when given, answers why the relay is not delivering for
+    this install, as a sentence written for the admin, or None. It is cheap,
+    synchronous and may not raise; the platform shows it beside the email
+    provider setting and words nothing of its own (trinity-enterprise#1320)."""
     global _relay
-    _relay = {"available": available, "send": send}
+    _relay = {"available": available, "send": send, "withheld": withheld}
 
 
 def clear_relay() -> None:
@@ -117,7 +172,27 @@ class EmailService:
             logger.warning("[email] the relay could not say whether it is available", exc_info=True)
             return False
 
-    async def _relayed(self, kind: str, to_email: str, fields: dict) -> Optional[bool]:
+    def relay_withheld(self) -> str | None:
+        """Why the registered relay is not delivering for this install, as the
+        relay words it for the admin; None when there is nothing to say.
+
+        Only when a relay is registered with a ``withheld``, it answers a
+        non-empty sentence, and no provider of this install's own can deliver
+        (a configured provider always wins, so there is nothing to tell). A
+        ``withheld`` that raises reads as None. With nothing registered (an
+        open-source build) this is always None (trinity-enterprise#1320)."""
+        withheld = (_relay or {}).get("withheld")
+        if not withheld or self._provider_can_deliver():
+            return None
+        try:
+            reason = withheld()
+        except Exception:  # a relay that cannot say why says nothing
+            logger.warning("[email] the relay could not say why it is withheld", exc_info=True)
+            return None
+        return reason if isinstance(reason, str) and reason.strip() else None
+
+    async def _relayed(self, kind: str, to_email: str, fields: dict, *,
+                       raise_refusal: bool = False) -> Optional[bool]:
         """Deliver through the relay when this install has no provider of its
         own. None when the relay does not apply (the caller sends as before);
         otherwise whether it delivered. A relay that fails is NOT reported as
@@ -127,9 +202,20 @@ class EmailService:
             return None
         try:
             return bool(await _relay["send"](kind, to_email, fields))
+        except EmailRefused as refused:
+            logger.warning("[email] relay refused a %s mail: %s", kind, refused.code)
+            if raise_refusal:
+                raise
+            return False
         except Exception as e:  # noqa: BLE001
             logger.warning("[email] relay failed for a %s mail: %s", kind, type(e).__name__)
             return False
+
+    def own_provider_can_deliver(self) -> bool:
+        """Can a provider of this install's OWN deliver an email right now?
+        The relay is not counted: a mail its sender gives no ``relay`` kind is
+        never relayed (trinity-enterprise#1627)."""
+        return self._provider_can_deliver()
 
     def _provider_can_deliver(self) -> bool:
         """Can a provider of this install's own deliver an email right now? (#3655)
@@ -155,6 +241,34 @@ class EmailService:
             return bool(SENDGRID_API_KEY)
         return False   # console, or a provider this service does not know
 
+    @staticmethod
+    async def _verification_ceiling_allows(limit: int) -> bool:
+        """Charge one verification email against the instance-wide ceiling.
+
+        The limiter is synchronous (it may connect to Redis), so it runs off
+        the event loop. It already falls back per worker when Redis is
+        unavailable; anything it raises beyond that sends anyway, because a
+        refusal is invisible to the person and a fault here must not become a
+        silent sign-in outage. Lazy import: this module stays importable under
+        the stubbed-`config` unit tests."""
+        from services import rate_limiter
+        try:
+            result = await asyncio.to_thread(
+                rate_limiter.check, VERIFICATION_EMAIL_CEILING_KEY, limit,
+                VERIFICATION_EMAIL_CEILING_WINDOW_SECONDS)
+            return bool(result.allowed)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[email] the verification email limit could not be checked (%s); sending anyway",
+                           type(e).__name__)
+            return True
+
+    @staticmethod
+    def _verification_ceiling_reached(limit: int) -> None:
+        """A verification email was held back by the instance-wide ceiling.
+        Says so without the address, the code or who asked."""
+        logger.warning("[email] verification email not sent: the instance-wide limit of %d per %d s was reached",
+                       limit, VERIFICATION_EMAIL_CEILING_WINDOW_SECONDS)
+
     async def send_verification_code(
         self,
         to_email: str,
@@ -172,8 +286,15 @@ class EmailService:
             context_label: Optional context label (e.g. "Trinity login") when no agent_name
 
         Returns:
-            True if email was sent successfully, False otherwise
+            True when the mail was sent, or deliberately held back by the
+            instance-wide ceiling; False only when a send was attempted and failed.
         """
+        # Before anything that reaches a provider or the relay (trinity-enterprise#1265).
+        limit = _verification_ceiling()
+        if not await self._verification_ceiling_allows(limit):
+            self._verification_ceiling_reached(limit)
+            return True
+
         if agent_name:
             subject = f'Your Trinity access code for "{agent_name}"'
         else:
@@ -315,6 +436,7 @@ If you didn't request this code, you can safely ignore this email.
         paragraphs: Optional[Sequence[Optional[str]]] = None,
         cta: Optional[Tuple[str, str]] = None,
         relay: Optional[Tuple[str, dict]] = None,
+        raise_refusal: bool = False,
     ) -> bool:
         """Send a mail rendered on the shared shell, with a plain-text twin.
 
@@ -328,10 +450,12 @@ If you didn't request this code, you can safely ignore this email.
 
         ``relay`` is the same mail as ``(kind, fields)`` for a registered relay,
         which words it itself. Used only when this install has no provider of
-        its own; a mail given no ``relay`` is never relayed.
+        its own; a mail given no ``relay`` is never relayed. With
+        ``raise_refusal`` a relay's refusal raises ``EmailRefused`` (its reason
+        reaches the person) instead of answering False.
         """
         if relay:
-            relayed = await self._relayed(relay[0], to_email, relay[1])
+            relayed = await self._relayed(relay[0], to_email, relay[1], raise_refusal=raise_refusal)
             if relayed is not None:
                 return relayed
         from html import escape

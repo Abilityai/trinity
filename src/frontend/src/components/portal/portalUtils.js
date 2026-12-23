@@ -1208,17 +1208,37 @@ export function assistantStarting(progress) {
 // The set-up landing's one line, said the same way on the stage and in the
 // sidebar; past the ceiling both say it is taking longer.
 export const SETUP_PENDING_LINE = 'Your assistant is being set up'
-export const SETUP_OVERDUE_LINE = "This is taking longer than usual — we're looking into it."
+export const SETUP_OVERDUE_LINE = 'This is taking longer than usual.'
+// trinity-enterprise#1226: said only when the roster says the set-up failed
+// and the team has been told. The overdue line above promises nothing, so it
+// stays true when no one was told.
+export const SETUP_STALLED_LINE = "We couldn't set up your assistant yet — the team has been told."
+
+// The one place that picks the line, for the stage and the sidebar alike.
+// Stalled wins at once, without waiting for the ceiling; overdue comes next.
+export function setupLine({ stalled, overdue } = {}) {
+  if (stalled === true) return SETUP_STALLED_LINE
+  return overdue ? SETUP_OVERDUE_LINE : SETUP_PENDING_LINE
+}
 
 // The set-up landing's poll (ent#1201). While the roster says the viewer's
 // agent is being set up, the shell re-reads it every few seconds, for at most
-// three minutes; past that it stops and says so rather than polling forever.
-// 'poll' | 'overdue' | 'idle' — idle once the flag clears, whatever the clock.
+// three minutes; past that it says it is taking longer. trinity-enterprise#1226:
+// it then keeps a slow phase, one read a minute up to thirty minutes, so a
+// failure filed after the fast phase still reaches the page, and stops for good
+// after that rather than polling forever.
+// 'poll' | 'slow' | 'overdue' | 'idle' — idle once the flag clears, whatever
+// the clock; the overdue line shows during 'slow' and 'overdue'.
 export const SETUP_POLL_CEILING_MS = 3 * 60 * 1000
+export const SETUP_SLOW_POLL_MS = 60 * 1000
+export const SETUP_SLOW_POLL_CEILING_MS = 30 * 60 * 1000
 
-export function setupPollVerdict({ pending, elapsedMs, ceilingMs = SETUP_POLL_CEILING_MS } = {}) {
+export function setupPollVerdict({
+  pending, elapsedMs, ceilingMs = SETUP_POLL_CEILING_MS, slowCeilingMs = SETUP_SLOW_POLL_CEILING_MS,
+} = {}) {
   if (!pending) return 'idle'
-  return elapsedMs >= ceilingMs ? 'overdue' : 'poll'
+  if (elapsedMs < ceilingMs) return 'poll'
+  return elapsedMs < slowCeilingMs ? 'slow' : 'overdue'
 }
 
 // A turn refused because the agent is not running (the server's 502 whose copy

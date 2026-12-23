@@ -14,7 +14,8 @@ taker adopts exactly the version they reviewed:
   owner-tier runs through a URL they hold;
 * a delivery to another person's Workspace is cleared unless the request
   repeats its address: owner-tier output must not reach a third party by
-  accident.
+  accident;
+* result mail (ent#1391) to anyone but the taker stops in the same write.
 """
 
 import logging
@@ -30,12 +31,16 @@ NOT_RESTRICTED = "schedule_not_restricted"
 DELIVERS_TO_ANOTHER_PERSON = "schedule_delivers_to_another_person"
 
 # The causes a take-over fixes: the runs are a shared person's because of who
-# created the schedule. An agent with no owner on record is not one of them
-# (every owner-tier route 404s there; its remedy is `repair_agent_owner`).
+# created the schedule, or do not run at all because that person can no longer
+# open the agent (trinity-enterprise#1623). An agent with no owner on record is
+# not one of them (every owner-tier route 404s there; its remedy is
+# `repair_agent_owner`).
 TAKE_OVER_CAUSES = frozenset(
     {
         turn_tier_service.CREATOR_NOT_OWNER_TIER,
         turn_tier_service.CREATOR_MISSING,
+        turn_tier_service.CREATOR_LOST_ACCESS,
+        turn_tier_service.SEAT_REACH_OFF,
     }
 )
 
@@ -74,6 +79,7 @@ class TakeOver(NamedTuple):
     previous_creator_id: Optional[int]
     webhook_revoked: bool
     delivery_cleared: bool
+    email_results_cleared: bool = False
 
 
 def _email(value) -> str:
@@ -129,7 +135,9 @@ def take_over(db, agent_name: str, schedule, taker, body) -> TakeOver:
     )
     outcome = result["outcome"]
     if outcome == "taken_over":
-        return TakeOver(True, previous, bool(result["webhook_revoked"]), clear)
+        mailed_to = getattr(schedule, "email_results_user_id", None)
+        return TakeOver(True, previous, bool(result["webhook_revoked"]), clear,
+                        mailed_to is not None and mailed_to != taker.id)
     if outcome == "in_progress":
         raise TakeOverRefused(RUN_IN_PROGRESS)
     if outcome == "changed":

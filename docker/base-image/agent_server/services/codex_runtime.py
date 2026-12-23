@@ -1539,8 +1539,13 @@ class CodexRuntime(AgentRuntime):
         stream: bool = False,
         system_prompt: Optional[str] = None,
         execution_id: Optional[str] = None,
-        isolated_session: bool = False,  # trinity-enterprise#752: Claude Code only (D4); ignored
+        isolated_session: bool = False,
     ) -> Tuple[str, List[ExecutionLogEntry], ExecutionMetadata, List[Dict]]:
+        """One Codex chat turn. ``isolated_session`` (trinity-enterprise#1837):
+        a turn outside the chat's own thread. It starts a fresh thread, and the
+        chat's own thread id, started flag and context figure stay as they
+        were. (No thread is continued for such a turn on Codex: a stated
+        limit.)"""
         if not self.is_available():
             raise HTTPException(
                 status_code=503,
@@ -1550,7 +1555,9 @@ class CodexRuntime(AgentRuntime):
         await turn_scope.require_owner_tier("Codex", execution_id)
 
         resume_thread_id: Optional[str] = None
-        if continue_session and agent_state.session_started and self._chat_thread_id:
+        if isolated_session:
+            pass
+        elif continue_session and agent_state.session_started and self._chat_thread_id:
             resume_thread_id = self._chat_thread_id
         else:
             agent_state.session_started = True
@@ -1592,15 +1599,15 @@ class CodexRuntime(AgentRuntime):
             _log_foreign("[Codex] execution error", exc)
             raise HTTPException(status_code=500, detail=f"Execution error: {type(exc).__name__}") from exc
 
+        if isolated_session:
+            return response, log, metadata, raw
+
         # Track thread id for the next continue_session turn.
         if session_id:
             self._chat_thread_id = session_id
             agent_state.session_started = True
 
-        # Update session rollups (mirrors the Gemini path).
-        if metadata.cost_usd:
-            agent_state.session_total_cost += metadata.cost_usd
-        agent_state.session_total_output_tokens += metadata.output_tokens
+        # Update context usage.
         if metadata.input_tokens > agent_state.session_context_tokens:
             agent_state.session_context_tokens = metadata.input_tokens
         agent_state.session_context_window = metadata.context_window

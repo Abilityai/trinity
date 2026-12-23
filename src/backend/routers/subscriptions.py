@@ -23,7 +23,9 @@ from dependencies import (
     get_current_user, assert_admin, assert_agent_access, assert_agent_owner,
     is_fleet_admin, principal_reach, require_interactive, require_person,
 )
+from services import model_source_provider  # ent#1597
 from services.platform_audit_service import platform_audit_service, AuditEventType
+from services import agent_runtime_record  # #5118
 from db_models import (
     SubscriptionCredentialCreate,
     SubscriptionCredential,
@@ -55,7 +57,13 @@ async def get_encryption_status(
 async def register_subscription(
     payload: SubscriptionCredentialCreate,
     http_request: Request,
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
+    connect_agents: bool = Query(
+        True,
+        description="False: register only, and move no existing agent onto it (neither the "
+                    "first-credential connect nor the credential-less adoption sweep runs). The "
+                    "assistant's card saves this way and asks the person first (trinity-enterprise#1354).",
+    ),
 ):
     """
     Register a new subscription token.
@@ -136,6 +144,10 @@ async def register_subscription(
         # never restarts one mid-execution. Run second, it would find nothing
         # left to assign, report `connected_agents: 0` to the first-run step,
         # and leave the restarts to the broader phase below.
+        # trinity-enterprise#1354: `connect_agents=false` (the assistant's card)
+        # registers only; that caller asks the person before any agent moves.
+        if not connect_agents:
+            return SubscriptionRegistration(**subscription.model_dump(), connected_agents=0)
         connected = connect_agents_to_first_credential(subscription.id) if first_credential else 0
 
         try:
@@ -576,6 +588,9 @@ async def assign_subscription_to_agent(
             # recreated.
             old_sub_id = db.get_agent_subscription_id(agent_name)
             db.assign_subscription_to_agent(agent_name, subscription.id)
+            # trinity-enterprise#1597: a subscription takes the agent off a
+            # managed model source. Inert with no provider.
+            model_source_provider.on_other_choice(agent_name)
 
             logger.info(
                 f"Assigned subscription '{subscription_name}' to agent '{agent_name}' "
@@ -604,6 +619,7 @@ async def assign_subscription_to_agent(
             )
 
             restart_result = None
+            runtime_notice = None
             injection_result = None
 
             if old_sub_id is not None:
@@ -627,7 +643,8 @@ async def assign_subscription_to_agent(
                     if agent_status.status == "running":
                         try:
                             await container_stop(container)
-                            await start_agent_internal(agent_name)
+                            runtime_notice = agent_runtime_record.notice_from(
+                                await start_agent_internal(agent_name), agent_name)
                             restart_result = "success"
                             injection_result = {"status": "success"}
                             logger.info(
@@ -657,6 +674,8 @@ async def assign_subscription_to_agent(
             "subscription_name": subscription_name,
             "restart_result": restart_result,
             "injection_result": injection_result,
+            # #5118: set when the restart had to assume the agent's runtime.
+            "runtime_notice": runtime_notice,
         }
 
     except ValueError as e:
@@ -703,6 +722,7 @@ async def clear_agent_subscription(
 
     # Restart running agent so ANTHROPIC_API_KEY is restored (if use_platform_api_key=1)
     restart_result = None
+    runtime_notice = None
     from services.docker_service import get_agent_container, get_agent_status_from_container
     from services.docker_utils import container_stop
     from services.agent_service import start_agent_internal
@@ -712,7 +732,8 @@ async def clear_agent_subscription(
         if agent_status.status == "running":
             try:
                 await container_stop(container)
-                await start_agent_internal(agent_name)
+                runtime_notice = agent_runtime_record.notice_from(
+                    await start_agent_internal(agent_name), agent_name)
                 restart_result = "success"
                 logger.info(f"Restarted agent '{agent_name}' to restore API key after subscription removal")
             except Exception as e:
@@ -728,6 +749,8 @@ async def clear_agent_subscription(
         "agent_name": agent_name,
         "previous_subscription": current_sub.name if current_sub else None,
         "restart_result": restart_result,
+        # #5118: set when the restart had to assume the agent's runtime.
+        "runtime_notice": runtime_notice,
     }
 
 

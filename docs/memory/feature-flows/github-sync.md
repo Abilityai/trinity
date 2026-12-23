@@ -20,9 +20,22 @@ reservation:
 | `kind=agent`, probe unverifiable | source | fail safe |
 | `kind=agent`, no token | source | nothing pushes anonymously (ent#123) |
 | `kind=agent`, only the platform-wide token (tier `global`) | source, never probed | being able to push is not owning the repo — the admin's token can write shared template repos (ent#162 class) |
+| `kind=agent`, a repo the registered repo-token provider covers (tier `app`, trinity-enterprise#1279), installation grants `contents: write`, no other agent bound to the repo, not a catalog template, probe `ok` | **working branch**, container in broker mode | `GET /user` answers 403 for an installation token, and the owner always equals the installation account, so what the installation grants and whether the repo is shared decide |
+| `kind=agent`, tier `app`, installation read-only / repo shared / catalog / probe refused | source | named reason; another agent's name is never shown |
+| explicit `source_mode=false`, tier `app`, catalog or shared repo | 400 `GITHUB_APP_SHARED_REPO` | the provider needs no credential from the creator |
+| explicit `source_mode=false`, tier `app`, installation without `contents: write` | 400 `GITHUB_APP_NO_WRITE` | every push would fail |
+| tier `app` working branch, another agent bound to the repo once the row is inserted | 409 `GITHUB_APP_SHARED_REPO` | two creates at once both pass the first check |
 | ephemeral ghost | source | its workspace is throwaway (ent#69) |
 | `kind=deployment` | source | a deployment of a codebase |
 | fork-to-own | fork's own trio | it owns its fork |
+
+Create-time GitHub reads (template, access and ref checks, push probe, avatar,
+copy snapshot) use `crud._create_time_token`: the PAT ladder, with the provider
+between the per-user and the platform tier. A covered repo whose token cannot
+be produced fails the create with 503 `GITHUB_APP_TOKEN_UNAVAILABLE` and never
+falls back to the platform PAT. An app installed on "All repositories" fails it
+with 400 `GITHUB_APP_ALL_REPOSITORIES`. A provider that does not report the
+selection is not used for the create, which gets the PAT ladder's answer. Requirements: `requirements/github.md` §11.22.
 
 The decision is logged (`[ent#705] git mode for …`) and returned as
 `git_mode` on the create response only, never on the `/ws` broadcast (#918).
@@ -989,6 +1002,16 @@ back the PAT save.
 }
 ```
 
+**`skipped_token_broker`** (trinity-enterprise#1278): the container fetches a
+short-lived token per git operation, so the platform PAT is never written to it.
+A container that cannot be read may be one of these: it is listed under `failed`
+and gets no token.
+
+**`skipped_app_working_branch`** (trinity-enterprise#1279): a working branch
+created through the GitHub App (`agent_git_config.via_token_provider`) never
+holds the platform PAT, including while its repo is not covered. A running agent
+whose git config cannot be read is listed under `failed` and gets no token.
+
 **`skipped_env_unreadable`** (trinity-enterprise#1073): the agent did not hand
 `.env` back as text (non-UTF-8 bytes, a read error, or an image too old to
 report the file absent), so step 3's whole-file write is skipped rather than
@@ -1067,7 +1090,7 @@ if not repo_info.exists:
 
 **Reactive State** (lines 11-21):
 - `gitStatus` - Current git status from agent
-- `gitLoading` / `gitSyncing` / `gitPulling` - Loading states
+- `gitLoading` / `gitSyncing` / `gitPulling` - Loading states. `gitLoading` is the person's own Refresh only; the poll and the reload after a verb show nothing (#5238)
 - `gitConflict` / `showConflictModal` - Conflict handling state
 
 **Computed Properties** (lines 22-31):
@@ -1187,11 +1210,13 @@ When a pull operation fails due to local changes conflicting with remote:
 
 | Strategy | Description | When to Use |
 |----------|-------------|-------------|
-| `clean` (default) | Simple pull with rebase. Fails if conflicts. | When you have no local changes |
+| `clean` (default) | Pull with rebase, uncommitted edits set aside and put back (trinity-enterprise#1414). | Always — local edits and notes survive |
 | `stash_reapply` | Stash local changes, pull, reapply stash | When you want to keep local changes |
 | `force_reset` | Hard reset to remote, discard all local changes | When remote is source of truth |
 
 **A pinned agent is never pulled (trinity#4470).** An agent created from `github:owner/repo@<tag>` runs on a detached HEAD (trinity#4165). Every strategy above is refused `400` on it — "pinned to a tag or commit … Nothing was changed" — before anything is fetched, so `force_reset` cannot discard a pinned workspace. The automatic cycle records the same condition as a named skip. A detached HEAD left by a rebase that stopped part-way is not a pin and keeps the conflict handling. Moving a pinned agent to another ref is a recreate. `agent_server/routers/git.py::pull_from_github`; `tests/unit/test_4470_manual_pull_pinned_tag.py`.
+
+**A workspace with notes still takes its template's updates (trinity-enterprise#1414).** `clean` used to run a bare `git pull --rebase`, which git refuses on any dirty tree ("cannot pull with rebase: You have unstaged changes"), so a pull-only agent whose person had written into a tracked file never received a template fix again. It now runs inside `_with_stash` with `keep_local`: tracked edits are stashed and re-applied (merged where the update changed other lines), untracked files are never touched, and a file both sides changed on the same lines keeps the person's whole version (`_keep_stashed_version`) and is named in the reply (`kept_local_files`, plus the message). An update that would overwrite a file the person created is refused `409` naming the file, "Nothing was changed". `GET /api/git/status` adds `incoming_files` (what `origin/<pull_branch>` changed since the common ancestor, capped at 200) and `incoming_overlap` (those the person also changed); the status leader deadline is 100 s to cover that child (`git-sync-health.md`). When the person's version cannot be kept (a file they deleted that the update changed, or a spent stash that will not drop), the pull is undone and the `409` names the files; any reply that leaves edits in `git stash` says so, and "Nothing was changed" is said only when HEAD is back, nothing is stashed and no rebase or merge is in progress. A git child that times out mid-`pull --rebase` aborts the rebase as a killed merge is aborted (shared `_with_stash` path, so the automatic cycle gets it too), and the reply names the subcommand (`git pull timed out`, not `git -c`). `stash_reapply` and the automatic cycle's conflict wording are otherwise unchanged. `tests/unit/test_ent1414_pull_keeps_notes.py`.
 
 ### Sync (Push) Conflict Strategies
 

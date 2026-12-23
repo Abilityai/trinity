@@ -77,6 +77,7 @@ MACHINE_ROW_KEYS = frozenset({
     "raised_by", "channel", "to_role", "proposal", "supersedes_expired",
     "replaces", "replaced_by",  # #3247
     "wake_state",  # abilityai/trinity-enterprise#1108 AC #4 — pending (agent not yet woken) | woken | None
+    "first_raised_at", "raise_count",  # abilityai/trinity-enterprise#1367 — a re-raised alert's history
     "aging", "aged_since",
     "subject", "last_seen_at",
 })
@@ -226,8 +227,15 @@ class TestTheMachineView:
         # and never PII; the agent reads it on its own readback, not this view.
         # trinity-enterprise#980: and `addressed`, who a platform-raised approval
         # waits on and whether this person may decide it (None on any other row).
-        assert set(row) == MACHINE_ROW_KEYS | WITHHELD | {"decided_by_options", "gate", "agent_ending", "addressed"}
+        # trinity-enterprise#1437: and `approval_run`, what THIS person's answer
+        # will do (None unless they are the agent's owner or an admin).
+        # trinity-enterprise#1749: and `not_approvable`, the answer THIS person
+        # may not give on a pending platform request and why (None on any other
+        # row); worked out per reader, never a column, never on the machine view.
+        assert set(row) == MACHINE_ROW_KEYS | WITHHELD | {"decided_by_options", "gate", "agent_ending",
+                                                          "addressed", "approval_run", "not_approvable"}
         assert row["gate"] is None
+        assert row["not_approvable"] is None
         assert row["agent_ending"] is None
         assert row["addressed"] is None
         assert (row["responded_by_email"], row["responded_by_id"], row["addressed_to_email"],
@@ -237,6 +245,7 @@ class TestTheMachineView:
     def test_the_two_sides_do_not_overlap_and_the_readback_sits_inside_the_machine_view(self):
         from routers import operator_queue as r
         assert not MACHINE_ROW_KEYS & WITHHELD
+        assert "not_approvable" not in MACHINE_ROW_KEYS and "not_approvable" not in r._MACHINE_ROW_FIELDS
         assert set(r._READBACK_FIELDS) <= MACHINE_ROW_KEYS
 
 
@@ -918,7 +927,16 @@ _PROMPT = "services/platform_prompt_service.py"
 _GATE = "services/skill_gate_service.py"
 _STALL = "services/queue_stall_service.py"
 _ORS = "services/operator_resume_service.py"
+_ARS = "services/approver_run_service.py"
 _ROW_READERS = {
+    (_ORS, "_carried_by"): (
+        "internal", "trinity-enterprise#1437: the answers a turn that LISTED them may mark woken; "
+                    "read to decide whether an approval still owes its own run — only request "
+                    "ids leave"),
+    (_ARS, "_report_plan"): (
+        "internal", "trinity-enterprise#1437: the ask an approval's run belongs to, read to check "
+                    "who approved it and where its reply goes; what is posted is the RUN's reply "
+                    "to the person who asked, never a field of the row"),
     (_ORS, "redispatch_pending_wakes"): (
         "agent", "abilityai/trinity-enterprise#1108 AC #4: the agent's own answered asks whose wake "
                  "is still owed, each handed to `maybe_dispatch_resume` — the ent#329 frame reaches "
@@ -948,8 +966,8 @@ _ROW_READERS = {
         "addressee", "the discussion link on the viewer's own ask, after `_owned_ask`"),
     (_PORTAL_ASKS, "discussion_context_line"): (
         "agent", "the line a discussion chat carries to the agent: the viewer's own ask's request_id, "
-                 "kind, status, title and options, never its question or answer (a gate card's title "
-                 "names no person)"),
+                 "kind, status, title and options — plus question and proposal only for an agent-raised "
+                 "ask (#4781) — never the answer (a gate card's title names no person)"),
     (_PORTAL_ASKS, "list_asks_page"): (
         "addressee", "the Workspace inbox: addressed to the viewer in SQL, before the limit; the roster "
                      "set OR the reserved reach family the gate raised about them (trinity-enterprise#981) "
@@ -1029,12 +1047,23 @@ _ROW_READERS = {
         "internal", "the stall monitor's own pending rows (#4257, #4635): read to end the row "
                     "of an agent whose queue drained and to compare a reading's priority with "
                     "the row's; agent names and a priority decide, nothing leaves"),
+    ("services/managed_hooks_check_service.py", "_pending_named"): (
+        "internal", "the managed-hooks check's own pending alert (#4778): the agent names in its "
+                    "`context.agents` decide which silent agent holds the alert, and go only "
+                    "into the same alert's next reading"),
     (_PROMPT, "_resolve_ended_asks"): (
         "agent", "the agent's own ended asks for its prompt: reserved prefixes excluded in SQL"),
     (_PROMPT, "_resolve_pending_asks"): (
         "agent", "the agent's own pending asks for its prompt: reserved prefixes excluded in SQL"),
     ("services/seat_decision_service.py", "_request_belongs_to_agent"): (
         "internal", "a boolean: the request names a row of this agent"),
+    (_GATE, "_approver_of"): (
+        "internal", "trinity-enterprise#1437: the gate ask's answer, read to decide whether the "
+                    "approval runs as its approver's own turn (the response and the approver's "
+                    "account id); nothing of the row reaches the run or any reader"),
+    (_GATE, "_card_requester"): (
+        "internal", "trinity-enterprise#1675: the label the gate card shows its decider as \"Requested "
+                    "by\", for that decider's own Inbox notice only; never an agent's"),
     (_GATE, "_decider_of"): (
         "internal", "who ended a gate ask, for the gate's own record; an agent's notice never names them"),
     (_GATE, "_pending_from_record"): ("internal", "a gate ask's deadline only"),
@@ -1054,6 +1083,9 @@ _ROW_READERS = {
     ("services/sync_health_service.py", "SyncHealthService._divergence_reported"): (
         "internal", "the agent's pending `sync_diverged` row: whether its `diverged_since` is this "
                     "episode (#3254); a boolean, nothing leaves"),
+    ("services/sync_health_service.py", "SyncHealthService._row_to_end"): (
+        "internal", "whether a recovered condition still has a pending row to end (#4509); "
+                    "a boolean, nothing leaves"),
 }
 
 

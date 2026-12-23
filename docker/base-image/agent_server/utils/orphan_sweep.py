@@ -39,9 +39,11 @@ from __future__ import annotations
 import logging
 import os
 import signal
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Iterator, Optional, Union
 
 # Same flat-vs-relative dance as subprocess_pgroup.py: when this module
 # is loaded by the unit tests (sys.path-injected, no package context),
@@ -103,6 +105,33 @@ logger = logging.getLogger(__name__)
 _CGROUP_PROCS_PATH = Path("/sys/fs/cgroup/cgroup.procs")
 
 
+# The positive fact the sweep requires before it reads the cgroup at all
+# (#2845 follow-up): the agent base image writes this root-owned file
+# (docker/base-image/Dockerfile) and nothing else does. A host, a CI runner and
+# a CI job container never have it, so the sweep cannot reach their processes
+# however their cgroup looks.
+_AGENT_CONTAINER_MARKER = Path("/opt/trinity/agent-container")
+
+
+# #5383: a child the agent server has just spawned is a live child of the agent
+# server and nothing else until its owner records it (a registry entry, a
+# transient pid). A sweep that reads the cgroup in that window cannot tell it
+# from an orphan and SIGKILLs it: measured on OpenCode, where the next task's
+# `opencode --version` probe was killed by another run's drain and the task was
+# refused "CLI is not available". A spawner holds this guard from just before
+# `Popen` until the pid is recorded; a sweep holds it while it reads the cgroup,
+# builds the allowlist and kills, so it sees either no process or a recorded
+# one. Re-entrant, so a sweep inside a guarded spawn cannot deadlock.
+_SPAWN_GUARD = threading.RLock()
+
+
+@contextmanager
+def spawn_guard() -> Iterator[None]:
+    """Hold off every sweep until the child spawned inside is recorded."""
+    with _SPAWN_GUARD:
+        yield
+
+
 # Cap the per-sweep log volume. A truly broken container could have
 # dozens of orphans; we log each one's identity up to this cap then a
 # count-only summary. Matches the same pattern in the legacy
@@ -147,6 +176,24 @@ def read_cgroup_procs(path: Path = _CGROUP_PROCS_PATH) -> Optional[list[int]]:
     return pids
 
 
+def is_agent_container() -> bool:
+    """True only inside a Trinity agent container.
+
+    Read from the marker file the agent base image writes, never inferred
+    from the cgroup: a CI job that runs in a container sees its own
+    container's root cgroup, PID 1 (the job shell) included, so
+    `cgroup_is_container_root` passes there and the sweep would SIGKILL the
+    job's sibling processes — pytest-xdist workers, which share the session
+    cgroup, so the unit suite's signal guard allows the kill too. That is what
+    happened on a containerised runner: thousands of tests never ran, and
+    none of them reported a failure.
+    """
+    try:
+        return _AGENT_CONTAINER_MARKER.is_file()
+    except OSError:
+        return False
+
+
 def cgroup_is_container_root(cgroup_pids: Iterable[int]) -> bool:
     """True only when the `cgroup.procs` just read is a CONTAINER's root.
 
@@ -172,19 +219,23 @@ def cgroup_is_container_root(cgroup_pids: Iterable[int]) -> bool:
 
 def kill_cgroup_orphans(
     *,
-    extra_pids: Iterable[int] = (),
+    extra_pids: Union[Iterable[int], Callable[[], Iterable[int]]] = (),
     sweep_pid: Optional[int] = None,
     dry_run: bool = False,
 ) -> int:
     """Single-pass cleanup. SIGKILLs everything in the container cgroup
-    that isn't on the allowlist.
+    that isn't on the allowlist. Refuses (returns 0) outside a Trinity
+    agent container (:func:`is_agent_container`) and where the root
+    `cgroup.procs` is not a container root (:func:`cgroup_is_container_root`).
 
     Args:
         extra_pids: PIDs to preserve along with their descendants.
             Typical caller: active claude PIDs/pgids from
             :class:`ProcessRegistry`, so in-flight executions and
             their tool subprocesses stay alive while other tasks'
-            orphans get reaped.
+            orphans get reaped. Pass the callable (#5383) rather than
+            its result: it is then read under :func:`spawn_guard`,
+            after every spawn in progress has recorded its pid.
         sweep_pid: pid attributed to this sweep (defaults to the
             caller's pid). The allowlist protects this pid and its
             parent chain.
@@ -198,6 +249,20 @@ def kill_cgroup_orphans(
     environments.
     """
     sweep_pid = sweep_pid if sweep_pid is not None else os.getpid()
+    with _SPAWN_GUARD:
+        return _kill_cgroup_orphans(extra_pids, sweep_pid, dry_run)
+
+
+def _kill_cgroup_orphans(extra_pids, sweep_pid: int, dry_run: bool) -> int:
+    if not is_agent_container():
+        # Checked before the cgroup is read: outside an agent container the
+        # refusal must not depend on what that file happens to say.
+        logger.warning(
+            "[OrphanSweep] %s is absent — not a Trinity agent container "
+            "(host, CI runner or CI job container?); refusing to sweep",
+            _AGENT_CONTAINER_MARKER,
+        )
+        return 0
 
     cgroup_pids = read_cgroup_procs()
     if cgroup_pids is None:
@@ -215,6 +280,8 @@ def kill_cgroup_orphans(
         )
         return 0
 
+    if callable(extra_pids):
+        extra_pids = list(extra_pids())
     allowlist = resolve_allowlist(sweep_pid, extra_pids=extra_pids)
 
     orphan_pids = [pid for pid in cgroup_pids if pid not in allowlist]

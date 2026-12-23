@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 
 _GUARDRAILS_RUNTIME_PATH = "/opt/trinity/guardrails-runtime.json"
 _GUARDRAILS_BASELINE_PATH = "/opt/trinity/guardrails-baseline.json"
@@ -22,6 +23,25 @@ _GUARDRAILS_BASELINE_PATH = "/opt/trinity/guardrails-baseline.json"
 _DEFAULT_MAX_TURNS_CHAT = 200
 _DEFAULT_MAX_TURNS_TASK = 200
 _DEFAULT_EXECUTION_TIMEOUT_SEC = 1800  # GUARD-003 (#313): 30 min wall clock for chat
+
+# trinity-enterprise#1492: skill and command shell lines off on every Claude
+# turn. The root-owned drop-in `managed-settings.d/55-skill-shell.json` is the
+# main layer. Claude Code skips every managed file while it holds a
+# server-managed settings payload (trinity-enterprise#1176), so each spawn also
+# passes the key as command-line settings, which rank above the agent-writable
+# user, project and local settings files. Both were checked on 2.1.322 and 2.1.355 with no
+# network (tests/unit/test_ent1492_skill_shell_off.py).
+SKILL_SHELL_OFF_ARGS = ("--settings", json.dumps({"disableSkillShellExecution": True}))
+
+# trinity-enterprise#1512: what a task stopped by the agent's own turn limit
+# tells a person, in plain words, with the one step that helps. Said by every
+# runtime that enforces the limit (Claude Code, OpenCode). No number in it: the
+# backend substring-matches a failure for "401"/"403" (failure_classifier).
+TURN_LIMIT_REMEDY = (
+    "The task used every turn it is allowed and stopped before it finished. To let it "
+    "finish, raise \"Max turns (task)\" in the agent's Settings › Guardrails, or split "
+    "the work into smaller tasks."
+)
 
 
 def _load_guardrails() -> dict:
@@ -217,8 +237,8 @@ PLATFORM_KEPT_TOOLS = (
 AUDIT_CLI_VERSION = "2.1.235"
 
 
-def merged_disallowed_tools(guardrails: dict) -> list:
-    """GUARD-003's disallow list ∪ ``PLATFORM_DENIED_TOOLS``, order-stable.
+def merged_disallowed_tools(guardrails: dict, extra=()) -> list:
+    """GUARD-003's disallow list ∪ ``PLATFORM_DENIED_TOOLS`` ∪ ``extra``, order-stable.
 
     The single builder for every Claude spawn's ``--disallowedTools`` value, so
     an operator's guardrails edit can neither drop the platform denials nor
@@ -226,14 +246,19 @@ def merged_disallowed_tools(guardrails: dict) -> list:
     the ones a reader is looking for in the log line); non-string or blank
     entries are skipped rather than serialized. Never raises — a malformed
     config degrades to the platform denials alone, which is the safe direction:
-    the deny list only ever removes capability.
+    the deny list only ever removes capability. ``extra`` is the spawn site's
+    own addition (trinity-enterprise#1176: the skill tools while a gated
+    agent's skill-gate hook is skipped), passed in so this module stays
+    loadable standalone.
     """
     merged: list = []
     seen = set()
     configured = guardrails.get("disallowed_tools") if isinstance(guardrails, dict) else None
     if not isinstance(configured, (list, tuple)):
         configured = ()
-    for name in (*configured, *PLATFORM_DENIED_TOOLS):
+    if not isinstance(extra, (list, tuple)):
+        extra = ()
+    for name in (*configured, *PLATFORM_DENIED_TOOLS, *extra):
         if not isinstance(name, str):
             continue
         cleaned = name.strip()
@@ -277,12 +302,58 @@ OPENCODE_TOOL_IDS = {
 }
 
 
+# trinity-enterprise#1382: a Claude MCP tool name (`mcp__<server>__<tool>`,
+# or `mcp__<server>` / `mcp__<server>__*` for a whole server) on OpenCode.
+# OpenCode 1.18.32 names an MCP tool `sanitize(server) + "_" + sanitize(tool)`,
+# where sanitize turns every character outside [a-zA-Z0-9_-] into `_`
+# (packages/opencode/src/mcp/catalog.ts:117-119 at v1.18.32). Measured on that
+# binary: `tools: {"s_echo": false}` hides that one tool and `tools: {"s_*":
+# false}` hides every tool of server `s`. A server-wide deny also hides the
+# tools of a server whose own name starts with `<server>_`; that only ever
+# removes a tool, never re-offers one.
+_MCP_PREFIX = "mcp__"
+_OPENCODE_UNSAFE = re.compile(r"[^a-zA-Z0-9_-]")
+
+
+def _opencode_sanitize(value: str) -> str:
+    return _OPENCODE_UNSAFE.sub("_", value)
+
+
+def _map_mcp_to_opencode(name: str) -> list:
+    """The OpenCode tool ids a Claude MCP name denies, or ``[]`` if none.
+
+    `__` also occurs inside server and tool names, so a name with more than one
+    separator is ambiguous; every split is denied, which can only remove more.
+    A `*` anywhere but as the whole tool part has no OpenCode spelling (it
+    would sanitize to a literal `_`), so that name is left unmapped.
+    """
+    rest = name[len(_MCP_PREFIX):]
+    parts = rest.split("__")
+    if not parts[0]:
+        return []
+    if len(parts) == 1 or (len(parts) == 2 and parts[1] == "*"):
+        if "*" in parts[0]:
+            return []
+        return [_opencode_sanitize(parts[0]) + "_*"]
+    if "*" in rest:
+        return []
+    ids: list = []
+    for cut in range(1, len(parts)):
+        server, tool = "__".join(parts[:cut]), "__".join(parts[cut:])
+        if server and tool:
+            tool_id = _opencode_sanitize(server) + "_" + _opencode_sanitize(tool)
+            if tool_id not in ids:
+                ids.append(tool_id)
+    return ids
+
+
 def map_disallowed_to_opencode(disallowed) -> tuple:
     """Split a Claude disallow list into ``(opencode_ids, unmapped_names)``.
 
     Both lists are order-stable and de-duplicated. ``PLATFORM_DENIED_TOOLS``
     never reach ``unmapped`` (see the table's comment); every other name with
     no entry does, so the caller can say which guardrails it could not honour.
+    An MCP name maps through ``_map_mcp_to_opencode``.
     """
     ids: list = []
     unmapped: list = []
@@ -291,6 +362,8 @@ def map_disallowed_to_opencode(disallowed) -> tuple:
             continue
         name = name.strip()
         mapped = OPENCODE_TOOL_IDS.get(name)
+        if not mapped and name.startswith(_MCP_PREFIX):
+            mapped = _map_mcp_to_opencode(name)
         if mapped:
             for tool_id in mapped:
                 if tool_id not in ids:

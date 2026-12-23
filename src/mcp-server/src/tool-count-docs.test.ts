@@ -52,7 +52,7 @@ describe("ent#991 T5 — the MCP server doc quotes the registered tool count", {
     const ops = line3.match(/(\d+) of them are the operator tool set/);
     assert.ok(ops, `line 3 no longer states the operator count: ${line3}`);
 
-    const rows = [...text.matchAll(/^\| `([a-z0-9_]+)\.ts` \| (\d+) \|/gm)];
+    const rows = [...text.matchAll(/^\| `([a-z0-9_-]+)\.ts` \| (\d+) \|/gm)];
     const tableSum = rows.reduce((n, r) => n + Number(r[2]), 0);
 
     assert.equal(Number(head[1]), total, "line 3 total ≠ registered tools");

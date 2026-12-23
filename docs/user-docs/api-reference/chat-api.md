@@ -11,18 +11,32 @@ API endpoints for agent chat, voice, streaming, and public chat access.
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/agents/{name}/chat` | POST | Send message (stream-json output); accepts `files` attachments (see below) |
-| `/api/agents/{name}/chat/sessions` | GET | List sessions |
-| `/api/agents/{name}/chat/sessions/{id}` | GET | Session with messages |
+| `/api/agents/{name}/chat/sessions` | GET | List sessions. `?status=connector` lists the conversations held through connector keys you created, which no other list shows |
+| `/api/agents/{name}/chat/sessions/{id}` | GET | Session with messages. Add `?status=connector` to open a connector key's conversations |
 | `/api/agents/{name}/chat/sessions/{id}/close` | POST | Close session |
 | `/api/agents/{name}/chat/history/persistent` | GET | Persistent history |
 | `/api/agents/{name}/chat/history` | GET | The agent's current `/chat` conversation |
-| `/api/agents/{name}/chat/history` | DELETE | Reset the `/chat` conversation so the next turn starts fresh (owner or admin) |
+| `/api/agents/{name}/chat/history` | DELETE | Reset `/chat`: the agent's own conversation and every person's start fresh on their next turn (owner or admin) |
 | `/api/agents/{name}/chat/session` | GET | Current `/chat` session info, including context usage |
 | `/api/agents/{name}/model` | GET / PUT | Read or set the model the agent uses for subsequent messages. On a Claude Code agent, PUT also saves the value as the agent's own model, which turns the platform starts run on; if the save fails after the agent accepted it, the answer is `500` `model_not_saved`. GET adds `default_model`, `backend_turn_model`, `default_model_source` and `default_model_refused` (see [Model Selection](../agents/agent-configuration.md#model-selection)). An agent's own refusal (for example `400` for an invalid model, naming the valid ones) reaches you with its status and detail; an unreachable agent or an agent error answers `503` |
 | `/api/agents/{name}/activity` | GET / DELETE | Session activity summary; clear it |
 | `/api/agents/{name}/activity/{tool_id}` | GET | Full detail of one tool call |
 
-`POST /chat` runs one turn at a time per agent. While the agent is busy, further requests queue (up to 3 waiting); beyond that the route answers **429** with `retry_after: 30`. A stopped agent answers **503**.
+`POST /chat` runs one turn at a time per agent. While the agent is busy, further requests queue (up to 3 waiting); beyond that the route answers **429** with `retry_after: 30`. A stopped agent answers **503** with `Agent is not running: '<name>' is stopped; start it with start_agent, then send the work again.` An agent that is being started or recreated answers **503** with `Agent is not running yet: '<name>' is being started; retry shortly.` and a `Retry-After: 10` header. `POST /task`, a manual schedule trigger, fan-out and a loop start refuse a stopped agent the same way; webhook triggers, reminders and event subscriptions are not gated like this.
+
+#### Whose conversation a turn continues
+
+`POST /chat` continues a conversation that belongs to who the turn is for. The platform decides it; a request cannot name a conversation.
+
+- **The agent's own conversation**: only a turn that serves the agent's owner continues it. That is the owner's own turn, and a turn another agent starts for the owner.
+- **Your own conversation**: when you are anyone else with an account (a person the agent is shared with, an admin who is not the owner, a person seated on the agent) and you call with your own session, your own MCP key or a sign-in from an app, your turns continue your own conversation with the agent. Nobody else's turns read it or continue it. This holds on Claude Code and Gemini CLI agents; on Codex and OpenCode agents your turn starts fresh each time.
+- **A fresh conversation each time**: every other turn. A turn through a connector key, a turn another agent starts for someone other than the owner, and a turn that names nobody.
+
+The `session` numbers in the answer (cost, context size, message count) are those of the turn itself unless the turn ran in the agent's own conversation.
+
+`POST /task` with `resume_session_id` ("Continue as Chat") resumes a conversation only when every run of the agent that used it was yours; an admin signed in may resume any.
+
+Limits to know: your conversation is not started fresh when your access to the agent is lowered (the owner's reset ends it); only the owner or an admin can reset; and a turn that may run commands on the agent can read the files every conversation is stored in.
 
 #### Failed turns
 
@@ -34,7 +48,7 @@ Pull mode is an experimental, operator-only setting: agents named in `PULL_MODE_
 
 - `POST /chat`, the Workspace, the session API, public links, Slack/Telegram/WhatsApp, rooms and paid chat all enqueue the turn and wait for a worker to claim it. A turn no worker claims within the agent's timeout fails as a capacity error (the session API answers `429`). A caller that disconnects while its turn is still queued cancels it.
 - An async `/task` always answers `queued`, idle or not; its `message` says the task is queued for the agent's worker pool.
-- `/chat` memory is per caller: each person (or key owner) gets their own conversation with the agent, resumed turn to turn, instead of the one conversation every caller shares. A second turn on the same conversation waits up to 30 seconds, then gets `429`; other callers' turns run in parallel.
+- `/chat` memory follows the rule above, and the conversation is kept in the database per person: a turn another agent starts for someone other than the owner starts fresh, and no longer continues the conversation of the calling agent's owner. A second turn on the same conversation waits up to 30 seconds, then gets `429`; other callers' turns run in parallel.
 - `GET /chat/history` returns *your* conversation from the database. `DELETE /chat/history` makes every caller's next turn start fresh and closes the conversations `/chat` was using.
 
 Agents not in the pilot are unchanged.
@@ -56,9 +70,9 @@ The per-agent voice prompt, voice name and canvas panel routes are listed in [Vo
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/public/chat/{token}` | POST | Public chat |
-| `/api/public/history/{token}` | GET | Public history |
-| `/api/public/executions/{token}/{execution_id}/status` | GET | Status of a turn started from this link |
-| `/api/public/executions/{token}/{execution_id}/stream` | GET | Live activity for that turn (SSE) |
+| `/api/public/history/{token}` | GET | Public history. An anonymous visitor's `session_id` query parameter must be 1 to 128 characters of `A-Z a-z 0-9 _ -`; any other value names no session and the history is empty |
+| `/api/public/executions/{token}/{execution_id}/status` | GET | Status of a turn started from this link. It answers only for turns this public link started; any other execution id is `404`. A link with email verification requires the `session_token` of the visitor who started the turn, as a query parameter (`401` without a valid one, `404` for another visitor's turn). |
+| `/api/public/executions/{token}/{execution_id}/stream` | GET | Live activity for that turn (SSE). Same requirements as `status`. |
 | `/api/public/executions/{token}/{execution_id}/terminate` | POST | Stop a turn started from this link. Scoped per link **and** per trigger: it stops only turns this public link started — never a scheduled run, an operator chat, or a Workspace turn on the same agent. A link with email verification requires the same `session_token` that started the turn. |
 | `/api/public/canvas/{token}` | GET | Resolve a canvas share link (the page at `/canvas/s/{token}`). A `public` share renders with no credential; an `authorized` share answers **401** until the viewer signs in and is re-checked against the agent's access list. Unknown, revoked and expired tokens are told apart only where the holder already knew the canvas existed. See [Agent Canvas](../agents/agent-canvas.md#sharing-a-canvas-and-saving-it-as-a-pdf). |
 
@@ -106,6 +120,17 @@ A refused request starts no execution. It does not use up its `Idempotency-Key`,
 #### Per-task `max_turns`
 
 `POST /task` accepts an optional `max_turns` (1–500). It can only tighten the agent's `max_turns_task` guardrail, never raise it: the agent runs on the lower of the two, and a missing value leaves the guardrail in force. It applies to sync and async tasks, a queued task, and a task released by a skill approval. A task that stops at the cap fails with `422` and `X-Trinity-Error-Code: max_turns` (see [Agent Guardrails](../agents/agent-guardrails.md)). That failure is final for its `Idempotency-Key`: the same key replays the same `422` with `X-Idempotent-Replay: true` instead of running the task again. Claude Code agents only; Gemini and Codex log the value and rely on the timeout.
+
+#### Declining the caller wake: `wake` and `caller_wait_ms`
+
+These two optional body fields are read only when an agent's own key makes the call (`X-Source-Agent`), on `POST /task` and `POST /chat`. They decide whether the calling agent is woken when the run ends (see [Agent Network → Wake on Ending](../collaboration/agent-network.md)).
+
+| Field | Type | Meaning |
+|-------|------|---------|
+| `wake` | boolean | `false` declines the wake for this run, sync or async. `true` or absent keep the default; a call cannot switch on a wake the owner switched off. An async receipt then carries `wake_on_ending: {"effective": false, "source": "call"}` |
+| `caller_wait_ms` | integer, 1 to 86,400,000 | How long the caller waits for the reply to a sync call. A run that ends at least 10 seconds before that wait is over was answered inline and wakes nobody; one that ends later keeps its wake. Ignored on an async call |
+
+A sync call that sends neither field is woken as before. The attribution of the call (the collaboration activity, the source agent on the execution) is the same either way.
 
 #### Deprecated: per-task `timeout_seconds`
 

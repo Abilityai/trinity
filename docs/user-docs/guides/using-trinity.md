@@ -23,6 +23,8 @@ One more entry appears only on entitled installations: **Enterprise** (the entit
 
 Opening an agent in the Workspace starts a new chat (or returns you to one holding an unsent draft), and keyboard shortcuts switch agents and chats and toggle the rail even while you type in the message field. See [Workspace](../sharing-and-access/workspace.md) for the full tour of that surface, including its [keyboard shortcuts](../sharing-and-access/workspace.md#keyboard-shortcuts).
 
+**On a narrow window.** When the row has no room for every link, the ones that do not fit move into a menu at its end, labelled with their count (for example **2 more**). Below 640px (a phone) the row is not shown at all: a three-line menu button opens a **Navigation** sheet from the bottom edge with the same links, and a pending Operations count stays visible on the button.
+
 There is no separate Agents page — it is now the Dashboard's List mode, and `/agents` redirects there.
 
 ## Dashboard
@@ -35,7 +37,7 @@ The Dashboard gives you a bird's-eye view of your agent fleet in three interchan
 
 Shared controls across all three: press `/` to type-filter the fleet by name, press `v` to cycle the view, plus tag filter, owner filter, time range, and **Create Agent**. A new agent shows up as soon as it is created — no waiting for the next refresh.
 
-On a fresh install the Dashboard opens **first-run setup** — one guided sequence (connect Claude, optional keys, your first agent, usage sharing) that you can re-run from **Settings → General → First-run setup** or with `?onboarding=1`. After that, on instances that have it, a **Getting started** checklist sits in the Dashboard's left **Systems** sidebar, under the view list, until your first milestones are done. See [First-Time Setup → Your First Dashboard](../getting-started/setup.md#your-first-dashboard).
+On a fresh install the Dashboard opens **first-run setup** — one guided sequence (connect a model, optional keys, your first agent, usage sharing) that you can re-run from **Settings → General → First-run setup** or with `?onboarding=1`. After that, on instances that have it, a **Getting started** checklist floats in the Dashboard's bottom-left corner until your first milestones are done. See [First-Time Setup → Your First Dashboard](../getting-started/setup.md#your-first-dashboard).
 
 See [Dashboard](../operations/dashboard.md) for the full reference.
 
@@ -57,9 +59,9 @@ Click any agent to open its detail page. Tabs appear based on what the agent has
 
 | Tab | Purpose |
 |-----|---------|
-| **Overview** | Landing tab — trends, health, needs-attention count, footprint |
+| **Overview** | Landing tab — what the agent is doing now, recent work, activity, its own metrics, schedules and health |
 | **Tasks** / **Chat** | Send work to the agent. Chat here is stateless — each message starts fresh; **Continue in Workspace →** opens the continuous conversation |
-| **Dashboard** | The agent's own YAML-defined dashboard, or its declared metrics (only when the agent has one or the other) |
+| **Dashboard** | The agent's own YAML-defined dashboard, or its declared metrics. Owners and admins always see the tab; others only when the agent has one or the other |
 | **Brain** | The Brain Orb mind page (only when enabled for the agent) |
 | **Reports** | Structured reports the agent has published |
 | **Canvas** | The surface the agent keeps current — its living sibling to Reports |
@@ -67,7 +69,7 @@ Click any agent to open its detail page. Tabs appear based on what the agent has
 | **Loops** | Bounded sequential task runs |
 | **Skills** | The agent's own skills and those shared from the library, each with **Run**; owners and admins also set approval and assign skills |
 | **Payments** | Nevermined payment configuration |
-| **Channels** / **Permissions** | External clients and channels, and which agents may call this one (owners and admins) |
+| **Permissions** | Which agents may call this one (owners and admins) |
 | **A2A** | Inbound A2A exposure (owner-only, entitled installations) |
 | **Git** | Sync status, pending changes, commits, **Pull**, **Push** and **Refresh** (only when the agent has a repository binding) |
 | **Files** | Browse the agent workspace, download files |

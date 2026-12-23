@@ -2,8 +2,8 @@ name: MCP Server Tests
 
 # #2363 / #2661: nothing ran this package's suite. `helper-mcp-test.yml` covers
 # `src/helper-mcp/**` only, and `container-security.yml` filters on
-# `src/mcp-server/Dockerfile` — not `src/mcp-server/src/**`. So 341 tests across
-# 28 files never gated a PR, and `npm run build` (the ONLY typecheck for this
+# `src/mcp-server/Dockerfile` — not `src/mcp-server/src/**`. So the suite never
+# gated a PR, and `npm run build` (the ONLY typecheck for this
 # package) first ran when `deploy-dev.yml` built the image *on dev* — meaning a
 # type break landed on dev and broke the deploy instead of failing the PR.
 #
@@ -16,6 +16,8 @@ on:
       - 'src/mcp-server/**'
       # Read by src/tools/git.ent1117-s6a.test.ts; the backend suite reads it too.
       - 'tests/fixtures/git-sync-path-cases.json'
+      # Wraps `npm test` below (the zero-test floor).
+      - 'scripts/ci/node_test_floor.py'
       - '.github/workflows/mcp-server-test.yml'
   push:
     branches: [dev, main]
@@ -23,6 +25,8 @@ on:
       - 'src/mcp-server/**'
       # Read by src/tools/git.ent1117-s6a.test.ts; the backend suite reads it too.
       - 'tests/fixtures/git-sync-path-cases.json'
+      # Wraps `npm test` below (the zero-test floor).
+      - 'scripts/ci/node_test_floor.py'
       - '.github/workflows/mcp-server-test.yml'
 
 permissions:
@@ -32,6 +36,9 @@ jobs:
   test:
     name: Build (typecheck) + unit
     runs-on: ubuntu-latest
+    # The suite takes about a minute. The test step reads its output to
+    # end-of-file, so a leaked child process must not be able to hold the job.
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: src/mcp-server
@@ -40,6 +47,8 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
+          # The MCP server image's major (src/mcp-server/Dockerfile). Bump both
+          # together: tests/unit/test_2363_node_version_parity.py fails on drift.
           node-version: '22'
           cache: npm
           cache-dependency-path: src/mcp-server/package-lock.json
@@ -61,5 +70,9 @@ jobs:
       - name: Boot smoke (ESM resolution of the built output)
         run: node --input-type=module -e "await import('./dist/server.js'); await import('./dist/tools/dynamic-agents.js'); console.log('dist/server.js and dist/tools/dynamic-agents.js resolve')"
 
+      # #2363: `node --test` exits 0 when its globs match nothing, so a job that
+      # ran zero tests used to report success. The wrapper keeps the suite's own
+      # exit code and additionally fails a run whose summary says `tests 0` (or
+      # has no summary it can read).
       - name: Unit tests
-        run: npm test
+        run: python3 "$GITHUB_WORKSPACE/scripts/ci/node_test_floor.py" npm test

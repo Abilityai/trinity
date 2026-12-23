@@ -321,6 +321,11 @@ class PortalRoster(BaseModel):
     # `services.portal_capabilities` (only a module knows); keyed on the
     # caller's address. Defaults False: no provider, a raise, an older backend.
     agent_setup_pending: bool = False
+    # trinity-enterprise#1226 — the viewer's set-up failed and the team has been
+    # told, so the Workspace may say so. Asked through the same seam, and only
+    # while `agent_setup_pending` is True. Defaults False: no provider, a raise,
+    # an older backend; the Workspace then makes no promise.
+    agent_setup_stalled: bool = False
     # ent#403 — the curated model list the composer offers. INSTANCE-level, like
     # the two fields above and for the same reason `realtime_voice` is: the
     # option list is identical for every agent, and putting it on each card would
@@ -775,6 +780,10 @@ class PortalRoleCard(BaseModel):
     # holds (the agent's own) | person (the viewer's own) | primary | none.
     # Never a person: the old `seat` carried x-role's email.
     seat_source: Optional[Literal["holds", "person", "primary", "none"]] = None
+    # `template.yaml` names a role under `x-role` (mapping or plain form). It is
+    # not read: the seat on record is the role. A flag, never the declared text;
+    # always false for a client on a portal link.
+    template_role_unread: bool = False
     objectives: list[PortalRoleObjective] = Field(default_factory=list)
     # ent#676 — why `objectives` is empty when that is NOT simply true:
     # objectives_rate_limited | agent_unreachable | objectives_timeout |
@@ -971,6 +980,14 @@ class PortalAgentPage(BaseModel):
     # ent#366 — raw up/down counts (never a percentage). `unavailable` keeps an
     # unread tally from rendering as a real zero.
     ratings: dict = Field(default_factory=lambda: {"up": 0, "down": 0, "total": 0, "unavailable": False})
+    # trinity-enterprise#1621 — the reader's own seat reach on this agent: True
+    # (it works in full for them), False (their seat would, and the owner's
+    # switch is off), None (anyone else, or unreadable: nothing is shown).
+    works_in_full: Optional[bool] = None
+    # Beside `works_in_full: False` only: True (the agent takes this person's
+    # messages, without full work), False (it refuses them before the CLI
+    # starts), None (unreadable, or `works_in_full` is not False).
+    turn_runs: Optional[bool] = None
 
 
 class PortalAgentReport(BaseModel):

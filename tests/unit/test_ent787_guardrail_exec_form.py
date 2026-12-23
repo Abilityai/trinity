@@ -65,8 +65,12 @@ _FIXTURES = _HERE / "fixtures" / "ent787"
 # from the 2.1.281 binary (hook spawn `_F`, prefix gate `Yt?n9(Yt,Pt):Pt`,
 # Bash-tool `if(gt)`); on 2.1.322 (#4528) each was re-checked by running it in
 # the image against a stub API, with 2.1.281 beside it, not by re-reading the
-# binary, so the symbol names above are still 2.1.281's.
-_CLI_VERIFIED = "2.1.322"
+# binary, so the symbol names above are still 2.1.281's. Re-checked the same
+# way on 2.1.355 (#5403), with 2.1.322 beside it: every item reads the same,
+# including the Monitor tool's command reaching the Bash hooks. New on 2.1.355:
+# when a managed hook fails open (exit 1, crash, timeout, spawn failure),
+# `claude -p` prints a warning on stderr that the session continued without it.
+_CLI_VERIFIED = "2.1.355"
 
 ROOT_READ_ONLY_CONFIG = "/opt/trinity/read-only-config.json"
 LEGACY_READ_ONLY_CONFIG = "/home/developer/.trinity/read-only-config.json"
@@ -89,8 +93,18 @@ EXPECTED = {
             {"matcher": "Edit|Write|NotebookEdit|MultiEdit",
              "hooks": [_entry("file-guardrail.py"), _entry("read-only-guard.py")]},
         ],
+        # trinity-enterprise#165: the scanner reads what the model reads. The
+        # built-in tools are an exact list (letters and `|` only); the MCP entry
+        # is a regex, anchored because a matcher regex is unanchored (S5).
         "PostToolUse": [
             {"matcher": "Bash", "hooks": [_entry("output-scanner.py")]},
+            {"matcher": "Read|Grep|WebFetch", "hooks": [_entry("output-scanner.py")]},
+            {"matcher": "^mcp__", "hooks": [_entry("output-scanner.py")]},
+        ],
+        # A failing command's (or an MCP error result's) output is warned about here.
+        "PostToolUseFailure": [
+            {"matcher": "Bash", "hooks": [_entry("output-scanner.py")]},
+            {"matcher": "^mcp__", "hooks": [_entry("output-scanner.py")]},
         ],
     },
 }
@@ -209,7 +223,9 @@ def test_read_only_guard_denies_under_the_registered_invocation(tmp_path):
 def test_output_scanner_still_records_a_leak_under_the_registered_invocation(tmp_path):
     result = _registered("output-scanner.py", tmp_path, payload=_SCAN)
     assert result.returncode == 0, result.stderr
-    events = [e for e in H.log_events(tmp_path) if e["event"] == "credential_pattern_in_output"]
+    # trinity-enterprise#165: it hides the key too (test_ent165_output_scanner.py).
+    assert _SECRET not in result.stdout and "[REDACTED:sk]" in result.stdout
+    events = [e for e in H.log_events(tmp_path) if e["event"] == "credential_redacted"]
     assert events and _SECRET not in json.dumps(events)
 
 

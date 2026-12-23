@@ -100,8 +100,8 @@ class ActivityType(str, Enum):
     TOOL_CALL = "tool_call"            # Tool execution (child of chat_start)
 
     # Schedule activities
-    SCHEDULE_START = "schedule_start"  # Schedule execution started
-    SCHEDULE_END = "schedule_end"      # Schedule completed (not yet used)
+    SCHEDULE_START = "schedule_start"  # Historical rows only: a scheduled run writes chat_start
+    SCHEDULE_END = "schedule_end"      # System event of a subscription auto-switch
 
     # Collaboration activities
     AGENT_COLLABORATION = "agent_collaboration"  # Agent-to-agent communication
@@ -257,8 +257,8 @@ the close.
 | `_write_terminal_and_gate` (won) | its own terminal |
 | `_write_terminal_and_gate` (**lost**) | the persisted row's terminal (`superseded by …`) — this branch did not exist |
 | `apply_result` (success / failure) | its own terminal; lost SUCCESS reconciles (#1332) |
-| `execute_task` `except asyncio.CancelledError` | FAILED (backend shutdown) |
-| `routers/internal._execute_task_internal_background` same | FAILED (backend shutdown) |
+| `execute_task` `except asyncio.CancelledError` | FAILED (backend shutdown), only for a turn that never reached the agent. Both handlers call `settle_cancelled_dispatch` (#4408): a turn the agent already holds (the row carries the dispatch marker) is left `running`, and whoever settles it later closes the activity |
+| `routers/internal._execute_task_internal_background` same | same writer, same rule |
 | watchdog `_recover_execution` | FAILED, before the WS watchdog event |
 | startup `_recover_execution` | FAILED — its CAS bool used to be **discarded** |
 | the two bulk sweeps | FAILED, batched |
@@ -526,17 +526,17 @@ One endpoint serves it (the duplicate `GET /api/agents/activities/timeline` in `
   "count": 42,
   "start_time": "2025-12-02T10:00:00",
   "end_time": "2025-12-02T12:00:00",
-  "activity_types": ["chat_start", "schedule_start"],
+  "activity_types": ["chat_start"],
   "activities": [
     {
       "id": "uuid-789",
       "agent_name": "agent-1",
-      "activity_type": "schedule_start",
+      "activity_type": "chat_start",
       "activity_state": "completed",
       "started_at": "2025-12-02T11:45:00.000Z",
       "duration_ms": 12340,
       "details": {
-        "schedule_name": "Daily Report",
+        "triggered_by": "schedule",
         "cost_usd": 0.015
       }
     }
@@ -548,7 +548,9 @@ One endpoint serves it (the duplicate `GET /api/agents/activities/timeline` in `
 
 ## WebSocket Events
 
-### Activity Started Event (`activity_service.py:179-189`)
+The event is a trigger (trinity-enterprise#1856): identifiers, a label made from the type and the state, and at most five `details` keys (`execution_id`, `related_execution_id`, `source_agent`, `target_agent`, `triggered_by`). The start and the end event both carry the activity row's `related_execution_id` and `triggered_by`. A run a public link started carries no execution id: an open link's own routes answer for the link plus that id. Only `chat_start`, `agent_collaboration` and `self_task` events carry an execution id; a stop's event (`execution_cancelled`), every other type and an event that names no trigger carry none. The prompt, the answer, the error, the cost and the context size stay on the activity row; read them over HTTP by `details.execution_id`. The cut is `event_bus.thin_event` (`docs/memory/architecture/integrations.md` → Events are triggers).
+
+### Activity Started Event (`ActivityService._broadcast_activity_event`)
 
 ```json
 {
@@ -557,12 +559,12 @@ One endpoint serves it (the duplicate `GET /api/agents/activities/timeline` in `
   "activity_id": "uuid-123",
   "activity_type": "chat_start",
   "activity_state": "started",
-  "action": "Processing: Hello, list files...",
+  "action": "Processing chat",
   "timestamp": "2025-12-02T10:30:00.000Z",
   "details": {
-    "message_preview": "Hello, list files..."
-  },
-  "error": null
+    "execution_id": "exec-uuid-123",
+    "triggered_by": "user"
+  }
 }
 ```
 
@@ -577,39 +579,11 @@ One endpoint serves it (the duplicate `GET /api/agents/activities/timeline` in `
   "activity_state": "completed",
   "action": "Completed: chat_start",
   "timestamp": "2025-12-02T10:30:05.234Z",
-  "details": {
-    "context_used": 2500,
-    "context_max": 200000,
-    "cost_usd": 0.003,
-    "context": {
-      "used": 2500,
-      "max": 200000,
-      "percentage": 1.25
-    }
-  },
-  "error": null
+  "details": {}
 }
 ```
 
-### Tool Call Event
-
-```json
-{
-  "type": "agent_activity",
-  "agent_name": "my-agent",
-  "activity_id": "uuid-456",
-  "activity_type": "tool_call",
-  "activity_state": "started",
-  "action": "Using tool: Read",
-  "timestamp": "2025-12-02T10:30:01.000Z",
-  "details": {
-    "tool_name": "Read",
-    "duration_ms": null,
-    "success": null
-  },
-  "error": null
-}
-```
+A failed run sends the same shape with `"activity_state": "failed"` and no error text.
 
 ### Frontend Event Handling (REFRESH-001 - Added 2026-02-27)
 
@@ -733,7 +707,8 @@ ORDER BY a.created_at DESC
 SELECT a.*, se.response, se.error, se.cost, se.tool_calls
 FROM agent_activities a
 JOIN schedule_executions se ON a.related_execution_id = se.id
-WHERE a.activity_type = 'schedule_start'
+WHERE a.activity_type = 'chat_start'
+  AND a.triggered_by = 'schedule'
   AND a.agent_name = 'my-agent'
 ORDER BY a.started_at DESC
 ```
@@ -976,7 +951,7 @@ sqlite3 ~/trinity-data/trinity.db "DELETE FROM agent_activities WHERE agent_name
 
 - **Upstream**:
   - Agent Chat (`agent-chat.md`) - Creates chat_start and tool_call activities
-  - Scheduling (`scheduling.md`) - Creates schedule_start activities
+  - Scheduling (`scheduling.md`) - Its runs write `chat_start` activities with `triggered_by = 'schedule'`
 
 - **Downstream**:
   - Activity Monitoring (`activity-monitoring.md`) - Uses in-memory tracking (parallel system)
@@ -1038,8 +1013,9 @@ await filtered_manager.broadcast_filtered(event)
 | `agent_activity` | activity_service.py | `agent_name` |
 | `agent_started` | routers/agents.py | `name` |
 | `agent_stopped` | routers/agents.py | `name` |
-| `schedule_execution_completed` | dedicated scheduler (src/scheduler/) | `agent` |
 | `agent_collaboration` | activity_service.py | `agent_name` |
+
+A scheduled run is an `agent_activity` (`activity_type: "chat_start"`, `details.triggered_by: "schedule"`): the scheduler sends no event of its own (#4813).
 
 ### Initialization
 

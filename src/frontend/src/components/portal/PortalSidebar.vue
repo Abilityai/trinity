@@ -273,8 +273,11 @@
           <!-- ent#1201: the person accepted and their agent is being prepared.
                One line, no agent name; the dot is the progress card's own
                in-progress mark, so the two read as one state. -->
-          <span v-if="setupPending" class="inline-flex items-center gap-2" data-testid="portal-sidebar-setup-pending">
-            <span class="w-1.5 h-1.5 rounded-full bg-current motion-safe:animate-pulse" aria-hidden="true"></span>{{ setupOverdue ? SETUP_OVERDUE_LINE : SETUP_PENDING_LINE }}
+          <!-- trinity-enterprise#1226: the dot never shrinks and sits on the
+               first line when the line wraps; it stops pulsing once the team
+               has been told, because nothing is still going on. -->
+          <span v-if="setupPending" class="inline-flex items-start gap-2" data-testid="portal-sidebar-setup-pending">
+            <span class="shrink-0 mt-[calc((1lh-0.375rem)/2)] w-1.5 h-1.5 rounded-full bg-current" :class="{ 'motion-safe:animate-pulse': !setupStalled }" aria-hidden="true"></span>{{ setupLine({ stalled: setupStalled, overdue: setupOverdue }) }}
           </span>
           <template v-else-if="isPlatformSession && !workspaceOnly">
             No agents yet.
@@ -313,7 +316,7 @@
           @click="$emit('open-thread', { session_id: r.session_id, agent_name: r.agent_name })"
         >
           <div class="flex items-center gap-2">
-            <PortalAvatar :name="r.agent_name" :avatar-url="avatarFor(r.agent_name)" :size="22" />
+            <PortalAvatar :name="labelFor(r.agent_name)" :avatar-url="avatarFor(r.agent_name)" :size="22" />
             <span class="min-w-0 flex-1">
               <span class="block text-sm truncate">{{ r.title || 'Chat' }}</span>
               <span v-if="r.snippet" class="block text-xs truncate" :class="META_INK">{{ r.snippet }}</span>
@@ -354,6 +357,7 @@
             :thread="t"
             :active="isActive(t)"
             :avatar-for="avatarFor"
+            :label-for="labelFor"
             :rename="rename"
             @open="$emit('open-thread', t)"
             @toggle-star="$emit('toggle-star', t)"
@@ -368,6 +372,7 @@
             :thread="t"
             :active="isActive(t)"
             :avatar-for="avatarFor"
+            :label-for="labelFor"
             :rename="rename"
             @open="$emit('open-thread', t)"
             @toggle-star="$emit('toggle-star', t)"
@@ -396,6 +401,7 @@
               :thread="t"
               :active="isActive(t)"
               :avatar-for="avatarFor"
+              :label-for="labelFor"
               :rename="rename"
               @open="$emit('open-thread', t)"
               @toggle-star="$emit('toggle-star', t)"
@@ -481,9 +487,9 @@ import {
   signOutLabelFor,
   searchAgents, sidebarSearchState, searchEmptyLines,
   agentResultsLabel, agentToggleLabel, showAgentToggle, SEARCH_PLACEHOLDER,
-  WORKSPACE_INBOX, askBadgeTitle, SETUP_PENDING_LINE, SETUP_OVERDUE_LINE,
+  WORKSPACE_INBOX, askBadgeTitle, setupLine,
 } from './portalUtils'
-import { inboxCounts } from './portalInbox'
+import { inboxCounts, agentLabelOf } from './portalInbox'
 // ent#621: every key hint on this sidebar is DERIVED from the one map. A typed
 // glyph here would be a second declaration of the same chord, free to go stale
 // the day the map changes.
@@ -531,6 +537,8 @@ const props = defineProps({
   setupPending: { type: Boolean, default: false },
   // …and past the shell's poll ceiling, the stage's "taking longer" line.
   setupOverdue: { type: Boolean, default: false },
+  // trinity-enterprise#1226: …or the set-up failed and the team has been told.
+  setupStalled: { type: Boolean, default: false },
   // #3672: the list's ONE first-load verdict (`sidebarSettled`, latched by the
   // shell). False → both sections hold skeleton rows. Defaults to true so a
   // caller that never loads (a test, a static mount) renders as before.
@@ -787,4 +795,10 @@ const avatarByAgent = computed(() =>
   Object.fromEntries((props.roster || []).map((a) => [a.name, a.avatar_url])),
 )
 const avatarFor = (name) => avatarByAgent.value[name] || null
+// #5069: the same rows draw the tile from the agent row's name (`agentLabel`),
+// so initials and tint match it (#4518); an agent off the roster keeps its slug.
+const labelByAgent = computed(() =>
+  Object.fromEntries((props.roster || []).map((a) => [a.name, agentLabel(a)])),
+)
+const labelFor = (name) => agentLabelOf(labelByAgent.value, name)
 </script>

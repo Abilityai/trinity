@@ -63,6 +63,7 @@ from models import AgentPropagationStatus, GithubPatPropagationResult
 from services import agent_env_read
 from services.agent_auth import build_agent_auth_headers
 from services.docker_service import list_all_agents_fast, get_agent_container
+from services.github_token_provider import BROKER_ENV
 
 logger = logging.getLogger(__name__)
 
@@ -371,6 +372,9 @@ async def propagate_github_pat(new_pat: str) -> GithubPatPropagationResult:
 
     targets: List[str] = []
     pre_skipped: List[AgentPropagationStatus] = []
+    unreadable: List[AgentPropagationStatus] = []
+
+    from services.agent_service.lifecycle import _app_working_branch
 
     for agent in running_agents:
         if db.has_agent_github_pat(agent.name):
@@ -380,11 +384,58 @@ async def propagate_github_pat(new_pat: str) -> GithubPatPropagationResult:
                 )
             )
             continue
+        # trinity-enterprise#1278: a broker container fetches a repo-scoped
+        # token per operation. Writing the platform PAT into its `.env` would
+        # hand it the wider credential it was started without.
+        # A container that cannot be read may be one of them, so it gets nothing.
+        container = await asyncio.to_thread(get_agent_container, agent.name)
+        env = container.attrs.get("Config", {}).get("Env") if container else None
+        if env is None:
+            logger.warning(
+                "GITHUB_PAT not propagated to %s: its container could not be read", agent.name
+            )
+            unreadable.append(
+                AgentPropagationStatus(
+                    agent_name=agent.name, status="failed",
+                    error="container could not be read; token not written",
+                )
+            )
+            continue
+        if f"{BROKER_ENV}=1" in env:
+            pre_skipped.append(
+                AgentPropagationStatus(agent_name=agent.name, status="skipped_token_broker")
+            )
+            continue
+        # trinity-enterprise#1279: a working branch created through the GitHub
+        # App never holds the platform PAT, including while its repo is not
+        # covered and its container has neither the PAT nor the broker flag.
+        # The row decides, so a row that cannot be read gets nothing.
+        try:
+            app_working_branch = _app_working_branch(
+                await asyncio.to_thread(db.get_git_config, agent.name)
+            )
+        except Exception:  # noqa: BLE001 — one agent must not break the rotation
+            logger.warning(
+                "GITHUB_PAT not propagated to %s: its git config could not be read",
+                agent.name, exc_info=True,
+            )
+            unreadable.append(
+                AgentPropagationStatus(
+                    agent_name=agent.name, status="failed",
+                    error="git config could not be read; token not written",
+                )
+            )
+            continue
+        if app_working_branch:
+            pre_skipped.append(
+                AgentPropagationStatus(agent_name=agent.name, status="skipped_app_working_branch")
+            )
+            continue
         targets.append(agent.name)
 
     updated: List[str] = []
     skipped: List[AgentPropagationStatus] = list(pre_skipped)
-    failed: List[AgentPropagationStatus] = []
+    failed: List[AgentPropagationStatus] = list(unreadable)
     remotes_updated = 0
 
     if targets:

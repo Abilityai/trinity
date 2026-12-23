@@ -26,7 +26,7 @@ so the three paths cannot drift. It runs ahead of every claim, slot and row.
 """
 import logging
 import uuid as _uuid
-from typing import Optional
+from typing import Callable, Optional, Tuple
 
 from models import User, ChatMessageRequest, ExecutionSource
 from database import db
@@ -50,7 +50,9 @@ from services.settings_service import settings_service
 from services.chat_signals import (
     ChatAdmission,
     ChatAdmissionReplay,
+    DelegationRefused,
     INTER_AGENT_DEPTH_EXCEEDED,
+    RUN_CONTEXT_CHECK_FAILED,
     InterAgentDepthExceeded,
     chat_trigger,
 )
@@ -178,6 +180,64 @@ def _exhausted_by(caller: Optional[str], from_rows: int, claimed: Optional[int])
     }
 
 
+# ---------------------------------------------------------------------------
+# Run-context admission (an edition slot; inert in an OSS build)
+# ---------------------------------------------------------------------------
+#
+# An edition module that runs a declared sequence of dispatched executions may
+# refuse an agent-to-agent call made from inside that work (for example, a
+# target the work did not declare). The slot sits in the one guard every
+# agent-to-agent path already passes (``enforce_inter_agent_depth``: /chat,
+# /task, fan-out, sessions, loops, event emits), ahead of any claim, slot or
+# row. Contract for the provider: answer ``None`` quickly when the caller's
+# turn is not inside such work, and handle its own faults there (an ordinary
+# call must never break). A provider that RAISES is treated as a refusal: the
+# seam fails closed, because the provider exists to keep a door shut.
+
+RunContextAdmitter = Callable[..., Optional[Tuple[str, str]]]
+
+_run_context_admitter: Optional[RunContextAdmitter] = None
+
+
+def register_run_context_admitter(admitter: RunContextAdmitter) -> None:
+    """Register the edition's admitter:
+    ``admitter(caller_agent=, acting_execution_id=, target=) -> (code, message) | None``.
+    The last registration wins."""
+    global _run_context_admitter
+    _run_context_admitter = admitter
+    logger.info("[dispatch_admission] run-context admitter registered")
+
+
+def clear_run_context_admitter() -> None:
+    """Drop the admitter — used by tests to restore the OSS no-op path."""
+    global _run_context_admitter
+    _run_context_admitter = None
+
+
+def admit_run_context(*, current_user, target: str, caller: Optional[str]) -> None:
+    """Refuse an agent-to-agent call the registered admitter refuses.
+
+    No admitter, or no calling agent → nothing to check. Raises
+    ``DelegationRefused`` (a named 403) on a refusal or a provider fault.
+    """
+    admitter = _run_context_admitter
+    if admitter is None or not caller:
+        return
+    acting = getattr(current_user, "_acting_execution_id", None)
+    try:
+        refusal = admitter(caller_agent=caller, acting_execution_id=acting, target=target)
+    except Exception:  # noqa: BLE001 — fail closed: the slot exists to keep a door shut
+        logger.exception("[dispatch_admission] run-context admitter failed; refusing %s -> %s",
+                         caller, target)
+        refusal = (RUN_CONTEXT_CHECK_FAILED,
+                   "This call could not be checked against the work it was made from; "
+                   "it was not dispatched.")
+    if refusal:
+        code, message = refusal
+        logger.warning("[dispatch_admission] refused %s -> %s: %s", caller, target, code)
+        raise DelegationRefused(caller, target, code, message)
+
+
 async def enforce_inter_agent_depth(
     *, current_user, target: str, endpoint: str, x_via_mcp: Optional[str]
 ) -> Optional[int]:
@@ -203,6 +263,7 @@ async def enforce_inter_agent_depth(
         claimed = None
     if caller is None and claimed is None:
         return None
+    admit_run_context(current_user=current_user, target=target, caller=caller)
     max_depth = _max_chain_depth()
     from_rows = 1 + db.get_max_running_chain_depth(caller) if caller else 0
     depth = from_rows
@@ -229,6 +290,7 @@ async def _audit_idempotent_replay(
     current_user, idempotency_key, idem,
 ):
     """Emit the idempotent-replay audit row (shared by /chat and /task)."""
+    connector_key = turn_tier_service.is_connector_key(current_user)
     # #2323 — attribution comes from the presented credential on `current_user`,
     # never from `X-MCP-Key-Id`/`X-MCP-Key-Name`. Those arrived as plain
     # `Header(None)` on routes gated by `get_current_user` alone and were
@@ -244,7 +306,9 @@ async def _audit_idempotent_replay(
         event_type=AuditEventType.EXECUTION,
         event_action="idempotent_replay",
         source="mcp" if x_via_mcp else "api",
-        actor_user=current_user if not x_source_agent else None,
+        # #5227: a connector key's replay is nobody's, as its `chat_started` row
+        # is: the key is the actor (`mcp_client`, the key's id), no email.
+        actor_user=current_user if not (x_source_agent or connector_key) else None,
         actor_agent_name=x_source_agent,
         # ent#614: `x_source_agent` arrives RESOLVED by the router
         # (`dependencies.resolve_source_agent`) — an agent key naming itself or
@@ -252,7 +316,7 @@ async def _audit_idempotent_replay(
         # agent branch is now reachable only by an actual agent. On that branch
         # the resolver yields no email, so the key OWNER is carried explicitly:
         # the join back to the human that an agent row otherwise lacks.
-        actor_email=getattr(current_user, "email", None),
+        actor_email=None if connector_key else getattr(current_user, "email", None),
         mcp_key_id=getattr(current_user, "mcp_key_id", None),
         mcp_key_name=getattr(current_user, "mcp_key_name", None),
         mcp_scope=getattr(current_user, "mcp_scope", None),
@@ -272,6 +336,7 @@ async def _audit_chat_started(
     execution_id, queue_result, source, message,
 ):
     """Emit the chat_started audit row on a successful /chat admission."""
+    connector_key = turn_tier_service.is_connector_key(current_user)
     # #2323 — attribution comes from the presented credential on `current_user`,
     # never from `X-MCP-Key-Id`/`X-MCP-Key-Name`. Those arrived as plain
     # `Header(None)` on routes gated by `get_current_user` alone and were
@@ -287,7 +352,9 @@ async def _audit_chat_started(
         event_type=AuditEventType.EXECUTION,
         event_action="chat_started",
         source="mcp" if x_via_mcp else "api",
-        actor_user=current_user if not x_source_agent else None,
+        # #5227: a connector key's turn is nobody's, so the key is the actor
+        # (`mcp_client`, the key's id) and the row carries no email.
+        actor_user=current_user if not (x_source_agent or connector_key) else None,
         actor_agent_name=x_source_agent,
         # ent#614: `x_source_agent` arrives RESOLVED by the router
         # (`dependencies.resolve_source_agent`) — an agent key naming itself or
@@ -295,7 +362,7 @@ async def _audit_chat_started(
         # agent branch is now reachable only by an actual agent. On that branch
         # the resolver yields no email, so the key OWNER is carried explicitly:
         # the join back to the human that an agent row otherwise lacks.
-        actor_email=getattr(current_user, "email", None),
+        actor_email=None if connector_key else getattr(current_user, "email", None),
         mcp_key_id=getattr(current_user, "mcp_key_id", None),
         mcp_key_name=getattr(current_user, "mcp_key_name", None),
         # Was `"agent" if x_source_agent else ("user" if x_via_mcp else None)` —
@@ -360,7 +427,10 @@ async def admit_chat_request(
         x_via_mcp=x_via_mcp,
     )
 
-    gate_trigger = "agent" if x_source_agent else ("mcp" if x_via_mcp else "chat")
+    # #5227: a connector key's turn names nobody and is always `mcp`, so the
+    # skill gate holds exactly the row the turn would have written.
+    connector_key = turn_tier_service.is_connector_key(current_user)
+    gate_trigger = chat_trigger(x_source_agent, x_via_mcp, connector_key=connector_key)
     gate = await skill_gate_service.enforce(
         name,
         request_text=request.message,
@@ -368,7 +438,7 @@ async def admit_chat_request(
         # prompt beside the request.
         context_text=skill_gate_service.requester_context_text(
             mcp_key_name=getattr(current_user, "mcp_key_name", None),
-            source_email=current_user.email or current_user.username),
+            source_email=None if connector_key else current_user.email or current_user.username),
         requester=skill_gate_service.requester_from_principal(
             current_user, source_agent=x_source_agent, execution_id=x_trinity_execution_id),
         triggered_by=gate_trigger,
@@ -437,7 +507,7 @@ async def admit_chat_request(
     # #3127: on a pull pilot /chat takes no slot here. The turn goes onto the
     # durable queue in ``chat_execution_service.run_pulled_chat_turn`` and the
     # agent's worker pool is its capacity; ``capacity=None`` selects that path.
-    if pull_pilot.pull_owns_dispatch(name, chat_trigger(x_source_agent, x_via_mcp)):
+    if pull_pilot.pull_owns_dispatch(name, gate_trigger):
         queue_result = "queued"
         logger.info(f"[Chat] Agent '{name}' execution {chat_execution_id}: pull queue")
         await _audit_chat_started(
@@ -469,8 +539,9 @@ async def admit_chat_request(
             overflow_policy="queue_in_memory",
             source=source,
             source_agent=x_source_agent,
-            source_user_id=str(current_user.id),
-            source_user_email=current_user.email or current_user.username,
+            # #5227: the queued item names nobody for a connector key, as its row does.
+            source_user_id=None if connector_key else str(current_user.id),
+            source_user_email=None if connector_key else current_user.email or current_user.username,
             message=request.message,
         )
         queue_result = (
@@ -675,6 +746,22 @@ def _reclaim_ended_receipt(idem, *, name: str):
         _decision_outcome(decision), decision.execution_id if decision.replay else None,
     )
     return decision
+
+
+def reclaim_dead_claim(idem, *, name: str):
+    """The decision to act on after ``begin``, once a dead claim has been taken
+    back: a claim left ``in_flight`` by a process that died (#3298), then a
+    receipt whose run ended without success (#3245).
+
+    The public entry point for a trigger boundary outside this module that
+    keeps its own claim (the MCP inline-auth chat door,
+    trinity-enterprise#1412). It runs the same two steps, in the same order,
+    as the two seams here, which keep their own call: ``name`` is the agent,
+    and ``idem`` the decision ``begin`` returned for the caller's own scope.
+    The caller must settle the claim with the decision this RETURNS, since a
+    reclaim takes the claim again under a new owner token.
+    """
+    return _reclaim_ended_receipt(_reclaim_stale_claim(idem, name=name), name=name)
 
 
 def begin_task_idempotency(

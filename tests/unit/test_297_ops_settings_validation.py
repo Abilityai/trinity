@@ -124,7 +124,8 @@ def test_the_community_floor_is_not_enforced_as_a_clamp(cfg):
     ("yes", False), ("1", False), ("", False),
 ])
 @pytest.mark.parametrize("key", ["ssh_access_enabled",
-                                 "apply_unassign_on_failed_gate"])  # trinity-enterprise#1068
+                                 "apply_unassign_on_failed_gate",  # trinity-enterprise#1068
+                                 "opencode_core_tool_list"])  # trinity-enterprise#1859
 def test_bool_settings_are_validated(cfg, key, value, ok):
     if ok:
         assert cfg.validate_ops_setting(key, value) in ("true", "false")
@@ -224,7 +225,8 @@ def test_generic_put_routes_retention_windows_to_the_validated_endpoint():
     # table) and subscription_failure_event_retention_days (which converted a
     # hardcoded 24h sweep into a real window).
     # trinity-enterprise#478 added metrics_retention_days (recorded points).
-    assert len(RETENTION_OPS_KEYS) == 12
+    # trinity-enterprise#165 added guardrail_event_retention_days.
+    assert len(RETENTION_OPS_KEYS) == 13
 
     # And the redirect is no longer a hand-maintained subset: EVERY validated
     # ops key has exactly one write path, so a key minted tomorrow inherits the

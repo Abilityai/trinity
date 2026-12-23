@@ -15,6 +15,7 @@ from models import RenameAgentRequest, User
 from database import db
 from dependencies import get_current_user, reject_agent_principal, require_person
 from services.docker_service import get_agent_container
+from services.agent_service import folder_volumes  # #1669
 from services.agent_service.rename import (
     AgentContainerMissing,
     RenameRefused,
@@ -65,7 +66,7 @@ async def rename_agent_endpoint(
     - old_name: Previous agent name
     - new_name: New agent name
 
-    Note: The agent will be briefly stopped and restarted during rename.
+    Note: The agent is left stopped after rename and must be started again.
     """
     # trinity-enterprise#69 Part 2: rename is a human-only operation.
     reject_agent_principal(current_user)
@@ -98,7 +99,14 @@ async def rename_agent_endpoint(
         raise HTTPException(status_code=400, detail="Agent name too long (max 63 characters)")
 
     if sanitized_name == agent_name:
-        raise HTTPException(status_code=400, detail="New name is the same as current name")
+        if new_name != sanitized_name:
+            detail = (
+                f"New name '{new_name}' sanitizes to '{sanitized_name}', "
+                "which is the same as current name"
+            )
+        else:
+            detail = "New name is the same as current name"
+        raise HTTPException(status_code=400, detail=detail)
 
     # Check if new name is already taken
     existing = get_agent_container(sanitized_name)
@@ -130,6 +138,28 @@ async def rename_agent_endpoint(
                 f"Name '{sanitized_name}' is unavailable: its data volumes still "
                 f"belong to another agent (that agent was renamed and kept them). "
                 f"Pick a different name."
+            ),
+        )
+
+    # #1669: a free name whose shared or public volume exists. An agent renamed
+    # before that fix wrote to a volume under the name it had then and keeps it
+    # through later renames, with no row naming it. The folders are found under
+    # the current name first, so an agent renamed into this name would mount
+    # that agent's folder. Create has refused such a name since #4889.
+    try:
+        taken_volume = await folder_volumes.folder_volume_of_another(
+            agent_name, sanitized_name, db_ops=db)
+    except Exception as e:  # noqa: BLE001 — Docker could not say; nothing was changed
+        logger.warning("[#1669] volumes under %s not checked: %s", sanitized_name, type(e).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="Could not check the new name's volumes; nothing was changed. Retry.")
+    if taken_volume:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Name '{sanitized_name}' is unavailable: a folder volume under that "
+                f"name is still in use ({taken_volume}). Pick a different name."
             ),
         )
 
@@ -172,6 +202,11 @@ async def rename_agent_endpoint(
         "message": f"Agent renamed from '{agent_name}' to '{sanitized_name}'",
         "old_name": agent_name,
         "new_name": sanitized_name,
+        "status": "stopped",
         "was_running": result.was_running,
-        "note": "Agent needs to be restarted to apply all changes" if result.was_running else None
+        "note": (
+            f"Agent is now stopped; call start_agent with name '{sanitized_name}' to start it again"
+            if result.was_running
+            else None
+        ),
     }

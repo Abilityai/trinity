@@ -641,7 +641,7 @@ def test_a_creators_delete_authorized_before_the_take_over_cannot_land_after_it(
     import utils.helpers as helpers
 
     fired = _land_a_take_over_inside(
-        monkeypatch, helpers, "utc_now_iso", world, sid, "delete_schedule"
+        monkeypatch, helpers, "utc_now_iso", world, sid, "delete_schedule_with_outcome"
     )
 
     resp = call(client, world, "mate", "DELETE", f"/{sid}")
@@ -753,6 +753,7 @@ def test_an_audit_row_names_both_creators(client, world, audit):
         "new_creator_id": world.owner.id,
         "webhook_revoked": True,
         "delivery_cleared": True,
+        "email_results_cleared": False,  # trinity-enterprise#1391: nobody had result mail on
     }
 
 

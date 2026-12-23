@@ -137,11 +137,15 @@ def _turn_limit_answers():
 def test_the_agents_turn_limit_answer_at_cap_401_or_403_never_switches(cap, errors):
     answer = _agent_answer(_max_turns_events(cap, errors=errors))
     assert answer.status_code == 422
+    # #2887: the 422 body is structured; the classifiers read its message, and
+    # the switch classifier below reads the whole body, as the backend does.
+    body = answer.detail
+    answer = SimpleNamespace(status_code=422, detail=body["message"], body=body)
     assert str(cap) in answer.detail  # the number that tripped "401"/"403"
 
     assert is_turn_limit(answer.detail)
     assert not is_auth_failure(answer.detail)
-    assert classify_switch_failure(_resp(422, answer.detail)) is None
+    assert classify_switch_failure(_resp(422, answer.body)) is None
 
 
 def test_the_turn_limit_marker_is_the_agents_own_prefix():
@@ -213,7 +217,7 @@ def test_a_turn_limit_mention_inside_an_auth_failure_is_still_auth():
 def _turn_limit_detail(cap: int) -> str:
     return _agent_answer(
         _max_turns_events(cap, errors=[f"Reached maximum number of turns ({cap})"])
-    ).detail
+    ).detail["message"]
 
 
 @pytest.mark.parametrize("status,detail_fn,code", [

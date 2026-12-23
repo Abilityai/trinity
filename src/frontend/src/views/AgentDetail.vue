@@ -29,12 +29,13 @@
             'fixed bottom-24 right-6 z-50 px-4 py-3 rounded-lg shadow-lg transition-all duration-300',
             notification.type === 'success' ? 'bg-status-success-100 dark:bg-status-success-900/50 border border-status-success-400 dark:border-status-success-700 text-status-success-700 dark:text-status-success-300'
               : notification.type === 'info' ? 'bg-status-info-100 dark:bg-status-info-900/50 border border-status-info-400 dark:border-status-info-700 text-status-info-700 dark:text-status-info-300'
+              : notification.type === 'warning' ? 'max-w-md bg-status-warning-100 dark:bg-status-warning-900/50 border border-status-warning-400 dark:border-status-warning-700 text-status-warning-700 dark:text-status-warning-300'
               : 'bg-status-danger-100 dark:bg-status-danger-900/50 border border-status-danger-400 dark:border-status-danger-700 text-status-danger-700 dark:text-status-danger-300'
           ]"
         >
           <span>{{ notification.message }}</span>
           <button
-            v-if="notification.type === 'error'"
+            v-if="notification.type === 'error' || notification.type === 'warning'"
             type="button"
             class="ml-3 font-medium opacity-70 hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-status-danger-500/40 rounded"
             aria-label="Dismiss notification"
@@ -225,15 +226,6 @@
               <A2aPanel :agent-name="agent.name" :notify="showNotification" />
             </div>
 
-            <!-- Channels Tab Content (ent#225: formerly Sharing) -->
-            <div v-if="activeTab === 'channels' && agent.can_share">
-              <SharingPanel
-                :agent-name="agent.name"
-                :shares="agent.shares"
-                @agent-updated="loadAgent"
-              />
-            </div>
-
             <!-- Permissions Tab Content -->
             <div v-if="activeTab === 'permissions' && agent.can_share">
               <PermissionsPanel :agent-name="agent.name" :agent-status="agent.status" />
@@ -352,6 +344,7 @@
                     :is-system="!!agent.is_system"
                     :notify="showNotification"
                     :tool-access-profile="agent.tool_access_profile || ''"
+                    :runtime="agent.runtime || ''"
                     @navigate-tab="handleOverviewNavigate"
                     @tool-access-saved="onToolAccessSaved"
                   />
@@ -359,14 +352,15 @@
                   <ChannelsPane
                     v-else-if="section === 'channels'"
                     :agent-name="agent.name"
-                    :has-channels-tab="visibleTabIds.includes('channels')"
-                    @navigate-tab="handleOverviewNavigate"
+                    :shares="agent.shares"
+                    @agent-updated="loadAgent"
                   />
                   <IntegrationsPane
                     v-else-if="section === 'integrations'"
                     :agent-name="agent.name"
                     :visible-tab-ids="visibleTabIds"
                     :notify="showNotification"
+                    :is-system="!!agent.is_system"
                     @navigate-tab="handleOverviewNavigate"
                   />
                   <StoragePane
@@ -466,7 +460,6 @@ import AgentHeader from '../components/AgentHeader.vue'
 import BrainPanel from '../components/BrainPanel.vue'
 import AvatarGenerateModal from '../components/AvatarGenerateModal.vue'
 import LogsPanel from '../components/LogsPanel.vue'
-import SharingPanel from '../components/SharingPanel.vue'
 import PermissionsPanel from '../components/PermissionsPanel.vue'
 import FilesPanel from '../components/FilesPanel.vue'
 import TerminalPanelContent from '../components/TerminalPanelContent.vue'
@@ -1662,7 +1655,7 @@ onActivated(async () => {
   // reconcileDeepLinkVisibility reads `deepLinkedTab`, acts, and clears it — so
   // running it here, before onMounted's awaits have loaded the agent, would
   // evaluate `visibleTabs` against `agent.value === null`, decide that
-  // ?tab=channels / ?tab=brain are "not visible", fall back to Overview, and
+  // ?tab=permissions / ?tab=brain are "not visible", fall back to Overview, and
   // clear the flag so onMounted's own later call becomes a no-op. That
   // regresses #2130 and #2153 and no request-count assertion would see it.
   if (isInitialActivation) return

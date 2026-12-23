@@ -180,10 +180,30 @@ class _Instance:
         return httpx.AsyncClient(transport=httpx.MockTransport(_handler), follow_redirects=False)
 
 
+def _clear_asker_queue():
+    from db.engine import get_engine
+    from sqlalchemy import text
+    with get_engine().begin() as conn:
+        conn.execute(text("DELETE FROM operator_queue WHERE agent_name = :a"), {"a": ASKER})
+
+
 @pytest.fixture
 def real_db():
+    """The process's unit-test database, with ASKER's queue empty before and
+    after the test (#4620).
+
+    Every ask in this module is raised for ONE agent, and the database outlives
+    the test. The asks piled up: 18 left pending by `TestDelivery`, 11 raised by
+    `TestTheAsk`, against a cap of 25 pending per agent
+    (`OPERATOR_QUEUE_MAX_PENDING_PER_AGENT`). In file order `TestTheAsk` runs
+    first and never meets the cap; in any order that runs enough of
+    `TestDelivery` first, the next raise is refused `queue_full` — four tests
+    on two of the nightly's three seeds, a different four on each.
+    """
     from database import db as real
-    return real
+    _clear_asker_queue()
+    yield real
+    _clear_asker_queue()
 
 
 @pytest.fixture(autouse=True)
@@ -494,6 +514,44 @@ class TestTheAsk:
         e = _refused_raise(ask, body, "destination_key_env_invalid")
         assert e.extra.get("reason") == reason
 
+    @pytest.mark.parametrize("key_env,reason,words", [
+        ("MEMBER_HOST", "not_a_credential_name",
+         ["_API_KEY", "_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_PASSPHRASE", "_PAT",
+          "_CREDENTIAL"]),
+        ("GITHUB_TOKEN", "reserved", ["the platform", "its own account"]),
+        ("not a name", "not_a_name", ["letters, digits and '_'"]),
+        ("K" * 65, "too_long", ["64 characters"]),
+    ])
+    def test_a_refused_key_variable_says_what_the_name_must_be(self, ask, key_env, reason, words):
+        body = _body("d-key-words")
+        body["context"]["credential_destination"]["key_env"] = key_env
+        e = _refused_raise(ask, body, "destination_key_env_invalid")
+        assert e.extra.get("reason") == reason
+        for word in words:
+            assert word in e.message, (word, e.message)
+
+    @pytest.mark.parametrize("runtime,refused", [
+        ("codex", True), ("opencode", True), ("*", True), ("claude-code", False), (None, False),
+    ], ids=["its-runtime", "opencode", "runtime-ambiguous", "other-runtime", "runtime-unread"])
+    def test_the_key_variable_is_judged_by_the_asking_agent_s_runtime(self, ask, runtime, refused):
+        """`key_env` names a variable in the ASKING agent's own environment, so
+        that agent's runtime decides it: the name its runtime reads as the model
+        credential cannot carry a key to another Trinity. On another runtime it
+        is an ordinary key, and a runtime that was not read leaves it to Send."""
+        body = _body("d-key-rt-" + {"*": "any"}.get(runtime, str(runtime)))
+        body["context"]["credential_destination"]["key_env"] = "OPENAI_API_KEY"
+        if refused:
+            with pytest.raises(ask.svc.AskRejected) as info:
+                ask.svc.raise_ask(ASKER, body, raised_by="agent", channel="mcp",
+                                  credential_runtime=runtime)
+            assert (info.value.status_code, info.value.code) == (422, "destination_key_env_invalid")
+            assert info.value.extra.get("reason") == "reserved"
+            assert "its own account" in info.value.message
+        else:
+            receipt = ask.svc.raise_ask(ASKER, body, raised_by="agent", channel="mcp",
+                                        credential_runtime=runtime)
+            assert receipt["status"] == "created"
+
     @pytest.mark.parametrize("shape", ["text", [1], {"instance_url": INSTANCE}])
     def test_a_destination_of_the_wrong_shape_is_refused(self, ask, shape):
         body = _body("d-shape")
@@ -637,6 +695,25 @@ class TestDelivery:
         assert VALUE not in text and KEY not in text
         assert not [a for a in world.audit if a.get("event_action") == "credential_delivered"]
 
+    def test_a_name_the_destination_will_not_store_is_said_so_and_not_as_a_retry(
+            self, world, caplog):
+        """The receiving inject route answers 422 for a name it will not set
+        (its own runtime's model key, for one). Sending again cannot change
+        that, so the person is not told to: the refusal says nothing was
+        stored there and that the ask is to be dismissed, by a code the field
+        turns itself off on."""
+        caplog.set_level(logging.DEBUG)
+        world.instance.status = 422
+        uid = _pending(world.db, "del-422")
+        e = _refused(uid, 422, "destination_name_refused")
+        assert e.data.get("status") == 422
+        assert "nothing was stored" in e.detail and "Dismiss" in e.detail
+        assert "running" not in e.detail and "send it again" not in e.detail
+        assert _staged(world) == 0
+        assert world.db.get_operator_queue_item(uid)["status"] == "pending"
+        text = f"{e.detail} {json.dumps(e.data, default=str)} {caplog.text}"
+        assert VALUE not in text and KEY not in text
+
     @pytest.mark.parametrize("answer,reason", [
         (lambda h, p, *a, **k: [_record("10.0.0.9", p)], "endpoint_private_address"),
         (lambda h, p, *a, **k: _resolver("nowhere.invalid", p), "endpoint_dns_failure"),
@@ -766,6 +843,86 @@ class TestDelivery:
         _refused(uid, 503, "scrub_unavailable")
         assert world.asker.calls == [] and world.instance.calls == []
 
+    @pytest.mark.parametrize("runtime", ["codex", "opencode", "*"])
+    def test_a_key_variable_the_asking_agent_s_runtime_reads_carries_no_key(
+            self, world, monkeypatch, runtime):
+        """Send holds `key_env` to the ask rule with the asking agent's runtime,
+        read when it is sent: the variable that runtime reads as its model
+        credential is never read for a key and never leaves. Nothing is read
+        from the agent, nothing is sent, nothing stays staged, and the refusal
+        names neither the variable nor its value."""
+        world.asker.env_text = f'OTHER="keep me"\nOPENAI_API_KEY="{KEY}"\n'
+        reads = []
+
+        async def _runtime(name):
+            reads.append(name)
+            return runtime
+
+        monkeypatch.setattr(world.sink, "read_runtime_off_loop", _runtime)
+        uid = _pending(world.db, "del-key-rt-" + {"*": "any"}.get(runtime, runtime),
+                       destination={**DEST, "key_env": "OPENAI_API_KEY"})
+        e = _refused(uid, 422, "destination_key_env_invalid")
+        assert reads == [ASKER]
+        assert world.asker.calls == [] and world.instance.calls == []
+        assert _staged(world) == 0
+        assert world.db.get_operator_queue_item(uid)["status"] == "pending"
+        assert "OPENAI_API_KEY" not in e.detail and KEY not in e.detail
+
+    def test_the_same_key_variable_is_sent_from_an_agent_on_another_runtime(
+            self, world, monkeypatch):
+        world.asker.env_text = f'OTHER="keep me"\nOPENAI_API_KEY="{KEY}"\n'
+
+        async def _runtime(name):
+            return "claude-code"
+
+        monkeypatch.setattr(world.sink, "read_runtime_off_loop", _runtime)
+        uid = _pending(world.db, "del-key-rt-other",
+                       destination={**DEST, "key_env": "OPENAI_API_KEY"})
+        _provide(uid)
+        assert world.instance.calls[0]["headers"]["Authorization"] == f"Bearer {KEY}"
+
+    def test_a_runtime_that_cannot_be_read_sends_no_runtime_s_key_variable(
+            self, world, monkeypatch):
+        world.asker.env_text = f'OTHER="keep me"\nOPENAI_API_KEY="{KEY}"\n'
+
+        async def _cannot_tell(name):
+            return None
+
+        monkeypatch.setattr(world.sink, "read_runtime_off_loop", _cannot_tell)
+        uid = _pending(world.db, "del-key-rt-unread",
+                       destination={**DEST, "key_env": "OPENAI_API_KEY"})
+        _refused(uid, 409, "runtime_unreadable")
+        assert world.asker.calls == [] and world.instance.calls == []
+        assert _staged(world) == 0
+
+    def test_a_key_variable_no_runtime_reserves_never_waits_on_the_runtime(
+            self, world, monkeypatch):
+        reads = []
+
+        async def _runtime(name):
+            reads.append(name)
+            return "codex"
+
+        monkeypatch.setattr(world.sink, "read_runtime_off_loop", _runtime)
+        uid = _pending(world.db, "del-key-rt-none")
+        _provide(uid)
+        assert reads == [] and len(world.instance.calls) == 1
+
+    def test_a_pending_ask_whose_key_variable_the_rule_refuses_says_where_and_sends_nothing(
+            self, world):
+        """An ask raised before the rule, whose `key_env` the rule now refuses:
+        the card still says where the value was to go (never "stored on the
+        agent"), and Send refuses before the asking agent's file is read."""
+        from client_portal.asks import service
+        world.asker.env_text = f'OTHER="keep me"\nGITHUB_TOKEN="{KEY}"\n'
+        uid = _pending(world.db, "del-legacy-key", destination={**DEST, "key_env": "GITHUB_TOKEN"})
+        out = service._project(world.db.get_operator_queue_item(uid), viewer_email=OWNER)
+        assert out.credential_destination == {"agent_name": TARGET, "host": HOST}
+        e = _refused(uid, 422, "destination_key_env_invalid")
+        assert world.asker.calls == [] and world.instance.calls == []
+        assert _staged(world) == 0
+        assert "GITHUB_TOKEN" not in e.detail and KEY not in e.detail
+
 
 # ===========================================================================
 # 3. The receiving side: mode "merge" on the owner inject route
@@ -780,7 +937,7 @@ def inject_app(real_db, monkeypatch):
 
     fake = fakeredis.FakeStrictRedis(decode_responses=True)
     monkeypatch.setattr(sink, "get_breaker_redis", lambda: fake)
-    agent = _AgentServer('OTHER="keep me"\n# note\nFOO=bar\n')
+    agent = _AgentServer('OTHER="keep me"\n# note\nSERVICE_KEY=bar\n')
     monkeypatch.setattr(sink, "_agent_client", agent.client)
     monkeypatch.setattr(sink, "get_agent_container", lambda name: MagicMock())
     monkeypatch.setattr(sink, "get_agent_status_from_container",
@@ -811,16 +968,16 @@ def inject_app(real_db, monkeypatch):
 class TestMergeInject:
     def test_merge_sets_the_named_lines_and_keeps_every_other_byte(self, inject_app):
         r = inject_app.client.post(f"/api/agents/{TARGET}/credentials/inject",
-                                   json={"mode": "merge", "env": {NAME: VALUE, "FOO": "baz"}})
+                                   json={"mode": "merge", "env": {NAME: VALUE, "SERVICE_KEY": "baz"}})
         assert r.status_code == 200, r.text
         assert r.json()["files_written"] == [".env"]
         env = inject_app.agent.env_text
-        assert env.startswith('OTHER="keep me"\n# note\nFOO="baz"\n')
+        assert env.startswith('OTHER="keep me"\n# note\nSERVICE_KEY="baz"\n')
         assert env.count(f"{NAME}=") == 1 and "keep me" in env
         assert [m for m, _ in inject_app.agent.calls] == ["GET", "POST"]
         row = inject_app.audit[-1]
         assert row["event_action"] == "inject"
-        assert row["details"]["mode"] == "merge" and sorted(row["details"]["names"]) == sorted([NAME, "FOO"])
+        assert row["details"]["mode"] == "merge" and sorted(row["details"]["names"]) == sorted([NAME, "SERVICE_KEY"])
         assert VALUE not in json.dumps(inject_app.audit, default=str)
 
     def test_merge_with_files_or_without_env_is_a_named_400(self, inject_app):
@@ -838,6 +995,69 @@ class TestMergeInject:
                                    json={"mode": "merge", "env": env})
         assert r.status_code in (400, 422), r.text
         assert inject_app.agent.calls == []
+
+    @pytest.mark.parametrize("name,reason", [
+        ("EDITOR", "not_a_credential_name"),
+        ("GIT_CONFIG_PARAMETERS", "reserved"),
+    ])
+    def test_merge_sets_only_what_a_credential_ask_may_name(self, inject_app, name, reason):
+        """The receiving side of a delivery holds the asking side's rule: one
+        function decides which name a delivered value may fill."""
+        r = inject_app.client.post(f"/api/agents/{TARGET}/credentials/inject",
+                                   json={"mode": "merge", "env": {NAME: VALUE, name: "inert-value"}})
+        assert r.status_code == 422, r.text
+        detail = r.json()["detail"]
+        assert detail["code"] == "invalid_credential_name" and detail["reason"] == reason
+        assert inject_app.agent.calls == [] and inject_app.audit == []
+
+    @pytest.mark.parametrize("runtime,status", [("codex", 422), ("claude-code", 200)])
+    def test_merge_refuses_the_model_credential_of_the_agent_s_runtime(self, inject_app, monkeypatch,
+                                                                         runtime, status):
+        """Which runtime the receiving agent runs is read from its container;
+        the name its runtime reads as the model credential is not delivered."""
+        import services.credential_sink as sink
+        monkeypatch.setattr(sink, "get_agent_container",
+                            lambda name: SimpleNamespace(labels={"trinity.agent-runtime": runtime}))
+        r = inject_app.client.post(f"/api/agents/{TARGET}/credentials/inject",
+                                   json={"mode": "merge", "env": {"OPENAI_API_KEY": "inert-value"}})
+        assert r.status_code == status, r.text
+        if status == 422:
+            assert r.json()["detail"]["reason"] == "reserved"
+            assert inject_app.agent.calls == [] and inject_app.audit == []
+        else:
+            assert 'OPENAI_API_KEY="inert-value"' in inject_app.agent.env_text
+
+    def test_a_runtime_the_receiver_cannot_read_is_not_a_5xx(self, inject_app, monkeypatch):
+        """Nothing is written when the receiving agent's runtime cannot be
+        read. A 5xx from this route means the write may have happened (the
+        sending Trinity reads only the status, and says "may or may not" for
+        a 5xx), so this answer is a 409, which it reads as nothing stored."""
+        import services.credential_sink as sink
+
+        async def _cannot_tell(name):
+            return None
+
+        monkeypatch.setattr(sink, "read_runtime_off_loop", _cannot_tell)
+        r = inject_app.client.post(f"/api/agents/{TARGET}/credentials/inject",
+                                   json={"mode": "merge", "env": {"OPENAI_API_KEY": "inert-value"}})
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"]["code"] == "runtime_unreadable"
+        assert inject_app.agent.calls == [] and inject_app.audit == []
+
+    def test_a_full_file_on_the_receiving_side_is_a_retry_not_a_refused_name(
+            self, inject_app, monkeypatch):
+        """On this route a 422 is a name this Trinity will not set, and the
+        sending Trinity reads only the status. A file that would grow past its
+        cap is not that: nothing is written and room can be made, so it is a
+        409, which the sending side shows as nothing stored, send again."""
+        import services.credential_sink as sink
+        monkeypatch.setattr(sink, "ENV_MAX_BYTES", len(inject_app.agent.env_text) + 8)
+        r = inject_app.client.post(f"/api/agents/{TARGET}/credentials/inject",
+                                   json={"mode": "merge", "env": {NAME: VALUE}})
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"]["code"] == "env_too_large"
+        assert [m for m, _ in inject_app.agent.calls] == ["GET"]
+        assert inject_app.audit == []
 
     def test_the_default_mode_is_the_whole_file_write_unchanged(self, inject_app):
         r = inject_app.client.post(f"/api/agents/{TARGET}/credentials/inject",
@@ -874,6 +1094,29 @@ class TestManifestCredentials:
         from services import system_service
         with pytest.raises(ValueError, match="credentials"):
             system_service.parse_manifest(self._manifest(creds))
+
+    def test_a_manifest_that_named_a_variable_the_owner_sets_still_deploys(self):
+        """`credentials:` lists the names a member needs, for the person
+        reading the preview; nothing is written from it. A name the owner sets
+        rather than a credential ask (a connection string, a tool's own
+        token) is listed as before, not a reason to refuse the manifest."""
+        from services import system_service
+        creds = ["DATABASE_URL", "GITHUB_TOKEN", "OPENAI_API_KEY", "VAULT_SERVICE_TOKEN"]
+        manifest = system_service.parse_manifest(self._manifest("[" + ", ".join(creds) + "]"))
+        assert manifest.agents["digest"].credentials == creds
+        assert system_service._configured_preview(manifest.agents["digest"])["credentials"] == creds
+
+    @pytest.mark.parametrize("creds,words", [
+        ("[TRINITY_MCP_API_KEY]", ["the platform sets", "from its .env"]),
+        ("[PATH]", ["the agent does not read"]),
+        ("['bad name']", ["letters, digits and '_'"]),
+    ])
+    def test_a_refused_credentials_entry_says_what_the_name_must_be(self, creds, words):
+        from services import system_service
+        with pytest.raises(ValueError) as info:
+            system_service.parse_manifest(self._manifest(creds))
+        for word in words:
+            assert word in str(info.value), (word, str(info.value))
 
     def test_a_bad_credentials_entry_is_named_by_position_never_echoed(self):
         """A value pasted where a name belongs must not come back in the error."""

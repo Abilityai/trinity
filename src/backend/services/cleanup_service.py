@@ -203,7 +203,8 @@ def _write_recovered_chat_reply(agent_name: str, execution_id: str) -> bool:
         row = db.get_execution(execution_id)
         if row is None or row.status != TaskExecutionStatus.SUCCESS:
             return False
-        session = db.get_chat_session(session_id)
+        # #5227: a connector key's turn has its reply in the key's own record.
+        session = db.get_chat_session(session_id, connector_record=True)
         if session is None or session.agent_name != agent_name:
             return False
         from db.write_params import ChatMessageFields
@@ -391,7 +392,7 @@ async def _claim_retained_result(
             # Unreadable → None → the writers stamp now (as every other caller).
             completed_at=_retained_at(record),
         )
-        envelope = terminal_from_callback_payload(payload, execution_id)
+        envelope = terminal_from_callback_payload(payload, execution_id, agent_name)
         if envelope.status == TaskExecutionStatus.SUCCESS:
             envelope.response = (
                 f"{_RECOVERED_NOTICE}\n\n{envelope.response}"
@@ -874,6 +875,8 @@ class CleanupReport:
     rate_limit_events_pruned: int = 0
     # trinity-enterprise#478: recorded metric points deleted past their window.
     metric_points_pruned: int = 0
+    # trinity-enterprise#165: guardrail events deleted past their window.
+    guardrail_events_pruned: int = 0
     # Issue #1804: dispatch activities closed by a recovery path that won the
     # terminal CAS (watchdog, startup recovery, the bulk sweeps). Post-merge
     # signal: `stale_activities` should trend to ~0 while this picks up the
@@ -910,7 +913,8 @@ class CleanupReport:
                 self.operator_queue_pruned + self.ssh_credentials_expired +
                 self.agent_reminders_pruned +
                 self.headroom_history_pruned + self.rate_limit_events_pruned +
-                self.results_recovered + self.metric_points_pruned)
+                self.results_recovered + self.metric_points_pruned +
+                self.guardrail_events_pruned)
     # NOTE (#1804): activities_closed_on_recovery is deliberately NOT summed
     # into `total` — it is an observability counter over work already counted
     # by the sweep that closed the execution, not additional cleanup work.
@@ -951,6 +955,7 @@ class CleanupReport:
             "headroom_history_pruned": self.headroom_history_pruned,
             "rate_limit_events_pruned": self.rate_limit_events_pruned,
             "metric_points_pruned": self.metric_points_pruned,
+            "guardrail_events_pruned": self.guardrail_events_pruned,
             "activities_closed_on_recovery": self.activities_closed_on_recovery,
             "total": self.total,
         }
@@ -1055,6 +1060,7 @@ class CleanupService:
         self._sweep_agent_reminders_retention(report)
         self._sweep_headroom_history(report)
         self._sweep_metric_points(report)
+        self._sweep_guardrail_events_retention(report)
         await self._sweep_soft_deleted_agents(report)
         await self._sweep_orphan_agent_volumes(report)
         await self._sweep_ephemeral_agents(report)
@@ -1530,6 +1536,37 @@ class CleanupService:
                     )
         except Exception as e:
             logger.error(f"[Cleanup] Error pruning metric points: {e}")
+
+    def _sweep_guardrail_events_retention(self, report: CleanupReport) -> None:
+        """Delete guardrail events past their window (trinity-enterprise#165, D10).
+
+        Keyed on `received_at` — the server's clock — because `occurred_at` is
+        agent-reported and a far-future value would make a row immortal. The
+        AGENT_REFS CASCADE cleans on agent delete; this bounds a LIVE agent.
+        `0` disables; gated through the #1644 blast-radius guard.
+        """
+        days = _read_retention_setting("guardrail_event_retention_days")
+        if days <= 0:
+            return
+        try:
+            if _guard_allows(
+                "guardrail_event_retention_days", "guardrail_events", days,
+                lambda limit: db.count_guardrail_event_candidates(days, limit),
+            ):
+                pruned = db.prune_guardrail_events(
+                    retention_days=days,
+                    chunk_size=RETENTION_CHUNK_SIZE_PER_CYCLE,
+                )
+                report.guardrail_events_pruned = pruned
+                _after_guarded_prune("guardrail_event_retention_days")
+                if pruned > 0:
+                    _log_prune(
+                        pruned,
+                        f"[Cleanup] Deleted {pruned} guardrail_events rows older "
+                        f"than {days} days (trinity-enterprise#165)",
+                    )
+        except Exception as e:
+            logger.error(f"[Cleanup] Error pruning guardrail events: {e}")
 
     def _sweep_shared_files(self, report: CleanupReport) -> None:
         """4b. Purge expired / old-revoked shared files (C4 / FILES-001).
@@ -2409,7 +2446,8 @@ class CleanupService:
                            + report.agent_reminders_pruned  # #1296 — was omitted
                            + report.headroom_history_pruned      # ent#433
                            + report.rate_limit_events_pruned    # ent#433
-                           + report.metric_points_pruned)       # ent#478
+                           + report.metric_points_pruned        # ent#478
+                           + report.guardrail_events_pruned)    # ent#165
         if retention_total > 0:
             try:
                 _wal_checkpoint_truncate()
@@ -3045,6 +3083,17 @@ class CleanupService:
             # Race condition: execution completed normally between check and update
             return False
 
+        # #1512 review H4: a script playbook row gets its finish audit row
+        # from whichever writer ends it (no-op for a model row). Own guard:
+        # the import itself can fail, and a model row must end exactly as
+        # it did before the hook existed.
+        try:
+            from services import script_playbook_service
+            await script_playbook_service.audit_external_terminal(
+                agent_name, execution_id, status=TaskExecutionStatus.FAILED, reason="watchdog")
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[Watchdog] Script finish audit skipped for {execution_id}: {e}")
+
         # #1804: this writer just won the terminal CAS, so it owns closing the
         # paired dispatch activity. Before, the row stayed `started` until the
         # 120-minute backstop closed it with a fabricated
@@ -3122,7 +3171,15 @@ class CleanupService:
         execution_id: str,
         reason: str,
     ) -> None:
-        """Broadcast a watchdog recovery event via WebSocket."""
+        """Broadcast a watchdog recovery event via WebSocket.
+
+        A trigger (trinity-enterprise#1856): every ``/ws`` client that may see
+        the agent gets this event, so it names the agent and the action only.
+        ``reason`` is the run's error text and stays on the execution row, which
+        the HTTP routes read by tier. ``execution_id`` is not sent either: for a
+        run a public link started, the id is what the open link's own routes
+        answer for (see ``event_bus._ID_IS_A_KEY_FOR``).
+        """
         if _ws_manager is None:
             logger.debug("[Watchdog] WebSocket manager not set — recovery event not broadcast")
             return
@@ -3130,9 +3187,7 @@ class CleanupService:
         event = json.dumps({
             "type": "watchdog_recovery",
             "agent_name": agent_name,
-            "execution_id": execution_id,
             "action": action,
-            "reason": reason,
             "timestamp": utc_now_iso(),
         })
         try:
@@ -3551,6 +3606,20 @@ async def _recover_execution(
         )
         await capacity.release(agent_name, execution["id"])
         if won:
+            # #1512 review H4: the finish audit row of a script playbook run.
+            # Own try/except, like the activity close below: the terminal
+            # write already won, so a failure here (the lazy import included)
+            # must not flip this row from `recovered` to `errors`.
+            try:
+                from services import script_playbook_service
+                await script_playbook_service.audit_external_terminal(
+                    agent_name, execution["id"], status=TaskExecutionStatus.FAILED,
+                    reason="backend_restart", record=execution.get("script_run"),
+                    after_restart=True)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(
+                    f"[Recovery] Script finish audit skipped for {execution['id']}: {e}"
+                )
             # #1804: startup recovery is the issue's own reproduction path —
             # restart the backend mid-run and the execution goes terminal while
             # its chat_start activity stays `started` for the 120-minute

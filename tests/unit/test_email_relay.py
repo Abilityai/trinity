@@ -99,3 +99,69 @@ def test_a_relay_that_raises_or_cannot_answer_is_treated_as_absent(svc):
     assert run(service.send_verification_code("ada@example.com", "482913")) is True     # as before: the console
     es.clear_relay()
     assert service.can_deliver() is False
+
+
+# -- trinity-enterprise#1320: a relay may say why it is not delivering --------
+# The relay words the reason itself; the platform shows it beside the email
+# provider setting and only when no provider of the install's own can deliver.
+
+REASON = "The relay is not delivering for this install."
+
+
+def _withheld_relay(es, withheld):
+    async def send(kind, to, fields):
+        return False
+    es.register_relay(lambda: False, send, withheld=withheld)
+
+
+def test_the_seam_says_it_takes_a_reason():
+    import inspect
+
+    import services.email_service as es
+
+    assert es.RELAY_SUPPORTS_WITHHELD is True
+    assert inspect.signature(es.register_relay).parameters["withheld"].default is None
+
+
+def test_with_no_provider_a_withheld_relay_says_why(svc):
+    service, es, _ = svc
+    _withheld_relay(es, lambda: REASON)
+    assert service.relay_withheld() == REASON
+    assert service.can_deliver() is False
+
+
+def test_a_provider_of_its_own_leaves_nothing_to_say(svc):
+    service, es, state = svc
+    _withheld_relay(es, lambda: REASON)
+    state["cfg"] = ("resend", "re_key", "noreply@example.com")
+    assert service.relay_withheld() is None
+
+
+def test_a_reason_that_raises_is_none_and_is_logged(svc, caplog):
+    service, es, _ = svc
+
+    def boom():
+        raise RuntimeError("unreadable")
+    _withheld_relay(es, boom)
+    with caplog.at_level("WARNING"):
+        assert service.relay_withheld() is None
+    assert [r.levelname for r in caplog.records if "why it is withheld" in r.getMessage()] == ["WARNING"]
+
+
+@pytest.mark.parametrize("answer", [None, "", "   ", 42])
+def test_a_reason_that_is_not_a_sentence_is_none(svc, answer):
+    service, es, _ = svc
+    _withheld_relay(es, lambda: answer)
+    assert service.relay_withheld() is None
+
+
+def test_a_relay_registered_with_two_arguments_says_nothing(svc):
+    service, _, _ = svc          # the fixture registers the two-argument way
+    assert service.relay_withheld() is None
+
+
+def test_nothing_registered_says_nothing(svc):
+    service, es, _ = svc
+    _withheld_relay(es, lambda: REASON)
+    es.clear_relay()
+    assert service.relay_withheld() is None

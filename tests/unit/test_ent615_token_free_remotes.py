@@ -282,12 +282,20 @@ def helper_env(tmp_path):
 
 
 def _fill(helper_env, protocol="https", host="github.com", **overrides):
-    """Ask git for a credential; returns the CompletedProcess."""
+    """Ask git for a credential; returns the CompletedProcess.
+
+    Run from the scratch directory, never from inside this checkout: a
+    repository's own `.git/config` is read whatever `GIT_CONFIG_NOSYSTEM` and
+    `GIT_CONFIG_GLOBAL` say. A CI runner may write credential settings there
+    (`credential.interactive=never` turns the generic failure into "unable to
+    get password from user"), and they would then decide what git prints.
+    """
     env = {**helper_env.env, **overrides}
     return subprocess.run(
         ["git", "credential", "fill"],
         input=f"protocol={protocol}\nhost={host}\n\n",
         env=env, capture_output=True, text=True, timeout=30,
+        cwd=helper_env.tmp,
     )
 
 
@@ -1590,3 +1598,14 @@ class TestOwnerMaintenance:
         report = asyncio.run(gs.scrub_git_remote_tokens("a1", git_dir="/home/developer", seed_pat="synthetic-private-seed"))
         assert report["success"] is False
         assert "synthetic-private-seed" not in caplog.text
+
+
+def test_an_installation_token_is_never_harvested(sweep, helper_env, tmp_path):
+    """trinity-enterprise#1278: a `ghs_` token expires within the hour and is
+    fetched per operation, so the harvest file never holds one."""
+    repo = _mkrepo(tmp_path / "apptoken", "https://oauth2:ghs_FAKEINSTALLATION@github.com/acme/agent.git")
+    env = dict(helper_env.env)
+    env.pop("GITHUB_PAT", None)
+    report, _ = sweep(repo, **env)
+    assert report["harvested"] == 0
+    assert not (Path(env["TRINITY_AGENT_HOME"]) / ".trinity" / "git-credential").exists()

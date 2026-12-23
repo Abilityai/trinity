@@ -574,6 +574,34 @@ describe('#4729 — even columns, the notice above the board', () => {
     }
   })
 
+  // #5069: the card's agent tile is drawn from the agent's display label, like
+  // the agent's tile everywhere else in the Workspace.
+  const agentTiles = (slug) => [...document.querySelectorAll(`[title="Assigned to the agent ${slug}"] [aria-hidden="true"]`)].map((n) => n.textContent.trim())
+
+  it("a card's agent tile takes the agent's display label (#5069)", async () => {
+    seed()
+    await tasksTab({ labels: { scout: 'Zeta Desk' } })
+    expect(agentTiles('scout')).toEqual(['Z', 'Z'])
+  })
+
+  it("grouped by milestone, every lane's agent tile takes the label too (#5069)", async () => {
+    seed(ROWS().map((r, i) => ({ ...r, milestone: i % 2 ? 'ms_a' : null })))
+    await tasksTab({ labels: { scout: 'Zeta Desk' }, project: { id: 'prj_1', steward: { kind: 'person', ref: ME }, milestones: [{ id: 'ms_a', name: 'Beta open', position: 0 }] } })
+    const select = byTestId('project-tasks-group')
+    select.value = 'milestone'
+    select.dispatchEvent(new Event('change'))
+    await flushPromises()
+    expect(document.querySelectorAll('[data-testid="project-board"]').length).toBeGreaterThan(1)
+    expect(agentTiles('scout')).toEqual(['Z', 'Z'])
+  })
+
+  it('an agent with no label keeps its slug initial, a slug named like an object member included (#5069)', async () => {
+    seed(ROWS().map((r) => (r.id === 'T-003' ? { ...r, agent: 'constructor' } : r)))
+    await tasksTab({ labels: {} })
+    expect(agentTiles('scout')).toEqual(['S'])
+    expect(agentTiles('constructor')).toEqual(['C'])
+  })
+
   it('two boards on one page (milestone lanes) keep their ids apart', async () => {
     const props = { columns: boardColumns(ROWS(), {}), canMove: true, hints: { 'pending-verification': 'Rule.' } }
     // One app, as the lanes are: useId is unique per app.

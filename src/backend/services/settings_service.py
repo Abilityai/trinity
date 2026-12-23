@@ -37,6 +37,7 @@ _PLATFORM_MODEL_CACHE_TTL = 60.0
 # let the agent's own `get_default_model()` decide" — a hardcoded local-model
 # id here would be wrong on every install that does not run that model.
 PLATFORM_DEFAULT_MODEL_OPENCODE_KEY = "platform_default_model_opencode"
+OPENCODE_BASE_URL_SETTING = "opencode_default_provider_base_url"
 
 # #894: current-gen models an agent owner may select as a per-agent override for
 # public-facing channels. Derived from the single source of truth,
@@ -87,6 +88,7 @@ OPS_SETTINGS_DESCRIPTIONS = {
     "ops_health_check_interval": "Seconds between automated health checks (default: 60)",
     "ssh_access_enabled": "Enable ephemeral SSH access to agent containers via MCP tool (default: false)",
     "apply_unassign_on_failed_gate": "When a system apply cannot write the gate a manifest declares on a skill the agent already holds, unassign that skill instead of leaving it running with no approval gate (default: true)",
+    "opencode_core_tool_list": "Show OpenCode agents a core set of Trinity tools plus a tool finder instead of every tool, which keeps their first request small (default: true)",
     "execution_log_retention_days": "Days to retain the JSONL transcript on schedule_executions (default: 30, 0 = disabled, #772)",
     "execution_row_retention_days": "Days to retain finished schedule_execution rows; rows older than this are deleted (default: 90, 0 = disabled, #772)",
     "health_check_retention_days": "Days to retain agent_health_checks rows (default: 7, 0 = disabled, #772)",
@@ -96,6 +98,7 @@ OPS_SETTINGS_DESCRIPTIONS = {
     "operator_queue_aging_hours": "Hours a pending operator-queue item may wait before it is marked as aging on the card and the filing agent receives a receipt (0 = disabled; default: 24, #2915)",
     "operator_queue_retention_days": "Days to retain terminal operator_queue rows (acknowledged/cancelled/expired; default: 90, 0 = disabled, #1142)",
     "agent_reminders_retention_days": "Days to retain terminal agent_reminders rows (fired/cancelled/failed; default: 90, 0 = disabled, #1296)",
+    "guardrail_event_retention_days": "Days to retain guardrail events an agent reported, counted from when they arrived (default: 90, 0 = disabled, trinity-enterprise#165)",
     "subscription_headroom_retention_days": "Days to retain subscription headroom probe history used for utilization trends (default: 30, 0 = disabled, ent#433)",
     "subscription_failure_event_retention_days": "Days to retain subscription rate-limit/auth failure events (default: 30, 0 = disabled; was a hardcoded 24h sweep before ent#433)",
     "backup_retention_days": "Days to retain database-backup artifacts in /data/backups (default: 14, bounds 1-3650 — 0 is invalid; the newest 3 artifacts are always kept; disable backups via DB_BACKUP_ENABLED=false, #2216)",
@@ -122,6 +125,25 @@ PUBLIC_URL_REACHED_KEY = "public_url_reached_at"
 # it). Absent row → `MCP_EXTERNAL_ACCESS` env opt-in → default OFF.
 MCP_EXTERNAL_ACCESS_KEY = "mcp_external_access"
 MCP_EXTERNAL_ACCESS_ENV = "MCP_EXTERNAL_ACCESS"
+# trinity-enterprise#1421: who set the switch, when it was not a person. A JSON
+# `{"by": "<feature>"}` written next to the switch by a feature that turns it
+# on for its own reason, so that feature can undo exactly what it did and
+# nothing else. The admin's PUT clears it: the choice is then the admin's. The
+# admin's Clear of a feature's value turns it into `{"declined": "<feature>"}`,
+# which the feature reads as "do not turn it on again" until that PUT. Neither
+# the switch nor the mark is written or deleted through the generic catch-all.
+MCP_EXTERNAL_ACCESS_SET_BY_KEY = "mcp_external_access_set_by"
+# The mark's roles. `by`: the feature set the switch. `yielded`: the feature
+# follows the switch but the value is the admin's (their PUT, or a row they
+# had already written). `pending`: the feature follows the switch and will
+# set it once its source settles (a close this instance started that is still
+# finishing). `declined`: the admin cleared while the feature followed it, and
+# the feature must not turn it on again. A feature may keep
+# fields of its own beside the role (a hold while it reopens, a fence time
+# `at`); the admin's PUT changes the role only and leaves those as they are.
+MCP_EXTERNAL_ACCESS_ROLES = ("by", "yielded", "pending", "declined")
+# The roles under which a feature follows the switch: a Clear is then a decline.
+MCP_EXTERNAL_ACCESS_FOLLOWING = ("by", "yielded", "pending")
 
 TEMPLATE_REGISTRY_URL_KEY = "template_registry_url"
 TEMPLATE_REGISTRY_ENABLED_KEY = "template_registry_enabled"
@@ -327,7 +349,7 @@ class SettingsService:
         Not a credential (a URL), so a plain setting.
         """
         return (
-            self.get_setting('opencode_default_provider_base_url')
+            self.get_setting(OPENCODE_BASE_URL_SETTING)
             or os.getenv('OPENCODE_DEFAULT_PROVIDER_BASE_URL', '')
         ).strip()
 
@@ -760,6 +782,18 @@ class SettingsService:
         Everything is inside the guard, imports included: this feeds
         `/api/settings/feature-flags`, where a raise zeroes every flag.
         """
+        # trinity-enterprise#1537: an instance that answers somewhere else now (a
+        # private one, only on its owner's tailnet) is described by that address,
+        # so the guide never advises about an address that is closed. What the
+        # registered resolver last knew, without asking; never raises.
+        try:
+            from services import instance_address
+
+            answering = instance_address.known_address()
+        except Exception:
+            answering = None
+        if answering:
+            return classify_advertised_url(answering)
         configured = ""
         try:
             configured = (self.get_public_chat_url() or "").strip()
@@ -1122,9 +1156,32 @@ def apply_opencode_provider_env(env_vars: dict, runtime) -> None:
     """
     if (runtime or '').strip().lower() != 'opencode':
         return
+    # trinity-enterprise#1350: an agent on the managed model source has one
+    # payer; the seam owns these names there (blanked / removed), so the
+    # instance provider is not written back over them.
+    from services import model_source_provider
+    if model_source_provider.has_leftover(env_vars):
+        return
     for key in OPENCODE_PROVIDER_ENV_KEYS:
         env_vars.pop(key, None)
     env_vars.update(get_opencode_provider_env())
+
+
+def apply_gemini_api_key_env(env_vars: dict, runtime) -> None:
+    """Give a Gemini agent the platform Gemini key, as ``GEMINI_API_KEY`` (the
+    name the Gemini CLI reads). The single writer for create
+    (``crud._apply_gemini_and_otel_env``) and the rebuild of an agent with no
+    container left (``lifecycle._apply_persisted_auth_env``, #5118): that
+    rebuild has no old container to take the key from. Any other runtime
+    returns without touching ``env_vars``; with no key configured nothing is
+    written, and an agent with the key in its own ``.env`` still runs."""
+    if (runtime or '').strip().lower() not in ('gemini-cli', 'gemini'):
+        return
+    key = get_gemini_api_key()
+    if key:
+        env_vars['GEMINI_API_KEY'] = key
+    else:
+        logger.warning("Gemini runtime selected but no Gemini key configured (Settings or GEMINI_API_KEY/GOOGLE_API_KEY)")
 
 
 def get_github_pat() -> str:
@@ -1444,6 +1501,106 @@ def get_mcp_external_access_env_value() -> Optional[str]:
     Settings page can say an environment value exists even where the Settings
     row overrides it."""
     return os.getenv(MCP_EXTERNAL_ACCESS_ENV)
+
+
+def parse_mcp_external_access_mark(raw: Optional[str]) -> Optional[dict]:
+    """The mark as a dict, or None: no mark, or one that does not parse (ent#1421)."""
+    try:
+        mark = json.loads(raw) if raw else None
+    except (TypeError, ValueError):
+        return None
+    return mark if isinstance(mark, dict) else None
+
+
+def mcp_external_access_mark_feature(mark: Optional[dict], *roles: str) -> Optional[str]:
+    """The feature named under the first of `roles` the mark carries, or None."""
+    for role in roles:
+        value = (mark or {}).get(role)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def update_mcp_external_access(decide):
+    """The switch and its mark, read, decided and written as ONE serialized
+    step (trinity-enterprise#1421): `decide({key: value or None})` returns the
+    writes. Every writer of either key goes through here (the typed PUT and
+    Clear below, and a feature that follows the switch), so no reader or write
+    can land between a mark and the switch it describes, in any worker."""
+    return db.update_settings_together(
+        (MCP_EXTERNAL_ACCESS_KEY, MCP_EXTERNAL_ACCESS_SET_BY_KEY), decide)
+
+
+def _mcp_external_access_mark_after(mark: Optional[dict], role: str, feature: str) -> str:
+    # The role changes; what the feature keeps beside it (a hold, a fence time) stays.
+    kept = {k: v for k, v in (mark or {}).items() if k not in MCP_EXTERNAL_ACCESS_ROLES}
+    return json.dumps({**kept, role: feature})
+
+
+# trinity-enterprise#1421: a feature that follows the switch may need to read
+# its own source first, so an admin's typed write lands on a mark that says
+# what the feature would have done (a close this instance started that
+# finished while nobody was looking). Each reader is an async callable taking
+# the admin whose write it runs before (the actor of any change it makes); it
+# decides itself whether to read at all, and takes the same serialized step
+# as everyone else. Bounded and best-effort: a reader that fails or is slow
+# never blocks the admin's write.
+MCP_EXTERNAL_ACCESS_READ_TIMEOUT_SECONDS = 3.0
+_mcp_external_access_readers: list = []
+
+
+def register_mcp_external_access_reader(read) -> None:
+    """Register `read(actor)` (async) to run before the admin's typed PUT and Clear."""
+    if read not in _mcp_external_access_readers:
+        _mcp_external_access_readers.append(read)
+
+
+async def read_mcp_external_access_followers(actor=None) -> None:
+    """Run every registered reader for `actor`'s write, each bounded. Never raises."""
+    import asyncio
+
+    for read in list(_mcp_external_access_readers):
+        try:
+            await asyncio.wait_for(read(actor), MCP_EXTERNAL_ACCESS_READ_TIMEOUT_SECONDS)
+        except Exception:  # noqa: BLE001 - the admin's write goes ahead
+            logger.warning("external MCP access: a follower could not read its source first", exc_info=True)
+
+
+def admin_set_mcp_external_access(enabled: bool) -> None:
+    """The admin's typed PUT: the value is theirs. A feature that follows the
+    switch (it set it, follows it, or was declined) keeps following it as
+    `yielded`, so the admin's later Clear is still read as their choice."""
+    def decide(current):
+        writes = {MCP_EXTERNAL_ACCESS_KEY: "true" if enabled else "false"}
+        mark = parse_mcp_external_access_mark(current[MCP_EXTERNAL_ACCESS_SET_BY_KEY])
+        feature = mcp_external_access_mark_feature(mark, *MCP_EXTERNAL_ACCESS_ROLES)
+        if feature:
+            writes[MCP_EXTERNAL_ACCESS_SET_BY_KEY] = _mcp_external_access_mark_after(mark, "yielded", feature)
+        return writes
+
+    update_mcp_external_access(decide)
+
+
+def admin_clear_mcp_external_access() -> bool:
+    """The admin's typed Clear. True when a row was removed. Where a feature
+    set or follows the switch, the Clear is the admin's choice that the
+    feature must not undo (trinity-pm rulings b and dev-path): the mark becomes
+    `declined`, which only the admin's own PUT ends."""
+    removed = []
+
+    def decide(current):
+        writes = {}
+        if current[MCP_EXTERNAL_ACCESS_KEY] is not None:
+            writes[MCP_EXTERNAL_ACCESS_KEY] = None
+            removed.append(True)
+        mark = parse_mcp_external_access_mark(current[MCP_EXTERNAL_ACCESS_SET_BY_KEY])
+        feature = mcp_external_access_mark_feature(mark, *MCP_EXTERNAL_ACCESS_FOLLOWING)
+        if feature:
+            writes[MCP_EXTERNAL_ACCESS_SET_BY_KEY] = json.dumps({"declined": feature})
+        return writes
+
+    update_mcp_external_access(decide)
+    return bool(removed)
 
 
 def get_ops_setting(key: str, as_type: type = str):

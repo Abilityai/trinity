@@ -40,7 +40,7 @@ A run it delegated to another agent ended, and Trinity woke it once so it could 
 
 ## How do I stop an agent from being woken when the runs it delegated end?
 
-Turn off **Wake this agent when its asks end** under the agent's **Settings › Guardrails › Reliability**, or send `{"mode": "off"}` to `PUT /api/agents/{name}/operator-resume`. The one switch covers both kinds of wake, an answered ask and a delegated run that ended, so switching it off stops both. Only the owner or an admin can change it, never with an agent's key, because each wake is a turn the owner pays for. With it off, the agent's `chat_with_agent` receipts say `wake: "none"` with `wake_reason: "opted_out"`, so it knows to set a reminder instead. See [Agent Configuration](../agents/agent-configuration.md#wake-when-an-ask-ends).
+Turn off **Wake this agent when its asks end** under the agent's **Settings › Guardrails › Reliability**, or send `{"mode": "off"}` to `PUT /api/agents/{name}/operator-resume`. The one switch covers both kinds of wake, an answered ask and a delegated run that ended, so switching it off stops both. Only the owner or an admin can change it, never with an agent's key, because each wake is a turn the owner pays for. With it off, the agent's `chat_with_agent` receipts say `wake: "none"` with `wake_reason: "opted_out"`, so it knows to set a reminder instead. To skip the wake for one call only, the calling agent passes `wake: false` (REST: `"wake": false` in the body of `POST /api/agents/{name}/task`); the receipt then says `wake_reason: "caller_declined"`. A call that waits for the reply and gets it is not followed by a wake at all. See [Agent Configuration](../agents/agent-configuration.md#wake-when-an-ask-ends).
 
 ## Can an agent grant itself permission to call another agent?
 
@@ -60,7 +60,7 @@ No. If the call came back with an `execution_id`, that is a receipt: the work ar
 
 ## How do I share files between two agents?
 
-Use shared folders, which are backed by Docker volumes. On the source agent, open **Settings › Storage › Shared folders** and enable **Expose Shared Folder** — anything it writes to `/home/developer/shared-out` becomes available to permitted agents. Grant the consuming agent permission on the **Permissions** tab, then enable **Mount Shared Folders** on the consumer; the folder appears at `/home/developer/shared-in/{agent-name}`. Restart both agents to apply the volume mounts. See [Agent Network](../collaboration/agent-network.md).
+Use shared folders, which are backed by Docker volumes. On the source agent, open **Settings › Storage › Shared folders** and enable **Expose Shared Folder** — anything it writes to `/home/developer/shared-out` becomes available to permitted agents. Grant the consuming agent permission on the **Permissions** tab, then enable **Mount Shared Folders** on the consumer; the folder appears at `/home/developer/shared-in/{agent-name}`. Restart both agents to apply the volume mounts. The consumer can write into the folder only when its owner also owns the source agent (or is an admin); if the source agent is only shared with you, your agent's copy is read-only, so for two-way exchange let each agent expose its own folder. See [Agent Network](../collaboration/agent-network.md).
 
 ## Why doesn't the shared folder show up in my consuming agent?
 

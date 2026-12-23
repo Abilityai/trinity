@@ -117,6 +117,14 @@ ACCESS_TOKEN_EXPIRE_MINUTES = 10080  # 7 days (was 30 minutes)
 PORTAL_SESSION_IDLE_DAYS_DEFAULT = 7      # no requests for this long -> sign in again
 PORTAL_SESSION_ABSOLUTE_DAYS_DEFAULT = 30  # hard ceiling from first sign-in
 
+# abilityai/trinity-enterprise#1625: a Telegram or WhatsApp chat link rates a
+# sender as the account its address names only while the link's `/login <code>`
+# is younger than this (strictly). The link itself never expires, so this is
+# the one bound on how long a code redeemed once keeps naming an account; it
+# matches the Workspace session's absolute ceiling above. Not env-configurable,
+# for the same reason.
+CHAT_LINK_MATCH_MAX_AGE_DAYS = 30
+
 # #2157: the `schedule_executions.source_channel` stamp identifying a Workspace
 # turn. `triggered_by="public"` is shared with public links and x402 chat, so it
 # cannot answer "did this turn arrive from the Workspace?" — and that answer
@@ -564,7 +572,12 @@ COMMUNITY_RETENTION_FLOOR_DAYS = 5
 # the project-management category; #3123 to v0.3.0, the release that added
 # `update-dashboard`, which the metrics tiles point users at; #3430 to v0.5.0,
 # the release whose `project-status` and `add-pipeline` match the platform's
-# ask and escalation contracts; `.env.example` and
+# ask and escalation contracts; abilityai/trinity-enterprise#1492 to v0.5.5,
+# the release with no OpenCode shell line (an exclamation mark against a
+# backtick, which OpenCode runs before any guardrail hook) and no file named
+# with a bare at sign (which OpenCode reads in unchecked) in any skill, and
+# whose project skills match the Projects task contract;
+# `.env.example` and
 # `docs/user-docs/automation/skills-and-playbooks.md` state the same value and
 # `tests/unit/test_2545_skill_source_pin.py` keeps the three in step). The env
 # var is the escape hatch for an instance that wants an older or newer catalog.
@@ -577,7 +590,7 @@ BUNDLED_SKILL_SOURCE_URL = "github.com/abilityai/trinity-skills"
 DEFAULT_SKILL_SOURCE_URL = os.getenv(
     "TRINITY_DEFAULT_SKILL_SOURCE", BUNDLED_SKILL_SOURCE_URL
 )
-DEFAULT_SKILL_SOURCE_REF = os.getenv("TRINITY_DEFAULT_SKILL_SOURCE_REF", "v0.5.0")
+DEFAULT_SKILL_SOURCE_REF = os.getenv("TRINITY_DEFAULT_SKILL_SOURCE_REF", "v0.5.5")
 DEFAULT_SKILL_SOURCE_NAME = "Trinity Community Skills"
 
 # ============================================================================
@@ -753,6 +766,10 @@ RETENTION_OPS_KEYS = (
     # remembered). Deliberately NOT a community-floor key: the 5-day floor
     # would gut a feature whose whole point is a year of history.
     "metrics_retention_days",
+    # trinity-enterprise#165 (ruling D10): guardrail events. A row sweep with
+    # its own `_guard_allows` site. Not a community-floor key: trinity#4281
+    # joins an event to its execution row, and both default to 90 days.
+    "guardrail_event_retention_days",
 )
 
 # The RETENTION_OPS_KEYS members whose prune is NOT a #1644 row sweep (#2216).
@@ -782,6 +799,9 @@ OPS_SETTINGS_DEFAULTS = {
     # trinity-enterprise#1068: a system apply unassigns a skill the member
     # already holds when the gate the manifest declares on it fails to write.
     "apply_unassign_on_failed_gate": "true",
+    # trinity-enterprise#1859: an OpenCode agent's key is shown a core set of
+    # Trinity tools plus a finder instead of every tool.
+    "opencode_core_tool_list": "true",
     # RETENTION DEFAULTS — READ THIS BEFORE CHANGING A NUMBER BELOW (#1638).
     #
     # These are the fallback used at PRUNE time for an install with no
@@ -855,6 +875,12 @@ OPS_SETTINGS_DEFAULTS = {
     # the question a business metric exists to answer. "0" disables the sweep
     # (keep forever), as on every row window above. Wide/safe per #1638.
     "metrics_retention_days": "365",
+    # trinity-enterprise#165 (ruling D10): how long a guardrail event is kept,
+    # counted from when the backend received it. 90 matches agent_reports and
+    # execution_row_retention_days, so trinity#4281's join to the execution row
+    # lasts as long as the event. "0" disables the sweep. Wide/safe per #1638:
+    # never lower it, it is read at prune time for every install with no row.
+    "guardrail_event_retention_days": "90",
     # trinity-enterprise#478: per-agent per-UTC-day WRITE budget for recorded
     # points. "0" is unlimited, following `ops_cost_limit_daily_usd` and the
     # `max_agents_*` convention — an operator must be able to lift a cap
@@ -893,6 +919,7 @@ OPS_SETTINGS_VALIDATION = {
     "ops_health_check_interval": ("int", 1, 86400),
     "ssh_access_enabled": ("bool", None, None),
     "apply_unassign_on_failed_gate": ("bool", None, None),
+    "opencode_core_tool_list": ("bool", None, None),
     # The row-retention windows (RETENTION_OPS_KEYS, minus #2216's backup key
     # below). `0` is a documented, meaningful value on every one of THESE —
     # "disable this sweep" — so the lower bound is 0 and NOT the community floor. Clamping to the floor here would be
@@ -922,6 +949,7 @@ OPS_SETTINGS_VALIDATION = {
     # trinity-enterprise#478. The window follows the row convention (`0`
     # disables). The cap's `0` means UNLIMITED, so its bounds are its own.
     "metrics_retention_days": ("int", 0, _DAYS_MAX),
+    "guardrail_event_retention_days": ("int", 0, _DAYS_MAX),  # trinity-enterprise#165
     "metrics_daily_point_cap": ("int", 0, 10_000_000),
     # #2806: the floor is 1, not 0 — no value may refuse every agent call.
     "inter_agent_max_chain_depth": ("int", 1, 32),

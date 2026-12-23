@@ -5,8 +5,9 @@
       <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
         Optionally share <span class="font-medium">anonymous, aggregate</span> usage
         so we can see whether the platform works outside our own instance, and so you
-        can see how your setup compares to the fleet. Off by default, reversible any
-        time — nothing is shared until you turn this on. (ent#12, ent#437)
+        can see how your setup compares to the fleet. Nothing is shared unless you
+        turn it on here, or accept terms at setup that say accepting them switches it
+        on; you can switch it off here any time. (ent#12, ent#437, ent#1403)
       </p>
     </div>
 
@@ -22,7 +23,7 @@
       >
         Sharing is disabled by configuration
         (<code class="text-xs">TELEMETRY_SHARING_ENABLED=false</code> or
-        <code class="text-xs">DO_NOT_TRACK</code>). The toggle stays off and nothing leaves the box.
+        <code class="text-xs">DO_NOT_TRACK</code>). The toggle stays off and no usage data is sent.
       </div>
 
       <!-- Toggle -->
@@ -35,7 +36,7 @@
               <template v-if="store.status.last_shared_at">Last delivered {{ fmt(store.status.last_shared_at) }} to {{ receiverLabel(store.status.last_shared_host) }}.</template>
               <template v-else>Nothing delivered yet.</template>
             </template>
-            <template v-else>Currently off — no egress.</template>
+            <template v-else>Currently off — no usage data is sent.</template>
           </p>
         </div>
         <button
@@ -55,6 +56,9 @@
           ></span>
         </button>
       </div>
+
+      <!-- What the health report to your assistant holds (trinity-enterprise#1428) -->
+      <WatchReportNote />
 
       <!-- Backfill selection (only meaningful when turning on) -->
       <div v-if="!store.status.enabled && !store.status.hard_disabled" class="flex items-center gap-2 text-sm">
@@ -106,7 +110,7 @@
           v-if="!store.status.recent_sends.length"
           class="mt-2 text-xs text-gray-500 dark:text-gray-400"
         >
-          Nothing sent yet — nothing leaves the box until sharing is on. The last
+          Nothing sent yet — no usage data is sent until sharing is on. The last
           {{ RECENT_LIMIT }} attempts, successes and failures alike, appear here.
         </p>
         <ul v-else class="mt-2 divide-y divide-gray-200 dark:divide-gray-750 rounded-md border border-gray-200 dark:border-gray-750">
@@ -128,7 +132,7 @@
       </div>
 
       <p class="text-xs text-gray-500 dark:text-gray-400">
-        Reversible: turn this off any time and egress stops immediately.
+        Reversible: turn this off any time and usage data stops being sent immediately.
         <a href="https://github.com/abilityai/trinity/blob/main/docs/PRODUCT_EVENTS.md" target="_blank" rel="noopener" class="underline">Payload schema &amp; details</a>.
       </p>
     </div>
@@ -139,6 +143,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { useTelemetrySharingStore } from '../../stores/telemetrySharing'
 import BaseBadge from '../base/BaseBadge.vue'
+import WatchReportNote from './WatchReportNote.vue'
 import { receiverCopy, receiverLabel } from '../onboarding/telemetryConsent'
 
 const RECENT_LIMIT = 5

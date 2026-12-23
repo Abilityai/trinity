@@ -153,7 +153,7 @@
               :disabled="subscriptionChanging"
               @update:model-value="$emit('change-subscription', $event)"
             >
-              <option value="">Platform API key</option>
+              <option value="">{{ authStatus.auth_mode === 'managed' ? 'Included models' : 'Platform API key' }}</option>
               <option v-for="sub in subscriptions" :key="sub.id" :value="sub.name">{{ sub.name }}</option>
             </BaseSelect>
             <span v-else class="text-sm text-gray-900 dark:text-gray-100">{{ fundingLabel }}</span>
@@ -501,17 +501,18 @@ async function saveModel() {
 const canChangeFunding = computed(() => props.subscriptions !== null && canEdit.value)
 const fundingKind = computed(() => {
   const m = props.authStatus?.auth_mode
-  return m === 'subscription' ? 'Subscription' : m === 'api_key' ? 'API key' : 'Not set'
+  return { subscription: 'Subscription', api_key: 'API key', managed: 'Included' }[m] || 'Not set'
 })
 const fundingVariant = computed(() => {
   const m = props.authStatus?.auth_mode
-  return m === 'subscription' ? 'autonomous' : m === 'api_key' ? 'neutral' : 'danger'
+  return { subscription: 'autonomous', api_key: 'neutral', managed: 'neutral' }[m] || 'danger'
 })
 const fundingLabel = computed(() => {
   const s = props.authStatus
   if (!s) return ''
   if (s.auth_mode === 'subscription') return s.subscription_name
   if (s.auth_mode === 'api_key') return 'Platform API key'
+  if (s.auth_mode === 'managed') return 'The models included with this instance'
   return 'No credentials configured'
 })
 

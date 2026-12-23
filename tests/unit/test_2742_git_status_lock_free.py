@@ -894,9 +894,19 @@ class TestStuckLockIsReportedNotDeleted:
         clean filter must never be called a wedge, however old any single
         sighting looks."""
         lock = repo / ".git" / "index.lock"
+        kept = repo.parent / "replaced-locks"
+        kept.mkdir()
         for round_ in range(6):
+            # A finishing git renames its lock away, so the old inode is still
+            # allocated when the next git creates a new lock. Keep it allocated
+            # here too: an unlink frees the number, and overlayfs and tmpfs (a
+            # containerised CI runner's /tmp) hand it straight back to the next
+            # file, which made "a new inode each round" false there.
+            if lock.exists():
+                os.link(lock, kept / str(round_))
             lock.unlink(missing_ok=True)
             lock.write_text("")          # a new inode each round
+            assert round_ == 0 or lock.stat().st_ino != (kept / str(round_)).stat().st_ino
             out = git_mod._index_lock_stuck(repo)
             if str(lock) in git_mod._LOCK_SIGHTINGS:
                 _age_first_seen(lock, git_mod._STUCK_LOCK_MIN_AGE_SECONDS * 2)
@@ -1095,7 +1105,7 @@ def _bulk_repo(repo: Path, files: int) -> Path:
 class TestACommitSurvivesAConcurrentPoll:
 
     @staticmethod
-    def _freeze_status_holding_the_lock(repo: Path, argv, attempts: int = 8):
+    def _freeze_status_holding_the_lock(repo: Path, argv, attempts: int = 40):
         """Start a real `git status` child and SIGSTOP it the instant it takes
         `.git/index.lock`. Returns the frozen Popen, or None if the lock never
         appeared (which is the expected outcome for the flagged argv).
@@ -1110,7 +1120,15 @@ class TestACommitSurvivesAConcurrentPoll:
         import time as _time
 
         lock = repo / ".git" / "index.lock"
-        for _ in range(attempts):
+        bulk = sorted((repo / "bulk").glob("*")) if (repo / "bulk").is_dir() else []
+        for attempt in range(attempts):
+            # Give every bulk file a new mtime with unchanged content, so this
+            # status must re-hash them all while it holds the lock. Without
+            # it the lock window can shrink below what the poll below sees,
+            # and every attempt misses it (#4695).
+            stamp = _time.time() + attempt + 1
+            for path in bulk:
+                os.utime(path, (stamp, stamp))
             proc = subprocess.Popen(
                 argv, cwd=str(repo),
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -1122,7 +1140,15 @@ class TestACommitSurvivesAConcurrentPoll:
                         os.kill(proc.pid, signal.SIGSTOP)
                     except ProcessLookupError:
                         break
-                    if lock.exists() and proc.poll() is None:
+                    # kill() only queues the signal: git keeps running until
+                    # it is delivered and can release the lock in that gap
+                    # (#4695). Wait until the child is really stopped (or has
+                    # exited) before checking that it still holds the lock.
+                    _, status = os.waitpid(proc.pid, os.WUNTRACED)
+                    if not os.WIFSTOPPED(status):
+                        proc.returncode = os.waitstatus_to_exitcode(status)
+                        break
+                    if lock.exists():
                         return proc
                     try:
                         os.kill(proc.pid, signal.SIGCONT)
@@ -1327,9 +1353,10 @@ class TestTheLeaderIsBounded:
     def test_the_declared_leader_deadline_matches_the_real_child_budget(self):
         """AST guard so the documented arithmetic cannot silently drift.
 
-        `_compute_git_status`'s own `run_registered` timeouts sum to 90s
+        `_compute_git_status`'s own `run_registered` timeouts sum to 100s
         (10 rev-parse + 10 status + 10 log + 30 fetch + 10 merge-base + 10 log
-        + 10 remote get-url), which is what the leader deadline is set to. Adding
+        + 10 incoming-files diff (trinity-enterprise#1414) + 10 remote
+        get-url), which is what the leader deadline is set to. Adding
         a child — or widening one — without revisiting the deadline fails here
         rather than showing up as an unexplained 504 in production. The helpers
         it calls add a further ~40s on top, which is precisely why the deadline

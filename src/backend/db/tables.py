@@ -115,6 +115,8 @@ agent_ownership = Table(
     Column("voice_name", Text),
     Column("public_channel_model", Text),  # #894: per-agent public-channel model override (NULL = platform default)
     Column("default_model", Text),  # ent#1202: the agent's own model for turns that name none (NULL = platform default)
+    Column("runtime", Text),        # #5118: the runtime its container was created with (NULL = not on record)
+    Column("runtime_model", Text),  # #5118: that container's AGENT_RUNTIME_MODEL; meaningful only beside a runtime
     Column("public_channel_system_prompt", Text),  # #1205: per-agent public/channel custom instructions
     Column("guardrails_config", Text),
     Column("file_sharing_enabled", Integer),
@@ -246,6 +248,10 @@ agent_schedules = Table(
     Column("webhook_auth_enabled", Integer),    # ent#77: gate signature verify
     # ent#498 — nullable, no backfill; see db/schema.py for the contract.
     Column("deliver_to_workspace_email", Text),
+    # ent#1391 — nullable, no backfill; see db/schema.py for the contract.
+    Column("email_results_user_id", Integer),
+    Column("email_results_error", Text),
+    Column("email_results_error_at", Text),
     Column("deleted_at", Text),
 )
 
@@ -333,6 +339,10 @@ schedule_executions = Table(
     Column("chat_session_id", Text),
     # ent#1225 — the platform-recorded turn this row continues; NULL = none.
     Column("continues_execution_id", Text),
+    # #1512 — the record of a script playbook run (JSON); NULL = a model run.
+    Column("script_run", Text),
+    # abilityai/trinity-enterprise#1625 — the account a door verified and matched at dispatch; NULL = none.
+    Column("source_matched_user_id", Integer),
 )
 
 agent_loops = Table(
@@ -1134,6 +1144,7 @@ agent_git_config = Table(
     Column("auto_sync_enabled", Integer),
     Column("freeze_schedules_if_sync_failing", Integer),
     Column("pull_sync_enabled", Integer),  # trinity-enterprise#703
+    Column("via_token_provider", Integer),  # trinity-enterprise#1279
 )
 
 agent_sync_state = Table(
@@ -1660,6 +1671,12 @@ operator_queue = Table(
     # turn. NULL (no wake owed / before the column) | "pending" (the agent was not
     # running — its next start re-dispatches) | "woken".
     Column("wake_state", Text),
+    # abilityai/trinity-enterprise#1367: an alert that replaced the agent's own
+    # pending alert is the same condition raised again. Platform-written in the
+    # replace's transaction, never read from the agent's input; NULL on every
+    # other row (readers fall back to `created_at` and a count of 1).
+    Column("first_raised_at", Text),     # ISO-Z: the first raise in the chain
+    Column("raise_count", Integer),      # how many times it was raised (>= 2 when set)
     Index(
         "uq_operator_queue_pending_subject",
         "agent_name", "subject",
@@ -1844,6 +1861,32 @@ channel_client_blocks = Table(
     Column("blocked_by_email", Text),
     Column("reason", Text),
     UniqueConstraint("agent_name", "channel", "client_id"),
+)
+
+# trinity-enterprise#165 (GUARD-005) — guardrail events an agent's hooks
+# reported, pushed by the agent's own key. `execution_id` is attribution, not a
+# FK. `details` is a JSON object of the allowlisted fields (patterns, verb,
+# tier, turn_kind, rule, path, session_id, tool_use_id, kind_raw, hook_raw,
+# occurred_at_reported — the agent's own `ts` when it was later than the
+# receive time and `occurred_at` was clamped to it).
+guardrail_events = Table(
+    "guardrail_events",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("agent_name", Text, nullable=False),
+    Column("event_id", Text, nullable=False),
+    Column("occurred_at", Text, nullable=False),
+    Column("received_at", Text, nullable=False),
+    Column("kind", Text, nullable=False),
+    Column("hook", Text, nullable=False),
+    Column("tool", Text),
+    Column("code", Text),
+    Column("execution_id", Text),
+    Column("details", Text),
+    UniqueConstraint("agent_name", "event_id"),
+    Index("idx_guardrail_events_agent_occurred", "agent_name", "occurred_at"),
+    Index("idx_guardrail_events_execution", "execution_id"),
+    Index("idx_guardrail_events_received", "received_at"),
 )
 
 audit_log = Table(

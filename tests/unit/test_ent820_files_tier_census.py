@@ -118,7 +118,10 @@ ROWS = [
     (".claude/agents/a.md", policy.WRITE, None, policy.OWNER_TIER, None),
     (".claude/skills/x/SKILL.md", policy.WRITE, None, policy.OWNER_TIER, None),
     (".claude", policy.DELETE, policy.PROTECTED, policy.PROTECTED, policy.PROTECTED),
-    ("docs/CLAUDE.md", policy.WRITE, None, None, None),
+    # an instruction file name at any depth (trinity-enterprise#978, ruling 2026-11-25)
+    ("docs/CLAUDE.md", policy.WRITE, None, policy.OWNER_TIER, None),
+    ("docs/AGENTS.md", policy.DELETE, None, policy.OWNER_TIER, None),
+    ("docs/template.yaml", policy.WRITE, None, None, None),
     (".bashrc", policy.WRITE, None, policy.OWNER_TIER, policy.PROTECTED),
     (".gitconfig", policy.WRITE, None, policy.OWNER_TIER, policy.PROTECTED),
     (".config/git/config", policy.WRITE, None, policy.OWNER_TIER, policy.PROTECTED),
@@ -137,6 +140,8 @@ ROWS = [
     (".npmrc", policy.WRITE, None, policy.OWNER_TIER, policy.PROTECTED),
     (".gemini/extensions/ext/gemini-extension.json", policy.WRITE, None, policy.OWNER_TIER, policy.PROTECTED),
     (".gemini/commands/deploy.toml", policy.WRITE, None, policy.OWNER_TIER, policy.PROTECTED),
+    # trinity-enterprise#978: Codex reads a project `.codex/config.toml` (MCP servers run commands)
+    (".codex/config.toml", policy.WRITE, None, policy.OWNER_TIER, policy.PROTECTED),
     (".bash_logout", policy.WRITE, None, policy.OWNER_TIER, policy.PROTECTED),
     (".local", policy.DELETE, None, policy.OWNER_TIER, policy.PROTECTED),
     (".env", policy.WRITE, policy.PROTECTED, policy.PROTECTED, policy.PROTECTED),
@@ -227,6 +232,9 @@ def agent(monkeypatch):
     import dependencies
     monkeypatch.setattr(files.db, "can_user_access_agent", lambda u, a: True)
     monkeypatch.setattr(files, "agent_may_reach", lambda u, a, **kw: True)
+    # The tier asks the shared gate's reach too (trinity-enterprise#1844): the
+    # key here may call the agent it names.
+    monkeypatch.setattr(dependencies.db, "is_agent_permitted", lambda s, t: True)
     for mod in (files.db, dependencies.db):
         monkeypatch.setattr(mod, "can_user_share_agent", lambda u, a: u in (OWNER, ADMIN))
         monkeypatch.setattr(mod, "get_agent_owner", lambda a: {"owner_username": OWNER})

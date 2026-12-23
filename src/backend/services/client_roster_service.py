@@ -2,7 +2,7 @@
 
 Surfaces the external channel users (no Trinity account) who have messaged an
 agent, aggregated across channels into one roster. This is the read surface for
-the Channels tab. Each row also carries its access state, and this
+Settings › Channels. Each row also carries its access state, and this
 module owns the per-client controls that act on it (trinity-enterprise#21):
 block / unblock (``channel_client_blocks``, enforced by the channel access gate)
 and revoke (the client's share on this agent). Approve is the existing
@@ -168,6 +168,10 @@ def revoke_client(agent_name: str, channel: str, client_id: str, *, actor_userna
     email = (row.get("verified_email") or "").lower()
     # The share itself, not the displayed state: a blocked client can still
     # hold one, and revoking it is how an owner makes the block permanent.
-    if not email or not db.unshare_agent(agent_name, actor_username, email):
+    removed, withdrawn = (
+        db.unshare_agent_withdrawing_edges(agent_name, actor_username, email) if email else (False, []))
+    if not removed:
         raise ClientControlError(409, "This client has no access on this agent to revoke")
-    return {"agent_name": agent_name, "channel": channel, "client_id": client_id, "email": email}
+    # §9.3 FR-3: the edges from the client's own agents that rested on the share.
+    return {"agent_name": agent_name, "channel": channel, "client_id": client_id, "email": email,
+            "withdrawn_edges": withdrawn}

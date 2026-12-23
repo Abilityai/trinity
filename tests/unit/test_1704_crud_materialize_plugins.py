@@ -97,6 +97,8 @@ def _stub_github_resolution(monkeypatch):
     )
     monkeypatch.setattr(crud, "_apply_fork_to_own", _passthrough_fork)
     monkeypatch.setattr(crud, "_validate_github_access", _ok)
+    from unit._offline_network import stub_github_reads
+    stub_github_reads(monkeypatch, crud)
     monkeypatch.setattr(crud, "_reserve_git_instance", _instance)
     monkeypatch.setattr(
         crud,

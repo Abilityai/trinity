@@ -1,0 +1,144 @@
+{
+  "version": "1.2.3",
+  "date": "2026-12-17",
+  "mode": "daily",
+  "scope": "diff",
+  "branch": "feature/1623-seat-schedules",
+  "merge_base": "84c397387",
+  "issue": "abilityai/trinity-enterprise#1623",
+  "counts_as_full_run": false,
+  "docker_available": null,
+  "docker_note": "not checked: this run did not touch the Docker stack, and the diff changes no image",
+  "phases_run": [
+    0,
+    1,
+    2,
+    6,
+    7,
+    9,
+    10,
+    12,
+    13,
+    14
+  ],
+  "phases_skipped_no_overlap": [
+    3,
+    4,
+    5,
+    8,
+    11
+  ],
+  "stack_cve_quicklist": [
+    {
+      "component": "Starlette",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Vite",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Vitest",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "axios",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Redis image",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Claude Code in the base image",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "runc / Docker host",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Node CLIs in the base image",
+      "verdict": "no overlap with the diff"
+    }
+  ],
+  "attack_surface": {
+    "endpoints_added": 0,
+    "mcp_tools_added": 0,
+    "websocket_channels_added": 0,
+    "agent_context_ingress_added": 0,
+    "outbound_added": "none",
+    "behaviour_change": "schedule create admits an agent key in a seated person's turn and records that person (route-tier marker seat_turn_records_person); dispatch refuses every run of a schedule whose creator can no longer open the agent; Run now answers 409 for it; the seat-reach switch re-decides schedule alerts; the stop notice skips a creator without access; the schedule read gains runs_as seat and created_by_has_access; take-over offered for creator_lost_access and seat_reach_off"
+  },
+  "findings": [
+    {
+      "id": 1,
+      "severity": "MEDIUM",
+      "confidence": 9,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "category": "incomplete-revocation-on-a-carve-out",
+      "owasp_2025": [
+        "A01",
+        "A10"
+      ],
+      "asi": [
+        "ASI10"
+      ],
+      "llm": [],
+      "phase": 9,
+      "file": "src/backend/services/turn_tier_service.py",
+      "symbol": "_lost_access",
+      "title": "A suspended admin's schedules keep running at owner tier on agents other people own",
+      "description": "The admin check comes before the suspension check, so creator_lost_access answers False for a schedule a suspended admin created; dispatch and Run now let its runs go ahead, rated owner tier; take-over is refused (schedule_not_restricted). The stop notice treats the same account as unable to open the agent.",
+      "exploit_scenario": "An admin (not the built-in account) creates a nightly schedule on an agent someone else owns, then is suspended. The schedule keeps running every night at owner tier with the prompt they left; the owner sees no badge and no alert, cannot take it over, and can only delete it.",
+      "recommendation": "Check suspended_at before the admin check (keep the agent-owner exemption), add a suspended-admin test (timer and Run now), and say 'an active admin's' where the docs exempt an admin.",
+      "pre_existing": "yes: no creator was checked before the branch; the branch's new control leaves this case out",
+      "verifier": "independent agent: CONFIRMED",
+      "fingerprint": "3668a8bec2ea284f",
+      "resolution": "fixed on the branch: suspension checked before the admin case; a suspended non-owner creator rates as a shared person (_schedule_tier); test red before the fix, both halves mutation-proven"
+    }
+  ],
+  "hypotheses": [],
+  "notes_for_owner": [
+    "Decided: the seat-turn admission covers the key's own agent only; a sibling keeps the 403 (test red before the change)."
+  ],
+  "stated_limits": [
+    "A failed read lets the run go ahead at its rated tier; only a definite answer refuses.",
+    "A schedule with retries records each retry as refused, up to its retry count.",
+    "The agent's own optional pre-check hook still runs before dispatch refuses; it gets the schedule's name and message as data, no prompt runs.",
+    "While the owner's own turn runs beside the seated person's, a schedule the key creates then is the seated person's (decided).",
+    "A seat that ends raises its alert at the next run (decided).",
+    "A suspended agent owner's own schedules keep running."
+  ],
+  "coverage_gaps": [
+    "test_2996_route_census_runtime.py errors on this host (venv lacks opentelemetry.exporter), the same at the base; CI runs it.",
+    "Phases 3, 4, 5, 8: no overlap with the diff."
+  ],
+  "supply_chain_summary": {
+    "scanner": "not run: no dependency changed",
+    "changed_dependencies": 0
+  },
+  "filter_stats": {
+    "candidates": 3,
+    "reported": 1,
+    "notes": 1,
+    "dropped": 1
+  },
+  "totals": {
+    "CRITICAL": 0,
+    "HIGH": 0,
+    "MEDIUM": 1,
+    "LOW": 0
+  },
+  "trend": {
+    "first_run_on_branch": true,
+    "resolved": [
+      1
+    ],
+    "persistent": [],
+    "new": [
+      1
+    ]
+  }
+}

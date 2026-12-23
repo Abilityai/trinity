@@ -36,7 +36,7 @@
 ### 13.4 Agent Dashboard
 - **Status**: ✅ Implemented (2026-01-12, Updated 2026-02-23)
 - **Description**: Agent-defined dashboard via `dashboard.yaml` with widget system
-- **Key Features**: 11 widget types — the closed set `metric`, `status`, `progress`, `text`, `markdown`, `table`, `list`, `link`, `image`, `divider`, `spacer` (no chart/badge/countdown type exists — #2110; trends are DASH-001 sparklines on metric/progress widgets keyed by a stable `id`), auto-refresh, historical tracking with sparklines (DASH-001), platform metrics injection
+- **Key Features**: 11 widget types — the closed set `metric`, `status`, `progress`, `text`, `markdown`, `table`, `list`, `link`, `image`, `divider`, `spacer` (no chart/badge/countdown type exists — #2110; trends are DASH-001 sparklines on metric/progress widgets keyed by a stable `id`), auto-refresh, historical tracking with sparklines (DASH-001), platform metrics injection. A `link` widget's `url` is an http(s) address, a path in the Trinity app, or a `mailto:`/`tel:` address: the agent strips any other widget with a warning, and the Dashboard tab never makes any other address a link, whatever the file or the cache holds
 - **DASH-001 Enhancements** (2026-02-23):
   - Historical value tracking in `agent_dashboard_values` table
   - Sparkline charts showing metric trends
@@ -101,7 +101,7 @@
   - MCP-path endpoint `POST /api/agents/{name}/shared-files` (owner/admin or agent-scoped key)
   - Public download endpoint `GET /api/files/{file_id}?sig={token}` (+ `HEAD`) — 192-bit signed token, constant-time compare, streaming, `X-Content-Type-Options: nosniff`, audit logged as `file_share_download`. **Disposition is an allowlist decided by the server** (ent#461): `inline` only for `_INLINE_SAFE_TYPES` (audio/video/image/PDF), `attachment` for everything else — `text/html`, `application/xhtml+xml` and `image/svg+xml` included. A requester may pass **`?download=1`, which is ONE-WAY**: it can only force `attachment` (#2582), never `inline`. Parsed tolerantly (`Optional[str]` + truthy check), so a malformed `?download=` on a link opened from Telegram/iOS is ignored rather than 422'd
   - List / revoke endpoints for the owner (`GET` / `DELETE /api/agents/{name}/shared-files[/{id}]`)
-  - UI panel in Agent Detail → Channels tab (toggle, quota, table, copy URL, revoke)
+  - UI panel in Agent Detail → **Settings › Channels** (toggle, quota, table, copy URL, revoke)
   - File validation: relative path only, no `..` escapes, 50 MB per file, 500 MB per-agent quota, magic-byte MIME detection with executable blocklist (PE/ELF/Mach-O/shebang)
   - Agent delete cascades: DB rows + on-disk files + Docker volume all removed
   - Agent rename cascades: `rename_agent()` in `db/agent_settings/metadata.py` updates our table

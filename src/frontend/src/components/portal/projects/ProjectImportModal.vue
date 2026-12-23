@@ -6,7 +6,8 @@
   - From an agent: the folder projects an agent holds — its own
     (`project_files/`) and the shared ones in its canon clone — the charter,
     tasks (ids kept), the log and the decisions. A folder already imported is
-    shown and not offered.
+    shown and not offered, unless its import brought nothing but a name
+    (trinity#4904). What was left out is named before the project opens.
   - From a GitHub epic: the epic becomes the project and each sub-issue a task
     that keeps a link to its issue. Nothing is written back to GitHub. What
     was left out (sub-issues Trinity can't read, more than 100, unlinked) is
@@ -34,7 +35,17 @@
         >{{ s.label }}</button>
       </div>
 
-      <template v-if="source === 'agent'">
+      <div v-if="folderResult" class="space-y-2 text-sm text-gray-600 dark:text-gray-300" data-testid="project-import-folder-result">
+        <p class="text-gray-900 dark:text-gray-100">Imported “{{ folderResult.name }}”: {{ broughtOver }}.</p>
+        <p>Left out:</p>
+        <ul class="max-h-60 space-y-1 overflow-y-auto">
+          <li v-for="(s, index) in folderResult.skipped" :key="index" class="break-words">
+            <span class="font-mono">{{ s.file }}</span>: {{ s.reason }}
+          </li>
+        </ul>
+      </div>
+
+      <template v-else-if="source === 'agent'">
         <p class="text-sm text-gray-600 dark:text-gray-300">
           Brings in a project the agent keeps in its files: the charter, its tasks, the log and the decisions.
           It's a one-time copy — afterwards the project lives here, and the folder isn't kept in sync.
@@ -56,8 +67,8 @@
                 <p class="truncate text-gray-900 dark:text-gray-100">{{ c.name }}</p>
                 <p class="truncate font-mono text-xs text-gray-500 dark:text-gray-400">{{ c.path }}</p>
               </div>
-              <BaseBadge v-if="c.already_imported">Imported</BaseBadge>
-              <BaseButton v-else size="sm" variant="secondary" :loading="importing === c.path" loading-label="Importing…" @click="doImport(c)">Import</BaseButton>
+              <BaseBadge v-if="c.already_imported && !c.can_import_again">Imported</BaseBadge>
+              <BaseButton v-else size="sm" variant="secondary" :loading="importing === c.path" loading-label="Importing…" @click="doImport(c)">{{ c.already_imported ? 'Import again' : 'Import' }}</BaseButton>
             </li>
           </ul>
         </template>
@@ -101,7 +112,7 @@
 
       <InlineError v-if="error" :message="error" @dismiss="error = ''" />
       <div class="flex justify-end gap-2">
-        <BaseButton v-if="result" variant="primary" data-testid="project-import-open" @click="openResult">Open the project</BaseButton>
+        <BaseButton v-if="result || folderResult" variant="primary" data-testid="project-import-open" @click="openResult">Open the project</BaseButton>
         <BaseButton variant="secondary" @click="$emit('update:modelValue', false)">Close</BaseButton>
       </div>
     </div>
@@ -109,7 +120,7 @@
 </template>
 
 <script setup>
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import BaseBadge from '@/components/base/BaseBadge.vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseInput from '@/components/base/BaseInput.vue'
@@ -146,6 +157,18 @@ const epic = ref('')
 const epicError = ref('')
 const importingEpic = ref(false)
 const result = ref(null)
+const folderResult = ref(null)
+
+const count = (n, one, many) => `${n} ${n === 1 ? one : many}`
+const broughtOver = computed(() => {
+  const got = folderResult.value?.imported || {}
+  return [
+    got.goal ? 'the goal' : 'no goal',
+    count(got.tasks || 0, 'task', 'tasks'),
+    count(got.log_entries || 0, 'log entry', 'log entries'),
+    count(got.decisions || 0, 'decision', 'decisions'),
+  ].join(', ')
+})
 
 watch(() => props.modelValue, (open) => {
   if (!open) return
@@ -153,10 +176,12 @@ watch(() => props.modelValue, (open) => {
   error.value = ''
   epicError.value = ''
   result.value = null
+  folderResult.value = null
 })
 
 function pick(id) {
   source.value = id
+  folderResult.value = null
   error.value = ''
 }
 
@@ -191,6 +216,11 @@ async function doImport(c) {
   error.value = ''
   try {
     const out = await store.importProject(agent.value, c.path)
+    if ((out.skipped || []).length) {
+      folderResult.value = out    // name what was left out before the project opens (principle 15)
+      void load()                 // the list behind it, for a return without opening the project
+      return
+    }
     emit('imported', out)
     emit('update:modelValue', false)
   } catch (err) {
@@ -222,8 +252,9 @@ async function doImportEpic() {
 }
 
 function openResult() {
-  const out = result.value
+  const out = result.value || folderResult.value
   result.value = null
+  folderResult.value = null
   epic.value = ''
   emit('imported', out)
   emit('update:modelValue', false)

@@ -20,6 +20,7 @@ from database import db
 from models import (
     InternalAuditRequest,
     InternalPreCheckRequest,
+    InternalScheduleRetryDroppedRequest,
     InternalTaskExecutionRequest,
     PullTaskResultRequest,
     TaskExecutionStatus,
@@ -27,7 +28,7 @@ from models import (
 )
 from services import execution_attribution  # ent#1105
 from services.activity_service import activity_service
-from services.task_execution_service import get_task_execution_service
+from services.task_execution_service import get_task_execution_service, settle_cancelled_dispatch
 from services.skill_gate_errors import SkillGateError
 from services.platform_audit_service import platform_audit_service, AuditEventType
 from services import (
@@ -356,6 +357,22 @@ async def internal_agent_brief_readiness(agent_name: str):
     return {"agent_name": agent_name, "fire": verdict.fire, "reason": verdict.reason, "basis": verdict.basis}
 
 
+@router.get("/agents/{agent_name}/run-state")
+async def internal_agent_run_state(agent_name: str):
+    """Whether new work can reach ``agent_name`` (abilityai/trinity#4891).
+
+    Asked by the scheduler before a cron fire creates an execution row: it
+    has no Docker client, and without this a fire for a stopped agent became a
+    running row that failed with ConnectError. Thin passthrough over `services/agent_run_state.py`, the check every other
+    start path uses. ``state`` is running | starting | stopped | unknown; the
+    scheduler acts only on ``stopped`` and fails open on everything else.
+    """
+    from services import agent_run_state
+
+    verdict = await asyncio.to_thread(agent_run_state.run_state, agent_name)
+    return {"agent_name": agent_name, "state": verdict.state, "detail": verdict.detail}
+
+
 # =============================================================================
 # Task Execution Endpoint (for dedicated scheduler)
 # =============================================================================
@@ -438,6 +455,25 @@ async def execute_task_internal(
         }
     idempotency_service.attach_execution(idem, request.execution_id)
 
+    # trinity-enterprise#1623: a run of a schedule whose creator can no longer
+    # open the agent is refused before anything starts, whichever way it came
+    # (the timer, Run now, the webhook, a retry): its prompt would run on an
+    # agent they were removed from, and a result mail could still reach them.
+    # A visible failure on the row, like the ent#498 refusal below; the
+    # schedule itself is left as it is. Off the event loop; never raises.
+    refusal = await asyncio.to_thread(
+        schedule_tier_alerts.lost_creator_refusal, request.agent_name, request.execution_id)
+    if refusal is not None:
+        logger.warning("[ent#1623] refusing %s for %s: the schedule's creator can no longer "
+                       "open the agent", request.execution_id, request.agent_name)
+        await asyncio.to_thread(_fail_execution_row, request.execution_id, refusal)
+        idempotency_service.fail(idem)
+        raise HTTPException(status_code=422, detail={
+            "error": schedule_tier_alerts.LOST_ACCESS_ERROR,
+            "message": refusal,
+            "execution_id": request.execution_id,
+        })
+
     # #4281: every schedule-backed run passes here, whatever terminal path it
     # takes later (the watchdog and the scheduler's own failure writers never
     # reach `apply_result`), so a schedule that came to run as a shared person
@@ -507,12 +543,14 @@ async def execute_task_internal(
                 "execution_id": request.execution_id,
             })
         # trinity-enterprise#1022: the seat's retrieval memory for this run's
-        # prompt — awaited first, then threaded into the block.
+        # prompt — awaited first, then threaded into the block — read from the
+        # scope the stamped row is remembered in.
         try:
             from services import memory_service
-            seat_retrieved = await memory_service.recall(
-                request.agent_name, request.deliver_to_workspace_email, request.message,
-            )
+            seat_row = await asyncio.to_thread(db.get_execution, request.execution_id) \
+                if request.execution_id else None
+            seat_retrieved = await memory_service.recall_for_turn(seat_row, request.message) \
+                if seat_row is not None else ()
         except Exception as e:  # noqa: BLE001 — never block a scheduled run on memory
             logger.debug("[ent#1022] seat recall skipped: %s", e)
             seat_retrieved = ()
@@ -680,39 +718,14 @@ async def _execute_task_internal_background(
         )
     except asyncio.CancelledError:
         # Python 3.11+: CancelledError is BaseException, bypasses except Exception.
-        # On backend shutdown, in-flight background tasks are cancelled; close the
-        # record synchronously so cleanup_service doesn't inflate duration (#767).
-        if request.execution_id:
-            try:
-                existing = db.get_execution(request.execution_id)
-                if existing and existing.status not in (
-                    TaskExecutionStatus.SUCCESS,
-                    TaskExecutionStatus.FAILED,
-                    TaskExecutionStatus.CANCELLED,
-                ):
-                    won = db.update_execution_status(
-                        execution_id=request.execution_id,
-                        status=TaskExecutionStatus.FAILED,
-                        result=ExecutionResult(
-                            error="Execution cancelled (backend shutdown)",
-                        ),
-                    )
-                    logger.info(f"Updated execution {request.execution_id} to FAILED on cancel")
-                    # #1804: the second backend-shutdown terminal writer (the
-                    # first is task_execution_service's own CancelledError
-                    # handler). Both wrote the execution terminal and left the
-                    # paired activity open — and because the row is now `failed`,
-                    # startup recovery never revisits it, so nothing but the
-                    # 120-minute duration-fabricating backstop ever closed it.
-                    # No activity_id in scope here; the helper looks it up.
-                    if won:
-                        await activity_service.close_execution_activity(
-                            request.execution_id,
-                            TaskExecutionStatus.FAILED,
-                            error="Execution cancelled (backend shutdown)",
-                        )
-            except Exception as db_err:
-                logger.error(f"Failed to update execution status on cancel: {db_err}")
+        # The second place a shutdown cancellation lands (the first is
+        # execute_task's own handler), for a cancel that arrives outside that
+        # function's try. One rule for both (#4408): a turn the agent already
+        # holds stays `running` for the result path; one that never reached the
+        # agent is closed now, with its activity (#767, #1804).
+        outcome = await settle_cancelled_dispatch(request.execution_id)
+        if outcome == "failed":
+            logger.info(f"Updated execution {request.execution_id} to FAILED on cancel")
         raise
 
     except SkillGateError as e:
@@ -736,7 +749,7 @@ async def _execute_task_internal_background(
                     TaskExecutionStatus.FAILED,
                     TaskExecutionStatus.CANCELLED,
                 ):
-                    db.update_execution_status(
+                    won = db.update_execution_status(
                         execution_id=request.execution_id,
                         status=TaskExecutionStatus.FAILED,
                         result=ExecutionResult(
@@ -744,6 +757,15 @@ async def _execute_task_internal_background(
                         ),
                     )
                     logger.info(f"Updated execution {request.execution_id} to FAILED")
+                    # #1804: this writer left its activity open. The cancel
+                    # handler's close used to sit in the same function, which is
+                    # all the per-function parity scan could see (#4408).
+                    if won:
+                        await activity_service.close_execution_activity(
+                            request.execution_id,
+                            TaskExecutionStatus.FAILED,
+                            error=error_msg,
+                        )
             except Exception as db_err:
                 logger.error(f"Failed to update execution status: {db_err}")
 
@@ -825,6 +847,18 @@ async def _run_validation_background(
         logger.error(f"Validation failed for execution {execution_id}: {e}")
 
 
+@router.post("/schedule-retry-dropped")
+async def schedule_retry_dropped(request: InternalScheduleRetryDroppedRequest):
+    """abilityai/trinity-enterprise#1391: the scheduler dropped a pending retry
+    (the schedule was turned off or removed, autonomy went off, a sync freeze).
+    The failed attempt was not mailed because a retry was coming; mail it now,
+    once per chain. Always 200: the notice is fire-and-forget for the scheduler."""
+    from services import schedule_result_email
+
+    mailed = await schedule_result_email.deliver(execution_id=request.execution_id, retry_dropped=True)
+    return {"mailed": bool(mailed)}
+
+
 # =============================================================================
 # Audit Logging Endpoint (SEC-001 Phase 3 — MCP server integration)
 # =============================================================================
@@ -893,11 +927,22 @@ async def mcp_external_access():
     env opt-in → default off); the MCP server caches this verdict and refuses
     off-box `/mcp` requests while it is off. Agents are on-box and never asked
     about. Behind the router-level `verify_internal_secret`.
+
+    `sign_in` lists the addresses a person may sign in at
+    (trinity-enterprise#1752): the MCP server points a caller it answers 401 to
+    the metadata of the address they came in on. `[]` is "not offered", `null`
+    is "cannot say", and the two are never the same answer.
     """
-    from services import settings_service
+    from services import mcp_sign_in_gate, settings_service
 
     enabled, source = settings_service.is_mcp_external_access_enabled()
-    return {"enabled": enabled, "source": source}
+    try:
+        sign_in = [{"host": a.host, "resource": a.resource, "metadata_url": a.metadata_url}
+                   for a in mcp_sign_in_gate.offer()]
+    except Exception:  # noqa: BLE001: external access itself is known, so it is still answered
+        logger.exception("[mcp-external-access] the sign-in offer could not be read")
+        sign_in = None
+    return {"enabled": enabled, "source": source, "sign_in": sign_in}
 
 
 # ---------------------------------------------------------------------------

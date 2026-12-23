@@ -537,6 +537,11 @@ def _browser_socket(monkeypatch, username):
     import services.ws_ticket_service as tickets
     from fastapi.testclient import TestClient
 
+    # #4871: the `/ws` handler imports `consume_ticket` by name, from `sys.modules`;
+    # pin the module patched here, so the handler reads it and not a stub another
+    # file left behind. This does not help where `main` itself is first imported
+    # under such a stub: only the planting file's own cleanup does.
+    monkeypatch.setitem(sys.modules, "services.ws_ticket_service", tickets)
     monkeypatch.setattr(tickets, "consume_ticket", lambda ticket, scope: {"sub": username, "scope": scope})
     monkeypatch.setattr(main.live_connections, "registry", lc.registry)
     return main, TestClient(main.app).websocket_connect("/ws?ticket=t-live")
@@ -574,6 +579,25 @@ def test_the_browser_socket_closes_with_its_code_and_unregisters_itself(registry
         assert main.stream_dispatcher.client_count() == held - 1
     assert registry.count() == 0
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+@pytest.mark.timeout(10)
+def test_the_browser_socket_reads_the_real_ticket_module_past_a_leftover_stub(registry, people, monkeypatch):
+    """#4871: the `/ws` handler imports `consume_ticket` by name, from
+    `sys.modules`. A stub another file left there made these tests fail with
+    an ImportError on some nights, so the helper pins the module it patches."""
+    import types
+
+    import main  # noqa: F401  imported before the stub, as on the failing nights
+    import services.ws_ticket_service  # noqa: F401  the real module, bound on the package
+
+    leftover = types.ModuleType("services.ws_ticket_service")
+    monkeypatch.setitem(sys.modules, "services.ws_ticket_service", leftover)
+
+    _, connect = _browser_socket(monkeypatch, ALICE)
+    with connect as ws:
+        _ping(ws)
+        assert registry.count() == 1
 
 
 @pytest.mark.timeout(10)

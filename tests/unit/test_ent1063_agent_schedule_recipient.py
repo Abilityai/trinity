@@ -171,7 +171,7 @@ class TestWebhookRoutes:
     def test_can_manage_webhook_says_what_the_routes_do(self, client, agent):
         db.grant_agent_capability(agent.name, "schedules.manage", agent.owner)
         theirs = owners_colleague_schedule(client, agent)
-        mine = call(client, agent, "POST", json=BODY).json()["id"]
+        mine = call(client, agent, "POST", json={**BODY, "name": "mine"}).json()["id"]  # #4892: unique names
         rows = {s["id"]: s["can_manage_webhook"] for s in call(client, agent, "GET").json()}
         assert rows[theirs] is False
         assert rows[mine] is True

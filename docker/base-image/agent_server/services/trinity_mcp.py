@@ -138,8 +138,9 @@ def _inject_gemini_mcp(trinity_mcp_url: str, trinity_mcp_api_key: str) -> bool:
             }
         }
 
-        # trinity-enterprise#986: the usage-statistics opt-out rides every write.
-        gemini_settings.apply_privacy_defaults(settings)
+        # trinity-enterprise#986, trinity-enterprise#1837: the platform's keys ride every write
+        # (usage statistics off, the CLI's own session cleanup off).
+        gemini_settings.apply_platform_defaults(settings)
 
         # Write settings back (atomic, owner-only: it carries the bearer token)
         gemini_settings.write_settings(settings_file, settings)

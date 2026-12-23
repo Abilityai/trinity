@@ -1,7 +1,7 @@
 # Feature: Agent Sharing
 
 ## Overview
-Collaboration feature enabling agent owners to share agents with team members via email. Supports three access levels: Owner (full control), Shared (limited access), and Admin (full control over all agents). The Channels tab now includes Team Sharing, Channel Access Policy, Pending Access Requests, Slack/Telegram channel bindings, and Public Links in a unified interface.
+Collaboration feature enabling agent owners to share agents with team members via email. Supports three access levels: Owner (full control), Shared (limited access), and Admin (full control over all agents). The Settings › Channels now includes Team Sharing, Channel Access Policy, Pending Access Requests, Slack/Telegram channel bindings, and Public Links in a unified interface.
 
 > **Cross-channel allow-list (Issue #311)**: As of 2026-04-12, `agent_sharing` is the **unified cross-channel allow-list**, not a web-only construct. The same email shared on this page admits that user across Telegram, Slack, and web public links whenever the agent's access policy requires a verified email. See [unified-channel-access-control.md](unified-channel-access-control.md) for the gate semantics and channel adapter details.
 
@@ -9,7 +9,7 @@ Collaboration feature enabling agent owners to share agents with team members vi
 As an agent owner, I want to share my agents with team members so that they can use the agents from any channel (web, Slack, Telegram) without having full ownership permissions.
 
 ## Entry Points
-- **UI**: `src/frontend/src/views/AgentDetail.vue:429-432` - Channels tab (owners only, hidden for system agents)
+- **UI**: `src/frontend/src/views/AgentDetail.vue:429-432` - Settings › Channels (owners only, hidden for system agents)
 - **API**: `POST /api/agents/{name}/share` - Share agent
 - **API**: `DELETE /api/agents/{name}/share/{email}` - Remove share
 - **API**: `GET /api/agents/{name}/shares` - List shares
@@ -131,7 +131,7 @@ async getAgentShares(name) {
 
 ### Tab Visibility (`src/frontend/src/views/AgentDetail.vue:506-509`)
 
-The Channels tab is only shown to users who can share and hidden for system agents:
+The Settings › Channels is only shown to users who can share and hidden for system agents:
 ```javascript
 if (agent.value?.can_share && !isSystem) {
   tabs.push({ id: 'sharing', label: 'Sharing' })
@@ -208,7 +208,7 @@ async def share_agent_endpoint(
     if manager:
         await manager.broadcast(json.dumps({
             "event": "agent_shared",
-            "data": {"name": agent_name, "shared_with": share_request.email}
+            "data": {"name": agent_name}
         }))
 
     return share
@@ -234,7 +234,7 @@ async def unshare_agent_endpoint(
     if manager:
         await manager.broadcast(json.dumps({
             "event": "agent_unshared",
-            "data": {"name": agent_name, "removed_user": email}
+            "data": {"name": agent_name}
         }))
 
     return {"message": f"Sharing removed for {email}"}
@@ -391,8 +391,10 @@ def delete_agent_ownership(self, agent_name: str) -> bool:
 ### WebSocket Broadcasts
 | Event | Payload |
 |-------|---------|
-| `agent_shared` | `{name, shared_with}` |
-| `agent_unshared` | `{name, removed_user}` |
+| `agent_shared` | `{name}` |
+| `agent_unshared` | `{name}` |
+
+The events name the agent only (trinity-enterprise#1856): every `/ws` client that may see the agent receives them, and who it is shared with is read from `GET /api/agents/{name}/shares`, which only the owner may call.
 
 ### Suggesting people when adding one (trinity-enterprise#450)
 

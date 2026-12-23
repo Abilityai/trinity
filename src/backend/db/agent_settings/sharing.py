@@ -5,13 +5,16 @@ Handles share/unshare agents by email, share lookups, and permission checks.
 """
 
 from datetime import datetime
-from typing import Optional, List
+from typing import Optional, List, Tuple
 
 from sqlalchemy import select, insert, update, delete, and_, func
 from sqlalchemy.exc import IntegrityError
 
 from ..engine import get_engine
-from ..tables import agent_sharing, access_requests, users
+from ..tables import (
+    agent_sharing, access_requests, users,
+    agent_ownership, agent_permissions, agent_peer_skill_grants,
+)
 from db_models import AgentShare
 from utils import request_memo
 from utils.helpers import utc_now_iso
@@ -119,21 +122,72 @@ class SharingMixin:
             return None
 
     def unshare_agent(self, agent_name: str, owner_username: str, share_with_email: str) -> bool:
-        """Remove sharing access for an email."""
+        """Remove sharing access for an email (and the edges that rested on it,
+        see `unshare_agent_withdrawing_edges`)."""
+        removed, _ = self.unshare_agent_withdrawing_edges(agent_name, owner_username, share_with_email)
+        return removed
+
+    def unshare_agent_withdrawing_edges(
+        self, agent_name: str, owner_username: str, share_with_email: str
+    ) -> Tuple[bool, List[str]]:
+        """Remove sharing access for an email; return ``(removed, withdrawn)``.
+
+        In the same transaction, every permission edge ``X -> agent_name`` whose
+        source X is owned by the account behind the email is deleted, with its
+        per-skill grants (core-agent.md §9.3 FR-3): those edges were granted on
+        the strength of this share. An account that can still open the agent
+        without it (an admin, or its owner) keeps them. Soft-deleted agents of
+        the account are included, so a recovered agent does not bring one back.
+        ``withdrawn`` is the sorted list of source agents whose edge went.
+        """
         # Validate permission
         if not self.can_user_share_agent(owner_username, agent_name):
-            return False
+            return False, []
+
+        email = share_with_email.lower()
+        person = self._user_ops.get_user_by_email(email)
+        owner = self.get_agent_owner(agent_name)
+        keeps_edges = (
+            person is None
+            or person.get("role") == "admin"
+            or bool(owner and owner.get("owner_username") == person.get("username"))
+        )
 
         with get_engine().begin() as conn:
             result = conn.execute(
                 delete(agent_sharing).where(
                     and_(
                         agent_sharing.c.agent_name == agent_name,
-                        agent_sharing.c.shared_with_email == share_with_email.lower(),
+                        agent_sharing.c.shared_with_email == email,
                     )
                 )
             )
-            return result.rowcount > 0
+            if result.rowcount == 0:
+                return False, []
+            if keeps_edges:
+                return True, []
+
+            owned = select(agent_ownership.c.agent_name).where(
+                agent_ownership.c.owner_id == person["id"])
+            withdrawn = sorted(
+                row["source_agent"] for row in conn.execute(
+                    select(agent_permissions.c.source_agent).where(and_(
+                        agent_permissions.c.target_agent == agent_name,
+                        agent_permissions.c.source_agent.in_(owned),
+                    ))
+                ).mappings()
+            )
+            if withdrawn:
+                conn.execute(delete(agent_permissions).where(and_(
+                    agent_permissions.c.target_agent == agent_name,
+                    agent_permissions.c.source_agent.in_(withdrawn),
+                )))
+                # ent#662: a per-skill grant rides on its edge — it goes with it.
+                conn.execute(delete(agent_peer_skill_grants).where(and_(
+                    agent_peer_skill_grants.c.target_agent == agent_name,
+                    agent_peer_skill_grants.c.caller_agent.in_(withdrawn),
+                )))
+            return True, withdrawn
 
     def get_agent_shares(self, agent_name: str) -> List[AgentShare]:
         """Get all emails an agent is shared with."""
@@ -330,6 +384,24 @@ class SharingMixin:
         user = self._user_ops.get_user_by_username(owner["owner_username"])
         email = ((user or {}).get("email") or "").strip().lower()
         return email or None
+
+    def share_pairs(self, agent_names, emails) -> set:
+        """Which `(agent_name, email)` pairs among `agent_names` × `emails` are
+        shares, in ONE query (trinity-enterprise#1623: a fleet schedule read
+        says whether each creator can still open each agent). Emails are
+        matched lowercased, as every share is stored."""
+        names = [n for n in dict.fromkeys(agent_names or []) if isinstance(n, str) and n]
+        addresses = [e.lower() for e in dict.fromkeys(emails or []) if isinstance(e, str) and e]
+        if not names or not addresses:
+            return set()
+        stmt = select(agent_sharing.c.agent_name, agent_sharing.c.shared_with_email).where(
+            and_(
+                agent_sharing.c.agent_name.in_(names),
+                agent_sharing.c.shared_with_email.in_(addresses),
+            )
+        )
+        with get_engine().connect() as conn:
+            return {(row[0], row[1]) for row in conn.execute(stmt)}
 
     def can_user_share_agent(self, username: str, agent_name: str) -> bool:
         """Check if a user can share an agent (only owner or admin)."""

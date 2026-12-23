@@ -175,7 +175,7 @@
   | Chain where any hop exits the root | each exiting link is itself a member → refused individually (unchanged, now chain-pinned) |
   | In-root symlink, target present | **preserved as a symlink end to end** (extract → `/data/deployed-templates` → prepop tar → workspace volume) via `copytree(symlinks=True)`; counted in `symlinks_deployed` |
   | Dangling in-root symlink | **preserved + named warning** (`dangling symlink preserved: {path} -> {target}`); a pruned *target* still listed in the manifest is refused as `missing` (the pruning signal at the right layer). Rationale: links to runtime-created dirs (`content/`, `data/`) are legitimate |
-  | Hardlink | contained-or-refused (unchanged); manifest treats as a regular file |
+  | Hardlink | **refused**: 400 `INVALID_ARCHIVE` naming path + link name, before extraction, wherever the link name points. A link name is read before anything is on disk, and the checks on the finished tree run after extraction has created the link and treat a hard link as an ordinary file, so the member type is refused up front |
 
 - **Layering rule (load-bearing)**: *security validation* (containment, link targets, member types — `_validate_tar_member` over `tar.getmembers()`) runs strictly **before any extraction**, exactly as before; *drift verification* (manifest matching) runs post-extract. Moving containment checks post-extract would reopen the tar-slip class. `extractall` is pinned to `filter='tar'` (Py3.14 flips the unpinned default to `'data'`, changing symlink/metadata semantics under us; `'tar'` is behavior-stable, strips setuid/setgid/sticky as defense-in-depth, and leaves `_validate_tar_member` the single authoritative link barrier).
 - **Caps** (every rejection carries `observed` + `limit`): `MAX_ARCHIVE_SIZE` 50 MB compressed (unchanged — 50 MB decoded ≈ 67 MB base64 JSON body; raising it without a real byte channel is FU-1's call), `MAX_FILES` 10000 (was 1000 — a Cornelius-class KB agent exceeds 1000 members; byte caps are the true resource bound), **new** `MAX_EXTRACTED_SIZE` 500 MB summed from member headers pre-extraction (400 `ARCHIVE_EXTRACTED_TOO_LARGE`; closes the gzip-bomb hole), manifest read cap 5 MB. macOS AppleDouble `._*` members are skipped with a warning (and `COPYFILE_DISABLE=1` documented in the tool description) so they neither pollute the workspace nor false-drift the manifest.
@@ -791,12 +791,13 @@
     with the operator's JWT.
   - The public link gets `POST /api/public/executions/{token}/{id}/terminate` —
     the token is the credential, exactly as for the `status` and `stream` routes
-    it sits beside, and scoping is per LINK because a public link has no
-    per-visitor identity to check against. Anyone holding the link can already
-    watch a turn's stream — but reading is passive and cancelling destroys work, so
-    that is NOT the same authority (review finding). The route additionally
-    requires `triggered_by == "public"`, so a link-holder cannot reach a
-    scheduled run, an operator's chat, or a Workspace turn on the same agent.
+    it sits beside, and all three share one set of requirements
+    (`_visitor_execution`, trinity-enterprise#1436). Only a turn a public link
+    started (`triggered_by == "public"`, no `source_channel`), so a link-holder
+    cannot reach a scheduled run, an operator's chat, or a Workspace turn on the
+    same agent. On a link whose agent requires an email, the visitor's session
+    and only the visitor's own turn; an open link has no per-visitor identity to
+    check against, so there the scope is the link.
   - The Workspace gets `POST /api/enterprise/client-portal/agents/{name}/executions/{id}/terminate`
     behind the **same three gates as its stream route**, using the same
     `execution_belongs_to_caller` function rather than a second copy of the
@@ -2101,6 +2102,33 @@ bounding the table. OSS-core (Workspace rule above). Flow:
   execution row by `services/memory_subject.resolve` — the agent never names
   the person; the agent scope is an explicit trigger allowlist, and anonymous
   public, group-channel, voice, paid, room and judge runs are skipped.
+- **Who uses the agent scope**: only a turn that may set up standing work
+  (`turn_tier_service.restricts_standing_work` is false: owner tier and not a
+  seat — the owner, an admin, a schedule the owner created, a same-owner
+  agent-to-agent call, a delegated call). Every other turn uses the scope of
+  the person it is rated as (a shared person's Chat-tab or MCP turn, a run of a
+  schedule they created), or no memory at all when it names no one or its
+  signals disagree (the stamped address and the rating name different people,
+  as in a run of a colleague's schedule addressed to someone else, or the
+  rating fails). One rule decides writing and reading: capture and
+  reconcile, every recall into a turn's prompt (the channel router, the public
+  link, the Workspace, a seat run, a headless run), the live-turn check and the
+  agent's search door, so nothing such a turn says reaches the owner's turns
+  and nothing the owner's turns established reaches it. Claude Code's shared
+  auto-memory follows the same line, rated by the row itself (a Run now is
+  rated as the person who pressed it). A row the agent's own key
+  started directly (a self-task, a fan-out, a call into another agent) that is
+  rated as the owner's own uses neither when a turn that holds the shell but
+  may not set up standing work ran on the key's agent during the row's run
+  (a visitor's turn with `visitor_shell` on, or a seated person's), also when
+  the row finishes after that turn has ended; on a default agent the owner's
+  turns and the work they set up keep the agent scope at all times, and a
+  reminder or loop the agent set up keeps it whenever it fires (a delegated call
+  keeps the callee's agent scope). The owner's own channel DM uses the agent scope only
+  when its door matched the owner: a Telegram or WhatsApp DM while the chat
+  link's `/login` is under 30 days old (after that, no retrieval memory until
+  the owner sends `/login` again); a Slack DM never. A run the owner addresses
+  to a person recalls that person's own memory (by design).
 - **Capture**: one seam — `event_dispatch_service.spawn_task_terminal_event`
   (every CAS-won terminal). Credentials are redacted before extraction and
   before storage; every fact passes `user_memory_guard.prepare_summary`.
@@ -2202,7 +2230,7 @@ bounding the table. OSS-core (Workspace rule above). Flow:
   |---|---|---|
   | Delegated call (`/chat`, `/task`, `/fan-out`, session turn by an agent key) | `1 + MAX(running caller)` | a genuine hop |
   | **Wake when a delegated run ends** (`caller_wake`) | `max(callee − 1, MAX(running caller), 0)`, NULL counted as 0 | it continues the delegator's own work, so it stands where the delegator stood when it delegated — never one hop more. The callee row was stamped `1 + MAX(running caller)`, so `callee − 1` is that standing; the live MAX keeps a wake from standing below a deeper turn still running. A wake is at most `max − 1` unless a turn of the delegator that is still running stands deeper; it can make one hop whenever the delegator's own turns allow one |
-  | Wake on an answered or ended ask (`operator_response`, `operator_ending`) | root (NULL) | a person acted |
+  | Wake on an answered or ended ask (`operator_response`, `operator_ending`), or the run an owner's approval starts (`approved_action`, trinity-enterprise#1437) | root (NULL) | a person acted |
   | Reminder | root (NULL) | the setter's standing is not persisted yet (#3116) |
   | Turn a person starts (chat, Workspace, channel) | root (NULL) | non-agent principal |
   | Loop iteration, manual schedule trigger | the depth computed at start | see "New roots" below |
@@ -2212,7 +2240,19 @@ bounding the table. OSS-core (Workspace rule above). Flow:
 - **Wake budget (#4357)**: depth no longer bounds how many wakes follow one another, so a per-pair hourly budget does. Ops setting `caller_wake_max_per_hour` (**default 120**, validated 0–10000, `0` or less = unlimited; resolved `system_settings` row → env `CALLER_WAKE_MAX_PER_HOUR` → default) caps the wakes one callee's ended runs may send one delegator per one-hour window (Redis `INCR` + `EXPIRE NX`, key `trinity:wake_fires:{callee}:{caller}`, the event-budget shape below). Only a wake about to be dispatched spends a unit; an ending folded into or parked behind a running wake spends nothing. A wake past the budget is skipped and audited `skipped_budget`, the delegator gets one notification per window, and the ending stays readable through `get_execution_result`. Fails open when Redis is unavailable. The budget is per pair, so it does not bound a chain spread across many callees; the caller's hold below bounds a sweep.
 - **One wake per caller at a time; collisions are parked, never dropped (#4536, #4733)**: every wake, a first ending's and a parked one's, claims the caller's one hold (`caller_wake:{caller}:running`, an idempotency claim). It replaced the 15-second window key (`caller_wake:{caller}:{bucket}`), which a wake outlived: an ending in a later window started a second wake beside the running one (#4733). The caller is held while a `caller_wake` row of it is `queued`, `running` or `pending_retry`, or while a claim is younger than 120 s (the gap before that row exists). An older claim with no live row is reclaimed by its owner token, so a clean backend stop, which cancels the holder and writes the wake row FAILED with no terminal fan-out, does not hold the caller. The holder releases the hold when its dispatch returns; the wake row's own terminal releases it too, but only a claim taken at or before that row's admission (`queued_at`, else `started_at`), never a later wake's. An ending that ended at or before the running wake's claim, and reached the hook within 15 s of ending, folds into that wake (its `list_recent_executions` shows it), so a cleanup sweep is one wake; a late write back-dated before the claim does not fold. Any other ending while the caller is held is parked in Redis (`trinity:wake_missed:{caller}`, latest wins, 24 h TTL, audited `parked` once per ending) and delivered once when that wake ends, from the wake row's own terminal and from the holder after it returns or raises. A finished wake holds nothing, so the next ending wakes at once. A holder cancelled by a backend stop, or closed with its loop, leaves the marker. Bound: one running wake plus one pending per caller. Redis trouble on the park does not raise and is audited `skipped_window`.
 - **At capacity the wake is parked, not a failed row (#4733)**: before the wake row exists the caller's slot meter is read. Full, with one of the caller's runs `running`, means admission would refuse, so the ending is parked (`parked`, `reason: "at_capacity"`) and delivered when any run of the caller ends: every terminal fan-out reaches the hook (a person's run and a platform turn included) and drains the marker while no wake of the caller is live, and a push `/chat`, which writes its terminal without the fan-out, drains it where its slot is released. A full meter with no running run is a slot no run holds (expired, or leaked until it is reclaimed), so it dispatches and admission decides; a pull pilot queues its wake and is not checked; an unreadable meter dispatches. A refusal that races the check leaves one FAILED `caller_wake` row, and its ending is parked too, except on a pilot, where a refusal is a full backlog that would repeat.
-- **Residuals (#4733)**: an ending parked when no wake or run of the caller is left to end (a backend stop inside the 120 s grace, then nothing) is delivered by the caller's next run end or next ending, or not at all if none comes within 24 h. The marker keeps only the latest ending; the others are in `list_recent_executions`, which is narrowed while a shared person's or a visitor's turn runs (#4173). A wake can still run beside the turn that delegated it, and an answer wake (`operator_response`) beside a caller wake. A claim that fails on a DB error, or a stale hold that cannot be reclaimed, dispatches without the hold (fail-open; parking there would loop, since the next read calls the caller free); an unreadable wake-row read holds the caller instead, and the ending waits. While the caller is at capacity every ending is parked and audited on its own (one `parked` row each, as behind a running wake), so a sweep then writes one audit row per ending. An ending folded into a claim that then dispatches nothing (a budget cap, a dispatch error) is not woken. A wake for a waited, synchronous call is #4538.
+- **Every slot release delivers a parked wake (#4538)**: the terminal fan-out is not every release. A terminate (of a running turn, and of a turn parked in the backend's agent-call queue) writes CANCELLED without it, a cleanup release has none, and a run's own terminal reaches the hook **before** its `finally` releases the slot. So the slot-release callback `CapacityManager` registers on `SlotService` (fired only when a slot was really removed) drains the caller's parked wake after the backlog drain, each with its own guard: a wake drain that raises costs neither the release nor the backlog drain. The two removals that fire no callback drain it too: the cleanup sweep's stale-slot reclaim (`reclaim_stale`) and `force_release`. The marker is taken only when the meter shows a free slot, because the callback also fires for a release that frees nothing net (the backlog's sentinel swap). A slot that only expires, with no reclaim, drains nothing: that ending waits for the caller's next run end or slot release, or 24 h. A wake refused with no run of the caller left running (the terminal-before-release window) is parked again instead of ending as a FAILED row, and its slot release delivers it. After any capacity park the ending is dispatched again only when the meter was read and shows a free slot (`_slot_freed`); the first dispatch still fails open on an unreadable meter, but re-dispatching on one looped refused wakes until the hourly budget ran out. A delivery (the task the drain spawns) cancelled before it holds the caller puts its marker back with `SET NX`, so a newer parked ending wins; one dropped with its loop without being cancelled is lost and stays in `list_recent_executions`.
+- **Residuals (#4733)**: an ending parked when no wake or run of the caller is left to end (a backend stop inside the 120 s grace, then nothing) is delivered by the caller's next run end or next ending, or not at all if none comes within 24 h. The marker keeps only the latest ending; the others are in `list_recent_executions`, which is narrowed while a shared person's or a visitor's turn runs (#4173). A wake can still run beside the turn that delegated it, and an answer wake (`operator_response`) beside a caller wake. A claim that fails on a DB error, or a stale hold that cannot be reclaimed, dispatches without the hold (fail-open; parking there would loop, since the next read calls the caller free); an unreadable wake-row read holds the caller instead, and the ending waits. While the caller is at capacity every ending is parked and audited on its own (one `parked` row each, as behind a running wake), so a sweep then writes one audit row per ending. An ending folded into a claim that then dispatches nothing (a budget cap, a dispatch error) is not woken.
+- **A caller that waits is not woken (#4538)**: the wake exists for a caller that got a receipt. Two facts about one call stand it down, both recorded when the callee row is created and read at its terminal ("call terms": an `idempotency_keys` row, scope `agent:{callee}`, key `caller_wake:terms:{execution_id}`, snapshot `{declined, wait_until}`; no column, no migration).
+  - **Declined per call.** `wake: false` on `POST /api/agents/{name}/task` and `/chat` (MCP: the `wake` parameter of `chat_with_agent` and of every `chat_with_<slug>` tool) starts no caller wake when that run ends, sync or async. Only `false` acts: `true` or absent keep the default, so a call can never force a wake the owner switched off. The dispatch receipt answers `wake_on_ending: {"effective": false, "source": "call"}`, which the MCP server prints as `wake: "none"`, `wake_reason: "caller_declined"`. The caller reads the result itself with `get_execution_result`.
+  - **Answered inline.** A sync caller declares how long it waits (`caller_wait_ms`, 1–86,400,000; the MCP server sends its own ceiling, `MCP_CHAT_TIMEOUT_MS`, on every sync `/task` and `/chat` call). The deadline is stamped when the dispatch enters the service. A run that ends at least 10 s before it (`INLINE_MARGIN_SECONDS`) was answered inline and wakes nobody; one that ends later did not reach the caller, and its wake stands. The margin has to cover the sync waiter's 5 s database poll (how a waiting handler learns of a terminal written by another worker), the handler's work after the terminal and the way back; a test pins it at the poll plus 5 s or more. When the backend itself stops waiting first (the sync long-poll's and the pulled `/chat`'s `queued_timeout` receipt) it moves the deadline to that instant before it re-reads the row, so a terminal in between is at worst a wake beside an inline answer, never a lost wake.
+  - **Only positive evidence stands a wake down.** A call that declares neither field wakes as before, so a plain REST sync caller keeps its wake until it sends `wake: false` or `caller_wait_ms`. Terms that are missing, unreadable, half-written or carry a deadline that does not parse also wake.
+  - **Where it sits.** After the policy read and before the caller's hold, the park and the slot check: a declined ending is never parked and delivered later, and it still drains a wake parked for a free slot of the callee. Audited as `caller_wake_dispatch` with `status: "skipped_declined"` and `reason: "caller_declined" | "answered_inline"` (plus `wait_until` and the instant it was read), one row in place of the wake's own; a declined dispatch also carries `wake: "declined"` in its collaboration activity. `wake` is not part of the MCP idempotency key (a delivery option, the #3296 rule), so a re-send that only changes it replays the first call and its receipt.
+  - **Limits.** A run that ends inside the 10 s margin can produce both the inline answer and a wake. "Answered inline" is read from timing, not from delivery: when the caller's turn is terminated, or the MCP server or the backend restarts, while a sync call is held open and the run ends inside the wait, there is no reply and no wake (the result stays readable with `get_execution_result`). A caller subscribed to the callee's `agent.task.*` events still gets that turn. The answer wake (`operator_response`) is untouched. Loop iterations, `trigger_agent_schedule` and the approved run of a gated request take no opt-out and wake as before. The terms live 24 h, so a declined run that waits longer in a queue wakes. A terms write that fails wakes (fail-open). The MCP server's own `queued_timeout` receipt carries no wake field. `MCP_CHAT_TIMEOUT_MS` raised above the calling client's own gateway timeout makes "answered inline" false for a run ending in the gap.
+- **A turn with no return path is not woken (#4818)**: a wake's reply reaches a person only through an agent chat thread (#4537), and a delegated run reports back itself only into the Workspace, Slack and Telegram. Nothing reaches a public-link visitor, a paid (x402) caller or an outside A2A caller after their turn ends, so a wake for a delegation from such a turn wrote its reply where nobody reads it, while the receipt promised it (`on_ending`).
+  - **Which turns.** The turn the call came from — the link the callee row records (`continues_execution_id`, already the root of a continuation chain, so a wake or an answered ask of a visitor's turn counts as the visitor's) — is the caller's own and has the trigger `public`, `paid` or `a2a`. A `public` turn stamped `source_channel` `portal` (the Workspace, whose delegated runs report into the person's thread) keeps its wake; Slack, Telegram and room turns have their own triggers and keep theirs. The Workspace's feedback-filing turn (`public`, no channel, nobody reads its output) counts as no return path. A call without the turn header (`X-Trinity-Execution-Id`) records no link and keeps the old receipt.
+  - **What the caller is told.** The `accepted` and `queued` receipts for such a call, and the snapshots a replay answers with, carry `wake_on_ending: {"effective": false, "source": "conversation"}`, which the MCP server prints as `wake: "none"`, `wake_reason: "no_return_path"`. The sync long-poll's and the pulled `/chat`'s `queued_timeout` receipts are stored with the verdict, but the caller's first answer there is the 504 (or a `queued_timeout` receipt the MCP server writes itself, which carries no wake verdict and so promises nothing); the verdict reaches the caller when a replay of the same call answers with the stored receipt. Answered after the caller's own `wake: false` (which still reads `caller_declined`) and before the owner's switch: with the switch off the agent is still told to read the result in its turn, not to set a reminder whose turn cannot reach the visitor either. The delegation contract keys the rule on the receipt: `set_reminder` to finish later, but never on `no_return_path`: read the result before the turn ends instead. It is not keyed on the Public Link Access Mode header, because Slack, Telegram and WhatsApp DM turns start with that header too, and Slack and Telegram report a delegated run back into the channel.
+  - **The wake.** The verdict is read once per dispatch and kept in the call terms (`{..., "no_return_path": true}`); the ending is audited `caller_wake_dispatch` with `status: "skipped_no_return_path"`, `reason: "no_return_path"` (apart from `skipped_declined`, which counts a caller's own choice), at the same place as a decline: after the policy read, before the hold.
+  - **Limits (best-effort, one direction).** A terms write that fails, terms purged after 24 h, unreadable terms and a link that cannot be read all wake as before: the receipt can say `none` while the ending still runs a wake whose reply reaches nobody (the old behaviour), and it can never say `on_ending` for a wake that is stood down. A delegated run that outlives the visitor's turn (900 s on a public link) is not delivered to the visitor. The approved run of a gated request dispatches outside this seam and keeps its wake.
 - **Named residuals** (the guarantee holds for a call made with an agent-scoped credential while the calling agent has a running execution): **(a)** a non-agent credential held by an agent (a hand-pasted user-scoped key, detected by #1854) resolves to the human owner and counts as a root; **(b)** agent-key calls with no running row (a web-terminal session, a spawned background process, an orphan after its row went terminal) count as depth 1, or max+1 over any other running rows. An exact parent link needs a platform-injected execution id (#2392).
 - **New roots closed (#2973)**: four agent-initiated paths inherit the caller's depth instead of starting at 0, each refused at the max with the same 403 contract (mapped by an app-level exception handler, `error_handlers.inter_agent_depth_exceeded`):
   - **Loops** — `POST /api/agents/{name}/loops` computes the depth at start and persists it on `agent_loops.chain_depth`; every iteration row carries it, because later iterations run after the starter's turn has ended.
@@ -2230,9 +2270,16 @@ bounding the table. OSS-core (Workspace rule above). Flow:
 - **Flow**: `docs/memory/feature-flows/agent-permissions.md`
 
 ### 9.3 Agent Shared Folders
-- **Status**: ✅ Implemented (2025-12-13)
+- **Status**: ✅ Implemented (2025-12-13; access follows authority 2026-12)
 - **Description**: File-based collaboration via shared Docker volumes
 - **Key Features**: Expose/consume toggles, permission-gated mounting
+- **FR-1 — A mount's mode follows the consumer owner's authority on the source.** A consumer mounts a source's `shared-out` only while it has the permission edge to the source, and only with the access its owner holds there now, read live from ownership and sharing (no stored copy): **read-write** when the consumer's owner may manage the source (its owner, or an admin), **read-only** when the owner can only open it (a share), and **no mount** when the owner cannot open it, or the consumer has no owner. Same-owner, admin-owned, spawned and system-manifest consumers keep read-write. The create path, the rebuild path and the start-time drift check read the one rule (`agent_service/helpers.consumed_shared_folders`), and the drift check compares each mount's mode as well as its presence, so a container built under an older rule is rebuilt at its next start.
+- **FR-2 — A visible mode.** `GET /api/agents/{name}/folders` reports, per consumed folder, `access_mode` (`rw` / `ro`: the mode the rule gives), `currently_mounted` (the folder is mounted in the running container, in any mode, as before this change) and `mode_differs` (it is mounted with the other mode until the next start); a missing mount, a mode that differs, or a `shared-in` mount the rule no longer gives counts as `restart_required`; `…/folders/available` and `…/folders/consumers` carry the mode too and leave out a consumer whose owner the rule gives no mount; `…/folders/consumers` still lists, as before, the agents that would mount the folder while Expose is off (the Folders panel asks for it only while exposing). The Folders panel shows no new label in this change. A write, folder creation or delete through the Files routes inside a folder the agent's container mounts read-only (or, for a delete, a folder that holds one) is refused with 409 and `detail.code = read_only_folder`, decided from the container's mounts before the agent is asked.
+- **FR-3 — Ending a share withdraws the edges that rested on it.** When a share on agent A is removed (the Sharing route, and revoking a client from the client roster), every permission edge `X → A` whose source X is owned by that account is deleted in the same transaction, with its per-skill grants, unless the account can still open A (it owns A or is an admin). The audit row names the withdrawn edges. Granting access again does not bring them back.
+- **FR-4 — A running consumer whose share has ended converges at its first idle moment.** When a share that a running consumer's shared-folder mount rested on has ended (the edge was withdrawn by FR-3 and the consumer's owner can no longer open the source), the platform rebuilds the consumer through the ordinary start path once no execution is running on it, however long that takes. The condition is read from the current state, not from how it came about: a consumer still running from before whose permission was granted without a share and removed later meets it too, and is rebuilt the same way. The full scan finds such a consumer from its container's mounts, also when consuming has been turned off since it started, and a source renamed since the mount was built is found under its new name. This is the only case in which the platform rebuilds a running agent for this rule: any other difference between a running container's mounts and the rule, including a container built before the rule existed, is applied at the agent's next start. What is pending is not stored; a leader-leased sweep reads it again from the containers and the database on every pass, so it survives a backend restart and is never dropped after a time limit. The sweep rebuilds at most one agent per pass, and one agent from one worker only; never an agent a person is stopping, deleting or renaming at that moment (those actions hold the sweep off from before they read the container until it is stopped or removed, and first wait for a rebuild already under way; the hold ends with the action, and its 5-minute time limit only clears the hold of a request that never finished); never an agent that is no longer running (it neither builds a removed container nor starts a stopped one); records a rebuild only when the mount is gone afterwards; and tries an agent at most three times, then leaves it for its next start. **When**: an idle consumer named by the share-ending route is looked at within about 5 s and its rebuild takes as long as a stop and a start (about 15–20 s in a real run, most of it the container's stop timeout); one found by the full scan (every 60 s), a busy one (after its execution ends), one a person is acting on (after that action), one queued behind another rebuild (one per 5 s pass), one whose rebuild failed (10 minutes later) or one met while Redis is unavailable (after it returns) is rebuilt later. A stopped consumer converges at its next start. An ephemeral agent (no workspace volume) and the system agent are never rebuilt this way.
+- **What a rebuild costs the consumer's owner**: the container is replaced, so the agent does not answer for tens of seconds; an open terminal stops answering without a message (the web terminal closes when its keepalive gives up, about 100 s later; an SSH client when its own keepalive does), and any process the agent left running ends; anything written outside the agent's volumes (packages installed while it ran, `/tmp`) is lost. The workspace, credentials and session files are kept. Like any start, it also applies every other configuration change waiting for a restart, which can move the agent to a newer base image or give it a new MCP key.
+- **Stated limits**: (1) an agent running when this version is installed keeps the mounts it was built with until its next start, unless a share they rest on has ended and its edge is gone. A Docker daemon or host restart brings the same container back and is not a start in this sense. An admin closes the window by restarting each agent whose Folders view reports `restart_required`. (2) A consumer that is never idle keeps its mount for as long as it is busy (read-only, unless it was built before the rule). (3) An authority that ends another way (an ownership transfer, a demotion, an email change) is applied at the consumer's next start. (4) Execution admission does not wait for the rebuild, so an execution admitted in the seconds a rebuild takes is interrupted. (5) A start or restart (a person's, or the platform's own for a subscription change) does not hold the sweep off; one that meets a rebuild ends with the agent running, which is what it asked for. (6) A stop, delete or rename waits at most two minutes for a rebuild under way; if the rebuild takes longer it goes ahead, and the sweep then leaves the rebuilt agent stopped. (7) A backend shutdown in the middle of a rebuild can leave the agent without a container until its next start, as for any rebuild a shutdown interrupts. (8) While Redis is unavailable nothing is rebuilt. If Redis stops answering during a rebuild and still cannot say, 30 s after the start, whether a person began a stop, delete or rename meanwhile, the rebuilt agent is left stopped (audited) until someone starts it. (9) A share that ended before this version was installed did not withdraw its edges: they remain until removed, and a running consumer keeps its mount until its next start. Removing that permission (`DELETE /api/agents/{consumer}/permissions/{source}`, by an admin or the consumer's owner) makes it an ended share: a running consumer is then rebuilt without the folder at its first idle moment, after the next full scan. (10) The withdrawal covers the permissions that exist when the share is removed; one whose creation is under way at that moment is not part of it, and is removed as in (9). (11) The sweep's own reads run off the event loop; the rebuild is the ordinary start path, which makes the same blocking reads as any start.
+- **Stated limit**: write access is decided by the consumer's owner. Anyone that owner lets work inside the consumer works with the consumer's mounts as they are.
 - **Flow**: `docs/memory/feature-flows/agent-shared-folders.md`
 
 ### 9.4 Collaboration Dashboard
@@ -2301,6 +2348,7 @@ bounding the table. OSS-core (Workspace rule above). Flow:
 - **Key Features**: zones with live rollups (count/running, viewer-scoped) + per-tile dept ribbons (stable hash → 8 themed palette slots); bottom connect port (drag from manager onto report; live "X will report to Y" pill; undo toast); click-line removal with undo; hover chain/line highlighting; drop-into-zone reassigns dept (re-validated at drop, undo toast); zone-header block move with per-tile target sockets and invalid-spring-back; "Group by dept" dense arrange + zone-aware Tidy (`tidyByDept`); zone-aware newcomer placement; "New department" affordance (named validation + click-to-assign mode); Zones/Lines toggles persisted per user (server-side via `user_ui_preferences` key `grid_org` since trinity-enterprise#413 — §9.8 Persistence).
 - **Bootstrap fallback**: while NO agent carries a `dept-*` tag, an agent's first plain tag counts as its department (day-one zones on tag-organized fleets) — those zones are READ-ONLY (never drop-assigned) and the fallback switches off fleet-wide at the first explicit `dept-*`.
 - **Guardrails / integrity**: org namespaces are **human-only at both writers** — the tags router rejects agent-principal writes to `dept-*`/`reports-to-*` (mirrors the #1578 reserved event namespace) and the system-manifest validator rejects org-prefixed manifest tags; tag edits broadcast a **thin** `agent_tags_changed` trigger (`{type, agent_name}` only — `/ws` is SCOPE_ALL/unfiltered, so tag values on the wire would leak the org chart cross-tenant; listeners refetch per-agent) so all browsers converge; `GET /api/tags` hides org prefixes from non-admins; dept assignment is an atomic set-list PUT; agent **rename** rewrites `reports-to-<old>` values fleet-wide inside the rename transaction (PK-collision-safe); hard **purge** deletes dangling `reports-to-<name>` values (soft-delete keeps them; render skips missing agents). Generic tag surfaces (Dashboard quick-tags, List-view chips (`AgentListPanel`), SystemViewEditor, network-store grouping) hide org namespaces via `isOrgTag`; the AgentDetail tag editor shows all.
+- **Org chart arrangement (trinity-enterprise#1453)**: a Grid nobody arranged whose roster has a department beside headquarters (a built system template) opens as a top-down tree read from `reports-to-*`: the Chief of Staff on top, the Company Brain straight under it, each report under its manager, siblings grouped by department so no department is split. Agents with no line stand in a row of their own under the tree, each department's apart from the others (a free column between) and under its own frame, so no department's frame reaches over an agent of another department or of none; the info tiles and the system agent a row below that. With no Chief of Staff, the agents that report to nobody present form the top row. A department of leaf reports may wrap into rows (its second-row lines run down the gap beside the column, never across a tile) when that is what reaches the 70% first-view bar; the fewest such bends win. **"Arrange as org chart"** (Grid header, beside Tidy up) applies the same chart to the current agents and saves it as the person's layout; it is never applied by itself over a saved layout. Measured with the `agency` template at 1440x900: 71.5% with the assistant closed, 59.5% open (nine cards cannot read at 70% open as a tree on the 384px lattice). OSS-core: a Grid feature, nothing gateway-specific.
 - **Spacing contract**: lattice gaps (GAP_X 40 / GAP_Y 50) absorb the zone frame chrome (22/10/34/10), so adjacent-row/column departments never collide and the arrange needs no spacer cells — pinned by a unit test.
 - **Out of scope (follow-ups)**: line routing around tiles; live re-anchor mid-drag; drag-out-of-zone to clear dept; touch port affordance; suggestions from `agent_permissions`/spawn provenance; behavioral consumers of reporting lines (escalation routing).
 - **Flow**: `docs/memory/feature-flows/dashboard-grid-view.md` (§ Org overlay)
@@ -2545,6 +2593,60 @@ issue if it's ever wanted. Also deferred: `data.json` caching/streaming.
   fork-to-own (trinity-enterprise#109). No DB migration (`system_settings` is free-form KV). The Brain Orb was
   already fully OSS (flag-gated, not entitlement-gated), so no de-gating was needed.
 - **Flow**: `docs/memory/feature-flows/cornelius-default-agent.md`
+
+## Core Agents on a Fresh Install — the Company Brain and a Chief of Staff (trinity-enterprise#1416)
+
+- **Status**: ✅ Implemented (2026-11-27)
+- **Description**: A fresh install seeds two agents of the person's own — the Company Brain (`cornelius`,
+  above) and a Chief of Staff (`corbin`, from the public template `github:Abilityai/corbin`) — and opens
+  on a Grid that shows them together. The three starter-fleet example agents are no longer deployed
+  unless `TRINITY_DEFAULT_SYSTEM_MANIFEST` names a manifest (`bundled`, or a path); their templates
+  stay in the Library.
+- **Key Features**:
+  - **Same seeder, second instance**: `cornelius_agent_service` is parametrised; `corbin` seeds under its
+    own flag and lock with the same tokenless, pull-only rules.
+  - **Fresh installs only**: the Chief of Staff verdict (`chief_of_staff_fresh`) is decided once, before
+    Cornelius runs, and is false on any install whose first seed finished under an earlier version — an
+    upgrade is never given a new agent. Persisting the verdict lets a failed fetch retry on a later boot
+    without the (by then seeded) Brain reading the install as established.
+  - **A miss never costs the Brain**: a failed create raises `system_seed:chief-of-staff-failed` (the
+    Cornelius-failure shape); the fixed name plus the create path's 409 keep the retry from duplicating.
+  - **Organized on creation only**: on a pass that created either agent, both get `dept-headquarters`,
+    Cornelius gets `reports-to-corbin`, and `corbin → cornelius` is permitted. A later boot never
+    re-applies these, so a person's own changes stand.
+  - **Memory caps**: the Brain keeps its template's 4g (one PDF intake over the seed library peaked at
+    3.19 GB on a dev instance, so 2g would kill it); the Chief of Staff is capped at 2g (~230 MB in use).
+    Passed to the create path; `crud._apply_memory_ceiling` caps a template's declaration and never raises
+    it. These are Docker `mem_limit` caps, not reservations.
+  - **Never examples**: first-run state carries `core_agents`; the frontend keeps them on the Grid and in
+    what the assistant is told, and the ent#1408 Connect-Claude card offers both.
+  - **Grid first load**: with nothing saved the layout is automatic and persists nothing — fleet tiles in
+    one row above the agents, the Chief of Staff with the Brain directly below in their group (one short
+    arrow between them), other agents next to them, the system agent one column apart — and it is placed
+    from the top-left with the whole board (every tile included) inside the canvas, clear of the canvas
+    controls, with the assistant open or closed, until the first pan/zoom, which saves
+    the board. Where one row of tiles cannot be framed at 70% or more (the assistant open beside the
+    Grid), the tiles go in two rows of two so the cards stay readable: 74% at 1440x900, 62% at 1280x800
+    (the most that size allows); with the assistant closed they stay in one row. A saved layout always wins. This arrangement is for **fresh installs only** (first-run
+    state `fresh_install`, read from the persisted verdict); a person with no saved layout on an existing
+    install keeps the old default placement. When the answer is not known (the read failed, or the
+    verdict is not recorded yet — the backend answers `null`, never `false`), the old placement is shown
+    without being saved and the read is retried; a layout is saved only once the answer is known or the
+    person moves a tile.
+  - **The pair stacks whenever it arrives**: the Grid's core order is the known seeded names (Chief of
+    Staff first), not only the core agents present when the first-run state was read — that read can
+    land while the seed pass is still creating them (live walk on 14bf38d).
+  - **The assistant's hello names both, whenever they arrive**: written from the same first-run read, it
+    is read again when the page sees a core agent that read did not list, and the hello is written
+    again (only while nobody has said anything yet), so it names the Chief of Staff and the Company
+    Brain and never counts a late core agent as the person's own.
+  - **Named by role**: each is created with its role as its display label — "Chief of Staff" and
+    "Company Brain" — so the Grid card reads the role with the slug under it. The label comes from the
+    seeder, not `template.yaml` (cornelius's template names itself "Cornelius"); the person can rename it.
+  - **Upgrades keep their examples**: an install seeded with the starter fleet before this change keeps
+    those agents as examples. The stored seed record holds the system name and a count, so the names are
+    derived from the bundled manifest when the recorded system is its system.
+- **Flow**: `docs/memory/feature-flows/cornelius-default-agent.md` → Chief of Staff
 
 ### 5.23 Workspace — agents at the centre: the pinned Main chat, Reset, and files onto the conversation (trinity-enterprise#523, trinity-enterprise#524)
 
@@ -3281,8 +3383,8 @@ to localStorage in the clear.
   `workspace_tier` are appended to `ModelEntry` (`services/model_catalog.py`,
   §47.2 in `public-access.md`), never a second hand-typed list — the drift the
   #2086 registry exists to prevent. Three entries carry it, one per tier, and
-  the id behind a tier moves with the lineup: today `claude-opus-5-5`
-  ("Most capable"), `claude-sonnet-5-5` ("Balanced — fast and smart"),
+  the id behind a tier moves with the lineup: today `claude-opus-5-6`
+  ("Most capable"), `claude-sonnet-5-6` ("Balanced — fast and smart"),
   `claude-haiku-5-5` ("Fastest"). Fable 5 is out (its `note` also reads
   "Most capable"; Opus-vs-Fable is an operator distinction), and every "Legacy"
   entry is out — a client-facing surface offering "Claude Opus 4.6 — Legacy" *is*
@@ -3629,7 +3731,19 @@ to localStorage in the clear.
   (the template's readiness claim, #511); the role file `<canon>/roles/<id>.yaml`
   where `<id>` is **the seat on record** — the seat this agent serves for the
   viewer (`assignment_provider.resolve_served_seat`: held → the viewer's own →
-  the primary's), never `x-role.role`. `seat_source` (holds / person / primary /
+  the primary's), never `x-role.role`. **A role declared under `x-role` is said, never
+  silently ignored:** when `template.yaml` names a role there, as a mapping
+  (`x-role: {role: <id>}`) or plain (`x-role: <id>`), the card carries
+  `template_role_unread` and one neutral line says the template declares a role,
+  the platform does not read it, and the seat on record is what counts. The plain
+  form shows a card too. Both are for a signed-in platform session only: a client on
+  a portal link gets neither the line nor a card for the plain form alone (it can do
+  nothing about `template.yaml`). When the role comes from the viewer's own seat and
+  the agent works for nobody seated in it (`seat_source = person` with the `no_seat`
+  finding, #3661), the card says that seat owns no objective for the agent, not that
+  nobody holds a seat. `role_id_invalid` is about the seat on record (the id is
+  not a valid role id), and its sentence says so: it never points at `template.yaml`.
+  `seat_source` (holds / person / primary /
   none) is rendered as words, never a person. No seat → `role.error = no_seat`
   with the supported objectives still listed. **Your relationship** is the
   viewer's assignment kind (`kinds_for` on the provider; primary / approver /
@@ -3642,7 +3756,7 @@ to localStorage in the clear.
   `lifecycle-observability.md`), called in process with the template and the agent
   client the card already holds (trinity-enterprise#676). Nothing is cached or
   copied platform-side. Every read is fail-soft and **named**: no seat, no canon
-  and no `x-role` → no card at all (the panel is unchanged, AC 5); a role file that cannot be read or
+  and no `x-role` (neither form) → no card at all (the panel is unchanged, AC 5); a role file that cannot be read or
   parsed → the card says so (`role.error`), never an empty role; a stopped agent
   → "the agent is stopped; the card reads its files when it runs"; objectives
   that could not be read → one line saying so (`objectives_error`), never an
@@ -3712,8 +3826,9 @@ to localStorage in the clear.
   not deliver to a seat are untouched. The gate sits in the scheduler just ahead of the
   #454 pre-check skip gate (so a held brief never runs the agent's hook) and asks the backend (`GET /api/internal/agents/{name}/brief-readiness`)
   for the verdict: a held brief is a `skipped` execution whose reason names the fix
-  ("Held: … runs once its owner marks it ready"), a `schedule_execution_skipped` event, and
-  advanced run times — never a failure, a retry or an alert. **Every ambiguity fails open
+  ("Held: … runs once its owner marks it ready") and advanced run times — never a failure,
+  a retry or an alert. A held brief has no live event; it is read from the schedule's
+  executions (#4813). **Every ambiguity fails open
   and is logged** (verdict call failed, stamp unreadable). `x-role.status` is
   agent-writable and is never trusted (#663). **Who is a companion (trinity-enterprise#813,
   ruling 2026-10-06):** asked only for an unstamped agent, and answered by the seat on
@@ -3722,7 +3837,8 @@ to localStorage in the clear.
   player), no primary with a seat, no seat lookup or a lookup error all read as "not a
   companion", so the brief fires; each decision is logged with its reason. The template is
   no longer read, so an agent cannot take itself out of scope by editing its own files —
-  the seat is admin-written. A companion template with no assigned primary therefore sends
+  the seat is written by the agent's owner or an admin in a signed-in session, never by the agent
+  (abilityai/trinity-enterprise#1626). A companion template with no assigned primary therefore sends
   its brief until its primary is assigned.
   - **Rollout (ruled 2026-09-24, amended from option 1 at plan review)**: a one-time,
     database-only seed on both migration tracks stamps `ready` (`changed_by =
@@ -3852,9 +3968,10 @@ to localStorage in the clear.
 - **AC1 — own session**: the chat records its session id after a **successful** turn
   (`agent_state.chat_session_id`, UUID-validated) and resumes it with `--resume <id>`.
   A failed turn never moves the id. `--continue` is gone from the chat path.
-  **Scope**: the session is per **agent**, shared by every caller of `/chat` on that
-  agent — true before this fix and unchanged by it. It is a **known limitation, not
-  intended behaviour** (a cross-user exposure, tracked separately).
+  **Scope**: this is the agent's ONE session of its own. Since
+  trinity-enterprise#1837 only a turn that serves the owner continues it; another
+  person's direct turn continues their own conversation, and every other turn is
+  fresh (`requirements/auth.md` §2.11, "A chat conversation is one person's").
 - **AC2 — model rule**: a different *effective* model (request model, else the agent's
   `current_model`) starts a fresh session (`event=chat_session_model_change`). Cost:
   MCP sequential and CLI callers lose context after a `PUT /api/agents/{name}/model`

@@ -565,6 +565,83 @@ describe("#3247 ask_operator replaces", () => {
 });
 
 // ---------------------------------------------------------------------------
+// trinity-enterprise#1367 — a re-raised alert keeps its age: the two queue reads
+// name the fields a machine key now gets, and the replaces parameter tells the
+// agent what replacing its own pending alert means.
+// ---------------------------------------------------------------------------
+
+describe("trinity-enterprise#1367 a re-raised alert's history", () => {
+  const tools = createOperatorQueueTools({} as unknown as TrinityClient, false);
+
+  it("both queue reads name first_raised_at and raise_count, inside the client's cap", () => {
+    for (const t of [tools.listOperatorQueue, tools.getOperatorQueueItem]) {
+      assert.ok(t.description.includes("first_raised_at"), t.name);
+      assert.ok(t.description.includes("raise_count"), t.name);
+      assert.ok(t.description.length <= 2048, `${t.name} description is ${t.description.length} characters`);
+    }
+  });
+
+  it("names approval_run where a key reads or answers an ask, and where an agent raises one (trinity-enterprise#1437)", () => {
+    // A person's key answers with no card: the tool text IS the card there.
+    for (const t of [tools.listOperatorQueue, tools.getOperatorQueueItem, tools.respondToOperatorQueue]) {
+      assert.ok(t.description.includes("approval_run"), t.name);
+      // The list says it in short, held to 1800 (ent#815): "as the answerer's own turn".
+      if (t !== tools.listOperatorQueue) assert.ok(t.description.includes("owner-level access"), t.name);
+      assert.ok(t.description.length <= 2048, `${t.name} description is ${t.description.length} characters`);
+    }
+    // The agent learns it from its receipt; the tool description stays at its cap.
+    const requestId = (tools.askOperator.parameters as any).shape.request_id.description as string;
+    for (const word of ["approval_run", "approver", "limited", "approval_run_reason", "FIRST option",
+      "Workspace chat or the web Chat tab"]) {
+      assert.ok(requestId.includes(word), word);
+    }
+    assert.ok(tools.askOperator.description.length <= 1800);
+  });
+
+  it("says a seated primary's or approver's yes runs the proposal too, as their own turn (abilityai/trinity-enterprise#1675)", () => {
+    const requestId = (tools.askOperator.parameters as any).shape.request_id.description as string;
+    for (const phrase of ["your owner, an admin, or the primary or approver it went to",
+      "in a new turn of theirs that can run commands", "answerer_without_access",
+      "does not run on the primary's or approver's yes", "requested as that skill"]) {
+      assert.ok(requestId.includes(phrase), phrase);
+    }
+    // A seated person's key answers with no card: the tool text IS the card there.
+    for (const t of [tools.getOperatorQueueItem, tools.respondToOperatorQueue]) {
+      assert.ok(t.description.includes("the primary or approver"), t.name);
+      assert.ok(t.description.length <= 2048, `${t.name} description is ${t.description.length} characters`);
+    }
+    // The list's text is held to 1800 (ent#815): it points at the item, in short.
+    assert.ok(tools.listOperatorQueue.description.includes("as the answerer's own turn"));
+    assert.ok(tools.askOperator.description.length <= 1800);
+  });
+
+  it("says what not_approvable is where a person reads or answers a queue row (trinity-enterprise#1749)", () => {
+    // A person's key reads the row with no card: the tool text IS the card there.
+    for (const t of [tools.listOperatorQueue, tools.getOperatorQueueItem, tools.respondToOperatorQueue]) {
+      assert.ok(t.description.includes("not_approvable"), t.name);
+      assert.ok(t.description.includes("you may not give"), t.name);
+      assert.ok(t.description.length <= 2048, `${t.name} description is ${t.description.length} characters`);
+    }
+    // The reads name its shape; an agent key's read never carries it.
+    for (const t of [tools.listOperatorQueue, tools.getOperatorQueueItem]) {
+      assert.ok(t.description.includes("{text, options}"), t.name);
+    }
+    assert.ok(tools.getOperatorQueueItem.description.includes("never on an agent key's read"));
+  });
+
+  it("the replaces parameter says a repeated alert keeps its age and stays quiet", () => {
+    const param = (tools.askOperator.parameters as any).shape.replaces.description as string;
+    assert.ok(param.includes("first raised"));
+    assert.ok(param.includes("unless you raise its priority"));
+    // a replace is trusted as the same condition, so the text must say what a
+    // different one is: a new alert, never a replace
+    assert.ok(param.includes("a different condition is a new alert, raised without replaces"));
+    // the rule lives in the parameter: the tool description is at its cap
+    assert.ok(tools.askOperator.description.length <= 1800);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // trinity-enterprise#901 — withdraw_ask: an agent ends one of its OWN pending
 // asks with a reason and no successor. Self-acting like get_my_ask: the agent
 // comes from the key, only {reason} travels, and a refusal comes back as its
@@ -724,6 +801,9 @@ describe("trinity-enterprise#1007 ask_operator to a canon role", () => {
       assert.ok(d.includes(code), code);
     }
     assert.match(d, /your own roster/);
+    // An agent may hold the seat: what is missing is a person.
+    assert.ok(d.includes("role_unassigned (no person fills the role"), d);
+    assert.ok(!d.includes("nobody is seated"), d);
   });
 
   it("the tool description keeps its headroom and the field set is unchanged", () => {

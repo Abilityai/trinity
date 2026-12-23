@@ -18,7 +18,7 @@ import re
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from config import ROOM_SOURCE_CHANNEL
 from services import person_mention_service
@@ -309,6 +309,43 @@ def _caller(current_user) -> tuple[str, str]:
     if getattr(current_user, "is_portal", False):
         return WORKSPACE_KIND, _workspace_identity(current_user)
     return "user", _user_identity(current_user)
+
+
+def _turn_person(current_user, client_email: Optional[str]) -> tuple[Optional[int], Optional[str]]:
+    """`(source_user_id, source_user_email)` for a room turn's row: the person
+    the turn-tier rule rates it for (trinity-enterprise#1392).
+
+    A room turn used to carry an email and no user id, which the rule read as
+    a visitor: a person the agent is only shared with got the shell through a
+    room, and the owner got a visitor's limits.
+
+    - A signed-in platform person: their user id. The id, not the email, is
+      the record: an account may have no email (the `ADMIN_PASSWORD` admin).
+    - A Workspace participant and the engine's `Waker`: no user id, and the
+      email the platform verified (None for a waker whose answerer is not
+      seated). The rule reads a room row's email as an account, and a row
+      that names nobody as a shared person.
+    - An agent posting with its own key: the person of the turn it is acting
+      in (`turn_origin_user_id`), as for every other turn an agent's key
+      dispatches. Its key resolves to the agent's OWNER, so the owner's id or
+      email here would lift a shared person's turn to owner tier.
+
+    The agent's reply is posted under the same principal, so the next agent it
+    wakes is rated for the same person. Any failure names nobody."""
+    if isinstance(current_user, Waker) or getattr(current_user, "is_portal", False):
+        return None, client_email
+    try:
+        if getattr(current_user, "agent_name", None):
+            from database import db as core_db
+            from services import turn_tier_service
+
+            return (turn_tier_service.turn_origin_user_id(core_db, current_user),
+                    turn_tier_service.turn_origin_email(core_db, current_user, client_email))
+        user_id = getattr(current_user, "id", None)
+        return (int(user_id) if user_id is not None else None), client_email
+    except Exception:  # noqa: BLE001 - fail closed: the row names nobody
+        logger.warning("room turn: could not resolve the person it is for", exc_info=True)
+        return None, None
 
 
 # --- ACL ---------------------------------------------------------------------
@@ -1337,8 +1374,18 @@ def _join_mentioned_newcomers(current_user, room_id: str, room: dict,
     return joined
 
 
+# What starts each further line of a post in the agent's transcript (and on
+# the gate card, which renders its posts through `_format_delta`): a post's
+# first line carries its sender's label, and no later line of it can begin
+# like another sender's.
+TRANSCRIPT_CONTINUATION = "  | "
+
+
 def _format_delta(messages: list[dict]) -> str:
-    """Sender-labeled transcript — the ONLY thing an agent sees of the room."""
+    """Sender-labeled transcript — the ONLY thing an agent sees of the room.
+
+    One sender per post: every further line of a post (on any line break a
+    renderer honours, `str.splitlines()`) starts with `TRANSCRIPT_CONTINUATION`."""
     lines = []
     for m in messages:
         who = m.get("sender_identity") or ("System" if m["sender_kind"] == "system" else "?")
@@ -1347,7 +1394,8 @@ def _format_delta(messages: list[dict]) -> str:
         # a customer in the room from another agent.
         if m["sender_kind"] in ("user", WORKSPACE_KIND):
             who = f"{who} (human)"
-        lines.append(f"{who}: {m.get('content') or ''}")
+        first, *rest = f"{who}: {m.get('content') or ''}".splitlines() or [""]
+        lines += [first] + [TRANSCRIPT_CONTINUATION + line for line in rest]
     return "\n".join(lines)
 
 
@@ -1423,6 +1471,51 @@ def _omitted_row(count: int) -> dict:
 
 # Room for the lines `_fit_transcript` itself adds: at most two omitted runs.
 _OMITTED_ROWS_RESERVE = 2 * 80
+# The line that stands in for the middle rows of a kept post that cannot be
+# shown whole (`_fit_post`); in the transcript it is one of the post's further
+# lines, so it carries `TRANSCRIPT_CONTINUATION` like the rest.
+_POST_LINES_OMITTED = "[… {n:,} lines of this message omitted for length …]"
+
+
+def _fit_post(m: dict, limit: int) -> dict:
+    """``m``, or a copy whose transcript form (plus the newline joining it)
+    fits ``limit``: its first lines and its last lines, around one line saying
+    how many are left out. Pure.
+
+    Every further line of a post costs `TRANSCRIPT_CONTINUATION` in the
+    transcript, so a post of many short lines renders up to several times its
+    text. The first line (the sender's) is always kept. Whole lines only: what
+    the agent is shown and what the skill gate reads stay the same text, and
+    no line is joined to another.
+    """
+    lines = (m.get("content") or "").splitlines()
+    if len(lines) < 2 or len(_format_delta([m])) + 1 <= limit:
+        return m
+    label = len(_format_delta([{**m, "content": ""}]))
+    step = 1 + len(TRANSCRIPT_CONTINUATION)            # the newline and the prefix
+    room = (limit - 1 - label - len(lines[0])
+            - step - len(_POST_LINES_OMITTED.format(n=len(lines))))
+    # A brief closes with its conclusion and often the hand-off, so the end
+    # is kept as `_fit_reply` keeps it.
+    tail_room = min(AGENT_REPLY_TAIL_CHARS, max(0, room) // 2)
+    tail: list[str] = []
+    for line in reversed(lines[1:]):
+        if step + len(line) > tail_room:
+            break
+        tail_room -= step + len(line)
+        room -= step + len(line)
+        tail.append(line)
+    tail.reverse()
+    head = [lines[0]]
+    for line in lines[1:len(lines) - len(tail)]:
+        if step + len(line) > room:
+            break
+        room -= step + len(line)
+        head.append(line)
+    omitted = len(lines) - len(head) - len(tail)
+    if not omitted:
+        return m
+    return {**m, "content": "\n".join(head + [_POST_LINES_OMITTED.format(n=omitted)] + tail)}
 
 
 def _fit_transcript(messages: list[dict], agent_name: str) -> list[dict]:
@@ -1439,7 +1532,9 @@ def _fit_transcript(messages: list[dict], agent_name: str) -> list[dict]:
     Two messages are kept whatever the arithmetic says: the newest, and the
     latest one that mentions this agent. In "@a @b question" the newest thing B
     sees is A's reply; the ask that woke it sits further back, and a turn handed
-    a transcript without its own ask answers nothing.
+    a transcript without its own ask answers nothing. When the two together are
+    over budget, a kept post past its share loses its middle lines instead
+    (`_fit_post`); a kept post within its share is whole.
     """
     budget = ROOM_TRANSCRIPT_BUDGET_CHARS
     costs = [len(_format_delta([m])) + 1 for m in messages]
@@ -1455,7 +1550,20 @@ def _fit_transcript(messages: list[dict], agent_name: str) -> list[dict]:
             keep.add(i)
             break
 
+    shown = {i: messages[i] for i in keep}
     spent = sum(costs[i] for i in keep) + _OMITTED_ROWS_RESERVE
+    if spent > budget:
+        # Each post's further lines carry `TRANSCRIPT_CONTINUATION`, so the two
+        # kept posts can render past the budget though their text is within
+        # it. A post past its share gives up its middle lines; a share a short
+        # post leaves unused goes to the other.
+        share = (budget - _OMITTED_ROWS_RESERVE) // len(keep)
+        over = [i for i in keep if costs[i] > share]
+        spare = sum(share - costs[i] for i in keep if costs[i] <= share)
+        for i in over:
+            shown[i] = _fit_post(messages[i], share + spare // len(over))
+            costs[i] = len(_format_delta([shown[i]])) + 1
+        spent = sum(costs[i] for i in keep) + _OMITTED_ROWS_RESERVE
     for i in range(last - 1, -1, -1):
         if i in keep:
             continue
@@ -1470,7 +1578,7 @@ def _fit_transcript(messages: list[dict], agent_name: str) -> list[dict]:
             if run:
                 fitted.append(_omitted_row(run))
                 run = 0
-            fitted.append(m)
+            fitted.append(shown.get(i, m))
         else:
             run += 1
     return fitted
@@ -1501,7 +1609,8 @@ def _people_line(participants: Optional[list[dict]]) -> str:
 def _build_turn_prompt(room: dict, agent_name: str, delta: list[dict], cold: bool,
                        user_facing: bool = False,
                        participants: Optional[list[dict]] = None,
-                       ask_block: Optional[str] = None) -> str:
+                       ask_block: Optional[str] = None,
+                       turn_lead: Optional[str] = None) -> str:
     # The old header claimed "Other agents and people are in this room"
     # UNCONDITIONALLY — false in an agent-only room, and far too weak in front of
     # a customer to count as a disclosure (trinity-enterprise#363). It now says
@@ -1511,21 +1620,27 @@ def _build_turn_prompt(room: dict, agent_name: str, delta: list[dict], cold: boo
            "outside the fleet who can read everything written here."
            if user_facing else
            "Other agents are in this room.")
+    # The name and topic are set at creation, as typed: one line each here, so
+    # neither can start a line of the prompt.
+    name = " ".join(str(room.get("name") or "").split())
+    topic = " ".join(str(room.get("topic") or "").split())
     header = (
-        f"You are participating in the Trinity room \"{room['name']}\""
-        + (f" — topic: {room['topic']}" if room.get("topic") else "")
+        f"You are participating in the Trinity room \"{name}\""
+        + (f" — topic: {topic}" if topic else "")
         + ".\n\n"
         + who
         + _people_line(participants)
-        + (" An ask you raised in this room ended; continue the work that was "
-           "waiting on it." if ask_block else
+        + ((turn_lead or " An ask you raised in this room ended; continue the work "
+                         "that was waiting on it.") if ask_block else
            " You were @mentioned, so it is your turn to reply.")
         + " Reply with your message only — it will be posted to "
         "the room as you. To bring in another participant, @mention them by name. "
         # #3210: a hint, not a limit — a long reply still lands whole. It is here
         # because every agent woken afterwards re-reads what was posted.
         "For a long deliverable, consider sharing it as a file and posting a "
-        "summary here; post it in full when the room needs the full text.\n\n"
+        "summary here; post it in full when the room needs the full text. Each "
+        "message below starts with who wrote it, and a message's further lines "
+        f"start with \"{TRANSCRIPT_CONTINUATION}\".\n\n"
     )
     if ask_block:
         # ent#1135: the ending, framed as data, before the transcript it continues.
@@ -1972,8 +2087,10 @@ def _apply_wake_cap(room_id: str, sender_kind: str, sender_identity: str,
     for target in targets:
         key = f"room_wake:{room_id}:{sender_kind}:{sender_identity}"
         try:
+            # `.allowed`, not the result itself: a `RateLimitResult` is an
+            # object, truthy whatever it says, so the cap refused nothing (#4980).
             ok = rate_limiter.check(key, ROOM_WAKE_LIMIT_PER_PARTICIPANT,
-                                    ROOM_WAKE_LIMIT_WINDOW_SECONDS)
+                                    ROOM_WAKE_LIMIT_WINDOW_SECONDS).allowed
         except Exception as e:  # noqa: BLE001
             logger.warning("room %s: wake-cap check failed (%s) — allowing", room_id, e)
             ok = True
@@ -1998,7 +2115,8 @@ _held_wake_locks: contextvars.ContextVar[frozenset] = contextvars.ContextVar(
 
 async def _wake_agent(current_user, room_id: str, agent_name: str, chain_depth: int,
                       ask_block: Optional[str] = None,
-                      ask_request_text: str = ""):
+                      ask_request_text: str = "",
+                      turn_lead: Optional[str] = None):
     """Serialise wakes of one pull-pilot agent in one room, then run the turn (#3114).
 
     Two posts that both mention an agent wake it twice. Unserialised, both
@@ -2012,7 +2130,7 @@ async def _wake_agent(current_user, room_id: str, agent_name: str, chain_depth: 
     from services.session_turn_service import ResumeLock, ResumeLockBusy
 
     # Pull pilots only. Push agents keep their wake behaviour unchanged.
-    turn = dict(ask_block=ask_block, ask_request_text=ask_request_text)
+    turn = dict(ask_block=ask_block, ask_request_text=ask_request_text, turn_lead=turn_lead)
     if not pull_owns_dispatch(agent_name, "room"):
         return await _wake_agent_locked(current_user, room_id, agent_name, chain_depth, **turn)
     key = f"room_wake_lock:{room_id}:{agent_name}"
@@ -2118,8 +2236,9 @@ def _gate_parts(shown: list[dict], ask_request_text: str) -> list[str]:
             + ([ask_request_text] if ask_request_text else []))
 
 
-# PR #4552 review: what starts each continuation line of a post on the card.
-CARD_CONTINUATION = "  | "
+# PR #4552 review: what starts each continuation line of a post on the card —
+# the transcript's own prefix, since the card's posts come from `_format_delta`.
+CARD_CONTINUATION = TRANSCRIPT_CONTINUATION
 # What starts the ask reply's first line on the card: the answer (or the
 # cancel reason) to the ask this turn continues. The responder is withheld
 # from the agent (ent#715), and the replay is the agent's message. No agent
@@ -2128,17 +2247,14 @@ CARD_ASK_ANSWER = "(ask reply): "
 
 
 def _format_card(posts: list[dict], ask_answer: str = "") -> str:
-    """The gate card's posts: `_format_delta`'s sender lines, then the ask
-    reply under `CARD_ASK_ANSWER`, with every further line of each (on any
-    line break a renderer honours) prefixed by `CARD_CONTINUATION`, so a
-    newline inside one cannot start a line that reads as a sender's. The agent
-    transcript keeps `_format_delta`."""
-    entries = [_format_delta([m]) for m in posts]
+    """The gate card's posts: `_format_delta`'s sender lines (each further
+    line of a post already prefixed), then the ask reply under
+    `CARD_ASK_ANSWER`, with every further line of it (on any line break a
+    renderer honours) prefixed by `CARD_CONTINUATION`, so a newline inside one
+    cannot start a line that reads as a sender's."""
+    lines = [_format_delta([m]) for m in posts]
     if ask_answer:
-        entries.append(CARD_ASK_ANSWER + ask_answer)
-    lines = []
-    for entry in entries:
-        first, *rest = entry.splitlines() or [""]
+        first, *rest = (CARD_ASK_ANSWER + ask_answer).splitlines() or [""]
         lines += [first] + [CARD_CONTINUATION + line for line in rest]
     return "\n".join(lines)
 
@@ -2193,7 +2309,8 @@ def _record_gate_hold(room_id: str, agent_name: str, shown: list[dict],
 
 async def _wake_agent_locked(current_user, room_id: str, agent_name: str,
                              chain_depth: int, ask_block: Optional[str] = None,
-                             ask_request_text: str = ""):
+                             ask_request_text: str = "",
+                             turn_lead: Optional[str] = None):
     """One agent turn: delta -> execute_task -> auto-post the reply.
 
     Every wake is an ORDINARY execution through the standard path, so slots, the
@@ -2289,6 +2406,8 @@ async def _wake_agent_locked(current_user, room_id: str, agent_name: str,
         surface="room", agent_name=agent_name, chat_id=room_id,
         person_email=client_email, internal_audience=not user_facing))
 
+    tier_user_id, tier_email = _turn_person(current_user, client_email)
+
     gated_posts: list[dict] = []
 
     try:
@@ -2300,7 +2419,8 @@ async def _wake_agent_locked(current_user, room_id: str, agent_name: str,
         result = await dispatch_and_await_terminal(
             agent_name=agent_name,
             message=turn_prefix + manifest_prefix + _build_turn_prompt(
-                room, agent_name, shown, cold, user_facing, roster, ask_block=ask_block),
+                room, agent_name, shown, cold, user_facing, roster, ask_block=ask_block,
+                turn_lead=turn_lead),
             # trinity-enterprise#751: the skill gate reads what the participants
             # wrote that this agent is SHOWN (the #3210 budget-fitted delta),
             # never the transcript scaffolding.
@@ -2313,7 +2433,9 @@ async def _wake_agent_locked(current_user, room_id: str, agent_name: str,
             conversation_key=f"room:{room_id}",
             system_prompt=room_prompt,
             images=images or None,
-            source_user_email=client_email,
+            # trinity-enterprise#1392: who the turn is rated for.
+            source_user_id=tier_user_id,
+            source_user_email=tier_email,
             # #2792: WHICH room. Without a chat on the row, the room could only
             # pick its live cards from the Work feed by agent name, and so
             # inlined every execution of a working participant — a schedule
@@ -2655,7 +2777,13 @@ def on_ask_ending(event) -> None:
     every disposition, whether or not a wake runs (a stopped agent, an owner who
     switched the wake off, an expiry and an agent's own replace or withdraw all
     still leave the room showing how the ask ended). The ONE writer of ending
-    lines; the return turn never posts one. Best-effort per room."""
+    lines; the return turn never posts one. Best-effort per room.
+
+    A `quiet` ending (abilityai/trinity-enterprise#1367) posts nothing: the
+    agent raised a standing alert again in this same room for the same people,
+    and the room's line about it still stands."""
+    if getattr(event, "quiet", False):
+        return
     groups: dict[tuple[str, str], list[dict]] = {}
     for row in event.rows or ():
         room_id = ask_room_of(row)
@@ -2770,14 +2898,29 @@ async def return_ask_to_room(room_id: str, agent_name: str, *, ask_block: str,
     room dispatch raised: a turn may have started, so the caller runs no
     ordinary wake now — but the wake is left re-offerable, so the agent's next
     start may wake it again. Never raises."""
+    return await _room_return(room_id, agent_name, what="ask", block=ask_block,
+                              request_text=request_text,
+                              make_waker=lambda: _ask_waker(room_id, agent_name, actor_email))
+
+
+async def _room_return(room_id: str, agent_name: str, *, what: str, block: str,
+                       make_waker: Callable[[], Waker], request_text: str = "",
+                       turn_lead: Optional[str] = None,
+                       unseated_silently: bool = False) -> RoomReturn:
+    """The one room-return turn behind `return_ask_to_room` and
+    `return_gate_to_room`: the declines in their order, then one engine turn
+    with ``block`` as its content. ``unseated_silently``: an agent with no
+    participant row at all is declined with no line. Never raises."""
     try:
         room = db.get_room(room_id)
         if not room:
             return RoomReturn(RETURN_DECLINED)
+        participant = db.get_participant(room_id, "agent", agent_name)
+        if not participant and unseated_silently:
+            return RoomReturn(RETURN_DECLINED)
         expires_at = room.get("expires_at")
         if room["status"] != "open" or (expires_at and expires_at <= utc_now_iso()):
             return _decline(room_id, agent_name, "the room is closed")
-        participant = db.get_participant(room_id, "agent", agent_name)
         if not participant or participant.get("left_at"):
             return _decline(room_id, agent_name, f"{agent_name} has left the room")
         over = _budget_exceeded_reason(room)
@@ -2790,12 +2933,11 @@ async def return_ask_to_room(room_id: str, agent_name: str, *, ask_block: str,
         # agent continues.
         if not _apply_wake_cap(room_id, "agent", agent_name, [agent_name]):
             return _decline(room_id, agent_name, "its wake limit here is spent")
-        waker = _ask_waker(room_id, agent_name, actor_email)
-        out = await _wake_agent(waker, room_id, agent_name, 0, ask_block=ask_block,
-                                ask_request_text=request_text)
+        out = await _wake_agent(make_waker(), room_id, agent_name, 0, ask_block=block,
+                                ask_request_text=request_text, turn_lead=turn_lead)
     except Exception:  # noqa: BLE001 — the answer must never be lost to the room path
-        logger.warning("room %s: the ask return for %s failed before a turn ran",
-                       room_id, agent_name, exc_info=True)
+        logger.warning("room %s: the %s return for %s failed before a turn ran",
+                       room_id, what, agent_name, exc_info=True)
         return RoomReturn(RETURN_DECLINED)
     if out == LOCK_BUSY:
         return _decline(room_id, agent_name, "it is still busy with an earlier turn here")
@@ -2806,3 +2948,167 @@ async def return_ask_to_room(room_id: str, agent_name: str, *, ask_block: str,
     if out is None:
         return RoomReturn(RETURN_DECLINED)
     return RoomReturn(RETURN_RAN, out)
+
+
+# trinity#4977: the room turn's lead when an AGENT's gated request, made from
+# its own room turn, has an outcome (the ask return keeps its own lead).
+GATE_RETURN_LEAD = (" A request you made in this room for a skill that needs approval has an "
+                    "outcome; continue the work that was waiting on it.")
+
+
+async def return_gate_to_room(room_id: str, agent_name: str, *, gate_block: str) -> RoomReturn:
+    """Continue an AGENT in the room it was answering when it asked for a
+    gated skill on another agent, now that the request has an outcome
+    (trinity#4977): the ask return's room turn (`return_ask_to_room`) — the
+    same declines and clauses, delta, gate-hold filter, budget, wake cap,
+    cursor and mention cascade — with ``gate_block`` (a room-safe outcome,
+    framed as data) as its content.
+
+    The turn runs under a gate `Waker` that names nobody (so the room rule
+    rates it as a shared person's) and adds nothing to the turn's gate scan
+    beyond the shown delta. An agent with no seat in this room at all (a
+    room-stamped delegated child) is declined silently: the room never had it
+    as a participant. Never raises."""
+    return await _room_return(
+        room_id, agent_name, what="gate", block=gate_block, turn_lead=GATE_RETURN_LEAD,
+        unseated_silently=True,
+        make_waker=lambda: Waker(kind="gate", identity=agent_name,
+                                 reach_principal=_reach_principal(room_id)))
+
+
+def post_agent_gate_line(room_id: str, agent_name: str, text: str) -> bool:
+    """One system line about a gated request an AGENT made from its turn in
+    this room (trinity#4977), iff the room still exists and the agent has a
+    seat in it (left or not): a room-stamped child that never sat here gets
+    nothing. Never raises."""
+    try:
+        if not db.get_room(room_id) or not db.get_participant(room_id, "agent", agent_name):
+            return False
+        _post_system(room_id, text)
+        return True
+    except Exception:  # noqa: BLE001
+        logger.warning("room %s: could not post %s's gated request line", room_id, agent_name,
+                       exc_info=True)
+        return False
+
+
+# --- a gated request made in a room (trinity#4549) ----------------------------
+#
+# A room turn the skill gate held is decided later, by an approver outside the
+# room, and the approved run is a separate execution. The gate tells the room
+# through these: a line per decision, and the run's ending — its reply as the
+# agent's own message, or one line. The room may hold external clients, so
+# nothing here names a non-member or carries an internal error.
+
+# Told to the approved run, beside the request (never inside it).
+GATE_RUN_REPLY_LINE = ("This run carries out a request that was made in a room and approved. "
+                       "Your final reply is posted into that room as your message, where every "
+                       "participant reads it.")
+
+
+def gate_run_framing(room_id: str) -> str:
+    """The approved run's framing, derived from the room as it is now: the
+    user-facing block when a client is seated (an unreadable room counts as
+    one, the abilityai/trinity-enterprise#363 direction), plus the reply line. "" for a room that is
+    gone — nothing will be posted. Never raises."""
+    try:
+        if not db.get_room(room_id):
+            return ""
+        user_facing = room_is_user_facing(db.list_participants(room_id))
+    except Exception as e:  # noqa: BLE001
+        logger.warning("room %s: read for the approved run's framing failed (%s) — "
+                       "assuming a person is reading", room_id, e)
+        user_facing = True
+    parts = [build_user_facing_room_prompt()] if user_facing else []
+    return "\n\n".join([*parts, GATE_RUN_REPLY_LINE])
+
+
+def gate_decider(room_id: str, email: Optional[str]) -> Optional[str]:
+    """Who decided a gated request, as the room may name them: their
+    participant identity when seated here now, else None (the caller's role
+    word). Never raises."""
+    try:
+        return _seated_identity(room_id, email)
+    except Exception:  # noqa: BLE001
+        logger.warning("room %s: could not read the decider's seat", room_id, exc_info=True)
+        return None
+
+
+def post_gate_line(room_id: str, text: str) -> bool:
+    """One system line about a gated request, iff the room still exists (open
+    or not: a decision is a record of what happened). Never raises."""
+    try:
+        if not db.get_room(room_id):
+            return False
+        _post_system(room_id, text)
+        return True
+    except Exception:  # noqa: BLE001
+        logger.warning("room %s: could not post the gated request's line", room_id,
+                       exc_info=True)
+        return False
+
+
+def gate_run_ending(room_id: str, agent_name: str, *, status: str, reply: str,
+                    error: Optional[str]) -> Optional[Waker]:
+    """The approved run ended. Returns the `Waker` to post ``reply`` under (as
+    ``agent_name``'s message, `post_gate_run_reply`) when it should land in the
+    room; otherwise posts the one line that says why it does not and returns
+    None. A room that is gone gets nothing. Never raises."""
+    try:
+        room = db.get_room(room_id)
+        if not room:
+            return None
+        if status == "success" and reply:
+            participant = db.get_participant(room_id, "agent", agent_name)
+            if not participant or participant.get("left_at"):
+                _post_system(room_id, f"{agent_name}'s approved run finished, but {agent_name} "
+                                      "has left the room; its reply was not posted.")
+                return None
+            # `post_message` checks the status only; the ask return checks
+            # the clock too, and so does this.
+            expires_at = room.get("expires_at")
+            if room["status"] != "open" or (expires_at and expires_at <= utc_now_iso()):
+                _post_system(room_id, f"{agent_name}'s reply arrived after the room closed "
+                                      "and was not posted.")
+                return None
+            # The ent#1135 seam: the reply lands under the agent's own
+            # membership; its @mentions are held to the moderator's reach.
+            return Waker(kind="gate", identity=agent_name,
+                         reach_principal=_reach_principal(room_id))
+        if status == "cancelled":
+            _post_system(room_id, f"{agent_name}'s approved run was stopped.")
+            return None
+        from services.channel_completion_report import person_safe_failure
+        err = (error or "").strip()
+        _post_system(room_id, f"{agent_name} could not complete the approved request"
+                              + (f": {person_safe_failure(status, err)}" if err
+                                 else " (no response)."))
+    except Exception:  # noqa: BLE001
+        logger.warning("room %s: could not report how %s's approved run ended", room_id,
+                       agent_name, exc_info=True)
+    return None
+
+
+async def post_gate_run_reply(waker: Waker, room_id: str, agent_name: str, reply: str, *,
+                              execution_id: Optional[str]) -> None:
+    """Post the approved run's reply as ``agent_name``'s message, with what any
+    engine reply sets in motion (the budget, the mention wakes, the chain depth).
+    Run as its own task: a mention chain takes minutes. Never raises."""
+    try:
+        await post_message(waker, room_id, reply, _chain_depth=0,
+                           _sender_override=("agent", agent_name), _execution_id=execution_id)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("room %s: the approved reply of %s (execution %s) could not be posted",
+                       room_id, agent_name, execution_id, exc_info=True)
+        # `_post_system_safe`, with the insert off the loop (#4674) and the
+        # broadcast on it (`_broadcast` needs the running loop).
+        try:
+            seq = await asyncio.to_thread(
+                db.append_message, uuid.uuid4().hex, room_id, "system", None,
+                f"{agent_name}'s reply could not be posted ({type(e).__name__}).", [], "system",
+                None, utc_now_iso())
+        except Exception:  # noqa: BLE001
+            logger.warning("room %s: could not write the line for it either", room_id,
+                           exc_info=True)
+            return
+        _broadcast("room_message", {"room_id": room_id, "seq": seq})

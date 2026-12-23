@@ -17,7 +17,7 @@ import {
   askThreadLink,
 } from './portalUtils'
 import { capCount } from '@/utils/tabTitle'
-import { queueTypeLabel } from '@/utils/operatorQueue'
+import { queueTypeLabel, queueWaitingSince } from '@/utils/operatorQueue'
 import { mentionTitle } from './portalMentions'
 
 export const INBOX_TABS = ['action', 'unread', 'all']
@@ -244,7 +244,9 @@ export function askUrgencyCompare(a, b, now = Date.now()) {
   if (ea !== null && ea !== eb) return ea - eb
   const pr = rankOf(a.priority) - rankOf(b.priority)
   if (pr) return pr
-  return ts(a.created_at) - ts(b.created_at) || String(a.id).localeCompare(String(b.id))
+  // trinity-enterprise#1367: oldest first reads the FIRST raise of an alert
+  // raised again; `askRecencyCompare` below keeps the latest (`created_at`).
+  return ts(queueWaitingSince(a)) - ts(queueWaitingSince(b)) || String(a.id).localeCompare(String(b.id))
 }
 
 // trinity-enterprise#856 (operator ruling 2026-10-09): Action opens NEWEST
@@ -900,6 +902,13 @@ export function agentLabels(agents) {
     if (a && a.name) out[a.name] = String(a.display_label || '').trim() || a.name
   }
   return out
+}
+
+// One label out of that map, or the slug when the agent is not on it. Own
+// properties only: a slug such as `constructor` must not pick up something
+// inherited from the object and hand the avatar a non-string (#5069).
+export function agentLabelOf(labels, name) {
+  return (labels && Object.hasOwn(labels, name) && labels[name]) || name
 }
 
 // ---- the pane's header -----------------------------------------------------

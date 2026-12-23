@@ -50,8 +50,16 @@ def store(monkeypatch):
     def _delete(key, *a, **kw):
         return rows.pop(key, None) is not None
 
+    def _together(keys, decide):
+        # ent#1421: the typed routes write the switch and its mark in one step.
+        writes = decide({k: rows.get(k) for k in keys}) or {}
+        for k, v in writes.items():
+            _delete(k) if v is None else _set(k, v)
+        return writes
+
     monkeypatch.setattr(db, "set_setting", _set)
     monkeypatch.setattr(db, "delete_setting", _delete)
+    monkeypatch.setattr(db, "update_settings_together", _together)
     monkeypatch.delenv("MCP_EXTERNAL_ACCESS", raising=False)
     monkeypatch.delenv("MCP_BIND_ADDRESS", raising=False)
     return rows
@@ -237,10 +245,10 @@ class TestInternalRoute:
     def test_with_the_secret_returns_the_verdict(self, client, store):
         h = {"X-Internal-Secret": "unit-secret"}
         assert client.get("/api/internal/mcp-external-access", headers=h).json() == {
-            "enabled": False, "source": "default"}
+            "enabled": False, "source": "default", "sign_in": []}
         store[KEY] = "true"
         assert client.get("/api/internal/mcp-external-access", headers=h).json() == {
-            "enabled": True, "source": "settings"}
+            "enabled": True, "source": "settings", "sign_in": []}
 
 
 # ---------------------------------------------------------------------------

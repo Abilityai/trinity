@@ -119,11 +119,15 @@ def client(world):
 
 
 def _running_row(agent: str, depth) -> str:
+    # The owner's own in-flight turn. A row with no user here would be rated a
+    # visitor's, and a visitor's running turn fences standing work on the agent
+    # (abilityai/trinity-enterprise#1624), which is not what these tests are about.
     return db.create_task_execution(
         agent_name=agent,
         message="in-flight turn",
         triggered_by="agent",
-        fields=TaskExecutionFields(chain_depth=depth),
+        fields=TaskExecutionFields(chain_depth=depth,
+                                   source_user_id=db.get_user_by_username(OWNER)["id"]),
     ).id
 
 
@@ -437,7 +441,7 @@ def test_2973_vouched_loopback_without_a_claim_counts_the_emitters_running_rows(
 
 
 def test_2973_a_forged_claim_is_rejected_by_the_signature(client):
-    from jose import jwt
+    import jwt
 
     token = jwt.encode(
         {"sub": "admin", "scope": "event_loopback", "chain_depth": 1}, "not-the-key", algorithm="HS256"
@@ -554,6 +558,7 @@ def test_2973_scheduler_retry_keeps_the_originals_depth():
     svc.db = MagicMock()
     svc.db.get_schedule.return_value = SimpleNamespace(enabled=True)
     svc.db.get_execution.return_value = SimpleNamespace(
+        status="pending_retry",  # ent#1480: the failed row is re-read at fire time
         triggered_by="schedule",
         source_user_id=None, source_user_email=None, source_agent_name=A,
         source_mcp_key_id=None, source_mcp_key_name=None, chain_depth=4,

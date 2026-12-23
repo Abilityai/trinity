@@ -37,8 +37,9 @@ that names a gated skill in prose, and the model loading it.
 
 A nested `claude` is out of this hook's reach: it is checked as whatever
 execution id it was started with, and in it a `/<skill>` prompt expands with no
-tool call. So on an agent with gates, `gated_bash_deny` refuses `claude`, `codex`
-and `gemini` from the Bash tool (`bash-guardrail.py`, trinity-enterprise#1002).
+tool call. So on an agent with gates, `gated_bash_deny` refuses `claude`, `codex`,
+`gemini` and `opencode` from the Bash tool (`bash-guardrail.py`,
+trinity-enterprise#1002).
 That stops the ordinary spelling. A script file, an interpreter or a wrapper it
 does not list can still start the CLI; whether that CLI signs in depends on how
 the agent authenticates (CLI_FACTS_TO_REAUDIT).
@@ -58,16 +59,27 @@ from typing import Dict, List, Optional, Tuple
 # fails when the image's pin moves; re-check every item, then move this.
 # Read from the 2.1.281 binary; re-checked on 2.1.322 (#4528) by running each
 # one in the image against a stub API, with 2.1.281 beside it as the control.
-SKILL_GATE_CLI_VERIFIED = "2.1.322"
+# Re-checked the same way on 2.1.355 (#5403), with 2.1.322 beside it. Two facts
+# read differently there and are reworded below: the Skill hook input arrives
+# already normalised, and `claude mcp -p x` is now an option error, not a model
+# session. Not run on either release: the sandbox-wrapper item (Trinity agents
+# run unsandboxed), plugin agents/ directories, the 600 s default timeout (a
+# short configured timeout was run), and the two sign-in halves of the nested
+# claude item that need an OAuth token or a credentials file (the API-key half
+# was run).
+SKILL_GATE_CLI_VERIFIED = "2.1.355"
 CLI_FACTS_TO_REAUDIT = (
     "Hook entries with `args` run in exec form: spawned directly, never through a "
     "shell, never wrapped by CLAUDE_CODE_SHELL_PREFIX.",
     "A matcher of letters, digits, `_`, `|`, `,`, space and `-` is compared as exact tool "
     "names (the plain-name grammar); `Task` is an alias of `Agent`.",
     "A model-invoked skill is the `Skill` tool with input {skill, args}: `skill` trimmed and "
-    "one leading `/` stripped; the per-skill `skill__<name>` tools are compiled off.",
+    "one leading `/` stripped; the per-skill `skill__<name>` tools are compiled off. Since a "
+    "release between 2.1.323 and 2.1.355 the hook receives the name already trimmed and "
+    "stripped (before that, as the model wrote it); the hook normalises it either way.",
     "Exit 2 blocks the tool and shows stderr to the model; exit 1, a crash, a spawn failure "
-    "and a hook timeout (600 s by default) let it run.",
+    "and a hook timeout (600 s by default) let it run (since 2.1.348 `claude -p` then prints "
+    "a warning on stderr that the session continued without the managed hook).",
     "Files in /etc/claude-code/managed-settings.d/ are validated one by one: a rejected file "
     "voids only itself, never managed-settings.json.",
     "Policy (managed) settings env is applied after every other scope, so its LD_* pins win "
@@ -89,11 +101,26 @@ CLI_FACTS_TO_REAUDIT = (
     "A Bash tool child does not inherit CLAUDE_CODE_OAUTH_TOKEN, so a nested claude on an agent "
     "with only that token answers Not logged in; ANTHROPIC_API_KEY reaches the child, and "
     "~/.claude/.credentials.json is read from disk, so either one signs a nested claude in.",
-    "A -p or --print before any `--` skips subcommand parsing, so `claude mcp -p x` is a model "
-    "session; --version and --help still exit first. gated_bash_deny relies on this.",
+    "Through 2.1.322 a -p or --print before any `--` skipped subcommand parsing, so `claude mcp "
+    "-p x` was a model session; on 2.1.355 a subcommand answers `error: unknown option '-p'`. "
+    "--version and --help still exit first. gated_bash_deny still refuses the -p form, which "
+    "is now stricter than this CLI needs.",
     "The Monitor tool (offered since 2.1.310 with telemetry off) runs a shell command of its "
     "own; hooks registered for Bash see that command as a Bash call (since 2.1.314) and can "
     "block it. Headless and chat turns do not offer the tool at all (PLATFORM_DENIED_TOOLS).",
+    "A server-managed settings payload the CLI holds (cached as <config dir>/remote-settings.json, "
+    "the settings object itself) that sets any key but managedSourcesBehavior and "
+    "wslInheritsWindowsSettings is the managed tier alone: managed-settings.json and every "
+    "managed-settings.d file are skipped, so none of their hooks run (only env still merges per "
+    "key). With managedSourcesBehavior \"merge\" they run, unless the payload sets "
+    "disableAllHooks. agent_server/services/managed_hooks.py reads that cache "
+    "(trinity-enterprise#1176).",
+    "A skill or command body's `!`cmd`` lines and ```! blocks run while it loads, through the "
+    "permission check only: no PreToolUse or PostToolUse hook fires, for a typed /name and a "
+    "Skill call alike. disableSkillShellExecution true (read from policy first, then the merged "
+    "settings; only true counts) replaces them with a placeholder for user, project, plugin and "
+    "synced skills and commands, not bundled or built-in ones; the drop-in 55-skill-shell.json "
+    "and --settings both carry it (trinity-enterprise#1492, tests/unit/test_ent1492_skill_shell_off.py).",
 )
 
 MARKER = "/opt/trinity/skill-gates-active"
@@ -795,14 +822,14 @@ def _verdict(status: int, payload: bytes, call: Call) -> Outcome:
     message = data.get("message")
     if not isinstance(message, str) or not message.strip():
         message = REFUSED_WITHOUT_WORDS
-    return Outcome(2, message[:MESSAGE_MAX_CHARS], "skill_gate_deny", _fields(call))
+    return Outcome(2, message[:MESSAGE_MAX_CHARS], "skill_gate_deny", dict(_fields(call), code="skill_refused"))
 
 
 def _no_verdict(reason: str, call) -> Outcome:
     """No answer from the platform: the marker decides. Present — this agent
     has gates — refuses; absent lets the call through."""
     marker = _marker_present()
-    fields = dict(_fields(call), reason=reason, marker=marker)
+    fields = dict(_fields(call), reason=reason, marker=marker, code="skill_check_unreachable")
     if marker:
         return Outcome(2, COULD_NOT_CHECK, "skill_gate_unknown", fields)
     return Outcome(0, None, "skill_gate_unknown", fields)
@@ -822,10 +849,10 @@ def _fields(call) -> dict:
 # ---------------------------------------------------------------------------
 
 def _log(outcome: Outcome) -> None:
-    """To /logs/guardrails.jsonl through the guardrails' own helper. The file
-    stays in the agent container: nothing collects it (Vector reads container
-    stdout and stderr only). In a thread with a short join: a failing or
-    blocking write never changes the exit code and never holds the tool."""
+    """To the /logs/guardrails.jsonl spool through the guardrails' own helper
+    (the agent server forwards it to the platform, trinity-enterprise#165), in
+    a thread with a short join: a failing or blocking write never changes the
+    exit code and never holds the tool."""
     if not outcome.event:
         return
 

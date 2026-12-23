@@ -20,13 +20,17 @@ from db_models import AgentAuthStatus, SubscriptionCredential
 logger = logging.getLogger(__name__)
 
 
-def derive_auth_mode(has_subscription: bool, has_api_key: bool) -> str:
+def derive_auth_mode(has_subscription: bool, has_api_key: bool, *, managed: bool = False) -> str:
     """The ONE auth-mode enum derivation (#471) — shared by the per-agent
     `AgentAuthStatus` resolver below and the fleet subscription-pressure batch
     endpoint, so the two surfaces use one vocabulary by construction
-    ("subscription" | "api_key" | "not_configured")."""
+    ("subscription" | "managed" | "api_key" | "not_configured"). "managed" is
+    an agent on a managed model source (trinity-enterprise#1597), only ever
+    read when a provider is registered; a subscription wins over it."""
     if has_subscription:
         return "subscription"
+    if managed:
+        return "managed"
     if has_api_key:
         return "api_key"
     return "not_configured"
@@ -55,7 +59,10 @@ async def get_agent_auth_mode(agent_name: str) -> AgentAuthStatus:
     has_api_key = db.get_use_platform_api_key(agent_name) or False
 
     # Determine auth mode (shared derivation, #471)
-    auth_mode = derive_auth_mode(has_subscription, has_api_key)
+    from services import model_source_provider
+
+    auth_mode = derive_auth_mode(has_subscription, has_api_key,
+                                 managed=model_source_provider.is_managed(agent_name))
 
     return AgentAuthStatus(
         agent_name=agent_name,
@@ -171,6 +178,11 @@ def connect_agents_to_first_credential(subscription_id: Optional[str] = None) ->
     for name in names:
         try:
             if not is_claude_runtime(runtimes.get(name)):
+                continue
+            # trinity-enterprise#1597 (ruling 6): automatic assignment never
+            # moves an agent on a managed model source. False with no provider.
+            from services import model_source_provider
+            if model_source_provider.is_managed(name):
                 continue
             if subscription_id:
                 _db.assign_subscription_to_agent(name, subscription_id)
@@ -325,6 +337,43 @@ def instance_has_api_key() -> bool:
     return bool((get_anthropic_api_key() or "").strip())
 
 
+def no_credential_next_step(agent_name: str) -> Optional[str]:
+    """trinity-enterprise#1408: what a person does when a run failed because the
+    agent is on no Claude credential at all, as one sentence; None otherwise.
+
+    "No credential" is ``credentialless_agent_names``' predicate for one agent:
+    no subscription, the platform's key in use, and the platform holding none,
+    plus the sweep's condition 4: the agent runs Claude (#1187 decision 7).
+    Codex, Gemini and OpenCode agents answer their own credential faults with
+    503 too, and Claude is not their next step. The runtime is read
+    LABEL-STRICT, as the sweep reads it: no container, no label or Docker
+    unreadable is no evidence of Claude, so no sentence. An agent with
+    ``use_platform_api_key`` off brings its own key, which the backend cannot
+    see, so it is never told it has none. Kept short: the assistant's run card
+    shows only the first 300 characters of the error. Never raises — an
+    unreadable row gets no sentence.
+
+    SYNCHRONOUS — call via ``asyncio.to_thread``.
+    """
+    from services.agent_service.helpers import is_claude_runtime
+    from services import docker_service
+
+    try:
+        if db.get_agent_subscription_id(agent_name) is not None:
+            return None
+        if not db.get_use_platform_api_key(agent_name) or instance_has_api_key():
+            return None
+        container = docker_service.get_agent_container(agent_name)
+        runtime = (container.labels or {}).get("trinity.agent-runtime") if container is not None else None
+        if not runtime or not is_claude_runtime(runtime):
+            return None
+    except Exception:  # noqa: BLE001 — the failure stands without a next step
+        logger.debug("[ent#1408] credential state of '%s' unreadable", agent_name, exc_info=True)
+        return None
+    return (f"{agent_name} is not on a Claude credential. Next: ask the assistant to put it on this "
+            "instance's Claude, or assign it in Settings → Integrations → Claude Subscriptions.")
+
+
 def credentialless_agent_names() -> List[str]:
     """Agents whose ACTIVE auth mode resolves to no usable credential.
 
@@ -405,10 +454,15 @@ def _decide_and_assign(
     ``old_sub_id`` under the lock too, but assigns unconditionally — it uses the
     value only to choose hot-reload vs recreate.
 
-    Returns ``("already_assigned" | "no_subscription" | "assigned", sub)``.
+    Returns ``("already_assigned" | "managed" | "no_subscription" | "assigned", sub)``.
     """
     if db.get_agent_subscription_id(agent_name) is not None:
         return "already_assigned", None
+    # trinity-enterprise#1597 (ruling 6): an agent on a managed model source is
+    # never moved by an automatic sweep. False with no provider.
+    from services import model_source_provider
+    if model_source_provider.is_managed(agent_name):
+        return "managed", None
     sub = preselected or select_subscription_for_new_agent()
     if sub is None:
         return "no_subscription", None
@@ -569,6 +623,8 @@ async def adopt_for_credentialless_agents(
                     )
                     if status == "already_assigned":
                         skipped["already_assigned"] += 1
+                        continue
+                    if status == "managed":     # ent#1597: never moved automatically
                         continue
                     if status == "no_subscription":
                         logger.warning(

@@ -1,4 +1,4 @@
-# mcp: none — admin-only soft-delete recovery (#834 Phase 1c); a human operator surface, not an agent capability
+# mcp: agents.ts (list_deleted_agents → GET /agents, recover_agent → POST /agents/{name}/recover; both admin, hidden from agent sessions, trinity-enterprise#1486); none for the schedule routes — an admin operator surface
 """
 Admin recovery endpoints for soft-deleted entities (Issue #834 Phase 1c).
 

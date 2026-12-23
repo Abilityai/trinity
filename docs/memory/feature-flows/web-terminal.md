@@ -295,7 +295,7 @@ def decode_token(token: str) -> Optional[dict]:
             "exp": payload.get("exp"),
             "mode": payload.get("mode")
         }
-    except JWTError:
+    except PyJWTError:
         return None
 ```
 

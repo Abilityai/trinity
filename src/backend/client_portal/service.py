@@ -49,6 +49,7 @@ import config
 from config import PORTAL_SOURCE_CHANNEL
 from services import login_policy_gate, skill_gate_map_service, turn_context
 from services import execution_attribution  # ent#1105
+from services.execution_envelope import failure_words
 from services.skill_gate_errors import SkillApprovalRequired, SkillGateError
 from services.channel_completion_report import (
     COMPLETION_SOURCE_DONE, COMPLETION_SOURCE_FAILED, COMPLETION_SOURCE_NOTICE,
@@ -192,6 +193,11 @@ PORTAL_FAILURE_CATEGORIES = (
     # Not retryable: resending meets the same refusal. A request that WAS put up
     # for approval is not a failure at all — the turn answers with the notice.
     "gated",
+    # trinity-enterprise#1865 — a managed model source refused the call (the
+    # included models' credit limit, a dollar guard). The sentence is the one
+    # written for the owner: why, when it comes back, what to do now. Not
+    # retryable: resending is refused the same way until something changes.
+    "model_source_refused",
     "internal",            # anything uncategorised; copy is fixed, never raw
 )
 
@@ -716,6 +722,29 @@ def _usage_limit_detail(agent_name: str, subscription_ids=None) -> str:
         logger.debug("[#2638] could not resolve a reset time for %s", agent_name,
                      exc_info=True)
         return fallback
+
+
+_MODEL_SOURCE_REFUSAL_FALLBACK = (
+    "This agent's model source refused the message, so sending it again won't "
+    "help until its owner changes that."
+)
+
+
+def _model_source_refusal_detail(result) -> str:
+    """The refusal's own sentence (trinity-enterprise#1865), without the
+    `[model_source_refused]` tag or the agent's "Model source refused the call
+    (...):" prefix. Fixed words when there is none. Never raises."""
+    try:
+        from services.model_source_provider import parse_refusal, refusal_sentence
+
+        text = refusal_sentence(getattr(result, "error", None) or "")
+        parsed = parse_refusal(text)
+        if parsed is not None:
+            text = str(parsed.get("message") or "")
+        text = text.strip()[:500]
+        return text or _MODEL_SOURCE_REFUSAL_FALLBACK
+    except Exception:  # noqa: BLE001 — a nicer sentence is never worth a 500
+        return _MODEL_SOURCE_REFUSAL_FALLBACK
 
 
 def _turn_failed_detail(availability: str) -> str:
@@ -1246,12 +1275,18 @@ async def get_roster(email: str | None, include_owned: bool = False) -> PortalRo
     from services import portal_capabilities
 
     from .voice import direct_voice_capability, realtime_voice_capability
+    # trinity-enterprise#1226: "stalled" is asked only while "pending" holds,
+    # so an ordinary Workspace pays nothing for it.
+    capability_key = (email or "").strip().lower()
+    setup_pending = portal_capabilities.has("agent_setup_pending", capability_key)
+    setup_stalled = setup_pending and portal_capabilities.has("agent_setup_stalled", capability_key)
     return PortalRoster(
         client_email=(email or None),
         agents=cards,
         multi_agent_chat_available=multi_agent_chat,
         projects_available=_projects_available(include_owned, email),
-        agent_setup_pending=portal_capabilities.has("agent_setup_pending", (email or "").strip().lower()),
+        agent_setup_pending=setup_pending,
+        agent_setup_stalled=setup_stalled,
         realtime_voice=realtime_voice_capability(include_owned),
         direct_voice=direct_voice_capability(include_owned),
         # ent#403: instance-level, so it rides the roster rather than every card.
@@ -1988,6 +2023,9 @@ def may_manage_canvases(agent_name: str, email: str | None, *,
                         is_platform: bool) -> bool:
     """May this Workspace caller delete or pin ``agent_name``'s canvases (ent#553)?
 
+    Also the one owner-or-admin answer for who reads a model source's refusal
+    sentence in the Workspace (trinity-enterprise#1865).
+
     Owner-or-admin, and platform-only. Two consequences worth stating:
 
     * an **external client never can**, whatever their roster says. A canvas is
@@ -2398,6 +2436,18 @@ def _resolve_title_auth(agent_name: str) -> "model_gateway.Credential | None":
     return credential
 
 
+def _on_included_models(agent_name: str) -> bool:
+    """Does the agent run on the managed model source (trinity-enterprise#1350)?
+    A provider that cannot answer reads as no: the notice then says what it
+    said before."""
+    from services import model_source_provider
+    try:
+        return model_source_provider.is_managed(agent_name)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("portal title: model source unreadable for %s: %s", agent_name, type(e).__name__)
+        return False
+
+
 async def _generate_thread_title(agent_name: str, client_message: str, reply: str) -> str | None:
     """Ask the small model for a thread label. Returns None on ANY problem — no
     credential, non-200, timeout, malformed body, unusable text.
@@ -2410,6 +2460,13 @@ async def _generate_thread_title(agent_name: str, client_message: str, reply: st
     from services import model_gateway
 
     credential = _resolve_title_auth(agent_name)
+    if not credential and _on_included_models(agent_name):
+        # trinity-enterprise#1350: the agent runs on the models included with
+        # the instance, which need no Claude credential. The thread keeps the
+        # title cut from its first message, and no notice asks the owner for a
+        # credential the agent does not need.
+        logger.debug("portal title: %s runs on the included models — keeping derived title", agent_name)
+        return None
     if not credential:
         # The gateway's reason, not a fixed sentence: "token unreadable" and
         # "no key" call for different remedies, and the notice quotes this.
@@ -3155,6 +3212,9 @@ async def portal_chat(agent_name: str, message: str, email: str,
                       # #3404 — which credential the route saw
                       # (`PortalPrincipal.credential`), for the self-approval audit.
                       gate_credential: str | None = None,
+                      # The platform account (`PortalPrincipal.username`; None for a
+                      # portal token), to word a gate refusal for the agent's owner.
+                      gate_username: str | None = None,
                       # #3265 — the turn's attachments, already resolved by
                       # `resolve_turn_attachments` (JSON). Stored on the user row.
                       attachments: str | None = None,
@@ -3458,7 +3518,10 @@ async def portal_chat(agent_name: str, message: str, email: str,
     # off the event loop; [] when memory is off or anything fails.
     try:
         from services import memory_service
-        retrieved = await memory_service.recall(agent_name, email, message)
+        retrieved = await memory_service.recall_for_turn(memory_service.pending_turn(
+            agent_name, "public", source_user_email=email, source_channel=PORTAL_SOURCE_CHANNEL,
+            source_channel_chat_id=session_id,
+        ), message)
     except Exception as e:  # noqa: BLE001 — never block a portal turn on memory
         logger.debug("portal memory recall skipped for %s: %s", agent_name, e)
         retrieved = ()
@@ -3560,7 +3623,7 @@ async def portal_chat(agent_name: str, message: str, email: str,
             # The quoted message is part of the request: a reply to the client's
             # own held `/x` would otherwise send it to the agent unread.
             request_text=reply_prefix + client_text,
-            gate_requester=_gate_requester(email, gate_is_person, gate_credential),
+            gate_requester=_gate_requester(email, gate_is_person, gate_credential, gate_username),
             # #3166: a second message on this thread queues behind the first
             # for as long as the first can hold the lock, instead of a 429
             # after 30s. The wait budget below covers it.
@@ -3619,7 +3682,7 @@ async def portal_chat(agent_name: str, message: str, email: str,
             category="cancelled", retryable=False,
         )
     if status == "failed":
-        err = (getattr(result, "error", "") or "").lower()
+        err = failure_words(result).lower()  # #1512: never a script's own output
         # #2320: the execution engine already answered "what kind of failure was
         # this" — `TaskExecutionResult.error_code`. This branch was matching
         # substrings of the human-readable error instead, which is both fragile
@@ -3629,6 +3692,26 @@ async def portal_chat(agent_name: str, message: str, email: str,
         # The substring tests stay as the fallback for a None code, so this is
         # additive — nothing that classified before stops classifying now.
         code = _error_code_name(result)
+        # trinity-enterprise#1865: a managed model source refused the call. Its
+        # sentence is written for the owner and says why and when it comes
+        # back; the generic arm below replaced it with "couldn't respond —
+        # try again", which is the one thing that cannot work. Before the model
+        # arms: a refusal is not the chosen model's fault.
+        #
+        # Only a person who can manage the agent reads that sentence: it names
+        # the operator's credit state and provider setup and says what to
+        # change. Everyone else reads the fixed line (the #4482 rule). What is
+        # recorded for the thread below is this answer, so a reload agrees.
+        # The predicate reads the users table, so it runs off the loop (#4674).
+        if code == "MODEL_SOURCE_REFUSED":
+            may_manage = await asyncio.to_thread(
+                may_manage_canvases, agent_name, email, is_platform=include_owned)
+            raise ClientPortalError(
+                502,
+                _model_source_refusal_detail(result) if may_manage
+                else _MODEL_SOURCE_REFUSAL_FALLBACK,
+                category="model_source_refused", retryable=False,
+            )
         # #3012: the runtime refused the model. When the client picked it, the
         # generic branch below answers `invalid_model` and self-heals the stored
         # choice. When the agent's own default is the problem, only an operator
@@ -3648,6 +3731,18 @@ async def portal_chat(agent_name: str, message: str, email: str,
                 result.error or "This agent can't take this conversation on its current runtime. "
                 "Its owner can change that.",
                 category="turn_refused", retryable=False,
+            )
+        if code == "TURN_CHECK_UNAVAILABLE":
+            # trinity-enterprise#978: the agent could not ask Trinity whose turn
+            # this was, so it did not start: nothing ran and nothing was billed,
+            # the one case where Retry is right. Not the AUTH copy below (which
+            # an older image's 503 used to reach), and fixed words rather than
+            # the agent's sentence, which names its runtime (#4482).
+            raise ClientPortalError(
+                502,
+                "The agent couldn't confirm who this message is for, so it didn't start. "
+                "Send it again in a moment.",
+                category="agent_unavailable", retryable=True,
             )
         if code in ("AUTH", "BILLING"):
             # #2638: "re-sending re-fails" is only true while nothing changed
@@ -3817,15 +3912,18 @@ def _persist_reply(agent_name: str, email: str, session_id: str, reply: str, cos
             "gate_self_approved_by_viewer": turn["gate_self_approved_by_viewer"]}
 
 
-def _gate_requester(email: str, is_person: bool, credential: str | None = None):
+def _gate_requester(email: str, is_person: bool, credential: str | None = None,
+                    username: str | None = None):
     """trinity-enterprise#751: who asked, for the skill gate — the Workspace
     caller is a person; `is_person` says whether the route proved it, and
-    `credential` (#3404) which credential it saw."""
+    `credential` (#3404) which credential it saw, `username` the platform
+    account (None for a portal token)."""
     from services import skill_gate_service
     return skill_gate_service.Requester(kind=skill_gate_service.KIND_PERSON,
                                         key=f"person:{email.casefold()}",
                                         email=email, is_person=is_person,
-                                        credential=credential)
+                                        credential=credential,
+                                        username=username if is_person else None)
 
 
 def _mark_gate_hold(message_ids, exc) -> None:
@@ -4365,6 +4463,22 @@ def clear_turn_outcome(session_id: str) -> None:
         logger.warning("portal outcome DEL failed for %s: %s", session_id, e)
 
 
+def _outcome_for_reader(outcome: dict | None, agent_name: str, email: str, *,
+                        is_platform: bool) -> dict | None:
+    """A recorded verdict as THIS reader may read it (trinity-enterprise#1865).
+
+    A model source's refusal sentence is for a person who can manage the agent.
+    The verdict was recorded as its sender was answered; the reader is checked
+    again here, so someone who can no longer manage the agent (or any reader
+    who never could) gets the fixed line. Every other verdict is unchanged.
+    """
+    if not isinstance(outcome, dict) or outcome.get("category") != "model_source_refused":
+        return outcome
+    if may_manage_canvases(agent_name, email, is_platform=is_platform):
+        return outcome
+    return {**outcome, "message": _MODEL_SOURCE_REFUSAL_FALLBACK, "retryable": False}
+
+
 def get_turn_outcome(session_id: str) -> dict | None:
     """The last recorded failure on this thread, or None.
 
@@ -4507,6 +4621,7 @@ async def start_portal_turn(agent_name: str, message: str, email: str,
                             gate_is_person: bool = False,
                             # #3404 — see `portal_chat`.
                             gate_credential: str | None = None,
+                            gate_username: str | None = None,   # see `portal_chat`
                             # #3265 — see `portal_chat`.
                             attachments: str | None = None,
                             # trinity-enterprise#631 — see `portal_chat`.
@@ -4626,6 +4741,7 @@ async def start_portal_turn(agent_name: str, message: str, email: str,
                               reply_context=reply_context,
                               gate_is_person=gate_is_person,
                               gate_credential=gate_credential,
+                              gate_username=gate_username,
                               person_tags=person_tags,
                               voice_call_id=voice_call_id)
         except ClientPortalError as e:
@@ -5225,8 +5341,10 @@ def get_history(agent_name: str, email: str, session_id: str | None = None,
         # it. The route's `response_model` strips undeclared keys silently
         # (models.py), so adding a field here alone is a no-op that tests
         # against the service layer would still pass.
-        "last_turn_outcome": (get_turn_outcome(session_id)
-                              if session_id and cursor is None else None),
+        "last_turn_outcome": (
+            _outcome_for_reader(get_turn_outcome(session_id), agent_name, email,
+                                is_platform=include_owned)
+            if session_id and cursor is None else None),
     }
 
 
@@ -5428,8 +5546,10 @@ async def portal_upload_document(agent_name: str, email: str, filename: str, dat
     container = _running_container_or_refuse(agent_name)
 
     # Per-client inbox quota (the epic's "quota-gated"). Sum what's already in the
-    # client's inbox and reject if this file would overflow it.
-    existing = await _read_inbox(agent_name, email)
+    # client's inbox and reject if this file would overflow it. One reading of the
+    # inbox serves the quota and the file's name below; None = it could not be listed.
+    listing = await _read_inbox_or_none(agent_name, email)
+    existing = listing or []
     used = sum(int(f.get("size_bytes") or 0) for f in existing)
     if used + len(data) > MAX_INBOX_TOTAL_BYTES:
         raise ClientPortalError(
@@ -5440,6 +5560,19 @@ async def portal_upload_document(agent_name: str, email: str, filename: str, dat
         )
 
     inbox = f"{_PORTAL_INBOX_ROOT}/{_safe_email_dir(email)}"
+
+    # The path policy names the file, as for every upload writer
+    # (`upload_service.upload_name`). Re-sending a name replaces that file, as
+    # before; a name the policy adjusts is kept clear of every other file.
+    from services.upload_service import upload_name
+
+    named = upload_name(inbox, safe, {f.get("filename") for f in existing} - {safe})
+    if not named:
+        raise ClientPortalError(400, "Invalid filename")
+    if named != safe and listing is None:
+        # An adjusted name is only chosen against an inbox that could be listed.
+        raise ClientPortalError(502, "Could not deliver the file — the agent may be offline. Try again.")
+    safe = named
     tar_buf = io.BytesIO()
     with tarfile.open(fileobj=tar_buf, mode="w") as tar:
         info = tarfile.TarInfo(name=safe)

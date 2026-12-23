@@ -209,6 +209,10 @@
                The panel fetches the gated enterprise endpoint itself. -->
           <ActivationFunnelPanel v-if="activeTab === 'activation'" />
 
+          <!-- ent#1420 — Private access: make a self-serve instance private, or reopen it.
+               Renders nothing on any other instance. -->
+          <PrivateAccessPanel v-if="activeTab === 'general'" />
+
           <!-- ent#581 — Re-run setup: reopens the first-run overlay the same
                way `?onboarding=1` does, so a skipped step is recoverable. -->
           <div v-if="activeTab === 'general'" class="mb-6">
@@ -512,7 +516,7 @@
                     Secure-by-default. When on, newly created agents require a verified email on
                     incoming DMs / public chat / shared access. Applies to <strong>new agents
                     only</strong> — existing agents keep their current setting, and owners can
-                    override per agent in the agent's Channels tab.
+                    override per agent in the agent's Settings › Channels.
                   </p>
                 </div>
 
@@ -1021,7 +1025,7 @@
                         Failed: {{ githubPatPropagation.failed.map(a => a.agent_name).join(', ') }}
                       </div>
                       <div v-if="githubPatPropagation.skipped.length" class="mt-1 text-gray-500 dark:text-gray-400">
-                        Skipped: {{ githubPatPropagation.skipped.map(a => `${a.agent_name} (${a.status === 'skipped_per_agent_pat' ? 'per-agent PAT' : a.status === 'skipped_env_unreadable' ? '.env not readable as text — not rewritten' : 'no GITHUB_PAT'})`).join(', ') }}
+                        Skipped: {{ githubPatPropagation.skipped.map(a => `${a.agent_name} (${a.status === 'skipped_per_agent_pat' ? 'per-agent PAT' : a.status === 'skipped_env_unreadable' ? '.env not readable as text — not rewritten' : a.status === 'skipped_token_broker' ? 'fetches its own token' : a.status === 'skipped_app_working_branch' ? 'GitHub App working branch, never gets the platform PAT' : 'no GITHUB_PAT'})`).join(', ') }}
                       </div>
                     </template>
                   </div>
@@ -1311,7 +1315,7 @@
                     <p><strong>5.</strong> Subscribe to events: <code class="px-1 py-0.5 bg-gray-200 dark:bg-gray-600 rounded text-xs">message.im</code>, <code class="px-1 py-0.5 bg-gray-200 dark:bg-gray-600 rounded text-xs">app_mention</code></p>
                     <p><strong>6.</strong> Add OAuth Redirect URL: <code class="px-1 py-0.5 bg-gray-200 dark:bg-gray-600 rounded text-xs break-all">https://YOUR_DOMAIN/api/public/slack/oauth/callback</code></p>
                     <p><strong>7.</strong> Click <strong>Connect</strong> above to start receiving messages</p>
-                    <p><strong>8.</strong> Install the app to your workspace, then bind agents to channels from each agent's Channels tab</p>
+                    <p><strong>8.</strong> Install the app to your workspace, then bind agents to channels from each agent's Settings › Channels</p>
                   </div>
                 </details>
               </div>
@@ -1322,6 +1326,9 @@
                extracted to components/settings/SubscriptionsPanel.vue (partial
                paydown of #717/#1030; the section owns its own data loads). -->
           <SubscriptionsPanel v-if="activeTab === 'integrations'" />
+
+          <!-- The model provider behind OpenCode agents (trinity-enterprise#1383). -->
+          <OpenCodeProviderPanel v-if="activeTab === 'integrations'" />
 
           <!-- Calls between Trinity instances (abilityai/trinity-enterprise#862):
                the AAuth switch + issuer, and the outbound A2A endpoint registry. -->
@@ -1979,6 +1986,9 @@ Example:
             </div>
           </div>
 
+          <!-- The runtime a new agent gets when nothing names one (trinity-enterprise#1383). -->
+          <DefaultRuntimePanel v-if="activeTab === 'agents'" />
+
           <!-- Template Registry (TMPL-002, trinity-enterprise#14). Its own file
                so this view's raw-color count cannot move; the tag adds none. -->
           <TemplateRegistryPanel v-if="activeTab === 'agents'" />
@@ -2030,6 +2040,8 @@ Example:
               <!-- trinity-enterprise#1068: a system apply's failed gate on a held
                    skill unassigns it; its own component, same reason. -->
               <ApplyUnassignOnFailedGateSetting />
+              <!-- trinity-enterprise#1859: OpenCode agents' core tool list; its own component, same reason. -->
+              <OpenCodeCoreToolListSetting />
             </div>
           </div>
 
@@ -2366,13 +2378,17 @@ import {
 } from '../utils/retentionFields'
 import OperatorQueueAgingSetting from '../components/settings/OperatorQueueAgingSetting.vue'
 import ApplyUnassignOnFailedGateSetting from '../components/settings/ApplyUnassignOnFailedGateSetting.vue'
+import OpenCodeCoreToolListSetting from '../components/settings/OpenCodeCoreToolListSetting.vue'
 import { describeSttCapability, describeSttLastFailure } from '../utils/sttCapability'
 import { useEnterpriseStore } from '../stores/enterprise'
 import NavBar from '../components/NavBar.vue'
 import McpKeysTab from '../components/settings/McpKeysTab.vue'
 import SubscriptionsPanel from '../components/settings/SubscriptionsPanel.vue'
+import OpenCodeProviderPanel from '../components/settings/OpenCodeProviderPanel.vue'
+import DefaultRuntimePanel from '../components/settings/DefaultRuntimePanel.vue'
 import UserGitHubPatPanel from '../components/settings/UserGitHubPatPanel.vue'
 import ChangePasswordPanel from '../components/settings/ChangePasswordPanel.vue'
+import PrivateAccessPanel from '../components/privateAccess/PrivateAccessPanel.vue'
 import AgentPermissionsMatrix from '../components/AgentPermissionsMatrix.vue'
 import SkillSourcesPanel from '../components/SkillSourcesPanel.vue'
 import SkillManagersPanel from '../components/SkillManagersPanel.vue'

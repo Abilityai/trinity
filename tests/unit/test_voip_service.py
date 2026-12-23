@@ -50,10 +50,17 @@ def _restore_sys_modules():
                 sys.modules[name] = value
 
 
-def _import_voip_service():
+def _import_voip_service(monkeypatch=None):
+    """Without `monkeypatch` the stub is removed by this file's autouse
+    `_restore_sys_modules` only, so that form is for tests in this file."""
     stub = types.ModuleType("services.ws_ticket_service")
     stub.mint_ticket = lambda subject, *, scope="user", ttl_seconds=None: "STUB_TICKET"
-    sys.modules["services.ws_ticket_service"] = stub
+    if monkeypatch is not None:
+        # #4871: a caller in another file does not run this file's autouse
+        # `_restore_sys_modules`, so the stub leaves with the caller's monkeypatch.
+        monkeypatch.setitem(sys.modules, "services.ws_ticket_service", stub)
+    else:
+        sys.modules["services.ws_ticket_service"] = stub
     import importlib
     if "services.voip_service" in sys.modules:
         return importlib.reload(sys.modules["services.voip_service"])
@@ -170,7 +177,7 @@ class _FakeRedis:
 
 def _mk_service(monkeypatch, *, available=True, binding=None, call_count=0):
     """Build a VoipService with all external collaborators mocked."""
-    vs = _import_voip_service()
+    vs = _import_voip_service(monkeypatch)
     svc = vs.VoipService()
     monkeypatch.setattr(svc, "is_available", lambda: available)
 
@@ -274,3 +281,17 @@ class TestPlaceOutboundCallGates:
         # TwiML dialed from the binding's from_number, carries the call_id.
         assert dialed["from"] == "+14155550100"
         assert result["call_id"] in dialed["twiml"]
+
+
+class TestTheTicketStubLeavesWithItsCaller:
+    def test_mk_service_takes_its_ticket_stub_away_with_the_callers_monkeypatch(self):
+        """#4871: another file may borrow `_mk_service`, and this file's autouse
+        `_restore_sys_modules` does not run for it. The stub under
+        `services.ws_ticket_service` then stayed in `sys.modules` for the rest of
+        the worker, and every later test that reads the real module by name got
+        the stub. The stub has to leave with the monkeypatch the caller hands in."""
+        before = sys.modules.get("services.ws_ticket_service")
+        with pytest.MonkeyPatch.context() as borrowed:
+            _mk_service(borrowed, binding=_BINDING)
+            assert sys.modules["services.ws_ticket_service"].mint_ticket("subject") == "STUB_TICKET"
+        assert sys.modules.get("services.ws_ticket_service") is before
