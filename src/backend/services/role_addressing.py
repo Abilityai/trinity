@@ -266,13 +266,15 @@ def resolve_addressee(
 ReachOf = Callable[[str, List[str]], Dict[str, Optional[bool]]]
 
 
-def _seats_unreadable(agent_name: str, role: str) -> RoleRefused:
-    return RoleRefused(
-        "role_unavailable", role,
-        f"The platform could not read right now who answers for {agent_name}, so this ask was "
-        "not filed. Nothing is wrong with your request. Try again in a few minutes.",
-        cause=CAUSE_UNCHECKED,
-    )
+#: Fixed words: they are answered with a 503, which renders nothing an
+#: exception carried (#4284).
+SEATS_UNREADABLE_TEXT = (
+    "The platform could not read right now who answers for this agent, so this ask was "
+    "not filed. Nothing is wrong with your request. Try again in a few minutes.")
+
+
+def _seats_unreadable(role: str) -> RoleRefused:
+    return RoleRefused("role_unavailable", role, SEATS_UNREADABLE_TEXT, cause=CAUSE_UNCHECKED)
 
 
 def who_is_seated(
@@ -294,7 +296,7 @@ def who_is_seated(
 
     state, people = assignment_provider.read_role_people(agent_name, "primary")
     if state == assignment_provider.SEATS_UNREADABLE:
-        raise _seats_unreadable(agent_name, "primary")
+        raise _seats_unreadable("primary")
     if people:
         return Resolution("primary", people, people[0] if len(people) == 1 else None, True,
                           seated=True)
@@ -316,7 +318,7 @@ def _owner_gap(agent_name: str) -> str:
     except Exception:  # noqa: BLE001 - said as "try again", never as "no email"
         reason = None
     if reason is None or found:
-        raise _seats_unreadable(agent_name, "primary")
+        raise _seats_unreadable("primary")
     return reason
 
 
@@ -363,7 +365,7 @@ def stand_in(
         return None, gap
     state, people = assignment_provider.read_role_people(agent_name, "approver")
     if state == assignment_provider.SEATS_UNREADABLE:
-        raise _seats_unreadable(agent_name, "primary")
+        raise _seats_unreadable("primary")
     people = [p for p in people or [] if not asked(p)]
     can_open = reach(agent_name, people)
     able = [p for p in people if can_open[p]]
@@ -418,7 +420,7 @@ def resolve_decider(
     if role == "approver":
         state, people = assignment_provider.read_role_people(agent_name, "approver")
         if state == assignment_provider.SEATS_UNREADABLE:
-            raise _seats_unreadable(agent_name, "approver")
+            raise _seats_unreadable("approver")
         if not people:
             raise RoleRefused(
                 "role_unassigned", "approver",

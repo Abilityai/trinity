@@ -2860,13 +2860,13 @@ def _resolve_for_ask(agent_name: str, role: str, *, approval: bool = False) -> A
             # and the agent, never a person.
             logger.warning("[AskService] an approval to the %s role from %s was refused: %s%s",
                            role, agent_name, e.code, f" ({e.cause})" if e.cause else "")
-            raise _rejected(e) from None
+            raise _rejected(e, role) from None
     role_id = role_addressing.parse_role_id(role)
     if role_id is not None:
         try:
             return role_addressing.resolve_role_id_for_ask(agent_name, role_id)
         except role_addressing.RoleRefused as e:
-            raise _rejected(e) from None
+            raise _rejected(e, role) from None
     try:
         r = (role_addressing.resolve_approver_for_ask(agent_name) if role == "approver"
              else role_addressing.resolve_addressee(agent_name, role, owner_lookup=_owner_email))
@@ -2879,23 +2879,27 @@ def _resolve_for_ask(agent_name: str, role: str, *, approval: bool = False) -> A
                    else "nobody seated in it can open the agent")
             logger.warning("[AskService] an ask to the %s role from %s was refused: %s",
                            role, agent_name, why)
-            raise _rejected(e) from None
+            raise _rejected(e, role) from None
         raise AskRejected(422, "role_unassigned",
                           f"Nobody fills the {role} role for this agent yet; address the ask to "
                           "primary or operator.", role=role)
     return r
 
 
-def _rejected(e: Any) -> AskRejected:
+def _rejected(e: Any, role: str) -> AskRejected:
     """A `RoleRefused` as the 422 the agent gets, with its `cause` carried on
     the exception for a caller that words its own refusal (#4599). Seats that
     could not be read are 503, as at a gate: the same `role_unavailable` at 422
     says no roster here answers the role, which trying again does not change
-    (abilityai/trinity-enterprise#1630)."""
+    (abilityai/trinity-enterprise#1630), in fixed words and with the `role` the
+    caller asked for: a 5xx renders nothing the exception carried (#4284)."""
     from services import role_addressing
 
-    outage = e.code == "role_unavailable" and e.cause == role_addressing.CAUSE_UNCHECKED
-    rejected = AskRejected(503 if outage else 422, e.code, e.message, role=e.role)
+    if e.code == "role_unavailable" and e.cause == role_addressing.CAUSE_UNCHECKED:
+        rejected = AskRejected(503, "role_unavailable", role_addressing.SEATS_UNREADABLE_TEXT,
+                               role=role)
+    else:
+        rejected = AskRejected(422, e.code, e.message, role=e.role)
     rejected.cause = e.cause
     return rejected
 
@@ -2923,7 +2927,7 @@ def _address_credential(agent_name: str, *,
                    else "nobody who could fill it can open the agent in their Workspace")
             logger.warning("[AskService] a credential ask from %s was refused: %s",
                            agent_name, why)
-        raise _rejected(e) from None
+        raise _rejected(e, "primary") from None
     return r.people, r.single, r.resolved
 
 
