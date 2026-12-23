@@ -3,16 +3,17 @@
 > Users report **bugs**, submit **feature requests**, and send general
 > **feedback** from the floating **Help widget** without the deployed instance
 > holding any GitHub credentials. Every report is emailed to the Trinity team.
-> Bugs and feature requests are **held privately until a person has read
-> them**; a person then files the public issue in `abilityai/trinity` by hand
-> (see [Held until read](#held-until-read-trinity-enterprise1729)).
+> Bugs and feature requests are filed as public issues in `abilityai/trinity`
+> today; once the intake change ships they are **held privately until a person
+> has read them**, and a person files the public issue by hand (see
+> [Held until read](#held-until-read-trinity-enterprise1729)).
 > **Feedback is private** — emailed to the team only, never made public.
 > Reporters may optionally leave a contact email for follow-up (kept private —
 > see below).
 
 ## Held until read (trinity-enterprise#1729)
 
-Decided: an in-app Bug or Feature report does not become a public issue until a
+Decided: once the intake change ships, an in-app Bug or Feature report does not become a public issue until a
 person on the Trinity team has read it. The intake delivers it to the team the
 way it already delivers Feedback (the private email), and a person files the
 public issue after reading it. Nothing unread is published under the
@@ -20,8 +21,11 @@ operator's GitHub account. The reporter is told the report went to the team and
 gets no link.
 
 What each part does. The intake lives outside this repo
-(`trinity-ops-agent/bug-intake/`); its rows are its contract with the widget,
-and the widget handles an answer with or without an issue link either way.
+(`trinity-ops-agent/bug-intake/`); its rows are the change specified for the
+intake's owner, and take effect only once that change ships. Until then the
+intake files Bug and Feature reports as public issues at once and returns the
+link, and the widget shows it. The widget handles an answer with or without an
+issue link either way.
 
 | Part | Where | Behaviour |
 |---|---|---|
@@ -60,9 +64,10 @@ HelpChatWidget tabs: Ask · Bug · Feature · Feedback
   → REVIEW screen (see-before-send): scrubbed preview + public/private warning
   → POST {type, title, description, email?, install_id, diagnostics} → intake Worker
        Worker: guards → SERVER-SIDE re-scrub + plain title → daily limits → dedupe (type+content)
-               bug/feature/feedback → NO issue: held for a person to read
+               bug/feature/feedback → NO issue: held for a person to read (after the intake change;
+                                      until then bug/feature open a public issue at once)
                → email the team via Resend (reply-to = reporter email if given)
-       ← { ok, type, deduped }   // or 429 { ok:false, error, limit?, window_hours? }
+       ← { ok, type, deduped, issue_url? }   // issue_url until the intake change; 429 may carry limit, window_hours
   → success state ("sent to the team" when held; an issue link when the
     answer carries one; "sent" for feedback)
 ```
@@ -127,13 +132,17 @@ Cloudflare Worker. `GITHUB_TOKEN` is a Worker secret (least-privilege
 fine-grained PAT, `Issues: write` on `abilityai/trinity` only) — never client-exposed.
 
 Defense-in-depth: Cloudflare edge DDoS (native) + a per-IP Rate Limiting Rule;
-Worker method/`Content-Type`/256 KB body guards; daily limits per instance, per
-network address and across all instances, refused with 429; content-hash
+Worker method/`Content-Type`/256 KB body guards; daily limits (after the intake
+change: per instance, per network address and across all instances, refused
+with 429; before it, a soft per-instance cap); content-hash
 dedupe (a repeat gets `deduped: true`, no second email); **second server-side
 scrub** and the plain-title rule (never trusts the client); optional Turnstile.
 
-**Report kind:** `type` selects the email's heading; no kind opens an issue on
-arrival (see [Held until read](#held-until-read-trinity-enterprise1729)).
+**Report kind:** `type` selects the email's heading; after the intake change no
+kind opens an issue on arrival (see
+[Held until read](#held-until-read-trinity-enterprise1729)). Until then `bug` and
+`feature` open a public issue labelled `type-bug` / `type-feature` +
+`source:in-app`.
 Dedupe is keyed on `(type, scrubbed content)`.
 
 **Optional contact email:** rides only the private team notification (as its
@@ -145,9 +154,10 @@ the submitter intends to share it.
 Worker emails `NOTIFY_EMAIL_TO` from the Resend-verified `NOTIFY_EMAIL_FROM`
 (`noreply@abilityai.dev`) — type, title, scrubbed description, diagnostics,
 `reply-to` = reporter email when given. `RESEND_API_KEY` is a Worker secret.
-For a held report the email **is** the delivery, so the Worker answers success
-only once the email was accepted; a failed send answers 502 `retryable` and the
-widget asks the reporter to retry.
+After the intake change, a held report's email **is** its delivery, so the
+Worker answers success only once the email was accepted; a failed send answers
+502 `retryable` and the widget asks the reporter to retry. Until then the email
+is sent best-effort and a failed send is not reported.
 
 At #1116: 21 unit tests (scrubber + email/issue-body builders); verified live end-to-end
 against `abilityai/trinity` (bug + feature filing, correct labels, feedback
