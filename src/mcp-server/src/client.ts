@@ -80,6 +80,15 @@ function debugLog(...args: any[]) {
   }
 }
 
+function namedCode(body: string): string | undefined {
+  try {
+    const detail = (JSON.parse(body) as { detail?: { code?: unknown; error?: unknown } } | null)?.detail;
+    return [detail?.code, detail?.error].find((v): v is string => typeof v === "string" && v.length > 0);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Typed error thrown by `request()` on a non-2xx response (#905). Carries the
  * HTTP status and the conflict-classification headers the git endpoints set
@@ -90,15 +99,6 @@ function debugLog(...args: any[]) {
  * shape, so existing callers/tests that match on the message still work, and
  * `instanceof Error` holds.
  */
-function namedCode(body: string): string | undefined {
-  try {
-    const detail = (JSON.parse(body) as { detail?: { code?: unknown; error?: unknown } } | null)?.detail;
-    return [detail?.code, detail?.error].find((v): v is string => typeof v === "string" && v.length > 0);
-  } catch {
-    return undefined;
-  }
-}
-
 export class ApiError extends Error {
   readonly status: number;
   readonly conflictType?: string;
@@ -1165,11 +1165,6 @@ export class TrinityClient {
   }
 
   /**
-   * Get the playbooks an agent's connector exposes (ent#46).
-   * The backend enforces the allow-list + the user_invocable exclusion, so
-   * this returns only what the connector is permitted to advertise as tools.
-   */
-  /**
    * The names of the agents a person signed in from an app may use now
    * (abilityai/trinity-enterprise#1753). Asked when a call names none; the
    * backend checks each call itself, so this list only offers.
@@ -1180,6 +1175,11 @@ export class TrinityClient {
     return answer.agents.filter((name): name is string => typeof name === "string");
   }
 
+  /**
+   * Get the playbooks an agent's connector exposes (ent#46).
+   * The backend enforces the allow-list + the user_invocable exclusion, so
+   * this returns only what the connector is permitted to advertise as tools.
+   */
   async getConnectorPlaybooks(
     name: string
   ): Promise<Array<{ name: string; description?: string; argument_hint?: string; automation?: string; script?: boolean }>> {
