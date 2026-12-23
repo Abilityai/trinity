@@ -273,11 +273,7 @@ New events broadcast via existing WebSocket infrastructure:
   "type": "operator_queue_new",
   "data": {
     "id": "req-20260307-001",
-    "agent_name": "deploy-agent",
-    "type": "approval",
-    "priority": "high",
-    "title": "Deploy PR #47 to staging?",
-    "created_at": "2026-03-07T10:00:00Z"
+    "agent_name": "deploy-agent"
   }
 }
 ```

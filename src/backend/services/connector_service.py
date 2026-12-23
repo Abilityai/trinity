@@ -229,6 +229,14 @@ _FINISHED_MESSAGE = "Finished."
 _RECEIPT_MESSAGE = "The run is still going. Read its result with the run id."
 _ERROR_MESSAGE = "The run failed or did not finish in this call."
 _ERROR_CODE = "run_failed"
+# #5227: the turn was refused for who it is for (a connector key or a person
+# signed in from an app, while the visitor switch is off on a runtime that
+# cannot limit a turn). A refusal, not a failure: no retry hint, no setting.
+_TURN_REFUSED_CODE = "turn_refused"
+_TURN_REFUSED_MESSAGE = (
+    "This agent isn't taking conversations from connected apps right now. "
+    "Please contact its owner."
+)
 
 
 def is_connector_principal(current_user) -> bool:
@@ -332,12 +340,14 @@ def chat_answer(agent_name: str, body, *, run_id: Optional[str] = None) -> dict:
 
 
 def chat_error_detail(detail, code: Optional[str] = None) -> dict:
-    """What a failed turn answers a connector key: its code and one sentence.
+    """What a failed turn answers a connector key: its code and one sentence,
+    which says so when the agent refused the turn (#5227).
 
     The status and the headers of the answer are the route's own and are not
     touched. ``detail`` is read for the retry hint alone; its text is the
     agent's, and is not passed on."""
-    out = {"error": code or _ERROR_CODE, "message": _ERROR_MESSAGE}
+    message = _TURN_REFUSED_MESSAGE if code == _TURN_REFUSED_CODE else _ERROR_MESSAGE
+    out = {"error": code or _ERROR_CODE, "message": message}
     if isinstance(detail, dict):
         for key in ("retry_after", "retry_after_seconds"):
             value = detail.get(key)
