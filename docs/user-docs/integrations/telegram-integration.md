@@ -151,6 +151,32 @@ Users in Telegram can use these commands:
 | `/login <email>` | Verify email for access-controlled agents. Code requests are capped (5 per sender, 3 per address and 20 per bot in 10 minutes); over a cap the bot says *Too many sign-in code requests. Try again in 10 minutes.* |
 | `/logout` | Clear verified email |
 | `/whoami` | Show current verified email |
+| `/approvals` | Show the approvals waiting for you (private chat only) |
+| `/answer <code> <number> [note]` | Answer one of them (private chat only) |
+
+### Answering an Approval
+
+When an agent asks for approval and the approval is put to you as its primary, its approver or a person in a named role, you can answer it in your private chat with the agent's bot.
+
+1. Send `/login you@example.com` and confirm the code, if you have not done so in the last 30 days.
+2. Send `/approvals`. The bot sends each waiting approval as its own message: the question, the proposed action, the numbered options, the deadline and a code.
+3. Send `/answer CODE 1` with the code and the number of your option. You can add a note after the number.
+
+The bot confirms what was recorded, and you get an email with the approval's title and your answer. The approval's card shows that it was answered via Telegram.
+
+Writing "yes" or "I approve" to the agent is an ordinary message, not an answer: nothing is recorded. Trinity instructs the agent not to act on such words while the approval waits, but that is guidance to the model, not a hold. The code works only for you and only for the text you were shown.
+
+The door trusts the person who holds the bot's credentials as it trusts the agent's owner, so it answers only an agent's own approvals and never a gate.
+
+What this does not do:
+
+- It works in Telegram private chats only, not in groups, Slack or WhatsApp.
+- Your verification lasts 30 days; after that, send `/login` again.
+- You get no Telegram message when an approval starts to wait. Send `/approvals` to check, or look in your Inbox.
+- The result of the approved action is not posted to the chat.
+- Questions, credential requests and approvals of a gated action are answered in the Workspace. So is an approval put to an owner only because nobody is assigned as the agent's primary. `/approvals` tells you how many wait there.
+- The commands work as text messages, not as the caption of a photo or a file.
+- You can send 20 of these commands in 10 minutes.
 
 ## Group Chat Configuration
 
