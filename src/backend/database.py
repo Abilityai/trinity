@@ -2211,6 +2211,10 @@ class DatabaseManager:
     def get_execution_gate_state(self, execution_id: str):
         return self._schedule_ops.get_execution_gate_state(execution_id)
 
+    def get_execution_gate_states(self, execution_ids):
+        # #5053: the batch form of `get_execution_gate_state`.
+        return self._schedule_ops.get_execution_gate_states(execution_ids)
+
     def get_execution_requester(self, execution_id: str):
         return self._schedule_ops.get_execution_requester(execution_id)
 

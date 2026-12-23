@@ -1036,6 +1036,7 @@ class ScheduleExecutionsMixin:
             row = conn.execute(stmt).mappings().first()
         return dict(row) if row else None
 
+    @request_memo.memoized_method
     def get_execution_gate_state(self, execution_id: str) -> Optional[tuple]:
         """`(agent_name, status)` of one execution, or None — the two columns
         the skill-gate hook's check needs (trinity-enterprise#752), without
@@ -1046,6 +1047,24 @@ class ScheduleExecutionsMixin:
         with get_engine().connect() as conn:
             row = conn.execute(stmt).first()
         return (row.agent_name, row.status) if row else None
+
+    def get_execution_gate_states(self, execution_ids) -> Dict[str, Optional[tuple]]:
+        """`{id: (agent_name, status) or None}` in ONE query (#5053) — the
+        batch form of `get_execution_gate_state`. Inside a
+        `request_memo.scope()` it also answers the per-id read for the rest of
+        the scope."""
+        ids = [i for i in dict.fromkeys(str(i) for i in (execution_ids or []) if i)]
+        found: Dict[str, tuple] = {}
+        if ids:
+            c = schedule_executions.c
+            stmt = select(c.id, c.agent_name, c.status).where(c.id.in_(ids))
+            with get_engine().connect() as conn:
+                for row in conn.execute(stmt):
+                    found[str(row.id)] = (row.agent_name, row.status)
+        out = {i: found.get(i) for i in ids}
+        for execution_id, state in out.items():
+            self.get_execution_gate_state.prime(execution_id, value=state)
+        return out
 
     def get_execution_requester(self, execution_id: str) -> Optional[ExecutionRequester]:
         """Who a run is for, as the platform wrote it, for the skill-gate

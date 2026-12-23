@@ -2833,12 +2833,12 @@ def prefetch_cards(items, *, run_viewer: Optional[str] = None,
     """Read once what `card_view` would read per gate approval (#4671, #4672).
 
     One query each for the gate records, the approvers' user rows
-    (`name_approvers`) and — when the viewer may get run links — the owners
+    (`name_approvers`), the dispatched runs' status and — when the viewer may get run links — the owners
     of, and the viewer's shares on, the agents those runs are on. Call it
     inside a `request_memo.scope()` before projecting a page: each batch read
     answers the matching per-item read for the rest of the scope, so
-    `card_view`, `_openable_run` and `can_user_access_agent` are unchanged and
-    still decide everything.
+    `card_view`, `_is_queued`, `_openable_run` and `can_user_access_agent` are
+    unchanged and still decide everything.
 
     Best-effort: a failure is logged and the per-card reads run as they always
     did, with their own error handling.
@@ -2850,6 +2850,11 @@ def prefetch_cards(items, *, run_viewer: Optional[str] = None,
         records = db.get_gate_requests([g.get("request_id") or "" for g in gates])
         if name_approvers:
             db.get_users_by_emails([p for g in gates for p in _card_approvers(g)])
+        # #5053: before the `run_viewer` return — every viewer's card says
+        # whether an approved run is still queued.
+        db.get_execution_gate_states([
+            record.get("dispatched_execution_id") for record in records.values()
+            if isinstance(record, dict) and record.get("state") == "dispatched"])
         if not run_viewer:
             return
         run_agents = [name for record in records.values() if isinstance(record, dict)
@@ -2871,7 +2876,8 @@ def card_view(item: Mapping[str, Any], *, viewer_email: Optional[str] = None,
 
     Read from the gate's own record, for an ask the GATE raised — never from
     `proposal`, which any agent can write — so only a real gated request gets
-    the card. `state` is the record's: `pending` | `dispatching` | `dispatched`
+    the card. `state` is the record's, except that a `dispatched` record whose
+    run is still waiting for a slot reads `queued` (#5053): `pending` | `dispatching` | `dispatched`
     | `succeeded` | `failed` | `denied` | `expired` | `cancelled` | `stale` |
     `not_run` | `unknown`. Each execution id only when `run_viewer` (a
     platform username) can open that run's page — its role and its access to
