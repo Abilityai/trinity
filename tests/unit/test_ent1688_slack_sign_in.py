@@ -439,6 +439,11 @@ def test_a_code_works_once(slack):
     assert _say(slack, code).text == INVALID
 
 
+def test_after_signing_in_six_digits_are_an_ordinary_message_again(slack):
+    _sign_in(slack, OWNER)
+    assert "123456" in _ask(slack, "123456").message
+
+
 def test_a_wrong_code_is_charged_to_the_address(slack):
     import routers.auth as ra
     _say(slack, f"login {OWNER}")
