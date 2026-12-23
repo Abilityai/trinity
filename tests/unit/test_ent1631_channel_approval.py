@@ -282,6 +282,20 @@ class TestWhoIsRefused:
         assert world.say(SEATED, f"/answer {code} 1") == [NOTHING]
         world.untouched(item)
 
+    def test_a_deactivated_account_that_the_door_match_let_through(self, world, monkeypatch):
+        """The account is read again here: a match that still names a
+        deactivated account shows it no card and records nothing."""
+        from adapters import message_router
+        item = world.ask()
+        code = world.code()
+        _run_sql("UPDATE users SET suspended_at='2026-01-01T00:00:00Z' WHERE id=:i",
+                 i=world.ids[SEATED])
+        monkeypatch.setattr(message_router, "matched_account_detail",
+                            lambda *a, **kw: (world.ids[SEATED], None))
+        for text in ("/approvals", f"/answer {code} 1"):
+            assert world.say(SEATED, text) == [NOTHING]
+        world.untouched(item)
+
     def test_the_wrong_seat(self, world):
         item = world.ask("approver")
         code = world.code()
@@ -317,6 +331,17 @@ class TestWhoIsRefused:
         reply = world.say(SEATED, f"/answer@askbot {code} 1", chat_type="group",
                           entities=[{"type": "bot_command", "offset": 0, "length": 14}])
         assert "private chat" in reply[0]
+        world.untouched(item)
+
+    def test_a_private_chat_that_is_not_the_senders_own(self, world):
+        """Refused by the door itself, before anybody is matched: the reply says
+        where the commands work, so a later check cannot be what refused."""
+        item = world.ask()
+        code = world.code()
+        elsewhere = {"id": 555, "type": "private"}
+        for text in ("/approvals", f"/answer {code} 1"):
+            reply = world.say(SEATED, text, chat=elsewhere)
+            assert len(reply) == 1 and "only in a private chat" in reply[0], reply
         world.untouched(item)
 
     def test_a_question_is_not_answered_here(self, world):
@@ -542,6 +567,20 @@ class TestTheAskMoved:
                  i=item["id"])
         assert "expired" in world.say(SEATED, f"/answer {code} 1")[0]
         assert world.row(item)["response"] is None
+
+    @pytest.mark.parametrize("change,says", [
+        ("status='responded', response='Deny'", "already answered"),
+        ("expires_at='2026-01-01T00:00:00Z'", "expired"),
+    ], ids=["answered", "past-its-deadline"])
+    def test_an_ended_ask_never_reaches_the_write(self, world, monkeypatch, change, says):
+        """The write refuses an ended ask too; the door does not lean on it."""
+        item = world.ask()
+        code = world.code()
+        _run_sql(f"UPDATE operator_queue SET {change} WHERE id=:i", i=item["id"])
+        writes = []
+        monkeypatch.setattr(world.ask_service, "answer", lambda row, **kw: writes.append(row["id"]))
+        assert says in world.say(SEATED, f"/answer {code} 1")[0]
+        assert writes == [] and world.mails == [] and world.agent_turns == []
 
     @pytest.mark.parametrize("stamped", [True, False], ids=["stamped", "unstamped"])
     def test_moved_between_the_check_and_the_write(self, world, monkeypatch, stamped):
