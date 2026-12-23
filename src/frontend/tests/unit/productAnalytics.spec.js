@@ -267,3 +267,10 @@ describe('wiring: the real router and the store main.js binds', () => {
     expect(store.offered).toBe(false)
   })
 })
+
+describe('fileKind', () => {
+  it.each([
+    ['image/png', 'image'], ['application/pdf', 'pdf'], ['text/markdown; charset=utf-8', 'text'],
+    ['application/json', 'text'], ['application/zip', 'other'], ['', 'other'], [undefined, 'other'],
+  ])('%s → %s', (mime, kind) => expect(analytics.fileKind(mime)).toBe(kind))
+})

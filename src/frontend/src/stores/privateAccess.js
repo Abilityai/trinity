@@ -9,6 +9,7 @@
  */
 import { defineStore } from 'pinia'
 import api from '../api'
+import { track } from '../utils/productAnalytics'
 import { hostFailure, stillMoving, switchState } from '../utils/privateAccess'
 
 const BASE = '/api/enterprise/assistant/private-access'
@@ -71,6 +72,7 @@ export const usePrivateAccessStore = defineStore('privateAccess', {
 
     async ask() {
       const out = await this._move('ask', '/ask')
+      if (out) track('private_access_asked')  // trinity-enterprise#1872
       // Asking again ends the earlier link (the gateway revokes that invite): never show it again.
       if (out) this.invitation = ''
       if (out) this.follow()

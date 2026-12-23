@@ -203,3 +203,12 @@ export function page(route, options = {}) {
   const tab = typeof route?.query?.tab === 'string' ? route.query.tab : undefined
   return track('$pageview', { screen: route.name, tab })
 }
+
+/** A file's kind for `file_opened`, from its MIME type only: never its name. */
+export function fileKind(mime) {
+  const type = typeof mime === 'string' ? mime.toLowerCase().split(';')[0].trim() : ''
+  if (type.startsWith('image/')) return 'image'
+  if (type === 'application/pdf') return 'pdf'
+  if (type.startsWith('text/') || /^application\/(json|x?yaml|xml|javascript|x-sh)$/.test(type)) return 'text'
+  return 'other'
+}

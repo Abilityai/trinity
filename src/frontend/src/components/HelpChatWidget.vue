@@ -321,6 +321,7 @@ import ChatBubble from './chat/ChatBubble.vue'
 import { scrub, scrubLines } from '@/utils/scrub'
 import { getConsoleBuffer } from '@/utils/consoleBuffer'
 import { useBuildInfo } from '@/composables/useBuildInfo'
+import { track } from '@/utils/productAnalytics'
 
 const ENDPOINT = 'https://us-central1-mcp-server-project-455215.cloudfunctions.net/ask-trinity'
 const SESSION_KEY = 'trinity_help_session_id'
@@ -435,6 +436,7 @@ const diagnosticsPreview = computed(() => {
 
 const openChat = () => {
   isOpen.value = true
+  track('help_opened')  // trinity-enterprise#1872
   nextTick(() => { inputRef.value?.focus() })
 }
 

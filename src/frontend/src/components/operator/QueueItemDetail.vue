@@ -1,5 +1,5 @@
 <template>
-  <div class="h-full flex flex-col">
+  <div data-analytics-block class="h-full flex flex-col">
     <!-- Empty state -->
     <div v-if="!item" class="flex-1 flex items-center justify-center text-gray-400 dark:text-gray-400">
       <div class="text-center">

@@ -19,6 +19,7 @@
  */
 import { defineStore } from 'pinia'
 import api from '../api'
+import { track } from '../utils/productAnalytics'
 import { pressWorkflows } from '../utils/assistantWorkflows'
 import { workflowsLabel } from '../utils/assistantCards'
 import { useOnboardingStore } from './onboarding'
@@ -899,6 +900,11 @@ export const useAssistantStore = defineStore('assistant', {
         })
         reached = true
         heldTry = 0
+        // trinity-enterprise#1872: what the person sent arrived; a note the page sends on its own is not counted.
+        if (shown) {
+          track('assistant_message_sent')
+          track('chat_sent', { surface: 'assistant' })
+        }
 
         return await this._land(data, route, { shown, message, firstSession })
       } catch (error) {
@@ -1962,6 +1968,7 @@ export const useAssistantStore = defineStore('assistant', {
      */
     async openAccount() {
       if (!this.subscribing) return this.closeAccount()   // ent#1663: nothing is asked for
+      track('subscription_page_opened')  // trinity-enterprise#1872
       if (this.byCode !== false) {
         this.account = byCodeAccount({ step: 'sub-terms', busy: true })
         try {
@@ -2137,6 +2144,7 @@ export const useAssistantStore = defineStore('assistant', {
 
     /** The subscription started, by either path: open the checkout, or say so and answer what was held. */
     async finishSubscribing(data, route) {
+      track('subscription_started')  // trinity-enterprise#1872: started, by either path
       // The by-code confirm names the address masked or not at all: either would
       // replace the full one this instance holds, so only a plain address is kept.
       const { email, ...rest } = data || {}
