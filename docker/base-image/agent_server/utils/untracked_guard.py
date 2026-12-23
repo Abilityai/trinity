@@ -41,6 +41,7 @@ import os
 import shutil
 import stat
 import subprocess
+import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -60,6 +61,8 @@ _LIST = "list.json"
 # Files tab shows it to the owner only (`file_path_policy.py`), which a changed
 # name beside the original would not.
 KEPT_DIR = ".trinity/backup/kept-files"
+# Used when the repository brought a file or a link in that folder's place.
+_KEPT_IN_GIT = ".git/trinity-kept-files"
 
 _TIMEOUT_SECONDS = 60
 # Paths per `git ls-files` call; far below the kernel's argument limit.
@@ -132,9 +135,14 @@ def _exists(home_dir: Path, ref: str) -> bool:
 
 
 def _copy(source: Path, target: Path) -> None:
-    part = target.with_name(".trinity-part")
-    shutil.copy2(source, part, follow_symlinks=False)
-    os.replace(part, target)
+    """In a new folder of our own first: in a folder others can write to, a known
+    name could be a link they put there."""
+    part = Path(tempfile.mkdtemp(prefix=".trinity-", dir=target.parent))
+    try:
+        shutil.copy2(source, part / "file", follow_symlinks=False)
+        os.replace(part / "file", target)
+    finally:
+        shutil.rmtree(part, ignore_errors=True)
 
 
 def _link(source: Path, held: Path) -> None:
@@ -271,14 +279,12 @@ def _kept_place(home_dir: Path, rel: str, todo: Dict[str, Any]) -> str:
     """Where `rel` is set aside: one new folder per operation."""
     if not todo.get("kept"):
         stamp, number = time.strftime("%Y-%m-%dT%H%M%SZ", time.gmtime()), 1
-        todo["kept"] = f"{KEPT_DIR}/{stamp}"
+        base = _KEPT_IN_GIT if _taken(home_dir, f"{KEPT_DIR}/{stamp}/x") else KEPT_DIR
+        todo["kept"] = f"{base}/{stamp}"
         while os.path.lexists(home_dir / todo["kept"]):
             number += 1
-            todo["kept"] = f"{KEPT_DIR}/{stamp}-{number}"
-    kept = f"{todo['kept']}/{rel}"
-    if _taken(home_dir, kept):
-        raise OSError(errno.ENOTDIR, f"{KEPT_DIR} is not a folder")
-    return kept
+            todo["kept"] = f"{base}/{stamp}-{number}"
+    return f"{todo['kept']}/{rel}"
 
 
 def _exclude_line(rel: str) -> str:
@@ -289,9 +295,8 @@ def _exclude_line(rel: str) -> str:
     return "/" + text.replace("\n", "?").replace("\r", "?") + "*" * rel.endswith("/")
 
 
-def _exclude(home_dir: Path, paths: List[str]) -> None:
+def _exclude(home_dir: Path, lines: List[str]) -> None:
     exclude = _git_path(home_dir, "info/exclude")
-    lines = [_exclude_line(rel) for rel in paths]
     try:
         exclude.parent.mkdir(parents=True, exist_ok=True)
         if exclude.exists():
@@ -303,7 +308,7 @@ def _exclude(home_dir: Path, paths: List[str]) -> None:
             handle.write("\n# Kept out of Git by Trinity\n")
             handle.writelines(f"{line}\n" for line in lines)
     except OSError as exc:
-        raise HoldError(f"{paths[0]!a} is no longer ignored: {_reason(exc)}") from exc
+        raise HoldError(f"{lines[0]!a} is no longer ignored: {_reason(exc)}") from exc
 
 
 def _keep_out(home_dir: Path, paths: List[str]) -> None:
@@ -317,29 +322,35 @@ def _keep_out(home_dir: Path, paths: List[str]) -> None:
             raise HoldError(
                 f"{tracked[start]!a} was taken out of Git and is tracked again; the next "
                 "Git operation takes it out first")
-    _exclude(home_dir, _among(home_dir, ("-o",), paths))
+    _exclude(home_dir, [_exclude_line(rel) for rel in _among(home_dir, ("-o",), paths)])
 
 
-def _exposed(home_dir: Path, ignored: List[str]) -> List[str]:
-    """Which of these entries hold a file that is untracked and not ignored now."""
-    entries, exposed = set(ignored), set()
+def _exposed(home_dir: Path, ignored: Iterable[str]) -> Dict[str, str]:
+    """Which of these entries hold a file that is untracked and not ignored now,
+    each with its ignore rule. A folder that is a repository of its own is
+    listed as itself, and only a rule for the folder hides it."""
+    entries, exposed = set(ignored), {}
     for rel in _paths(home_dir, "ls-files", "-o", "--exclude-standard", "-z"):
-        parts = rel.split("/")
-        above = ("/".join(parts[:count]) + "/" for count in range(1, len(parts)))
-        exposed.update(entries.intersection([rel, *above]))
-    return sorted(exposed)
+        if rel in entries:
+            exposed[rel] = _exclude_line(rel).rstrip("*") if rel.endswith("/") else (
+                _exclude_line(rel))
+        parts = rel.rstrip("/").split("/")
+        for count in range(1, len(parts)):
+            above = "/".join(parts[:count]) + "/"
+            if above in entries:
+                exposed.setdefault(above, _exclude_line(above))
+    return exposed
 
 
 def _stay_ignored(home_dir: Path, ignored: List[str]) -> List[str]:
     """What was ignored before a reset is ignored after it, whatever the ignore
     list the reset brought leaves out. Returns the rules for what that list
     explicitly allows: it may sync, and a `git clean` must spare it."""
-    if not ignored:
+    exposed = _exposed(home_dir, ignored) if ignored else {}
+    if not exposed:
         return []
-    exposed = _exposed(home_dir, ignored)
-    if exposed:
-        _exclude(home_dir, exposed)
-    return [_exclude_line(rel) for rel in _exposed(home_dir, exposed)] if exposed else []
+    _exclude(home_dir, sorted(exposed.values()))
+    return sorted(_exposed(home_dir, exposed).values())
 
 
 def _put_back(home_dir: Path, root: Path) -> None:

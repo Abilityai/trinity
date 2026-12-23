@@ -675,6 +675,40 @@ def test_an_unignored_file_in_a_folder_that_was_ignored_can_sync(world):
     assert lines.count("/.trinity/*") == 1
 
 
+@pytest.mark.parametrize("committed", [True, False])
+def test_an_ignored_repository_inside_the_home_stays_out(world, committed):
+    agent, origin, other = world
+    _write(agent, "proj/a.txt", "x\n")
+    _git(agent / "proj", "init", "-q", "-b", "main")
+    _identity(agent / "proj")
+    if committed:
+        _git(agent / "proj", "add", "-A")
+        _git(agent / "proj", "commit", "-q", "-m", "own")
+    _write(agent, ".gitignore", RULES + "proj/\n")
+    _remote_moves(other)
+    assert _pull("force_reset")["success"]
+    _write(agent, "work.txt", "x\n")
+    assert git_router._run_auto_sync_once(agent)["status"] == "success"
+    pushed = _out(origin, "ls-tree", "-r", "--name-only", "main").splitlines()
+    assert "proj" not in pushed and "work.txt" in pushed
+    assert (agent / "proj/a.txt").exists()
+
+
+def test_a_backup_folder_the_repository_took_does_not_block(world):
+    agent, _origin, other = world
+    _untrack(agent, SETTINGS)
+    (other / SETTINGS).unlink()
+    _write(other, SETTINGS + "/x", "theirs\n")
+    _write(other, ".trinity/backup", "a file\n")
+    _git(other, "add", "-A", "-f")
+    _git(other, "commit", "-q", "-m", "took both")
+    _git(other, "push", "-q", "origin", "main")
+    assert _pull("force_reset")["success"]
+    copies = list((agent / ".git/trinity-kept-files").glob(f"*/{SETTINGS}"))
+    assert [copy.read_text() for copy in copies] == [LIVE]
+    assert not _hold_dir(agent).exists()
+
+
 @pytest.mark.parametrize("text", ["", "null", "[]", '{"paths": 1}'])
 def test_a_damaged_work_list_does_not_block(world, text):
     from agent_server.utils import untracked_guard
