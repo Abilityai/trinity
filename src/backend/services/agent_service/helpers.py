@@ -692,9 +692,10 @@ def consumed_shared_folders(agent_name: str, owner_username: Optional[str] = Non
 
     Raises `OwnerBoundUnreadable` when the edges' owner bound could not be read
     (trinity#5380). That is not "mounts nothing": each caller decides. The
-    drift check keeps the mounts the container has (`strict` raises), the
-    create path builds without them, the rebuild tail builds without them
-    and says so in the log, and the folder routes answer 503.
+    drift check and the rebuild tail keep what the container had, but only
+    for a source this agent still holds the permission to and that still
+    exposes (`shared_folders_kept_on_unknown`; `strict` raises), the create
+    path builds without them, and the folder routes answer 503.
     """
     creating = owner_username is not None
     if not creating:
@@ -711,6 +712,38 @@ def consumed_shared_folders(agent_name: str, owner_username: Optional[str] = Non
         mode = shared_folder_mount_mode(owner_username, source_agent)
         if mode:
             out.append((source_agent, mode))
+    return out
+
+
+def shared_folders_kept_on_unknown(agent_name: str, mounts) -> List[Tuple[str, str]]:
+    """``(source, mode)`` for each ``shared-in`` mount in ``mounts`` (a
+    container's Docker ``Mounts``) whose source still exposes and to which
+    ``agent_name`` still holds the permission edge, with the mode it is
+    mounted with.
+
+    What a container keeps when its owner bound cannot be read (trinity#5380):
+    an unknown answer must not take a folder away (#2196), but the edge and the
+    Expose toggle are read on their own, so a folder they no longer allow is
+    not kept. Ending a share removes the edge in the same step (§9.3 FR-3), so
+    an ended share is never kept; an owner who lost access another way keeps
+    the next-start rule (§9.3, stated limit 3). Nothing is added that the
+    container did not have. Raises whatever those two reads raise.
+    """
+    mounted = {}
+    for m in mounts or []:
+        dest = m.get("Destination") or ""
+        if dest.startswith(_SHARED_IN_PREFIX):
+            mounted[dest] = bool(m.get("RW", True))
+    if not mounted:
+        return []
+    permitted = set(db.get_permitted_agents(agent_name))
+    out = []
+    for source_agent in db.get_agents_exposing_folders():
+        if source_agent == agent_name or source_agent not in permitted:
+            continue
+        path = db.get_shared_mount_path(source_agent)
+        if path in mounted:
+            out.append((source_agent, "rw" if mounted[path] else "ro"))
     return out
 
 
@@ -810,17 +843,35 @@ async def check_shared_folder_mounts_match(container, agent_name: str, *, strict
             # trinity#5380: the owner bound could not be read, which is not
             # "no longer permitted". Like an unreadable volume below (#2196),
             # an unknown must not read as drift and recreate the container
-            # without its folders: keep the shared-in mounts it has. Everything
-            # above already matched. A caller that reports the answer (`strict`)
-            # must not present an unknown as "matches".
+            # without its folders: keep the shared-in mounts it has, apart from
+            # one whose permission or Expose is gone, read on their own below.
+            # Everything above already matched. A caller that reports the
+            # answer (`strict`) must not present an unknown as "matches".
             if strict:
                 raise
+            try:
+                kept = {db.get_shared_mount_path(source)
+                        for source, _ in shared_folders_kept_on_unknown(agent_name, mounts)}
+            except Exception as read_error:  # noqa: BLE001 — an unknown is not drift
+                logger.warning(
+                    "[#5380] shared-folder owner bound for %s could not be read (%s: %s), "
+                    "nor its permissions (%s: %s); keeping its shared-in mounts as they are",
+                    agent_name, type(e.__cause__).__name__, e.__cause__,
+                    type(read_error).__name__, read_error,
+                )
+                return True
+            # A mount whose edge or Expose is gone is drift whatever the bound
+            # says, so the start (and the sweep's rebuild, which runs through
+            # it) still drops it; the rest is kept as it is.
+            dropped = sorted(d for d in mount_dests
+                             if d and d.startswith(_SHARED_IN_PREFIX) and d not in kept)
             logger.warning(
                 "[#5380] shared-folder owner bound for %s could not be read (%s: %s); "
-                "keeping its shared-in mounts as they are",
+                "keeping the shared-in mounts it still holds the permission to%s",
                 agent_name, type(e.__cause__).__name__, e.__cause__,
+                f", dropping {dropped}" if dropped else "",
             )
-            return True
+            return not dropped
         for source_agent, mode in consumed:
             mount_path = db.get_shared_mount_path(source_agent)
             source_volume = db.get_shared_volume_name(source_agent)

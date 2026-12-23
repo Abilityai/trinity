@@ -36,7 +36,7 @@ from services import agent_run_state  # #4891
 from services import model_source_provider  # trinity-enterprise#1597
 from services import skill_packaging
 from services.skill_service import skill_service
-from .helpers import check_shared_folder_mounts_match, consumed_shared_folders, check_api_key_env_matches, check_github_pat_env_matches, check_resource_limits_match, check_full_capabilities_match, check_guardrails_env_matches, check_agent_auth_token_env_matches, check_agent_name_env_matches, check_pull_mode_env_matches, check_agent_mcp_key_matches, check_base_image_matches, is_claude_runtime, is_system_agent_name
+from .helpers import check_shared_folder_mounts_match, consumed_shared_folders, shared_folders_kept_on_unknown, check_api_key_env_matches, check_github_pat_env_matches, check_resource_limits_match, check_full_capabilities_match, check_guardrails_env_matches, check_agent_auth_token_env_matches, check_agent_name_env_matches, check_pull_mode_env_matches, check_agent_mcp_key_matches, check_base_image_matches, is_claude_runtime, is_system_agent_name
 from services.agent_auth import derive_agent_token
 from utils.helpers import utc_now_iso
 from utils.template_runtime import template_runtime
@@ -1471,6 +1471,10 @@ async def recreate_container_with_updated_config(
     # Start with base volumes - get existing bind mounts
     old_mounts = old_container.attrs.get("Mounts", [])
     volumes = {}
+    # trinity#5380: the shared-in mounts are rebuilt from the rule in the
+    # tail, which keeps these only if the owner bound cannot be read.
+    previous_shared_in = [m for m in old_mounts
+                          if (m.get("Destination") or "").startswith("/home/developer/shared-in/")]
 
     for m in old_mounts:
         dest = m.get("Destination", "")
@@ -1506,6 +1510,7 @@ async def recreate_container_with_updated_config(
             cpu=cpu,
             memory=memory,
             full_capabilities=full_capabilities,
+            previous_shared_in=previous_shared_in,
         )
         # #2092: put the run state back. Here, NOT in the shared provisioning
         # helper — that one also serves agent creation, where "the original was
@@ -1568,6 +1573,40 @@ async def _restore_stopped_state(agent_name, container, preserve_run_state, was_
         )
 
 
+def _shared_folders_kept_on_rebuild(agent_name: str, previous_shared_in, error) -> list:
+    """What a rebuild mounts when the shared-folder owner bound cannot be read
+    (trinity#5380). A rebuild may run with no drift check before it (the
+    MCP-key rotation, the repository binding, the system agent's key re-bake),
+    and the old container is already gone, so building without the folders
+    would take them away on an unknown answer (#2196). It keeps the old
+    container's folders the agent still holds the permission to and whose
+    source still exposes; with no old container, or when those reads fail
+    too, it builds without them and a start adds them back once the bound reads."""
+    cause = f"{type(error.__cause__).__name__}: {error.__cause__}"
+    if previous_shared_in is None:
+        logger.warning(
+            "[#5380] shared-folder owner bound for %s could not be read (%s); "
+            "rebuilding it without consumed shared folders (no previous container)",
+            agent_name, cause,
+        )
+        return []
+    try:
+        kept = shared_folders_kept_on_unknown(agent_name, previous_shared_in)
+    except Exception as e:  # noqa: BLE001 — fall back to building without
+        logger.warning(
+            "[#5380] shared-folder owner bound for %s could not be read (%s), nor its "
+            "permissions (%s: %s); rebuilding it without consumed shared folders",
+            agent_name, cause, type(e).__name__, e,
+        )
+        return []
+    logger.warning(
+        "[#5380] shared-folder owner bound for %s could not be read (%s); keeping the "
+        "shared folders it had and still holds the permission to: %s",
+        agent_name, cause, [source for source, _ in kept] or "none",
+    )
+    return kept
+
+
 async def _provision_folders_and_run_agent_container(
     agent_name: str,
     *,
@@ -1579,6 +1618,7 @@ async def _provision_folders_and_run_agent_container(
     cpu,
     memory,
     full_capabilities: bool,
+    previous_shared_in: Optional[list] = None,
 ):
     """Shared tail for every container (re)build: add DB-driven shared/public
     folder mounts onto ``base_volumes`` then run the container with the full
@@ -1599,6 +1639,13 @@ async def _provision_folders_and_run_agent_container(
     unconditionally, like every other property below, which serves #1816's
     intent (``trinity-system`` must not lose ``unless-stopped`` on recreate) as
     a fleet-wide guarantee rather than a carry-forward.
+
+    ``previous_shared_in`` is the replaced container's ``shared-in`` mounts
+    (None when there is none, as in the recovery rebuild). They are used only
+    when the shared-folder owner bound cannot be read (trinity#5380): the
+    container then keeps those whose source still exposes and that the agent
+    still holds the permission to (`shared_folders_kept_on_unknown`), and is
+    built without consumed folders when those reads fail too.
     """
     volumes = dict(base_volumes)
 
@@ -1636,18 +1683,7 @@ async def _provision_folders_and_run_agent_container(
             try:
                 consumed = consumed_shared_folders(agent_name)
             except OwnerBoundUnreadable as e:
-                # trinity#5380: the owner bound could not be read. The drift
-                # check no longer recreates on this, so a rebuild meets it only
-                # when the read fails between that check and this one. The
-                # container is built without the consumed folders, as before
-                # the bound could tell an unknown from a no; the next start's
-                # drift check adds them once the bound reads.
-                logger.warning(
-                    "[#5380] shared-folder owner bound for %s could not be read (%s: %s); "
-                    "rebuilding it without consumed shared folders",
-                    agent_name, type(e.__cause__).__name__, e.__cause__,
-                )
-                consumed = []
+                consumed = _shared_folders_kept_on_rebuild(agent_name, previous_shared_in, e)
             for source_agent, mode in consumed:
                 source_volume = db.get_shared_volume_name(source_agent)
                 mount_path = db.get_shared_mount_path(source_agent)
