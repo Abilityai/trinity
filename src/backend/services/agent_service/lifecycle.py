@@ -1575,9 +1575,10 @@ async def _restore_stopped_state(agent_name, container, preserve_run_state, was_
 
 def _shared_folders_kept_on_rebuild(agent_name: str, previous_shared_in, error) -> list:
     """What a rebuild mounts when the shared-folder owner bound cannot be read
-    (trinity#5380). A rebuild may run with no drift check before it (the
-    MCP-key rotation, the repository binding, the system agent's key re-bake),
-    and the old container is already gone, so building without the folders
+    (trinity#5380). The MCP-key rotation and the repository binding rebuild
+    with no drift check before them, and a start rebuilds for other drift (the
+    system agent's key re-bake, a changed key or limit) whatever the folder
+    check said. The old container is already gone, so building without them
     would take them away on an unknown answer (#2196). It keeps the old
     container's folders the agent still holds the permission to and whose
     source still exposes; with no old container, or when those reads fail

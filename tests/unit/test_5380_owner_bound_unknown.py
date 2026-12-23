@@ -394,9 +394,10 @@ def test_the_permissions_read_reports_the_owner_access_as_unknown(
 # ---------------------------------------------------------------------------
 #
 # Every rebuild goes through `recreate_container_with_updated_config` and its
-# tail. Three callers rebuild a running agent without the start-time drift
-# check: the MCP-key rotation, the repository binding and the system agent's
-# key re-bake. The tail is their only shared-folder decision.
+# tail. The MCP-key rotation and the repository binding rebuild a running agent
+# without the start-time drift check, and the system agent's key re-bake
+# rebuilds for its key whatever that check said. The tail is where the
+# shared-folder decision is made for them.
 
 _OLD_ENV = ["AGENT_NAME=x"]
 
@@ -684,7 +685,7 @@ def test_the_recovery_rebuild_has_no_old_container_and_builds_without_folders(
     assert "#5380" in caplog.text and "without consumed shared folders" in caplog.text
 
 
-# --- the three rebuilds that run no drift check ----------------------------
+# --- the rebuilds that a kept-mounts drift verdict does not stop ------------
 
 
 def test_the_mcp_key_rotation_rebuild_keeps_the_folder(rebuild, monkeypatch):
@@ -775,4 +776,3 @@ def test_the_system_agent_key_rebake_keeps_the_folder(rebuild, monkeypatch):
     assert asyncio.run(svc.rebake_system_agent_key(stopped)) is True
     (volumes,) = rebuild.runs
     assert _shared_in(volumes) == {U: "rw"}
-    assert rebuild.drift_checks == []
