@@ -148,6 +148,7 @@ Full request/response schemas are in the [Swagger docs](http://localhost:8000/do
 - Webhook Mode requires a publicly accessible URL.
 - Thread tracking applies only to threads started by a bot message or @mention.
 - Rate limits are per Slack user, not per agent.
+- In a channel the agent does not use what it remembers about you, does not save anything to it, and does not record your answers as decisions. A file it shares there is not listed in your Workspace Files tab. Everyone in the channel reads the reply, so these belong to direct messages.
 - When an agent asks a Slack user to reply with their email for verification, code requests are capped at 5 per user, 3 per address and 20 per workspace in 10 minutes; over a cap the bot replies *Too many sign-in code requests. Try again in 10 minutes.* and the user can retry after the window.
 
 ## See Also
