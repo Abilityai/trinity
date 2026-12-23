@@ -5834,6 +5834,22 @@ def _migrate_agent_ownership_runtime(cursor, conn):
     conn.commit()
 
 
+def _migrate_operator_queue_ended_for(cursor, conn):
+    """abilityai/trinity-enterprise#1632 — whose turn an agent ended its ask in.
+
+    One nullable column on `operator_queue`, written when the agent withdraws or
+    replaces its own pending ask. No default and no backfill: NULL means "not
+    known", which is what a row from before the column is.
+
+    PostgreSQL twin: Alembic `0133_operator_queue_ended_for`.
+    """
+    _safe_add_column(
+        cursor, "operator_queue", "ended_for",
+        "ALTER TABLE operator_queue ADD COLUMN ended_for TEXT",
+    )
+    conn.commit()
+
+
 def _migrate_agent_memory_facts(cursor, conn):
     """trinity-enterprise#1022 (MEM-002) — retrieval memory facts.
 
@@ -6475,4 +6491,5 @@ MIGRATIONS = [
     ("execution_script_run", _migrate_execution_script_run),
     ("git_config_via_token_provider", _migrate_git_config_via_token_provider),
     ("agent_ownership_runtime", _migrate_agent_ownership_runtime),
+    ("operator_queue_ended_for", _migrate_operator_queue_ended_for),
 ]

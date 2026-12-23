@@ -4385,7 +4385,7 @@ class DatabaseManager:
                                           raised_by, to_role, resolved_to, proposal,
                                           supersedes_expired, exclude_request_id_prefixes=None,
                                           replaces=None, guard_pending_proposal=False,
-                                          carry_raise_history=False):
+                                          carry_raise_history=False, ended_for=None):
         # trinity-enterprise#611: an agent-raised ask — replay, depth cap and insert
         # in one per-agent serialized step. #3130: the prefixes leave platform
         # rows out of the depth cap. #3247: `replaces` ends one of the agent's
@@ -4400,6 +4400,7 @@ class DatabaseManager:
             # abilityai/trinity-enterprise#1367: an alert replacing the agent's
             # own pending alert carries the first raise's date and a count.
             carry_raise_history=carry_raise_history,
+            ended_for=ended_for,  # abilityai/trinity-enterprise#1632
         )
 
     def prune_operator_queue_terminal_items(self, retention_days, responded_retention_days, limit=5000):
@@ -4473,9 +4474,10 @@ class DatabaseManager:
             expect_address=expect_address,
         )
 
-    def withdraw_operator_queue_item(self, agent_name, item_id, *, reason):
+    def withdraw_operator_queue_item(self, agent_name, item_id, *, reason, ended_for=None):
         # trinity-enterprise#901: the agent ends its own pending ask, no successor.
-        return self._operator_queue_ops.withdraw_item(agent_name, item_id, reason=reason)
+        return self._operator_queue_ops.withdraw_item(
+            agent_name, item_id, reason=reason, ended_for=ended_for)
 
     def cancel_operator_queue_item(self, item_id, *, disposed_by_email, reason=None,
                                    disposition="cancelled", expect_address=None):

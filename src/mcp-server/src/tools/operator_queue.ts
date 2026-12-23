@@ -881,7 +881,8 @@ export function createOperatorQueueTools(
         // keys (`extra="forbid"`), and the row's state is the backend's to set.
         const apiClient = actingClient(getClient(authContext), authContext, agentName);
         try {
-          const receipt = await apiClient.withdrawAsk(agentName, params.request_id, { reason: params.reason });
+          const receipt = await apiClient.withdrawAsk(
+            agentName, params.request_id, { reason: params.reason }, authContext?.executionId);
           return JSON.stringify(receipt, null, 2);
         } catch (error) {
           const refusal = askRefusal(error);

@@ -16,7 +16,7 @@ import {
   filterQueueItemsForAgentScope,
   createOperatorQueueTools,
 } from "./tools/operator_queue.js";
-import { ApiError, type TrinityClient } from "./client.js";
+import { ApiError, TrinityClient } from "./client.js";
 import { SOMETHING_ELSE } from "./types.js";
 import type { OperatorAskCreate } from "./types.js";
 
@@ -685,6 +685,26 @@ describe("trinity-enterprise#901 withdraw_ask", () => {
   it("declares request_id, reason and the act-as agent_name only (ent#1024)", () => {
     const tool = makeWithdrawAsk(withdrawingClient().fake);
     assert.deepEqual(Object.keys((tool.parameters as any).shape).sort(), ["agent_name", "reason", "request_id"]);
+  });
+
+  it("sends the withdrawing turn to the backend, and no header without one (trinity-enterprise#1632)", async () => {
+    const sent: Array<Record<string, string>> = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      sent.push(Object.fromEntries(new Headers(init?.headers).entries()));
+      return new Response(JSON.stringify({ status: "withdrawn" }), {
+        status: 200, headers: { "Content-Type": "application/json" } });
+    }) as typeof fetch;
+    try {
+      const tool = createOperatorQueueTools(new TrinityClient("http://backend", "key"), false).withdrawAsk;
+      const ctx = agentCtx("self");
+      await tool.execute({ request_id: "r-1", reason: "moot" },
+        { session: { ...ctx.session, executionId: "exec-9" } as any });
+      await tool.execute({ request_id: "r-1", reason: "moot" }, ctx);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    assert.deepEqual(sent.map((h) => h["x-trinity-execution-id"]), ["exec-9", undefined]);
   });
 
   it("the system key withdraws as the agent it was minted for", async () => {

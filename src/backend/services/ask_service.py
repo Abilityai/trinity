@@ -1952,6 +1952,7 @@ def raise_ask(
         # about it (its flood alarm above all).
         exclude_request_id_prefixes=oqs.reserved_id_prefixes(),
         replaces=target["id"] if target else None,
+        ended_for=_turn_author(actor_user) if target else None,
         # abilityai/trinity-enterprise#1367: an alert replacing the agent's own
         # pending alert is the same condition raised again — the create carries
         # its first raise and a count (and re-checks both kinds under its lock).
@@ -2060,6 +2061,7 @@ def raise_ask(
                 "agent_name": agent_name,
                 "request_id": replaced["request_id"],
                 "replaced_by": row["id"],
+                **({"ended_for": replaced["ended_for"]} if replaced.get("ended_for") else {}),
                 **_acted_by(actor_user),
             },
         }]
@@ -2641,7 +2643,8 @@ def withdraw(agent_name: str, request_id: str, reason: Any, *,
     row = db.get_operator_queue_item_for_agent_by_request_id(agent_name, request_id)
     if not row or row.get("raised_by") != "agent" or is_about_a_person(row):
         raise AskRejected(404, "ask_not_found", "Ask not found.")
-    out = db.withdraw_operator_queue_item(agent_name, row["id"], reason=text)
+    ended_for = _turn_author(actor_user)
+    out = db.withdraw_operator_queue_item(agent_name, row["id"], reason=text, ended_for=ended_for)
     row = out["row"]
     if out["outcome"] == "not_own" or row is None:
         # the compare-and-set's belt held where the gate above did not
@@ -2671,6 +2674,8 @@ def withdraw(agent_name: str, request_id: str, reason: Any, *,
             "agent_name": agent_name,
             "request_id": row["request_id"],
             "has_reason": True,
+            # abilityai/trinity-enterprise#1632: whose turn it was, an id.
+            **({"ended_for": ended_for} if ended_for else {}),
             **_acted_by(actor_user),
         },
     }]
@@ -3146,6 +3151,14 @@ def _ending_expectation(row: Mapping[str, Any], actor: "Actor", *,
     if _admin_seated(row):
         expect["context"] = raw.get("context")
     return expect
+
+
+def _turn_author(actor_user: Any) -> Optional[str]:
+    """Whose turn the agent ends its own ask in (abilityai/trinity-enterprise#1632),
+    or None when it is not known."""
+    from services import turn_tier_service
+
+    return turn_tier_service.turn_author(db, actor_user)
 
 
 def _acted_by(actor_user: Any) -> Dict[str, Any]:

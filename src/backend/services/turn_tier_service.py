@@ -1891,6 +1891,61 @@ def turn_origin_execution_id(db, principal) -> Optional[str]:
     return continuation_origin(db, agent, getattr(principal, "_acting_execution_id", None))
 
 
+# Whose turn an agent did something in, as `turn_author` records it.
+AUTHOR_USER = "user"
+AUTHOR_SCHEDULE = "schedule"
+AUTHOR_NOBODY = "nobody"
+
+
+def turn_author(db, principal) -> Optional[str]:
+    """Whose turn an agent's own act is made in, for the record only
+    (abilityai/trinity-enterprise#1632): `user:<id>`, `schedule:<id>`, or
+    `nobody` for a turn with no platform account behind it. An admin acting as
+    the agent is that admin.
+
+    None when it is not known, and never `nobody` then: no turn header,
+    `manual`, a turn that is not RUNNING on the key's agent, a schedule or a
+    continued turn that cannot be read, a matched account that is gone. An agent
+    with two running turns can name the other one; it can never name a turn it
+    is not running. Never an authorization input. Never raises."""
+    from dependencies import act_as_agent_of
+
+    try:
+        if act_as_agent_of(principal):
+            return f"{AUTHOR_USER}:{principal.id}"
+        agent = getattr(principal, "agent_name", None)
+        run = getattr(principal, "_acting_execution_id", None)
+        if (getattr(principal, "mcp_scope", None) != "agent" or not (isinstance(agent, str) and agent)
+                or not run or run == MANUAL_EXECUTION_ID):
+            return None
+        turn = db.get_turn_attribution(run)
+        if not turn or _field(turn, "agent_name") != agent:
+            return None
+        status = _field(turn, "status")
+        if getattr(status, "value", status) != "running":
+            return None
+        turn = rated_turn(db, agent, turn)
+        if turn is None:
+            return None
+        is_run, schedule = run_schedule(db, agent, turn)
+        if is_run:
+            return f"{AUTHOR_SCHEDULE}:{_field(schedule, 'id')}" if schedule is not None else None
+        person = turn_person(db, agent, turn)
+        if person is not None:
+            return f"{AUTHOR_USER}:{person}"
+        if (_field(turn, "triggered_by") or "").lower() in CONTINUATION_TRIGGERS:
+            return None  # a continuation with no link: the turn it continues is not known
+        if _door_person(db, turn)[0]:
+            return None  # the matched account is gone, suspended or unreadable
+        email = _field(turn, "source_user_email")
+        if _field(turn, "source_channel") in _PERSON_EMAIL_CHANNELS and isinstance(email, str):
+            db.get_user_by_email(email.strip().lower())  # `turn_person` hides a failed read
+        return AUTHOR_NOBODY
+    except Exception:  # noqa: BLE001 - a record: not known is the safe answer
+        logger.warning("[ent#1632] could not tell whose turn an agent acts in", exc_info=True)
+        return None
+
+
 def turn_origin_email(db, principal, default: Optional[str]) -> Optional[str]:
     """The `source_user_email` matching `turn_origin_user_id`."""
     acting = acting_turn(db, principal)

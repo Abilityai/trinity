@@ -232,8 +232,11 @@ class TestTheMachineView:
         # trinity-enterprise#1749: and `not_approvable`, the answer THIS person
         # may not give on a pending platform request and why (None on any other
         # row); worked out per reader, never a column, never on the machine view.
+        # trinity-enterprise#1632: and `ended_turn`, whose turn the agent ended its
+        # ask in, in words for THIS reader; the stored `ended_for` never leaves.
         assert set(row) == MACHINE_ROW_KEYS | WITHHELD | {"decided_by_options", "gate", "agent_ending",
-                                                          "addressed", "approval_run", "not_approvable"}
+                                                          "addressed", "approval_run", "not_approvable",
+                                                          "ended_turn"}
         assert row["gate"] is None
         assert row["not_approvable"] is None
         assert row["agent_ending"] is None

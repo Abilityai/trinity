@@ -307,6 +307,8 @@ class OperatorQueueOperations:
             # abilityai/trinity-enterprise#1367 — a re-raised alert's history
             "first_raised_at": row["first_raised_at"],
             "raise_count": row["raise_count"],
+            # abilityai/trinity-enterprise#1632 — whose turn the agent ended it in
+            "ended_for": row["ended_for"],
         }
 
     # Columns selected for a full queue-item record, in the canonical order.
@@ -359,6 +361,7 @@ class OperatorQueueOperations:
         operator_queue.c.wake_state,  # abilityai/trinity-enterprise#1108 AC #4
         operator_queue.c.first_raised_at,  # abilityai/trinity-enterprise#1367
         operator_queue.c.raise_count,
+        operator_queue.c.ended_for,  # abilityai/trinity-enterprise#1632
     )
 
     def create_item(
@@ -445,6 +448,7 @@ class OperatorQueueOperations:
         replaces: Optional[str] = None,
         guard_pending_proposal: bool = False,
         carry_raise_history: bool = False,
+        ended_for: Optional[str] = None,
     ) -> Dict:
         """Create an agent-raised ask, atomically per agent (trinity-enterprise#611).
 
@@ -515,6 +519,10 @@ class OperatorQueueOperations:
         `alert` whose won compare-and-set ended an `alert`. The successor then
         carries `first_raised_at` and `raise_count` (`_raise_history`), written
         by the same insert, so every rollback above writes neither.
+
+        `ended_for` (abilityai/trinity-enterprise#1632) — whose turn the replace
+        is made in, written on the PREDECESSOR with its ending; unused without
+        `replaces`.
         """
         request_id, values = self._insert_values(
             agent_name, item, channel=channel, raised_by=raised_by,
@@ -542,7 +550,7 @@ class OperatorQueueOperations:
                     return {"outcome": "replayed", "row": self._row_to_item(existing)}
                 if replaces is not None:
                     predecessor, refusal = self._replace_predecessor(
-                        conn, agent_name, replaces, values["id"])
+                        conn, agent_name, replaces, values["id"], ended_for=ended_for)
                     if refusal is not None:
                         # commits: the only write on this path is the expire-now
                         early = {**refusal, "row": None, "predecessor": predecessor}
@@ -592,6 +600,7 @@ class OperatorQueueOperations:
 
     def _replace_predecessor(
         self, conn, agent_name: str, pred_id: str, new_id: str,
+        ended_for: Optional[str] = None,
     ) -> Tuple[Optional[Dict], Optional[Dict]]:
         """End the predecessor of a replace by compare-and-set, on the create's
         own connection (#3247). Returns `(predecessor_row, refusal)`: a won CAS
@@ -603,7 +612,8 @@ class OperatorQueueOperations:
         by a replace (an approval must never land late through a successor).
         """
         row, refusal = self._end_own_pending(
-            conn, agent_name, pred_id, reason="replaced", replaced_by=new_id, honour_deadline=True)
+            conn, agent_name, pred_id, reason="replaced", replaced_by=new_id, honour_deadline=True,
+            ended_for=ended_for)
         if refusal is None:
             return row, None
         if refusal["outcome"] == "not_own":
@@ -663,6 +673,7 @@ class OperatorQueueOperations:
     def _end_own_pending(
         self, conn, agent_name: str, row_id: str, *,
         reason: str, replaced_by: Optional[str], honour_deadline: bool,
+        ended_for: Optional[str] = None,
     ) -> Tuple[Optional[Dict], Optional[Dict]]:
         """The one compare-and-set an AGENT ends its own pending ask with — the
         replace (#3247, `replaced_by` set, reason `replaced`) and the withdraw
@@ -684,6 +695,10 @@ class OperatorQueueOperations:
         a withdraw lands no approval, so there is nothing to deny by timeout,
         and recording it `expired` would call the agent's own close-out a
         denial the C6 re-ask guard then holds against it.
+
+        `ended_for` (abilityai/trinity-enterprise#1632) is whose turn the agent
+        did it in (`turn_tier_service.turn_author`), None when not known; the
+        expiry branch never writes it.
         """
         now = utc_now_iso()
         mine = and_(operator_queue.c.id == row_id, operator_queue.c.agent_name == agent_name)
@@ -701,6 +716,7 @@ class OperatorQueueOperations:
                 disposed_by_email=None,
                 disposition_reason=reason,
                 replaced_by=replaced_by,
+                ended_for=ended_for,
             )
         )
         if result.rowcount:
@@ -725,7 +741,8 @@ class OperatorQueueOperations:
             return self._row_to_item(row), {"outcome": "not_own"}
         return self._row_to_item(row), {"outcome": "ended", "expired_now": False}
 
-    def withdraw_item(self, agent_name: str, row_id: str, *, reason: str) -> Dict:
+    def withdraw_item(self, agent_name: str, row_id: str, *, reason: str,
+                      ended_for: Optional[str] = None) -> Dict:
         """The agent ends one of its OWN pending asks with a reason and no
         successor (trinity-enterprise#901) — `_end_own_pending` without the
         deadline clause, in its own transaction (the UPDATE first, so SQLite
@@ -736,7 +753,8 @@ class OperatorQueueOperations:
         """
         with get_engine().begin() as conn:
             row, refusal = self._end_own_pending(
-                conn, agent_name, row_id, reason=reason, replaced_by=None, honour_deadline=False)
+                conn, agent_name, row_id, reason=reason, replaced_by=None, honour_deadline=False,
+                ended_for=ended_for)
         if refusal is None:
             _note_commit_lag(row["disposed_at"])
             return {"outcome": "withdrawn", "row": row}
