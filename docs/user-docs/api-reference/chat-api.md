@@ -34,6 +34,15 @@ API endpoints for agent chat, voice, streaming, and public chat access.
 
 The `session` numbers in the answer (cost, context size, message count) are those of the turn itself unless the turn ran in the agent's own conversation.
 
+On an agent that still runs an older base image, a turn that is not in the agent's own conversation starts fresh each time on Gemini CLI and Codex. When Trinity cannot keep such a turn apart from the agent's own conversation, it does not run it. The answer says why, and the `X-Trinity-Error-Code` header carries the code:
+
+| Status | Code | What to do |
+|--------|------|------------|
+| 409 | `agent_image_outdated` | The agent's image is from a 0.9 release. Its owner updates the base image, then stops and starts the agent. |
+| 502 | `isolation_check_failed` | Trinity could not check what the agent supports. Try again in a moment. |
+
+The owner's own turns are not affected.
+
 `POST /task` with `resume_session_id` ("Continue as Chat") resumes a conversation only when every run of the agent that used it was yours; an admin signed in may resume any.
 
 Limits to know: your conversation is not started fresh when your access to the agent is lowered (the owner's reset ends it); only the owner or an admin can reset; and a turn that may run commands on the agent can read the files every conversation is stored in.
