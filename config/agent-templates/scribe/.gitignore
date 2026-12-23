@@ -33,6 +33,11 @@ __pycache__/
 .claude/debug/
 .claude/sessions/
 .claude/shell-snapshots/
+.gemini/tmp/
+.gemini/history/
+.claude/history.jsonl
+.codex/sessions/
+.codex/history.jsonl
 .claude/plugins/
 .claude/remote-settings.json
 .claude/policy-limits.json
@@ -73,6 +78,10 @@ __pycache__/
 .gemini/settings.json
 .gemini/oauth_creds.json
 .gemini/installation_id
+.gemini/google_accounts.json
+.gemini/gemini-credentials.json
+.gemini/mcp-oauth-tokens.json
+.gemini/a2a-oauth-tokens.json
 credentials.json
 *.pem
 *.key

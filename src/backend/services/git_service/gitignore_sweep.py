@@ -236,6 +236,18 @@ def _parse_gitignore_sweep(merge_output: Any, sweep_output: Any) -> GitignoreSwe
     )
 
 
+def _is_conversation(path: str) -> bool:
+    """Is this untracked path a stored conversation (trinity-enterprise#1845)?"""
+    from . import gitignore  # call-time import, see `_shadowed_negations`
+
+    if path.startswith(".claude/projects/"):
+        return path.endswith(".jsonl")
+    return any(
+        path.startswith(p) if p.endswith("/") else path == p
+        for p in gitignore._CONVERSATION_PATTERNS
+    )
+
+
 def _coerce_sweep(value: Any) -> GitignoreSweep:
     """Anything that is not a real :class:`GitignoreSweep` becomes the empty one.
 
@@ -315,13 +327,27 @@ async def _emit_gitignore_untracked_alert(
             "the working tree is untouched, but the deletion is committed and "
             "pushed"
         )
+        # trinity-enterprise#1845: a conversation is never advised back into the
+        # repository, and its owner must hear that old copies are still there.
+        talks = sum(_is_conversation(path) for path in sweep.removed)
+        only_talks = bool(talks) and talks == len(sweep.removed)
         parts = []
-        if sweep.removed:
+        if sweep.removed and not only_talks:
             parts.append(
                 f"removed {sweep.removed_count} file(s) from the index because "
                 f"they match an ignore rule ({landed}) — if one was meant to "
                 "stay, negate it in the agent's own `.gitignore`, below the "
                 "managed defaults block, and re-add it with `git add -f`"
+            )
+        if talks:
+            parts.append(
+                f"stopped syncing {sweep.removed_count if only_talks else talks} "
+                "stored conversation file(s): what people wrote to the agent and "
+                "what it answered. The files stay on the agent"
+                + ("; the next auto-sync commits and pushes the removal. "
+                   if at_start else ". ")
+                + "Copies pushed earlier are still in the repository's history, "
+                "where everyone with access to the repository can read them"
             )
         if sweep.unignored:
             parts.append(
@@ -330,8 +356,14 @@ async def _emit_gitignore_untracked_alert(
                 "that previously hid them; if any is a secret, ROTATE it and "
                 "remove the rule, because it is already in the remote's history"
             )
-        if at_start:
+        if at_start and only_talks:
+            title = "Agent start untracked stored conversations"
+        elif at_start and talks:
+            title = "Agent start untracked personal files that match .gitignore"
+        elif at_start:
             title = "Agent start untracked uploaded documents that match .gitignore"
+        elif only_talks and not sweep.unignored:
+            title = "Push untracked stored conversations"
         elif sweep.removed and sweep.unignored:
             title = "Push changed which files are tracked (.gitignore sweep)"
         elif sweep.removed:

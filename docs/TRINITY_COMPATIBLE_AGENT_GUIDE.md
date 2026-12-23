@@ -182,6 +182,10 @@ Must exclude secrets, instance-specific files, and large content.
 .gemini/settings.json
 .gemini/oauth_creds.json
 .gemini/installation_id
+.gemini/google_accounts.json
+.gemini/gemini-credentials.json
+.gemini/mcp-oauth-tokens.json
+.gemini/a2a-oauth-tokens.json
 credentials.json
 *.pem
 *.key
@@ -239,6 +243,14 @@ __pycache__/
 .claude/debug/
 .claude/sessions/
 .claude/shell-snapshots/
+# Conversations the runtimes keep (abilityai/trinity-enterprise#1845). GEMINI.md
+# and .gemini/commands/ stay committable; .gemini/tmp/ includes the Gemini CLI's
+# private project memory.
+.gemini/tmp/
+.gemini/history/
+.claude/history.jsonl
+.codex/sessions/
+.codex/history.jsonl
 .claude/plugins/
 # .claude/settings.json is NOT ignored: it is your project settings and may be
 # committed (ent#708). Trinity keeps it out of a commit only when it carries

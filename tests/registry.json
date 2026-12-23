@@ -12773,6 +12773,29 @@
         "database"
       ],
       "description": "abilityai/trinity-enterprise#1844: an agent's key narrowed by the tier rule reads back, by id, a run its own agent dispatched with that same key (row names the agent AND carries the key's id). Through the real /task and fan-out writers in a member's and a delegated turn: detail, log, stream and the fan-out batch open, the batch only for legs carrying both; the lists do not change. Stays closed: another agent's dispatch, a dispatch with no source agent, a row naming the agent with another key or none, a reused agent name, a replaced key and a rename (the stated limits), any read while a shared person's turn runs, and a turn header naming another person's finished turn. Decided before the row; only the by-id readers call it."
+    },
+    {
+      "file": "unit/test_ent1845_untracked_guard.py",
+      "feature": "a file taken out of Git stays on the agent",
+      "added": "2026-12-23",
+      "categories": [
+        "agent",
+        "unit",
+        "git"
+      ],
+      "description": "abilityai/trinity-enterprise#1845: real repositories, the remote one commit ahead. An untracked, ignored file (conversation, uploaded document, settings) keeps its last turn and stays out of the index and the pushed tree through the auto-sync rebase, both pull cycles, pull_first, clean, stash_reapply, force_reset and the reset to main. Fails closed when a file cannot be held; the hold is never committed, emptied, and restored after a crash; a later deletion stands; every tree-rewriting Git call sits inside the guard."
+    },
+    {
+      "file": "unit/test_ent1845_conversations_not_committed.py",
+      "feature": "stored conversations never reach the agent's repository",
+      "added": "2026-12-23",
+      "categories": [
+        "backend",
+        "unit",
+        "git",
+        "security"
+      ],
+      "description": "abilityai/trinity-enterprise#1845: the shipped .gitignore merge and untrack scripts on a real repository. Conversations of Gemini CLI, Codex and Claude Code are not staged and authored files are; committed ones are untracked at a Push and at a start, only where the container's agent server has the guard; every conversation path of the Files policy has an ignore rule; the owner's alert names the history and never advises committing a conversation again."
     }
   ]
 }

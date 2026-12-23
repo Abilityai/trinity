@@ -100,16 +100,17 @@ async def _container_has_git_dir(container_name: str) -> bool:
     return result.get("exit_code") == 0
 
 
-def _build_untrack_dropped_documents_command(git_dir: str) -> str:
-    """Untrack committed uploaded documents, and only those, at agent start
-    (abilityai/trinity-enterprise#1373).
+def _build_untrack_personal_files_command(git_dir: str) -> str:
+    """Untrack committed uploaded documents and stored conversations, and only
+    those, at agent start (abilityai/trinity-enterprise#1373, #1845).
 
     THE ONE EXCEPTION to #2069's rule that the start path PREVENTS and only a
     Push REMEDIATES. An auto-sync agent that is never Pushed would otherwise
     keep every document committed before the fix tracked, and its next 15-min
-    cycle commits a re-dropped document of the same name all over again — the
-    ignore rule cannot stop a file git already tracks. The two patterns cover
-    only the folders the platform writes people's documents into, so this is
+    cycle commits a re-dropped document of the same name, and every new turn of
+    a stored conversation, all over again — the ignore rule cannot stop a file
+    git already tracks. The patterns cover only the folders the platform writes
+    people's documents into and the runtimes write conversations into, so this is
     narrower than a broad sweep at start; every other managed rule stays the
     Push's job. It is not free: a subfolder the AGENT keeps under `inbox/` or
     `uploads/` (or, in a repo rooted at `~/workspace`, its own `inbox/<x>/`)
@@ -117,19 +118,23 @@ def _build_untrack_dropped_documents_command(git_dir: str) -> str:
     own negation is the way to keep it, and the next sync commits the removal.
 
     Narrow by construction: the pathspecs are derived from
-    ``gitignore._DROPPED_DOCUMENT_PATTERNS``, and ``ls-files -ci --exclude-standard``
+    ``gitignore._GUARD_GATED_UNTRACK_PATTERNS`` plus Claude Code's transcripts, and ``ls-files -ci --exclude-standard``
     still asks git whether each file is ignored, so an agent's own negation
     (``!inbox/<folder>/<file>``) keeps a document tracked. Index only — the
-    working tree is untouched. Reports in the sweep's ``removed`` tags so
+    working tree is untouched. Does nothing in a container whose agent server
+    cannot keep an untracked file through a rebase: there the next auto-sync
+    could delete the live copy (#1845). Reports in the sweep's ``removed`` tags so
     ``gitignore_sweep._parse_gitignore_sweep`` reads it, and only AFTER a
     successful ``git rm`` (the ``&&`` chain), as the Push sweep does.
     """
     q = shlex.quote
     specs = " ".join(
-        q(f":(glob){p.lstrip('/')}") for p in gitignore._DROPPED_DOCUMENT_PATTERNS
+        q(gitignore._pathspec(p))
+        for p in (*gitignore._GUARD_GATED_UNTRACK_PATTERNS, ".claude/projects/**/*.jsonl")
     )
     script = (
         f"cd {q(git_dir)} && "
+        f"{{ {gitignore._untrack_guard_probe()} || exit 0; }} && "
         f"ignored=$(git ls-files -ci --exclude-standard -- {specs}) && "
         'if [ -n "$ignored" ]; then '
         f"git ls-files -ci -z --exclude-standard -- {specs} | "
@@ -145,7 +150,7 @@ def _build_untrack_dropped_documents_command(git_dir: str) -> str:
 
 
 async def merge_gitignore_after_clone(
-    agent_name: str, *, untrack_dropped_documents: bool = False
+    agent_name: str, *, untrack_personal_files: bool = False
 ) -> None:
     """Readiness-gated fire-and-forget merge of `gitignore._GITIGNORE_PATTERNS` into a
     fresh `github:` agent's `.gitignore`, so the first in-container auto-sync
@@ -162,13 +167,13 @@ async def merge_gitignore_after_clone(
         + retired by #1703.
       * **Push = REMEDIATE** — `gitignore._migrate_workspace_gitignore` still does
         merge + untrack, unchanged (AC#5: no behaviour change on `sync_to_github`).
-      * **Start, uploaded documents only** — ``untrack_dropped_documents=True``
+      * **Start, people's files only** — ``untrack_personal_files=True``
         (passed by the start/recreate path, never by creation) adds the ONE
         exception to "start = prevent": after the merge it untracks committed
-        uploaded documents (`_build_untrack_dropped_documents_command`)
+        uploaded documents and stored conversations (`_build_untrack_personal_files_command`)
         and files the same operator alert a Push sweep files
-        (abilityai/trinity-enterprise#1373). An auto-sync agent that is never
-        Pushed would otherwise re-commit a re-dropped document forever.
+        (abilityai/trinity-enterprise#1373, #1845). An auto-sync agent that is never
+        Pushed would otherwise re-commit them forever.
 
     Merge point — the central correctness question. The merge must run AFTER
     startup.sh finishes ALL of its git setup and BEFORE the first auto-sync
@@ -294,11 +299,11 @@ async def merge_gitignore_after_clone(
                 git_dir,
             )
 
-            if untrack_dropped_documents:
+            if untrack_personal_files:
                 result = await asyncio.wait_for(
                     execute_command_in_container(
                         container_name=container_name,
-                        command=_build_untrack_dropped_documents_command(git_dir),
+                        command=_build_untrack_personal_files_command(git_dir),
                         timeout=_MERGE_EXEC_TIMEOUT_SECONDS,
                     ),
                     timeout=_MERGE_EXEC_TIMEOUT_SECONDS,
@@ -325,7 +330,7 @@ async def merge_gitignore_after_clone(
 
 
 def spawn_gitignore_merge_after_clone(
-    agent_name: str, *, untrack_dropped_documents: bool = False
+    agent_name: str, *, untrack_personal_files: bool = False
 ) -> None:
     """Fire ``merge_gitignore_after_clone`` fire-and-forget (mirrors
     `activity_service.spawn_close_execution_activity`): zero creation latency;
@@ -341,7 +346,7 @@ def spawn_gitignore_merge_after_clone(
     backstop.
     """
     coro = merge_gitignore_after_clone(
-        agent_name, untrack_dropped_documents=untrack_dropped_documents
+        agent_name, untrack_personal_files=untrack_personal_files
     )
     try:
         task = asyncio.create_task(coro)
