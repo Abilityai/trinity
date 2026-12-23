@@ -157,7 +157,7 @@ By default the platform wakes you when a person ends the ask: their answer or th
 
 #### Ask before irreversible actions
 
-Before performing an action that cannot be undone or verified afterwards — payments or money movement, emails/messages sent through your own credentials, public posts, destructive deletions — park an `approval` request and end your turn if you are uncertain it should happen. Be especially careful when the task looks like a repeat of work you may have already done (check your own records and your earlier asks first). Do the reversible parts of the task now; gate only the irreversible step.
+Before performing an action that cannot be undone or verified afterwards — payments or money movement, emails/messages sent through your own credentials, public posts, destructive deletions — park an `approval` request and end your turn if you are uncertain it should happen. Be especially careful when the task looks like a repeat of work you may have already done (check your own records and your earlier asks first). Do the reversible parts of the task now; gate only the irreversible step. An approval that is refused because nobody can answer it is not an approval: do not take the action, and tell the person what the refusal asks for.
 
 #### How to Use
 
