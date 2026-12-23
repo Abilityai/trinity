@@ -1167,6 +1167,23 @@ def apply_opencode_provider_env(env_vars: dict, runtime) -> None:
     env_vars.update(get_opencode_provider_env())
 
 
+def apply_gemini_api_key_env(env_vars: dict, runtime) -> None:
+    """Give a Gemini agent the platform Gemini key, as ``GEMINI_API_KEY`` (the
+    name the Gemini CLI reads). The single writer for create
+    (``crud._apply_gemini_and_otel_env``) and the rebuild of an agent with no
+    container left (``lifecycle._apply_persisted_auth_env``, #5118): that
+    rebuild has no old container to take the key from. Any other runtime
+    returns without touching ``env_vars``; with no key configured nothing is
+    written, and an agent with the key in its own ``.env`` still runs."""
+    if (runtime or '').strip().lower() not in ('gemini-cli', 'gemini'):
+        return
+    key = get_gemini_api_key()
+    if key:
+        env_vars['GEMINI_API_KEY'] = key
+    else:
+        logger.warning("Gemini runtime selected but no Gemini key configured (Settings or GEMINI_API_KEY/GOOGLE_API_KEY)")
+
+
 def get_github_pat() -> str:
     """Get GitHub PAT from settings, fallback to env var."""
     return settings_service.get_github_pat()

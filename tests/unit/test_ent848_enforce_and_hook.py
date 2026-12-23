@@ -37,7 +37,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 from test_ent751_skill_gate_enforce import (  # noqa: E402,F401 — `gate` is a fixture
     OWNER, _agent_requester, _enforce, _gated, _person, gate,
 )
-from test_ent848_role_id_seam import FakeProvider  # noqa: E402
+from test_ent848_role_id_seam import FakeProvider, _Holder  # noqa: E402
 
 from services import assignment_provider  # noqa: E402
 
@@ -56,6 +56,78 @@ def _seat(**kw) -> FakeProvider:
 
 def _role_gate(gate, approver=FINANCE):
     _gated(gate, approver=approver)
+
+
+# --- who asked, for the wording of a held seat ---
+
+HELD = "fin-848-held"
+# An approval IS raised on this one, so it never shares a name with the tests
+# that say none was: the database outlives a test, and CI runs them in any order.
+FILLED = "fin-848-filled"
+HELD_SENTENCES = {
+    "self": f"{HELD} holds the Finance seat itself, and no person fills that role for it, so this "
+            "gated request can't be approved. Ask the agent's owner to seat a person in the role.",
+    "agent": f"An agent holds the Finance seat, and no person fills that role for {HELD}, so this "
+             "gated request can't be approved. Ask the agent's owner to seat a person in the role.",
+    None: f"Nobody fills the Finance role for {HELD}, so this gated request can't be approved. "
+          "Ask the agent's owner to assign one.",
+}
+
+
+def _held_by(holder):
+    provider = _Holder({"holder": holder, "agent_name": "sibling-bot"},
+                       role_people={"finance": {"emails": []}})
+    assignment_provider.register_provider(provider)
+    return provider
+
+
+@pytest.fixture()
+def accounts(gate, monkeypatch):
+    """`HELD` and `FILLED` belong to `olga`. The real owner check reads these two."""
+    users = {
+        "olga": {"id": 71, "username": "olga", "role": "creator", "email": OWNER},
+        "root": {"id": 72, "username": "root", "role": "admin", "email": None},
+        "sam": {"id": 73, "username": "sam", "role": "user", "email": XAVI},
+        "xena": {"id": 74, "username": "xena", "role": "creator", "email": DANA},
+    }
+    monkeypatch.setattr(gate.db, "get_user_by_username", lambda name: users.get(name))
+    monkeypatch.setattr(gate.db, "get_agent_owner",
+                        lambda name: {"owner_username": "olga"} if name in (HELD, FILLED) else None)
+    return users
+
+
+def _asker(svc, who):
+    """The requester exactly as its entry point builds it."""
+    from client_portal.service import _gate_requester
+
+    def principal(username, email, scope=None, **kw):
+        return svc.requester_from_principal(SimpleNamespace(**{
+            "username": username, "email": email, "mcp_scope": scope, "agent_name": None,
+            "connector_agent": None, "portal_delegate": False, "is_event_loopback": False,
+            "mcp_key_id": "k1" if scope else None, **kw}))
+
+    if who == "suspended_owner":
+        from database import db
+        db.get_user_by_username("olga")["suspended_at"] = "2026-01-01T00:00:00Z"
+    return {
+        "owner": lambda: principal("olga", OWNER),
+        "suspended_owner": lambda: principal("olga", OWNER),
+        "owner_key": lambda: principal("olga", OWNER, "user"),
+        "admin": lambda: principal("root", None),
+        "shared": lambda: principal("sam", XAVI),
+        "own_agent_key": lambda: principal("olga", OWNER, "agent", agent_name=HELD),
+        "sibling_agent_key": lambda: principal("olga", OWNER, "agent", agent_name="sibling-bot"),
+        "another_owners_agent_key": lambda: principal("xena", DANA, "agent", agent_name="xena-bot"),
+        "connector": lambda: principal("olga", OWNER, "connector", connector_agent=HELD),
+        "system_key": lambda: principal("root", None, "system"),
+        "portal_client": lambda: _gate_requester(XAVI, True, "portal_session:otp"),
+        "portal_client_with_the_owners_email": lambda: _gate_requester(OWNER, True, "portal_session:otp"),
+        "schedule": lambda: svc.requester_for_dispatch(triggered_by="schedule", source_user_email=OWNER),
+        "channel": lambda: svc.requester_for_dispatch(triggered_by="slack", source_user_email=OWNER,
+                                                      source_channel="slack"),
+        "unproven_owner_email": lambda: svc.requester_for_dispatch(triggered_by="manual",
+                                                                   source_user_email=OWNER),
+    }[who]()
 
 
 def _ask_row(gate, agent, info):
@@ -211,6 +283,63 @@ class TestRefusals:
         assert "Finance" in str(info.value) and info.value.extra["role"] == FINANCE
         assert gate.db.count_pending_gate_requests(agent) == 0
         assert gate.state["fp_calls"] == []
+
+    @pytest.mark.parametrize("who", ["owner", "owner_key", "admin"])
+    @pytest.mark.parametrize("holder", ["self", "agent", None])
+    async def test_the_owner_or_an_admin_is_told_an_agent_holds_the_seat(self, gate, accounts, holder, who):
+        """A seat an agent holds approves nothing, and "nobody fills it" reads
+        as an empty seat. Same code and status; the sentence says an agent
+        holds the seat and that a person is needed. No agent's name crosses."""
+        provider = _held_by(holder)
+        _role_gate(gate)
+        with pytest.raises(gate.svc.SkillGateRefused) as info:
+            await _enforce(gate, HELD, "/pay-invoice 1", _asker(gate.svc, who))
+        assert (info.value.status_code, info.value.code) == (422, "role_unassigned")
+        assert str(info.value) == info.value.detail()["message"] == HELD_SENTENCES[holder]
+        assert "sibling-bot" not in str(info.value)
+        assert ("role_holder_for", HELD, "finance") in provider.calls
+        assert gate.db.count_pending_gate_requests(HELD) == 0
+
+    @pytest.mark.parametrize("who", [
+        "shared", "suspended_owner", "portal_client", "portal_client_with_the_owners_email",
+        "own_agent_key", "sibling_agent_key", "another_owners_agent_key", "connector", "system_key",
+        "schedule", "channel", "unproven_owner_email"])
+    @pytest.mark.parametrize("holder", ["self", "agent"])
+    async def test_everybody_else_reads_the_sentence_that_was_there(self, gate, accounts, holder, who):
+        """That an agent holds the seat is a fact about the owner's setup: only
+        a person who owns the agent, or an admin, reads it. An agent's key
+        carries its owner's name and is still not a person."""
+        provider = _held_by(holder)
+        _role_gate(gate)
+        with pytest.raises(gate.svc.SkillGateRefused) as info:
+            await _enforce(gate, HELD, "/pay-invoice 1", _asker(gate.svc, who))
+        assert (info.value.status_code, info.value.code) == (422, "role_unassigned")
+        assert str(info.value) == HELD_SENTENCES[None]
+        assert not [c for c in provider.calls if c[0] == "role_holder_for"]
+
+    async def test_an_owner_check_that_fails_words_it_as_before(self, gate, accounts, monkeypatch):
+        def _down(name):
+            raise RuntimeError("db down")
+        _held_by("self")
+        _role_gate(gate)
+        monkeypatch.setattr(gate.db, "get_agent_owner", _down)
+        with pytest.raises(gate.svc.SkillGateRefused) as info:
+            await _enforce(gate, HELD, "/pay-invoice 1", _asker(gate.svc, "owner"))
+        assert (info.value.code, str(info.value)) == ("role_unassigned", HELD_SENTENCES[None])
+
+    async def test_a_kind_gate_or_a_filled_role_never_asks_who_holds_the_seat(self, gate, accounts):
+        """A kind (`primary`, `approver`) is not a seat an agent can hold, and a
+        role people fill needs no wording: the holder read is not made."""
+        provider = _Holder({"holder": "self"}, role_people={"finance": {"emails": [DANA]}})
+        assignment_provider.register_provider(provider)
+        _role_gate(gate)
+        with pytest.raises(gate.svc.SkillApprovalRequired):
+            await _enforce(gate, FILLED, "/pay-invoice 1", _asker(gate.svc, "owner"))
+        _gated(gate, approver="approver")
+        with pytest.raises(gate.svc.SkillGateRefused) as info:
+            await _enforce(gate, HELD, "/pay-invoice 1", _asker(gate.svc, "owner"))
+        assert info.value.code == "role_unassigned"
+        assert not [c for c in provider.calls if c[0] == "role_holder_for"]
 
     async def test_a_seated_person_cannot_self_approve_an_unfilled_role_either(self, gate):
         _seat(role_people={"finance": {"emails": []}})

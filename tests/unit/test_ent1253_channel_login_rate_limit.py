@@ -173,6 +173,7 @@ class TestSharedAddressBudget:
         from services import channel_login_limit as m
         from services import mcp_auth_service as svc
         db = MagicMock()
+        db.get_setting_value.return_value = "true"  # email login on: the budget alone refuses
         db.count_recent_code_requests.return_value = 0
         with patch.object(svc, "db", db), patch.object(svc, "_email_is_known", return_value=False):
             for _ in range(3):
@@ -185,6 +186,7 @@ class TestSharedAddressBudget:
         for i in range(3):
             m.login_code_request_allowed("telegram", "bot1", f"u{i}", "v@x.com")
         db = MagicMock()
+        db.get_setting_value.return_value = "true"  # email login on: the budget alone refuses
         db.count_recent_code_requests.return_value = 0
         with patch.object(svc, "db", db), patch.object(svc, "_email_is_known", return_value=True):
             assert svc._resolve_and_create_code("v@x.com", "s1") is None
@@ -401,6 +403,7 @@ class TestAddressKey:
         keys = _address_keys(monkeypatch)
         _web_request(" V@X.com", whitelisted=False, monkeypatch=monkeypatch)
         db = MagicMock()
+        db.get_setting_value.return_value = "true"  # email login on
         db.count_recent_code_requests.return_value = 0
         with patch.object(svc, "db", db), patch.object(svc, "_email_is_known", return_value=False):
             svc._resolve_and_create_code("v@X.com ", "s1")

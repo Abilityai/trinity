@@ -1796,7 +1796,9 @@ agent owns through (**owned**), or the agent's own name in `supporting_agents`
 seat comes from Trinity's record through `assignment_provider.resolve_seat`, not
 from the template: the seat the agent **holds** itself (that seat only), else
 the seats its assigned people hold — primary first; a shared companion owns the
-union. `x-role` is neither required nor read. An agent with no seat owns nothing
+union. The seat id and the objective's `owner: role:<id>` are compared without
+case, as a role id is everywhere it addresses people (the record keeps the id as
+written; an ask stores it lower-cased). `x-role` is neither required nor read. An agent with no seat owns nothing
 — a `no_seat` finding says so — and can still support. `supporting_agents` is
 read as before but frozen: nothing new is built on agent names in canon.
 
