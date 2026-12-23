@@ -14,7 +14,8 @@
  *     says the result is unknown, with Check again.
  * (d) A person's own message whose answer was lost is offered again for as
  *     long as a lost press, and Send again sends the step that was lost again
- *     under its own turn id.
+ *     under its own turn id. One Trinity was still working on when the panel
+ *     stopped following it is not: that case keeps its own words (ent#1615).
  *
  * The fake instance follows the per-step hold contract (trinity-enterprise#1615):
  * every step (the message, and each continue) has a turn id of its own, held
@@ -893,7 +894,6 @@ describe('(d) a message whose answer was lost', () => {
     ['a proxy timeout (504)', () => { drops = [GATEWAY_TIMEOUT] }, 0, 'Trinity took too long to answer (error 504), so the answer was lost on the way.'],
     ['a browser timeout', () => { drops = [TIMEOUT] }, 0, "The assistant didn't answer within 4 minutes, so this panel stopped waiting."],
     ['no response after the automatic re-sends', () => { drops = Array.from({ length: 6 }, () => NO_RESPONSE) }, 31000, 'The connection dropped before the answer arrived.'],
-    ['still running when the panel stopped following it', () => { script = ['running'] }, FOLLOW_MS + 60000, 'This panel stopped waiting while Trinity was still working on it.'],
   ])('%s: says why, then Send again re-sends it under its turn id, and the instance runs it once', async (_, arrange, wait, cause) => {
     const w = await panel()
     arrange()
@@ -1055,6 +1055,33 @@ describe('(d) a message whose answer was lost', () => {
     await flushPromises()
     expect(posts(TURN).at(-1).turn_id).toBe(id)
     expect(posts(BUILD)).toHaveLength(0)
+  })
+
+  it('a message still running when the panel stopped following it is not offered again: it keeps the still-working words (ent#1615)', async () => {
+    const w = await panel()
+    script = ['running']
+    await say(w, 'hello there')
+    await vi.advanceTimersByTimeAsync(FOLLOW_MS + 60000)
+    await flushPromises()
+    expect(sendAgain(w).exists()).toBe(false)
+    expect(useAssistantStore().sendError).toBe('Trinity is still working on that message, and this panel stopped waiting for it. '
+      + `Wait a minute, then ask what it did. ${NEW_MESSAGE}`)
+    expect(w.text()).not.toContain(MESSAGE_LOST)
+  })
+
+  it('sent again and then still running when the panel stopped following it: the offer goes, with the still-working words (ent#1615)', async () => {
+    const w = await panel()
+    drops = [BAD_GATEWAY]
+    await say(w, 'hello there')
+    const id = posts(TURN)[0].turn_id
+    holds.set(id, { at: Date.now(), running: true })      // the instance is still on it
+    await sendAgain(w).trigger('click')
+    await vi.advanceTimersByTimeAsync(FOLLOW_MS + 60000)
+    await flushPromises()
+    expect(new Set(turnIds())).toEqual(new Set([id]))
+    expect(sendAgain(w).exists()).toBe(false)
+    expect(useAssistantStore().sendError).toBe('Trinity is still working on that message, and this panel stopped waiting for it. '
+      + `Wait a minute, then ask what it did. ${NEW_MESSAGE}`)
   })
 
   it('a note still running when no Send again is on screen keeps the full still-working words', async () => {

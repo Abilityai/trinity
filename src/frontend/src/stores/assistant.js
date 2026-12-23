@@ -312,7 +312,6 @@ function turnWords(error, { offered = false } = {}) {
 // trinity-enterprise#1528: why the person's own message lost its answer, said beside Send again. Only the
 // cause: advice to try again or to ask first would send a new turn, where Send again repeats this one.
 function lostCause(error) {
-  if (stillRunning(error)) return 'This panel stopped waiting while Trinity was still working on it.'
   const status = error?.response?.status
   if (status && TIMED_OUT.has(status)) return `Trinity took too long to answer (error ${status}), so the answer was lost on the way.`
   if (status) return `Trinity answered with an error (error ${status}) instead of a reply.`
@@ -1994,6 +1993,13 @@ export const useAssistantStore = defineStore('assistant', {
      */
     pressLost(pressId, step, error = null) {
       const m = this.recordedMessage(pressId)
+      if (m && stillRunning(error)) {
+        // A message still running when the panel stopped following it (sent first or sent again) is not
+        // offered again: the panel says Trinity is still working on it, as for any step (ent#1615).
+        this.pressSettled(pressId)
+        this.sendError = turnWords(error, { offered: this.messages.some((x) => x.lost) })
+        return
+      }
       if (m) return this.messageLost(m, step, error)
       const cards = this.pressCards(pressId)
       if (!cards.length) return

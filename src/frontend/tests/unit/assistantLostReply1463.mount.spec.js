@@ -114,11 +114,10 @@ describe('a reply lost on the way to the browser is fetched again (ent#1463)', (
     expect(store.sending).toBe(false)
     expect(posted().length).toBeLessThan(1101)                // it stopped asking
     expect(new Set(posted().map((b) => b.turn_id)).size).toBe(1)
-    // ent#1528: the person's message may be sent again as itself, under the same turn id; why it was lost stays.
-    expect(store.sendError).toBe('This panel stopped waiting while Trinity was still working on it. '
-      + 'Trinity may already have your message. Send it again to get its answer.')
+    expect(store.sendError).toBe('Trinity is still working on that message, and this panel stopped waiting for it. '
+      + 'Wait a minute, then ask what it did. Sending it again counts as a new message.')
     expect(store.sendError).not.toContain('will show here')
-    expect(wrapper.find('[data-testid="assistant-send-again"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('stopped waiting for it')
   })
 
   it('each new message is its own turn', async () => {

@@ -194,9 +194,7 @@ describe('a turn still running is followed, never shown as failed (ent#1615)', (
     const store = useAssistantStore()
     expect(posted(TURN).map((b) => b.turn_id)).toEqual([turnId])          // past the 50 minutes it is no longer followed
     expect(store.sending).toBe(false)
-    // trinity-enterprise#1528: the person's own message, so it is offered again as itself (Send again).
-    expect(store.sendError).toBe('This panel stopped waiting while Trinity was still working on it. '
-      + 'Trinity may already have your message. Send it again to get its answer.')
+    expect(store.sendError).toMatch(/still working on that message/)
     expect(store.messages.at(-1).role).toBe('user')
   })
 
