@@ -846,7 +846,7 @@ export function cardLabel(card, fleet, { firstSession = false } = {}) {
   if (card.action === 'choice') return card.question
   if (card.action === 'feedback') return `Send ${feedbackKind(card).toLowerCase()}: ${card.summary}`
   if (card.action === 'build') return `Build "${card.design.title}"`
-  if (card.action === 'upgrade') return 'Subscribe to Trinity Pro'
+  if (card.action === 'upgrade') return 'Subscribe to a plan'
   if (card.action === 'unshown') return UNSHOWN_LINE
   if (card.action === 'workflows') return workflowsLabel(card)
   if (card.action === 'local-move') return 'Bring in the agents you run in Claude Code'
@@ -900,7 +900,7 @@ export function cardNote(card, { firstSession = false, fleet = [], brain = null,
           : ''
     return `Switches only these agents, as you.${why} A running one restarts, which takes about a minute. Nothing else changes.`
   }
-  if (card.action === 'upgrade') return "A larger allowance and bigger teams. We email a code to this instance's registered address to confirm."
+  if (card.action === 'upgrade') return "A plan with credits every month. We email a code to this instance's registered address to confirm."
   return CARD_ACTIONS[card.action]?.note || 'Runs as you, not as the assistant.'
 }
 

@@ -576,6 +576,13 @@ def _chat_link_vouches(link_verified_at, account_created_at) -> bool:
     return created <= verified
 
 
+# Why `door_match_detail` matched nobody (abilityai/trinity-enterprise#1631).
+NO_ADDRESS = "no_address"
+NO_ACCOUNT = "no_account"      # none, or a suspended one
+STALE_LINK = "stale_link"      # the chat link is too old, or older than the account
+NO_ACCESS = "no_access"
+
+
 def door_match(db, agent_name: str, email: Optional[str], *,
                link_verified_at=_NO_CHAT_LINK) -> Optional[int]:
     """The account a door's verified address is rated as on `agent_name`, or
@@ -596,23 +603,32 @@ def door_match(db, agent_name: str, email: Optional[str], *,
 
     A lookup that fails raises: the door refuses the turn, since neither a
     visitor (who may hold the shell) nor a match is safe to assume."""
+    return door_match_detail(db, agent_name, email, link_verified_at=link_verified_at)[0]
+
+
+def door_match_detail(db, agent_name: str, email: Optional[str], *,
+                      link_verified_at=_NO_CHAT_LINK) -> Tuple[Optional[int], Optional[str]]:
+    """`(account, None)` or `(None, why nobody was matched)`: `door_match` for
+    a door that tells the person what to do next
+    (abilityai/trinity-enterprise#1631). The reason is for the sender's own
+    reply; it never widens a match."""
     if not isinstance(email, str):
-        return None
+        return None, NO_ADDRESS
     address = email.strip().lower()
     if "@" not in address:
-        return None
+        return None, NO_ADDRESS
     user = db.get_user_by_email(address)
     person = _int_or_none((user or {}).get("id"))
     if person is None or user.get("suspended_at"):
-        return None
+        return None, NO_ACCOUNT
     if link_verified_at is not _NO_CHAT_LINK and not _chat_link_vouches(
             link_verified_at, user.get("created_at")):
-        return None
+        return None, STALE_LINK
     if db.email_has_agent_access(agent_name, address):
-        return person
+        return person, None
     if _provider_matches(db, person, agent_name):
-        return person
-    return None
+        return person, None
+    return None, NO_ACCESS
 
 
 def _person_tier(db, user_id, agent_name: str) -> Tuple[str, Optional[str], Optional[int]]:

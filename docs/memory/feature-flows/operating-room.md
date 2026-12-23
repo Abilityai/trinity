@@ -816,6 +816,7 @@ Agents write to `~/.trinity/operator-queue.json`:
 Operator communication is **asynchronous by design**: an agent parks a request and **ends its turn** — it never polls or blocks in-turn waiting for a human (a blocked turn would pin a worker/slot for its whole timeout budget). Responses are written back to the agent's file within ~5s of the operator responding (running agents only) and are processed at the start of a **later** turn. Consequences the contract documents to agents (platform prompt + `docs/TRINITY_COMPATIBLE_AGENT_GUIDE.md`):
 
 - Agents with no future turn (one-shot triggers, no schedule/heartbeat) must embed resume instructions in the request; the respond→re-trigger dispatch path is a deferred follow-up (#1630).
+- Words in a conversation ("approved", "go ahead") are not an answer while an approval is pending: the agent does not act on them and says where to answer, because the recorded answer may run the proposal itself. Guidance to the model, not a hold (abilityai/trinity-enterprise#1631).
 - `expires_at` is recommended on gating requests; `expired` ⇒ "not approved — do not proceed".
 - Irreversible-and-un-confineable effects (agent's own keys / `gh` / `curl`) are gated by parking an `approval` FIRST — an authored, honor-system contract (the agent owns its queue file), not a security boundary.
 
