@@ -268,6 +268,20 @@ def has_leftover(env: Dict[str, str]) -> bool:
     return MARKER_ENV in env or NAMES_ENV in env
 
 
+def refuse_unregistered(agent_name: str, env: Dict[str, str]) -> None:
+    """Raise when ``env`` was written for the source and no provider is
+    registered to say whether the agent is still on it (abilityai/trinity#5450).
+
+    ``agent_env`` answers None both for an agent that left the source and for a
+    process that never registered a provider, such as a script run beside the
+    backend. Only the first may clear the env."""
+    if _provider is None and has_leftover(env):
+        raise ModelSourceUnavailable(
+            f"Agent {agent_name} runs on the managed model source, and no model "
+            "source is registered here to say whether it still does. Restart it "
+            "through the running backend.")
+
+
 def clear_env(env_vars: Dict[str, str]) -> None:
     """Remove what the seam wrote for the source. A no-op when it wrote nothing.
     The empty payer keys it wrote go too (trinity-enterprise#1350); a payer key

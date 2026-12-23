@@ -2086,6 +2086,13 @@ def apply_claude_auth_env(
     the seam carries (OpenCode) is put on the source when its provider says so. The recreate keeps their own ANTHROPIC_API_KEY;
     the rebuild from nothing drops it (``non_claude_drops_api_key``) — the two
     callers have always differed there.
+
+    A container env written for the source is never cleared by a process with no
+    provider registered: ``refuse_unregistered`` stops the recreate, on either
+    runtime branch (#5450). An assigned subscription still clears it, because it
+    outranks the source and needs no provider to say so. The rebuild from
+    nothing starts from an env that never carries the marker, so it cannot be
+    refused here.
     """
     if not is_claude_runtime(runtime):
         # A held key row decides on any runtime (ruling 5): the provider is
@@ -2096,6 +2103,7 @@ def apply_claude_auth_env(
         if managed is not None:
             model_source_provider.apply_env(env_vars, managed)
             return
+        model_source_provider.refuse_unregistered(agent_name, env_vars)
         left_source = model_source_provider.has_leftover(env_vars)
         model_source_provider.clear_env(env_vars)
         env_vars.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
@@ -2119,6 +2127,7 @@ def apply_claude_auth_env(
     if managed is not None:
         model_source_provider.apply_env(env_vars, managed)
         return
+    model_source_provider.refuse_unregistered(agent_name, env_vars)
     model_source_provider.clear_env(env_vars)
     if db.get_use_platform_api_key(agent_name):
         env_vars["ANTHROPIC_API_KEY"] = get_anthropic_api_key()
