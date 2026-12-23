@@ -222,7 +222,9 @@ async def prepare_chat_execution(
     # Create execution record for ALL chat calls (user, MCP, and agent-to-agent)
     # This ensures every execution appears in the Tasks tab for unified tracking (#96)
     task_execution_id = None
-    triggered_by = chat_trigger(x_source_agent, x_via_mcp)
+    # #5227: a connector key's turn names nobody and is always `mcp`.
+    connector_key = turn_tier_service.is_connector_key(current_user)
+    triggered_by = chat_trigger(x_source_agent, x_via_mcp, connector_key=connector_key)
     # Look up subscription for this agent (best-effort, for usage tracking SUB-004)
     # We fetch this early so it can be passed to the execution record too
     try:
@@ -270,6 +272,11 @@ async def prepare_chat_execution(
         chat_conversation.conversation_for,
         name, task_execution_id, current_user, source_agent=x_source_agent,
         self_approved=bool(gate is not None and not gate.ungated and gate.self_approved_by))
+    # #5227: a turn through a connector key is always fresh. Its holder is a
+    # visitor: resuming a conversation would hand them somebody else's.
+    # `is_connector_key` also answers for the key's scope alone.
+    if connector_key:
+        conversation = chat_conversation.FRESH
     isolated_session = conversation != chat_conversation.OWN
     if gate is not None:
         await skill_gate_service.record_self_approval(
@@ -302,6 +309,9 @@ async def prepare_chat_execution(
         )
 
     # Get or create chat session for this user+agent
+    # #5227: a connector key's turn is kept in a session of its own, which no
+    # person's chat reads back: its holder is a visitor, and the minting user's
+    # next turns must not be built from a visitor's words.
     # Reuse _exec_subscription_id already fetched above (SUB-004)
     _chat_subscription_id = _exec_subscription_id
     session = db.get_or_create_chat_session(
@@ -309,6 +319,7 @@ async def prepare_chat_execution(
         user_id=current_user.id,
         user_email=current_user.email or current_user.username,
         subscription_id=_chat_subscription_id,
+        **({"connector_record": True} if connector_key else {}),
     )
     # #3380: name the thread on the row, so a watchdog-claimed result (#2944)
     # can still write its reply there. Fail-open: a missing link only means a
@@ -322,9 +333,10 @@ async def prepare_chat_execution(
             )
 
     # Track chat start activity
-    # triggered_by: "agent" for agent-to-agent, "mcp" for user MCP calls, "user" for UI chat
+    # triggered_by: "agent" for agent-to-agent, "mcp" for user MCP calls and for
+    # every connector key's turn, as on its row (#5227), "user" for UI chat
     activity_triggered_by = (
-        "agent" if x_source_agent else ("mcp" if x_via_mcp else "user")
+        "agent" if x_source_agent else ("mcp" if x_via_mcp or connector_key else "user")
     )
     chat_activity_id = await activity_service.track_activity(
         agent_name=name,
@@ -423,7 +435,10 @@ def build_chat_payload(
             agent_name=name,
             mode="chat",
             triggered_by=triggered_by,
-            source_user_email=recorded_email(current_user),
+            # #5227: a connector key's holder is not the person who minted the
+            # key, so the agent is told the key's name and no user.
+            source_user_email=(None if turn_tier_service.is_connector_key(current_user)
+                               else recorded_email(current_user)),
             source_agent_name=x_source_agent,
             source_mcp_key_name=getattr(current_user, "mcp_key_name", None),
             source_mcp_key_id=getattr(current_user, "mcp_key_id", None),

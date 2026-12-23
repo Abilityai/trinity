@@ -13,13 +13,33 @@ import secrets
 from datetime import datetime
 from typing import Optional, List
 
-from sqlalchemy import select, insert, update, delete, and_
+from sqlalchemy import select, insert, update, delete, and_, or_
 
 from .engine import get_engine
 from .tables import chat_sessions, chat_messages
 from .write_params import ChatMessageFields
 from db_models import ChatSession, ChatMessage
 from utils.helpers import utc_now_iso
+
+# #5227: the status of the session that keeps what a connector key's turns
+# store. The key's holder is a visitor, while the rows carry the user who minted
+# the key (`user_id` needs one), so these rows must not reach that person's
+# later turns. Every read here leaves them out unless it asks for the record.
+CONNECTOR_RECORD = "connector"
+
+
+def _is_connector_record():
+    return chat_sessions.c.status == CONNECTOR_RECORD
+
+
+def _not_connector_record():
+    # `status` is nullable, and NULL is not a connector record.
+    return or_(chat_sessions.c.status.is_(None), chat_sessions.c.status != CONNECTOR_RECORD)
+
+
+def _not_connector_record_message():
+    return chat_messages.c.session_id.notin_(
+        select(chat_sessions.c.id).where(_is_connector_record()))
 
 
 class ChatOperations:
@@ -73,11 +93,16 @@ class ChatOperations:
         user_id: int,
         user_email: str,
         subscription_id: Optional[str] = None,
+        connector_record: bool = False,
     ) -> ChatSession:
         """
         Get the active chat session for a user+agent, or create a new one.
         Returns the most recent active session if it exists.
+
+        `connector_record` (#5227): the session that keeps the turns of the
+        connector keys this user minted for the agent, never their active one.
         """
+        status = CONNECTOR_RECORD if connector_record else "active"
         with get_engine().begin() as conn:
             # Try to find an active session for this user+agent
             row = conn.execute(
@@ -86,7 +111,7 @@ class ChatOperations:
                     and_(
                         chat_sessions.c.agent_name == agent_name,
                         chat_sessions.c.user_id == user_id,
-                        chat_sessions.c.status == "active",
+                        chat_sessions.c.status == status,
                     )
                 )
                 .order_by(chat_sessions.c.last_message_at.desc())
@@ -107,6 +132,7 @@ class ChatOperations:
                     user_email=user_email,
                     started_at=now,
                     last_message_at=now,
+                    status=status,
                     subscription_id=subscription_id,
                 )
             )
@@ -183,11 +209,17 @@ class ChatOperations:
             ).mappings().first()
             return self._row_to_chat_message(row)
 
-    def get_chat_session(self, session_id: str) -> Optional[ChatSession]:
-        """Get a specific chat session by ID."""
+    def get_chat_session(
+        self, session_id: str, connector_record: bool = False
+    ) -> Optional[ChatSession]:
+        """Get a specific chat session by ID. A connector key's record (#5227)
+        reads as missing unless `connector_record` asks for it."""
+        conds = [chat_sessions.c.id == session_id]
+        if not connector_record:
+            conds.append(_not_connector_record())
         with get_engine().connect() as conn:
             row = conn.execute(
-                select(chat_sessions).where(chat_sessions.c.id == session_id)
+                select(chat_sessions).where(and_(*conds))
             ).mappings().first()
             return self._row_to_chat_session(row) if row else None
 
@@ -207,13 +239,19 @@ class ChatOperations:
         with get_engine().connect() as conn:
             return conn.execute(stmt).scalar()
 
-    def get_chat_messages(self, session_id: str, limit: int = 100) -> List[ChatMessage]:
-        """Get messages for a chat session (oldest first for display order)."""
+    def get_chat_messages(
+        self, session_id: str, limit: int = 100, connector_record: bool = False
+    ) -> List[ChatMessage]:
+        """Get messages for a chat session (oldest first for display order).
+        None of a connector key's record (#5227) unless `connector_record`."""
+        conds = [chat_messages.c.session_id == session_id]
+        if not connector_record:
+            conds.append(_not_connector_record_message())
         with get_engine().connect() as conn:
             # Inner query: newest `limit` messages; outer: re-sort oldest-first.
             inner = (
                 select(chat_messages)
-                .where(chat_messages.c.session_id == session_id)
+                .where(and_(*conds))
                 .order_by(chat_messages.c.timestamp.desc())
                 .limit(limit)
                 .subquery()
@@ -231,9 +269,10 @@ class ChatOperations:
         """
         Get chat history for an agent.
         If user_id is provided, filter to that user's messages.
-        Returns messages across all sessions, newest first.
+        Returns messages across all sessions, newest first, without the
+        connector keys' records (#5227).
         """
-        conds = [chat_messages.c.agent_name == agent_name]
+        conds = [chat_messages.c.agent_name == agent_name, _not_connector_record_message()]
         if user_id:
             conds.append(chat_messages.c.user_id == user_id)
         stmt = (
@@ -254,13 +293,16 @@ class ChatOperations:
     ) -> List[ChatSession]:
         """
         Get all chat sessions for an agent.
-        Optionally filter by user_id and/or status.
+        Optionally filter by user_id and/or status. The connector keys' records
+        (#5227) are listed only when `status` is `CONNECTOR_RECORD`.
         """
         conds = [chat_sessions.c.agent_name == agent_name]
         if user_id:
             conds.append(chat_sessions.c.user_id == user_id)
         if status:
             conds.append(chat_sessions.c.status == status)
+        else:
+            conds.append(_not_connector_record())
         stmt = (
             select(chat_sessions)
             .where(and_(*conds))

@@ -1858,6 +1858,17 @@ def seat_turn_schedule_person(db, principal) -> Optional[int]:
         return None
 
 
+def is_connector_key(principal) -> bool:
+    """Did a connector key authenticate this request (#5227)? Either field is
+    enough: `connector_agent` names the key's one agent, and the key's scope is
+    `connector`.
+
+    Not `connector_service.is_connector_principal`, which also answers yes for a
+    person signed in from an app: that person keeps their own turn."""
+    bound = getattr(principal, "connector_agent", None)
+    return (isinstance(bound, str) and bool(bound)) or getattr(principal, "mcp_scope", None) == "connector"
+
+
 def turn_origin_user_id(db, principal) -> Optional[int]:
     """The `source_user_id` a turn this caller dispatches carries.
 
@@ -1866,7 +1877,14 @@ def turn_origin_user_id(db, principal) -> Optional[int]:
     would run as the owner. It carries that person instead, or no user for a
     visitor or a person with no account, so the child turn is no higher than its
     parent (ruling 2026-10-19): a row that names nobody and did not come in
-    through a visitor's door is a shared person with nobody behind it."""
+    through a visitor's door is a shared person with nobody behind it.
+
+    A connector key carries no user (#5227). The key is one shared secret that
+    proves no one's identity, so its turn is not the minting user's: the row
+    names nobody, its trigger is `mcp` (`chat_signals.chat_trigger`), and `_rate`
+    answers a visitor."""
+    if is_connector_key(principal):
+        return None
     acting = acting_turn(db, principal)
     if acting is None or _is_the_owners_own(acting):
         return getattr(principal, "id", None)
@@ -1970,7 +1988,10 @@ def turn_author(db, principal) -> Optional[str]:
 
 
 def turn_origin_email(db, principal, default: Optional[str]) -> Optional[str]:
-    """The `source_user_email` matching `turn_origin_user_id`."""
+    """The `source_user_email` matching `turn_origin_user_id`: none for a
+    connector key (#5227)."""
+    if is_connector_key(principal):
+        return None
     acting = acting_turn(db, principal)
     if acting is None or _is_the_owners_own(acting):
         return default
