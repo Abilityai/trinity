@@ -2862,11 +2862,11 @@ async def pull_from_github(request: GitPullRequest = GitPullRequest()):
                 if reset_result.returncode != 0:
                     raise HTTPException(status_code=500, detail=f"Git reset failed: {reset_result.stderr}")
 
-                stay_ignored()
+                spared = stay_ignored()
 
                 # Clean untracked files too
                 subprocess.run(
-                    ["git", "clean", "-fd"],
+                    ["git", "clean", "-fd", *(f"--exclude={rule}" for rule in spared)],
                     capture_output=True,
                     text=True,
                     cwd=str(home_dir),

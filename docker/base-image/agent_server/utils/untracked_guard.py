@@ -22,7 +22,7 @@ list, under which the next `git add -A` would commit the live file, new turns
 included; such a path gets a line in `.git/info/exclude`, which is local and
 weaker than any `.gitignore` rule. A file the repository started to ship is the
 opposite case and is left to Git; a local copy it would have replaced is set
-aside beside it. A hard reset also gets the paths that are ignored before it, so
+aside in the agent's backup folder. A hard reset also gets the paths that are ignored before it, so
 files no commit ever held do not become untracked ones.
 
 By STATE, not by name: whatever the platform, a Push or the agent untracked is
@@ -41,9 +41,10 @@ import os
 import shutil
 import stat
 import subprocess
+import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Dict, Iterable, Iterator, List, Set
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Set
 
 from .registered_run import run_registered
 
@@ -54,6 +55,11 @@ HOLD_DIR_NAME = "trinity-held-files"
 # removed last, so an operation cut short anywhere is finished by the next one.
 _FILES = "files"
 _LIST = "list.json"
+
+# Where a file goes that cannot have its own place back: never synced, and the
+# Files tab shows it to the owner only (`file_path_policy.py`), which a changed
+# name beside the original would not.
+KEPT_DIR = ".trinity/backup/kept-files"
 
 _TIMEOUT_SECONDS = 60
 # Paths per `git ls-files` call; far below the kernel's argument limit.
@@ -126,7 +132,7 @@ def _exists(home_dir: Path, ref: str) -> bool:
 
 
 def _copy(source: Path, target: Path) -> None:
-    part = target.with_name(target.name + ".trinity-part")
+    part = target.with_name(".trinity-part")
     shutil.copy2(source, part, follow_symlinks=False)
     os.replace(part, target)
 
@@ -157,7 +163,7 @@ def _move(held: Path, target: Path) -> None:
         held.unlink()
 
 
-def _write_list(root: Path, todo: Dict[str, List[str]]) -> None:
+def _write_list(root: Path, todo: Dict[str, Any]) -> None:
     part = root / (_LIST + ".part")
     part.write_text(json.dumps(todo), encoding="ascii")
     os.replace(part, root / _LIST)
@@ -205,12 +211,33 @@ def _hold(home_dir: Path, root: Path, refs: Iterable[str], reset: bool) -> None:
             (home_dir / rel).unlink()
 
 
+def _read_list(root: Path) -> Dict[str, Any]:
+    """The work list. One that cannot be used is made again from the held files,
+    all counted as taken out here."""
+    try:
+        todo = json.loads((root / _LIST).read_text(encoding="ascii"))
+        if all(isinstance(todo[key], list) and all(isinstance(rel, str) for rel in todo[key])
+               for key in ("paths", "ours", "ignored")):
+            return todo
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    held: List[str] = []
+    for folder, folders, names in os.walk(root / _FILES):
+        links = [name for name in folders if os.path.islink(os.path.join(folder, name))]
+        held += [os.path.relpath(os.path.join(folder, name), root / _FILES)
+                 for name in names + links]
+    return {"paths": sorted(held), "ours": sorted(held), "ignored": []}
+
+
 def _git_wrote(home_dir: Path, path: Path) -> bool:
-    """Is this file's content a version Git has stored?"""
-    blob = _git(home_dir, "hash-object", "--", str(path))
-    if blob.returncode != 0:
-        return True
-    return _git(home_dir, "cat-file", "-e", _out(blob)).returncode == 0
+    """Is this file's content a version Git has stored? Asked as it is and as Git
+    would store it: a checkout may have changed the line ends."""
+    for flags in ((), ("--no-filters",)):
+        blob = _git(home_dir, "hash-object", *flags, "--", str(path))
+        if blob.returncode != 0 or _git(
+                home_dir, "cat-file", "-e", _out(blob)).returncode == 0:
+            return True
+    return False
 
 
 def _held_copy_wins(home_dir: Path, rel: str, held: Path) -> bool:
@@ -225,47 +252,56 @@ def _held_copy_wins(home_dir: Path, rel: str, held: Path) -> bool:
     return rel.endswith(".jsonl") and held.stat().st_size > current.stat().st_size
 
 
-def _taken_part(home_dir: Path, rel: str) -> int:
-    """How many parts of `rel` lead to something of the other kind: a directory
-    in the file's place, or a file in one of its directories'. 0: none."""
+def _taken(home_dir: Path, rel: str) -> bool:
+    """Does the place lead somewhere else now: a folder where the file was, or a
+    file or a symlink where one of its folders was? Writing through a symlink
+    the repository brought would put the file wherever it points."""
     parts = Path(rel).parts
     for count in range(1, len(parts) + 1):
         path = home_dir.joinpath(*parts[:count])
         if not os.path.lexists(path):
-            return 0
-        if path.is_dir() == (count == len(parts)):
-            return count
-    return 0
+            return False
+        folder = path.is_dir() and not path.is_symlink()
+        if folder == (count == len(parts)):
+            return True
+    return False
 
 
-def _aside(home_dir: Path, rel: str) -> str:
-    """A free name beside the place `rel` cannot have."""
-    parts = list(Path(rel).parts)
-    at = (_taken_part(home_dir, rel) or len(parts)) - 1
-    name, number = parts[at], 1
-    while True:
-        parts[at] = f"{name}.kept" + (f"-{number}" if number > 1 else "")
-        if not os.path.lexists(home_dir.joinpath(*parts[:at + 1])):
-            return str(Path(*parts))
-        number += 1
+def _kept_place(home_dir: Path, rel: str, todo: Dict[str, Any]) -> str:
+    """Where `rel` is set aside: one new folder per operation."""
+    if not todo.get("kept"):
+        stamp, number = time.strftime("%Y-%m-%dT%H%M%SZ", time.gmtime()), 1
+        todo["kept"] = f"{KEPT_DIR}/{stamp}"
+        while os.path.lexists(home_dir / todo["kept"]):
+            number += 1
+            todo["kept"] = f"{KEPT_DIR}/{stamp}-{number}"
+    kept = f"{todo['kept']}/{rel}"
+    if _taken(home_dir, kept):
+        raise OSError(errno.ENOTDIR, f"{KEPT_DIR} is not a folder")
+    return kept
 
 
 def _exclude_line(rel: str) -> str:
     """One path as a literal ignore rule. A line break cannot be written there;
-    `?` matches it."""
+    `?` matches it. A folder is written as its entries: Git never looks below an
+    excluded folder, so a `!rule` for something in it would be dead."""
     text = "".join("\\" + c if c in "\\*?[ " else c for c in rel)
-    return "/" + text.replace("\n", "?").replace("\r", "?")
+    return "/" + text.replace("\n", "?").replace("\r", "?") + "*" * rel.endswith("/")
 
 
 def _exclude(home_dir: Path, paths: List[str]) -> None:
-    if not paths:
-        return
     exclude = _git_path(home_dir, "info/exclude")
+    lines = [_exclude_line(rel) for rel in paths]
     try:
         exclude.parent.mkdir(parents=True, exist_ok=True)
+        if exclude.exists():
+            known = set(exclude.read_text("utf-8", "surrogateescape").splitlines())
+            lines = [line for line in lines if line not in known]
+        if not lines:
+            return
         with open(exclude, "a", encoding="utf-8", errors="surrogateescape") as handle:
             handle.write("\n# Kept out of Git by Trinity\n")
-            handle.writelines(f"{_exclude_line(rel)}\n" for rel in paths)
+            handle.writelines(f"{line}\n" for line in lines)
     except OSError as exc:
         raise HoldError(f"{paths[0]!a} is no longer ignored: {_reason(exc)}") from exc
 
@@ -284,17 +320,26 @@ def _keep_out(home_dir: Path, paths: List[str]) -> None:
     _exclude(home_dir, _among(home_dir, ("-o",), paths))
 
 
-def _stay_ignored(home_dir: Path, ignored: List[str]) -> None:
-    """What was ignored before a reset is ignored after it, whatever the ignore
-    list the reset brought says."""
-    if not ignored:
-        return
+def _exposed(home_dir: Path, ignored: List[str]) -> List[str]:
+    """Which of these entries hold a file that is untracked and not ignored now."""
     entries, exposed = set(ignored), set()
     for rel in _paths(home_dir, "ls-files", "-o", "--exclude-standard", "-z"):
         parts = rel.split("/")
         above = ("/".join(parts[:count]) + "/" for count in range(1, len(parts)))
         exposed.update(entries.intersection([rel, *above]))
-    _exclude(home_dir, sorted(exposed))
+    return sorted(exposed)
+
+
+def _stay_ignored(home_dir: Path, ignored: List[str]) -> List[str]:
+    """What was ignored before a reset is ignored after it, whatever the ignore
+    list the reset brought leaves out. Returns the rules for what that list
+    explicitly allows: it may sync, and a `git clean` must spare it."""
+    if not ignored:
+        return []
+    exposed = _exposed(home_dir, ignored)
+    if exposed:
+        _exclude(home_dir, exposed)
+    return [_exclude_line(rel) for rel in _exposed(home_dir, exposed)] if exposed else []
 
 
 def _put_back(home_dir: Path, root: Path) -> None:
@@ -305,11 +350,7 @@ def _put_back(home_dir: Path, root: Path) -> None:
         root.unlink()
     if not root.exists():
         return
-    try:
-        todo = json.loads((root / _LIST).read_text(encoding="ascii"))
-    except FileNotFoundError:  # stopped before the first file was held
-        shutil.rmtree(root)
-        return
+    todo = _read_list(root)
     paths, ours = todo["paths"], set(todo["ours"])
     _stay_ignored(home_dir, todo["ignored"])
     # Tracked, and not by us: the repository ships it. Git's file stands.
@@ -320,7 +361,7 @@ def _put_back(home_dir: Path, root: Path) -> None:
         try:
             if not os.path.lexists(held):
                 continue
-            taken = bool(_taken_part(home_dir, rel))
+            taken = _taken(home_dir, rel)
             there = not taken and os.path.lexists(current)
             if there and not held.is_symlink() and os.path.samestat(
                     os.lstat(held), os.lstat(current)):
@@ -329,7 +370,7 @@ def _put_back(home_dir: Path, root: Path) -> None:
                 if rel in shipped and not held.is_symlink() and _git_wrote(home_dir, held):
                     held.unlink()
                     continue
-                kept = _aside(home_dir, rel)
+                kept = _kept_place(home_dir, rel, todo)
                 todo["paths"].append(kept)
                 todo["ours"].append(kept)
                 ours.add(kept)
@@ -366,13 +407,13 @@ def recover_held_files(home_dir: Path) -> None:
 def _finish(home_dir: Path, root: Path) -> None:
     try:
         _put_back(home_dir, root)
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
+    except (OSError, subprocess.SubprocessError) as exc:
         raise HoldError(f"held files could not be put back: {_reason(exc)}") from exc
 
 
 @contextmanager
 def keep_untracked_files(home_dir: Path, *refs: str,
-                         reset: bool = False) -> Iterator[Callable[[], None]]:
+                         reset: bool = False) -> Iterator[Callable[[], List[str]]]:
     """Run a Git operation that rewrites the working tree towards `refs`.
 
     Raises `HoldError` before the operation when a file cannot be held, and
@@ -380,11 +421,11 @@ def keep_untracked_files(home_dir: Path, *refs: str,
 
     `reset`: the operation is a hard reset, which also swaps the ignore list.
     Call what this yields right after it, before anything that acts on untracked
-    files (`git clean`, `git add -A`).
+    files (`git clean`, `git add -A`), and give a clean the rules it returns.
     """
     key = str(home_dir)
     if key in _ACTIVE:
-        yield lambda: None
+        yield lambda: []
         return
     _ACTIVE.add(key)
     try:
@@ -399,10 +440,8 @@ def keep_untracked_files(home_dir: Path, *refs: str,
                 f"({exc if isinstance(exc, HoldError) else _reason(exc)}), so nothing was run"
             ) from exc
 
-        def stay_ignored() -> None:
-            listed = root / _LIST
-            if listed.exists():
-                _stay_ignored(home_dir, json.loads(listed.read_text("ascii"))["ignored"])
+        def stay_ignored() -> List[str]:
+            return _stay_ignored(home_dir, _read_list(root)["ignored"])
 
         try:
             yield stay_ignored

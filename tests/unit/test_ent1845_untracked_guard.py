@@ -119,6 +119,14 @@ def _hold_dir(agent):
     return agent / ".git" / "trinity-held-files"
 
 
+def _set_aside(agent, rel):
+    """The one copy of `rel` in the owner-only backup folder."""
+    copies = [p for p in (agent / ".trinity/backup/kept-files").glob(f"*/{rel}")]
+    assert len(copies) == 1, copies
+    assert str(copies[0].relative_to(agent)) not in _tracked(agent)
+    return copies[0].read_text()
+
+
 def _assert_kept(agent, *paths):
     for rel in paths:
         assert (agent / rel).exists(), f"{rel} was deleted from the agent"
@@ -516,24 +524,22 @@ def test_the_repository_put_something_else_in_its_place(world, to_folder):
     if to_folder:
         (other / SETTINGS).unlink()
         _write(other, SETTINGS + "/x", "theirs\n")
-        kept = SETTINGS + ".kept"
     else:
         _git(other, "rm", "-rq", ".gemini")
         _write(other, ".gemini", "theirs\n")
         # Nothing else of the agent's may block the checkout itself.
         _git(agent, "rm", "-q", "--cached", CHAT)
         (agent / CHAT).unlink()
-        kept = ".gemini.kept/settings.json"
     _git(other, "add", "-A", "-f")
     _git(other, "commit", "-q", "-m", "other shape")
     _git(other, "push", "-q", "origin", "main")
 
     assert _pull("force_reset")["success"]
 
-    assert (agent / kept).read_text() == LIVE
+    assert _set_aside(agent, SETTINGS) == LIVE
     assert not _hold_dir(agent).exists()
     assert git_router._run_auto_sync_once(agent)["status"] == "success"
-    assert kept not in _tracked(agent)
+    assert _set_aside(agent, SETTINGS) == LIVE
     if to_folder:
         assert SETTINGS + "/x" in _tracked(agent), "only the exact path is taken out"
 
@@ -557,9 +563,8 @@ def test_a_file_the_repository_ships_despite_the_rule_stays_shipped(world):
     for _ in range(2):
         assert git_router._run_auto_sync_once(agent)["status"] == "success"
     assert (agent / "setup.sh").read_text() == "shipped\n"
-    assert (agent / "setup.sh.kept").read_text() == "local\n"
+    assert _set_aside(agent, "setup.sh") == "local\n"
     assert _out(origin, "show", "main:setup.sh") == "shipped"
-    assert "setup.sh.kept" not in _tracked(agent)
 
 
 def test_a_shipped_file_stays_shipped_after_a_crash(world):
@@ -573,7 +578,7 @@ def test_a_shipped_file_stays_shipped_after_a_crash(world):
     untracked_guard._ACTIVE.clear()
     assert git_router._run_auto_sync_once(agent)["status"] == "success"
     assert _out(origin, "show", "main:setup.sh") == "shipped"
-    assert (agent / "setup.sh.kept").read_text() == "local\n"
+    assert _set_aside(agent, "setup.sh") == "local\n"
 
 
 def test_a_reverted_removal_does_not_lose_the_last_turns(world):
@@ -586,8 +591,7 @@ def test_a_reverted_removal_does_not_lose_the_last_turns(world):
     _git(other, "revert", "--no-edit", "HEAD")
     _git(other, "push", "-q", "origin", "main")
     assert git_router._run_auto_sync_once(agent)["status"] == "success"
-    assert (agent / (CHAT + ".kept")).read_text() == LIVE
-    assert CHAT + ".kept" not in _tracked(agent)
+    assert _set_aside(agent, CHAT) == LIVE
 
 
 def test_a_carriage_return_in_a_name(world):
@@ -601,6 +605,88 @@ def test_a_carriage_return_in_a_name(world):
     _remote_moves(other)
     assert git_router._run_auto_sync_once(agent)["status"] == "success"
     assert (agent / name).read_text() == LIVE
+
+
+def test_a_folder_that_became_a_link_is_not_written_through(world):
+    """Whoever writes to the repository could point it at a synced folder."""
+    agent, origin, other = world
+    _untrack(agent, DOC)
+    _git(other, "rm", "-rq", str(Path(DOC).parent))
+    _write(other, "pub/x", "x\n")
+    (other / "inbox").mkdir(exist_ok=True)
+    os.symlink("../pub", other / Path(DOC).parent)
+    _git(other, "add", "-A", "-f")
+    _git(other, "commit", "-q", "-m", "link")
+    _git(other, "push", "-q", "origin", "main")
+    assert _pull("force_reset")["success"]
+    assert git_router._run_auto_sync_once(agent)["status"] == "success"
+    assert not (agent / "pub" / Path(DOC).name).exists()
+    assert Path(DOC).name not in _out(origin, "ls-tree", "-r", "--name-only", "main")
+    assert _set_aside(agent, DOC) == LIVE
+
+
+def test_a_link_to_a_folder_is_only_a_file(world):
+    from agent_server.utils import untracked_guard
+    agent, _origin, _other = world
+    (agent / "real").mkdir()
+    os.symlink("real", agent / "lnk")
+    _git(agent, "add", "lnk")
+    _git(agent, "commit", "-q", "-m", "link")
+    _git(agent, "rm", "-q", "--cached", "lnk")
+    _write(agent, ".gitignore", RULES + "lnk\n")
+    for _ in range(3):
+        with untracked_guard.keep_untracked_files(agent, "HEAD"):
+            pass
+    assert (agent / "lnk").is_symlink()
+    assert not (agent / ".trinity/backup").exists()
+
+
+def test_line_ends_changed_by_a_checkout_do_not_hide_gits_own_copy(world):
+    agent, _origin, other = world
+    data = "data.csv"
+    (agent / data).write_bytes(b"a\r\n")
+    _git(agent, "add", "-A")
+    _git(agent, "commit", "-q", "-m", "crlf")
+    _write(agent, ".gitattributes", "*.csv text\n")
+    _git(agent, "add", ".gitattributes")
+    _git(agent, "commit", "-q", "-m", "attributes")
+    _git(agent, "push", "-q", "origin", "main")
+    _write(agent, ".gitignore", NEW_RULES + "*.csv\n")
+    _git(agent, "rm", "-q", "--cached", data)
+    (agent / data).write_bytes(b"a\r\nb\r\n")
+    _remote_moves(other)
+    assert _pull("force_reset")["success"]
+    assert (agent / data).read_bytes() == b"a\r\nb\r\n"
+
+
+def test_an_unignored_file_in_a_folder_that_was_ignored_can_sync(world):
+    """The agent's old list ignored all of `.trinity/`; the repository's allows
+    one file in it. The reset must not hide that file for good."""
+    agent, _origin, other = world
+    _write(agent, ".trinity/setup.sh", "authored\n")
+    _write(agent, ".trinity/state.json", "platform\n")
+    _write(other, ".gitignore", "!.trinity/setup.sh\n")
+    _remote_moves_with_edits(other)
+    assert _pull("force_reset")["success"]
+    status = _out(agent, "status", "--porcelain", "--untracked-files=all")
+    assert status == "?? .trinity/setup.sh"
+    assert _pull("force_reset")["success"]
+    lines = (agent / ".git/info/exclude").read_text().splitlines()
+    assert lines.count("/.trinity/*") == 1
+
+
+@pytest.mark.parametrize("text", ["", "null", "[]", '{"paths": 1}'])
+def test_a_damaged_work_list_does_not_block(world, text):
+    from agent_server.utils import untracked_guard
+    agent, _origin, _other = world
+    _untrack(agent, CHAT)
+    guard = untracked_guard.keep_untracked_files(agent, "HEAD")
+    guard.__enter__()
+    (agent / CHAT).unlink()
+    (_hold_dir(agent) / "list.json").write_text(text)
+    untracked_guard._ACTIVE.clear()
+    assert git_router._run_auto_sync_once(agent)["status"] == "success"
+    _assert_kept(agent, CHAT)
 
 
 def test_an_unknown_target_is_refused(world):

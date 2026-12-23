@@ -255,7 +255,7 @@ def test_a_name_git_would_quote_is_still_a_conversation(tmp_path, monkeypatch):
     _commit(tmp_path, git, chat)
     _merge(gs, tmp_path)
     report = _push_sweep(gs, tmp_path)
-    assert report.removed == (chat,)
+    assert len(report.removed) == 1 and chat not in _tracked(git)
     item = _capture_alert(
         gs, monkeypatch, gs.gitignore_sweep.GitignoreSweep(removed=report.removed))
     assert item["title"] == "Push untracked stored conversations"

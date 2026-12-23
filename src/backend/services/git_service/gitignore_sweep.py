@@ -240,7 +240,7 @@ def _is_conversation(path: str) -> bool:
     """Is this untracked path a stored conversation (trinity-enterprise#1845)?"""
     from . import gitignore  # call-time import, see `_shadowed_negations`
 
-    path = path.strip('"')  # git quotes a name with a quote, tab or line break
+    path = path.strip('"')  # git quotes a name that is not plain ASCII
     if path.startswith(".claude/projects/"):
         return path.endswith(".jsonl")
     return any(

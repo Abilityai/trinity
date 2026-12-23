@@ -436,8 +436,9 @@ test fails a new one outside it.
   before the reset and never committed away from `git clean` and `git add -A`.
 - **The repository's own file wins** when the repository added it and the agent
   never had it in Git, or when someone brought it back. The agent's differing
-  copy goes beside it as `<name>.kept`, ignored. So does a file whose place was
-  taken by a folder, or the reverse.
+  copy goes to `.trinity/backup/kept-files/<time>/`, which the Files tab shows to
+  the owner only. So does a file whose place was taken by a folder, a file or a
+  symlink: the guard never writes through a link the repository brought.
 - **Fails closed**: a file that cannot be held stops the operation before Git
   runs. The auto-sync cycle also takes its own commit back and records `failed`,
   naming the file.

@@ -135,7 +135,7 @@ def _build_untrack_personal_files_command(git_dir: str) -> str:
     script = (
         f"cd {q(git_dir)} && "
         f"{{ {gitignore._untrack_guard_probe()} || exit 0; }} && "
-        f"ignored=$(git -c core.quotePath=false ls-files -ci --exclude-standard -- {specs}) && "
+        f"ignored=$(git ls-files -ci --exclude-standard -- {specs}) && "
         'if [ -n "$ignored" ]; then '
         f"git ls-files -ci -z --exclude-standard -- {specs} | "
         "xargs -0 git rm --cached --quiet -r --; "
