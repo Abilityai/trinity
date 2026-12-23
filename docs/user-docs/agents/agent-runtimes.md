@@ -82,7 +82,13 @@ Trinity pins `gemini-cli` in the base image, and the image build checks that the
 
 Gemini CLI sends Google usage statistics by default. Trinity turns them off: it writes `privacy.usageStatisticsEnabled: false` to the agent's `~/.gemini/settings.json` at startup and again before every turn, keeping the rest of the file. An agent's own setting cannot turn them back on. The settings file holds the agent's Trinity MCP key, so it is never committed by Git sync, like `.mcp.json`.
 
-Trinity also turns off the Gemini CLI's own session cleanup, the same way (`general.sessionRetention.enabled: false`). That cleanup deleted a conversation that had been continued once as soon as a turn of another conversation started, so people lost their conversations on an agent several people use. With it off, the Gemini CLI no longer removes old conversation files or saved tool outputs from the agent's home; before, it removed them after 30 days.
+Trinity also turns off the Gemini CLI's own session cleanup, the same way (`general.sessionRetention.enabled: false`). That cleanup deleted a conversation that had been continued once as soon as a turn of another conversation started, so people lost their conversations on an agent several people use. Trinity removes old conversations itself instead, about every 6 hours, on Gemini CLI and Codex agents that run the current base image:
+
+- A conversation somebody can still continue is never removed: the agent's own, each person's, the ones in the Workspace and in rooms, and on Codex those of the runs in the execution history.
+- Any other stored conversation, a finished task for example, goes with its saved tool outputs once nobody has used it for 24 hours. That includes one you started yourself with `gemini` in the terminal of a Gemini CLI agent.
+- On Codex, a paid client that returns with a conversation older than the execution history gets an error and has to start a new one. Codex also keeps the title and first message of a removed conversation in its own index.
+- Only the files of the agent's own runtime are removed. Files left from before a runtime switch stay.
+- OpenCode agents are not covered; OpenCode starts with an empty store each time the agent starts.
 
 Conversations never sync to the agent's repository. The managed `.gitignore` rules leave out what the runtimes store in the agent's home: `.gemini/tmp/` and `.gemini/history/` for Gemini CLI, `.codex/sessions/` and `.codex/history.jsonl` for Codex, `.claude/projects/` and `.claude/history.jsonl` for Claude Code. The Gemini CLI keeps its private project memory under `.gemini/tmp/`, so that memory no longer syncs either; it stays in the agent's home. `GEMINI.md`, `.gemini/commands/`, `.gemini/skills/` and other files you write still sync.
 
