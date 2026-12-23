@@ -5389,6 +5389,39 @@
       "description": "ent#467 /ws agent scope: `/ws` was SCOPE_ALL and unfiltered, so any authenticated user could mint a ticket and read every tenant's agent names, execution ids and activity types (plus another user's email on agent_shared/agent_unshared). Pins the visibility rule (every agent a payload names must be accessible; admins short-circuit; an agent-less event stays fleet-visible), the payload agent-identity vocabulary against the live broadcast shapes, that BOTH delivery paths filter (live fan-out and the last-event-id replay, structurally), unchanged SCOPE_SCOPED (/ws/events) semantics, fail-closed identity resolution (unknown/suspended/db-error close the socket; emailless non-admin resolves to an empty roster), stream-driven roster refresh on access-changing events, and an AST discovery guard requiring every /ws broadcast payload in the OSS tree to be agent-keyed or explicitly allowlisted as fleet-level with a reason."
     },
     {
+      "file": "unit/test_ent1856_event_stream_no_turn_text.py",
+      "feature": "abilityai/trinity-enterprise#1856",
+      "added": "2026-12-22",
+      "categories": [
+        "unit",
+        "security",
+        "websocket"
+      ],
+      "description": "The live event streams carry no turn text: through the real ActivityService, EventBus.publish, fan-out and replay, with slots from the two doors' own identity resolvers, a person the agent is only shared with on /ws, their user key and an agent's key on /ws/events receive an agent_activity event with identifiers, a label made from type and state and at most five details keys, never a prompt, an answer, an error, a cost or a duration; the owner and an admin get the same trigger with the execution id and read the text through the timeline route, which gives the share holder none of it; an entry stored with text is cut on replay and on live delivery, and nothing published keeps the text in the stream; hand-built activity and share broadcasts build no text in (AST); watchdog_recovery carries no reason and agent_shared / agent_unshared no email; a run a public link started sends no execution id, also when the visitor or the owner stops it: only chat_start, agent_collaboration and self_task events carry an id, and a census of every track_activity call fails on a new producer."
+    },
+    {
+      "file": "../src/frontend/tests/unit/networkActivityThinTrigger1856.spec.js",
+      "feature": "abilityai/trinity-enterprise#1856",
+      "added": "2026-12-22",
+      "categories": [
+        "unit",
+        "frontend",
+        "dashboard"
+      ],
+      "description": "Dashboard timeline store: an activity event changes the row's state at once and no text is taken from it (error, duration, schedule name), also when an older backend still sends them; an ended activity schedules one quiet re-read of the timeline route (no Refresh spinner, rows kept when it fails, one read for a burst, once more when an event arrived during the read); no read for a started activity, on another page, in the grid view or in a background tab; leaving the timeline drops the pending read; the live handler draws only what the timeline read keeps (its six activity types, no plain user chat), and the grid's working state still follows a user chat."
+    },
+    {
+      "file": "../src/frontend/tests/unit/replayTimelineFailedArrow1856.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1856",
+      "added": "2026-12-22",
+      "categories": [
+        "unit",
+        "frontend",
+        "dashboard"
+      ],
+      "description": "Dashboard timeline, mounted: the arrow of a call between two agents is red as soon as the row's state is failed, with no error text on the row (the live event carries the state, not the text), and is not red for a call that completed."
+    },
+    {
       "file": "unit/test_2468_headless_tool_audit.py",
       "feature": "#2468",
       "added": "2026-09-01",
@@ -12796,6 +12829,63 @@
         "database"
       ],
       "description": "abilityai/trinity-enterprise#1844: an agent's key narrowed by the tier rule reads back, by id, a run its own agent dispatched with that same key (row names the agent AND carries the key's id). Through the real /task and fan-out writers in a member's and a delegated turn: detail, log, stream and the fan-out batch open, the batch only for legs carrying both; the lists do not change. Stays closed: another agent's dispatch, a dispatch with no source agent, a row naming the agent with another key or none, a reused agent name, a replaced key and a rename (the stated limits), any read while a shared person's turn runs, and a turn header naming another person's finished turn. Decided before the row; only the by-id readers call it."
+    },
+    {
+      "file": "unit/test_5383_opencode_concurrent_runs.py",
+      "feature": "abilityai/trinity#5383",
+      "added": "2026-12-22",
+      "categories": [
+        "agent-runtime",
+        "opencode",
+        "unit"
+      ],
+      "description": "Two runs at once on an OpenCode agent do not kill each other. The `opencode --version` availability probe (driven through a fake `opencode` on PATH, a real child process) is on the sweep allowlist while it runs and dropped after, is not spawned again once the CLI answered, is asked again after a failure, and a probe killed by SIGKILL is not reported as a missing CLI while a missing or failing CLI still is. A drain sweep that starts while a run is between Popen and its registry entry waits under the spawn guard and keeps the new run's pid. The allowlist keeps a reparented member of an in-flight run's process group and never expands the sweeper's own group. The real-binary half (two concurrent headless turns in one home, both finish, no stall retry) is in test_ent1387_opencode_real_binary.py."
+    },
+    {
+      "file": "unit/test_ent1621_workspace_reach.py",
+      "feature": "abilityai/trinity-enterprise#1621",
+      "added": "2026-12-18",
+      "categories": [
+        "backend",
+        "unit",
+        "security",
+        "auth"
+      ],
+      "description": "A seated person sees what their seat gives them on an agent. turn_tier_service.seat_reach_view answers from the turn's own rating: True while the person's own turn there is rated (owner, seat, them), False while they are seated and rated a shared person only because primary_reach reads false, None for the owner and an admin (also when seated), a person a member provider rates owner (switch on or off), a seat that gives no reach, a share without a seat, a seat without access, a suspended account, the built-in system agent, no seat provider, a provider that raises, an unreadable switch, an unknown person and a database that raises. The Workspace agent page carries it as works_in_full: through the real build_page for a signed-in person found by their email (case and spaces folded), None for a portal token, a key that is not a person, an unknown address and a caller that does not pass the principal; the PortalAgentPage response model keeps true, false and null; through the real portal_agent_page handler a person gets their answer and a portal token or a non-person key gets None. A Workspace session is rated by its email's account, as its turn is. Beside false, turn_runs says whether the agent takes this person's messages: true on Claude Code with its hooks, false on Gemini CLI, Codex and OpenCode and while Claude Code skips the hooks, null when unreadable."
+    },
+    {
+      "file": "../src/frontend/tests/unit/portalSeatReach1621.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1621",
+      "added": "2026-12-18",
+      "categories": [
+        "frontend",
+        "unit"
+      ],
+      "description": "The agent's Info tab in the Workspace shows Your access for a seated person. Mounts PortalAgentReach: true renders the works-in-full text word for word, false the owner-turned-it-off text word for word, null, undefined and a missing prop render nothing (no Boolean casting to the off text), and neither text names a seat kind. Shallow-mounts PortalAgentDetails over a mocked page fetch: works_in_full true, false and null reach the block as its prop, a payload without the field passes null, and the block sits under the description and above the role card. With the switch off, turn_runs picks the second sentence (runs, refused, or none when unknown)."
+    },
+    {
+      "file": "unit/test_ent1621_seat_reach_in_full.py",
+      "feature": "abilityai/trinity-enterprise#1621",
+      "added": "2026-12-18",
+      "categories": [
+        "backend",
+        "unit",
+        "security",
+        "auth",
+        "agent-server"
+      ],
+      "description": "What the agent in full gives a seated person, item by item, on every runtime, through the join: the turn-tier route's own handler builds the answer for a seated person's turn (switch on: owner, seat, shell; off: share with reason seat_reach_off) and a local HTTP server serves that JSON to each consumer. Claude Code's real turn-tier hook asks the platform and allows a command, an owner MCP tool, both MCP resource tools, reading and editing .env, writing the instructions, reading a transcript and a search of the home; with the switch off it refuses the shell and the owner's servers with the seat-reach-off codes and the owner-only files and searches with their own. Claude Code with its hooks skipped runs the seated turn through both of its entry points and refuses it with the switch off. Gemini CLI, Codex and OpenCode, both entry points each, call the real owner-tier check, which lets the seated turn through and, switched off, refuses it with the seat-reach-off words before the CLI starts. What stays the person's: the settings and credential routes are owner rows of the route-tier table, a seated person's own signed-in session is refused the owner dependencies and the owner check inside a handler without the seat being asked, and the Files routes rate them at share tier while .env is an owner-tier read. The hook cells need a Linux home path (on macOS /home resolves elsewhere and the hook never asks)."
+    },
+    {
+      "file": "unit/test_5227_connector_key_turn.py",
+      "feature": "#5227",
+      "added": "2026-12-18",
+      "categories": [
+        "unit",
+        "backend",
+        "security"
+      ],
+      "description": "A connector key's turn is a visitor's, whoever minted the key. On a real database, with the principal built by the real get_current_user from a real minted connector key (minted by the agent's owner and by an admin), through the real /chat admission and row setup: the row carries no person (source_user_id and source_user_email empty), the trigger mcp with or without X-Via-MCP, and the key's id and name, which is all the long-run result read decides by; turn_actor rates it share/visitor; the real turn-tier route answers the shell exactly as visitor_shell is set; the agent's key acting in that turn is refused POST /schedules with standing_work_refused (switch on and off) and, without the header while it runs, with standing_work_turn_running; the agent's prompt and the skill gate's requester text name the key and no user; a held gated request freezes no person and mcp; Claude's shared auto-memory is off and the turn may not use the agent's shared memory (shared_memory_turn); the turn is isolated (a fresh conversation); the queued capacity item names nobody; the chat_started audit row, and the idempotent_replay row of the same request sent again with its Idempotency-Key, name the key (mcp_client, the key id) and no email. Through the chat route (the connector answer's harness), a refused turn (turn_refused), fresh and replayed, answers a connector key and a person signed in from an app the refusal sentence, with status, headers and keys unchanged; another code (timeout) keeps the failure sentence. The owner's own session, own user-scoped key and own sign-in from an app (a real sign-in token through get_current_user, with a stand-in sign-in module; it is a connector principal by connector_service but not a connector key) are unchanged: the row records them, the trigger follows the header, the turn is rated owner with the shell, is not isolated and uses their own chat session. Gate map, capacity and dispatch stubbed by the ent751 harness; no Docker, no network."
     }
   ]
 }

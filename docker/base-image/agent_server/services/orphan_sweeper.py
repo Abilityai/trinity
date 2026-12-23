@@ -149,8 +149,14 @@ async def run_orphan_sweep_loop(
 
         while True:
             try:
-                extra_pids = list(_active_execution_pids())
-                killed = kill_cgroup_orphans(extra_pids=extra_pids)
+                # #5383: read under the sweep's spawn guard, not before it.
+                extra_pids: list = []
+
+                def _allowlist() -> list:
+                    extra_pids[:] = _active_execution_pids()
+                    return extra_pids
+
+                killed = kill_cgroup_orphans(extra_pids=_allowlist)
                 if killed:
                     logger.info(
                         "[OrphanSweeper] periodic sweep killed %d orphan(s) "

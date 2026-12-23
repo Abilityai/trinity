@@ -251,7 +251,7 @@ def test_every_name_in_a_program_s_own_namespace_is_reserved(name, runtime):
 #: image fails `test_the_inventory_is_read_from_the_versions_the_image_pins`
 #: until the inventory is read again from the new version.
 _INVENTORY_VERSIONS = {
-    "claude-code": "2.1.322", "gemini-cli": "0.62.0", "codex": "0.147.0", "opencode": "1.18.32",
+    "claude-code": "2.1.355", "gemini-cli": "0.62.0", "codex": "0.147.0", "opencode": "1.18.32",
 }
 
 #: Secret-shaped names the programs the image installs read to choose their
