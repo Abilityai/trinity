@@ -240,12 +240,48 @@ def test_the_alert_names_conversations_and_the_history(monkeypatch, kwargs, titl
     assert item["priority"] == "high"
 
 
-def test_a_mixed_alert_covers_both(monkeypatch):
-    item = _alert(monkeypatch, (CHAT, DOC), trigger="start")
-    assert item["title"] == "Agent start untracked personal files that match .gitignore"
-    assert "removed 2 file(s)" in item["question"]
-    assert "1 stored conversation file(s)" in item["question"]
-    assert "git add -f" in item["question"]
+_KEEP_ONE = (
+    " — if one was meant to stay, negate it in the agent's own `.gitignore`, below the managed "
+    "defaults block, and re-add it with `git add -f`. "
+)
+_AMONG_THEM = (
+    "Stored conversation files among them: 1. They hold what people wrote to the agent and what "
+    "it answered, so do not add them back. They stay on the agent. Copies pushed earlier are "
+    "still in the repository's history, where everyone with access to the repository can read them."
+)
+_UNIGNORED = (
+    "newly UN-ignored 1 path(s) that this same sync then committed — an agent rule now beats a "
+    "managed default that previously hid them; if any is a secret, ROTATE it and remove the "
+    "rule, because it is already in the remote's history."
+)
+
+
+@pytest.mark.parametrize("kwargs,title,first", [
+    ({"trigger": "start"}, "Agent start untracked personal files that match .gitignore",
+     "starting the agent removed 2 file(s) from the index because they match an ignore rule (the "
+     "working tree is untouched; the next auto-sync commits and pushes the removal)"),
+    ({}, "Push untracked files that now match .gitignore",
+     "this Push removed 2 file(s) from the index because they match an ignore rule (the working "
+     "tree is untouched, but the deletion is committed and pushed)"),
+], ids=["start", "push"])
+def test_a_mixed_alert_reads_as_whole_sentences(monkeypatch, kwargs, title, first):
+    item = _alert(monkeypatch, (CHAT, DOC), **kwargs)
+    assert item["title"] == title
+    assert item["question"].partition(": ")[2] == first + _KEEP_ONE + _AMONG_THEM
+
+
+@pytest.mark.parametrize("removed,joint", [
+    ((CHAT,), "can read them. The same sync also "),
+    ((CHAT, DOC), "can read them. The same sync also "),
+    ((DOC,), "`git add -f`; and it "),
+    ((), "this Push "),
+], ids=["conversations", "mixed", "documents", "nothing-removed"])
+def test_what_stands_beside_the_conversations_is_its_own_sentence(monkeypatch, removed, joint):
+    gs = _load_gitignore(monkeypatch)
+    sweep = gs.gitignore_sweep.GitignoreSweep(removed=removed, unignored=("notes.key",))
+    question = _capture_alert(gs, monkeypatch, sweep)["question"]
+    assert question.endswith(joint + _UNIGNORED)
+    assert "and it stopped" not in question and "with that" not in question
 
 
 def test_a_name_git_would_quote_is_still_a_conversation(tmp_path, monkeypatch):
@@ -265,5 +301,5 @@ def test_a_capped_list_is_not_counted_as_all_conversations(monkeypatch):
     gs = _load_gitignore(monkeypatch)
     item = _capture_alert(gs, monkeypatch, gs.gitignore_sweep.GitignoreSweep(
         removed=(CHAT, CLAUDE_CHAT), removed_total=7))
-    assert "at least 2 stored conversation file(s)" in item["question"]
+    assert "Stored conversation files among them: at least 2. " in item["question"]
     assert item["title"] == "Push untracked files that now match .gitignore"

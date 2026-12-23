@@ -333,17 +333,23 @@ async def _emit_gitignore_untracked_alert(
             )
         if talks:
             parts.append(
-                ("stopped" if only_talks else "with that, stopped")
-                + f" syncing {counted} stored conversation file(s): what people wrote to the agent and "
-                "what it answered. The files stay on the agent"
-                + ("; the next auto-sync commits and pushes the removal. "
-                   if at_start else ". ")
+                (
+                    f"stopped syncing {counted} stored conversation file(s): what people wrote "
+                    "to the agent and what it answered. The files stay on the agent"
+                    + ("; the next auto-sync commits and pushes the removal. "
+                       if at_start else ". ")
+                    if only_talks else
+                    f"Stored conversation files among them: {counted}. They hold what people "
+                    "wrote to the agent and what it answered, so do not add them back. They "
+                    "stay on the agent. "
+                )
                 + "Copies pushed earlier are still in the repository's history, "
                 "where everyone with access to the repository can read them"
             )
         if sweep.unignored:
             parts.append(
-                f"newly UN-ignored {len(sweep.unignored)} path(s) that this same "
+                ("The same sync also " if talks else "")
+                + f"newly UN-ignored {len(sweep.unignored)} path(s) that this same "
                 "sync then committed — an agent rule now beats a managed default "
                 "that previously hid them; if any is a secret, ROTATE it and "
                 "remove the rule, because it is already in the remote's history"
@@ -379,7 +385,9 @@ async def _emit_gitignore_untracked_alert(
             question=(
                 f"{agent_name}: "
                 + ("starting the agent " if at_start else "this Push ")
-                + "; and it ".join(parts) + "."
+                # The part about conversations is several sentences, so what
+                # stands around it is a sentence too.
+                + (". " if talks else "; and it ").join(parts) + "."
             ),
             priority=priority,
             context={
