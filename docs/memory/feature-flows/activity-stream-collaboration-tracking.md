@@ -278,8 +278,9 @@ async def track_activity(
         activity_id=activity_id,
         activity_type=activity_type.value,
         activity_state="started",
-        action=self._get_action_description(activity_type, details),
-        details=details
+        details=details,
+        related_execution_id=related_execution_id,
+        triggered_by=triggered_by,
     )
 
     return activity_id
@@ -311,15 +312,19 @@ async def complete_activity(
         await self._broadcast_activity_event(...)
 ```
 
-#### Action Description Generator (Lines 214-244)
-Human-readable activity descriptions:
+#### Action label (`services/event_bus.py::activity_action_label`)
+The event's `action` is a label made from the type and the state, never from the
+activity's `details` (trinity-enterprise#1856): the event reaches every
+connection that may see the agent.
 
 ```python
-def _get_action_description(self, activity_type: ActivityType, details: Optional[Dict] = None) -> str:
-    if activity_type == ActivityType.AGENT_COLLABORATION:
-        if details and "target_agent" in details:
-            return f"Collaborating with: {details['target_agent']}"
-        return "Agent collaboration"
+def activity_action_label(activity_type, activity_state) -> str:
+    kind = getattr(activity_type, "value", activity_type)
+    if not isinstance(kind, str):
+        kind = "activity"
+    if getattr(activity_state, "value", activity_state) == "started":
+        return _STARTED_ACTION_LABELS.get(kind, f"Activity: {kind}")  # "Agent collaboration"
+    return f"Completed: {kind}"
 ```
 
 ### Activities API Router
@@ -841,16 +846,15 @@ Broadcast when activity state changes:
   "activity_id": "a1b2c3d4-...",
   "activity_type": "agent_collaboration",
   "activity_state": "completed",
-  "action": "Collaborating with: writing-agent",
+  "action": "Completed: agent_collaboration",
   "timestamp": "2025-12-02T15:30:48.456789",
   "details": {
-    "related_chat_message_id": "msg-uuid-456",
-    "response_length": 1024,
-    "execution_time_ms": 3333
-  },
-  "error": null
+    "execution_id": "exec-uuid-123"
+  }
 }
 ```
+
+The event is a trigger (trinity-enterprise#1856): identifiers, a label made from the type and the state, and at most five `details` keys (`execution_id`, `related_execution_id`, `source_agent`, `target_agent`, `triggered_by`). The start and the end event both carry the activity row's `related_execution_id` and `triggered_by`. A run a public link started carries no execution id: an open link's own routes answer for the link plus that id. Only `chat_start`, `agent_collaboration` and `self_task` events carry an execution id; a stop's event (`execution_cancelled`), every other type and an event that names no trigger carry none. The prompt, the answer, the error, the cost and the context size stay on the activity row; read them over HTTP by `details.execution_id`.
 
 ### Database Writes
 
