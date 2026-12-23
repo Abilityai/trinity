@@ -39,7 +39,8 @@ export const EVENTS = Object.freeze({
   $pageview: { screen: kinds.screen, tab: kinds.tab },
   assistant_opened: { from: kinds.screen },
   assistant_message_sent: {},
-  agent_created: { source: oneOf('assistant', 'template', 'blank'), agent_count: kinds.count },
+  // agent_count: the fleet after a create from the page; created_count: how many one assistant build made.
+  agent_created: { source: oneOf('assistant', 'template', 'blank'), agent_count: kinds.count, created_count: kinds.count },
   agent_opened: { tab: kinds.tab },
   chat_sent: { surface: oneOf('agent', 'assistant') },
   schedule_created: { schedule_count: kinds.count },

@@ -436,7 +436,7 @@ const diagnosticsPreview = computed(() => {
 
 const openChat = () => {
   isOpen.value = true
-  track('help_opened')  // trinity-enterprise#1872
+  track('help_opened', { tab: mode.value })  // trinity-enterprise#1872: the tab it opened on
   nextTick(() => { inputRef.value?.focus() })
 }
 

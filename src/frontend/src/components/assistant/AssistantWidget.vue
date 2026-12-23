@@ -561,7 +561,7 @@
               <template v-else-if="!store.subscribed">Ask stays free.</template>
             </template>
           </p>
-          <BaseButton v-if="!store.subscribed && store.subscribing" size="sm" data-testid="assistant-upgrade" @click="store.openAccount()">Subscribe to Trinity Pro</BaseButton>
+          <BaseButton v-if="!store.subscribed && store.subscribing" size="sm" data-testid="assistant-upgrade" @click="store.openAccount(route?.name)">Subscribe to Trinity Pro</BaseButton>
         </div>
 
         <!-- Signing in and subscribing -->

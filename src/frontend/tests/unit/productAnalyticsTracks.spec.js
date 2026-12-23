@@ -67,8 +67,8 @@ describe('subscription', () => {
     expect(track).not.toHaveBeenCalled()
     store.status = { subscribing: true }
     api.get.mockResolvedValueOnce({ data: { version: '1' } })
-    await store.openAccount()
-    expect(track).toHaveBeenCalledWith('subscription_page_opened')
+    await store.openAccount('Dashboard')
+    expect(track).toHaveBeenCalledWith('subscription_page_opened', { from: 'Dashboard' })
   })
 
   it('subscription_started once the start answered, never when it failed', async () => {
