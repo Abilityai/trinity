@@ -266,10 +266,10 @@ DOOR_TRIGGERS = frozenset({"slack", "telegram", "whatsapp", "public", "mcp"})
 # dispatch of a permitted library skill onto a shared runner agent for a calling
 # agent; only that dispatch writes the label, and it matches no account). A row
 # that names nobody is a visitor's only on one of these. Every other such row (a
-# turn the agent sent while acting for someone, a direct task to the runner, a
-# wake that recorded no turn, a trigger added later) is a shared person with
-# nobody behind it: `visitor_shell` is the owner's choice for the people at these
-# doors, not for work nobody can attribute.
+# turn the agent sent while acting for someone, a direct task to the runner sent
+# for a visitor, a wake that recorded no turn, a trigger added later) is a
+# shared person with nobody behind it: `visitor_shell` is the owner's choice for
+# the people at these doors, not for work nobody can attribute.
 SKILL_RUN_TRIGGER = "skill_run"
 VISITOR_TRIGGERS = DOOR_TRIGGERS | frozenset({"paid", "a2a", SKILL_RUN_TRIGGER})
 

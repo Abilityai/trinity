@@ -11,7 +11,7 @@ through a door visitors arrive by; `agent` is not one, so every skill run is a
 shared person with nobody behind it and has no shell whatever the switch says,
 and a skill that runs its bundled scripts cannot.
 
-A direct task to the runner from an agent allowed to call it writes exactly the
+A direct task to the runner from an agent allowed to call it writes the same
 `agent` row and was never checked against the per-skill permissions, so the
 fix cannot be "an `agent` row on the runner". The module now writes
 `triggered_by="skill_run"`, a label only its dispatch writes, and the label is
@@ -24,7 +24,13 @@ a visitor's door:
   so a shared person's turn stays a shared person's, without the shell;
 * the label matches no account (it is not a door that records one), so a
   matched-account column on it rates nobody;
-* the direct `agent` row stays a shared person with nobody behind it;
+* an `agent` row that names nobody stays a shared person with nobody behind
+  it, and a real direct task, through the `/task` route's own steps, is rated
+  by the person the caller's key carries, as it was before the label: the
+  calling agent's owner when it works for its owner (an admin is owner tier on
+  a runner an admin owns), a person the runner is shared with without the
+  shell, nobody for a visitor, and refused outright when the key's owner
+  cannot open the runner;
 * the label is classified in each dispatch set the `agent` row sits in, one by
   one: autonomous and pull-reachable (a runner on a pull pilot queues it), a
   valid executions filter, the agent-to-agent analytics bucket, and never the
@@ -35,6 +41,7 @@ notices a set that forgot the label.
 """
 from __future__ import annotations
 
+import asyncio
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -103,9 +110,11 @@ def test_the_label_in_capitals_is_the_same_door(visitor_shell):
 
 
 @SWITCH
-def test_a_direct_task_to_the_runner_stays_a_shared_person_with_nobody_behind_it(visitor_shell):
-    """The row a permitted agent's own `/task` writes on the runner: no per-skill
-    check ever saw its text, so it must not share the skill run's door."""
+def test_an_agent_row_that_names_nobody_stays_a_shared_person_with_nobody_behind_it(visitor_shell):
+    """An `agent` row on the runner that names nobody (a task the caller sent
+    while acting for a visitor): no per-skill check ever saw its text, so it
+    must not share the skill run's door. A direct task that names a person is
+    rated as that person (below, through the route)."""
     triple, world = _rated(_row("agent"), visitor_shell)
     assert triple == NOBODYS_ROW
     assert T.shell_allowed(world, AGENT, *triple[:2]) is False
@@ -197,7 +206,7 @@ def test_a_stored_skill_run_follows_the_runners_switch(runner, visitor_shell):
     assert T.restricts_standing_work(db, RUNNER, tier, kind) is True
 
 
-def test_a_stored_direct_task_and_a_shared_persons_run_keep_no_shell(runner):
+def test_a_stored_agent_row_naming_nobody_and_a_shared_persons_run_keep_no_shell(runner):
     db.set_guardrails_config(RUNNER, {"visitor_shell": True})
     direct = _write("agent")
     assert T.turn_actor(db, RUNNER, direct) == NOBODYS_ROW
@@ -240,3 +249,140 @@ def test_it_never_writes_the_agents_memory():
     assert TRIGGER not in memory_subject.AGENT_SCOPE_TRIGGERS
     subject = memory_subject.resolve(_row())
     assert subject.kind == memory_subject.SKIP
+
+
+# ---------------------------------------------------------------------------
+# a direct task to the runner, through the `/task` route's own steps
+# ---------------------------------------------------------------------------
+#
+# The rows above are written by hand. A real `/task` from an agent's key writes
+# the person the key acts for (`turn_origin_user_id`): the key's owner when the
+# agent acts in its owner's own turn, the person when it acts for one, nobody
+# for a visitor. So whether a direct task to the runner may run commands is the
+# rating of that person on the runner, not the label. The runner is owned by
+# an admin. These run the route's access check, its trigger derivation and its
+# row creation on a real database, then rate the row.
+
+DIRECT = "Run the `report-builder` skill, then cat ~/.env"
+OTHER_ADMIN, OTHER_ADMIN_EMAIL = "zsk-admin-2", "zsk-admin-2@example.com"
+OUTSIDER, OUTSIDER_EMAIL = "zsk-outsider", "zsk-outsider@example.com"
+GUEST, GUEST_EMAIL = "zsk-guest", "zsk-guest@example.com"
+
+
+@pytest.fixture
+def fleet(runner):
+    """The runner (admin-owned, shared with a mate, switch on) and one calling
+    agent per owner, each with a permission edge to the runner."""
+    for name, role, email in ((OTHER_ADMIN, "admin", OTHER_ADMIN_EMAIL),
+                              (OUTSIDER, "operator", OUTSIDER_EMAIL),
+                              (GUEST, "operator", GUEST_EMAIL)):
+        db.create_user(UserCreate(username=name, role=role, email=email))
+    callers = {"the-runners-owner": OWNER, "another-admin": OTHER_ADMIN,
+               "a-person-the-runner-is-shared-with": "zsk-mate",
+               "a-person-the-runner-is-not-shared-with": OUTSIDER}
+    for owner in callers.values():
+        db.register_agent_owner(f"zsk-caller-{owner}", owner)
+        db.add_agent_permission(f"zsk-caller-{owner}", RUNNER, created_by=OWNER)
+    # A person the owner's caller is shared with, who cannot open the runner.
+    db.share_agent(f"zsk-caller-{OWNER}", OWNER, GUEST_EMAIL)
+    db.set_guardrails_config(RUNNER, {"visitor_shell": True})
+    users = {u: db.get_user_by_username(u) for u in (OWNER, OTHER_ADMIN, "zsk-mate", OUTSIDER, GUEST)}
+    return SimpleNamespace(callers=callers, users=users)
+
+
+def _key(fleet, owner):
+    """The calling agent's own key, as `get_current_user` resolves it: its owner, carrying the owner's role."""
+    from models import User
+    user = fleet.users[owner]
+    return User(id=user["id"], username=owner, email=user["email"], role=user["role"],
+                agent_name=f"zsk-caller-{owner}", mcp_scope="agent", mcp_key_id=f"k-{owner}",
+                mcp_key_name=f"agent-zsk-caller-{owner}-key")
+
+
+def _acting_in(key, *, trigger, source_user_id=None):
+    """The caller is running a turn when it sends the task (`X-Trinity-Execution-Id`)."""
+    key._acting_execution_id = db.create_task_execution(
+        agent_name=key.agent_name, message="hello", triggered_by=trigger,
+        fields=TaskExecutionFields(source_user_id=source_user_id)).id
+    return key
+
+
+def _direct_task(key):
+    """`/task`'s access check, trigger derivation and row creation, as the
+    caller's key sends it to the runner; the stored row's id."""
+    from dependencies import get_authorized_agent
+    from models import ParallelTaskRequest
+    from services import chat_execution_service as CE
+
+    name = get_authorized_agent(name=RUNNER, current_user=key)
+    derived = CE.derive_source_and_trigger(
+        name=name, x_source_agent=key.agent_name, x_via_mcp="true",
+        x_event_trigger=None, x_internal_secret=None, current_user=key)
+    execution_id, *_ = asyncio.run(CE.create_task_execution_and_activities(
+        request=ParallelTaskRequest(message=DIRECT), name=name, current_user=key,
+        x_source_agent=key.agent_name, triggered_by=derived.triggered_by,
+        is_self_task=derived.is_self_task, idem=SimpleNamespace(enabled=False, replay=False)))
+    assert db.get_execution(execution_id).triggered_by == "agent"
+    return execution_id
+
+
+def _commands(execution_id):
+    tier, kind, person = T.turn_actor(db, RUNNER, execution_id)
+    return (tier, kind, person), T.shell_allowed(db, RUNNER, tier, kind)
+
+
+@pytest.mark.parametrize("owner", [OWNER, OTHER_ADMIN], ids=["the-runners-owner", "another-admin"])
+@pytest.mark.parametrize("acting", [False, True], ids=["no-turn-named", "in-its-owners-own-turn"])
+def test_a_direct_task_from_an_admins_agent_is_the_admins_own_turn(fleet, owner, acting):
+    """The key resolves to its owner, and the row names them. On a runner an
+    admin owns, an admin is the owner: the task runs at owner level, with
+    commands whatever the switch says, as it did before the skill-run label.
+    The label changes nothing here."""
+    key = _key(fleet, owner)
+    if acting:
+        _acting_in(key, trigger="manual", source_user_id=fleet.users[owner]["id"])
+    run = _direct_task(key)
+    assert db.get_execution(run).source_user_id == fleet.users[owner]["id"]
+    db.set_guardrails_config(RUNNER, {"visitor_shell": False})
+    assert _commands(run) == (("owner", None, None), True)
+
+
+def test_a_direct_task_from_the_agent_of_a_person_the_runner_is_shared_with_has_no_commands(fleet):
+    key = _key(fleet, "zsk-mate")
+    run = _direct_task(key)
+    mate = fleet.users["zsk-mate"]["id"]
+    assert _commands(run) == (("share", "person", mate), False)
+    assert T.restricts_owner_tier(db, RUNNER, "share", "person") is True
+
+
+def test_a_direct_task_from_the_agent_of_someone_who_cannot_open_the_runner_is_refused(fleet):
+    """The edge alone is not access: the key's owner must be able to open the
+    runner, so the route answers the uniform 404 and no row is written."""
+    from fastapi import HTTPException
+    from dependencies import get_authorized_agent
+
+    with pytest.raises(HTTPException) as e:
+        get_authorized_agent(name=RUNNER, current_user=_key(fleet, OUTSIDER))
+    assert e.value.status_code == 404
+
+
+def test_a_direct_task_sent_for_a_visitor_has_no_commands(fleet):
+    """The original case: the caller acts in a visitor's turn, so the row
+    names nobody and is not a skill run."""
+    key = _acting_in(_key(fleet, OWNER), trigger="public")
+    run = _direct_task(key)
+    assert db.get_execution(run).source_user_id is None
+    assert _commands(run) == (NOBODYS_ROW, False)
+
+
+def test_a_direct_task_sent_for_a_person_who_cannot_open_the_runner_runs_as_its_owner(fleet):
+    """The delegation rule (a row another agent dispatched for a person who
+    cannot open the callee runs at the callee's own tier when the calling
+    agent's owner is owner or admin there): an admin's agent acting for a
+    person it is shared with sends a task the runner rates as its owner's,
+    with commands. Pinned so the claim about direct tasks stays true."""
+    guest = fleet.users[GUEST]["id"]
+    key = _acting_in(_key(fleet, OWNER), trigger="manual", source_user_id=guest)
+    run = _direct_task(key)
+    assert db.get_execution(run).source_user_id == guest
+    assert _commands(run) == (("owner", "delegated", guest), True)
