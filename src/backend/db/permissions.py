@@ -163,8 +163,9 @@ class PermissionOperations:
         row = self._agent_ops.get_agent_owner(agent_name)
         return row.get("owner_username") if row else None
 
-    def read_owner_bound(self, source_agent: str, target_agent: str,
-                         owner_username: Optional[str] = None) -> bool:
+    def owner_can_use_edge(self, source_agent: str, target_agent: str,
+                           owner_username: Optional[str] = None, *,
+                           unknown_raises: bool = False) -> bool:
         """May an edge `source_agent` -> `target_agent` have an effect?
 
         Itself: yes. A target with no live ownership row: no. Otherwise the
@@ -172,8 +173,12 @@ class PermissionOperations:
         predicate — where `owner` is `owner_username` when given (the `/reach`
         answer for an agent's own key passes the key's user, so it predicts the
         gate for that key) and the source's recorded owner otherwise; a source
-        with no owner is no. A read error is neither: it raises
-        `OwnerBoundUnreadable` (trinity#5380).
+        with no owner is no. Fails closed: any read error is no.
+
+        ``unknown_raises`` (trinity#5380; call it as `read_owner_bound`): a read
+        error raises `OwnerBoundUnreadable` instead, for a reader whose "no"
+        takes something away (the shared-folder accessors). The use gates keep
+        the default.
         """
         if not source_agent or not target_agent:
             return False
@@ -187,22 +192,20 @@ class PermissionOperations:
                 return False
             return bool(self._agent_ops.can_user_access_agent(owner, target_agent))
         except Exception as e:
-            raise OwnerBoundUnreadable(f"{source_agent} -> {target_agent}") from e
-
-    def owner_can_use_edge(self, source_agent: str, target_agent: str,
-                           owner_username: Optional[str] = None) -> bool:
-        """The use gates' form of `read_owner_bound`: fails closed, so a read
-        error is no. A reader whose "no" takes something away (the shared-folder
-        accessors) calls `read_owner_bound` instead."""
-        try:
-            return self.read_owner_bound(source_agent, target_agent, owner_username)
-        except OwnerBoundUnreadable as e:
+            if unknown_raises:
+                raise OwnerBoundUnreadable(f"{source_agent} -> {target_agent}") from e
             # Fails closed, so this line is what tells a read error from a
             # real "no": it carries the exception.
-            cause = e.__cause__
             logger.warning("[#4577] owner bound %s -> %s could not be read (%s: %s); treating as unusable",
-                           source_agent, target_agent, type(cause).__name__, cause, exc_info=cause)
+                           source_agent, target_agent, type(e).__name__, e, exc_info=True)
             return False
+
+    def read_owner_bound(self, source_agent: str, target_agent: str,
+                         owner_username: Optional[str] = None) -> bool:
+        """`owner_can_use_edge`, but a read error raises `OwnerBoundUnreadable`
+        (with the read error as its cause) instead of reading as no."""
+        return self.owner_can_use_edge(source_agent, target_agent, owner_username,
+                                       unknown_raises=True)
 
     def read_owner_usable_targets(self, source_agent: str, target_agents: Iterable[str],
                                   owner_username: Optional[str] = None) -> set:

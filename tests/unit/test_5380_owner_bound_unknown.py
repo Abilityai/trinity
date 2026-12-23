@@ -187,10 +187,11 @@ def test_the_use_gates_still_answer_no_on_a_read_error(fleet, monkeypatch, make_
     assert agent_reach_logic(S, U, admin)["reachable"] is False
 
 
-# Every reader of the raising forms, by file. A use gate that moved to a read
-# form would stop failing closed; this list is where that has to be decided.
+# Every reader of the raising forms (or of `unknown_raises=`), by file. A use
+# gate that moved to one would stop failing closed; this list is where that has
+# to be decided.
 _READ_FORM_CALLERS = {
-    "db/permissions.py",  # the gates' wrappers
+    "db/permissions.py",  # the bound itself and its gate forms
     "db/shared_folders.py",  # the folder accessors
     "database.py",  # the facade
     "services/agent_service/permissions.py",  # owner_has_access, reported as unknown
@@ -209,7 +210,7 @@ def test_only_the_named_readers_call_the_raising_forms():
                 isinstance(node, ast.Attribute)
                 and node.attr in ("read_owner_bound", "read_owner_usable_targets")
                 and isinstance(node.ctx, ast.Load)
-            ):
+            ) or (isinstance(node, ast.keyword) and node.arg == "unknown_raises"):
                 found.add(rel)
     assert found == _READ_FORM_CALLERS
 
