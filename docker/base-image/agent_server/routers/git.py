@@ -2713,8 +2713,8 @@ async def sync_to_github(request: GitSyncRequest):
         raise HTTPException(status_code=504, detail="Git operation timed out")
     except HTTPException:
         raise
-    except HoldError as e:  # trinity-enterprise#1845: the platform's own words
-        raise HTTPException(status_code=500, detail=f"Git sync stopped: {e}") from e
+    except HoldError as e:  # trinity-enterprise#1845: refused, in the platform's own words
+        raise HTTPException(status_code=423, detail=f"Git sync stopped: {e}") from e
     except Exception as e:
         _log_git_failure("Git sync error", e)
         raise HTTPException(status_code=500, detail=f"Git sync error: {type(e).__name__}") from e
@@ -3061,8 +3061,8 @@ async def pull_from_github(request: GitPullRequest = GitPullRequest()):
         raise HTTPException(status_code=504, detail="Git operation timed out")
     except HTTPException:
         raise
-    except HoldError as e:  # trinity-enterprise#1845: the platform's own words
-        raise HTTPException(status_code=500, detail=f"Git pull stopped: {e}") from e
+    except HoldError as e:  # trinity-enterprise#1845: refused, in the platform's own words
+        raise HTTPException(status_code=423, detail=f"Git pull stopped: {e}") from e
     except Exception as e:
         _log_git_failure("Git pull error", e)
         raise HTTPException(status_code=500, detail=f"Git pull error: {type(e).__name__}") from e

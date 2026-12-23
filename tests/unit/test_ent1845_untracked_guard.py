@@ -337,6 +337,7 @@ def test_a_file_that_cannot_be_held_stops_a_pull(world, monkeypatch):
                  lambda: _pull("force_reset")):
         with pytest.raises(HTTPException) as exc:
             call()
+        assert exc.value.status_code == 423  # a refusal, not a server error
         assert "could not be protected" in exc.value.detail
     answer = _pull("clean")
     assert isinstance(answer, JSONResponse) and b"could not be protected" in answer.body
@@ -654,7 +655,12 @@ def test_line_ends_changed_by_a_checkout_do_not_hide_gits_own_copy(world):
     _write(agent, ".gitignore", NEW_RULES + "*.csv\n")
     _git(agent, "rm", "-q", "--cached", data)
     (agent / data).write_bytes(b"a\r\nb\r\n")
-    _remote_moves(other)
+    # Not `add -A`: it would store the file again with the new line ends.
+    _git(other, "pull", "-q", "--rebase", "origin", "main")
+    _write(other, "theirs.txt", "theirs\n")
+    _git(other, "add", "theirs.txt")
+    _git(other, "commit", "-q", "-m", "other")
+    _git(other, "push", "-q", "origin", "HEAD:main")
     assert _pull("force_reset")["success"]
     assert (agent / data).read_bytes() == b"a\r\nb\r\n"
 
@@ -673,6 +679,21 @@ def test_an_unignored_file_in_a_folder_that_was_ignored_can_sync(world):
     assert _pull("force_reset")["success"]
     lines = (agent / ".git/info/exclude").read_text().splitlines()
     assert lines.count("/.trinity/*") == 1
+
+
+def test_a_copy_is_not_written_through_a_link_left_beside_it(tmp_path):
+    from agent_server.utils import untracked_guard
+
+    (tmp_path / "home").mkdir()
+    outside = tmp_path / "outside"
+    outside.write_text("theirs")
+    source = tmp_path / "source"
+    source.write_text(LIVE)
+    (tmp_path / "home/.trinity-part").symlink_to(outside)
+    untracked_guard._copy(source, tmp_path / "home/live")
+    assert outside.read_text() == "theirs"
+    assert (tmp_path / "home/live").read_text() == LIVE
+    assert sorted(p.name for p in (tmp_path / "home").iterdir()) == [".trinity-part", "live"]
 
 
 @pytest.mark.parametrize("committed", [True, False])

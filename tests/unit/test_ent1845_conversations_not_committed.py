@@ -173,9 +173,9 @@ def test_an_older_image_gets_the_ignore_lines_only(tmp_path, monkeypatch, image)
 
 def test_the_probe_finds_the_shipped_guard():
     """The word the container is asked for is the one the router uses."""
-    from services.git_service import gitignore
+    from services.git_service import gitignore, personal_files
     source = _AGENT_GIT.read_text()
-    assert f"with {gitignore._UNTRACK_GUARD_PROBE_TOKEN}(" in source
+    assert f"with {personal_files._UNTRACK_GUARD_PROBE_TOKEN}(" in source
     assert gitignore._SETTINGS_GUARD_PROBE_PATH == "/app/agent_server/routers/git.py"
 
 

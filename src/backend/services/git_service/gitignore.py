@@ -33,7 +33,7 @@ from utils.safe_yaml import (  # ent#314
 
 # #1028/#2529: the sweep REPORT lives next door; reached through the module
 # object so a test patching it reaches every caller here.
-from . import gitignore_sweep
+from . import gitignore_sweep, personal_files
 
 logger = logging.getLogger(__name__)
 
@@ -125,45 +125,6 @@ CONTAINER_ONLY_SETTINGS_GUARD = (
 )
 
 
-# abilityai/trinity-enterprise#1373: the folders the platform writes uploaded
-# documents into (see the comment where `_GITIGNORE_PATTERNS` takes them). A
-# named constant because the start path untracks exactly these and nothing
-# else (`gitignore_clone._build_untrack_personal_files_command`).
-_DROPPED_DOCUMENT_PATTERNS: Tuple[str, ...] = (
-    "/inbox/*/**",
-    "/uploads/*/**",
-)
-
-
-# abilityai/trinity-enterprise#1845: conversations a runtime keeps in the agent's
-# home. HOME is the repo root, so a sync committed every person's turns.
-# `.gemini/tmp/` holds the Gemini CLI's conversations, saved tool outputs and
-# prompt logs; whole, so its private project memory stops syncing too, as Claude
-# Code's under `.claude/projects/` already does. `.gemini/history/` is its
-# checkpoint copy of the agent's files. The `.claude` and `.codex` lines cover a
-# session a person runs in the agent's terminal. Each names one folder or file:
-# GEMINI.md, commands/, skills/, agents/ and policies/ are authored content.
-_CONVERSATION_PATTERNS: Tuple[str, ...] = (
-    ".gemini/tmp/",
-    ".gemini/history/",
-    ".claude/history.jsonl",
-    ".codex/sessions/",
-    ".codex/history.jsonl",
-)
-
-# People's files. Taking one out of the index is only safe where the agent server
-# keeps the live copy through the next rebase (`agent_server/utils/
-# untracked_guard.py`), so both untrack paths leave these alone on an image
-# without it: that agent gets the ignore lines only. A Push still untracks every
-# OTHER rule there, as before: a committed credential should leave the index.
-_GUARD_GATED_UNTRACK_PATTERNS: Tuple[str, ...] = (
-    *_DROPPED_DOCUMENT_PATTERNS,
-    *_CONVERSATION_PATTERNS,
-    ".claude/projects/**/*.jsonl",  # ignored by `.claude/projects/` below
-)
-_UNTRACK_GUARD_PROBE_TOKEN = "keep_untracked_files"
-
-
 _GITIGNORE_PATTERNS: Tuple[str, ...] = (
     # Shell init / history (instance-specific)
     ".bash_logout",
@@ -182,11 +143,7 @@ _GITIGNORE_PATTERNS: Tuple[str, ...] = (
     ".gemini/settings.json",
     ".gemini/oauth_creds.json",
     ".gemini/installation_id",
-    # trinity-enterprise#1845: the Google login's email and the CLI's token files.
-    ".gemini/google_accounts.json",
-    ".gemini/gemini-credentials.json",
-    ".gemini/mcp-oauth-tokens.json",
-    ".gemini/a2a-oauth-tokens.json",
+    *personal_files._GEMINI_LOGIN_FILES,
     "credentials.json",
     "*.pem",
     "*.key",
@@ -211,7 +168,7 @@ _GITIGNORE_PATTERNS: Tuple[str, ...] = (
     # own rules works: `!inbox/<folder>/<file>` (no leading slash). Merged into
     # existing agents on sync, which also untracks already-committed matches
     # (history is not rewritten).
-    *_DROPPED_DOCUMENT_PATTERNS,
+    *personal_files._DROPPED_DOCUMENT_PATTERNS,
     # #1596: bulk data / dependency / cache / index dirs that churn on every
     # run and bloat `.git` unboundedly under auto-sync. Git sync is for code +
     # state, not datasets/indexes/deps — those belong in `data_paths` (#1169) or
@@ -241,7 +198,7 @@ _GITIGNORE_PATTERNS: Tuple[str, ...] = (
     ".claude/debug/",
     ".claude/sessions/",
     ".claude/shell-snapshots/",
-    *_CONVERSATION_PATTERNS,
+    *personal_files._CONVERSATION_PATTERNS,
     # Marketplace plugin caches (#1702): Claude Code copies each installed
     # plugin (skills/agents/hooks) into ~/.claude/plugins/cache/<plugin>@<ver>/.
     # Since HOME == the agent's repo root, that lands in the working tree and
@@ -439,10 +396,7 @@ _GITIGNORE_CREDENTIAL_PATTERNS: Tuple[str, ...] = (
     ".gemini/settings.json",  # trinity-enterprise#986 (see _GITIGNORE_PATTERNS)
     ".gemini/oauth_creds.json",
     ".gemini/installation_id",
-    ".gemini/google_accounts.json",  # trinity-enterprise#1845
-    ".gemini/gemini-credentials.json",
-    ".gemini/mcp-oauth-tokens.json",
-    ".gemini/a2a-oauth-tokens.json",
+    *personal_files._GEMINI_LOGIN_FILES,
     "credentials.json",
     "*.pem",
     "*.key",
@@ -603,23 +557,6 @@ def _build_gitignore_merge_command(git_dir: str) -> str:
     return f"bash -c {shlex.quote(script)}"
 
 
-def _pathspec(pattern: str, magic: str = "glob") -> str:
-    """A managed ignore pattern of the shapes in `_GUARD_GATED_UNTRACK_PATTERNS`
-    (`/a/*/**`, `a/b/`, `a/b`) as a git pathspec."""
-    path = pattern.lstrip("/")
-    return f":({magic}){path}**" if path.endswith("/") else f":({magic}){path}"
-
-
-def _untrack_guard_probe() -> str:
-    """Shell test: does this container's agent server keep untracked files?
-    Fails SAFE, as `_GITIGNORE_GUARD_GATED_SUPERSEDED_LINES`'s probe does: a
-    missing file or an older one reads as "no"."""
-    return (
-        f"grep -qsF -- {shlex.quote(_UNTRACK_GUARD_PROBE_TOKEN)} "
-        f"{shlex.quote(_SETTINGS_GUARD_PROBE_PATH)}"
-    )
-
-
 def _build_rm_cached_ignored_command(git_dir: str) -> str:
     """Build a bash command that ``git rm --cached``s any tracked files that
     NOW match an ignore rule, and REPORTS what it did (#2529).
@@ -641,9 +578,8 @@ def _build_rm_cached_ignored_command(git_dir: str) -> str:
     platform's own docs tell template authors to commit). Deriving it makes
     adding an authored path one edit instead of two, and the two cannot drift.
 
-    People's files (``_GUARD_GATED_UNTRACK_PATTERNS``) are exempt on an image
-    without the untracked-file guard (trinity-enterprise#1845): the positional
-    parameters carry those exclusions, and are empty where the guard is present.
+    People's files are exempt on an image without the untracked-file guard: the
+    positional parameters carry the exclusions (see ``personal_files``).
 
     Belt-and-braces: since #2070 the ignore rules themselves no longer match
     these paths, so ``git ls-files -ci`` should not list them at all. The
@@ -678,11 +614,12 @@ def _build_rm_cached_ignored_command(git_dir: str) -> str:
         q(f":!{path.rstrip('/')}") for path in _TRINITY_AUTHORED_PATHS
     )
     gated = " ".join(
-        q(_pathspec(p, "exclude,glob")) for p in _GUARD_GATED_UNTRACK_PATTERNS
+        q(personal_files._pathspec(p, "exclude,glob"))
+        for p in personal_files._GUARD_GATED_UNTRACK_PATTERNS
     )
     script = (
         f"cd {q(git_dir)} && "
-        f"{{ {_untrack_guard_probe()} && set -- || set -- {gated}; }} && "
+        f"{{ {personal_files._untrack_guard_probe(_SETTINGS_GUARD_PROBE_PATH)} && set -- || set -- {gated}; }} && "
         f'ignored=$(git ls-files -ci --exclude-standard -- . {exempt} "$@") && '
         'if [ -n "$ignored" ]; then '
         f'git ls-files -ci -z --exclude-standard -- . {exempt} "$@" | '

@@ -25,6 +25,8 @@ from typing import Optional, Any, List, Tuple
 from database import db, GitSyncResult
 from utils.credential_sanitizer import scrub_secret_and_urls
 
+from . import personal_files
+
 logger = logging.getLogger(__name__)
 
 
@@ -236,19 +238,6 @@ def _parse_gitignore_sweep(merge_output: Any, sweep_output: Any) -> GitignoreSwe
     )
 
 
-def _is_conversation(path: str) -> bool:
-    """Is this untracked path a stored conversation (trinity-enterprise#1845)?"""
-    from . import gitignore  # call-time import, see `_shadowed_negations`
-
-    path = path.strip('"')  # git quotes a name that is not plain ASCII
-    if path.startswith(".claude/projects/"):
-        return path.endswith(".jsonl")
-    return any(
-        path.startswith(p) if p.endswith("/") else path == p
-        for p in gitignore._CONVERSATION_PATTERNS
-    )
-
-
 def _coerce_sweep(value: Any) -> GitignoreSweep:
     """Anything that is not a real :class:`GitignoreSweep` becomes the empty one.
 
@@ -330,7 +319,7 @@ async def _emit_gitignore_untracked_alert(
         )
         # trinity-enterprise#1845: a conversation is never advised back into the
         # repository, and its owner must hear that old copies are still there.
-        talks = sum(_is_conversation(path) for path in sweep.removed)
+        talks = sum(personal_files._is_conversation(path) for path in sweep.removed)
         # `removed` is capped, `removed_count` is not.
         only_talks = bool(talks) and talks == sweep.removed_count
         counted = str(talks) if len(sweep.removed) == sweep.removed_count else f"at least {talks}"
