@@ -62,7 +62,7 @@ An agent works in full (commands, all its own files, the tools its owner added) 
 
 To give more people an agent in full:
 
-- **Seat them on the agent** (*requires an entitlement*, part of the Enterprise edition). The agent works in full for them; through Trinity it still cannot change its settings, credentials or sharing for them. See [People Seated on the Agent](../agents/agent-guardrails.md#people-seated-on-the-agent).
+- **Seat them on the agent** as primary, approver or collaborator (*requires an entitlement*, part of the Enterprise edition). The agent works in full for them while it is also shared with them and its **Seated people get the agent in full** switch is on. A viewer seat does not give this. Through Trinity the agent still cannot change its settings, credentials or sharing for them. See [People Seated on the Agent](../agents/agent-guardrails.md#people-seated-on-the-agent).
 - **Make them an admin.** On the open-source edition this is the only way to do it on an agent somebody else owns. An admin has every agent and the whole instance, so do this only for people you trust with all of it.
 
 The **Channel and public visitors may run commands** switch is not a way to do this: it gives the shell to visitors from channels and public links, never to the people you share the agent with.
