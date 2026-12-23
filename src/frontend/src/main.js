@@ -9,7 +9,7 @@ import { useAuthStore } from './stores/auth'
 import { useClientPortalStore } from './stores/clientPortal'
 import {
   applyRequestCredential, fullPathForVerdict, notifyPlatformUnauthorized, pathForVerdict,
-  reactToPlatformUnauthorized, reactToStorageEvent, setPlatformUnauthorizedHandler,
+  reactToPlatformUnauthorized, reactToStorageEvent, setPlatformUnauthorizedHandler, startOverForNewPerson,
 } from './utils/platformSession'
 import { installConsoleBuffer } from './utils/consoleBuffer'
 import { reconnectWebSocket } from './utils/websocket'
@@ -151,6 +151,15 @@ window.addEventListener('storage', (event) => {
     storage: localStorage,
     adoptStoredSession: () => authStore.adoptStoredSession(),
     applySessionEndedElsewhere: () => authStore.applySessionEndedElsewhere(),
+  })
+  // trinity-enterprise#1621 — a Workspace open for someone else starts over.
+  const portalStore = useClientPortalStore()
+  startOverForNewPerson({
+    personReplaced: authStore.personReplaced,
+    clientSession: !!portalStore.portalToken || !!portalStore.platformFallbackSuppressed,
+    path: window.location.pathname,
+    refreshProfile: () => authStore.fetchUserProfile(),
+    goTo: (path) => window.location.replace(path),
   })
 })
 
