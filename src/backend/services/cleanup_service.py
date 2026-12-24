@@ -203,7 +203,8 @@ def _write_recovered_chat_reply(agent_name: str, execution_id: str) -> bool:
         row = db.get_execution(execution_id)
         if row is None or row.status != TaskExecutionStatus.SUCCESS:
             return False
-        session = db.get_chat_session(session_id)
+        # #5227: a connector key's turn has its reply in the key's own record.
+        session = db.get_chat_session(session_id, connector_record=True)
         if session is None or session.agent_name != agent_name:
             return False
         from db.write_params import ChatMessageFields
