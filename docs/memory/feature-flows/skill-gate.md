@@ -62,6 +62,7 @@ request → entry point
   ├─ approvers = role_addressing.resolve(agent, role)   none → 422 role_unassigned
   │      role:<id> (trinity-enterprise#848) → resolve_role_id: the assignments provider only,
   │      no owner fallback; no provider / nobody → 422 role_unassigned naming the role's label
+  │      (the sentence depends on who asks: `_unassigned_message`, see the refusals table)
   │      kept only if they can open the agent (`_can_open`, trinity-enterprise#881): a platform
   │      account → can_user_access_agent (owner, shared, admin); an email with no account → shared
   │      with it. A deactivated account opens nothing; the client block stops an email with no
@@ -181,14 +182,14 @@ sweep (each a compare-and-set, after 5 min):
 ### 5. The in-container hook (trinity-enterprise#752, Claude Code only)
 
 ```
-claude --print (2.1.322)  PreToolUse Skill | Agent | Task
+claude --print (2.1.355)  PreToolUse Skill | Agent | Task
   └─ /usr/bin/env -i /usr/local/bin/python3 -I -S /opt/trinity/hooks/skill-gate.py      (exec form, no shell)
        └─ _skill_gate.main — clears its env; decides in a daemon thread under a 10 s deadline
             ├─ Skill → tool_input.skill (trim, strip one /)       ─┐ names: invoked, its last `:` segment, and every
             ├─ Agent/Task → the subagent definition's `skills:`  ─┘ name each matching skill dir answers to
             │     (no subagent_type = general-purpose; CLAUDE_CONFIG_DIR from the claude env adds its dirs)
             │     no definition (a built-in) / nothing preloaded → exit 0, no call
-            │     a name or front matter it cannot read, that may be the one → resolved: false
+            │     a definition or a skill name it cannot read → resolved: false, and the log names the file
             ├─ run  = TRINITY_EXECUTION_ID from /proc/<parent>/environ   (the claude process's launch env)
             ├─ key, URL = /proc/1/environ   (the container's; URL defaults to http://backend:8000)
             └─ POST /api/skill-gate/check  {via, invoked, names, resolved, subagent, execution_id, marker}
@@ -198,6 +199,8 @@ claude --print (2.1.322)  PreToolUse Skill | Agent | Task
 ```
 
 - **The check** (`routers/skill_gate.py` → `skill_gate_service.check_invocation`): `get_self_agent` takes the agent from the key (`trinity-system` for the system key) and refuses every other principal with the uniform 403 `agent_identity_required`, then the access 404. `read_gates` comes first: an unreadable map — or a store that returns `None` — is 503 `gate_unavailable`, the only non-200. Then the peer step (abilityai/trinity-enterprise#925, before any gate logic, on every agent): on a run whose requester is a peer agent, a library skill that peer holds no grant for is refused (`gated: false`), audited `peer_skill_refused` — see `agent-permissions.md` → In-container; its reads fail open, and the clearance check below keeps its own reads so it never rides on them. With no gates the answer is "allowed". An unresolved call on a gated agent is refused ("could not tell"). Otherwise the gate keys are matched, casefolded, against the names. Each hit must be cleared: the gate record whose `dispatched_execution_id` is the run (`dispatching`, `dispatched` or `self_approved`, on this agent), with the run's row this agent's and live (`running`, `queued`, `pending_retry`). Both reads always run, so an unknown, another agent's and a finished run answer identically. A refusal is returned, never raised, and audited `skill_gate_refused` (at most once per run and skill, and 20 per agent, per 10 minutes — the run id is the caller's), with the reason logged: `no_run`, `run_not_live`, `not_cleared` or `could_not_tell`.
+- **Names are read consistently with the runtime.** The hook (`_invoked_name`, `_cli_trim`) and the platform (`skill_invocation.cli_skill_name`, applied by `_reported_names` before the peer step and the gate) each hold the same rule, and `test_skill_gate_name_reading.py` compares both copies with one list. The platform reads the reported names itself as well, and one the hook read differently is "could not tell".
+- **Front matter is read in a listed form** (`top_level_fields`, `front_matter_names`, `parse_skills_field`): one key per line, plain or simply quoted values, one-line lists, `-` lists, `|`/`>` names of one line. A definition the hook cannot read is unresolved, for every subagent call on that agent (a project definition wins over a user's, readable or not); an unreadable skill name is unresolved unless a skill directory of the called name answers. The refusal points at the agent's guardrails log, whose `unreadable` field names the file, so the owner can put it in the ordinary form. An unresolved call is refused only on an agent with gates, and on a peer's run while that peer lacks a grant.
 - **The copy** (`hook_refusal_text`) hands the request back (D1). It names the skill and the form to send ("a message that includes /pay-invoice and what they want done"), and no person and no role. A session with no run (web terminal, SSH) gets the "this session is not a Trinity run" variant (D2), and a preload names the subagent.
 - **The marker** (`sync_gate_marker`): a root `docker exec` with a constant argv (`marker_command`). On an agent with gates it writes the file through a temp file at 0444; on one without, it removes it; an unreadable map or a failed or timed-out exec changes nothing. `spawn_gate_marker_sync` runs it fire-and-forget at the tail of `start_agent_internal`, for every agent (a marker left by a gate cleared while the agent was stopped survives stop and start, and the Bash guardrail reads it, trinity-enterprise#1002), and of `recreate_container_with_updated_config`, for gated agents only (a recreate drops the writable layer). It also runs from the check when the hook's reported `marker` disagrees with the map (`rate_limiter`, once per agent per 5 minutes). Ordering contract for gate writers (ent#753): sync before an agent's first gate, remove after its last; syncs of one agent are serialised in a worker.
 - **A self-approved `/chat` turn runs in its own session.** `prepare_chat_execution` sets `ChatExecutionContext.isolated_session`, `run_chat_turn` passes it through, and `build_chat_payload` puts `isolated_session: true` on the agent's `/api/chat` payload. The agent server (`execute_claude_code`) then runs the turn with no `--resume`, keeps no session id, leaves the shared model and session counters alone, and does no cold retry. The next ordinary turn resumes the shared session, without the skill. Workspace threads and the Chat tab keep their continuity.
@@ -317,7 +320,7 @@ All responses go through the app handler `error_handlers.skill_gate_error` (`src
 | …on a paid door | `GATE_HELD` / `GATE_REFUSED` | Both paid doors run `services/paid_turn_service.run_paid_turn`, which returns these outcomes. Nothing ran and nothing is charged; the claim is released with `fail()` (a completed-unsettled claim would make a retry try to settle). The x402 door answers 202 or the refusal; the paid A2A door renders the same `input-required` / `rejected` task, with x402 "verified, nothing charged" metadata (`services/a2a_payment_gate.py::_OUTCOME_RENDER`). |
 | Gate map unreadable | 503 `gate_unavailable` | nothing dispatched |
 | Approval could not be raised | 503 `approval_unavailable` | no pending record left behind |
-| Nobody fills the role | 422 `role_unassigned` | nothing raised |
+| Nobody fills the role | 422 `role_unassigned` | nothing raised. When an agent holds that role's seat, the sentence says so, and that a person has to be seated, only to a proven person who owns the gated agent or is an admin (`_owner_or_admin_asked`: the platform account, through `approver_run_service.owner_tier_viewer`). Everyone else reads "Nobody fills the … role": a person the agent is shared with, a client on a portal link, any agent's key |
 | The role's people can't open the agent (trinity-enterprise#881) | 422 `approver_cannot_open_agent` | nothing raised; make sure the agent is shared with them and that they can sign in |
 | Who can open the agent could not be checked (#4599) | 503 `gate_unavailable` | `Could not check who can open <agent> to approve this request; nothing was run. Try again shortly.` Nothing raised; a room delivers the post again. The Skills tab keeps the `not_shared` label |
 | Skills with different approvers | 422 `mixed_approvers` | ask for them separately |

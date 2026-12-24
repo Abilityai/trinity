@@ -250,6 +250,14 @@ async def agent_runtime_async(name: str) -> str:
     return await loop.run_in_executor(_docker_executor, get_agent_runtime, name)
 
 
+async def read_agent_runtime_async(name: str) -> Optional[str]:
+    """Async form of ``docker_service.read_agent_runtime``: None when it cannot
+    be read (trinity-enterprise#1621). Same function-local-import rule as above."""
+    from services.docker_service import read_agent_runtime
+    loop = asyncio.get_event_loop()
+    return await loop.run_in_executor(_docker_executor, read_agent_runtime, name)
+
+
 # =============================================================================
 # Image Operations
 # =============================================================================

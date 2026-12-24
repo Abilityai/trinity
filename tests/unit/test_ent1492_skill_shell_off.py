@@ -85,8 +85,18 @@ _DOCKERFILE = (_BASE / "Dockerfile").read_text()
 _SERVICES = _BASE / "agent_server" / "services"
 KEY = "disableSkillShellExecution"
 
-# The CLI the facts in the docstring were read from and run on.
-_CLI_VERIFIED = "2.1.322"
+# The CLI the facts in the docstring were read from and run on. The runs were
+# repeated on 2.1.355 (#5403) with 2.1.322 beside it, against a stub API: no
+# setting -> markers created; the drop-in alone, the drop-in with `false` in
+# the three settings files, --settings alone with those files, and both
+# together -> no marker and the placeholder shown. With a server-managed
+# payload held (served through a local proxy, so the CLI cached it itself):
+# the drop-in is skipped and markers are created, --settings still shows the
+# placeholder. Same on both releases. The binary was not re-read on 2.1.355,
+# so `policy value first` and `restrictive key` are checked by behaviour only.
+# 2.1.332 added a PreSkillShellCommand hook event; Trinity registers nothing
+# for it yet (a second layer would be its own change).
+_CLI_VERIFIED = "2.1.355"
 
 
 def _instructions() -> list[str]:

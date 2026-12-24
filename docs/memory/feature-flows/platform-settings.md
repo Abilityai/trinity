@@ -350,7 +350,9 @@ VALUES (?, ?, ?)
 
 1. **Admin-Only Access**: All settings endpoints check `current_user.role == "admin"`
 2. **API Key Masking**: Stored keys displayed as `...{last4chars}` via `mask_api_key()`
-3. **Key Validation**: PAT format validated before storage (prefix check)
+3. **Key Validation**: PAT format validated before storage and before a test call: the prefix, then the
+   characters (`models.github_pat_charset_error`): whitespace or a control character inside the token is
+   refused with the validator's fixed message, which never echoes the token (abilityai/trinity-enterprise#1149)
 4. **No Key Logging**: API key values never appear in logs
 5. **Encrypted at Rest** (ent#435): credential-bearing settings are persisted as
    AES-256-GCM envelopes under `<key>_encrypted` via

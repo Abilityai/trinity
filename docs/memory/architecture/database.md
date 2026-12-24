@@ -91,6 +91,8 @@ CREATE TABLE agent_ownership (
     ephemeral_expires_at TEXT,                     -- trinity-enterprise#69: ALWAYS set for ghosts; doubles as discard-intent marker
     spawned_by_agent TEXT,                         -- trinity-enterprise#69 Part 2: parent agent name (provenance)
     spawned_by_key_id TEXT,                        -- trinity-enterprise#69 Part 2: parent MCP key id (stable identity)
+    runtime TEXT,                                  -- #5118: runtime its container was created with (NULL = not on record)
+    runtime_model TEXT,                            -- #5118: that container's AGENT_RUNTIME_MODEL
     volume_base_name TEXT,                         -- #1664: base name of the agent's data volumes (NULL = agent_name);
                                                    -- pinned at rename (volumes keep the old name), frozen across re-renames
     FOREIGN KEY (owner_id) REFERENCES users(id),
@@ -371,7 +373,7 @@ CREATE INDEX idx_activities_execution ON agent_activities(related_execution_id);
 
 Data strategy: `chat_messages.tool_calls` holds the aggregated JSON summary; `agent_activities` holds granular per-tool rows; observability fields (cost, context) live in `chat_messages`/`schedule_executions` only — activity queries JOIN for them.
 
-**chat_sessions / chat_messages** (persistent chat — survives container restarts/deletions; auto-created per user+agent; access control: own messages only, admins all). The authenticated Chat tab's `/task` writer (`chat_persistence_service.py::persist_chat_session`, extracted from `routers/chat.py` by #1483; shared by the sync + async branches; guarded on a SUCCESS terminal) is **fail-loud** (#1444): a persistence error logs at ERROR with a stack trace (message carries agent + execution_id + exc-type only, and the SQLAlchemy engine sets `hide_parameters=True` in `db/engine.py` so a DB-error traceback can't leak bound values either — no user content in message or trace) and never re-raises past a completed, billed turn — the sync branch surfaces a `chat_persist_failed` marker on the response. A caller-supplied `chat_session_id` is **owner-checked** (`session.user_id == caller`) before appending (closes an IDOR); on mismatch the write falls through to the caller's own session. The in-process path is the only persister — the #1083 fire-and-forget callback path is structurally unreachable by a manual `/task` (`ASYNC_DISPATCH_ELIGIBLE_TRIGGERS` = `{schedule, webhook}`), so callback-path persistence is deferred to the pull-mode epic. Schema:
+**chat_sessions / chat_messages** (persistent chat — survives container restarts/deletions; auto-created per user+agent; access control: own messages only, admins all). The authenticated Chat tab's `/task` writer (`chat_persistence_service.py::persist_chat_session`, extracted from `routers/chat.py` by #1483; shared by the sync + async branches; guarded on a SUCCESS terminal) is **fail-loud** (#1444): a persistence error logs at ERROR with a stack trace (message carries agent + execution_id + exc-type only, and the SQLAlchemy engine sets `hide_parameters=True` in `db/engine.py` so a DB-error traceback can't leak bound values either — no user content in message or trace) and never re-raises past a completed, billed turn — the sync branch surfaces a `chat_persist_failed` marker on the response. A caller-supplied `chat_session_id` is **owner-checked** (`session.user_id == caller`) before appending (closes an IDOR); on mismatch the write falls through to the caller's own session. The in-process path is the only persister — the #1083 fire-and-forget callback path is structurally unreachable by a manual `/task` (`ASYNC_DISPATCH_ELIGIBLE_TRIGGERS` = `{schedule, webhook}`), so callback-path persistence is deferred to the pull-mode epic. Schema: A connector key's turns are kept in a session with `status = 'connector'` (#5227), which `db/chat.py` leaves out of every read that does not ask for it.
 ```sql
 CREATE TABLE chat_sessions (
     id TEXT PRIMARY KEY,                  -- urlsafe token
@@ -901,6 +903,7 @@ CREATE TABLE operator_queue (
     -- trinity-enterprise#1367 (SQLite `operator_queue_raise_history` / Alembic `0127_operator_queue_raise_history`; nullable, no backfill, no index):
     first_raised_at TEXT,               -- on an alert that replaced the agent's own pending alert: the FIRST raise in the chain (ISO-Z). Oldest-first orders and the aging bound read coalesce(first_raised_at, created_at); created_at stays this copy's filing time
     raise_count INTEGER,                -- how many times that condition was raised (>= 2 when set); written with first_raised_at in the replace's transaction, never from the agent's input
+    answered_via TEXT,                  -- abilityai/trinity-enterprise#1631: the door an answer came through, as that door names itself (`ask_service.Actor.via`), written in the answer's own UPDATE; NULL = not answered, or answered before the column. Read back only as the label `answered_through`
     FOREIGN KEY (responded_by_id) REFERENCES users(id)
 );
 CREATE INDEX idx_operator_queue_agent ON operator_queue(agent_name);

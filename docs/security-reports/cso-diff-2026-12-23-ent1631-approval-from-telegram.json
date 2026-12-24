@@ -1,0 +1,126 @@
+{
+  "version": "1.2.3",
+  "date": "2026-12-23",
+  "mode": "daily",
+  "scope": "diff",
+  "branch": "feature/1631-approval-from-verified-channel",
+  "merge_base": "31c15d161",
+  "issue": "abilityai/trinity-enterprise#1631",
+  "counts_as_full_run": false,
+  "docker_available": null,
+  "docker_note": "not checked: this run did not touch the Docker stack, and the diff changes no image",
+  "phases_run": [
+    0,
+    1,
+    2,
+    6,
+    7,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14
+  ],
+  "phases_skipped_no_overlap": [
+    3,
+    4,
+    5,
+    8
+  ],
+  "stack_cve_quicklist": [
+    {
+      "component": "Starlette",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Vite",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Vitest",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "axios",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Redis image",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Claude Code in the base image",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "runc / Docker host",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Node CLIs in the base image",
+      "verdict": "no overlap with the diff"
+    }
+  ],
+  "attack_surface": {
+    "endpoints_added": 0,
+    "mcp_tools_added": 0,
+    "websocket_channels_added": 0,
+    "agent_context_ingress_added": 0,
+    "outbound_added": "one receipt mail per recorded answer, through the platform's mail",
+    "behaviour_change": "/approvals and /answer in a verified private Telegram chat record a seated person's answer to an agent's own approval; every door's answer stores answered_via"
+  },
+  "findings": [
+    {
+      "id": 1,
+      "severity": "MEDIUM",
+      "confidence": 9,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "category": "agent-text-imitates-platform-ui",
+      "owasp_2025": [],
+      "asi": [
+        "ASI09"
+      ],
+      "llm": [],
+      "phase": 7,
+      "file": "src/backend/services/channel_approval_service.py",
+      "symbol": "_card",
+      "title": "A line break in the agent's text could pass for another row or label of the approval card",
+      "resolution": "fixed on the branch, with a test"
+    },
+    {
+      "id": 2,
+      "severity": "MEDIUM",
+      "confidence": 8,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "category": "one-bad-row-blocks-all",
+      "owasp_2025": [
+        "A10"
+      ],
+      "asi": [],
+      "llm": [],
+      "phase": 9,
+      "file": "src/backend/services/channel_approval_service.py",
+      "symbol": "_code",
+      "title": "One approval with an unencodable character stopped every /answer of that person on that agent",
+      "resolution": "fixed on the branch, with a test"
+    }
+  ],
+  "hypotheses": [],
+  "coverage_gaps": [
+    "how a Telegram client draws the card: checked by hand"
+  ],
+  "supply_chain_summary": {
+    "scanner": "none: no dependency changed"
+  },
+  "totals": {
+    "critical": 0,
+    "high": 0,
+    "medium": 2,
+    "low": 0,
+    "open": 0
+  },
+  "trend": "first run on this branch"
+}

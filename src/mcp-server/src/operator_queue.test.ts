@@ -801,6 +801,9 @@ describe("trinity-enterprise#1007 ask_operator to a canon role", () => {
       assert.ok(d.includes(code), code);
     }
     assert.match(d, /your own roster/);
+    // An agent may hold the seat: what is missing is a person.
+    assert.ok(d.includes("role_unassigned (no person fills the role"), d);
+    assert.ok(!d.includes("nobody is seated"), d);
   });
 
   it("the tool description keeps its headroom and the field set is unchanged", () => {
