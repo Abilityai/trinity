@@ -149,6 +149,7 @@ const askOperatorParameters = z.object({
   // lower-cases the id, so a retry spelt differently still replays). A union
   // publishes as `anyOf`, which strictJsonSchema leaves alone. trinity-enterprise#1053:
   // the answer to an `approver` ask is fenced to the seat (`ask_service.may_end`).
+  // trinity-enterprise#1629: so is the answer to an approval to a seated `primary`.
   // trinity-enterprise#1134: `project` — the platform resolves the person from
   // the turn's project; the answer is fenced to them like a role id's.
   to: z
@@ -158,9 +159,10 @@ const askOperatorParameters = z.object({
     ])
     .optional()
     .describe(
-      "Who should answer: primary (your owner — it also shows in their Workspace; the default for approval and question) or operator (the platform's operators; the default for alert). approver and viewer are refused with role_unassigned until someone fills them. approver: it reaches the seated approvers who can open you, and is refused with role_cannot_open_agent when none of them can (ask your owner or an admin to make sure you are shared with them and that they can sign in, or try again when the message says the platform could not check; do not send the approval to someone else instead); only a person seated as approver can answer (anyone else is refused with not_addressee). A role several people fill reaches every one of them: the first answer wins. " +
-        "Or role:<id> — a canon role on your own roster, reaching every person seated in it who can open you; refused by name with role_unavailable (the assignments module is absent, has no answer for the role or could not answer: address primary or operator), role_unassigned (nobody is seated) or role_cannot_open_agent (nobody seated can open you: ask your owner or an admin to make sure you are shared with them and that they can sign in, or try again when the message says the platform could not check). " +
-        "Or project — from a chat or room turn on a project you work on, reaching that project's steward, else its creator, even if they cannot open you; only they can answer; refused by name with project_unavailable (not on this install), not_in_project_turn (this turn is not on such a project) or project_unreachable (nobody on it can be reached): address primary or operator instead.",
+      "Who should answer: primary (your owner — it also shows in their Workspace; the default for approval and question) or operator (the platform's operators; the default for alert). approver and viewer are refused with role_unassigned until someone fills them. approver: it reaches the seated approvers who can open you, and is refused with role_cannot_open_agent when none of them can (ask your owner or an admin to make sure you are shared with them and that they can sign in, or try again when the message says the platform could not check; do not send the approval to someone else instead); only a person seated as approver can answer (anyone else is refused with not_addressee). An approval to primary, where seats are assigned, can be answered only by the person it waits on: your seated primary, or when nobody is, your owner, or your approvers when the owner cannot answer (anyone else is refused with not_addressee); it is refused and nothing is filed when nobody could answer it: role_unassigned (a primary person or an approver must be assigned in your Access tab), role_cannot_open_agent (you must be shared with your primary) or role_unavailable with status 503 (the platform could not check: try again later). A refused approval is not an approval: do not take the action. Questions and alerts to primary stay open. A role several people fill reaches every one of them: the first answer wins. " +
+        "Or role:<id> — a canon role on your own roster, reaching every person seated in it who can open you; refused by name with role_unavailable (the assignments module is absent, has no answer for the role or could not answer: address primary or operator), role_unassigned (no person fills the role; an agent holding its seat does not) or role_cannot_open_agent (nobody seated can open you: ask your owner or an admin to make sure you are shared with them and that they can sign in, or try again when the message says the platform could not check). " +
+        "Or project — from a chat or room turn on a project you work on, reaching that project's steward, else its creator, even if they cannot open you; only they can answer; refused by name with project_unavailable (not on this install), not_in_project_turn (this turn is not on such a project) or project_unreachable (nobody on it can be reached): address primary or operator instead. " +
+        "A person's yes in a chat with you never answers an ask: they answer it on its card, or, for an approval put to a seat they hold, with /approvals in their private Telegram chat with your bot.",
     ),
   expires_at: z
     .string()
@@ -880,7 +882,8 @@ export function createOperatorQueueTools(
         // keys (`extra="forbid"`), and the row's state is the backend's to set.
         const apiClient = actingClient(getClient(authContext), authContext, agentName);
         try {
-          const receipt = await apiClient.withdrawAsk(agentName, params.request_id, { reason: params.reason });
+          const receipt = await apiClient.withdrawAsk(
+            agentName, params.request_id, { reason: params.reason }, authContext?.executionId);
           return JSON.stringify(receipt, null, 2);
         } catch (error) {
           const refusal = askRefusal(error);

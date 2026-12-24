@@ -25,15 +25,33 @@ Rules, each one a reason this file exists:
     "no verdict": no status is written and the comment job reports the PR as
     unverified. Only the diff's own exit codes mean clean (0) or regression
     (1); a whole side missing stays fail-closed, as before.
+  * `--base-artifacts` with `--base-digests` (unit only): the base side is
+    the `base` job's runs, never the PR leg's own artifact, which ran the PR
+    and cannot supply the baseline it is judged against. A base run counts
+    only if its SHA-256 equals the digest the `base` job reported for its seed
+    (`{"sha256_<seed>": "<hex>"}`, a job output no PR leg can set); any PR leg
+    can upload an artifact under the base runs' pattern, so the name proves
+    nothing. Every PR leg is diffed against the union of all verified base
+    runs. A base run that is missing (no digest, or nothing downloaded) is
+    left out and the diff reports itself degraded. Fewer base runs can only
+    add failures, so a clean verdict still holds, but a regression does not:
+    it may be a failure `dev` shows only under the lost seed, so that leg
+    gets no status (unverified). With no base run left, no leg that needs a
+    diff gets a status. A base run that does not match its digest was
+    replaced after upload: then no leg gets a pass or a regression that
+    night, only "unverified" (a merge conflict needs no base and is still
+    reported), and the exit code is 3.
 
 Writes `status-pr<N>[-<seed>].json` and `diff-pr<N>[-<seed>].md` into --out.
 Exits 0 when it could judge the matrix (whatever the verdicts), 2 when the
-trusted matrix itself is unusable. Stdlib only; run it with `python -I`.
+trusted matrix itself is unusable, 3 when it judged the matrix but a base run
+failed its digest check. Stdlib only; run it with `python -I`.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -41,12 +59,14 @@ import re
 import stat
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 MAX_STATUS_BYTES = 64 * 1024
 MAX_XML_BYTES = 50 * 1024 * 1024
 
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
 _SEED_RE = re.compile(r"[0-9]{1,20}")
+_DIGEST_RE = re.compile(r"[0-9a-f]{64}")
 
 
 def warn(msg: str) -> None:
@@ -113,13 +133,52 @@ def _safe_file(leg_dir: Path, name: str, cap: int) -> Path | None:
     return p
 
 
+class BaseRuns(NamedTuple):
+    verified: list      # paths whose bytes match the reported digest
+    lost: list          # seeds with no digest or no downloaded run
+    tampered: list      # seeds whose downloaded run does not match its digest
+
+
+def base_runs(base_root: Path, digests: dict, seeds: list) -> BaseRuns:
+    """The `base` job's runs for these seeds, checked against its digests."""
+    verified, lost, tampered = [], [], []
+    for seed in seeds:
+        want = digests.get(f"sha256_{seed}")
+        if not (isinstance(want, str) and _DIGEST_RE.fullmatch(want)):
+            warn(f"base seed {seed}: the base job reported no digest, this base run is left out")
+            lost.append(seed)
+            continue
+        name = f"junit-base-{seed}.xml"
+        # `verdict` downloads each run by this exact name into a directory of
+        # the same name; nothing is read from anywhere else.
+        art = base_root / f"nightly-base-seed-{seed}-{want}"
+        found = None
+        if os.path.lexists(art):
+            if _real_dir(art) and _inside(art, base_root):
+                found = _safe_file(art, name, MAX_XML_BYTES)
+            else:
+                warn(f"base seed {seed}: artifact directory is not a plain directory, ignored")
+        if found is None:
+            warn(f"base seed {seed}: no base run was downloaded, this base run is left out")
+            lost.append(seed)
+            continue
+        if hashlib.sha256(found.read_bytes()).hexdigest() != want:
+            print(f"::error::base seed {seed}: the downloaded base run does not match the digest "
+                  "the base job reported; it was replaced after upload", flush=True)
+            tampered.append(seed)
+            continue
+        verified.append(found)
+    return BaseRuns(verified, lost, tampered)
+
+
 def _same(value, expected) -> bool:
     if isinstance(value, bool) or value is None:
         return False
     return str(value) == str(expected)
 
 
-def judge_leg(kind, entry, root: Path, flat_ok: bool, out: Path, diff) -> str:
+def judge_leg(kind, entry, root: Path, flat_ok: bool, out: Path, diff,
+              bases: BaseRuns | None = None) -> str:
     """Write this leg's trusted status (and diff). Returns what happened."""
     pr, sha, seed = entry.get("pr_number"), entry.get("head_sha"), entry.get("seed")
     label = f"PR {pr!r}" + (f" seed {seed!r}" if seed is not None else "")
@@ -179,15 +238,30 @@ def judge_leg(kind, entry, root: Path, flat_ok: bool, out: Path, diff) -> str:
         sides = []
         for side in ("base", "head"):
             name = f"junit-{side}-{sfx}.xml"
-            sides.append(_safe_file(leg_dir, name, MAX_XML_BYTES) or absent_dir / name)
+            if side == "base" and bases is not None:
+                if bases.tampered:
+                    warn(f"{label}: a base run failed its digest check tonight, PR stays unverified")
+                    return "absent"
+                if not bases.verified:
+                    warn(f"{label}: no verified base run for any seed, PR stays unverified")
+                    return "absent"
+                sides.append(bases.verified + [absent_dir / f"junit-base-{s}.xml" for s in bases.lost])
+                continue
+            sides.append([_safe_file(leg_dir, name, MAX_XML_BYTES) or absent_dir / name])
         try:
-            md, rc = diff([sides[0]], [sides[1]])
+            md, rc = diff(sides[0], sides[1])
         except Exception as exc:  # noqa: BLE001 — any crash is "no verdict"
             warn(f"{label}: the diff could not run ({type(exc).__name__}), PR stays unverified")
             return "crashed"
         if rc not in (0, 1):
             warn(f"{label}: the diff returned {rc!r}, PR stays unverified")
             return "crashed"
+        if rc == 1 and bases is not None and bases.lost:
+            # Fewer base runs can only add failures: a clean verdict holds, a
+            # regression may be a failure `dev` shows only under a lost seed.
+            warn(f"{label}: regression withheld, the base run for seed(s) {', '.join(bases.lost)} "
+                 "was lost and may have shown it as a dev failure; PR stays unverified")
+            return "absent"
         regression = rc == 1
         (out / f"diff-{sfx}.md").write_text(md + "\n", encoding="utf-8")
 
@@ -206,8 +280,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--kind", choices=("unit", "integration"), required=True)
     ap.add_argument("--matrix", required=True, help="the trusted discover matrix (JSON)")
     ap.add_argument("--artifacts", type=Path, required=True, help="downloaded, untrusted")
+    ap.add_argument("--base-artifacts", type=Path, default=None,
+                    help="unit only: the base job's runs, downloaded, untrusted")
+    ap.add_argument("--base-digests", default=None,
+                    help="unit only: the base job's outputs as JSON, trusted")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args(argv)
+    if (args.base_artifacts is None) != (args.base_digests is None):
+        print("::error::--base-artifacts and --base-digests go together", flush=True)
+        return 2
+    if args.base_artifacts is not None and args.kind != "unit":
+        print("::error::--base-artifacts applies to unit legs only", flush=True)
+        return 2
 
     try:
         matrix = json.loads(args.matrix)
@@ -220,11 +304,26 @@ def main(argv: list[str] | None = None) -> int:
 
     args.out.mkdir(parents=True, exist_ok=True)
     root = Path(os.path.abspath(args.artifacts))
+    bases = None
+    if args.base_artifacts is not None:
+        try:
+            digests = json.loads(args.base_digests)
+            if not isinstance(digests, dict):
+                raise TypeError("not a JSON object")
+        except (ValueError, TypeError) as exc:
+            print(f"::error::the base digests are unusable: {exc}", flush=True)
+            return 2
+        # Every seed the sweep ran, from the trusted matrix and the digests.
+        seeds = sorted({e.get("seed") for e in legs
+                        if isinstance(e.get("seed"), str) and _SEED_RE.fullmatch(e["seed"])}
+                       | {k[len("sha256_"):] for k in digests
+                          if isinstance(k, str) and re.fullmatch(r"sha256_[0-9]{1,20}", k)})
+        bases = base_runs(Path(os.path.abspath(args.base_artifacts)), digests, seeds)
     diff = _load_diff()
     flat_ok = len(legs) == 1
     for entry in legs:
-        judge_leg(args.kind, entry, root, flat_ok, args.out, diff)
-    return 0
+        judge_leg(args.kind, entry, root, flat_ok, args.out, diff, bases)
+    return 3 if bases is not None and bases.tampered else 0
 
 
 if __name__ == "__main__":

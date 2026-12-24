@@ -401,8 +401,16 @@ async def drain_reader_threads(
         # The draining process itself has already exited at this point
         # so it doesn't need to be in the allowlist.
         try:
-            extra_pids = _active_execution_pids_for_drain()
-            killed = kill_cgroup_orphans(extra_pids=extra_pids)
+            # #5383: read under the sweep's spawn guard, so a run or probe
+            # another task is spawning right now is recorded before the
+            # allowlist is built.
+            extra_pids: list = []
+
+            def _allowlist() -> list:
+                extra_pids[:] = _active_execution_pids_for_drain()
+                return extra_pids
+
+            killed = kill_cgroup_orphans(extra_pids=_allowlist)
             if killed:
                 logger.info(
                     "[Subprocess] Cgroup sweep killed %d orphan(s) after drain "

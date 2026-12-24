@@ -43,6 +43,7 @@ from services.capacity_manager import (
 from services import pull_pilot
 from services.slot_service import SLOT_TTL_BUFFER
 from utils.helpers import parse_iso_timestamp
+from utils.person_label import recorded_email
 from services.task_execution_service import dispatch_breaker_active
 from services.platform_audit_service import platform_audit_service, AuditEventType
 from services.activity_service import activity_service
@@ -290,6 +291,7 @@ async def _audit_idempotent_replay(
     current_user, idempotency_key, idem,
 ):
     """Emit the idempotent-replay audit row (shared by /chat and /task)."""
+    connector_key = turn_tier_service.is_connector_key(current_user)
     # #2323 — attribution comes from the presented credential on `current_user`,
     # never from `X-MCP-Key-Id`/`X-MCP-Key-Name`. Those arrived as plain
     # `Header(None)` on routes gated by `get_current_user` alone and were
@@ -305,7 +307,9 @@ async def _audit_idempotent_replay(
         event_type=AuditEventType.EXECUTION,
         event_action="idempotent_replay",
         source="mcp" if x_via_mcp else "api",
-        actor_user=current_user if not x_source_agent else None,
+        # #5227: a connector key's replay is nobody's, as its `chat_started` row
+        # is: the key is the actor (`mcp_client`, the key's id), no email.
+        actor_user=current_user if not (x_source_agent or connector_key) else None,
         actor_agent_name=x_source_agent,
         # ent#614: `x_source_agent` arrives RESOLVED by the router
         # (`dependencies.resolve_source_agent`) — an agent key naming itself or
@@ -313,7 +317,7 @@ async def _audit_idempotent_replay(
         # agent branch is now reachable only by an actual agent. On that branch
         # the resolver yields no email, so the key OWNER is carried explicitly:
         # the join back to the human that an agent row otherwise lacks.
-        actor_email=getattr(current_user, "email", None),
+        actor_email=None if connector_key else getattr(current_user, "email", None),
         mcp_key_id=getattr(current_user, "mcp_key_id", None),
         mcp_key_name=getattr(current_user, "mcp_key_name", None),
         mcp_scope=getattr(current_user, "mcp_scope", None),
@@ -333,6 +337,7 @@ async def _audit_chat_started(
     execution_id, queue_result, source, message,
 ):
     """Emit the chat_started audit row on a successful /chat admission."""
+    connector_key = turn_tier_service.is_connector_key(current_user)
     # #2323 — attribution comes from the presented credential on `current_user`,
     # never from `X-MCP-Key-Id`/`X-MCP-Key-Name`. Those arrived as plain
     # `Header(None)` on routes gated by `get_current_user` alone and were
@@ -348,7 +353,9 @@ async def _audit_chat_started(
         event_type=AuditEventType.EXECUTION,
         event_action="chat_started",
         source="mcp" if x_via_mcp else "api",
-        actor_user=current_user if not x_source_agent else None,
+        # #5227: a connector key's turn is nobody's, so the key is the actor
+        # (`mcp_client`, the key's id) and the row carries no email.
+        actor_user=current_user if not (x_source_agent or connector_key) else None,
         actor_agent_name=x_source_agent,
         # ent#614: `x_source_agent` arrives RESOLVED by the router
         # (`dependencies.resolve_source_agent`) — an agent key naming itself or
@@ -356,7 +363,7 @@ async def _audit_chat_started(
         # agent branch is now reachable only by an actual agent. On that branch
         # the resolver yields no email, so the key OWNER is carried explicitly:
         # the join back to the human that an agent row otherwise lacks.
-        actor_email=getattr(current_user, "email", None),
+        actor_email=None if connector_key else getattr(current_user, "email", None),
         mcp_key_id=getattr(current_user, "mcp_key_id", None),
         mcp_key_name=getattr(current_user, "mcp_key_name", None),
         # Was `"agent" if x_source_agent else ("user" if x_via_mcp else None)` —
@@ -421,7 +428,10 @@ async def admit_chat_request(
         x_via_mcp=x_via_mcp,
     )
 
-    gate_trigger = "agent" if x_source_agent else ("mcp" if x_via_mcp else "chat")
+    # #5227: a connector key's turn names nobody and is always `mcp`, so the
+    # skill gate holds exactly the row the turn would have written.
+    connector_key = turn_tier_service.is_connector_key(current_user)
+    gate_trigger = chat_trigger(x_source_agent, x_via_mcp, connector_key=connector_key)
     gate = await skill_gate_service.enforce(
         name,
         request_text=request.message,
@@ -429,7 +439,7 @@ async def admit_chat_request(
         # prompt beside the request.
         context_text=skill_gate_service.requester_context_text(
             mcp_key_name=getattr(current_user, "mcp_key_name", None),
-            source_email=current_user.email or current_user.username),
+            source_email=None if connector_key else recorded_email(current_user)),
         requester=skill_gate_service.requester_from_principal(
             current_user, source_agent=x_source_agent, execution_id=x_trinity_execution_id),
         triggered_by=gate_trigger,
@@ -439,7 +449,7 @@ async def admit_chat_request(
                 triggered_by=gate_trigger,
                 model=request.model,
                 source_user_id=turn_tier_service.turn_origin_user_id(db, current_user),
-                source_user_email=turn_tier_service.turn_origin_email(db, current_user, current_user.email or current_user.username),
+                source_user_email=turn_tier_service.turn_origin_email(db, current_user, recorded_email(current_user)),
                 source_agent_name=x_source_agent,
                 source_mcp_key_id=getattr(current_user, "mcp_key_id", None),
                 source_mcp_key_name=getattr(current_user, "mcp_key_name", None),
@@ -498,7 +508,7 @@ async def admit_chat_request(
     # #3127: on a pull pilot /chat takes no slot here. The turn goes onto the
     # durable queue in ``chat_execution_service.run_pulled_chat_turn`` and the
     # agent's worker pool is its capacity; ``capacity=None`` selects that path.
-    if pull_pilot.pull_owns_dispatch(name, chat_trigger(x_source_agent, x_via_mcp)):
+    if pull_pilot.pull_owns_dispatch(name, gate_trigger):
         queue_result = "queued"
         logger.info(f"[Chat] Agent '{name}' execution {chat_execution_id}: pull queue")
         await _audit_chat_started(
@@ -530,8 +540,9 @@ async def admit_chat_request(
             overflow_policy="queue_in_memory",
             source=source,
             source_agent=x_source_agent,
-            source_user_id=str(current_user.id),
-            source_user_email=current_user.email or current_user.username,
+            # #5227: the queued item names nobody for a connector key, as its row does.
+            source_user_id=None if connector_key else str(current_user.id),
+            source_user_email=None if connector_key else recorded_email(current_user),
             message=request.message,
         )
         queue_result = (

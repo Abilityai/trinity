@@ -379,7 +379,7 @@ Because the install recorded `do-marketplace` as its provenance, the first-run s
 
 The step describes only what the instance *advertises* (the configured Public URL); nothing inspects a certificate or opens a socket. Skipping it is remembered per browser; re-open the sequence any time from **Settings → General → Re-run setup** or by adding `?onboarding=1` to the Dashboard URL. Provenance itself is recorded once at first boot and cannot be edited afterwards — the marker in `.env` is never re-read, and the API refuses to write or clear it — so the step never appears on an install that was not provisioned this way.
 
-Connect a Claude credential, an OpenRouter key or a local model in the **Connect a model** step (the one required step; all are also under **Settings → Integrations**), then create your first agent — the two seeded agents (the Company Brain and a Chief of Staff) are created for you right after setup.
+Connect a Claude credential, an OpenRouter key or a local model in the **Connect a model** step (the one required step; **Settings → General → Re-run setup** brings it back for any of the three. A Claude credential can also be added under **Settings → Integrations**; for OpenRouter or a local model, a key or address saved there does not finish setup, because the default runtime under **Settings → Agents** must also be OpenCode), then create your first agent — the two seeded agents (the Company Brain and a Chief of Staff) are created for you right after setup.
 
 ### Managing the Droplet
 
@@ -543,7 +543,7 @@ Every key in `.env.example`, with the compose files that forward it. **A key a c
 | `METRICS_RETENTION_DAYS` / `METRICS_DAILY_POINT_CAP` (commented) | dev · prod · hosted | Metric point retention (default 365 days) and per-agent daily cap (default 100,000). Fallbacks: a value saved in **Settings → Retention** wins. Setting one here pins it and makes that row read-only. |
 | `INTER_AGENT_MAX_CHAIN_DEPTH` (commented) | dev · prod · hosted | Agent-to-agent hops one call chain may take (1–32, default 8). A fallback, like the metric knobs. |
 | `CANVAS_MAX_PER_AGENT` | dev · prod · hosted | Canvases an agent may hold before writes are refused (default 100). |
-| `PORTAL_CHAT_BURST_LIMIT` / `PORTAL_CHAT_HOURLY_LIMIT` | dev · prod · hosted | Workspace chat sends per (email, agent). |
+| `PORTAL_CHAT_BURST_LIMIT` / `PORTAL_CHAT_HOURLY_LIMIT` | dev · prod · hosted | Chat sends per (email, agent), in the Workspace and from an app a person signed in to over MCP: one budget for both. |
 | `PORTAL_UPLOAD_BURST_LIMIT` / `PORTAL_UPLOAD_HOURLY_LIMIT` | dev · prod · hosted | Workspace uploads per email. |
 | `PORTAL_FILE_BURST_LIMIT` / `PORTAL_FILE_HOURLY_LIMIT` / `PORTAL_FILE_DELETE_BURST_LIMIT` | dev · prod · hosted | Workspace file downloads and deletes per email. |
 | `PORTAL_TITLE_MODEL` / `PORTAL_TITLE_TIMEOUT_SECONDS` | dev · prod · hosted | Model and timeout used to name a Workspace thread. |

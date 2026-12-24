@@ -205,7 +205,7 @@ The agent's output sanitizer also removes the values of its own credential varia
 | `/api/agents/{name}/credentials/inject` | POST | Inject files directly. `mode: "merge"` with `env: {NAME: value}` instead sets just those `.env` variables and keeps every other line |
 | `/api/agents/{name}/credentials/export` | POST | Export to `.credentials.enc` |
 | `/api/agents/{name}/credentials/import` | POST | Import from encrypted file |
-| `/api/agents/{name}/credentials/env-drift` | GET | Per-variable drift between the agent's `.env` and the environment its running process actually has (variable names only). Owner-only and human-only; a stopped agent returns `agent_not_running` rather than an error. |
+| `/api/agents/{name}/credentials/env-drift` | GET | Per-variable drift between the agent's `.env` and the environment its running process actually has (variable names only). Owner-only and human-only; a stopped agent returns `agent_not_running` rather than an error. On an OpenCode agent each row also says whether the agent's runs leave the name out (`refused_for_spawn`, `last_refused_at`); see [Agent runtimes](../agents/agent-runtimes.md). |
 | `/api/credentials/encryption-key` | GET | The platform encryption key, for decrypting an exported `.credentials.enc` elsewhere. Admin-only |
 
 The inject, export, import, checklist, and drift routes are owner-only **and human-only** — an agent-scoped API key is rejected, so a prompt-injected agent cannot read or rewrite its own credential set.

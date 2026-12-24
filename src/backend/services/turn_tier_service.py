@@ -22,7 +22,8 @@ the runs it started (`dependencies.acting_turn_reach`, #4173).
                       door visitors arrive by (`VISITOR_TRIGGERS`): a channel
                       (Slack, Telegram, WhatsApp), a public link, a keyless MCP
                       connection, a paid call, an A2A call from outside the
-                      platform, whose door matched no account (below)
+                      platform, a skill run on a shared runner agent, whose
+                      door matched no account (below)
   unknown  the execution does not exist, or belongs to another agent
 
 The shell (and running on Gemini/Codex, which no hook can scope) is owner tier,
@@ -172,6 +173,7 @@ from typing import Callable, Dict, Iterable, NamedTuple, Optional, Tuple
 
 from config import CHAT_LINK_MATCH_MAX_AGE_DAYS, PORTAL_SOURCE_CHANNEL, ROOM_SOURCE_CHANNEL
 from utils.helpers import parse_iso_timestamp
+from utils.person_label import recorded_email
 
 logger = logging.getLogger(__name__)
 
@@ -259,14 +261,18 @@ _PERSON_EMAIL_CHANNELS = frozenset({PORTAL_SOURCE_CHANNEL, ROOM_SOURCE_CHANNEL})
 # `source_matched_user_id` is read only on these triggers.
 DOOR_TRIGGERS = frozenset({"slack", "telegram", "whatsapp", "public", "mcp"})
 
-# The doors visitors arrive by: the doors above, a paid call (`paid`) and an A2A
-# call from outside the platform (`a2a`, an x402 payer or an AAuth peer). A row
+# The doors visitors arrive by: the doors above, a paid call (`paid`), an A2A
+# call from outside the platform (`a2a`, an x402 payer or an AAuth peer) and a
+# skill run (`skill_run`, abilityai/trinity-enterprise#1766: the platform's own
+# dispatch of a permitted library skill onto a shared runner agent for a calling
+# agent; only that dispatch writes the label, and it matches no account). A row
 # that names nobody is a visitor's only on one of these. Every other such row (a
-# turn the agent sent while acting for someone, a wake that recorded no turn, a
-# trigger added later) is a shared person with nobody behind it: `visitor_shell`
-# is the owner's choice for the people at these doors, not for work nobody can
-# attribute.
-VISITOR_TRIGGERS = DOOR_TRIGGERS | frozenset({"paid", "a2a"})
+# turn the agent sent while acting for someone, a direct task to the runner sent
+# for a visitor, a wake that recorded no turn, a trigger added later) is a
+# shared person with nobody behind it: `visitor_shell` is the owner's choice for
+# the people at these doors, not for work nobody can attribute.
+SKILL_RUN_TRIGGER = "skill_run"
+VISITOR_TRIGGERS = DOOR_TRIGGERS | frozenset({"paid", "a2a", SKILL_RUN_TRIGGER})
 
 
 def _user_tier(db, user_id, agent_name: str) -> str:
@@ -421,6 +427,29 @@ def seat_reach_off(db, agent_name: str, person) -> bool:
     return seat_reach_setting(db, agent_name) is False
 
 
+def seat_reach_view(db, agent_name: str, user_id) -> Optional[bool]:
+    """What a person's seat gives them on this agent, for their own view of it
+    (trinity-enterprise#1621): True while their own turn here is rated
+    `(owner, seat, them)`; False while they are seated and rated a shared
+    person only because the owner's switch reads off; None for anyone else
+    (the owner, an admin, a person a provider rates owner, a seat that gives no
+    reach, a person who cannot open the agent, the built-in system agent) and
+    whenever an answer cannot be read. It shows; it never decides a turn.
+    Never raises."""
+    person = _int_or_none(user_id)
+    if person is None:
+        return None
+    try:
+        tier, kind, _ = _person_tier(db, person, agent_name)
+        if (tier, kind) == (OWNER, SEAT):
+            return True
+        if tier == SHARE and seat_reach_off(db, agent_name, person):
+            return False
+    except Exception:  # noqa: BLE001 - an unreadable answer shows nothing
+        return None
+    return None
+
+
 def held_to_person(tier: str, kind: Optional[str]) -> bool:
     """Does the agent key's platform reach stay a person's during this turn:
     its reads narrowed to them? Every share turn, and a seated person's
@@ -553,6 +582,13 @@ def _chat_link_vouches(link_verified_at, account_created_at) -> bool:
     return created <= verified
 
 
+# Why `door_match_detail` matched nobody (abilityai/trinity-enterprise#1631).
+NO_ADDRESS = "no_address"
+NO_ACCOUNT = "no_account"      # none, or a suspended one
+STALE_LINK = "stale_link"      # the chat link is too old, or older than the account
+NO_ACCESS = "no_access"
+
+
 def door_match(db, agent_name: str, email: Optional[str], *,
                link_verified_at=_NO_CHAT_LINK) -> Optional[int]:
     """The account a door's verified address is rated as on `agent_name`, or
@@ -573,23 +609,32 @@ def door_match(db, agent_name: str, email: Optional[str], *,
 
     A lookup that fails raises: the door refuses the turn, since neither a
     visitor (who may hold the shell) nor a match is safe to assume."""
+    return door_match_detail(db, agent_name, email, link_verified_at=link_verified_at)[0]
+
+
+def door_match_detail(db, agent_name: str, email: Optional[str], *,
+                      link_verified_at=_NO_CHAT_LINK) -> Tuple[Optional[int], Optional[str]]:
+    """`(account, None)` or `(None, why nobody was matched)`: `door_match` for
+    a door that tells the person what to do next
+    (abilityai/trinity-enterprise#1631). The reason is for the sender's own
+    reply; it never widens a match."""
     if not isinstance(email, str):
-        return None
+        return None, NO_ADDRESS
     address = email.strip().lower()
     if "@" not in address:
-        return None
+        return None, NO_ADDRESS
     user = db.get_user_by_email(address)
     person = _int_or_none((user or {}).get("id"))
     if person is None or user.get("suspended_at"):
-        return None
+        return None, NO_ACCOUNT
     if link_verified_at is not _NO_CHAT_LINK and not _chat_link_vouches(
             link_verified_at, user.get("created_at")):
-        return None
+        return None, STALE_LINK
     if db.email_has_agent_access(agent_name, address):
-        return person
+        return person, None
     if _provider_matches(db, person, agent_name):
-        return person
-    return None
+        return person, None
+    return None, NO_ACCESS
 
 
 def _person_tier(db, user_id, agent_name: str) -> Tuple[str, Optional[str], Optional[int]]:
@@ -1834,6 +1879,17 @@ def seat_turn_schedule_person(db, principal) -> Optional[int]:
         return None
 
 
+def is_connector_key(principal) -> bool:
+    """Did a connector key authenticate this request (#5227)? Either field is
+    enough: `connector_agent` names the key's one agent, and the key's scope is
+    `connector`.
+
+    Not `connector_service.is_connector_principal`, which also answers yes for a
+    person signed in from an app: that person keeps their own turn."""
+    bound = getattr(principal, "connector_agent", None)
+    return (isinstance(bound, str) and bool(bound)) or getattr(principal, "mcp_scope", None) == "connector"
+
+
 def turn_origin_user_id(db, principal) -> Optional[int]:
     """The `source_user_id` a turn this caller dispatches carries.
 
@@ -1842,7 +1898,14 @@ def turn_origin_user_id(db, principal) -> Optional[int]:
     would run as the owner. It carries that person instead, or no user for a
     visitor or a person with no account, so the child turn is no higher than its
     parent (ruling 2026-10-19): a row that names nobody and did not come in
-    through a visitor's door is a shared person with nobody behind it."""
+    through a visitor's door is a shared person with nobody behind it.
+
+    A connector key carries no user (#5227). The key is one shared secret that
+    proves no one's identity, so its turn is not the minting user's: the row
+    names nobody, its trigger is `mcp` (`chat_signals.chat_trigger`), and `_rate`
+    answers a visitor."""
+    if is_connector_key(principal):
+        return None
     acting = acting_turn(db, principal)
     if acting is None or _is_the_owners_own(acting):
         return getattr(principal, "id", None)
@@ -1890,13 +1953,70 @@ def turn_origin_execution_id(db, principal) -> Optional[str]:
     return continuation_origin(db, agent, getattr(principal, "_acting_execution_id", None))
 
 
+# Whose turn an agent did something in, as `turn_author` records it.
+AUTHOR_USER = "user"
+AUTHOR_SCHEDULE = "schedule"
+AUTHOR_NOBODY = "nobody"
+
+
+def turn_author(db, principal) -> Optional[str]:
+    """Whose turn an agent's own act is made in, for the record only
+    (abilityai/trinity-enterprise#1632): `user:<id>`, `schedule:<id>`, or
+    `nobody` for a turn with no platform account behind it. An admin acting as
+    the agent is that admin.
+
+    None when it is not known, and never `nobody` then: no turn header,
+    `manual`, a turn that is not RUNNING on the key's agent, a schedule or a
+    continued turn that cannot be read, a matched account that is gone. An agent
+    with two running turns can name the other one; it can never name a turn it
+    is not running. Never an authorization input. Never raises."""
+    from dependencies import act_as_agent_of
+
+    try:
+        if act_as_agent_of(principal):
+            return f"{AUTHOR_USER}:{principal.id}"
+        agent = getattr(principal, "agent_name", None)
+        run = getattr(principal, "_acting_execution_id", None)
+        if (getattr(principal, "mcp_scope", None) != "agent" or not (isinstance(agent, str) and agent)
+                or not run or run == MANUAL_EXECUTION_ID):
+            return None
+        turn = db.get_turn_attribution(run)
+        if not turn or _field(turn, "agent_name") != agent:
+            return None
+        status = _field(turn, "status")
+        if getattr(status, "value", status) != "running":
+            return None
+        turn = rated_turn(db, agent, turn)
+        if turn is None:
+            return None
+        is_run, schedule = run_schedule(db, agent, turn)
+        if is_run:
+            return f"{AUTHOR_SCHEDULE}:{_field(schedule, 'id')}" if schedule is not None else None
+        person = turn_person(db, agent, turn)
+        if person is not None:
+            return f"{AUTHOR_USER}:{person}"
+        if (_field(turn, "triggered_by") or "").lower() in CONTINUATION_TRIGGERS:
+            return None  # a continuation with no link: the turn it continues is not known
+        if _door_person(db, turn)[0]:
+            return None  # the matched account is gone, suspended or unreadable
+        email = _field(turn, "source_user_email")
+        if _field(turn, "source_channel") in _PERSON_EMAIL_CHANNELS and isinstance(email, str):
+            db.get_user_by_email(email.strip().lower())  # `turn_person` hides a failed read
+        return AUTHOR_NOBODY
+    except Exception:  # noqa: BLE001 - a record: not known is the safe answer
+        logger.warning("[ent#1632] could not tell whose turn an agent acts in", exc_info=True)
+        return None
+
+
 def turn_origin_email(db, principal, default: Optional[str]) -> Optional[str]:
-    """The `source_user_email` matching `turn_origin_user_id`."""
+    """The `source_user_email` matching `turn_origin_user_id`: none for a
+    connector key (#5227)."""
+    if is_connector_key(principal):
+        return None
     acting = acting_turn(db, principal)
     if acting is None or _is_the_owners_own(acting):
         return default
     person = acting[2]
     if not person:
         return None
-    user = db.get_user_by_id(person) or {}
-    return user.get("email") or user.get("username")
+    return recorded_email(db.get_user_by_id(person) or {})

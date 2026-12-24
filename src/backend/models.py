@@ -48,16 +48,26 @@ _PAT_SAFE_RE = re.compile(r"^[\x21-\x7E]+$")
 def _validate_pat_secret(v: SecretStr) -> SecretStr:
     """Strip surrounding whitespace and reject a header-unsafe GitHub token."""
     raw = v.get_secret_value().strip()
+    if (refusal := github_pat_charset_error(raw)):
+        raise ValueError(refusal)
+    return SecretStr(raw)
+
+
+def github_pat_charset_error(value: str) -> Optional[str]:
+    """The refusal message for ``value`` as a GitHub token, or None when it
+    passes: for a route that answers a refusal in its own shape (ent#1149).
+    Each message is fixed text, chosen here rather than read off an exception,
+    and never echoes the value — that is the leak this guard exists to prevent."""
+    raw = value.strip()
     if not raw:
-        raise ValueError("github_pat must not be empty")
+        return "github_pat must not be empty"
     if not _PAT_SAFE_RE.match(raw):
-        # Never echo the value — that is the leak this guard exists to prevent.
-        raise ValueError(
+        return (
             "github_pat contains characters that are not valid in a GitHub "
             "token (whitespace, line breaks or control characters). Copy the "
             "token again without surrounding whitespace."
         )
-    return SecretStr(raw)
+    return None
 
 
 class ForkToOwnRequest(BaseModel):
@@ -361,6 +371,10 @@ class AgentStatus(BaseModel):
     # label. None = unknown (created before the label, rebuilt by
     # recreate_missing_container, or the system agent) — never a default.
     kind: Optional[Literal["agent", "deployment"]] = None
+    # #5118: the container was rebuilt with nothing on record saying which
+    # runtime it had, so `runtime` is a guess. Read from its label, so it holds
+    # however the agent was started.
+    runtime_assumed: bool = False
 
     class Config:
         json_encoders = {
@@ -2661,6 +2675,16 @@ class McpExternalAccessStatus(BaseModel):
     source: str = "default"
 
 
+class ConnectorSignIn(BaseModel):
+    """Where a person this agent is shared with can sign in from an app
+    (trinity-enterprise#1753). `readable` False: it cannot be said right now.
+    `opens_browser`: a call without a key to the status's own `mcp_url` gets the
+    browser sign-in, so a setup without a key does not work there."""
+    addresses: List[str] = Field(default_factory=list)
+    readable: bool = True
+    opens_browser: bool = False
+
+
 class ConnectorStatus(BaseModel):
     """Response for GET .../connector (owner view)."""
     agent_name: str
@@ -2679,6 +2703,8 @@ class ConnectorStatus(BaseModel):
     # trinity-enterprise#1101: when off, the connection config above does not
     # answer from outside the box — the UI says so instead of offering it.
     external_access: McpExternalAccessStatus = Field(default_factory=McpExternalAccessStatus)
+    # None in a build without a sign-in module: the panel then says nothing about it.
+    sign_in: Optional[ConnectorSignIn] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
 
@@ -4737,6 +4763,9 @@ class SkillGateApproverStatus(BaseModel):
     # trinity-enterprise#881: why it reaches nobody — `unfilled` (nobody fills
     # it) | `not_shared` (its people can't open the agent) — or null.
     unreachable: Optional[str] = None
+    # trinity-enterprise#1630: who approves while nobody holds the primary seat
+    # (`owner` | `approver`), or null.
+    stood_in: Optional[str] = None
 
 
 class SkillGateMapResponse(BaseModel):
@@ -5605,6 +5634,8 @@ class ChangePasswordResponse(BaseModel):
     api_keys_active: int = 0
     # Sign-ins from apps ended by this change; null when they could not be ended.
     apps_disconnected: Optional[int] = 0
+    # trinity-enterprise#1753: sign-ins from apps that still work; None when unknown.
+    apps_connected: Optional[int] = 0
 
 
 class UpdateMyEmailRequest(BaseModel):

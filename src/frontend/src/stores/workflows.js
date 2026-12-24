@@ -35,6 +35,7 @@
  */
 import { defineStore } from 'pinia'
 import api from '@/api'
+import { track } from '@/utils/productAnalytics'
 
 const BASE = '/api/enterprise/workflows'
 export const POLL_MS = 30000
@@ -44,6 +45,11 @@ export const VALUES_REFUSED =
   "You can't read these values: only people who can open the step's agent may read them."
 
 const enc = (s) => encodeURIComponent(String(s))
+
+// trinity-enterprise#1872: a run's state as product analytics names its end. `completed` is finished;
+// `failed` and `rejected` are failed; `stopped` can still be retried and `cancelled` was a person's
+// choice, so neither is reported as an end.
+const RUN_ENDED = { completed: 'finished', failed: 'failed', rejected: 'failed' }
 
 /** A fresh Idempotency-Key for one start a person asked for (randomUUID needs a secure context). */
 export function newStartKey() {
@@ -267,7 +273,11 @@ export const useWorkflowsStore = defineStore('workflows', {
         this.eventsFull = false
         this.runRef = ref
       }
+      const was = this.run.hasLoaded && this.runRef === ref ? this.run.data?.state : null
       await runLoad(this.run, () => reader.run(slug, runNo))
+      // Reported once, when this page sees a run it watched while open reach its end.
+      const outcome = RUN_ENDED[this.run.data?.state]
+      if (outcome && was && !RUN_ENDED[was] && was !== 'cancelled') track('workflow_run_ended', { outcome })
     },
     /** The run's Record: the latest 8, or every event once "Full history" is open. */
     async loadEvents(slug, runNo, full = this.eventsFull) {
@@ -332,6 +342,9 @@ export const useWorkflowsStore = defineStore('workflows', {
       } catch (e) {
         return { ok: false, message: messageOf(e, 'The platform refused this.') }
       }
+      if (verb === 'approve' || verb === 'reject') {
+        track('workflow_approval_decided', { decision: verb === 'approve' ? 'approved' : 'rejected' })
+      }
       const [slug, runNo] = String(this.runRef || '').split('#')
       if (slug && runNo) {
         await this.loadRun(slug, runNo)
@@ -369,6 +382,7 @@ export const useWorkflowsStore = defineStore('workflows', {
       } catch (e) {
         return { ok: false, message: messageOf(e, 'The platform refused this.') }
       }
+      if (verb === 'start') track('workflow_run_started')
       if (this.workflowSlug) await this.loadWorkflow(this.workflowSlug)
       return { ok: true, message: '', run: res?.data?.run || null }
     },
@@ -399,6 +413,7 @@ export const useWorkflowsStore = defineStore('workflows', {
     async createWorkflow(body) {
       try {
         const { data } = await api.post(BASE, body)
+        track('workflow_created')
         return { ok: true, workflow: data?.workflow || data || null }
       } catch (e) {
         return { ok: false, refusal: refusalOf(e) }

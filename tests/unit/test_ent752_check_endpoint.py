@@ -62,7 +62,8 @@ NO_RUN_REFUSAL = (
 )
 COULD_NOT_TELL = (
     "This agent has skills that need approval, and Trinity could not tell which skill this "
-    "call loads, so it was not run. Do not carry out its steps another way."
+    "call loads, so it was not run. If a skill or subagent definition could not be read, the agent's guardrails log "
+    "(/logs/guardrails.jsonl) names the file to correct. Do not carry out its steps another way."
 )
 
 _APP = None

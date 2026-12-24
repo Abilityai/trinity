@@ -103,6 +103,7 @@ from ..utils.credential_sanitizer import (
     sanitize_subprocess_line,
     sanitize_text,
 )
+from ..utils.orphan_sweep import spawn_guard
 from ..utils.subprocess_pgroup import EXECUTION_TAG_NAME
 from ._runtime_config import (
     _DEFAULT_EXECUTION_TIMEOUT_SEC,
@@ -141,6 +142,7 @@ from .opencode_provider import (
     ENV_SOURCE_API_KEY,
     ENV_SOURCE_MODEL,
     MANAGED_PROVIDER_ID,
+    OPENAI_COMPATIBLE_NPM,
     ManagedSource,
     OpenCodeProviderConfigError,
     apply_provider_config,
@@ -184,6 +186,13 @@ _ROOT_READ_ONLY_CONFIG = Path("/opt/trinity/read-only-config.json")
 # weakref cleanup of the worker thread under load (#333). Executor SIZING is
 # explicitly out of scope here — that is #2436.
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="opencode-subproc")
+
+# #5383: the availability probe. Once `opencode --version` has answered, the
+# answer is kept for the life of the agent server: the binary is baked into the
+# image, and a probe on every turn is one more ~200 MB process starting beside
+# any run already going. A probe that did not answer is asked again next turn.
+_CLI_ANSWERED = False
+_PROBE_TIMEOUT_SEC = 5
 
 # OpenCode is model-agnostic: the window belongs to whatever `provider/model`
 # the agent is pinned to, not to the CLI. Resolved through the shared catalog,
@@ -1640,13 +1649,56 @@ class OpenCodeRuntime(AgentRuntime):
         )
 
     def is_available(self) -> bool:
+        """Whether the ``opencode`` CLI is installed here.
+
+        #5383: only a missing binary or a version check that ran and failed
+        says no. A probe ended by a signal says nothing about the binary: the
+        orphan sweep of another run's drain SIGKILLed it, and the task was
+        refused "OpenCode CLI is not available" in a container that had it. The
+        probe is now spawned under the sweep's spawn guard and on the sweep
+        allowlist while it runs, so a sweep should not reach it; a signal or a
+        timeout is still read as "installed", as the Gemini probe reads a
+        timeout (#5155), and the turn's own spawn reports a real absence.
+        """
+        global _CLI_ANSWERED
+        if _CLI_ANSWERED:
+            return True
+        registry = get_process_registry()
         try:
-            result = subprocess.run(
-                ["opencode", "--version"], capture_output=True, text=True, timeout=5
-            )
-            return result.returncode == 0
-        except Exception:
+            with spawn_guard():
+                probe = subprocess.Popen(
+                    ["opencode", "--version"],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                try:
+                    registry.add_transient_pid(probe.pid, ttl_seconds=_PROBE_TIMEOUT_SEC + 5)
+                except Exception:  # noqa: BLE001 - fail open: the probe still runs
+                    logger.exception("[OpenCode] could not shield the version probe from the sweep")
+        except OSError:
             return False
+        try:
+            try:
+                probe.communicate(timeout=_PROBE_TIMEOUT_SEC)
+            except subprocess.TimeoutExpired:
+                probe.kill()
+                probe.communicate()
+                logger.warning(
+                    "[OpenCode] `opencode --version` did not answer within %ss; "
+                    "not read as a missing CLI", _PROBE_TIMEOUT_SEC,
+                )
+                return True
+        finally:
+            registry.remove_transient_pid(probe.pid)
+        if probe.returncode == 0:
+            _CLI_ANSWERED = True
+            return True
+        if probe.returncode < 0:
+            logger.warning(
+                "[OpenCode] `opencode --version` was ended by signal %s; "
+                "not read as a missing CLI", -probe.returncode,
+            )
+            return True
+        return False
 
     def get_default_model(self) -> str:
         if execution_env.model_source_managed():
@@ -1724,10 +1776,15 @@ class OpenCodeRuntime(AgentRuntime):
         concurrent_reader: bool = False,
         max_turns: Optional[int] = None,
         images: Optional[List[Dict]] = None,
+        stand_in: Optional[Tuple[str, str]] = None,
     ) -> Tuple[str, List[ExecutionLogEntry], ExecutionMetadata, List[Dict], Optional[str]]:
         execution_id = execution_id or str(uuid.uuid4())
         source = current_managed_source()
         if source is not None:
+            if stand_in is not None:
+                # trinity-enterprise#1387: the start check's turn, at the agent's
+                # own level, asks the check's stand-in in place of the source.
+                source = source._replace(base_url=stand_in[0], headers={})
             model = managed_turn_model(source, model)
         else:
             model = validate_provider_model(model)
@@ -1741,6 +1798,9 @@ class OpenCodeRuntime(AgentRuntime):
         # guards and the provider block read the same layers the child gets —
         # container baseline (platform settings) < `.env`. XDG_CONFIG_HOME is set once the turn dir exists.
         env = build_execution_env({
+            # trinity-enterprise#1387: the start check's stand-in, declared as the
+            # provider its model names, after `.env`.
+            **(_stand_in_provider_env(model, stand_in) if stand_in and source is None else {}),
             EXECUTION_TAG_NAME: execution_id,
             # Per-turn config carries this turn's `instructions:`; the other
             # three stay on the shared root so the model cache and the session
@@ -1756,6 +1816,8 @@ class OpenCodeRuntime(AgentRuntime):
             "OPENCODE_MODELS_PATH": os.devnull,
             "OPENCODE_DISABLE_MODELS_FETCH": "1",
         })
+        if stand_in is not None and source is not None:
+            env[ENV_SOURCE_API_KEY] = stand_in[1]  # the check's key, never the source's
         # trinity-enterprise#1385: read once per attempt, so the per-turn file,
         # the env and the top layer cannot disagree if it is toggled mid-turn.
         read_only = _is_read_only()
@@ -1952,26 +2014,30 @@ class OpenCodeRuntime(AgentRuntime):
                 )
                 _cleanup_turn_dir(turn_dir)
                 raise
-        try:
-            process = subprocess.Popen(
-                with_instructions_fd(cmd, instructions_fd),
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                bufsize=1,
-                start_new_session=True,
-                env=env,
-                pass_fds=(instructions_fd,) if instructions_fd is not None else (),
+        # #5383: spawned and registered under the sweep's spawn guard. Until the
+        # registry entry exists the new run is an unrecorded child of the agent
+        # server, which a sweep from another run's drain would SIGKILL.
+        with spawn_guard():
+            try:
+                process = subprocess.Popen(
+                    with_instructions_fd(cmd, instructions_fd),
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    bufsize=1,
+                    start_new_session=True,
+                    env=env,
+                    pass_fds=(instructions_fd,) if instructions_fd is not None else (),
+                )
+            finally:
+                # The child holds its own copy; the parent's is not needed.
+                if instructions_fd is not None:
+                    os.close(instructions_fd)
+            process_pgid = _capture_pgid(process)
+            registry.register(
+                execution_id, process, metadata={"type": "opencode", "pgid": process_pgid}
             )
-        finally:
-            # The child holds its own copy; the parent's is not needed.
-            if instructions_fd is not None:
-                os.close(instructions_fd)
-        process_pgid = _capture_pgid(process)
-        registry.register(
-            execution_id, process, metadata={"type": "opencode", "pgid": process_pgid}
-        )
         # The write precedes the try/finally that unregisters, so a failed
         # handoff (BrokenPipeError: the child died at startup) must end the
         # child and drop the registry entry itself before re-raising.
@@ -2560,6 +2626,7 @@ class OpenCodeRuntime(AgentRuntime):
         resume_session_id: Optional[str] = None,
         persist_session: bool = False,
         images: Optional[List[Dict]] = None,
+        stand_in: Optional[Tuple[str, str]] = None,
     ) -> Tuple[str, List[ExecutionLogEntry], ExecutionMetadata, Optional[str]]:
         # A caller-less model falls back to the agent's configured
         # runtime_model (AGENT_RUNTIME_MODEL), then the runtime default — the
@@ -2610,6 +2677,7 @@ class OpenCodeRuntime(AgentRuntime):
                 concurrent_reader=True,
                 max_turns=max_turns,
                 images=images,
+                stand_in=stand_in,
             )
         except OpenCodeModelShapeError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
@@ -2640,6 +2708,18 @@ class OpenCodeRuntime(AgentRuntime):
             raise HTTPException(status_code=500, detail=f"Task execution error: {type(exc).__name__}") from exc
 
         return response, log, metadata, session_id
+
+
+def _stand_in_provider_env(model: Optional[str], stand_in: Tuple[str, str]) -> Dict[str, str]:
+    """trinity-enterprise#1387: the provider ``model`` names, served by the start
+    check's stand-in (``(base URL, key)``) on an OpenAI-compatible endpoint."""
+    provider_id, _, model_id = (model or "").partition("/")
+    return {
+        provider_env_name(provider_id, "BASE_URL"): stand_in[0],
+        provider_env_name(provider_id, "API_KEY"): stand_in[1],
+        provider_env_name(provider_id, "NPM"): OPENAI_COMPATIBLE_NPM,
+        provider_env_name(provider_id, "MODELS"): model_id,
+    }
 
 
 def _empty_turn_detail(

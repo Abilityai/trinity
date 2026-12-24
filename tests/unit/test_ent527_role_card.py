@@ -248,6 +248,74 @@ def test_the_template_x_role_is_not_read_the_seat_on_record_is(monkeypatch):
     assert (role["id"], role["title"]) == ("head-of-sales", "Head of Sales")
 
 
+@pytest.mark.parametrize("xrole, declared", [
+    ("x-role:\n  role: sales-lead-old\n  status: calibrating\n", True),   # the mapping form
+    ("x-role: sales-lead-old\n", True),                                    # the plain form
+    ("x-role:\n  status: calibrating\n", False),                          # a mapping that names no role
+    ("x-role:\n  role: ''\n", False),
+    ("x-role: true\n", False),                                            # not a role
+    ("x-role: [sales-lead-old]\n", False),
+    ("", False),
+])
+def test_the_card_says_when_the_template_declares_a_role_it_does_not_read(monkeypatch, xrole, declared):
+    """A role named under `x-role` is not read. The card says so in both forms
+    instead of ignoring it without a word; the role is still the seat on record,
+    and the declared text never reaches the card."""
+    import json
+    from client_portal.models import PortalRoleCard
+
+    template = "name: sales-companion\n" + xrole + "x-canon:\n  clone_path: canon\n"
+    rc = _wire(monkeypatch, FakeClient({"template.yaml": template,
+                                        "canon/roles/sales-lead.yaml": ROLE}))
+    card = _card(rc)
+    assert card["template_role_unread"] is declared
+    assert card["role"]["id"] == "sales-lead" and card["role"]["error"] is None
+    assert "sales-lead-old" not in json.dumps(card)
+    assert PortalRoleCard(**card).template_role_unread is declared      # it crosses the wire
+
+
+def test_the_plain_form_shows_a_card_when_nothing_else_would(monkeypatch):
+    """`x-role: sales-lead` with no seat on record and no canon used to render
+    nothing at all: the author's role vanished without a word."""
+    from services import assignment_provider as ap
+    ap.clear_provider()
+    rc = _wire(monkeypatch, FakeClient({"template.yaml": "name: plain\nx-role: sales-lead\n"}))
+    card = _card(rc)
+    assert card["role"] is not None
+    assert (card["role"]["id"], card["role"]["error"]) == (None, "no_seat")
+    assert card["template_role_unread"] is True
+
+
+@pytest.mark.parametrize("xrole", ["x-role: sales-lead-old\n", "x-role:\n  role: sales-lead-old\n"])
+def test_a_client_on_a_portal_link_is_not_told_about_the_template(monkeypatch, xrole):
+    """The line is for a signed-in platform session: a client on a portal link
+    can do nothing about `template.yaml`. The rest of its card is as it was."""
+    template = "name: sales-companion\n" + xrole + "x-canon:\n  clone_path: canon\n"
+    files = {"template.yaml": template, "canon/roles/sales-lead.yaml": ROLE}
+    card = _card(_wire(monkeypatch, FakeClient(files)), is_platform=False)
+    assert card["template_role_unread"] is False
+    assert card["role"]["id"] == "sales-lead" and card["role"]["error"] is None
+
+
+def test_the_plain_form_alone_is_still_no_card_for_a_client(monkeypatch):
+    from services import assignment_provider as ap
+    ap.clear_provider()
+    rc = _wire(monkeypatch, FakeClient({"template.yaml": "name: plain\nx-role: sales-lead\n"}))
+    assert _card(rc, is_platform=False) == {"agent_name": AGENT, "role": None}
+    # The mapping form alone always showed a client a card; it still does, without the line.
+    rc = _wire(monkeypatch, FakeClient({"template.yaml": "name: m\nx-role:\n  role: sales-lead\n"}))
+    card = _card(rc, is_platform=False)
+    assert card["role"]["error"] == "no_seat" and card["template_role_unread"] is False
+
+
+@pytest.mark.parametrize("xrole", ["x-role: true\n", "x-role: 7\n", "x-role: ''\n", "x-role: []\n"])
+def test_an_x_role_that_names_no_role_is_still_no_card(monkeypatch, xrole):
+    from services import assignment_provider as ap
+    ap.clear_provider()
+    rc = _wire(monkeypatch, FakeClient({"template.yaml": "name: plain\n" + xrole}))
+    assert _card(rc) == {"agent_name": AGENT, "role": None}
+
+
 def test_each_viewer_sees_the_seat_the_agent_serves_for_them(monkeypatch):
     """ent#814: a shared companion serves Maya in the CFO seat and Leo in his."""
     seats = {EMAIL: {"role_id": "cfo", "source": "person"}}

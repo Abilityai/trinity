@@ -74,6 +74,9 @@ def world(monkeypatch):
     monkeypatch.setattr(db, "get_connector_config", lambda _a: w.connector)
     monkeypatch.setattr(db, "can_user_access_agent", lambda *_a: w.access)
     monkeypatch.setattr(db, "validate_mcp_api_key", lambda t, *a, **k: w.key_reads.append(t))
+    from client_portal import db as portal_db
+    w.blocked = set()
+    monkeypatch.setattr(portal_db, "is_client_blocked", lambda email: email in w.blocked)
     db.set_setting("terms_required", "false")
     w.db, w.gate, w.module = db, gate, Module()
     gate.register_provider(w.module)
@@ -235,7 +238,8 @@ def test_a_permission_the_core_does_not_know_opens_nothing(world, permissions):
 def test_a_connector_that_is_off_reads_like_no_such_agent(world, change):
     change(world)
     answer = world.call("GET", f"/api/agents/{AGENT}/connector/playbooks")
-    assert (answer.status_code, answer.json()) == (404, {"detail": "Agent not found"})
+    assert (answer.status_code, answer.json()) == (
+        404, {"detail": {"code": "sign_in_no_access", "message": "Agent not found"}})
 
 
 def test_the_workspace_only_refusal_is_skipped_for_this_scope_only(world, monkeypatch):
