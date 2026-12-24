@@ -276,6 +276,19 @@ const CANCEL_STATES = new Set(['active', 'past_due'])
 // Refusals a new code or another press cannot fix: the panel offers neither.
 const BY_CODE_DEAD_ENDS = new Set(['register_first', 'unknown_instance', 'workspace_only', 'subscription_key_refused', 'subscription_admin_only'])
 const deadEnd = (error) => BY_CODE_DEAD_ENDS.has(detail(error)?.code)
+// ent#1698: manage and cancel share the subscribing gate and its refusals; these
+// say what was refused there (the plan), not subscribing.
+const PLAN_REFUSALS = Object.freeze({
+  register_first: 'This instance is not registered yet. Its admin needs to register it before the plan can be changed or cancelled.',
+  too_many_requests: 'Too many tries for now. Wait a minute, then try again.',
+})
+const planWords = (error, fallback) => {
+  const d = detail(error)
+  if (d?.code === 'subscription_admin_only' && d.admin) {
+    return `Only this instance's admin (${d.admin}) can change or cancel the plan. Ask them to sign in.`
+  }
+  return PLAN_REFUSALS[d?.code] || byCodeWords(error, fallback)
+}
 const TERMS_UNREAD = "The subscription terms couldn't be loaded. Try again in a moment."
 const byCodeWords = (error, fallback) => {
   const d = detail(error)
@@ -2162,7 +2175,11 @@ export const useAssistantStore = defineStore('assistant', {
       this.account = { ...closedAccount(), step: 'plan', confirming: false, manageUrl: '', done: '' }
     },
 
-    /** ent#1698: the card and invoices page, in a new tab; a blocked pop-up leaves the address as a link. */
+    /**
+     * ent#1698: the card and invoices page, in a new tab; a blocked pop-up leaves the address as a link.
+     * Opened without the noopener feature, because with it the browser answers null even when the tab
+     * opened; the new tab's opener is cut here instead.
+     */
     async managePlan() {
       this.account = { ...this.account, busy: true, error: '', manageUrl: '' }
       try {
@@ -2172,9 +2189,14 @@ export const useAssistantStore = defineStore('assistant', {
           this.account.error = "The card and invoices page couldn't be opened. Try again in a moment."
           return
         }
-        if (!window.open(url, '_blank', 'noopener')) this.account.manageUrl = url
+        const tab = window.open(url, '_blank')
+        if (tab) {
+          try { tab.opener = null } catch { /* the tab is already elsewhere */ }
+        } else {
+          this.account.manageUrl = url
+        }
       } catch (error) {
-        this.account.error = byCodeWords(error, "The card and invoices page couldn't be opened. Try again in a moment.")
+        this.account.error = planWords(error, "The card and invoices page couldn't be opened. Try again in a moment.")
       } finally {
         this.account.busy = false
       }
@@ -2191,10 +2213,10 @@ export const useAssistantStore = defineStore('assistant', {
         const { data } = await api.post(`${BASE}/subscription/cancel`)
         const { email, text, cancel_at: _at, gold_minimum: _gold, ...me } = data || {}
         if (me.subscription !== undefined) this.status = { ...this.status, ...me }
-        this.account = { ...this.account, confirming: false, done: typeof text === 'string' ? text : 'Cancelled.' }
+        this.account = { ...this.account, confirming: false, done: (typeof text === 'string' && text) || 'Cancelled.' }
         await this.loadStatus()
       } catch (error) {
-        this.account.error = byCodeWords(error, "Couldn't cancel the plan. Try again.")
+        this.account.error = planWords(error, "Couldn't cancel the plan. Try again.")
       } finally {
         this.account.busy = false
       }

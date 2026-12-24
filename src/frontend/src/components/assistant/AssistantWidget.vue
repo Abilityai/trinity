@@ -150,6 +150,14 @@
             @click="store.openPlan()"
           >{{ store.planName }}</button>
           <span v-else-if="store.subscribed" class="px-1.5 py-0.5 text-[10px] font-bold leading-none rounded bg-white/20 uppercase" data-testid="assistant-plan-badge">{{ store.planName }}</span>
+          <!-- ent#1698: no paid plan yet (a payment going through) or one that has ended: the section is still reachable -->
+          <button
+            v-else-if="store.planSection"
+            type="button"
+            class="px-1.5 py-0.5 text-[10px] font-bold leading-none rounded bg-white/20 hover:bg-white/30 uppercase focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
+            data-testid="assistant-plan-open"
+            @click="store.openPlan()"
+          >Your plan</button>
         </p>
         <!-- ent#1697: in credits, the line opens into what they were spent on -->
         <button
@@ -582,7 +590,8 @@
           <div class="flex items-center justify-between gap-2">
             <p v-if="store.account.step === 'plan'" class="font-medium text-gray-900 dark:text-gray-100">Your plan</p>
             <p v-else class="font-medium text-gray-900 dark:text-gray-100">Subscribe to {{ store.offeredPlanName }}</p>
-            <BaseButton variant="ghost" size="sm" :disabled="store.account.busy" @click="store.closeAccount()">Cancel</BaseButton>
+            <!-- ent#1698: "Close" on the plan step, so it is not read as "Cancel plan" beside it -->
+            <BaseButton variant="ghost" size="sm" :disabled="store.account.busy" data-testid="assistant-account-close" @click="store.closeAccount()">{{ store.account.step === 'plan' ? 'Close' : 'Cancel' }}</BaseButton>
           </div>
 
           <!-- ent#1698: the plan section. Trinity's notice and cancel words are shown exactly as sent. -->
