@@ -40,6 +40,10 @@ who accepted what.
 - `stores/clientPortal.js` — `loadTerms()` / `acceptTerms(version)` on `portalHttp` with the portal bearer; `fetchRoster()` records the refusal as `termsRefusal` (#1082); `verifyCode()` sends `client: 'web'`, which is what makes the portal session a visit the gate asks
 - `stores/auth.js` — `loginWithCredentials` / `verifyEmailCode` / the hand-off send `client: 'web'` (`SPA_CLIENT`), which is what makes the session a visit the gate asks
 
+### Optional notice under the terms (trinity-enterprise#1872)
+
+On an instance with the optional module, `TermsAcceptance.vue` also reads a per-person notice through the `productAnalytics` store (`GET /api/enterprise/assistant/analytics/notice`, a `@terms_route` so it answers before acceptance). Only when one is served is it shown under the instance's own terms, as plain text exactly as served. After `POST /api/terms/accept` succeeds, the notice that was shown is recorded (`POST …/analytics/notice {variant, version, sha256}`); its failure never keeps the person on the page. Without the module, with none served, or on any fault, nothing is shown or sent. Test: `src/frontend/tests/unit/termsNotice.mount.spec.js`.
+
 ## Backend Layer
 
 ### Endpoints
