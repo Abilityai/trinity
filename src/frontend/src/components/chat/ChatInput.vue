@@ -1,5 +1,5 @@
 <template>
-  <div
+  <div data-analytics-block
     class="relative bg-gray-50 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-xl shadow-lg p-3"
     @dragover.prevent="dragOver = true"
     @dragleave="dragOver = false"

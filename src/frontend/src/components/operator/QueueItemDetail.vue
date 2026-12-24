@@ -1,5 +1,5 @@
 <template>
-  <div class="h-full flex flex-col">
+  <div data-analytics-block class="h-full flex flex-col">
     <!-- Empty state -->
     <div v-if="!item" class="flex-1 flex items-center justify-center text-gray-400 dark:text-gray-400">
       <div class="text-center">
@@ -111,7 +111,7 @@
             <p class="text-sm font-medium text-status-success-800 dark:text-status-success-300" data-testid="detail-response">{{ decisionLabel(item.response) }}</p>
             <p v-if="item.response_text" class="text-sm text-status-success-700 dark:text-status-success-400">{{ item.response_text }}</p>
             <p class="text-xs text-status-success-600 dark:text-status-success-500">
-              by {{ item.responded_by_email }} &middot; {{ formatDate(item.responded_at) }}
+              by {{ item.responded_by_email }}<template v-if="item.answered_through"> via {{ item.answered_through }}</template> &middot; {{ formatDate(item.responded_at) }}
             </p>
           </template>
         </div>
