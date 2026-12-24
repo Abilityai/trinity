@@ -733,9 +733,20 @@
             <BaseButton size="sm" :loading="store.account.busy" loading-label="Starting…" data-testid="assistant-subscribe" @click="store.subscribe(route)">Start {{ store.offeredPlanName }}</BaseButton>
           </div>
 
-          <p v-else class="text-gray-900 dark:text-gray-100">
-            Finish paying in the tab that opened, then come back here.
-          </p>
+          <!-- ent#1698: the payment tab is open; coming back to this tab reads the status again -->
+          <div v-else-if="store.account.step === 'checkout'" class="space-y-3" aria-live="polite" data-testid="assistant-checkout">
+            <p v-if="store.paymentFailedText" class="text-gray-900 dark:text-gray-100" data-testid="assistant-payment-notice">{{ store.paymentFailedText }}</p>
+            <template v-if="store.account.waitingOn">
+              <p class="text-gray-900 dark:text-gray-100" data-testid="assistant-checkout-waiting">Your plan hasn't started yet. If you finished paying, it can take a minute — this checks again when you come back to this tab.</p>
+              <div class="flex flex-wrap gap-2">
+                <BaseButton size="sm" :loading="store.account.checking" loading-label="Checking…" data-testid="assistant-checkout-check" @click="store.checkoutReturned(route)">Check again</BaseButton>
+                <BaseButton v-if="store.account.checkout" size="sm" variant="secondary" data-testid="assistant-checkout-reopen" @click="store.reopenCheckout()">Open the payment page again</BaseButton>
+              </div>
+            </template>
+            <p v-else class="text-gray-900 dark:text-gray-100">
+              Finish paying in the tab that opened, then come back here.
+            </p>
+          </div>
         </div>
 
         <!-- Composer -->
@@ -1252,6 +1263,12 @@ function answer(messageId, cardId, confirm) {
 }
 
 let stopKeeping = null
+// ent#1698: this tab is in front again; the store reads the status only while a payment is open, once at a time.
+function onTabBack() {
+  if (document.visibilityState === 'hidden') return
+  store.checkoutReturned(route)
+}
+
 onMounted(() => {
   if (!store.status) store.loadStatus()
   setup.fetchChecklist()
@@ -1264,6 +1281,8 @@ onMounted(() => {
   setWidth(savedWidth || DEFAULT_W)
   window.addEventListener('resize', onWindowResize)
   window.addEventListener('keydown', onKey)
+  window.addEventListener('focus', onTabBack)                 // ent#1698: back from the payment tab
+  document.addEventListener('visibilitychange', onTabBack)
   wideQuery = typeof window.matchMedia === 'function' ? window.matchMedia(WIDE) : null
   wide.value = Boolean(wideQuery?.matches)
   wideQuery?.addEventListener?.('change', onWide)
@@ -1292,6 +1311,8 @@ onBeforeUnmount(() => {
   wideQuery?.removeEventListener?.('change', onWide)
   window.removeEventListener('resize', onWindowResize)
   window.removeEventListener('keydown', onKey)
+  window.removeEventListener('focus', onTabBack)
+  document.removeEventListener('visibilitychange', onTabBack)
   store.setOpen(false)
   store.stopSettling()
   store.stopHeld()       // ent#1463: a held message's retry dies with the panel

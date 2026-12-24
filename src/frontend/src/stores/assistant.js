@@ -260,6 +260,11 @@ const BY_CODE_REFUSALS = Object.freeze({
   email_limit: TOO_MANY_CODES,
   email_off: "Trinity can't send email right now, so no code was sent. Try again later.",
   email_failed: "The code couldn't be sent. Try again in a moment.",
+  // trinity-enterprise#1698: starting a paid subscription.
+  already_on_plan: 'This instance is already on a plan, so there is nothing to start.',
+  invalid_gold_support: "Trinity couldn't read that request, so the subscription didn't start. Try again; if it happens again, contact Trinity support.",
+  payment_provider_unavailable: "The payment page couldn't be reached just now, so nothing was started. Try again in a moment.",
+  start_in_progress: 'A subscription for this instance is already being started. Finish paying in the tab that opened, or try again in a minute.',
 })
 // Refusals a new code or another press cannot fix: the panel offers neither.
 const BY_CODE_DEAD_ENDS = new Set(['register_first', 'unknown_instance', 'workspace_only', 'subscription_key_refused', 'subscription_admin_only'])
@@ -455,6 +460,11 @@ export const useAssistantStore = defineStore('assistant', {
     // ent#1876: and only to a plan the status names; with none named nothing is offered
     // (there is no plan picker here).
     subscribing: (state) => state.status?.subscribing === true && Boolean(planName(state.status?.plan_offered)),
+    /** ent#1698: the latest payment notice when it says a payment failed: its words, exactly as Trinity sent them; else ''. */
+    paymentFailedText: (state) => {
+      const notice = state.status?.subscription?.notice
+      return notice?.kind === 'payment_failed' && typeof notice.text === 'string' ? notice.text : ''
+    },
     // False only when the account is known and the terms it accepted are not the
     // current version. No current version to compare with: let Trinity decide.
     termsCurrent: (state) => {
@@ -2176,7 +2186,7 @@ export const useAssistantStore = defineStore('assistant', {
           await this.loadStatus()
           if (this.status?.email && !this.termsCurrent) return await this.openSignIn()
         }
-        this.account.error = words(error, "Couldn't start the subscription. Try again.")
+        this.account.error = byCodeWords(error, "Couldn't start the subscription. Try again.")
       } finally {
         this.account.busy = false
       }
@@ -2189,14 +2199,49 @@ export const useAssistantStore = defineStore('assistant', {
       // replace the full one this instance holds, so only a plain address is kept.
       const offered = this.offeredPlanName
       const { email, ...rest } = data || {}
+      // ent#1698: with a payment page open the plan starts only once paid, so the
+      // start answer's plan is never taken as the instance's.
+      if (webLink(data?.checkout_url)) delete rest.plan
       this.status = { ...this.status, ...rest }
       if (typeof email === 'string' && email.includes('@') && !email.includes('•')) this.status.email = email
+      // ent#1698: a start answer never makes the instance subscribed while a
+      // payment is open: its plan is the unchanged one, and the plan starts only
+      // when a status read after the payment names it (checkoutReturned).
       const checkout = webLink(data?.checkout_url)
       if (checkout) {
         window.open(checkout, '_blank', 'noopener')
-        this.account.step = 'checkout'
+        this.account = { ...this.account, step: 'checkout', checkout, checking: false, waitingOn: false }
         return
       }
+      await this.afterSubscribed(route, offered)
+    },
+
+    /**
+     * ent#1698: the person came back from the payment tab. Read the status once
+     * (a focus and a visibility change together are one read); on a plan, the
+     * subscription is done; otherwise say plainly that it has not started yet.
+     */
+    async checkoutReturned(route) {
+      if (this.account.step !== 'checkout' || this.account.checking) return
+      const offered = this.offeredPlanName
+      this.account = { ...this.account, checking: true }
+      try {
+        await this.loadStatus()
+      } finally {
+        this.account = { ...this.account, checking: false }
+      }
+      if (this.account.step !== 'checkout') return
+      if (this.subscribed) return await this.afterSubscribed(route, offered)
+      this.account = { ...this.account, waitingOn: true }
+    },
+
+    /** ent#1698: open the payment page kept from the start again. */
+    reopenCheckout() {
+      if (this.account.checkout) window.open(this.account.checkout, '_blank', 'noopener')
+    },
+
+    /** The subscription is on: close the account step and answer what was held. */
+    async afterSubscribed(route, offered) {
       this.account = closedAccount()
       this.limit = null
       // What they asked when the allowance ran out was never answered: answer
