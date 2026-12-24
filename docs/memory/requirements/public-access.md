@@ -111,7 +111,7 @@
   - `channel_rate_limit_max` — Messages per window (default: 30)
   - `channel_rate_limit_window` — Window in seconds (default: 60)
   - `channel_timeout_seconds` — no reader since #221 (channel executions use the agent's own timeout); setting it has no effect
-  - `channel_allowed_tools` — Comma-separated tool list (default: WebSearch,WebFetch). Applied only while `allowed_tools_enforcement` is `on` (default `off`, trinity-enterprise#1396); the router adds `Read` for a non-image file and `mcp__trinity__send_voice_reply` when voice replies are on for the channel
+  - `channel_allowed_tools` — Comma-separated tool list (default: WebSearch,WebFetch). Sent only for a visitor, a sender matched to no account (a matched owner, admin, seated or shared person carries none; their role decides), and applied only while `allowed_tools_enforcement` is `on` (default `off` until Slack can recognise a person, trinity-enterprise#1396, trinity-enterprise#1688); the router adds `Read` for a non-image file and `mcp__trinity__send_voice_reply` when voice replies are on for the channel
 - **API Endpoints (new in 2026-03-26)**:
   - `GET /api/settings/slack/status` — Transport connection state + workspace info
   - `POST /api/settings/slack/connect` — Save app token + start Socket Mode
@@ -158,7 +158,7 @@
   - Albums arrive as one turn (ent#934): items sharing a `media_group_id` are buffered in Redis (cross-worker) and merged — every file in `message_id` order, the caption from whichever item had it, one media-context line; flush 1.5 s after the last item or at 10 items; trigger rules decided once on the merged message; a mention in a caption counts as a mention. A restart inside the window delivers albums under 60 s old and drops older ones with a WARN
   - Webhook mode (production) — returns 200 immediately, processes async
   - Webhook reconciliation on backend startup (re-registers all active bots)
-  - Bot commands: `/start`, `/help`, `/reset` (clear conversation)
+  - Bot commands: `/start`, `/help`, `/reset` (clear conversation), `/login`, `/logout`, `/whoami`, and `/approvals`, `/answer` (§15.1c-1)
   - Message splitting at 4096 char limit (paragraph boundaries)
   - Telegram API 429 retry with `retry_after` backoff
   - No new Python dependencies (httpx only)
@@ -185,6 +185,18 @@
 - **Future Phases**:
   - Phase 2: Voice transcription (Whisper API), notification forwarding
   - Phase 3: Inline keyboards for approve/reject, deep links with start parameters
+
+### 15.1c-1 Answering an Approval from a Private Telegram Chat (abilityai/trinity-enterprise#1631)
+- **Status**: ✅ Complete (2026-12-23)
+- **Requirement ID**: TGRAM-APPROVE
+- **Description**: A person who holds the deciding seat on an agent answers the agent's own approval from their private chat with the agent's bot.
+- **Rule**: the answer is recorded only when all of these hold at the moment of the answer: a private chat; an address proved with `/login` less than 30 days ago that matches a live account with access to the agent; a pending approval the agent itself raised, on this bot's agent, put to that person; the person fills the role it was put to now (`primary`, `approver` or `role:<id>`); the code belongs to this sender and to the approval's exact text. The door trusts the person who holds the bot's credentials as it trusts the agent's owner, so it answers only an agent's own approvals and never a gate.
+- **Commands**: `/approvals` sends up to five approvals, oldest first, one message each: title, question, proposed action, numbered options, deadline and a code. `/answer <code> <number> [note]` records one. Both are handled by the platform and never reach the agent; what a person writes to the agent in words is never an answer. The platform prompt tells the agent not to act on such words while the approval waits; that is guidance to the model, not a hold. An approval that a message cannot show whole and exactly has no code and says to open it in the Workspace. The agent's words stand in quotes, each part of the proposed action under its own numbered label. A command sent as a file's caption is refused, and an untagged one in a group is dropped: neither reaches the agent.
+- **Record**: the person (account and email) and the door (`operator_queue.answered_via`, written for every door). People read "via Telegram" on the card in Operations and in the Workspace; a machine key does not read it. The person also gets an email with the title and the chosen option; a failed send never undoes the answer.
+- **Refusals**: each names what to do next and writes nothing. A check the platform could not make says "try again", never "nothing waits". At most 20 commands per sender in 10 minutes, wrong codes included.
+- **Without seats in use nobody decides here**: an owner who only stands in for an unfilled seat answers in the Workspace.
+- **Stated limits**: Telegram private chats only (not Slack, WhatsApp or groups); the 30-day verification; no message in Telegram when an approval starts to wait; the result of the approved action is not posted to the chat; questions, credential asks and gate decisions are answered in the Workspace.
+- **Flow**: `docs/memory/feature-flows/telegram-integration.md` → Answering an Approval
 
 ### 15.1e Telegram Group Chat Support (TGRAM-GROUP)
 - **Status**: ✅ Complete (2026-04-11)

@@ -1677,6 +1677,10 @@ operator_queue = Table(
     # other row (readers fall back to `created_at` and a count of 1).
     Column("first_raised_at", Text),     # ISO-Z: the first raise in the chain
     Column("raise_count", Integer),      # how many times it was raised (>= 2 when set)
+    # abilityai/trinity-enterprise#1631: the door an answer came through, as the
+    # answering door names itself (`ask_service.Actor.via`). NULL: not answered,
+    # or answered before the column. Read back only as a label.
+    Column("answered_via", Text),
     Index(
         "uq_operator_queue_pending_subject",
         "agent_name", "subject",
