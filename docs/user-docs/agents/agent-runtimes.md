@@ -92,6 +92,15 @@ A chat turn resumes only the conversation it belongs to, never the newest sessio
 
 - **Claude Code chat:** a turn that ends with an error is recorded as **failed**, even when it produced some text first. The one exception is when the session transcript on disk proves the turn finished. The answer is then kept and marked as recovered.
 - **Codex:** a failure counts as a rate limit only when the error says so ("rate limit", "quota", "too many requests") or reports an HTTP `429` status. A bare `429` inside a timestamp, port or process id is not misread as a rate limit.
+- **OpenCode, when the agent starts:** each time an OpenCode agent's container starts, it runs one short test turn about a minute and a half later, with its own workspace, settings, MCP servers and guardrails (the test turn calls no tool). The test turn's model is a stand-in inside the container, so it calls no model provider and costs nothing; on an agent that runs on the models the platform provides, the test turn runs on that same model setup with the stand-in in its place. It is one sample at start: a pass does not rule out a problem that comes and goes or that appears later, and the test does not reach the agent's own model provider. When the test turn does not complete, the agent's health is **unhealthy** with one of these reasons:
+
+  | Reason | Meaning |
+  |---|---|
+  | Runtime start check: a test turn produced no output | OpenCode wrote nothing for as long as a real turn on this agent may stay silent before it is given up (`OPENCODE_STALL_TIMEOUT_SEC`, 5 minutes by default). |
+  | Runtime start check: a test turn did not complete | OpenCode ran and stopped with an error. The agent's log has OpenCode's own message just above the `[OpenCode] start check` line (for example, no space left for OpenCode's state). |
+  | Runtime start check: every turn is refused before it starts | The agent's own OpenCode settings or provider settings refuse every turn. A turn's error names the setting to change. |
+
+  Anyone who can see the agent sees **Unhealthy** on its Overview, and can read the reason with `GET /api/monitoring/agents/{name}` (MCP `get_agent_health`). Admins also see it on the Health tab of the Operations page (admin only) and in the health status-change alert. A health check reads it, so with [monitoring](../operations/monitoring.md) off it appears when a check runs (**Check All**, or a row's health check button, on the Health tab). The agent's own `/health` reports it as `runtime_start_check`. Fix the cause, then restart the agent: the test runs again at each start. The test does not use the agent's own model provider, so a missing or wrong provider key is not caught here; a turn on that provider names it.
 
 ### OpenCode agents
 

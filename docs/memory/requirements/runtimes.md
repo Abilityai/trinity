@@ -701,6 +701,66 @@ turn and every other runtime) — without that field an affected host is recorde
 as a plain success and looks merely slow-but-fine in the execution ledger. The
 empty-stdout-is-failure rule is deliberately **not** loosened to compensate.
 
+**FR-8g — one sample at container start of whether a turn runs
+(trinity-enterprise#1387).** A container whose OpenCode could not run a turn
+used to read healthy until a turn failed. After an OpenCode agent's server
+starts, it runs one turn through the runtime's task entry point
+(`execute_headless`, with no execution id, so it is no platform turn: the
+agent's workspace, its OpenCode state folder, its settings, MCP servers,
+guardrails and read-only mode, platform instructions through the sealed
+descriptor and an Execution Context block, the pinned binary), with the model
+calls sent to a stand-in the check serves on `127.0.0.1` inside the container
+for the length of the check, behind a key chosen for it. On an agent with its
+own provider the turn runs on a stand-in provider; on an agent on a managed
+model source (the platform's gateway models) it runs where every turn of that
+agent runs, on the managed provider at the agent's own level, with the stand-in
+in place of the source. No model provider or source is called and nothing is
+spent. The turn passes only when the
+random word the stand-in chose comes back. The turn may stay silent exactly as
+long as a real turn on this agent may (`OPENCODE_STALL_TIMEOUT_SEC`, 300 s by
+default, never more than the agent's turn timeout), so a container whose turns
+are slow to start but within that window reads `ok`; a healthy turn takes
+2-4 s on the pinned binary. The turn starts once the boot grace of the periodic
+orphan sweep has passed (`TRINITY_ORPHAN_SWEEP_STARTUP_DELAY`, 90 s): a turn's
+cleanup sweeps the container for processes no turn owns, and `startup.sh` may
+still be running boot steps when the server comes up. `/health` reports
+`runtime_start_check` on OpenCode only: `checking` (from the start until a
+result exists), `not_run` (no check ran: the binary is missing, which
+`runtime_available` already reports), `ok`, `stalled` (no output within that
+window, or the turn did not end within the check's time), `failed` (OpenCode
+ran and the turn did not complete), `refused` (the turn was refused before
+OpenCode started: the agent's own OpenCode or provider settings, or
+instructions that could not be sealed). The backend marks the last three
+**unhealthy**, each with one fixed reason: "Runtime start check: a test turn
+produced no output", "... a test turn did not complete", "... every turn is
+refused before it starts". The result holds until the container starts again;
+the log line `[OpenCode] start check: …` follows OpenCode's own output.
+
+What one sample shows, and what it does not. It shows that, at that moment,
+the local part of OpenCode's silent window (config load, state folder and
+session database, workspace walk, MCP connections, provider package load,
+instructions) completed with this binary, settings, workspace and state folder.
+It is one sample, taken on the state folder `startup.sh` has just cleared, so
+the first real turn is no longer the cold one. A stall that comes and goes is
+caught only as often as it happens: on the FR-8a host (13 stalls in 15 runs) one
+sample reads `stalled` about 87 % of the time; on a host that stalls one turn in
+ten, about 10 %. A pass does not rule out an intermittent stall, and a reading
+does not change when the state changes later (a state folder that fills after
+the start). Not exercised by the check's turn: the agent's own provider or managed
+source (for a provider, its package; for both, the address, key, network path
+and the time to first token), session resume, the owner-tier turn scope (the
+check is no platform turn, so there is no person to ask about), the stall
+retries (the check's time leaves no room for one), the chat
+lock and its single worker, any tool call (so no MCP tool, shell or guardrail
+hook runs), image attachments and a `/name` command turn. Measured on the
+pinned 1.18.32 binary in agent containers: `ok` in 2.2 s and a real turn
+completed; a container whose OpenCode blocks before its first step read
+`stalled` once the window passed, and a real turn there ended as a 504 with no
+output; a container whose OpenCode starts late, after about 100 s, read `ok`;
+a state folder with no free space read `failed` (`database or disk is full`);
+an agent whose `.env` declares a provider with no address read `refused`.
+Tests: `tests/unit/test_ent1387_opencode_start_check.py`.
+
 **Two follow-ups from step 1, closed here.**
 
 *The `--` separator is real and is now used.* `opencode run`'s `message` is a
