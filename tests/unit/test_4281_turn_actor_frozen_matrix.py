@@ -105,7 +105,7 @@ MATRIX = [
     ("trigger/__manual__-visitor", _run(sid="__manual__", trigger="slack"), ("share", "visitor", None),
      VS, None),
     *[(f"visitor/{t}", _run(trigger=t), ("share", "visitor", None), VS, None)
-      for t in ("slack", "telegram", "whatsapp", "public", "mcp", "paid", "a2a")],
+      for t in ("slack", "telegram", "whatsapp", "public", "mcp", "paid", "a2a", "skill_run")],
     ("visitor/upper-case-door-label", _run(trigger="PUBLIC"), ("share", "visitor", None), VS, None),
     # -- no user, no schedule, no visitor's door: nobody behind it -----------------------
     *[(f"nobody/{t}", _run(trigger=t), NOBODY_ROW, False, None)

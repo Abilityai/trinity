@@ -280,10 +280,13 @@ async def chat_with_agent(
     # and the dispatch payload cannot disagree about the value.
     # Abilityai/lilu#652: runtime-aware — an OpenCode agent takes `provider/model`.
     try:
+        _runtime = get_agent_runtime(name)
         request.model = model_source_provider.validate_dispatch(
-            name, request.model, get_agent_runtime(name),
+            name, request.model, _runtime,
             owner_tier=lambda: _owner_tier_person(current_user, name),
         )
+        # abilityai/trinity-enterprise#1893: the container still carries the source.
+        await model_source_provider.check_turn(name, _runtime)
     except InvalidModelError as e:
         raise HTTPException(status_code=422, detail=str(e))
 
@@ -544,10 +547,13 @@ async def execute_parallel_task(
     # the timeout below.
     # Abilityai/lilu#652: runtime-aware — an OpenCode agent takes `provider/model`.
     try:
+        _runtime = get_agent_runtime(name)
         request.model = model_source_provider.validate_dispatch(
-            name, request.model, get_agent_runtime(name),
+            name, request.model, _runtime,
             owner_tier=lambda: _owner_tier_person(current_user, name),
         )
+        # abilityai/trinity-enterprise#1893: the container still carries the source.
+        await model_source_provider.check_turn(name, _runtime)
     except InvalidModelError as e:
         raise HTTPException(status_code=422, detail=str(e))
 
