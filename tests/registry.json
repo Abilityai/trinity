@@ -3272,6 +3272,19 @@
       "description": "Unit tests for Telegram bot token encryption in db/telegram_channels.py (#664): round-trip via TelegramChannelOperations.create_binding + get_decrypted_bot_token, raw DB value is AES-256-GCM JSON envelope, get_binding_by_agent returns the encrypted blob (plaintext only via accessor), corrupt envelope returns None with ERROR log, wrong-key envelope returns None, re-encryption on update produces a fresh nonce (and token rotation reflects the new plaintext), encrypt raises on missing CREDENTIAL_ENCRYPTION_KEY, decrypt swallows missing-key error and returns None. No plaintext fallback path — Telegram never shipped plaintext."
     },
     {
+      "file": "unit/test_ent1631_channel_approval.py",
+      "feature": "trinity-enterprise#1631",
+      "added": "2026-12-23",
+      "categories": [
+        "backend",
+        "unit",
+        "security",
+        "channels",
+        "database"
+      ],
+      "description": "abilityai/trinity-enterprise#1631: a seated person answers an agent's own approval from a verified private Telegram chat with /approvals and /answer. Through the real webhook, adapter, ask sink and queue: the person and the door are recorded, the agent is woken once and never sees the command; refused with nothing written for a group, a forwarded message, an old chat link, no account, no access, no seat (or no seat provider), a gate decision, an ended ask, a code made for another sender or another text, and the 21st command in 10 minutes. A lookup that fails says try again, never nothing waits. The code's secret is the backend's own: its readers are pinned and no agent environment carries it."
+    },
+    {
       "file": "unit/test_whatsapp_token_encryption.py",
       "feature": "Issue #664",
       "added": "2026-05-17",
@@ -7003,6 +7016,29 @@
         "unit"
       ],
       "description": "trinity-enterprise#752: which names a call loads — generous resolution is a superset of #751's _FINGERPRINT_SCRIPT (every key it resolves is sent whichever name the skill is invoked by), YAML-faithful front matter (BOM, quotes, comments, beyond 4 KiB), the skills: forms of a subagent definition, subagent lookup by front-matter name."
+    },
+    {
+      "file": "unit/test_skill_gate_name_reading.py",
+      "feature": "ent#752",
+      "added": "2026-12-23",
+      "categories": [
+        "agent",
+        "backend",
+        "security",
+        "unit"
+      ],
+      "description": "trinity-enterprise#752: the hook and the platform read a skill name as the CLI does — one trimmed set compared with both copies, the hook's question for skills, subagents and preloads, and the real check route for the gate and the peer rule (a name the hook did not look up is could not tell)."
+    },
+    {
+      "file": "unit/test_skill_gate_front_matter.py",
+      "feature": "ent#752",
+      "added": "2026-12-23",
+      "categories": [
+        "agent",
+        "security",
+        "unit"
+      ],
+      "description": "trinity-enterprise#752: the hook reads a listed form of front matter as the CLI does or reports it unresolved — the forms a subagent is called by, the skills: forms, block delimiters, a skill's own name, an unreadable definition beside a match, and the log entry naming the file."
     },
     {
       "file": "unit/test_ent752_check_endpoint.py",
@@ -12609,6 +12645,18 @@
       "description": "Whose conversation a `/chat` turn continues, through the real route handler, admission, row setup, payload and finalizer on a real database, against a stand-in agent that keeps conversations by id: a shared person cannot read the owner's turn and the owner's next turn does not continue theirs; the owner's path sends no new field; a person continues their own conversation and two people who are not the owner do not read each other; a turn an agent hands over for someone other than the owner is fresh on each call and stores nothing, also from another owner's agent on a cron run; the pull pilot no longer resumes the key owner's conversation for such a turn; an unreadable row is fresh; the owner's clear ends a person's conversation; an id that also sits on another person's row is never sent (an old Gemini CLI image); and `/task` with a resume id is refused unless every row that carries the id is the caller's."
     },
     {
+      "file": "unit/test_ent1849_old_image_fresh_turn.py",
+      "feature": "abilityai/trinity-enterprise#1849",
+      "added": "2026-12-22",
+      "categories": [
+        "backend",
+        "unit",
+        "security",
+        "chat"
+      ],
+      "description": "abilityai/trinity-enterprise#1849: a chat turn outside the agent's own conversation is never sent to an agent whose image would run it inside. Real route, payload, dispatch loop and finalizer against a stand-in agent that publishes the schema of its image and keeps conversations as it does: fresh as a task on Gemini CLI and Codex from 1.0, refused on 0.9 and when the agent cannot be read, the reason through a connector key, cancel, time left on a re-issue, a kept id forgotten. The owner's own turn is unchanged and unchecked. Pins the two fields the real agent server publishes and its set of runtimes."
+    },
+    {
       "file": "unit/test_ent1837_agent_conversation.py",
       "feature": "abilityai/trinity-enterprise#1837",
       "added": "2026-12-19",
@@ -12911,6 +12959,17 @@
         "security"
       ],
       "description": "A connector key's turn is a visitor's, whoever minted the key. On a real database, with the principal built by the real get_current_user from a real minted connector key (minted by the agent's owner and by an admin), through the real /chat admission and row setup: the row carries no person (source_user_id and source_user_email empty), the trigger mcp with or without X-Via-MCP, and the key's id and name, which is all the long-run result read decides by; turn_actor rates it share/visitor; the real turn-tier route answers the shell exactly as visitor_shell is set; the agent's key acting in that turn is refused POST /schedules with standing_work_refused (switch on and off) and, without the header while it runs, with standing_work_turn_running; the agent's prompt and the skill gate's requester text name the key and no user; a held gated request freezes no person and mcp; Claude's shared auto-memory is off and the turn may not use the agent's shared memory (shared_memory_turn); the turn is isolated (a fresh conversation); the queued capacity item names nobody; the chat_started audit row, and the idempotent_replay row of the same request sent again with its Idempotency-Key, name the key (mcp_client, the key id) and no email. Through the chat route (the connector answer's harness), a refused turn (turn_refused), fresh and replayed, answers a connector key and a person signed in from an app the refusal sentence, with status, headers and keys unchanged; another code (timeout) keeps the failure sentence. The owner's own session, own user-scoped key and own sign-in from an app (a real sign-in token through get_current_user, with a stand-in sign-in module; it is a connector principal by connector_service but not a connector key) are unchanged: the row records them, the trigger follows the header, the turn is rated owner with the shell, is not isolated and uses their own chat session. Gate map, capacity and dispatch stubbed by the ent751 harness; no Docker, no network."
+    },
+    {
+      "file": "unit/test_ent1872_no_vendor_host.py",
+      "feature": "abilityai/trinity-enterprise#1872",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "security",
+        "privacy"
+      ],
+      "description": "The public tree names no analytics vendor host and holds no project key: every tracked file is scanned for a host of the vendor and for something shaped like one of its project keys, and the served Content-Security-Policy, the nginx files that render it, the compose files and .env.example do not name the vendor at all. A tree guard whose consumer is CI itself; the patterns are proven to bite on planted examples, and the vendor's name is spelled in pieces so the file passes its own scan."
     }
   ]
 }
