@@ -28,6 +28,8 @@ Where your instance offers it, an app such as Claude, Claude Code, VS Code or Cu
 
 You then have four tools: list an agent's skills, run a skill, ask, and read the result of a long run. They work on the agents you can already use in Trinity whose connector is on. With one such agent you do not have to name it; with several, say which one.
 
+You get these tools on an agent you own, on one shared with your email address, and on every agent if you are an administrator. Being seated on an agent without a share gives none, as in the web app.
+
 As an owner, open the agent's **Settings → Integrations → MCP Connector**, turn **Connector on** and copy the address under **Share this address**. Nobody gains access by having the address: the agent has to be shared with them. **Off** stops everybody, signed in or with a connector key.
 
 Sign-in needs external MCP access to be on and an `https` address. If the panel shows no **Share this address**, your instance does not offer sign-in; use a key.
