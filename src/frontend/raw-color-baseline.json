@@ -134,7 +134,7 @@
     },
     "src/frontend/src/components/ConnectorChannelPanel.vue": {
       "raw_nongray": 0,
-      "raw_gray": 55,
+      "raw_gray": 39,
       "hardcoded_colors": 3
     },
     "src/frontend/src/components/CreateAgentModal.vue": {
