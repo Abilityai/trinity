@@ -140,7 +140,16 @@
         <p class="flex items-center gap-1.5 text-xl font-bold leading-tight">
           <!-- Held open for the gliding wordmark above on md+; shown as is on a phone. -->
           <span class="md:invisible" data-testid="assistant-title">Trinity</span>
-          <span v-if="store.subscribed" class="px-1.5 py-0.5 text-[10px] font-bold leading-none rounded bg-white/20 uppercase" data-testid="assistant-plan-badge">{{ store.planName }}</span>
+          <!-- ent#1698: with a plan to show, the badge opens the plan section -->
+          <button
+            v-if="store.subscribed && store.planSection"
+            type="button"
+            class="px-1.5 py-0.5 text-[10px] font-bold leading-none rounded bg-white/20 hover:bg-white/30 uppercase focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
+            aria-label="Your plan"
+            data-testid="assistant-plan-badge"
+            @click="store.openPlan()"
+          >{{ store.planName }}</button>
+          <span v-else-if="store.subscribed" class="px-1.5 py-0.5 text-[10px] font-bold leading-none rounded bg-white/20 uppercase" data-testid="assistant-plan-badge">{{ store.planName }}</span>
         </p>
         <!-- ent#1697: in credits, the line opens into what they were spent on -->
         <button
@@ -566,18 +575,46 @@
 
         <!-- Signing in and subscribing -->
         <div
-          v-if="store.account.step && store.subscribing"
+          v-if="(store.account.step === 'plan' && store.planSection) || (store.account.step && store.account.step !== 'plan' && store.subscribing)"
           class="mx-4 mb-2 rounded-lg border border-gray-200 dark:border-gray-700 p-3 space-y-3 text-sm"
           data-testid="assistant-account"
         >
           <div class="flex items-center justify-between gap-2">
-            <p class="font-medium text-gray-900 dark:text-gray-100">Subscribe to {{ store.offeredPlanName }}</p>
+            <p v-if="store.account.step === 'plan'" class="font-medium text-gray-900 dark:text-gray-100">Your plan</p>
+            <p v-else class="font-medium text-gray-900 dark:text-gray-100">Subscribe to {{ store.offeredPlanName }}</p>
             <BaseButton variant="ghost" size="sm" :disabled="store.account.busy" @click="store.closeAccount()">Cancel</BaseButton>
+          </div>
+
+          <!-- ent#1698: the plan section. Trinity's notice and cancel words are shown exactly as sent. -->
+          <div v-if="store.account.step === 'plan'" class="space-y-3" aria-live="polite" data-testid="assistant-plan-section">
+            <p v-if="store.planSection.notice" class="text-gray-900 dark:text-gray-100" data-testid="assistant-plan-notice">{{ store.planSection.notice }}</p>
+            <p class="text-gray-900 dark:text-gray-100" data-testid="assistant-plan-line">{{ store.planSection.line }}</p>
+            <p v-if="store.account.done" class="text-gray-900 dark:text-gray-100" data-testid="assistant-plan-cancelled">{{ store.account.done }}</p>
+            <InlineError v-if="store.account.error" :message="store.account.error" />
+            <a
+              v-if="store.account.manageUrl"
+              :href="store.account.manageUrl"
+              target="_blank"
+              rel="noopener"
+              class="block underline font-medium text-action-primary-700 dark:text-action-primary-300"
+              data-testid="assistant-plan-manage-link"
+            >Open the card and invoices page</a>
+            <div v-if="store.account.confirming" class="space-y-2" data-testid="assistant-plan-confirm">
+              <p class="text-gray-900 dark:text-gray-100">Cancel {{ store.planSection.name }}? It stays on until the end of the period you paid for.</p>
+              <div class="flex flex-wrap gap-2">
+                <BaseButton size="sm" variant="danger" :loading="store.account.busy" loading-label="Cancelling…" data-testid="assistant-plan-cancel-confirm" @click="store.cancelPlan()">Cancel plan</BaseButton>
+                <BaseButton size="sm" variant="secondary" :disabled="store.account.busy" data-testid="assistant-plan-keep" @click="store.askCancelPlan(false)">Keep it</BaseButton>
+              </div>
+            </div>
+            <div v-else-if="store.planSection.manage || store.planSection.cancel" class="flex flex-wrap gap-2">
+              <BaseButton v-if="store.planSection.manage" size="sm" variant="secondary" :loading="store.account.busy" loading-label="Opening…" data-testid="assistant-plan-manage" @click="store.managePlan()">Card and invoices</BaseButton>
+              <BaseButton v-if="store.planSection.cancel" size="sm" variant="ghost" :disabled="store.account.busy" data-testid="assistant-plan-cancel" @click="store.askCancelPlan()">Cancel plan</BaseButton>
+            </div>
           </div>
 
           <!-- Subscribing by code (trinity-enterprise#1331): the terms, then the code sent to the registered admin -->
           <form
-            v-if="store.account.step === 'sub-terms'"
+            v-else-if="store.account.step === 'sub-terms'"
             class="space-y-3"
             data-testid="assistant-sub-terms"
             @submit.prevent="store.sendSubscriptionCode()"

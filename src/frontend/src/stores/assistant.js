@@ -265,7 +265,14 @@ const BY_CODE_REFUSALS = Object.freeze({
   invalid_gold_support: "Trinity couldn't read that request, so the subscription didn't start. Try again; if it happens again, contact Trinity support.",
   payment_provider_unavailable: "The payment page couldn't be reached just now, so nothing was started. Try again in a moment.",
   start_in_progress: 'A subscription for this instance is already being started. Finish paying in the tab that opened, or try again in a minute.',
+  no_subscription: 'This instance has no subscription to change.',
+  billing_not_wired: "Payments aren't set up on Trinity's side yet, so nothing can be changed here. Try again later.",
 })
+
+// ent#1698: the plan section. Which states offer the payment page and cancelling.
+const PLAN_STATES = new Set(['pending', 'active', 'past_due', 'cancelling', 'ended'])
+const MANAGE_STATES = new Set(['active', 'past_due', 'cancelling'])
+const CANCEL_STATES = new Set(['active', 'past_due'])
 // Refusals a new code or another press cannot fix: the panel offers neither.
 const BY_CODE_DEAD_ENDS = new Set(['register_first', 'unknown_instance', 'workspace_only', 'subscription_key_refused', 'subscription_admin_only'])
 const deadEnd = (error) => BY_CODE_DEAD_ENDS.has(detail(error)?.code)
@@ -460,6 +467,31 @@ export const useAssistantStore = defineStore('assistant', {
     // ent#1876: and only to a plan the status names; with none named nothing is offered
     // (there is no plan picker here).
     subscribing: (state) => state.status?.subscribing === true && Boolean(planName(state.status?.plan_offered)),
+    /** ent#1698: 'given' (a plan Trinity gave), the subscription's status, or '' when there is no plan to show. */
+    planState: (state) => {
+      if (state.status?.billing === 'given') return planName(state.status?.plan) ? 'given' : ''
+      const s = state.status?.subscription?.status
+      return PLAN_STATES.has(s) ? s : ''
+    },
+    /** ent#1698: what the plan section says and offers. The notice is Trinity's words, as sent. */
+    planSection() {
+      const st = this.planState
+      if (!st) return null
+      const sub = this.status?.subscription || {}
+      const name = planName(sub.plan) || planName(this.status?.plan) || 'Your plan'
+      const notice = typeof sub.notice?.text === 'string' ? sub.notice.text : ''
+      const next = dayOf(sub.next_payment_at)
+      const lines = {
+        given: `${name} — given to this instance by Trinity.`,
+        pending: `${name} starts once your payment goes through.`,
+        active: next ? `${name}. Next payment on ${next}.` : `${name}.`,
+        past_due: `${notice ? '' : "Your last payment didn't go through. "}${name} is kept for now.`,
+        cancelling: dayOf(sub.cancel_at) ? `${name} ends on ${dayOf(sub.cancel_at)}.` : `${name} is cancelled.`,
+        ended: `Your ${name} plan has ended.`,
+      }
+      const can = st !== 'given' && sub.can_manage === true
+      return { state: st, name, line: lines[st], notice: st === 'given' ? '' : notice, manage: can && MANAGE_STATES.has(st), cancel: can && CANCEL_STATES.has(st) }
+    },
     /** ent#1698: the latest payment notice when it says a payment failed: its words, exactly as Trinity sent them; else ''. */
     paymentFailedText: (state) => {
       const notice = state.status?.subscription?.notice
@@ -2122,6 +2154,50 @@ export const useAssistantStore = defineStore('assistant', {
 
     closeAccount() {
       this.account = closedAccount()
+    },
+
+    /** ent#1698: the plan section, in the account area. It does not depend on being offered a plan. */
+    openPlan() {
+      if (!this.planSection) return
+      this.account = { ...closedAccount(), step: 'plan', confirming: false, manageUrl: '', done: '' }
+    },
+
+    /** ent#1698: the card and invoices page, in a new tab; a blocked pop-up leaves the address as a link. */
+    async managePlan() {
+      this.account = { ...this.account, busy: true, error: '', manageUrl: '' }
+      try {
+        const { data } = await api.post(`${BASE}/subscription/manage`)
+        const url = webLink(data?.url)
+        if (!url) {
+          this.account.error = "The card and invoices page couldn't be opened. Try again in a moment."
+          return
+        }
+        if (!window.open(url, '_blank', 'noopener')) this.account.manageUrl = url
+      } catch (error) {
+        this.account.error = byCodeWords(error, "The card and invoices page couldn't be opened. Try again in a moment.")
+      } finally {
+        this.account.busy = false
+      }
+    },
+
+    askCancelPlan(ask = true) {
+      this.account = { ...this.account, confirming: ask, error: '' }
+    },
+
+    /** ent#1698: cancel at the end of the paid period. Trinity's words say when, shown as sent. */
+    async cancelPlan() {
+      this.account = { ...this.account, busy: true, error: '' }
+      try {
+        const { data } = await api.post(`${BASE}/subscription/cancel`)
+        const { email, text, cancel_at: _at, gold_minimum: _gold, ...me } = data || {}
+        if (me.subscription !== undefined) this.status = { ...this.status, ...me }
+        this.account = { ...this.account, confirming: false, done: typeof text === 'string' ? text : 'Cancelled.' }
+        await this.loadStatus()
+      } catch (error) {
+        this.account.error = byCodeWords(error, "Couldn't cancel the plan. Try again.")
+      } finally {
+        this.account.busy = false
+      }
     },
 
     /** Step 1: Trinity sends a code to this email. */
