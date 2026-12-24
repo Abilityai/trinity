@@ -48,6 +48,11 @@ from .gitignore import (  # noqa: F401
     _TRINITY_AUTHORED_PATHS,
     _detect_git_dir,
 )
+from .personal_files import (  # noqa: F401
+    KEPT_FILE_REFUSED,
+    explain_kept_file_refusal,
+    is_kept_file_refusal,
+)
 from .provisioning import (  # noqa: F401
     GitInitResult,
     check_git_initialized,

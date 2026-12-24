@@ -49,6 +49,10 @@ Their UUIDs are never inserted into either sessions table, so they fall
 out of the keep set automatically — after the 1h age guard, the next 6h
 sweep cycle reaps them. No separate retention loop needed.
 
+**Gemini CLI and Codex (trinity-enterprise#1845).** Their files are removed by a
+script in the agent image, against the same keep set plus, for Codex, the threads
+an execution row names (``services/runtime_conversation_sweep.py``).
+
 This service uses ``execute_command_in_container`` (the same primitive
 used by ``git_service.py``, ``ssh_service.py``, scheduler pre-check, and
 the agent terminal) — no new agent-server endpoint needed.
@@ -63,9 +67,10 @@ import re
 import shlex
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from database import db
+from services import runtime_conversation_sweep
 from services.docker_service import execute_command_in_container, list_all_agents_fast
 
 logger = logging.getLogger(__name__)
@@ -114,6 +119,7 @@ class SessionCleanupReport:
     jsonls_kept_active: int = 0
     jsonls_kept_too_young: int = 0
     jsonls_deleted: int = 0
+    runtime_files_deleted: int = 0  # Gemini CLI and Codex
     errors: int = 0
     per_agent: dict = field(default_factory=dict)
 
@@ -214,6 +220,7 @@ class SessionCleanupService:
                 report.jsonls_kept_active += per["kept_active"]
                 report.jsonls_kept_too_young += per["kept_too_young"]
                 report.jsonls_deleted += per["deleted"]
+                report.runtime_files_deleted += per["runtime_deleted"]
                 report.errors += per["errors"]
             except Exception as e:
                 logger.exception(
@@ -224,13 +231,14 @@ class SessionCleanupService:
         report.duration_ms = int((datetime.now(timezone.utc) - start).total_seconds() * 1000)
         self.last_run_at = report.started_at
         self.last_report = report
-        if report.jsonls_deleted > 0 or report.errors > 0:
+        if report.jsonls_deleted > 0 or report.runtime_files_deleted > 0 or report.errors > 0:
             logger.info(
                 "[SessionCleanup] cycle done — agents=%d found=%d deleted=%d "
-                "kept_active=%d kept_young=%d errors=%d duration=%dms",
+                "runtime_deleted=%d kept_active=%d kept_young=%d errors=%d duration=%dms",
                 report.agents_scanned,
                 report.jsonls_found,
                 report.jsonls_deleted,
+                report.runtime_files_deleted,
                 report.jsonls_kept_active,
                 report.jsonls_kept_too_young,
                 report.errors,
@@ -238,13 +246,16 @@ class SessionCleanupService:
             )
         return report
 
-    async def _chat_session_keep_id(self, container: str) -> Optional[str]:
-        """#2958: the agent's own /api/chat session id, or None if it has none.
+    async def _chat_session_keep_id(self, container: str) -> Tuple[Optional[str], bool]:
+        """#2958: the agent's own /api/chat session id (None if it has none), and
+        whether the agent said so.
 
         The fourth keep-set source. The id lives in agent memory, so the agent
         writes it to ``CHAT_SESSION_MARKER_PATH`` after each successful chat
-        turn. No marker (a fresh agent, a reset, an old image, a Codex/Gemini
-        runtime) is a normal None. Anything else that is not a clean UUID
+        turn. No marker is a normal None for the Claude Code files (a fresh agent,
+        a reset, an old image). Gemini CLI and Codex write "none" down
+        (``"session_id": null``), so there a missing marker means "unknown"
+        (trinity-enterprise#1845). Anything else that is not a clean UUID
         RAISES, and the caller aborts that agent's sweep.
 
         Bounded: ``head -c 512`` caps the read, and the primitive enforces
@@ -265,19 +276,22 @@ class SessionCleanupService:
             raise ChatSessionMarkerError("marker_exec_failed")
         output = (result.get("output") or "").strip()
         if output == _NO_CHAT_SESSION:
-            return None
+            return None, False
         try:
             data = json.loads(output)
         except ValueError:
             raise ChatSessionMarkerError("marker_invalid_json") from None
         session_id = data.get("session_id") if isinstance(data, dict) else None
+        if isinstance(data, dict) and "session_id" in data and session_id is None:
+            return None, True
         if not isinstance(session_id, str) or not _CHAT_SESSION_UUID_RE.fullmatch(session_id):
             raise ChatSessionMarkerError("marker_bad_uuid")
-        return session_id
+        return session_id, True
 
     async def _sweep_agent(self, agent_name: str) -> dict:
         """List on-disk JSONL UUIDs, diff against the keep set, reap."""
-        per = {"found": 0, "kept_active": 0, "kept_too_young": 0, "deleted": 0, "errors": 0}
+        per = {"found": 0, "kept_active": 0, "kept_too_young": 0, "deleted": 0,
+               "runtime_deleted": 0, "errors": 0}
 
         try:
             keep_set = set(db.list_active_claude_session_ids(agent_name))
@@ -348,7 +362,7 @@ class SessionCleanupService:
         # fail-closed rule as the three sources above; the log names the
         # failure kind only (marker content is agent-writable).
         try:
-            chat_session_id = await self._chat_session_keep_id(container)
+            chat_session_id, own_session_known = await self._chat_session_keep_id(container)
         except Exception as e:
             kind = e.kind if isinstance(e, ChatSessionMarkerError) else type(e).__name__
             logger.warning(
@@ -360,6 +374,13 @@ class SessionCleanupService:
             return per
         if chat_session_id:
             keep_set.add(chat_session_id)
+
+        if own_session_known:
+            removed, errors = await runtime_conversation_sweep.sweep(
+                agent_name, container, keep_set, execute_command_in_container
+            )
+            per["runtime_deleted"] += removed
+            per["errors"] += errors
 
         # `find -printf '%f %T@\n'` lists "<filename> <mtime_epoch>" pairs.
         # mtime is what we want for the age guard — modification time, not

@@ -2163,6 +2163,9 @@ class DatabaseManager:
         """#3380 — the /chat thread a turn answers, or None."""
         return self._schedule_ops.get_execution_chat_session_id(execution_id)
 
+    def list_execution_session_ids(self, agent_name: str):
+        return self._schedule_ops.list_execution_session_ids(agent_name)
+
     def resume_session_belongs_to_user(
         self, agent_name: str, claude_session_id: str, user_id: int
     ) -> bool:
@@ -3972,6 +3975,15 @@ class DatabaseManager:
 
     def delete_slack_pending_verification(self, slack_user_id: str, slack_team_id: str):
         return self._slack_ops.delete_pending_verification(slack_user_id, slack_team_id)
+
+    def get_slack_sign_in(self, team_id: str, slack_user_id: str):
+        return self._slack_ops.get_sign_in(team_id, slack_user_id)
+
+    def set_slack_sign_in(self, team_id: str, slack_user_id: str, verified_email: str):
+        return self._slack_ops.set_sign_in(team_id, slack_user_id, verified_email)
+
+    def delete_slack_sign_in(self, team_id: str, slack_user_id: str):
+        return self._slack_ops.delete_sign_in(team_id, slack_user_id)
 
     def cleanup_expired_slack_pending_verifications(self):
         return self._slack_ops.cleanup_expired_pending_verifications()
