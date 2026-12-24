@@ -452,15 +452,22 @@ live file, and leaving it alone commits every new turn. So the same two entry
 points, a Push and an auto-sync agent's start, set Git's skip-worktree flag on
 every tracked, ignored document and conversation (`personal_files._freeze_command`).
 
-- The repository keeps the old copy. `git add -A` skips the file, and a rebase,
-  merge, stash or hard reset leaves the live one alone. The flag survives them.
+- The repository keeps the old copy and `git add -A` skips the file. As long as the
+  repository's copy does not move, a rebase, merge, stash or hard reset leaves the
+  live one alone, and the flag survives them.
 - A document the agent's own `!` line keeps in Git is not frozen, and is freed if
   it was. The index is written only when a flag has to change.
 - On an image with the guard, both entry points run `_unfreeze_command` before the
   untrack: `git rm --cached` refuses a flagged path and would abort the sweep.
-- **The limit**: when the repository changes or deletes a frozen file, Git refuses
-  the update ("Your local changes ... would be overwritten", or "not uptodate" on
-  a hard reset). `personal_files.explain_kept_file_refusal` turns that into one
+- **The repository changes or deletes a frozen file.** It depends on the live one:
+  - With new content (turns its committed copy lacks), Git refuses the update and
+    the live file stays.
+  - Without, it follows the repository, as any tracked file does: the next sync
+    replaces or deletes it and reports success. The content is still in Git
+    history. So nobody should delete stored conversations from the repository by
+    hand before the image is updated; the start on the new image takes them out.
+- **The refusal** reads "Your local changes ... would be overwritten", or "not
+  uptodate" on a hard reset. `personal_files.explain_kept_file_refusal` turns that into one
   sentence, on the backend because the agent runs the old image: in the Push,
   Pull and adopt-main answers (without a conflict class, whose fixed page advice
   cannot work here), and in `last_error_summary` / `last_pull_error` as

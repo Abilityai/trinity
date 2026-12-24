@@ -5,8 +5,9 @@ or document stays tracked, and its new turns stay out of the repository
 Taking such a file out of the index there would let the next rebase delete the
 live copy. Leaving it alone committed every new turn. So a Push and an agent
 start set Git's skip-worktree flag on it: the repository keeps the old copy, the
-agent keeps the live one. The image with the guard clears the flag first, because
-`git rm --cached` refuses a flagged path.
+agent keeps the live one, as long as that has content the old copy lacks. The
+image with the guard clears the flag first, because `git rm --cached` refuses a
+flagged path.
 
 The shipped backend builders against real repositories, then the real cycle and
 route functions. An older image is one whose agent server lacks the guard's name;
@@ -272,6 +273,22 @@ def test_the_person_reads_a_sentence_not_a_git_error(world, platform, operation,
     assert (rel in said) == (operation not in ("auto-sync", "pull cycle")), said
     assert (agent / rel).read_text() == OLD + TURN
     assert _flagged(agent) == {CHAT, DOC}
+
+
+@pytest.mark.parametrize("new_turn,stays", [(False, False), (True, True)])
+def test_a_frozen_file_is_protected_only_while_it_has_new_content(world, platform, new_turn, stays):
+    """The limit: Git compares the live file with its committed copy, so an idle
+    one follows the repository, and the sync reports success."""
+    agent, _origin, other = world
+    platform.run(agent, "start")
+    if new_turn:
+        _add_turn(agent, CHAT)
+    _remote_touches(other, "deletes", CHAT)
+
+    status = git_router._run_pull_once(agent)["status"]
+
+    assert (agent / CHAT).exists() == stays
+    assert status == ("failed" if stays else "success")
 
 
 def test_what_the_sentence_advises_works(world, platform):

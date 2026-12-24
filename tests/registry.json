@@ -4713,7 +4713,7 @@
         "git",
         "security"
       ],
-      "description": "abilityai/trinity-enterprise#1845: the shipped start and Push scripts on real repositories, then the real sync operations. On an image without the untracked-file guard a tracked conversation or document is frozen: no new turn is committed, and the live file survives the auto-sync, both pull cycles, Push, every Pull strategy and adopt-main. The image with the guard clears the flag before it untracks. When the repository changes or deletes a frozen file, Push, Pull, the health reading and the alert say one sentence instead of Git's error, and what it advises works."
+      "description": "abilityai/trinity-enterprise#1845: the shipped start and Push scripts on real repositories, then the real sync operations. On an image without the untracked-file guard a tracked conversation or document is frozen: no new turn is committed, and the live file survives the auto-sync, both pull cycles, Push, every Pull strategy and adopt-main. The image with the guard clears the flag before it untracks. When the repository changes or deletes a frozen file, Push, Pull, the health reading and the alert say one sentence instead of Git's error, and what it advises works. The limit is pinned too: a frozen file with no new content follows the repository, one with a new turn is refused."
     },
     {
       "file": "unit/test_ent1845_conversation_growth.py",

@@ -4,10 +4,13 @@ taken out of Git (abilityai/trinity-enterprise#1845).
 Taking one out of the index is only safe where the agent server keeps the live
 copy through the next rebase (`agent_server/utils/untracked_guard.py`). On an
 image without it, both untrack paths, a Push and an agent start, FREEZE these
-instead: Git's skip-worktree flag keeps the repository's old copy, commits no new
-turn, and every sync operation leaves the live file alone. The image with the
-guard clears the flag first and then untracks. A Push still untracks every OTHER
-rule on both, as before: a committed credential should leave the index.
+instead: Git's skip-worktree flag keeps the repository's old copy and commits no
+new turn. While the live file holds content its committed copy lacks, Git refuses
+an update that changes or deletes it, and the live file stays. Without such
+content it follows the repository, as any tracked file does: a deletion there
+deletes it here. The image with the guard clears the flag first and then untracks.
+A Push still untracks every OTHER rule on both, as before: a committed credential
+should leave the index.
 """
 import re
 import shlex
@@ -151,7 +154,8 @@ def explain_kept_file_refusal(text: Optional[str]) -> Optional[str]:
     """The sentence a person reads when Git refused to touch a frozen file, else
     None. Said here because the agent that meets this runs an older image.
 
-    It happens when someone changed or deleted that file in the repository. A
+    It happens when someone changed or deleted that file in the repository and
+    the live one has new content, so the agent's copy is safe. A
     background sync records only the first line of Git's error, which names no
     file; it commits or stashes every ordinary edit first, so a refusal without
     a name is about a frozen one.
