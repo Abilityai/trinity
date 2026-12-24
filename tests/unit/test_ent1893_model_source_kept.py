@@ -174,6 +174,52 @@ def test_the_pre_mint_check_matches_the_auth_env(monkeypatch, runtime, env, subs
                                              non_claude_drops_api_key=rebuilding)
 
 
+def test_a_start_with_key_drift_refuses_before_minting(monkeypatch):
+    """Validation warning: drive the real `start_agent_internal` through the
+    #1854 key-heal branch. With the edition present and no provider loaded, the
+    start refuses BEFORE `heal_agent_mcp_key_env` mints a key, and the
+    container is neither recreated nor started."""
+    import inspect
+    from unittest.mock import AsyncMock, MagicMock
+    from _ent1350_harness import container as fake_container, fake_db
+    import services.agent_mcp_key_service as key_svc
+
+    _edition(monkeypatch, True)
+    lc = real_lifecycle
+    c = fake_container(opencode_managed_env())
+    c.status = "exited"
+    db = fake_db()
+    db.get_agent_owner.return_value = {"owner_username": "ada"}
+    db.get_agent_ephemeral_info.return_value = None
+    monkeypatch.setattr(lc, "db", db)
+    for name in ("check_shared_folder_mounts_match", "check_base_image_matches"):
+        monkeypatch.setattr(lc, name, AsyncMock(return_value=True))
+    for name in ("check_public_folder_mount_matches", "check_api_key_env_matches",
+                 "check_github_pat_env_matches", "check_resource_limits_match",
+                 "check_full_capabilities_match", "check_guardrails_env_matches",
+                 "check_agent_auth_token_env_matches", "check_pull_mode_env_matches",
+                 "check_agent_name_env_matches", "check_opencode_provider_env_matches"):
+        monkeypatch.setattr(lc, name, MagicMock(return_value=True))
+    monkeypatch.setattr(lc, "check_agent_mcp_key_matches", MagicMock(return_value=False))
+    monkeypatch.setattr(lc, "_git_token_coverage", AsyncMock(return_value=None))
+    monkeypatch.setattr(lc, "get_agent_container", MagicMock(return_value=c))
+    monkeypatch.setattr(lc, "container_reload", AsyncMock())
+    start = AsyncMock()
+    monkeypatch.setattr(lc, "container_start", start)
+    recreate = AsyncMock()
+    monkeypatch.setattr(lc, "recreate_container_with_updated_config", recreate)
+    monkeypatch.setattr(lc, "clear_agent_breakers", MagicMock(), raising=False)
+    heal = AsyncMock(return_value={"TRINITY_MCP_API_KEY": "minted"})
+    monkeypatch.setattr(key_svc, "heal_agent_mcp_key_env", heal)
+
+    with pytest.raises(msp.ModelSourceUnavailable) as err:
+        asyncio.run(inspect.unwrap(lc.start_agent_internal)("scout"))
+    assert err.value.code == "model_source_not_loaded"
+    heal.assert_not_awaited()
+    recreate.assert_not_awaited()
+    start.assert_not_awaited()
+
+
 def test_the_409_sentence_is_true_for_any_process(monkeypatch):
     """Review finding 5: a script beside the backend, or the backend itself
     after its edition failed to load; plain words, no internal names."""

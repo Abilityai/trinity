@@ -610,7 +610,9 @@ async def start_agent_internal(
             # the model source is not loaded here; ask first, so a refused
             # recreate leaves no freshly minted key behind.
             _env = _container_env_dict(container)
-            require_model_source_loaded(
+            # Off the loop: the check reads the subscription row (#4674).
+            await asyncio.to_thread(
+                require_model_source_loaded,
                 agent_name, _env,
                 _env.get('AGENT_RUNTIME')
                 or ((container.attrs.get("Config") or {}).get("Labels") or {}).get('trinity.agent-runtime')
@@ -1987,7 +1989,9 @@ async def recreate_missing_container(agent_name: str):
     # abilityai/trinity-enterprise#1893: the auth env below refuses when the
     # model source is not loaded here; ask before the old keys are deactivated
     # and a new one minted, so a refused rebuild changes no key.
-    require_model_source_loaded(agent_name, env_vars, runtime, rebuilding=True)
+    # Off the loop: the check reads the subscription row (#4674).
+    await asyncio.to_thread(
+        require_model_source_loaded, agent_name, env_vars, runtime, rebuilding=True)
 
     # Mint a fresh agent-scoped MCP key (the old key's plaintext is unrecoverable
     # — only the hash is stored). Same wiring as create: enables collab +
