@@ -58,7 +58,7 @@ import { installLogRedaction } from "./log-redaction.js";
 import { configureSignInProof, withSignInProof } from "./sign-in-proof.js";
 import { BACKEND_SILENT } from "./sign-in-token.js";
 import type { McpAuthContext } from "./types.js";
-import { EXECUTION_ID_HEADER, parseExecutionIdHeader } from "./tools/execution_id.js";
+import { EXECUTION_ID_HEADER, noteMalformedExecutionIdHeader, parseExecutionIdHeader } from "./tools/execution_id.js";
 import {
   CORE_LIST,
   CORE_TOOLS,
@@ -641,6 +641,8 @@ export async function createServer(config: ServerConfig = {}) {
               // #2392: per-request — fastmcp re-authenticates every POST.
               executionId: parseExecutionIdHeader(readHeader(request.headers[EXECUTION_ID_HEADER])),
             };
+            // #5459: an ignored header is logged once, never its value.
+            noteMalformedExecutionIdHeader(readHeader(request.headers[EXECUTION_ID_HEADER]), result.agent_name);
             // abilityai/trinity-enterprise#1859: the backend decides who gets the
             // core list; only an agent key ever does.
             if (scope === "agent" && result.tool_list === CORE_LIST) {
