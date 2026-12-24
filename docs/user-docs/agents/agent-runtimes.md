@@ -84,6 +84,8 @@ Gemini CLI sends Google usage statistics by default. Trinity turns them off: it 
 
 Trinity also turns off the Gemini CLI's own session cleanup, the same way (`general.sessionRetention.enabled: false`). That cleanup deleted a conversation that had been continued once as soon as a turn of another conversation started, so people lost their conversations on an agent several people use. With it off, the Gemini CLI no longer removes old conversation files or saved tool outputs from the agent's home; before, it removed them after 30 days.
 
+Conversations never sync to the agent's repository. The managed `.gitignore` rules leave out what the runtimes store in the agent's home: `.gemini/tmp/` and `.gemini/history/` for Gemini CLI, `.codex/sessions/` and `.codex/history.jsonl` for Codex, `.claude/projects/` and `.claude/history.jsonl` for Claude Code. The Gemini CLI keeps its private project memory under `.gemini/tmp/`, so that memory no longer syncs either; it stays in the agent's home. `GEMINI.md`, `.gemini/commands/`, `.gemini/skills/` and other files you write still sync.
+
 A chat turn resumes only the conversation it belongs to, never the newest session on disk, so a scheduled or headless run never leaks into the chat: the agent's own chat session for a turn that serves the owner, and for another person their own conversation (see [Chat API → Whose conversation a turn continues](../api-reference/chat-api.md#whose-conversation-a-turn-continues)). Changing the model or resetting the chat history starts the agent's own session fresh. If a saved conversation is gone, the turn retries once from a fresh one.
 
 ### How failures are reported

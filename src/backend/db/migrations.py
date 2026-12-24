@@ -5850,6 +5850,22 @@ def _migrate_operator_queue_answered_via(cursor, conn):
     conn.commit()
 
 
+def _migrate_operator_queue_ended_for(cursor, conn):
+    """abilityai/trinity-enterprise#1632 — whose turn an agent ended its ask in.
+
+    One nullable column on `operator_queue`, written when the agent withdraws or
+    replaces its own pending ask. No default and no backfill: NULL means "not
+    known", which is what a row from before the column is.
+
+    PostgreSQL twin: Alembic `0134_operator_queue_ended_for`.
+    """
+    _safe_add_column(
+        cursor, "operator_queue", "ended_for",
+        "ALTER TABLE operator_queue ADD COLUMN ended_for TEXT",
+    )
+    conn.commit()
+
+
 def _migrate_slack_sign_ins(cursor, conn):
     """Who confirmed an emailed code in a Slack direct message
     (abilityai/trinity-enterprise#1688). A new table; no row is copied from
@@ -6510,5 +6526,6 @@ MIGRATIONS = [
     ("git_config_via_token_provider", _migrate_git_config_via_token_provider),
     ("agent_ownership_runtime", _migrate_agent_ownership_runtime),
     ("operator_queue_answered_via", _migrate_operator_queue_answered_via),
+    ("operator_queue_ended_for", _migrate_operator_queue_ended_for),
     ("slack_sign_ins", _migrate_slack_sign_ins),
 ]

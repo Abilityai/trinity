@@ -58,7 +58,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any, Dict, List, Mapping, Optional, Protocol
+from typing import Any, Dict, List, Mapping, Optional, Protocol, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -319,24 +319,47 @@ def resolve_role_people(agent_name: str, role: str, *, strict: bool = False) -> 
     the core defaults. An empty list is a real answer ("nobody fills it").
     Addresses are lower-cased, de-duplicated in order, and must look like one.
 
-    ``strict``: a provider that raised raises here too, for a caller that must
+    ``strict``: seats that could not be read raise here, for a caller that must
     tell "nobody" from "could not check" (abilityai/trinity-enterprise#1631).
+    """
+    state, people = read_role_people(agent_name, role)
+    if strict and state == SEATS_UNREADABLE:
+        raise RuntimeError(f"the seats for {role} on {agent_name} could not be read")
+    return people
+
+
+#: What :func:`read_role_people` found out, beside the people.
+SEATS_ANSWERED = "answered"
+SEATS_NO_MODULE = "no_module"
+SEATS_UNREADABLE = "unreadable"
+
+
+def read_role_people(agent_name: str, role: str) -> Tuple[str, Optional[List[str]]]:
+    """:func:`resolve_role_people` with the reason kept
+    (trinity-enterprise#1630): ``(SEATS_ANSWERED, people)``, where ``[]`` is a
+    real "nobody fills it"; ``(SEATS_NO_MODULE, None)`` when nothing here keeps
+    seats (no provider, no ``people_for``, or an answer of ``None``: not
+    entitled); ``(SEATS_UNREADABLE, None)`` when the provider raised or its
+    answer is malformed. A caller that decides who may APPROVE must not read an
+    outage as "no seats are kept here": the core default would then hand the
+    decision to the owner. Never raises.
     """
     provider = _provider
     people_for = getattr(provider, "people_for", None) if provider is not None else None
     if people_for is None:
-        return None
+        return SEATS_NO_MODULE, None
     try:
         answer = people_for(agent_name, role)
     except Exception:  # noqa: BLE001 — a provider bug must not break a create
-        if strict:
-            raise
         logger.warning(
-            "[assignment_provider] provider.people_for failed for %s/%s; "
-            "using the core defaults", agent_name, role, exc_info=True,
+            "[assignment_provider] provider.people_for failed for %s/%s",
+            agent_name, role, exc_info=True,
         )
-        return None
-    return _emails_from(answer, "people_for", agent_name, role)
+        return SEATS_UNREADABLE, None
+    if answer is None:
+        return SEATS_NO_MODULE, None
+    people = _emails_from(answer, "people_for", agent_name, role)
+    return (SEATS_UNREADABLE, None) if people is None else (SEATS_ANSWERED, people)
 
 
 def resolve_role_id_people(agent_name: str, role_id: str, *,

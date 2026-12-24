@@ -4680,6 +4680,29 @@
       "description": "AST writer-SET guard that `_GITIGNORE_PATTERNS` stays the single source of truth (#2069 AC#3 / R4, the test_ent109_git_env_seam precedent). Pins TWO sets in git_service.py: (a) the functions calling `_build_gitignore_merge_command` == {_migrate_workspace_gitignore, initialize_git_in_container, merge_gitignore_after_clone} exactly — a fourth caller is a fourth application point to re-reason about; and (b) the load-bearing half — the functions with an ast.Name LOAD of `_GITIGNORE_PATTERNS` == {_build_gitignore_merge_command} only, which catches the bypass where a new writer feeds the constant into the generic `_build_gitignore_append_command(git_dir, _GITIGNORE_PATTERNS)` (already called with a DIFFERENT list) or hand-rolls a shell append — neither of which a callers-only guard would see. AST, not grep: docstring mentions are ast.Constant not ast.Name, and a black reflow can split a call across lines. Scope is git_service.py only; compatibility/fixes.py is a documented out-of-scope cross-module consumer."
     },
     {
+      "file": "unit/test_ent1845_untracked_guard.py",
+      "feature": "a file taken out of Git stays on the agent",
+      "added": "2026-12-23",
+      "categories": [
+        "agent",
+        "unit",
+        "git"
+      ],
+      "description": "abilityai/trinity-enterprise#1845: real repositories, the remote one commit ahead. An untracked, ignored file (conversation, uploaded document, settings) keeps its last turn and stays out of the index and the pushed tree through the auto-sync rebase, both pull cycles, pull_first, clean, stash_reapply, force_reset and the reset to main. Fails closed when a file cannot be held; the hold is never committed, emptied, and restored after a crash; a later deletion stands; every tree-rewriting Git call sits inside the guard."
+    },
+    {
+      "file": "unit/test_ent1845_conversations_not_committed.py",
+      "feature": "stored conversations never reach the agent's repository",
+      "added": "2026-12-23",
+      "categories": [
+        "backend",
+        "unit",
+        "git",
+        "security"
+      ],
+      "description": "abilityai/trinity-enterprise#1845: the shipped .gitignore merge and untrack scripts on a real repository. Conversations of Gemini CLI, Codex and Claude Code are not staged and authored files are; committed ones are untracked at a Push and at a start, only where the container's agent server has the guard; every conversation path of the Files policy has an ignore rule; the owner's alert names the history and never advises committing a conversation again."
+    },
+    {
       "file": "unit/test_2080_harness_contract.py",
       "feature": "#2080",
       "added": "2026-08-10",
@@ -6935,6 +6958,55 @@
         "unit"
       ],
       "description": "trinity-enterprise#751: from an ending to the run, exactly once — approve dispatches once and tells the requester, reject/expiry/stale/unreachable run nothing, an approval from someone not addressed is denied, two resolvers that both read pending dispatch once, the observer and the sweep (unknown, never re-run), person notices, may_end (addressee only; admin cancels, never approves; bulk skips), the real approved dispatch (admitted / queued / backlog full), and delete/rename cancellation."
+    },
+    {
+      "file": "unit/test_ent1670_username_is_no_email.py",
+      "feature": "abilityai/trinity-enterprise#1670",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "operator-queue",
+        "asks",
+        "security"
+      ],
+      "description": "An account's username is never read as an email address. An admin with no email whose username is a decider's address is refused on every fenced ask and on a card addressed to the owner, and the card offers them no control; what an admin does by role (answering a question, cancelling a fenced card with a reason) stays, and the row, the audit and the observers name them admin:<username>, or account:<id> when an ordinary username reads as an address. A requester with such a username is no approver of their own gated request. An AST walk holds every writer of source_user_email to utils.person_label."
+    },
+    {
+      "file": "unit/test_ent1630_who_can_answer.py",
+      "feature": "abilityai/trinity-enterprise#1630",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "operator-queue",
+        "asks",
+        "role-addressing",
+        "security"
+      ],
+      "description": "An approval is filed only for somebody who can answer it, where seats are kept: the seated primary who can open the agent; seated and none can, refused role_cannot_open_agent and never routed around; nobody seated, the owner with an email who can open it; else the seated approvers, fenced like an ask to approver and stamped so; else refused with both remedies. Seats or access that cannot be read are refused as role_unavailable, try again. No seats module, questions, alerts and an approval addressed to operators keep today's behaviour, and no refusal text suggests the operators. A waiting approval whose last primary leaves goes to an owner who can answer it or waits for the next primary; a primary seated later takes it over from an approver standing in."
+    },
+    {
+      "file": "unit/test_ent1630_gates.py",
+      "feature": "abilityai/trinity-enterprise#1630",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "skill-gate",
+        "role-addressing",
+        "security"
+      ],
+      "description": "A gated skill asks the same reader as an ask. With no primary, the owner approves another person's request and an approver approves when the owner cannot; nobody who stands in approves their own request, which goes to the next person or is refused. A waiting gate card, whatever role it names, leaves a person taken out of the seat in every case and goes to who a fresh request would reach, else to the person seated now or to nobody until the next change. Saving a gate nobody could approve is refused with the reason and writes nothing, an outage says try again, other edits of a stored gate still save, and the gate map says who stands in."
+    },
+    {
+      "file": "unit/test_ent1632_whose_turn_ended_it.py",
+      "feature": "abilityai/trinity-enterprise#1632",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "operator-queue",
+        "asks",
+        "migration"
+      ],
+      "description": "Whose turn an agent withdrew or replaced its own ask in. turn_author names the person or the schedule of the turn the request names, only while that turn runs on the key's agent, nobody when no account is behind it, and nothing when it is not known (no header, manual, a foreign or finished run, an unreadable schedule, continuation, account or read). The ending and its audit row carry it; the owner reads the person's name, anybody else only their own; no agent key and no Workspace client reads the field. Both migration tracks add the column."
     },
     {
       "file": "unit/test_ent751_gate_guards.py",
@@ -12592,6 +12664,92 @@
       "description": "The run page mounted: a run started over a sign-in says `Signed in from: <host>` and shows no key line and no id; a run started with an MCP key is as before."
     },
     {
+      "file": "unit/test_ent1753_sign_in_part_two.py",
+      "feature": "abilityai/trinity-enterprise#1753",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "backend",
+        "security",
+        "mcp"
+      ],
+      "description": "The backend half of the tools for a person signed in from an app: the named answers of the sign-in fence and check, the list of usable agents made on request only and never shortened by a failed read, a Workspace block, the addresses an owner may share, the count of app connections after a password change, and two first sign-ins that meet on one new account."
+    },
+    {
+      "file": "unit/test_ent1753_agent_not_running.py",
+      "feature": "abilityai/trinity-enterprise#1753",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "backend",
+        "mcp"
+      ],
+      "description": "An agent that is stopped, being started or without a container is named on X-Trinity-Error-Code by the chat route and the playbook read; status, body and Retry-After stay."
+    },
+    {
+      "file": "unit/test_ent1753_connector_off.py",
+      "feature": "abilityai/trinity-enterprise#1753",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "backend",
+        "security",
+        "mcp"
+      ],
+      "description": "A connector key starts nothing through the chat route while the connector is off, as on its other routes; a session and an own key are not affected."
+    },
+    {
+      "file": "../src/mcp-server/src/connector-sign-in.test.ts",
+      "feature": "abilityai/trinity-enterprise#1753",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "mcp-server",
+        "security"
+      ],
+      "description": "A real FastMCP server over HTTP with a stand-in backend: the four tools of a signed-in person, which agent a call without a name uses, one sentence per named refusal, and 'try again' only where nothing can have run."
+    },
+    {
+      "file": "../src/frontend/tests/unit/settingsClaudeAddress.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1753",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "frontend"
+      ],
+      "description": "The real Settings view: the address for Claude connectors is there for an administrator, on MCP Keys, where sign-in is part of the build, and nowhere else."
+    },
+    {
+      "file": "../src/frontend/tests/unit/connectorChannelPanel.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1753",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "frontend"
+      ],
+      "description": "The connector panel mounted: on and off without a key, one switch, the address to share, what a revoke says, and the email sign-in inside the chat where its replacement exists."
+    },
+    {
+      "file": "../src/frontend/tests/unit/shareAddress.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1753",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "frontend"
+      ],
+      "description": "The share block mounted: one or two addresses, the copy button, and each reason why there is no address."
+    },
+    {
+      "file": "../src/frontend/tests/unit/claudeAddressPanel.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1753",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "frontend"
+      ],
+      "description": "The Settings field for the claude.ai address mounted: read, save, clear, and the server's reason on a refusal."
+    },
+    {
       "file": "unit/test_5226_public_link_suspended_account.py",
       "feature": "#5226",
       "added": "2026-12-17",
@@ -12619,6 +12777,18 @@
         "security"
       ],
       "description": "Whose conversation a `/chat` turn continues, through the real route handler, admission, row setup, payload and finalizer on a real database, against a stand-in agent that keeps conversations by id: a shared person cannot read the owner's turn and the owner's next turn does not continue theirs; the owner's path sends no new field; a person continues their own conversation and two people who are not the owner do not read each other; a turn an agent hands over for someone other than the owner is fresh on each call and stores nothing, also from another owner's agent on a cron run; the pull pilot no longer resumes the key owner's conversation for such a turn; an unreadable row is fresh; the owner's clear ends a person's conversation; an id that also sits on another person's row is never sent (an old Gemini CLI image); and `/task` with a resume id is refused unless every row that carries the id is the caller's."
+    },
+    {
+      "file": "unit/test_ent1849_old_image_fresh_turn.py",
+      "feature": "abilityai/trinity-enterprise#1849",
+      "added": "2026-12-22",
+      "categories": [
+        "backend",
+        "unit",
+        "security",
+        "chat"
+      ],
+      "description": "abilityai/trinity-enterprise#1849: a chat turn outside the agent's own conversation is never sent to an agent whose image would run it inside. Real route, payload, dispatch loop and finalizer against a stand-in agent that publishes the schema of its image and keeps conversations as it does: fresh as a task on Gemini CLI and Codex from 1.0, refused on 0.9 and when the agent cannot be read, the reason through a connector key, cancel, time left on a re-issue, a kept id forgotten. The owner's own turn is unchanged and unchecked. Pins the two fields the real agent server publishes and its set of runtimes."
     },
     {
       "file": "unit/test_ent1837_agent_conversation.py",
@@ -12923,6 +13093,17 @@
         "security"
       ],
       "description": "A connector key's turn is a visitor's, whoever minted the key. On a real database, with the principal built by the real get_current_user from a real minted connector key (minted by the agent's owner and by an admin), through the real /chat admission and row setup: the row carries no person (source_user_id and source_user_email empty), the trigger mcp with or without X-Via-MCP, and the key's id and name, which is all the long-run result read decides by; turn_actor rates it share/visitor; the real turn-tier route answers the shell exactly as visitor_shell is set; the agent's key acting in that turn is refused POST /schedules with standing_work_refused (switch on and off) and, without the header while it runs, with standing_work_turn_running; the agent's prompt and the skill gate's requester text name the key and no user; a held gated request freezes no person and mcp; Claude's shared auto-memory is off and the turn may not use the agent's shared memory (shared_memory_turn); the turn is isolated (a fresh conversation); the queued capacity item names nobody; the chat_started audit row, and the idempotent_replay row of the same request sent again with its Idempotency-Key, name the key (mcp_client, the key id) and no email. Through the chat route (the connector answer's harness), a refused turn (turn_refused), fresh and replayed, answers a connector key and a person signed in from an app the refusal sentence, with status, headers and keys unchanged; another code (timeout) keeps the failure sentence. The owner's own session, own user-scoped key and own sign-in from an app (a real sign-in token through get_current_user, with a stand-in sign-in module; it is a connector principal by connector_service but not a connector key) are unchanged: the row records them, the trigger follows the header, the turn is rated owner with the shell, is not isolated and uses their own chat session. Gate map, capacity and dispatch stubbed by the ent751 harness; no Docker, no network."
+    },
+    {
+      "file": "unit/test_ent1872_no_vendor_host.py",
+      "feature": "abilityai/trinity-enterprise#1872",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "security",
+        "privacy"
+      ],
+      "description": "The public tree names no analytics vendor host and holds no project key: every tracked file is scanned for a host of the vendor and for something shaped like one of its project keys, and the served Content-Security-Policy, the nginx files that render it, the compose files and .env.example do not name the vendor at all. A tree guard whose consumer is CI itself; the patterns are proven to bite on planted examples, and the vendor's name is spelled in pieces so the file passes its own scan."
     }
   ]
 }

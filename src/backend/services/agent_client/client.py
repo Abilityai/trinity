@@ -347,43 +347,6 @@ class AgentClient:
     # Chat Operations
     # ========================================================================
 
-    async def chat(
-        self,
-        message: str,
-        stream: bool = False,
-        timeout: float = None
-    ) -> AgentChatResponse:
-        """
-        Send a chat message to the agent.
-
-        Args:
-            message: Message to send
-            stream: Whether to stream the response
-            timeout: Request timeout (default: 5 minutes)
-
-        Returns:
-            AgentChatResponse with parsed metrics
-
-        Raises:
-            AgentNotReachableError: If agent is not reachable
-            AgentRequestError: If request fails
-        """
-        timeout = timeout or self.CHAT_TIMEOUT
-
-        response = await self.post(
-            "/api/chat",
-            json={"message": message, "stream": stream},
-            timeout=timeout
-        )
-
-        # Check for error response and extract detailed error message
-        if response.status_code >= 400:
-            error_msg = self._extract_error_detail(response)
-            raise AgentRequestError(error_msg, status_code=response.status_code)
-
-        result = response.json()
-        return self._parse_chat_response(result)
-
     async def task(
         self,
         message: str,
@@ -394,7 +357,7 @@ class AgentClient:
         """
         Execute a stateless task on the agent (no conversation context).
 
-        Unlike chat(), this endpoint:
+        Unlike a chat turn, this endpoint:
         - Does NOT maintain conversation history
         - Each call is independent (no --continue flag)
         - Returns raw Claude Code execution log (full transcript)
@@ -442,8 +405,7 @@ class AgentClient:
         """
         Parse agent task response into structured data.
 
-        Similar to _parse_chat_response but handles /api/task format
-        which returns raw Claude Code execution log.
+        The /api/task format carries the raw Claude Code execution log.
         """
         # Extract response text
         response_text = result.get("response", str(result))
@@ -497,59 +459,6 @@ class AgentClient:
         if response.text:
             return response.text[:500]
         return f"HTTP {response.status_code} error"
-
-    def _parse_chat_response(self, result: Dict[str, Any]) -> AgentChatResponse:
-        """
-        Parse agent chat response into structured data.
-
-        Extracts:
-        - Response text (truncated if > 10000 chars)
-        - Context usage (tokens, window, percentage)
-        - Cost
-        - Tool calls / execution log
-        """
-        # Extract response text
-        response_text = result.get("response", str(result))
-        if len(response_text) > 10000:
-            response_text = response_text[:10000] + "... (truncated)"
-
-        # Extract observability data
-        session_data = result.get("session", {})
-        metadata = result.get("metadata", {})
-        execution_log = result.get("execution_log")
-
-        # Context usage
-        # NOTE: cache_creation_tokens and cache_read_tokens are SUBSETS of input_tokens
-        # for billing purposes, NOT additional tokens. Do NOT sum them.
-        context_used = session_data.get("context_tokens") or metadata.get("input_tokens", 0)
-        context_max = session_data.get("context_window") or metadata.get("context_window") or DEFAULT_CONTEXT_WINDOW
-        context_percent = round(context_used / max(context_max, 1) * 100, 1)
-
-        # Cost
-        cost = metadata.get("cost_usd") or session_data.get("total_cost_usd")
-
-        # Tool calls / execution log
-        # Note: Check is not None, not truthiness - empty list [] is valid log
-        tool_calls_json = None
-        execution_log_json = None
-        if execution_log is not None:
-            execution_log_json = json.dumps(execution_log)
-            tool_calls_json = execution_log_json  # Backwards compatibility
-
-        metrics = AgentChatMetrics(
-            context_used=context_used,
-            context_max=context_max,
-            context_percent=context_percent,
-            cost_usd=cost,
-            tool_calls_json=tool_calls_json,
-            execution_log_json=execution_log_json
-        )
-
-        return AgentChatResponse(
-            response_text=response_text,
-            metrics=metrics,
-            raw_response=result
-        )
 
     # ========================================================================
     # Session / Context Operations

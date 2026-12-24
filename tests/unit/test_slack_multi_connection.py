@@ -29,26 +29,6 @@ def _run(coro):
 # Stub heavy deps before importing slack_socket (mirrors test_slack_watchdog.py)
 # ---------------------------------------------------------------------------
 
-class _StubChannelTransport:
-    def __init__(self, adapter, router):
-        self.adapter = adapter
-        self.router = router
-        self._running = False
-
-    @property
-    def is_connected(self):
-        return self._running
-
-    async def start(self):
-        pass
-
-    async def stop(self):
-        pass
-
-    async def on_event(self, raw_event):
-        pass
-
-
 _BACKEND_ADAPTERS = None
 try:
     from pathlib import Path as _Path
@@ -75,10 +55,6 @@ elif not getattr(sys.modules["adapters.transports"], "__path__", None):
     _transports_pkg = sys.modules["adapters.transports"]
     if _BACKEND_ADAPTERS and (_BACKEND_ADAPTERS / "transports").exists():
         _transports_pkg.__path__ = [str(_BACKEND_ADAPTERS / "transports")]  # type: ignore[attr-defined]
-
-_base = types.ModuleType("adapters.transports.base")
-_base.ChannelTransport = _StubChannelTransport
-sys.modules["adapters.transports.base"] = _base
 
 
 # Stub slack_sdk.socket_mode.response so _handle_request can build an ack
