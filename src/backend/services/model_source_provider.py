@@ -75,6 +75,7 @@ never swallowed. The system agent never consults the provider.
 """
 from __future__ import annotations
 
+import importlib.util
 import logging
 import re
 from typing import Callable, Dict, Optional, Protocol
@@ -261,6 +262,45 @@ def container_guardrails(agent_name: str, runtime: Optional[str], stored):
     own = [t for t in raw if isinstance(t, str)] if isinstance(raw, list) else []
     cfg["disallowed_tools"] = own + [t for t in extra if t not in own]
     return cfg
+
+
+NOT_LOADED_CODE = "model_source_not_loaded"
+
+
+def _edition_present() -> bool:
+    """Is the private edition package importable in this process? Its
+    registration registers a provider, so present-and-unregistered means the
+    process never ran the app's startup (a standalone script)."""
+    try:
+        return importlib.util.find_spec("enterprise.backend") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def require_provider(agent_name: str, runtime: Optional[str], env_vars: Dict[str, str], *,
+                     rebuilding: bool = False) -> None:
+    """Refuse to build a container env that would drop the source only
+    because no provider is registered (abilityai/trinity-enterprise#1893).
+
+    "No provider" reads as "left the source" when the edition is absent. When
+    the edition IS present, no provider means this process never ran the
+    app's startup, so the answer is unknown, not "left". Raises
+    :class:`ModelSourceUnavailable` before anything is stopped when the env
+    still carries the source (a recreate), or, for a rebuild from nothing with
+    no old env to read, on a runtime other than Claude Code that the seam
+    carries. A no-op with a provider registered, without the edition, and for
+    the system agent."""
+    if _provider is not None or agent_name == _SYSTEM_AGENT or not _edition_present():
+        return
+    family = _family(runtime)
+    if has_leftover(env_vars) or (
+            rebuilding and family in _ENV_RUNTIMES and family not in _CLAUDE_RUNTIMES):
+        logger.error("[model_source_provider] refused a container env for %s: "
+                     "no provider registered in this process", agent_name)
+        raise ModelSourceUnavailable(
+            "This agent's model source is not loaded in this process. Recreate it "
+            "through the running backend (start or restart), not a standalone script.",
+            code=NOT_LOADED_CODE)
 
 
 def has_leftover(env: Dict[str, str]) -> bool:

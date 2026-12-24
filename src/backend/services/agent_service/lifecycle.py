@@ -2096,6 +2096,10 @@ def apply_claude_auth_env(
         if managed is not None:
             model_source_provider.apply_env(env_vars, managed)
             return
+        # abilityai/trinity-enterprise#1893: a process that never registered
+        # the provider must not read its absence as a leave.
+        model_source_provider.require_provider(
+            agent_name, runtime, env_vars, rebuilding=non_claude_drops_api_key)
         left_source = model_source_provider.has_leftover(env_vars)
         model_source_provider.clear_env(env_vars)
         env_vars.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
@@ -2119,6 +2123,7 @@ def apply_claude_auth_env(
     if managed is not None:
         model_source_provider.apply_env(env_vars, managed)
         return
+    model_source_provider.require_provider(agent_name, runtime, env_vars)  # trinity-enterprise#1893
     model_source_provider.clear_env(env_vars)
     if db.get_use_platform_api_key(agent_name):
         env_vars["ANTHROPIC_API_KEY"] = get_anthropic_api_key()
