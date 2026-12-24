@@ -325,7 +325,8 @@ async def get_registration_consent(request: Request, time_zone: str = ""):
     No auth. 404 unless setup is open and the provider of registration terms
     applies and offers a separate consent at all. Then 200 ``{"show": false}``
     (no box: the provider said none, could not answer, or answered out of
-    shape) or ``{"show": true, "version", "sentence"}``. The provider is asked
+    shape) or ``{"show": true, "version", "sentence", "sha256"}`` — the page
+    sends the version and hash it showed back with the decision. The provider is asked
     with exactly the caller's address and ``time_zone`` (an IANA-shaped name,
     else unknown); answers are cached briefly per (address, time zone) and the
     asks per address are bounded. The sentence is plain text.
@@ -336,7 +337,7 @@ async def get_registration_consent(request: Request, time_zone: str = ""):
     offer = await setup_registration.separate_consent(_get_client_ip(request), time_zone)
     if offer is None:
         return {"show": False}
-    return {"show": True, "version": offer["version"], "sentence": offer["sentence"]}
+    return {"show": True, "version": offer["version"], "sentence": offer["sentence"], "sha256": offer["sha256"]}
 
 
 @router.post("/admin-password")

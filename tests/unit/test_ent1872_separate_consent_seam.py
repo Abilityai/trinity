@@ -37,12 +37,14 @@ CV2 = "consent-2026-12-25"
 SENTENCE = "You may agree to a separate consent. <a href='x'>not a link</a>"
 TZ = "Europe/Berlin"
 SETTING = "registration_separate_consent"
+SHA1 = "ab" * 32
+SHA2 = "cd" * 32
 
 
 class ConsentProvider(FakeProvider):
     def __init__(self, offer=None, raises=False, **kw):
         super().__init__(**kw)
-        self.offer = {"version": CV1, "sentence": SENTENCE} if offer is None else offer
+        self.offer = {"version": CV1, "sentence": SENTENCE, "sha256": SHA1} if offer is None else offer
         self.raises = raises
         self.contexts = []
 
@@ -94,7 +96,7 @@ def test_provider_without_the_method_route_is_404(env):
 
 def test_route_answers_the_offer_with_only_ip_and_time_zone(env):
     e = env(provider=ConsentProvider())
-    assert _consent() == {"show": True, "version": CV1, "sentence": SENTENCE}
+    assert _consent() == {"show": True, "version": CV1, "sentence": SENTENCE, "sha256": SHA1}
     assert e.provider.contexts == [{"ip": IP, "time_zone": TZ}]
 
 
@@ -140,32 +142,60 @@ def test_route_closes_once_setup_completes(env):
 
 def test_ticked_current_version_is_recorded_agreed(env):
     e = env(provider=ConsentProvider())
-    assert _post({"version": CV1, "agreed": True, "time_zone": TZ})["success"] is True
+    assert _post({"version": CV1, "sha256": SHA1, "agreed": True, "time_zone": TZ})["success"] is True
     rec = _seam().recorded_separate_consent()
-    assert rec["version"] == CV1 and rec["agreed"] is True and rec["ip"] == IP
+    assert rec["version"] == CV1 and rec["sha256"] == SHA1 and rec["agreed"] is True and rec["ip"] == IP
     assert rec["time_zone"] == TZ and rec["decided_at"].endswith("Z")
-    assert set(rec) == {"version", "agreed", "decided_at", "ip", "time_zone"}
+    assert set(rec) == {"version", "sha256", "agreed", "decided_at", "ip", "time_zone"}
     assert json.loads(e.db.settings[SETTING]) == rec
 
 
 def test_unticked_is_recorded_not_agreed(env):
     env(provider=ConsentProvider())
-    assert _post({"version": CV1, "agreed": False, "time_zone": TZ})["success"] is True
-    assert _seam().recorded_separate_consent()["agreed"] is False
+    assert _post({"version": CV1, "sha256": SHA1, "agreed": False, "time_zone": TZ})["success"] is True
+    rec = _seam().recorded_separate_consent()
+    assert rec["agreed"] is False and rec["sha256"] == SHA1
 
 
-def test_stale_version_is_recorded_not_agreed_and_setup_completes(env):
-    e = env(provider=ConsentProvider(offer={"version": CV2, "sentence": "s"}))
-    assert _post({"version": CV1, "agreed": True, "time_zone": TZ})["success"] is True
+@pytest.mark.parametrize("sent,offer", [
+    ({"version": CV1, "sha256": SHA1}, {"version": CV2, "sentence": "s", "sha256": SHA1}),
+    ({"version": CV1, "sha256": SHA2}, None),
+    ({"version": CV1}, None),
+], ids=["stale_version", "other_text_same_version", "no_hash_sent"])
+def test_a_decision_on_text_not_offered_now_is_not_recorded_and_setup_completes(env, sent, offer):
+    """Finding 1: the pair the browser showed must be the pair offered now."""
+    e = env(provider=ConsentProvider(offer=offer))
+    assert _post(dict(sent, agreed=True, time_zone=TZ))["success"] is True
     assert e.db.settings["setup_completed"] == "true"
-    assert _seam().recorded_separate_consent()["agreed"] is False
+    assert SETTING not in e.db.settings
 
 
-def test_provider_down_at_submit_records_not_agreed_and_setup_completes(env):
+def test_provider_down_at_submit_records_nothing_and_setup_completes(env):
     e = env(provider=ConsentProvider(raises=True))
-    assert _post({"version": CV1, "agreed": True, "time_zone": TZ})["success"] is True
+    assert _post({"version": CV1, "sha256": SHA1, "agreed": True, "time_zone": TZ})["success"] is True
     assert e.db.settings["setup_completed"] == "true"
-    assert _seam().recorded_separate_consent()["agreed"] is False
+    assert SETTING not in e.db.settings
+
+
+def test_offer_carries_the_texts_hash_and_a_provider_without_one_gets_the_sentences(env):
+    env(provider=ConsentProvider())
+    assert _consent() == {"show": True, "version": CV1, "sentence": SENTENCE, "sha256": SHA1}
+    _seam()._consent_cache.clear()
+    env(provider=ConsentProvider(offer={"version": CV1, "sentence": SENTENCE}))
+    import hashlib
+    assert _consent()["sha256"] == hashlib.sha256(SENTENCE.encode()).hexdigest()
+
+
+def test_the_open_read_writes_nothing_and_its_counters_stay_bounded(env):
+    """Finding 8: the unauthenticated read keeps bounded counters, no DB write."""
+    e = env(provider=ConsentProvider())
+    before = dict(e.db.settings)
+    seam = _seam()
+    for i in range(seam.CONSENT_CACHE_MAX * 3):
+        asyncio.run(seam.separate_consent(f"198.51.100.{i % 250}-{i}", TZ))
+    assert len(seam._consent_asks) <= seam.CONSENT_CACHE_MAX
+    assert len(seam._consent_cache) <= seam.CONSENT_CACHE_MAX
+    assert e.db.settings == before
 
 
 def test_no_box_shown_records_nothing(env):
@@ -183,7 +213,7 @@ def test_no_provider_ignores_a_sent_decision(env):
 
 def test_recorded_ip_is_capped_and_bad_time_zone_kept_unknown(env):
     env(provider=ConsentProvider(), ip="f" * 100)
-    _post({"version": CV1, "agreed": True, "time_zone": "no spaces allowed"})
+    _post({"version": CV1, "sha256": SHA1, "agreed": True, "time_zone": "no spaces allowed"})
     rec = _seam().recorded_separate_consent()
     assert len(rec["ip"]) == 64 and rec["time_zone"] == ""
 
@@ -198,7 +228,7 @@ def test_a_failed_consent_write_never_fails_setup(env, monkeypatch):
         real(key, value)
 
     monkeypatch.setattr(e.db, "set_setting", _set)
-    assert _post({"version": CV1, "agreed": True, "time_zone": TZ})["success"] is True
+    assert _post({"version": CV1, "sha256": SHA1, "agreed": True, "time_zone": TZ})["success"] is True
     assert e.db.settings["setup_completed"] == "true"
 
 

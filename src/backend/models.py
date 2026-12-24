@@ -5418,6 +5418,9 @@ class SetupSeparateConsent(BaseModel):
     """trinity-enterprise#1872: the decision on a separate consent a provider
     of registration terms may offer at setup. Sent only when the box was shown."""
     version: str = Field(..., min_length=1, max_length=100)
+    # The hash of the text the page showed (from the offer). A decision whose
+    # version and hash are not the pair offered at submit is not recorded.
+    sha256: Optional[str] = Field(None, max_length=64)
     agreed: StrictBool
     time_zone: Optional[str] = Field(None, max_length=64)
 

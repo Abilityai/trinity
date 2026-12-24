@@ -35,8 +35,10 @@ Protocol (what a provider implements)::
             # A provider may offer a separate consent, shown beside the
             # registration terms as its own unticked box. ``context`` is
             # exactly ``{"ip", "time_zone"}`` (each "" when unknown). Answer
-            # ``{"version": str (<= 100), "sentence": str (<= 2 000)}`` to
-            # show the box, or None for no box. A fault or a malformed answer
+            # ``{"version": str (<= 100), "sentence": str (<= 2 000),
+            # "sha256": 64 lowercase hex (optional)}`` to show the box, or
+            # None for no box. ``sha256`` names the text the provider holds
+            # for that version; without it the seam hashes the sentence. A fault or a malformed answer
             # reads as no box: setup never waits on or fails because of it.
 
 A module may register its provider unconditionally and let ``applies()``
@@ -54,14 +56,18 @@ The acceptance (``{"version", "accepted_at", "ip"}``, ip <= 64 chars — the
 address this instance saw) is kept in the ``registration_terms_acceptance``
 setting, and ``recorded_acceptance()`` is how the provider's module reads it to
 report it onward. The decision on a separate consent
-(``{"version", "agreed", "decided_at", "ip", "time_zone"}``) is kept in the
-``registration_separate_consent`` setting and read with
-``recorded_separate_consent()``; ``agreed`` is true only for a tick on the
-version the provider still offers at submit.
+(``{"version", "sha256", "agreed", "decided_at", "ip", "time_zone"}``) is kept
+in the ``registration_separate_consent`` setting and read with
+``recorded_separate_consent()``. It is kept only when the version AND hash the
+browser sent back (what it showed) are the pair the provider offers at submit,
+asked fresh; any other pair records nothing, and setup completes either way.
+The open offer read writes nothing to the database and its per-address
+counters are bounded.
 """
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -83,6 +89,7 @@ REFUSAL_CODES = frozenset({REQUIRED, CHANGED, UNAVAILABLE})
 SETTING_ACCEPTANCE = "registration_terms_acceptance"
 SETTING_SEPARATE_CONSENT = "registration_separate_consent"
 SENTENCE_MAX_CHARS = 2_000
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 TIME_ZONE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_+\-/]{0,63}$")
 # The separate-consent offer depends on the caller (ip, time zone), so it is
 # cached per (ip, time zone), briefly, and the provider is asked at most
@@ -381,7 +388,12 @@ def _validate_consent(raw: Any) -> Optional[dict]:
         raise ValueError("version out of shape")
     if not isinstance(sentence, str) or not sentence.strip() or len(sentence) > SENTENCE_MAX_CHARS:
         raise ValueError("sentence out of shape")
-    return {"version": version.strip(), "sentence": sentence}
+    sha = raw.get("sha256")
+    if sha is None:
+        sha = hashlib.sha256(sentence.encode("utf-8")).hexdigest()
+    if not isinstance(sha, str) or not SHA256_RE.match(sha):
+        raise ValueError("sha256 out of shape")
+    return {"version": version.strip(), "sentence": sentence, "sha256": sha}
 
 
 def consent_route_open() -> bool:
@@ -410,6 +422,13 @@ async def separate_consent(ip: Optional[str], time_zone: Any, *, fresh: bool = F
             start, count = now, 0
         if count >= CONSENT_ASKS_PER_IP:
             return None
+        if context["ip"] not in _consent_asks and len(_consent_asks) >= CONSENT_CACHE_MAX:
+            # Bounded (finding 8): drop windows that have run out, then the oldest.
+            for ip_key, (began, _n) in list(_consent_asks.items()):
+                if now - began >= CONSENT_TTL_S:
+                    del _consent_asks[ip_key]
+            while len(_consent_asks) >= CONSENT_CACHE_MAX:
+                del _consent_asks[next(iter(_consent_asks))]
         _consent_asks[context["ip"]] = (start, count + 1)
     try:
         offer = _validate_consent(await method(dict(context)))
@@ -423,23 +442,24 @@ async def separate_consent(ip: Optional[str], time_zone: Any, *, fresh: bool = F
 
 
 async def decide_separate_consent(given: Optional[dict], ip: Optional[str]) -> Optional[dict]:
-    """The decision to record for a submitted separate consent, or None when
-    none was submitted (no box was shown). ``agreed`` is true only for a tick
-    on the version the provider offers now (asked fresh); a stale version, no
-    offer or a fault records not agreed. Never raises."""
-    if not isinstance(given, dict) or not isinstance(given.get("version"), str):
+    """The decision to record for a submitted separate consent, or None: none
+    submitted (no box was shown), or the version and hash the browser showed
+    are not the pair the provider offers now (asked fresh) — a stale text, a
+    missing hash, no offer or a fault. Nothing is then recorded. Never raises."""
+    if not isinstance(given, dict) or not isinstance(given.get("version"), str) \
+            or not isinstance(given.get("sha256"), str):
         return None
     time_zone = clean_time_zone(given.get("time_zone"))
     offer = await separate_consent(ip, time_zone, fresh=True)
-    agreed = given.get("agreed") is True and offer is not None \
-        and offer["version"] == given["version"].strip()
-    return {"version": given["version"].strip()[:VERSION_MAX_CHARS], "agreed": agreed,
+    if offer is None or offer["version"] != given["version"].strip() or offer["sha256"] != given["sha256"]:
+        return None
+    return {"version": offer["version"], "sha256": offer["sha256"], "agreed": given.get("agreed") is True,
             "ip": _clean_ip(ip) or None, "time_zone": time_zone}
 
 
 def record_separate_consent(decision: dict, *, now: Optional[str] = None) -> dict:
     """Keep the decision where the provider's module can read it."""
-    record = {"version": decision["version"], "agreed": decision["agreed"] is True,
+    record = {"version": decision["version"], "sha256": decision["sha256"], "agreed": decision["agreed"] is True,
               "decided_at": now or utc_now_iso(), "ip": decision.get("ip"),
               "time_zone": decision.get("time_zone") or ""}
     db.set_setting(SETTING_SEPARATE_CONSENT, json.dumps(record))

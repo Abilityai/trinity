@@ -59,7 +59,8 @@ const TERMS = {
 const httpError = (status, data = {}) => Object.assign(new Error(`HTTP ${status}`), { response: { status, data } })
 
 const CONSENT_URL = '/api/setup/registration-terms/consent'
-const OFFER = { show: true, version: 'c1', sentence: 'You may agree to a separate consent. <a href="https://evil.example">x</a><b>y</b>' }
+const SHA = 'ab'.repeat(32)
+const OFFER = { show: true, version: 'c1', sha256: SHA, sentence: 'You may agree to a separate consent. <a href="https://evil.example">x</a><b>y</b>' }
 
 function answers(consent) {
   get.mockImplementation(async (url) => {
@@ -111,7 +112,9 @@ describe('separate consent on the setup page', () => {
     ['500', httpError(500)],
     ['timeout', Object.assign(new Error('timeout'), { code: 'ECONNABORTED' })],
     ['show false', { show: false }],
-    ['no sentence', { show: true, version: 'c1', sentence: '' }],
+    ['no sentence', { show: true, version: 'c1', sha256: 'ab'.repeat(32), sentence: '' }],
+    ['no hash', { show: true, version: 'c1', sentence: 'shown text' }],
+    ['malformed hash', { show: true, version: 'c1', sha256: 'XYZ', sentence: 'shown text' }],
   ])('%s: no box, and setup proceeds without a decision', async (_n, consent) => {
     answers(consent)
     const w = await mountLinkPage()
@@ -157,7 +160,7 @@ describe('separate consent on the setup page', () => {
     const w = await mountLinkPage()
     const body = await submit(w)
     expect(body.separate_consent).toEqual({
-      version: 'c1', agreed: false, time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      version: 'c1', sha256: SHA, agreed: false, time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     })
     expect(loginWithCredentials).toHaveBeenCalled()
   })
@@ -169,6 +172,7 @@ describe('separate consent on the setup page', () => {
     const body = await submit(w)
     expect(body.separate_consent.agreed).toBe(true)
     expect(body.separate_consent.version).toBe('c1')
+    expect(body.separate_consent.sha256).toBe(SHA)
     expect(loginWithCredentials).toHaveBeenCalled()
   })
 })

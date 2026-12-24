@@ -382,9 +382,12 @@ async function loadConsent() {
   consentTicked.value = false
   try {
     const { data } = await axios.get(CONSENT_URL, { params: { time_zone: browserTimeZone() }, timeout: 5000 })
+    // The version AND hash of the text shown go back with the decision, so
+    // the server records it only for the text this page showed (finding 1).
     if (data?.show === true && typeof data.version === 'string' && data.version &&
-        typeof data.sentence === 'string' && data.sentence) {
-      consentOffer.value = { version: data.version, sentence: data.sentence }
+        typeof data.sentence === 'string' && data.sentence &&
+        typeof data.sha256 === 'string' && /^[0-9a-f]{64}$/.test(data.sha256)) {
+      consentOffer.value = { version: data.version, sha256: data.sha256, sentence: data.sentence }
     }
   } catch { /* no box */ }
 }
@@ -423,7 +426,7 @@ async function handleSubmit() {
       ...(claimRequired.value ? { claim_code: linkMode.value ? link.claim : claimCode.value.trim() } : {}),
       ...(termsState.value === 'ready' ? { registration_terms_version: terms.value.version } : {}),
       ...(termsState.value === 'ready' && consentOffer.value
-        ? { separate_consent: { version: consentOffer.value.version, agreed: consentTicked.value === true, time_zone: browserTimeZone() } }
+        ? { separate_consent: { version: consentOffer.value.version, sha256: consentOffer.value.sha256, agreed: consentTicked.value === true, time_zone: browserTimeZone() } }
         : {}),
     })
     try { sessionStorage.removeItem(SETUP_LINK_FLAG) } catch { /* nothing stored */ }
