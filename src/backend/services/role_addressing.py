@@ -142,6 +142,9 @@ class Resolution:
     ``stood_in`` — True only from :func:`resolve_addressee`, when the provider
     answered "nobody fills primary" and the agent's owner was stood in
     (abilityai/trinity-enterprise#1134); never set by :func:`resolve`.
+    ``seated`` — True only when a seat provider named ``people``
+    (abilityai/trinity-enterprise#1629), never for the core's owner default:
+    the ask sink fences a primary approval only when a seat chose its audience.
     """
 
     role: str
@@ -149,6 +152,7 @@ class Resolution:
     single: Optional[str] = None
     resolved: bool = True
     stood_in: bool = False
+    seated: bool = False
 
 
 def owner_email(agent_name: str) -> Optional[str]:
@@ -195,7 +199,8 @@ def resolve(
         raise RoleRefused("invalid_to", str(role), "Unknown role.")
     people = assignment_provider.resolve_role_people(agent_name, role)
     if people:
-        return Resolution(role, people, people[0] if len(people) == 1 else None, True)
+        return Resolution(role, people, people[0] if len(people) == 1 else None, True,
+                          seated=True)
     if role == "primary":
         if people is not None:   # the provider answered: nobody fills primary
             return Resolution(role, [], None, False)
@@ -395,12 +400,9 @@ def agent_reach(agent_name: str, email: str) -> Optional[bool]:
 DECIDING_ROLES = ("primary", "approver")
 
 
-def fills_deciding_role(agent_name: str, to_role: Any, email: Optional[str]) -> bool:
-    """Does this person fill, NOW, the deciding role `to_role` names on
-    ``agent_name`` (``primary``, ``approver`` or ``role:<id>``), and can they
-    still reach a decision on it (:func:`agent_reach`)? Only the seat
-    provider's answer counts: no owner default for ``primary``, nobody for
-    ``operator``, ``viewer``, ``project`` or no role. No answer is no; never
+def _fills_deciding_role(agent_name: str, to_role: Any, email: Optional[str]) -> Optional[bool]:
+    """:func:`fills_deciding_role` with "could not check" kept apart: None when
+    the seat provider raised or :func:`agent_reach` could not tell. Never
     raises."""
     from services import assignment_provider
 
@@ -409,17 +411,37 @@ def fills_deciding_role(agent_name: str, to_role: Any, email: Optional[str]) -> 
         return False
     try:
         if to_role in DECIDING_ROLES:
-            people = assignment_provider.resolve_role_people(agent_name, to_role)
+            people = assignment_provider.resolve_role_people(agent_name, to_role, strict=True)
         else:
             role_id = parse_role_id(to_role)
             if role_id is None:
                 return False
-            people = assignment_provider.resolve_role_id_people(agent_name, role_id)
-        return who in (people or []) and agent_reach(agent_name, who) is True
-    except Exception:  # noqa: BLE001 - an authorization: no answer is no
+            people = assignment_provider.resolve_role_id_people(agent_name, role_id, strict=True)
+        return agent_reach(agent_name, who) if who in (people or []) else False
+    except Exception:  # noqa: BLE001 - the caller reads None as no, or says "try again"
         logger.warning("[role_addressing] could not tell who decides %s on %s",
                        to_role, agent_name, exc_info=True)
+        return None
+
+
+def fills_deciding_role(agent_name: str, to_role: Any, email: Optional[str]) -> bool:
+    """Does this person fill, NOW, the deciding role `to_role` names on
+    ``agent_name`` (``primary``, ``approver`` or ``role:<id>``), and can they
+    still reach a decision on it (:func:`agent_reach`)? Only the seat
+    provider's answer counts: no owner default for ``primary``, nobody for
+    ``operator``, ``viewer``, ``project`` or no role. No answer is no; never
+    raises."""
+    return _fills_deciding_role(agent_name, to_role, email) is True
+
+
+def decides_detail(agent_name: str, to_role: Any, email: Optional[str], put_to) -> Optional[bool]:
+    """:func:`decides` with "could not check" kept apart as None, for a door
+    that tells the person to try again instead of "nothing waits for you"
+    (abilityai/trinity-enterprise#1631). Only True decides."""
+    who = (email or "").strip().lower()
+    if "@" not in who or who not in {str(p).strip().lower() for p in (put_to or [])}:
         return False
+    return _fills_deciding_role(agent_name, to_role, who)
 
 
 def decides(agent_name: str, to_role: Any, email: Optional[str], put_to) -> bool:
@@ -430,10 +452,7 @@ def decides(agent_name: str, to_role: Any, email: Optional[str], put_to) -> bool
     answered never decides it), they fill that deciding role now
     (:func:`fills_deciding_role`) and they can still open the agent. Never
     raises."""
-    who = (email or "").strip().lower()
-    if "@" not in who or who not in {str(p).strip().lower() for p in (put_to or [])}:
-        return False
-    return fills_deciding_role(agent_name, to_role, who)
+    return decides_detail(agent_name, to_role, email, put_to) is True
 
 
 def can_open_agent(agent_name: str, email: str) -> bool:
@@ -663,6 +682,34 @@ def resolve_approver_for_ask(agent_name: str) -> Resolution:
     return Resolution("approver", reachable, reachable[0] if len(reachable) == 1 else None, True)
 
 
+#: What a person must do when a role id an ask names reaches no person.
+_SEAT_A_PERSON = (
+    "An ask needs a person to answer it: ask this agent's owner to seat a "
+    "person in the role, or address the ask to primary or operator."
+)
+
+
+def _unassigned_role_id_message(label: str, holder: Optional[str]) -> str:
+    """The `role_unassigned` sentence for an ask to a canon role nobody fills.
+
+    A seat an AGENT holds fills no role: an agent never answers an ask. Saying
+    "nobody fills it" there reads as an empty seat, and seating the agent again
+    changes nothing, so the sentence says who holds the seat and that a person
+    is needed. ``holder`` is `assignment_provider.resolve_role_holder`'s answer:
+    it carries no agent's name, so neither does the sentence.
+    """
+    from services import assignment_provider
+
+    if holder == assignment_provider.ROLE_HOLDER_SELF:
+        return (f"This agent holds the {label} seat itself, and no person fills "
+                f"that role for it. {_SEAT_A_PERSON}")
+    if holder == assignment_provider.ROLE_HOLDER_AGENT:
+        return (f"An agent holds the {label} seat, and no person fills that role "
+                f"for this agent. {_SEAT_A_PERSON}")
+    return (f"Nobody fills the {label} role for this agent yet. Ask the agent's owner "
+            "to seat someone, or address the ask to primary or operator.")
+
+
 def resolve_role_id_for_ask(agent_name: str, role_id: str) -> Resolution:
     """Resolve canon role ``role_id`` (the parsed, lower-cased id) for an ASK
     raised by ``agent_name`` (trinity-enterprise#1007): the people seated in it
@@ -673,7 +720,9 @@ def resolve_role_id_for_ask(agent_name: str, role_id: str) -> Resolution:
     * ``role_unavailable`` — no assignments provider answers for the role
       (none registered, no answer, or it failed): address ``primary`` or
       ``operator`` instead.
-    * ``role_unassigned`` — the provider answered: nobody is seated.
+    * ``role_unassigned`` — the provider answered: no person is seated. When an
+      agent holds that seat the sentence says so (an agent never answers an
+      ask), see :func:`_unassigned_role_id_message`.
     * ``role_cannot_open_agent`` — everyone seated is outside the agent
       (:func:`can_open_agent`), so they would never see the ask; or the
       platform could not check (:func:`could_not_check`, #4599).
@@ -696,11 +745,8 @@ def resolve_role_id_for_ask(agent_name: str, role_id: str) -> Resolution:
             "or operator.",
         )
     if not people:
-        raise RoleRefused(
-            "role_unassigned", role,
-            f"Nobody fills the {label} role for this agent yet. Ask the agent's owner "
-            "to seat someone, or address the ask to primary or operator.",
-        )
+        raise RoleRefused("role_unassigned", role, _unassigned_role_id_message(
+            label, assignment_provider.resolve_role_holder(agent_name, role_id)))
     reach = reach_of(agent_name, people)
     reachable = [p for p in people if reach[p]]
     if not reachable:

@@ -56,7 +56,8 @@ class FileSharingMixin:
 
     @staticmethod
     def get_public_volume_name(agent_name: str) -> str:
-        """Docker volume name for the agent's publish dir."""
+        """Volume name after the agent's CURRENT name. Not where a renamed
+        agent's files are: use `agent_service.folder_volumes` (#1669)."""
         return f"agent-{agent_name}-public"
 
     @staticmethod

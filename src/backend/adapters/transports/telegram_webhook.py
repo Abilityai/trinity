@@ -16,6 +16,7 @@ reach the pipeline as ONE merged update.
 """
 
 import asyncio
+import hmac
 import json
 import logging
 from typing import Optional
@@ -94,7 +95,9 @@ class TelegramWebhookTransport(ChannelTransport):
         # 2. Validate X-Telegram-Bot-Api-Secret-Token header
         expected_token = binding.get("telegram_secret_token")
         actual_token = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
-        if not expected_token or actual_token != expected_token:
+        # Constant time, on bytes: `compare_digest` raises on a non-ASCII str.
+        if not expected_token or not hmac.compare_digest(
+                actual_token.encode("utf-8"), str(expected_token).encode("utf-8")):
             logger.warning(f"Telegram webhook: invalid secret token for agent={binding['agent_name']}")
             return {"ok": False}
 
@@ -183,13 +186,19 @@ class TelegramWebhookTransport(ChannelTransport):
                                 if sid:
                                     db.clear_public_chat_session(sid)
 
-                            await self.adapter._send_message(
-                                bot_token=bot_token,
-                                chat_id=str(message.get("chat", {}).get("id", "")),
-                                text=command_response,
-                                parse_mode="HTML",
-                            )
+                            replies = ([command_response] if isinstance(command_response, str)
+                                       else command_response)
+                            for reply in replies:
+                                await self.adapter._send_message(
+                                    bot_token=bot_token,
+                                    chat_id=str(message.get("chat", {}).get("id", "")),
+                                    text=reply,
+                                    parse_mode="HTML",
+                                )
                         return
+
+            if await self._approval_command_elsewhere(update, message, binding):
+                return
 
             # An album item (ent#934) — buffer it; the album reaches the
             # pipeline once, merged. Items from bots are never buffered (the
@@ -207,6 +216,27 @@ class TelegramWebhookTransport(ChannelTransport):
             await self.on_event(update)
         except Exception as e:
             logger.error(f"Telegram update processing error: {e}", exc_info=True)
+
+    async def _approval_command_elsewhere(self, update: dict, message: dict, binding: dict) -> bool:
+        """An /approvals or /answer the command path above did not take: a file's
+        caption, or an untagged one in a mention-mode group. Never the agent's,
+        and not kept as group context (abilityai/trinity-enterprise#1631)."""
+        said = message.get("text") or message.get("caption") or ""
+        if not said.startswith("/"):
+            return False
+        normalized = self.adapter.parse_message(update)
+        if not normalized or not self.adapter._approval_command(normalized, said.strip()):
+            return False
+        if (message.get("chat", {}).get("type") == "private"
+                and not await asyncio.to_thread(
+                    db.is_channel_client_blocked, binding["agent_name"], "telegram",
+                    normalized.sender_id)):
+            from services.channel_approval_service import AS_TEXT
+            bot_token = await asyncio.to_thread(db.get_telegram_bot_token, binding["agent_name"])
+            if bot_token:
+                await self.adapter._send_message(
+                    bot_token=bot_token, chat_id=str(message["chat"]["id"]), text=AS_TEXT)
+        return True
 
     async def _flush_album(self, updates: list, recovered: bool = False) -> None:
         """One merged update for the whole album → the standard pipeline."""

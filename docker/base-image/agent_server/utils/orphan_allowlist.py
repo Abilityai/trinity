@@ -161,6 +161,44 @@ def _read_ppid(pid: int) -> Optional[int]:
     return None
 
 
+def _read_pgid(pid: int) -> Optional[int]:
+    """Read the process group id from ``/proc/<pid>/stat`` (field 5).
+    Returns None on error. The comm field is parenthesised and may hold
+    spaces or parentheses, so the fields are counted after its last ``)``."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            fields = f.read().rpartition(")")[2].split()
+        return int(fields[2])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _group_members(pgids: Set[int]) -> Set[int]:
+    """#5383: every live pid whose process group is in ``pgids``.
+
+    An in-flight run is spawned as its own session, so its pid leads its
+    group. A process started inside the run whose parent then exited is
+    reparented to PID 1, drops out of the ppid walk, and still belongs to
+    the run: killing it mid-run takes work from under a live turn. Once the
+    run ends its leader is no longer in ``extra_pids`` and the leftovers are
+    reaped by the next sweep, as before.
+    """
+    if not pgids:
+        return set()
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return set()
+    members: Set[int] = set()
+    for name in entries:
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        if _read_pgid(pid) in pgids:
+            members.add(pid)
+    return members
+
+
 def _read_comm(pid: int) -> Optional[str]:
     """Read process short name from ``/proc/<pid>/comm``."""
     try:
@@ -379,7 +417,9 @@ def resolve_allowlist(
         extra_pids: explicit PIDs to keep alive, plus everything they
             spawned. Typical caller passes every active claude PID
             and pgid from :class:`ProcessRegistry`. Descendants are
-            resolved by ppid walk.
+            resolved by ppid walk; a value that leads a process group
+            also keeps that group's members, reparented ones included
+            (#5383).
         cmdline_patterns: optional precomputed patterns. ``None`` =
             load from the file at ``_allowlist_path()``.
 
@@ -394,10 +434,16 @@ def resolve_allowlist(
     allowlist.update(_platform_essential_pids())
     allowlist.update(_platform_tree_pids())  # #4002
 
-    for pid in extra_pids:
-        if pid <= 0:
-            continue
+    extra = [pid for pid in extra_pids if pid > 0]
+    for pid in extra:
         allowlist.update(descendants_of(pid))
+    # #5383: a group an in-flight run leads. Never PID 1's group or the
+    # sweeper's own: those hold every child of the agent server, orphans too.
+    try:
+        own_group = os.getpgrp()
+    except OSError:  # pragma: no cover - defensive
+        own_group = None
+    allowlist.update(_group_members({pid for pid in extra if pid > 1 and pid != own_group}))
 
     patterns = (
         cmdline_patterns

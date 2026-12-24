@@ -971,6 +971,11 @@ async def _run_startup_recovery() -> None:
     finally:
         mark_startup_recovery_complete()
 
+    # #5118: ONE-SHOT fill of each agent's blank recorded runtime, from its
+    # container (fill-blank and conditional, so every worker may run it).
+    from services import agent_runtime_record as _agent_runtime_record_boot
+    _agent_runtime_record_boot.schedule_boot_fill()
+
 
 async def _start_slack_transport(app: FastAPI) -> None:
     """Slack transport (Socket Mode or webhook). Optional; never fails boot.

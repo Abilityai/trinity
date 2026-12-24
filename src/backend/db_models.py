@@ -397,7 +397,7 @@ class ChatSession(BaseModel):
     total_cost: float = 0.0
     total_context_used: int = 0
     total_context_max: int = 200000  # #1521: == model_context.DEFAULT_CONTEXT_WINDOW (safe floor). Leaf model — not imported to avoid a services↔db_models cycle; only the no-metadata default.
-    status: str = "active"  # "active" or "closed"
+    status: str = "active"  # "active", "closed", or "connector" (a connector key's record, #5227)
     subscription_id: Optional[str] = None  # SUB-004: subscription active when session started
 
 

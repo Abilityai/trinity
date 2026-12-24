@@ -35,10 +35,11 @@ Info rail ──► PortalAgentRole.vue ──► GET /api/enterprise/client-por
                                           │    (DB only; answered for a stopped agent too)
                                           │  docker state  ── not running → {unavailable, readiness(stamp), relationship}
                                           │  agent door (get_agent_client):
-                                          │    read_file template.yaml   → x-canon.clone_path, x-role.status (readiness claim only)
+                                          │    read_file template.yaml   → x-canon.clone_path, x-role.status (readiness claim only),
+                                          │      template_role_unread (x-role names a role, either form: a flag, the text stays here)
                                           │  assignment_provider.resolve_served_seat(agent, viewer)
                                           │    → {role_id, source: holds|person|primary|none}
-                                          │    no seat AND no x-canon AND no x-role → no card
+                                          │    no seat AND no x-canon AND no x-role (neither form; the plain form counts for a platform session only) → no card
                                           │    no seat → role.error = no_seat (objectives still read)
                                           │    read_file <canon>/roles/<seat>.yaml
                                           │  db.get_agent_role_readiness (the owner's stamp)
@@ -76,7 +77,19 @@ owner ──► Mark ready (ConfirmDialog) ──► POST …/role/readiness {st
   same answer the agent's prompt gets: the seat it holds, else the viewer's own seat,
   else its primary's. `seat_source` tells the viewer which, in words, never a person.
   `x-role` survives only as the template's readiness claim and as a reason to show
-  the card at all (so a legacy companion keeps its readiness control).
+  the card at all (so a legacy companion keeps its readiness control). A role named
+  there is not read, and the card says so rather than ignoring it without a word:
+  `template_role_unread` is true for the mapping form (`x-role: {role: <id>}`) and
+  for the plain form (`x-role: <id>`, which shows a card too), and the card adds one
+  neutral line: the template declares a role, the platform does not read it, the
+  seat on record is what counts. Platform sessions only (`is_platform`): a client on a
+  portal link gets no line, and no card for the plain form alone. `role_id_invalid` names the seat on record, never
+  `template.yaml`: the id comes from the record.
+- **One story about the viewer's own seat (#3661).** An approver's or viewer's seat puts
+  a role on the card (`seat_source: person`) but owns nothing for the agent, so the join
+  still answers `no_seat`. `noSeatText` then says "This seat is yours. The agent works for
+  nobody seated in it, so it owns no objective for it yet." in place of the sentence that
+  nobody holds a seat.
 - **Author-controlled input is bounded.** The seat id and `x-canon.clone_path` reach
   a file read, so both are validated before any path is built — the role id by `_ID_RE`,
   the canon path by the join's own `canon_root` (one validator, not a copy); text fields
