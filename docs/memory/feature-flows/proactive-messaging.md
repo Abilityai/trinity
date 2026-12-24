@@ -247,7 +247,8 @@ memory.
 **Fail-soft**: the message is already delivered when this runs, so a persistence
 error is logged (loudly) and never surfaces as a delivery failure.
 
-**Scope**: `send_access_grant_notification` shares the `_deliver_*` helpers but does
+**Scope**: `send_access_grant_notification` shares the `_deliver_*` helpers (on Slack it
+writes to the user who asked, abilityai/trinity-enterprise#1688) but does
 NOT persist — its history semantics are out of scope (#951). The call sits on the
 `send_message` path, which draws that line structurally rather than with a flag.
 Proactive **group** sends (`send_group_message`, #349/#350) have the same gap and a

@@ -85,9 +85,9 @@ as every other turn of theirs is: the owner or an admin is `owner`, a seated
 person with reach `(owner, seat, P)` (below), anyone else a shared `person`. An account
 suspended or deleted since rates a shared person with nobody behind it, and a
 share removed mid-turn leaves a shared person: never a visitor, whom
-`visitor_shell` may give the shell. No match — any Slack message (a Slack
-profile address is the workspace's word, not a code the platform sent), a
-group, an anonymous link, an address with no account or no access — is a
+`visitor_shell` may give the shell. No match — a Slack sender known by the
+profile address only (the workspace's word, not a code the platform sent), a
+group or a Slack channel, an anonymous link, an address with no account or no access — is a
 visitor, as before.
 
 A room turn is rated the same way (trinity-enterprise#1392). The room stamps

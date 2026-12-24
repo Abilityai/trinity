@@ -2127,7 +2127,8 @@ bounding the table. OSS-core (Workspace rule above). Flow:
   keeps the callee's agent scope). The owner's own channel DM uses the agent scope only
   when its door matched the owner: a Telegram or WhatsApp DM while the chat
   link's `/login` is under 30 days old (after that, no retrieval memory until
-  the owner sends `/login` again); a Slack DM never. A run the owner addresses
+  the owner sends `/login` again), and a Slack DM while the owner's `login` code
+  is that recent (abilityai/trinity-enterprise#1688). A run the owner addresses
   to a person recalls that person's own memory (by design).
 - **Capture**: one seam — `event_dispatch_service.spawn_task_terminal_event`
   (every CAS-won terminal). Credentials are redacted before extraction and
