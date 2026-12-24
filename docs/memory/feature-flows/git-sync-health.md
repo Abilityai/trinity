@@ -447,6 +447,27 @@ test fails a new one outside it.
   before a Push stages anything.
 - **Not covered**: a Git command the agent runs itself.
 
+**An image without the guard: the frozen copy.** Untracking there would lose the
+live file, and leaving it alone commits every new turn. So the same two entry
+points, a Push and an auto-sync agent's start, set Git's skip-worktree flag on
+every tracked, ignored document and conversation (`personal_files._freeze_command`).
+
+- The repository keeps the old copy. `git add -A` skips the file, and a rebase,
+  merge, stash or hard reset leaves the live one alone. The flag survives them.
+- A document the agent's own `!` line keeps in Git is not frozen, and is freed if
+  it was. The index is written only when a flag has to change.
+- On an image with the guard, both entry points run `_unfreeze_command` before the
+  untrack: `git rm --cached` refuses a flagged path and would abort the sweep.
+- **The limit**: when the repository changes or deletes a frozen file, Git refuses
+  the update ("Your local changes ... would be overwritten", or "not uptodate" on
+  a hard reset). `personal_files.explain_kept_file_refusal` turns that into one
+  sentence, on the backend because the agent runs the old image: in the Push,
+  Pull and adopt-main answers (without a conflict class, whose fixed page advice
+  cannot work here), and in `last_error_summary` / `last_pull_error` as
+  `_sync_agent` stores them, so the health reading and the alert carry it too. The
+  two background cycles record only Git's first line, which names no file.
+- **Tests**: `tests/unit/test_ent1845_frozen_copy.py`.
+
 ### 1c. Durability owner and `.claude/settings.json` (trinity-enterprise#708)
 
 **Ruling (2026-09-25): on a deployed agent the platform heartbeat owns
