@@ -29,6 +29,15 @@ _CONVERSATION_PATTERNS: Tuple[str, ...] = (
     ".codex/history.jsonl",
 )
 
+# Every stored conversation: the protected floor, so an agent's own `!` line cannot
+# bring one back. Of Claude Code's `.claude/projects/` (an ordinary default) only
+# the conversations are in it: the memory notes beside them are the agent's work,
+# and an owner may choose to sync those.
+_PROTECTED_CONVERSATION_PATTERNS: Tuple[str, ...] = (
+    *_CONVERSATION_PATTERNS,
+    ".claude/projects/**/*.jsonl",
+)
+
 # The Google login's email and the Gemini CLI's token files. Credentials, so in
 # the protected floor too.
 _GEMINI_LOGIN_FILES: Tuple[str, ...] = (
@@ -49,8 +58,7 @@ _DROPPED_DOCUMENT_PATTERNS: Tuple[str, ...] = (
 
 _GUARD_GATED_UNTRACK_PATTERNS: Tuple[str, ...] = (
     *_DROPPED_DOCUMENT_PATTERNS,
-    *_CONVERSATION_PATTERNS,
-    ".claude/projects/**/*.jsonl",  # ignored by `.claude/projects/`
+    *_PROTECTED_CONVERSATION_PATTERNS,
 )
 _UNTRACK_GUARD_PROBE_TOKEN = "keep_untracked_files"
 

@@ -198,7 +198,7 @@ _GITIGNORE_PATTERNS: Tuple[str, ...] = (
     ".claude/debug/",
     ".claude/sessions/",
     ".claude/shell-snapshots/",
-    *personal_files._CONVERSATION_PATTERNS,
+    *personal_files._PROTECTED_CONVERSATION_PATTERNS,
     # Marketplace plugin caches (#1702): Claude Code copies each installed
     # plugin (skills/agents/hooks) into ~/.claude/plugins/cache/<plugin>@<ver>/.
     # Since HOME == the agent's repo root, that lands in the working tree and
@@ -357,6 +357,9 @@ def _build_gitignore_append_command(git_dir: str, patterns) -> str:
 #      pathspec still exempts the path, so nothing is untracked; the hook is
 #      simply never `git add`-ed again and the absence surfaces one
 #      reconstitution later.
+#   3. STORED CONVERSATIONS (abilityai/trinity-enterprise#1845). What people
+#      wrote to the agent is not the agent's to publish, so no `!` line of its
+#      own brings a conversation file back.
 #
 # `_GITIGNORE_PROTECTED` is a MEMBERSHIP SET, and the region split is derived
 # from it inside `_build_gitignore_merge_command` — not a second hand-written
@@ -425,6 +428,7 @@ _GITIGNORE_CREDENTIAL_PATTERNS: Tuple[str, ...] = (
 _GITIGNORE_PROTECTED: frozenset = frozenset(
     (
         *_GITIGNORE_CREDENTIAL_PATTERNS,
+        *personal_files._PROTECTED_CONVERSATION_PATTERNS,
         ".trinity/*",
         *(f"!{path}" for path in _TRINITY_AUTHORED_PATHS),
     )

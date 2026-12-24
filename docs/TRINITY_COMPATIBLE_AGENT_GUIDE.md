@@ -251,6 +251,7 @@ __pycache__/
 .claude/history.jsonl
 .codex/sessions/
 .codex/history.jsonl
+.claude/projects/**/*.jsonl
 .claude/plugins/
 # .claude/settings.json is NOT ignored: it is your project settings and may be
 # committed (ent#708). Trinity keeps it out of a commit only when it carries
@@ -302,7 +303,7 @@ Every sync **rewrites** your `.gitignore` into three parts, in this order:
    ... YOUR rules, in the order you wrote them ...
 
 # >>> Trinity protected rules — managed; NOT overridable (...) >>>
-   ... credentials + platform-authored .trinity/ paths ...
+   ... credentials + stored conversations + platform-authored .trinity/ paths ...
 # <<< Trinity protected rules <<<
 ```
 
@@ -326,6 +327,17 @@ these win no matter what you write:
   `*.pem`, `*.key`, `.ssh/`) — an inert `!.env` or `!.ssh` that suddenly went live
   on an unattended 15-minute auto-sync would push a live secret (or an SSH private
   key) into your own repo, so the platform refuses;
+- the conversations the runtimes store (`.gemini/tmp/`, `.gemini/history/`,
+  `.codex/sessions/`, `.codex/history.jsonl`, `.claude/history.jsonl` and the
+  `.jsonl` files under `.claude/projects/`) — what people wrote to your agent. The
+  rest of `.claude/projects/` is an ordinary default. To sync Claude Code's memory
+  notes, and nothing else in there, write:
+
+  ```gitignore
+  !.claude/projects/
+  .claude/projects/*/*
+  !.claude/projects/*/memory/
+  ```
 - `.trinity/*` and the `!` re-includes for the paths the platform itself authors
   and reads back (`pre-check`, `post-check`, `pre-snapshot`, `setup.sh`,
   `persistent-processes.allow`, `brain-orb/`, `pipelines/`, `plugins.yaml`) — a

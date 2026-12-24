@@ -4687,7 +4687,7 @@
         "git",
         "security"
       ],
-      "description": "abilityai/trinity-enterprise#1845: the shipped .gitignore merge and untrack scripts on a real repository. Conversations of Gemini CLI, Codex and Claude Code are not staged and authored files are; committed ones are untracked at a Push and at a start, only where the container's agent server has the guard; every conversation path of the Files policy has an ignore rule; the owner's alert names the history and never advises committing a conversation again."
+      "description": "abilityai/trinity-enterprise#1845: the shipped .gitignore merge and untrack scripts on a real repository. Conversations of Gemini CLI, Codex and Claude Code are not staged and authored files are; committed ones are untracked at a Push and at a start, only where the container's agent server has the guard; every conversation path of the Files policy has an ignore rule, and no rule of the agent's own brings one back, while Claude Code's memory notes can be synced; the owner's alert names the history and never advises committing a conversation again."
     },
     {
       "file": "unit/test_ent1845_frozen_copy.py",

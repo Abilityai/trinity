@@ -78,19 +78,58 @@ def test_add_all_stages_no_conversation_and_every_authored_file(tmp_path, monkey
     assert set(AUTHORED) <= staged, sorted(set(AUTHORED) - staged)
 
 
-def test_the_token_files_cannot_be_overridden_and_the_conversations_can(tmp_path, monkeypatch):
-    """Credentials sit in the protected floor. A conversation rule is a default,
-    as `.claude/projects/` is."""
+def test_the_agents_own_rules_cannot_bring_a_conversation_back(tmp_path, monkeypatch):
+    """Token files and stored conversations sit in the protected floor. Of Claude
+    Code's project folder only the conversations do, so an owner can still sync
+    its memory notes."""
     gs = _load_gitignore(monkeypatch)
     git = _init_repo(tmp_path)
-    for rel in TOKENS + (CLAUDE_PROMPTS,):
+    subagent = CLAUDE_CHAT.replace(".jsonl", "/subagents/agent-1.jsonl")
+    for rel in TOKENS + CONVERSATIONS + (CLAUDE_CHAT, subagent, CLAUDE_MEMORY):
         _write(tmp_path, rel)
-    (tmp_path / ".gitignore").write_text("!.gemini/*.json\n!.claude/history.jsonl\n")
+    lines = [f"!{rel}" for rel in TOKENS + CONVERSATIONS + (CLAUDE_CHAT,)]
+    lines += ["!.gemini/tmp/", "!.gemini/history/", "!.codex/sessions/", "!.claude/projects/",
+              "!*.jsonl", "!.claude/projects/**"]
+    (tmp_path / ".gitignore").write_text("\n".join(lines) + "\n")
     _merge(gs, tmp_path)
     git("add", "-A")
-    staged = _staged(git)
-    assert not staged & set(TOKENS)
-    assert CLAUDE_PROMPTS in staged
+    assert _staged(git) == {".gitignore", CLAUDE_MEMORY}
+
+
+def test_memory_notes_stay_out_until_the_owner_asks(tmp_path, monkeypatch):
+    gs = _load_gitignore(monkeypatch)
+    git = _init_repo(tmp_path)
+    _write(tmp_path, CLAUDE_MEMORY)
+    _merge(gs, tmp_path)
+    git("add", "-A")
+    assert CLAUDE_MEMORY not in _staged(git)
+
+
+def test_the_guides_recipe_syncs_the_memory_notes_and_nothing_else(tmp_path, monkeypatch):
+    guide = (_ROOT / "docs" / "TRINITY_COMPATIBLE_AGENT_GUIDE.md").read_text()
+    start = guide.index("  !.claude/projects/\n")
+    recipe = [line.strip() for line in guide[start:guide.index("```", start)].splitlines()]
+    gs = _load_gitignore(monkeypatch)
+    git = _init_repo(tmp_path)
+    for rel in (CLAUDE_MEMORY, CLAUDE_CHAT,
+                CLAUDE_CHAT.replace(".jsonl", "/tool-results/output.txt")):
+        _write(tmp_path, rel)
+    (tmp_path / ".gitignore").write_text("\n".join(filter(None, recipe)) + "\n")
+    _merge(gs, tmp_path)
+    git("add", "-A")
+    assert _staged(git) == {".gitignore", CLAUDE_MEMORY}
+
+
+def test_a_push_takes_out_a_conversation_the_agents_rule_kept(tmp_path, monkeypatch):
+    """The state a negation left behind before the floor held these."""
+    gs = _load_gitignore(monkeypatch)
+    git = _init_repo(tmp_path)
+    (tmp_path / ".gitignore").write_text("!.claude/projects/\n")
+    _commit(tmp_path, git, CLAUDE_CHAT, CLAUDE_MEMORY)
+    _merge(gs, tmp_path)
+    report = _push_sweep(gs, tmp_path)
+    assert report.removed == (CLAUDE_CHAT,)
+    assert CLAUDE_MEMORY in _tracked(git)
 
 
 def test_every_conversation_path_of_the_files_policy_is_ignored(tmp_path, monkeypatch):
@@ -145,9 +184,10 @@ def test_start_takes_out_conversations_and_nothing_else(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("image", ["no such file", "an agent server without the guard"])
-def test_an_older_image_gets_the_ignore_lines_only(tmp_path, monkeypatch, image):
+def test_an_older_image_untracks_nothing_personal(tmp_path, monkeypatch, image):
     """Without the guard a file out of the index can be deleted by the next
-    rebase, so nothing personal is taken out. Everything else a Push untracks
+    rebase, so nothing personal is taken out (`test_ent1845_frozen_copy.py` has
+    what happens instead). Everything else a Push untracks
     today, it still does."""
     gs, gc = _load_clone(monkeypatch)
     old = tmp_path / "old-git.py"
