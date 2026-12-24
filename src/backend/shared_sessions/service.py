@@ -16,7 +16,7 @@ import contextvars
 import logging
 import re
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
@@ -1818,7 +1818,7 @@ async def post_message(current_user, room_id: str, content: str,
     try:
         woke = await _after_landing(current_user, room_id, room, sender_kind,
                                     sender_identity, mentions, is_agent_reply,
-                                    _chain_depth)
+                                    _chain_depth, _source_seq=seq)
     except Exception as e:  # noqa: BLE001
         logger.warning("room %s: message %s landed, but what follows it failed",
                        room_id, seq, exc_info=True)
@@ -1831,7 +1831,8 @@ async def post_message(current_user, room_id: str, content: str,
 
 async def _after_landing(current_user, room_id: str, room: dict, sender_kind: str,
                          sender_identity: str, mentions: list[str],
-                         is_agent_reply: bool, _chain_depth: int) -> list[str]:
+                         is_agent_reply: bool, _chain_depth: int,
+                         _source_seq: Optional[int] = None) -> list[str]:
     """What a landed message sets in motion; returns the agents it woke.
 
     Split from `post_message` at the append so the caller can hold one line
@@ -1874,19 +1875,34 @@ async def _after_landing(current_user, room_id: str, room: dict, sender_kind: st
     if targets:
         targets = _apply_wake_cap(room_id, sender_kind, sender_identity, targets)
 
-    if targets and _chain_depth >= ROOM_MAX_CHAIN_DEPTH:
-        # trinity#4302: the stop is a typed row the room payload turns into an
-        # offer — a person wakes these agents from `/continue` at a fresh
-        # depth, or by posting. Nobody is woken here.
-        _post_pause_line(room_id, targets)
-        return []
+    existing = _cascade_state.get()
+    is_root = existing is None or existing.room_id != room_id
+    state = _CascadeState(room_id=room_id) if is_root else existing
+    token = _cascade_state.set(state) if is_root else None
+    try:
+        if targets and _chain_depth >= ROOM_MAX_CHAIN_DEPTH:
+            # trinity#4302, #5163: mark this cascade paused and record due
+            # targets so enclosing `_wake_targets` frames unwind without waking
+            # earlier siblings; the root emits one `chain_paused` row naming
+            # everyone still due.
+            state.paused = True
+            state.add_pending(targets)
+            return []
 
-    return await _wake_targets(current_user, room_id, targets, _chain_depth)
+        woke = await _wake_targets(
+            current_user, room_id, targets, _chain_depth, _source_seq=_source_seq
+        )
+        if is_root:
+            _cascade_pause_tail(room_id, state)
+        return woke
+    finally:
+        if token is not None:
+            _cascade_state.reset(token)
 
 
 async def _wake_targets(current_user, room_id: str, targets: list[str],
-                        _chain_depth: int) -> list[str]:
-    """Wake ``targets`` in order, each at ``_chain_depth + 1``; returns them.
+                        _chain_depth: int, *, _source_seq: Optional[int] = None) -> list[str]:
+    """Wake ``targets`` in order, each at ``_chain_depth + 1``; returns those woken.
 
     The one loop both a landed message (`_after_landing`) and a person's
     Continue (`continue_chain`, at depth 0 — a fresh count) run, so the shield
@@ -1894,7 +1910,16 @@ async def _wake_targets(current_user, room_id: str, targets: list[str],
     reach check and the wake cap stay with the callers, which run them in
     different orders.
     """
-    for agent_name in targets:
+    state = _cascade_state.get()
+    woke: list[str] = []
+    for idx, agent_name in enumerate(targets):
+        if state is not None and state.room_id == room_id and state.paused:
+            state.add_pending(targets[idx:])
+            break
+        if _source_seq is not None:
+            participant = db.get_participant(room_id, "agent", agent_name)
+            if participant and int(participant.get("last_read_seq") or 0) >= _source_seq:
+                continue
         # ent#220 item 2 — SHIELDED against client-disconnect cancellation.
         #
         # The chain runs inside the HTTP POST, so when the poster's browser goes
@@ -1921,10 +1946,11 @@ async def _wake_targets(current_user, room_id: str, targets: list[str],
             await asyncio.shield(
                 _wake_agent(current_user, room_id, agent_name, _chain_depth + 1)
             )
+            woke.append(agent_name)
         except asyncio.CancelledError:
             # The caller went away. The shielded wake keeps running; stop
             # starting NEW ones, and leave a line so the room explains itself.
-            remaining = targets[targets.index(agent_name) + 1:]
+            remaining = targets[idx + 1:]
             if remaining:
                 # Non-raising (#3210): a line that fails here would REPLACE the
                 # cancellation with an ordinary error, and the guard around
@@ -1943,7 +1969,7 @@ async def _wake_targets(current_user, room_id: str, targets: list[str],
             _post_system_safe(room_id,
                               f"{agent_name} could not be woken ({type(e).__name__}).")
 
-    return [t for t in targets]
+    return woke
 
 
 async def continue_chain(current_user, room_id: str, seq: int) -> dict:
@@ -2000,7 +2026,13 @@ async def continue_chain(current_user, room_id: str, seq: int) -> dict:
                          f"{', '.join(unreachable)} could not be reached "
                          f"(no longer shared with the sender).")
         targets = _apply_wake_cap(room_id, kind, identity, reachable)
-        woke = await _wake_targets(current_user, room_id, targets, 0)
+        state = _CascadeState(room_id=room_id)
+        token = _cascade_state.set(state)
+        try:
+            woke = await _wake_targets(current_user, room_id, targets, 0)
+            _cascade_pause_tail(room_id, state)
+        finally:
+            _cascade_state.reset(token)
     except Exception as e:  # noqa: BLE001
         logger.warning("room %s: continue receipt %s landed, but the wakes failed",
                        room_id, receipt_seq, exc_info=True)
@@ -2111,6 +2143,32 @@ def _apply_wake_cap(room_id: str, sender_kind: str, sender_identity: str,
 _held_wake_locks: contextvars.ContextVar[frozenset] = contextvars.ContextVar(
     "room_wake_locks_held", default=frozenset()
 )
+
+
+@dataclass
+class _CascadeState:
+    """Per-cascade pause tracking so hitting `ROOM_MAX_CHAIN_DEPTH` unwinds cleanly (#5163)."""
+    room_id: str
+    paused: bool = False
+    pending_targets: list[str] = field(default_factory=list)
+
+    def add_pending(self, names: list[str]) -> None:
+        for name in names:
+            if name not in self.pending_targets:
+                self.pending_targets.append(name)
+
+
+_cascade_state: contextvars.ContextVar[Optional[_CascadeState]] = contextvars.ContextVar(
+    "room_cascade_state", default=None
+)
+
+
+def _cascade_pause_tail(room_id: str, state: _CascadeState) -> None:
+    """Emit one `chain_paused` row at cascade root if any branch hit the depth cap (#5163)."""
+    if state.paused and state.pending_targets:
+        latest_room = db.get_room(room_id)
+        if latest_room and latest_room.get("status") == "open":
+            _post_pause_line(room_id, state.pending_targets)
 
 
 async def _wake_agent(current_user, room_id: str, agent_name: str, chain_depth: int,

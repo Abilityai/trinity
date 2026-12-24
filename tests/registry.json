@@ -9588,6 +9588,17 @@
       "description": "The task-field limits the client checks (title 200, objective / definition of done 4000 code points) are pinned to the server pair from the public side, so a drift goes red in public CI: validateTaskFields executed at and one past each boundary, emoji counted as one; the backend constants are compared too when that module is checked out."
     },
     {
+      "file": "unit/test_5163_room_cascade_pause.py",
+      "feature": "#5163",
+      "added": "2026-12-20",
+      "categories": [
+        "backend",
+        "rooms",
+        "unit"
+      ],
+      "description": "Regression tests for #5163: when any branch of a room mention cascade hits ROOM_MAX_CHAIN_DEPTH, enclosing `_wake_targets` frames stop unwinding without waking earlier sibling targets (for both human posts and `POST /api/rooms/{id}/continue`) and emit one `chain_paused` row naming every pending agent in order; stale sibling targets whose `last_read_seq` already passed `_source_seq` are skipped, per-cascade state stays scoped by `room_id`, and closed rooms emit no `chain_paused` row."
+    },
+    {
       "file": "unit/test_4302_room_chain_continue.py",
       "feature": "trinity#4302",
       "added": "2026-11-07",
