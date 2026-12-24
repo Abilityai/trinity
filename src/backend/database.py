@@ -3124,6 +3124,9 @@ class DatabaseManager:
     def get_or_create_email_user(self, email: str):
         return self._email_auth_ops.get_or_create_email_user(email)
 
+    def get_or_make_plain_email_user(self, email: str):
+        return self._email_auth_ops.get_or_make_plain_email_user(email)
+
     # =========================================================================
     # Agent Skills (delegated to db/skills.py) - Skills Management System
     # =========================================================================
