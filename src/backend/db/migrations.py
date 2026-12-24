@@ -5834,6 +5834,22 @@ def _migrate_agent_ownership_runtime(cursor, conn):
     conn.commit()
 
 
+def _migrate_operator_queue_answered_via(cursor, conn):
+    """abilityai/trinity-enterprise#1631 — the door an answer came through.
+
+    Adds ``answered_via`` to ``operator_queue``, nullable, no backfill: NULL is
+    "not answered, or answered before this column". Mirrored by Alembic
+    revision 0133_operator_queue_answered_via.
+    """
+    _safe_add_column(
+        cursor,
+        "operator_queue",
+        "answered_via",
+        "ALTER TABLE operator_queue ADD COLUMN answered_via TEXT",
+    )
+    conn.commit()
+
+
 def _migrate_agent_memory_facts(cursor, conn):
     """trinity-enterprise#1022 (MEM-002) — retrieval memory facts.
 
@@ -6475,4 +6491,5 @@ MIGRATIONS = [
     ("execution_script_run", _migrate_execution_script_run),
     ("git_config_via_token_provider", _migrate_git_config_via_token_provider),
     ("agent_ownership_runtime", _migrate_agent_ownership_runtime),
+    ("operator_queue_answered_via", _migrate_operator_queue_answered_via),
 ]

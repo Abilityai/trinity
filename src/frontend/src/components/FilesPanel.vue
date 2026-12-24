@@ -1,5 +1,5 @@
 <template>
-  <div>
+  <div data-analytics-block>
     <!-- Agent not running guard -->
     <div v-if="agentStatus !== 'running'" class="text-center py-12">
       <svg class="mx-auto h-12 w-12 text-gray-500 dark:text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -330,6 +330,7 @@ import { useAgentsStore } from '../stores/agents'
 import { useNotification } from '../composables/useNotification'
 import FileTreeNode from './file-manager/FileTreeNode.vue'
 import FilePreview from './file-manager/FilePreview.vue'
+import { track, fileKind } from '../utils/productAnalytics'
 
 const props = defineProps({
   agentName: {
@@ -539,6 +540,7 @@ const loadPreview = async (file) => {
   try {
     const data = await agentsStore.getFilePreviewBlob(props.agentName, file.path)
     previewData.value = data
+    track('file_opened', { kind: fileKind(data?.type || data?.mime || '') })  // trinity-enterprise#1872: the kind only, never the name
   } catch (e) {
     previewError.value = errorText(e)
   } finally {
