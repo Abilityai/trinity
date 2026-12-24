@@ -471,8 +471,13 @@ every tracked, ignored document and conversation (`personal_files._freeze_comman
   sentence, on the backend because the agent runs the old image: in the Push,
   Pull and adopt-main answers (without a conflict class, whose fixed page advice
   cannot work here), and in `last_error_summary` / `last_pull_error` as
-  `_sync_agent` stores them, so the health reading and the alert carry it too. The
+  `_sync_agent` stores them, so the health reading carries it too. The
   two background cycles record only Git's first line, which names no file.
+- **The text is the agent's**, so it is bounded: only the first 8 KB is searched (the
+  searches run on the event loop and cost more than the text is long), and the file name
+  in the sentence is cut at 200 characters. The alert's question is a fixed sentence
+  (`KEPT_FILE_REFUSED`) with no word of the agent's; the excerpt is in its details, cut
+  at 240.
 - **Tests**: `tests/unit/test_ent1845_frozen_copy.py`.
 
 ### 1c. Durability owner and `.claude/settings.json` (trinity-enterprise#708)

@@ -134,6 +134,10 @@ def _is_personal(path: str) -> bool:
     return _is_conversation(path) or (parts[0] in ("inbox", "uploads") and len(parts) > 2)
 
 
+# The text is the agent's (its answer, or its own `sync-state.json`): a longer one
+# would hold the event loop in the searches below, and the name is shown to a person.
+_READ_CHARS = 8 * 1024
+_NAME_CHARS = 200
 _KEEPS_OWN_COPY = "keeps its own copy of"
 _LOCAL_CHANGES_REFUSED = "local changes to the following files would be overwritten"
 _NOT_UPTODATE_RE = re.compile(r"Entry '(.+?)' not uptodate")
@@ -150,6 +154,18 @@ def _refused_paths(text: str) -> List[str]:
     return paths
 
 
+def _sentence(what: str) -> str:
+    return (
+        f"The repository changed or deleted {what} this agent {_KEEPS_OWN_COPY}, so Git "
+        "stopped. The agent's copy is safe. Delete it from the repository, update "
+        "the agent's base image, then stop and start the agent."
+    )
+
+
+# For a platform alert, which speaks for the platform: no word of the agent's in it.
+KEPT_FILE_REFUSED = _sentence("a conversation or document")
+
+
 def explain_kept_file_refusal(text: Optional[str]) -> Optional[str]:
     """The sentence a person reads when Git refused to touch a frozen file, else
     None. Said here because the agent that meets this runs an older image.
@@ -160,19 +176,16 @@ def explain_kept_file_refusal(text: Optional[str]) -> Optional[str]:
     file; it commits or stashes every ordinary edit first, so a refusal without
     a name is about a frozen one.
     """
-    text = text or ""
+    if not isinstance(text, str):
+        return None
+    text = text[:_READ_CHARS]
     paths = _refused_paths(text)
     named = next((p for p in paths if _is_personal(p)), None)
     if named is None and (paths or _LOCAL_CHANGES_REFUSED not in text):
         return None
-    what = f"{named}, which" if named else "a conversation or document"
-    return (
-        f"The repository changed or deleted {what} this agent {_KEEPS_OWN_COPY}, so Git "
-        "stopped. The agent's copy is safe. Delete it from the repository, update "
-        "the agent's base image, then stop and start the agent."
-    )
+    return _sentence(f"{named[:_NAME_CHARS]}, which") if named else KEPT_FILE_REFUSED
 
 
 def is_kept_file_refusal(text: Optional[str]) -> bool:
     """Is this recorded sync error the sentence above?"""
-    return _KEEPS_OWN_COPY in (text or "")
+    return _KEEPS_OWN_COPY in (text or "")[:_READ_CHARS]

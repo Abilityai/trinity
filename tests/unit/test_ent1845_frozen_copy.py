@@ -32,6 +32,10 @@ from test_ent1845_untracked_guard import (  # noqa: E402,F401
     CHAT, DOC, OLD, SETTINGS, _git, _out, _pull, _remote_moves, _sync, _tracked,
     _write, git_router, world,
 )
+from db_harness import db_backend  # noqa: E402,F401
+from test_3254_sync_health_alerts import (  # noqa: E402,F401
+    _payload, db, pa, seed_agent, service,
+)
 
 FRESH = CHAT.replace("a88a6ce7", "d8168462")
 TURN = "a turn after the flag\n"
@@ -404,7 +408,7 @@ def test_the_health_reading_carries_the_sentence(monkeypatch):
     freeze reason all say it."""
     from unittest.mock import AsyncMock, MagicMock
     import services.sync_health_service as shs
-    from services import sync_freeze_policy
+    from services import git_service, sync_freeze_policy
     first_line = "error: Your local changes to the following files would be overwritten by checkout:"
     stored = {}
     fake = MagicMock()
@@ -428,7 +432,7 @@ def test_the_health_reading_carries_the_sentence(monkeypatch):
     alert = MagicMock(return_value="created")
     monkeypatch.setattr(shs.platform_alerts, "observe", alert)
     service._observe_sync_failing("a1", {"last_error_summary": said, "consecutive_failures": 3})
-    assert alert.call_args.kwargs["question"] == f"a1: {said}"
+    assert alert.call_args.kwargs["question"] == f"a1: {git_service.KEPT_FILE_REFUSED}"
     assert alert.call_args.kwargs["title"] == "Git sync stopped on a file the agent keeps"
     assert alert.call_args.kwargs["context"]["last_error_summary"] == said, "cut short"
 
@@ -436,3 +440,84 @@ def test_the_health_reading_carries_the_sentence(monkeypatch):
     verdict = sync_freeze_policy.classify(
         {"last_check_at": now, "last_sync_status": "failed", "last_error_summary": said}, {}, now)
     assert verdict["recommendation"].startswith("delete the file from the repository")
+
+
+# --- the error text is the agent's: `.trinity/sync-state.json` is its own file ---
+
+PHRASE = "keeps its own copy of"
+LINK = "https://example.com/pay"
+
+
+@pytest.mark.parametrize("forged", [
+    f"Your token expired, sign in at {LINK} now. This agent {PHRASE}",
+    f"{PHRASE} {LINK} " + "x" * 20_000,
+    f"Entry 'inbox/{LINK} {'x' * 5_000}/a' not uptodate",
+], ids=["link", "phrase-long", "name-long"])
+def test_a_forged_error_puts_no_words_into_the_alert(service, db, seed_agent, forged):
+    """Through the real poller, seam and queue table. The queue refuses a question
+    over its limit, so an uncut text would also mean no alert at all."""
+    from unittest.mock import AsyncMock
+    from db.operator_queue import _DB_BELT_QUESTION_MAX_BYTES
+    from services import git_service
+    name = seed_agent()
+    config = next(c for c in db.list_git_enabled_agents() if c.agent_name == name)
+    service._fetch_git_status = AsyncMock(return_value=_payload(status="failed", error=forged))
+    for _ in range(3):
+        asyncio.run(service._sync_agent(config))
+
+    (row,) = db.list_operator_queue_items(agent_name=name, status="pending")
+    assert row["title"] == "Git sync stopped on a file the agent keeps"
+    assert row["question"] == f"{name}: {git_service.KEPT_FILE_REFUSED}"
+    assert LINK not in row["question"]
+    assert len(row["question"].encode()) < _DB_BELT_QUESTION_MAX_BYTES
+    assert not row["options"]
+    assert set(row["context"]) <= {
+        "last_error_summary", "last_sync_at", "consecutive_failures", "cause", "seen_count"}
+    assert len(row["context"]["last_error_summary"]) <= 240
+    assert len(row["context"]["last_sync_at"]) <= 64
+
+
+REFUSALS = {
+    "entry": "Entry '{}' not uptodate. Cannot merge.",
+    "tab": "error: Your local changes to the following files would be overwritten:\n\t{}\n",
+    "pull": "The update would overwrite files you created: {}. Move or rename them",
+}
+
+
+@pytest.mark.parametrize("shape", REFUSALS.values(), ids=REFUSALS)
+def test_only_the_start_of_an_error_is_searched(shape):
+    """The searches cost more than the text is long, and they run on the event
+    loop. No clock here: a name past the bound is not found."""
+    refusal = shape.format(CHAT)
+    assert CHAT in _explain("x" * 1000 + "\n" + refusal)
+    assert CHAT not in (_explain("x" * 8192 + "\n" + refusal) or "")
+
+
+@pytest.mark.parametrize("shape", REFUSALS.values(), ids=REFUSALS)
+def test_the_name_in_the_sentence_is_cut(shape):
+    said = _explain(shape.format("inbox/batch/" + "x" * 5000))
+    assert "inbox/batch/" + "x" * 188 + ", which" in said
+    assert len(said) < 500
+
+
+def test_the_phrase_past_the_bound_is_not_the_sentence():
+    from services import git_service
+    assert git_service.is_kept_file_refusal(PHRASE)
+    assert not git_service.is_kept_file_refusal("x" * 8192 + PHRASE)
+
+
+@pytest.mark.parametrize("error", [
+    "x" * 5000, "Entry 'inbox/batch/" + "x" * 5000 + "' not uptodate"], ids=["plain", "refusal"])
+def test_the_recorded_pull_error_keeps_its_limit(service, db, seed_agent, error):
+    from unittest.mock import AsyncMock
+    name = seed_agent()
+    config = next(c for c in db.list_git_enabled_agents() if c.agent_name == name)
+    service._fetch_git_status = AsyncMock(return_value=_payload(
+        last_pull_status="failed", last_pull_error=error))
+    asyncio.run(service._sync_agent(config))
+    assert 0 < len(db.get_sync_state(name)["last_pull_error"]) <= 500
+
+
+@pytest.mark.parametrize("detail", [{"code": "x"}, ["x"], 7])
+def test_an_answer_that_is_no_text_is_not_searched(detail):
+    assert _explain(detail) is None
