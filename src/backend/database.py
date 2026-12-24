@@ -2413,22 +2413,24 @@ class DatabaseManager:
     # Chat Session and Message Operations (delegated to db/chat.py)
     # =========================================================================
 
-    def get_or_create_chat_session(self, agent_name: str, user_id: int, user_email: str, subscription_id: str = None):
-        return self._chat_ops.get_or_create_chat_session(agent_name, user_id, user_email, subscription_id=subscription_id)
+    def get_or_create_chat_session(self, agent_name: str, user_id: int, user_email: str, subscription_id: str = None,
+                                   connector_record: bool = False):
+        return self._chat_ops.get_or_create_chat_session(agent_name, user_id, user_email, subscription_id=subscription_id,
+                                                         connector_record=connector_record)
 
     def add_chat_message(self, session_id: str, agent_name: str, user_id: int, user_email: str,
                          role: str, content: str, fields: Optional[ChatMessageFields] = None):
         return self._chat_ops.add_chat_message(
             session_id, agent_name, user_id, user_email, role, content, fields)
 
-    def get_chat_session(self, session_id: str):
-        return self._chat_ops.get_chat_session(session_id)
+    def get_chat_session(self, session_id: str, connector_record: bool = False):
+        return self._chat_ops.get_chat_session(session_id, connector_record=connector_record)
 
     def find_chat_session_by_message_source(self, agent_name: str, user_id: int, source: str):
         return self._chat_ops.find_chat_session_by_message_source(agent_name, user_id, source)
 
-    def get_chat_messages(self, session_id: str, limit: int = 100):
-        return self._chat_ops.get_chat_messages(session_id, limit)
+    def get_chat_messages(self, session_id: str, limit: int = 100, connector_record: bool = False):
+        return self._chat_ops.get_chat_messages(session_id, limit, connector_record=connector_record)
 
     def get_agent_chat_history(self, agent_name: str, user_id: int = None, limit: int = 100):
         return self._chat_ops.get_agent_chat_history(agent_name, user_id, limit)
@@ -4465,12 +4467,12 @@ class DatabaseManager:
     def respond_to_operator_queue_item(self, item_id, response, response_text,
                                         responded_by_id, responded_by_email,
                                         divergence_acknowledged=False, terminal=False,
-                                        expect_address=None):
+                                        expect_address=None, answered_via=None):
         # trinity-enterprise#1096: `expect_address` adds the address to the CAS.
         return self._operator_queue_ops.respond_to_item(
             item_id, response, response_text, responded_by_id, responded_by_email,
             divergence_acknowledged=divergence_acknowledged, terminal=terminal,
-            expect_address=expect_address,
+            expect_address=expect_address, answered_via=answered_via,
         )
 
     def withdraw_operator_queue_item(self, agent_name, item_id, *, reason):
