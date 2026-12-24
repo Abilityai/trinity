@@ -725,11 +725,11 @@ async def start_agent_internal(
         if db.get_git_auto_sync_enabled(agent_name):
             from services import git_service
             # abilityai/trinity-enterprise#1373: the one exception to "start =
-            # prevent only" — also untrack committed uploaded documents (two
-            # patterns, nothing else), or a never-Pushed auto-sync agent keeps
-            # re-committing them. Creation does not pass this.
+            # prevent only" — also untrack committed uploaded documents and
+            # stored conversations (#1845), nothing else, or a never-Pushed
+            # auto-sync agent keeps re-committing them. Creation does not pass this.
             git_service.spawn_gitignore_merge_after_clone(
-                agent_name, untrack_dropped_documents=True
+                agent_name, untrack_personal_files=True
             )
     except Exception as e:
         logger.warning(

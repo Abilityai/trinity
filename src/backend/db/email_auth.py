@@ -15,7 +15,7 @@ functions), and the engine is resolved via ``db/engine.py``.
 
 import secrets
 from datetime import datetime, timedelta
-from typing import Optional, List
+from typing import List, Optional, Tuple
 
 from sqlalchemy import select, insert, update, delete, func, and_, cast, Text
 
@@ -391,3 +391,15 @@ class EmailAuthOperations:
             # Lost a race with a concurrent first sign-in for the same address:
             # that account is this person's account.
             return self._user_ops.get_user_by_email(email)
+
+    def get_or_make_plain_email_user(self, email: str) -> Tuple[dict, bool]:
+        """The account for an address, made with role ``user`` whatever the allow
+        list says, and whether this call made it. For a page open to the internet
+        (abilityai/trinity-enterprise#1753)."""
+        user = self._user_ops.get_user_by_email(email)
+        if user:
+            return user, False
+        try:
+            return self._user_ops.insert_email_user(email, "user"), True
+        except EmailInUseError:
+            return self._user_ops.get_user_by_email(email), False
