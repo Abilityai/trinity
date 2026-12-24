@@ -310,7 +310,7 @@ export function createExecutionTools(
           // #5129: the backend refused (e.g. an agent key with only a "may call" edge).
           // The read-back would still admit such a caller and show the run live, so
           // answer the refusal itself rather than "nothing here to end".
-          const refused = e.status === 404 && e.refusalReason === "not_yours";
+          const refused = e.status === 404 && e.code === "not_yours";
           if (e.status === 404 && !refused) {
             // The agent no longer knows the run: either it already finished (readable,
             // terminal) or it is not a run this caller may end. Read back to tell them apart.

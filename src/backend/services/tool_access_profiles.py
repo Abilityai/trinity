@@ -63,6 +63,8 @@ SINK_TOOLS = SEND_TOOLS + (REPORT_TOOL,)
 # Same contract as `_validate_guardrails_payload` (routers/agent_config.py),
 # which reads these, and as `write-runtime-config.py` in the base image.
 MAX_LIST_LEN = 50
+# `command_allow_list.CONFIG_KEY` (a unit test holds them equal).
+ALLOWED_COMMANDS_KEY = "allowed_commands"
 MAX_STRING_LEN = 256
 
 
@@ -173,6 +175,9 @@ def public_guardrails_view(cfg) -> dict:
     stored profile's id only. Custom's remembered list and `before_strict` are
     owner-tier, read through `GET /tool-access`."""
     cfg = dict(cfg) if isinstance(cfg, dict) else {}
+    # trinity-enterprise#1637: the allowed commands are owner tier, read where
+    # they are set.
+    cfg.pop(ALLOWED_COMMANDS_KEY, None)
     stored = _stored_tool_access(cfg)
     if stored is not None:
         cfg["tool_access"] = {"profile": stored["profile"]}
@@ -384,6 +389,12 @@ def merge_guardrails_put(stored, cleaned: dict) -> dict:
     # the key (a signed-in session) replaces it.
     if "primary_reach" not in cleaned and "primary_reach" in stored:
         cleaned["primary_reach"] = stored["primary_reach"]
+    # trinity-enterprise#1637: the commands the owner allows for every turn
+    # have one writer (`command_allow_list_service.set_entries`). This route
+    # refuses a body that names them and keeps what is stored.
+    cleaned.pop(ALLOWED_COMMANDS_KEY, None)
+    if ALLOWED_COMMANDS_KEY in stored:
+        cleaned[ALLOWED_COMMANDS_KEY] = stored[ALLOWED_COMMANDS_KEY]
     if _stored_tool_access(stored) is None:
         cleaned.pop("tool_access", None)
         return cleaned

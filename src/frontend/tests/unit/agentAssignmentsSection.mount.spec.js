@@ -118,9 +118,44 @@ describe('what an admin sees', () => {
     roster = { agent_name: AGENT, assignments: [], mine: null, primary: null }
     const w = render()
     await flushPromises()
-    expect(q(w, 'assignments-no-primary').text()).toContain('nowhere to go')
+    // trinity-enterprise#1626: with no primary, asks go to the owner.
+    expect(q(w, 'assignments-no-primary').text()).toBe(
+      "This agent has no primary. Its asks and approvals go to the owner, who can't approve a gated skill they asked for themselves.")
     expect(q(w, 'assignments-empty').text()).toContain('Add the person this agent coaches first.')
     expect(q(w, 'assignments-seat').text()).toBe('No seat yet')
+  })
+
+  // trinity-enterprise#1630: said before anything is refused.
+  it.each([
+    ['nobody at all', [BOB], { reachable: false, unreachable: 'unfilled', stood_in: null }, 'no approver can open it'],
+    ['the approvers', [BOB], { reachable: true, unreachable: null, stood_in: 'approver' }, 'go to its approvers'],
+    ['a primary who cannot open it', [ANN], { reachable: false, unreachable: 'not_shared', stood_in: null }, "its primary can't open it"],
+  ])('says who answers its approvals: %s', async (_, assignments, primary, text) => {
+    roster = { agent_name: AGENT, assignments, mine: null, primary: null }
+    const read = api.get.getMockImplementation()
+    api.get.mockImplementation(async (url, cfg) => (url === `/api/agents/${AGENT}/skill-gates`
+      ? { data: { approvers: [{ kind: 'approver', reachable: true }, { kind: 'primary', ...primary }] } } : read(url, cfg)))
+    const w = render()
+    await flushPromises()
+    expect(q(w, 'assignments-no-primary').text()).toContain(text)
+  })
+
+  it('reads it again when the agent is shared with somebody', async () => {
+    const w = render()
+    await w.setProps({ people: [{ email: 'olga@example.com' }] })   // the page's own first load
+    await flushPromises()
+    const reads = () => api.get.mock.calls.filter(([url]) => url === `/api/agents/${AGENT}/skill-gates`).length
+    const before = reads()
+    await w.setProps({ people: [{ email: 'olga@example.com' }, { email: 'new@example.com' }] })
+    await flushPromises()
+    expect(reads()).toBe(before + 1)
+  })
+
+  it('says nothing while a seated primary can answer', async () => {
+    const w = render()
+    await flushPromises()
+    expect(api.get).toHaveBeenCalledWith(`/api/agents/${AGENT}/skill-gates`)
+    expect(q(w, 'assignments-no-primary').exists()).toBe(false)
   })
 })
 
@@ -159,12 +194,16 @@ describe('writes', () => {
     expect(api.patch).toHaveBeenCalledWith(`/api/enterprise/assignments/agents/${AGENT}/a2`, { kind: 'viewer' })
   })
 
-  it('removes a stakeholder', async () => {
+  it('removes a stakeholder, after the confirm (trinity-enterprise#1626)', async () => {
     const w = render()
     await flushPromises()
     await w.find('[data-testid="assignment-row"] [data-testid="assignment-remove"]').trigger('click')
     await flushPromises()
+    expect(api.delete).not.toHaveBeenCalled()
+    document.body.querySelector('[data-testid="confirm-dialog-confirm"]').click()
+    await flushPromises()
     expect(api.delete).toHaveBeenCalledWith(`/api/enterprise/assignments/agents/${AGENT}/a2`)
+    w.unmount()
   })
 })
 
@@ -253,7 +292,7 @@ describe('who cannot change it', () => {
     expect(q(w, 'assignment-kind').exists()).toBe(false)
     expect(q(w, 'assignment-remove').exists()).toBe(false)
     expect(q(w, 'assignment-replace').exists()).toBe(false)
-    expect(q(w, 'assignments-readonly-note').text()).toBe('Only an instance admin can change who this agent serves.')
+    expect(q(w, 'assignments-readonly-note').text()).toBe("Only the agent's owner or an instance admin can change who this agent serves.")
     expect(api.get).not.toHaveBeenCalledWith('/api/users')
   })
 

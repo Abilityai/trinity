@@ -597,7 +597,7 @@
  "agents.py::get_agent_logs_endpoint": {
   "method": "GET",
   "path": "/api/agents/{agent_name}/logs",
-  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), keys pass",
+  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), and so is an agent key on an agent its owner does not own (trinity-enterprise#1844); other keys pass",
   "tier": "owner"
  },
  "agents.py::get_agent_queue_status": {
@@ -822,7 +822,7 @@
  "chat.py::clear_agent_activity": {
   "method": "DELETE",
   "path": "/api/agents/{name}/activity",
-  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), keys pass",
+  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), and so is an agent key on an agent its owner does not own (trinity-enterprise#1844); other keys pass",
   "tier": "owner"
  },
  "chat.py::close_chat_session": {
@@ -839,19 +839,19 @@
  "chat.py::get_agent_activity": {
   "method": "GET",
   "path": "/api/agents/{name}/activity",
-  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), keys pass",
+  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), and so is an agent key on an agent its owner does not own (trinity-enterprise#1844); other keys pass",
   "tier": "owner"
  },
  "chat.py::get_agent_activity_detail": {
   "method": "GET",
   "path": "/api/agents/{name}/activity/{tool_id}",
-  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), keys pass",
+  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), and so is an agent key on an agent its owner does not own (trinity-enterprise#1844); other keys pass",
   "tier": "owner"
  },
  "chat.py::get_agent_chat_history": {
   "method": "GET",
   "path": "/api/agents/{name}/chat/history",
-  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), keys pass",
+  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), and so is an agent key on an agent its owner does not own (trinity-enterprise#1844); other keys pass",
   "tier": "owner"
  },
  "chat.py::get_agent_chat_session": {
@@ -1428,13 +1428,14 @@
   "method": "POST",
   "path": "/api/agents/{name}/schedules",
   "reason": "legacy",
+  "seat_turn_records_person": true,
   "standing_work": true,
   "tier": "accessor"
  },
  "schedules.py::delete_schedule": {
   "method": "DELETE",
   "path": "/api/agents/{name}/schedules/{schedule_id}",
-  "reason": "the schedule's creator or admin (db.delete_schedule)",
+  "reason": "the schedule's creator, the agent's owner (a person) or admin (db.delete_schedule_with_outcome)",
   "tier": "resource"
  },
  "schedules.py::disable_schedule": {
@@ -1930,14 +1931,12 @@
  "voice.py::set_voice_prompt": {
   "method": "PUT",
   "path": "/api/agents/{name}/voice/prompt",
-  "reason": "legacy",
-  "tier": "accessor"
+  "tier": "owner"
  },
  "voice.py::voice_start": {
   "method": "POST",
   "path": "/api/agents/{name}/voice/start",
-  "reason": "legacy",
-  "tier": "accessor"
+  "tier": "owner"
  },
  "voice.py::voice_status": {
   "method": "GET",

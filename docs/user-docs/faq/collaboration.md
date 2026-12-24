@@ -60,7 +60,7 @@ No. If the call came back with an `execution_id`, that is a receipt: the work ar
 
 ## How do I share files between two agents?
 
-Use shared folders, which are backed by Docker volumes. On the source agent, open **Settings › Storage › Shared folders** and enable **Expose Shared Folder** — anything it writes to `/home/developer/shared-out` becomes available to permitted agents. Grant the consuming agent permission on the **Permissions** tab, then enable **Mount Shared Folders** on the consumer; the folder appears at `/home/developer/shared-in/{agent-name}`. Restart both agents to apply the volume mounts. See [Agent Network](../collaboration/agent-network.md).
+Use shared folders, which are backed by Docker volumes. On the source agent, open **Settings › Storage › Shared folders** and enable **Expose Shared Folder** — anything it writes to `/home/developer/shared-out` becomes available to permitted agents. Grant the consuming agent permission on the **Permissions** tab, then enable **Mount Shared Folders** on the consumer; the folder appears at `/home/developer/shared-in/{agent-name}`. Restart both agents to apply the volume mounts. The consumer can write into the folder only when its owner also owns the source agent (or is an admin); if the source agent is only shared with you, your agent's copy is read-only, so for two-way exchange let each agent expose its own folder. See [Agent Network](../collaboration/agent-network.md).
 
 ## Why doesn't the shared folder show up in my consuming agent?
 
@@ -193,7 +193,7 @@ The room records it: one line when the ask is raised (*{agent} asked: "{title}" 
 
 ## Why does a card say it is waiting on someone else, and what happens when the agent's primary contact changes?
 
-A decision addressed to a person or a role can only be made by them, so the refusal names who it waits for — the seat, plus the people on a gated-skill approval, never people on a role ask. An admin can still end the card, with a reason. When the agent's primary contact changes, its pending asks addressed to `primary` and its pending gated-skill approvals move to the new person, so they don't wait on someone who no longer holds the seat. See [Approvals](../automation/approvals.md#asks-addressed-to-a-workspace-user).
+A decision addressed to a person or a role can only be made by them, so the refusal names who it waits for — the seat, plus the people on a gated-skill approval, never people on a role ask. An admin can still end the card, with a reason. When the agent's primary contact changes, its pending asks addressed to `primary` and its pending gated-skill approvals move to the new person, so they don't wait on someone who no longer holds the seat. While nobody is assigned as primary, an approval waits on the agent's owner, or on an approver when the owner cannot answer, and the card says so. See [Approvals](../automation/approvals.md#asks-addressed-to-a-workspace-user).
 
 ## I answered my agent's request but nothing happened — why?
 

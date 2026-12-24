@@ -348,6 +348,15 @@ class TestReaddressByRule:
         assert people["alice"] in d["message"]
         assert "to: admin" in d["message"] or "admin seat" in d["message"]
 
+    def test_a_card_already_on_the_admin_seat_says_an_admin_can_answer(self, as_user, agent, decider):
+        ask = _consent(agent, [], seat="admin", reason="owner_no_email")
+        decider["d"] = Decider([], None, "admin", "owner_no_email")
+        res = _readdress(as_user(**ADMIN), ask)
+        assert res.status_code == 409
+        d = res.json()["detail"]
+        assert d["seat"] == "admin" and "admin" in d["message"]
+        assert "waits for nobody" not in d["message"]
+
     def test_a_role_addressed_agent_ask_follows_its_role(self, as_user, agent, people, provider,
                                                          real_db):
         provider.roles["primary"] = [people["alice"]]

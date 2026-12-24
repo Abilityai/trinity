@@ -58,7 +58,7 @@ sections:                       # required, at least one
 | `markdown` | `content` | Rendered Markdown |
 | `table` | `columns`, `rows` | A table |
 | `list` | `items` | A bullet or numbered list |
-| `link` | `label`, `url` | A link or button |
+| `link` | `label`, `url` | A link or button. `url` is an `http://` or `https://` address, a path in Trinity such as `/agents/my-agent`, or a `mailto:` or `tel:` address; a widget with any other address is skipped |
 | `image` | `src`, `alt` | An image |
 | `divider` | — | A horizontal rule |
 | `spacer` | — | Vertical space |
@@ -238,7 +238,7 @@ status: active
 
 The join needs only the agent's canon declaration (`x-canon` in `template.yaml`). Trinity reads the active objectives the agent owns or supports, and joins each metric to its latest recorded value and freshness.
 
-- **Owned** objectives are the ones whose `owner: role:<id>` names the agent's seat on record: the seat the agent holds itself, or else the seats held by the people it serves, its primary first. The `x-role` entry in `template.yaml` does not decide this. An agent with no seat owns nothing and gets a `no_seat` finding that says what to do; objectives that name it in `supporting_agents` still show.
+- **Owned** objectives are the ones whose `owner: role:<id>` names the agent's seat on record: the seat the agent holds itself, or else the seats held by the people it serves, its primary first. Capital letters do not matter: `role:Head-Of-Sales` and `role:head-of-sales` name the same seat. The `x-role` entry in `template.yaml` does not decide this. An agent with no seat owns nothing and gets a `no_seat` finding that says what to do; objectives that name it in `supporting_agents` still show.
 - **Guard metrics** are numbers the objective must not move while it is pursued. Each guard joins the same metric list, tagged `role: "guard"`, and is always judged as a hold — `on_target` within its `tolerance` or `off_target` — whatever direction the metric declares elsewhere. Guards are counted in `summary.guards`, apart from the objective's own metrics, so an objective without guards reports exactly as before. A guard list that is not a list (`guard_metrics_invalid`), a guard with no target yet (`guard_target_unset`) or a guard given a direction (`guard_direction_invalid`, the word is ignored) is named as a finding.
 
 Each row reports the target, the actual, whether it is stale, and a gap:

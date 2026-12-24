@@ -4,6 +4,7 @@
  * Typed client for communicating with the Trinity Backend API.
  */
 
+import { isSignInGrant } from "./sign-in-token.js";
 import { turnFetch } from "./turn-context.js";
 import type {
   StartAgentResult,
@@ -79,6 +80,15 @@ function debugLog(...args: any[]) {
   }
 }
 
+function namedCode(body: string): string | undefined {
+  try {
+    const detail = (JSON.parse(body) as { detail?: { code?: unknown; error?: unknown } } | null)?.detail;
+    return [detail?.code, detail?.error].find((v): v is string => typeof v === "string" && v.length > 0);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Typed error thrown by `request()` on a non-2xx response (#905). Carries the
  * HTTP status and the conflict-classification headers the git endpoints set
@@ -110,10 +120,12 @@ export class ApiError extends Error {
    */
   readonly executionId?: string;
   /**
-   * #5129: a uniform 404 that is a refusal (the caller may not act on the run),
-   * not an unknown id. The terminate route marks it in `X-Refusal-Reason`.
+   * The backend's own name for this refusal, when it gave one: the
+   * `X-Trinity-Error-Code` header, else `detail.code` or `detail.error`. A
+   * status alone does not say whether anything ran
+   * (abilityai/trinity-enterprise#1753).
    */
-  readonly refusalReason?: string;
+  readonly code?: string;
 
   constructor(status: number, body: string, headers?: Headers) {
     super(`API error (${status}): ${body}`);
@@ -123,7 +135,7 @@ export class ApiError extends Error {
     this.conflictType = headers?.get("X-Conflict-Type") ?? undefined;
     this.conflictClass = headers?.get("X-Conflict-Class") ?? undefined;
     this.executionId = headers?.get("X-Execution-Id") || undefined;
-    this.refusalReason = headers?.get("X-Refusal-Reason") || undefined;
+    this.code = headers?.get("X-Trinity-Error-Code") || namedCode(body);
   }
 }
 
@@ -164,6 +176,8 @@ export type ConnectorResultRead =
 
 /** The code the result-read route answers for a run that is not the caller's. */
 export const RUN_NOT_FOUND_CODE = "run_not_found";
+/** The door's "no access" to a person signed in from an app: `mcp_sign_in_gate.NO_ACCESS`. */
+export const NO_ACCESS_CODE = "sign_in_no_access";
 
 /**
  * The operator floor's refusal (trinity-enterprise#837): a Workspace-only
@@ -424,13 +438,16 @@ function isRequestInProgress(body: string): boolean {
   }
 }
 
+/** A run was asked for and has no id yet; the same call again reads and starts nothing. */
+export class NoRunIdYet extends Error {}
+
 /**
  * trinity-enterprise#1412: the same connector call is in flight and its run
  * has no id yet (the moment between the claim and the run's row). Nothing to
  * point at, so say what to do, in the words the tool uses when its own wait ends.
  */
 function stillStartingError(agent: string): Error {
-  return new Error(
+  return new NoRunIdYet(
     `The same request to "${agent}" is still starting. ` +
       "Call this tool again with the same arguments: that reads this request and starts no second run."
   );
@@ -811,7 +828,9 @@ export async function readConnectorResult(response: Response, agent: string): Pr
       return { kind: "unavailable" };
     }
   }
-  throw new Error(`Result read failed (${response.status}).`);
+  const failed = new ApiError(response.status, text, response.headers);
+  failed.message = `Result read failed (${response.status}).`;
+  throw failed;
 }
 
 /** One agent's git sync health on fleet health (trinity-enterprise#707). */
@@ -1146,13 +1165,24 @@ export class TrinityClient {
   }
 
   /**
+   * The names of the agents a person signed in from an app may use now
+   * (abilityai/trinity-enterprise#1753). Asked when a call names none; the
+   * backend checks each call itself, so this list only offers.
+   */
+  async getSignInAgents(): Promise<string[]> {
+    const answer = await this.request<{ agents?: unknown }>("POST", "/api/mcp/validate?agents=1");
+    if (!Array.isArray(answer?.agents)) throw new Error("The backend did not say which agents");
+    return answer.agents.filter((name): name is string => typeof name === "string");
+  }
+
+  /**
    * Get the playbooks an agent's connector exposes (ent#46).
    * The backend enforces the allow-list + the user_invocable exclusion, so
    * this returns only what the connector is permitted to advertise as tools.
    */
   async getConnectorPlaybooks(
     name: string
-  ): Promise<Array<{ name: string; description?: string; argument_hint?: string; automation?: string }>> {
+  ): Promise<Array<{ name: string; description?: string; argument_hint?: string; automation?: string; script?: boolean }>> {
     return this.request(
       "GET",
       `/api/agents/${encodeURIComponent(name)}/connector/playbooks`
@@ -1574,11 +1604,15 @@ export class TrinityClient {
     // sent is the same key the bearer already identifies, so dropping it is an
     // MCP rebuild for zero behaviour change. Delete freely; never re-add a
     // backend reader.
-    if (mcpKeyInfo?.keyId) {
-      headers["X-MCP-Key-ID"] = mcpKeyInfo.keyId;
+    // Never for a sign-in grant (trinity-enterprise#1752): its name is a host,
+    // which may hold letters a header cannot, and `fetch` would throw before
+    // sending anything.
+    const keyHeaders = isSignInGrant(mcpKeyInfo?.keyId) ? undefined : mcpKeyInfo;
+    if (keyHeaders?.keyId) {
+      headers["X-MCP-Key-ID"] = keyHeaders.keyId;
     }
-    if (mcpKeyInfo?.keyName) {
-      headers["X-MCP-Key-Name"] = mcpKeyInfo.keyName;
+    if (keyHeaders?.keyName) {
+      headers["X-MCP-Key-Name"] = keyHeaders.keyName;
     }
 
     // #914: bound the synchronous backend fetch with an MCP-server-side
@@ -1729,7 +1763,7 @@ export class TrinityClient {
         debugLog(`[chat] chain-depth refusal on '${name}' (depth ${refusal.depth} > ${refusal.max_depth}) (#2806)`);
         return refusal;
       }
-      throw new Error(`API error (${response.status}): ${error}`);
+      throw new ApiError(response.status, error, response.headers);
     }
 
     // #3245: a 200 replay of a stored snapshot says so.
@@ -3168,12 +3202,19 @@ export class TrinityClient {
    * 200 with the receipt (`status: "withdrawn"`, or `"replayed"` when this
    * agent already withdrew it). A refusal (404 ask_not_found / 409 ask_ended /
    * 422 invalid_reason) is thrown as an ApiError carrying the named code.
+   * `turn` is the withdrawing turn (#2392), as for `raiseAsk`: the resolved card
+   * says whose turn it was (abilityai/trinity-enterprise#1632).
    */
-  async withdrawAsk(agentName: string, requestId: string, body: OperatorAskWithdraw): Promise<OperatorAskReceipt> {
+  async withdrawAsk(
+    agentName: string, requestId: string, body: OperatorAskWithdraw, turn?: string,
+  ): Promise<OperatorAskReceipt> {
     return this.request<OperatorAskReceipt>(
       "POST",
       `/api/agents/${encodeURIComponent(agentName)}/operator-queue/${encodeURIComponent(requestId)}/withdraw`,
       body,
+      false,
+      undefined,
+      turn ? { "X-Trinity-Execution-Id": turn } : undefined,
     );
   }
 
@@ -3670,7 +3711,7 @@ export class TrinityClient {
   async getInlineConnectorPlaybooks(
     email: string,
     agent: string
-  ): Promise<Array<{ name: string; description?: string }>> {
+  ): Promise<Array<{ name: string; description?: string; script?: boolean }>> {
     const response = await this.internalFetch(
       "/api/internal/mcp-auth/playbooks",
       { email, agent },
@@ -3682,7 +3723,7 @@ export class TrinityClient {
     if (!response.ok) {
       throw new Error(`Could not list playbooks for "${agent}": ${response.status}`);
     }
-    return (await response.json()) as Array<{ name: string; description?: string }>;
+    return (await response.json()) as Array<{ name: string; description?: string; script?: boolean }>;
   }
 
   /**
@@ -4058,7 +4099,7 @@ export class TrinityClient {
    */
   async getAgentAuth(agentName: string): Promise<{
     agent_name: string;
-    auth_mode: "subscription" | "api_key" | "not_configured";
+    auth_mode: "subscription" | "managed" | "api_key" | "not_configured";
     subscription_name?: string;
     subscription_id?: string;
     has_api_key: boolean;

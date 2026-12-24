@@ -202,6 +202,16 @@ def owned_seat_ids(role_id: Any) -> Tuple[str, ...]:
     return tuple(out)
 
 
+def _owner_key(owner: Any) -> str:
+    """An objective's `owner:` (or a seat's `role:<id>`) as it is compared:
+    without case. A role id reaches the people seated in it whatever its case
+    (an ask stores it lower-cased, the seat record keeps it as written), so
+    ownership follows the same rule. Compared exactly, a seat recorded as
+    `Head-Of-Sales` reached its people and owned nothing under
+    `owner: role:head-of-sales`."""
+    return (_text(owner, 128) or "").lower()
+
+
 def objective_concerns(obj: dict, role_id: Any, agent_name: str) -> bool:
     """An objective belongs to this agent when one of its seats owns it or it
     supports it.
@@ -213,8 +223,8 @@ def objective_concerns(obj: dict, role_id: Any, agent_name: str) -> bool:
     `supporting_agents` is read as before but FROZEN (trinity-enterprise#812):
     it puts Trinity agent names into canon, and nothing new is built on it.
     """
-    owner = _text(obj.get("owner"), 128) or ""
-    if any(owner == f"role:{sid}" for sid in owned_seat_ids(role_id)):
+    owner = _owner_key(obj.get("owner"))
+    if any(owner == _owner_key(f"role:{sid}") for sid in owned_seat_ids(role_id)):
         return True
     return agent_name in (obj.get("supporting_agents") or [])
 
@@ -556,7 +566,7 @@ def join_objectives(
     through here and there is no second one to disagree with it.
     """
     by_name = {d["name"]: d for d in definitions if d.get("name")}
-    owned_owners = {f"role:{sid}" for sid in owned_seat_ids(role_id)}
+    owned_owners = {_owner_key(f"role:{sid}") for sid in owned_seat_ids(role_id)}
     findings: List[Dict[str, Any]] = []
     rows_out: List[Dict[str, Any]] = []
     summary = _new_summary()
@@ -574,7 +584,7 @@ def join_objectives(
         else:
             seen_ids[obj_id] = obj["path"]
 
-        owned = (obj.get("owner") or "") in owned_owners
+        owned = _owner_key(obj.get("owner")) in owned_owners
         supporting = agent_name in (obj.get("supporting_agents") or [])
 
         metrics_out = []

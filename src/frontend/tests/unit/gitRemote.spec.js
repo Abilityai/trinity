@@ -45,6 +45,13 @@ describe('repoFromRemote', () => {
     expect(repoFromRemote(url)).toEqual({ label, href: null })
   })
 
+  it.each([
+    ['git@github.com:acme/my agent.git', 'acme/my agent'],
+    ['git@github.com:acme/agent\\x.git', 'acme/agent\\x'],
+  ])('%s — the rebuilt address is not one the shared link rule accepts: named, not linked', (url, label) => {
+    expect(repoFromRemote(url)).toEqual({ label, href: null })
+  })
+
   it.each([null, undefined, '', '   '])('%p → null (nothing to show)', (url) => {
     expect(repoFromRemote(url)).toBeNull()
   })

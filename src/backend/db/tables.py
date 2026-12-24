@@ -115,6 +115,8 @@ agent_ownership = Table(
     Column("voice_name", Text),
     Column("public_channel_model", Text),  # #894: per-agent public-channel model override (NULL = platform default)
     Column("default_model", Text),  # ent#1202: the agent's own model for turns that name none (NULL = platform default)
+    Column("runtime", Text),        # #5118: the runtime its container was created with (NULL = not on record)
+    Column("runtime_model", Text),  # #5118: that container's AGENT_RUNTIME_MODEL; meaningful only beside a runtime
     Column("public_channel_system_prompt", Text),  # #1205: per-agent public/channel custom instructions
     Column("guardrails_config", Text),
     Column("file_sharing_enabled", Integer),
@@ -337,6 +339,10 @@ schedule_executions = Table(
     Column("chat_session_id", Text),
     # ent#1225 — the platform-recorded turn this row continues; NULL = none.
     Column("continues_execution_id", Text),
+    # #1512 — the record of a script playbook run (JSON); NULL = a model run.
+    Column("script_run", Text),
+    # abilityai/trinity-enterprise#1625 — the account a door verified and matched at dispatch; NULL = none.
+    Column("source_matched_user_id", Integer),
 )
 
 agent_loops = Table(
@@ -1138,6 +1144,7 @@ agent_git_config = Table(
     Column("auto_sync_enabled", Integer),
     Column("freeze_schedules_if_sync_failing", Integer),
     Column("pull_sync_enabled", Integer),  # trinity-enterprise#703
+    Column("via_token_provider", Integer),  # trinity-enterprise#1279
 )
 
 agent_sync_state = Table(
@@ -1670,6 +1677,14 @@ operator_queue = Table(
     # other row (readers fall back to `created_at` and a count of 1).
     Column("first_raised_at", Text),     # ISO-Z: the first raise in the chain
     Column("raise_count", Integer),      # how many times it was raised (>= 2 when set)
+    # abilityai/trinity-enterprise#1631: the door an answer came through, as the
+    # answering door names itself (`ask_service.Actor.via`). NULL: not answered,
+    # or answered before the column. Read back only as a label.
+    Column("answered_via", Text),
+    # abilityai/trinity-enterprise#1632: whose turn the agent ended its own ask in
+    # (withdraw or replace), written in the same UPDATE as the ending:
+    # "user:<id>" | "schedule:<id>" | "nobody" | NULL (not known). Person view only.
+    Column("ended_for", Text),
     Index(
         "uq_operator_queue_pending_subject",
         "agent_name", "subject",

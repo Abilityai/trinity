@@ -2102,6 +2102,33 @@ bounding the table. OSS-core (Workspace rule above). Flow:
   execution row by `services/memory_subject.resolve` — the agent never names
   the person; the agent scope is an explicit trigger allowlist, and anonymous
   public, group-channel, voice, paid, room and judge runs are skipped.
+- **Who uses the agent scope**: only a turn that may set up standing work
+  (`turn_tier_service.restricts_standing_work` is false: owner tier and not a
+  seat — the owner, an admin, a schedule the owner created, a same-owner
+  agent-to-agent call, a delegated call). Every other turn uses the scope of
+  the person it is rated as (a shared person's Chat-tab or MCP turn, a run of a
+  schedule they created), or no memory at all when it names no one or its
+  signals disagree (the stamped address and the rating name different people,
+  as in a run of a colleague's schedule addressed to someone else, or the
+  rating fails). One rule decides writing and reading: capture and
+  reconcile, every recall into a turn's prompt (the channel router, the public
+  link, the Workspace, a seat run, a headless run), the live-turn check and the
+  agent's search door, so nothing such a turn says reaches the owner's turns
+  and nothing the owner's turns established reaches it. Claude Code's shared
+  auto-memory follows the same line, rated by the row itself (a Run now is
+  rated as the person who pressed it). A row the agent's own key
+  started directly (a self-task, a fan-out, a call into another agent) that is
+  rated as the owner's own uses neither when a turn that holds the shell but
+  may not set up standing work ran on the key's agent during the row's run
+  (a visitor's turn with `visitor_shell` on, or a seated person's), also when
+  the row finishes after that turn has ended; on a default agent the owner's
+  turns and the work they set up keep the agent scope at all times, and a
+  reminder or loop the agent set up keeps it whenever it fires (a delegated call
+  keeps the callee's agent scope). The owner's own channel DM uses the agent scope only
+  when its door matched the owner: a Telegram or WhatsApp DM while the chat
+  link's `/login` is under 30 days old (after that, no retrieval memory until
+  the owner sends `/login` again); a Slack DM never. A run the owner addresses
+  to a person recalls that person's own memory (by design).
 - **Capture**: one seam — `event_dispatch_service.spawn_task_terminal_event`
   (every CAS-won terminal). Credentials are redacted before extraction and
   before storage; every fact passes `user_memory_guard.prepare_summary`.
@@ -2243,9 +2270,16 @@ bounding the table. OSS-core (Workspace rule above). Flow:
 - **Flow**: `docs/memory/feature-flows/agent-permissions.md`
 
 ### 9.3 Agent Shared Folders
-- **Status**: ✅ Implemented (2025-12-13)
+- **Status**: ✅ Implemented (2025-12-13; access follows authority 2026-12)
 - **Description**: File-based collaboration via shared Docker volumes
 - **Key Features**: Expose/consume toggles, permission-gated mounting
+- **FR-1 — A mount's mode follows the consumer owner's authority on the source.** A consumer mounts a source's `shared-out` only while it has the permission edge to the source, and only with the access its owner holds there now, read live from ownership and sharing (no stored copy): **read-write** when the consumer's owner may manage the source (its owner, or an admin), **read-only** when the owner can only open it (a share), and **no mount** when the owner cannot open it, or the consumer has no owner. Same-owner, admin-owned, spawned and system-manifest consumers keep read-write. The create path, the rebuild path and the start-time drift check read the one rule (`agent_service/helpers.consumed_shared_folders`), and the drift check compares each mount's mode as well as its presence, so a container built under an older rule is rebuilt at its next start.
+- **FR-2 — A visible mode.** `GET /api/agents/{name}/folders` reports, per consumed folder, `access_mode` (`rw` / `ro`: the mode the rule gives), `currently_mounted` (the folder is mounted in the running container, in any mode, as before this change) and `mode_differs` (it is mounted with the other mode until the next start); a missing mount, a mode that differs, or a `shared-in` mount the rule no longer gives counts as `restart_required`; `…/folders/available` and `…/folders/consumers` carry the mode too and leave out a consumer whose owner the rule gives no mount; `…/folders/consumers` still lists, as before, the agents that would mount the folder while Expose is off (the Folders panel asks for it only while exposing). The Folders panel shows no new label in this change. A write, folder creation or delete through the Files routes inside a folder the agent's container mounts read-only (or, for a delete, a folder that holds one) is refused with 409 and `detail.code = read_only_folder`, decided from the container's mounts before the agent is asked.
+- **FR-3 — Ending a share withdraws the edges that rested on it.** When a share on agent A is removed (the Sharing route, and revoking a client from the client roster), every permission edge `X → A` whose source X is owned by that account is deleted in the same transaction, with its per-skill grants, unless the account can still open A (it owns A or is an admin). The audit row names the withdrawn edges. Granting access again does not bring them back.
+- **FR-4 — A running consumer whose share has ended converges at its first idle moment.** When a share that a running consumer's shared-folder mount rested on has ended (the edge was withdrawn by FR-3 and the consumer's owner can no longer open the source), the platform rebuilds the consumer through the ordinary start path once no execution is running on it, however long that takes. The condition is read from the current state, not from how it came about: a consumer still running from before whose permission was granted without a share and removed later meets it too, and is rebuilt the same way. The full scan finds such a consumer from its container's mounts, also when consuming has been turned off since it started, and a source renamed since the mount was built is found under its new name. This is the only case in which the platform rebuilds a running agent for this rule: any other difference between a running container's mounts and the rule, including a container built before the rule existed, is applied at the agent's next start. What is pending is not stored; a leader-leased sweep reads it again from the containers and the database on every pass, so it survives a backend restart and is never dropped after a time limit. The sweep rebuilds at most one agent per pass, and one agent from one worker only; never an agent a person is stopping, deleting or renaming at that moment (those actions hold the sweep off from before they read the container until it is stopped or removed, and first wait for a rebuild already under way; the hold ends with the action, and its 5-minute time limit only clears the hold of a request that never finished); never an agent that is no longer running (it neither builds a removed container nor starts a stopped one); records a rebuild only when the mount is gone afterwards; and tries an agent at most three times, then leaves it for its next start. **When**: an idle consumer named by the share-ending route is looked at within about 5 s and its rebuild takes as long as a stop and a start (about 15–20 s in a real run, most of it the container's stop timeout); one found by the full scan (every 60 s), a busy one (after its execution ends), one a person is acting on (after that action), one queued behind another rebuild (one per 5 s pass), one whose rebuild failed (10 minutes later) or one met while Redis is unavailable (after it returns) is rebuilt later. A stopped consumer converges at its next start. An ephemeral agent (no workspace volume) and the system agent are never rebuilt this way.
+- **What a rebuild costs the consumer's owner**: the container is replaced, so the agent does not answer for tens of seconds; an open terminal stops answering without a message (the web terminal closes when its keepalive gives up, about 100 s later; an SSH client when its own keepalive does), and any process the agent left running ends; anything written outside the agent's volumes (packages installed while it ran, `/tmp`) is lost. The workspace, credentials and session files are kept. Like any start, it also applies every other configuration change waiting for a restart, which can move the agent to a newer base image or give it a new MCP key.
+- **Stated limits**: (1) an agent running when this version is installed keeps the mounts it was built with until its next start, unless a share they rest on has ended and its edge is gone. A Docker daemon or host restart brings the same container back and is not a start in this sense. An admin closes the window by restarting each agent whose Folders view reports `restart_required`. (2) A consumer that is never idle keeps its mount for as long as it is busy (read-only, unless it was built before the rule). (3) An authority that ends another way (an ownership transfer, a demotion, an email change) is applied at the consumer's next start. (4) Execution admission does not wait for the rebuild, so an execution admitted in the seconds a rebuild takes is interrupted. (5) A start or restart (a person's, or the platform's own for a subscription change) does not hold the sweep off; one that meets a rebuild ends with the agent running, which is what it asked for. (6) A stop, delete or rename waits at most two minutes for a rebuild under way; if the rebuild takes longer it goes ahead, and the sweep then leaves the rebuilt agent stopped. (7) A backend shutdown in the middle of a rebuild can leave the agent without a container until its next start, as for any rebuild a shutdown interrupts. (8) While Redis is unavailable nothing is rebuilt. If Redis stops answering during a rebuild and still cannot say, 30 s after the start, whether a person began a stop, delete or rename meanwhile, the rebuilt agent is left stopped (audited) until someone starts it. (9) A share that ended before this version was installed did not withdraw its edges: they remain until removed, and a running consumer keeps its mount until its next start. Removing that permission (`DELETE /api/agents/{consumer}/permissions/{source}`, by an admin or the consumer's owner) makes it an ended share: a running consumer is then rebuilt without the folder at its first idle moment, after the next full scan. (10) The withdrawal covers the permissions that exist when the share is removed; one whose creation is under way at that moment is not part of it, and is removed as in (9). (11) The sweep's own reads run off the event loop; the rebuild is the ordinary start path, which makes the same blocking reads as any start.
+- **Stated limit**: write access is decided by the consumer's owner. Anyone that owner lets work inside the consumer works with the consumer's mounts as they are.
 - **Flow**: `docs/memory/feature-flows/agent-shared-folders.md`
 
 ### 9.4 Collaboration Dashboard
@@ -3349,8 +3383,8 @@ to localStorage in the clear.
   `workspace_tier` are appended to `ModelEntry` (`services/model_catalog.py`,
   §47.2 in `public-access.md`), never a second hand-typed list — the drift the
   #2086 registry exists to prevent. Three entries carry it, one per tier, and
-  the id behind a tier moves with the lineup: today `claude-opus-5-5`
-  ("Most capable"), `claude-sonnet-5-5` ("Balanced — fast and smart"),
+  the id behind a tier moves with the lineup: today `claude-opus-5-6`
+  ("Most capable"), `claude-sonnet-5-6` ("Balanced — fast and smart"),
   `claude-haiku-5-5` ("Fastest"). Fable 5 is out (its `note` also reads
   "Most capable"; Opus-vs-Fable is an operator distinction), and every "Legacy"
   entry is out — a client-facing surface offering "Claude Opus 4.6 — Legacy" *is*
@@ -3697,7 +3731,19 @@ to localStorage in the clear.
   (the template's readiness claim, #511); the role file `<canon>/roles/<id>.yaml`
   where `<id>` is **the seat on record** — the seat this agent serves for the
   viewer (`assignment_provider.resolve_served_seat`: held → the viewer's own →
-  the primary's), never `x-role.role`. `seat_source` (holds / person / primary /
+  the primary's), never `x-role.role`. **A role declared under `x-role` is said, never
+  silently ignored:** when `template.yaml` names a role there, as a mapping
+  (`x-role: {role: <id>}`) or plain (`x-role: <id>`), the card carries
+  `template_role_unread` and one neutral line says the template declares a role,
+  the platform does not read it, and the seat on record is what counts. The plain
+  form shows a card too. Both are for a signed-in platform session only: a client on
+  a portal link gets neither the line nor a card for the plain form alone (it can do
+  nothing about `template.yaml`). When the role comes from the viewer's own seat and
+  the agent works for nobody seated in it (`seat_source = person` with the `no_seat`
+  finding, #3661), the card says that seat owns no objective for the agent, not that
+  nobody holds a seat. `role_id_invalid` is about the seat on record (the id is
+  not a valid role id), and its sentence says so: it never points at `template.yaml`.
+  `seat_source` (holds / person / primary /
   none) is rendered as words, never a person. No seat → `role.error = no_seat`
   with the supported objectives still listed. **Your relationship** is the
   viewer's assignment kind (`kinds_for` on the provider; primary / approver /
@@ -3710,7 +3756,7 @@ to localStorage in the clear.
   `lifecycle-observability.md`), called in process with the template and the agent
   client the card already holds (trinity-enterprise#676). Nothing is cached or
   copied platform-side. Every read is fail-soft and **named**: no seat, no canon
-  and no `x-role` → no card at all (the panel is unchanged, AC 5); a role file that cannot be read or
+  and no `x-role` (neither form) → no card at all (the panel is unchanged, AC 5); a role file that cannot be read or
   parsed → the card says so (`role.error`), never an empty role; a stopped agent
   → "the agent is stopped; the card reads its files when it runs"; objectives
   that could not be read → one line saying so (`objectives_error`), never an
@@ -3791,7 +3837,8 @@ to localStorage in the clear.
   player), no primary with a seat, no seat lookup or a lookup error all read as "not a
   companion", so the brief fires; each decision is logged with its reason. The template is
   no longer read, so an agent cannot take itself out of scope by editing its own files —
-  the seat is admin-written. A companion template with no assigned primary therefore sends
+  the seat is written by the agent's owner or an admin in a signed-in session, never by the agent
+  (abilityai/trinity-enterprise#1626). A companion template with no assigned primary therefore sends
   its brief until its primary is assigned.
   - **Rollout (ruled 2026-09-24, amended from option 1 at plan review)**: a one-time,
     database-only seed on both migration tracks stamps `ready` (`changed_by =
@@ -3921,9 +3968,10 @@ to localStorage in the clear.
 - **AC1 — own session**: the chat records its session id after a **successful** turn
   (`agent_state.chat_session_id`, UUID-validated) and resumes it with `--resume <id>`.
   A failed turn never moves the id. `--continue` is gone from the chat path.
-  **Scope**: the session is per **agent**, shared by every caller of `/chat` on that
-  agent — true before this fix and unchanged by it. It is a **known limitation, not
-  intended behaviour** (a cross-user exposure, tracked separately).
+  **Scope**: this is the agent's ONE session of its own. Since
+  trinity-enterprise#1837 only a turn that serves the owner continues it; another
+  person's direct turn continues their own conversation, and every other turn is
+  fresh (`requirements/auth.md` §2.11, "A chat conversation is one person's").
 - **AC2 — model rule**: a different *effective* model (request model, else the agent's
   `current_model`) starts a fresh session (`event=chat_session_model_change`). Cost:
   MCP sequential and CLI callers lose context after a `PUT /api/agents/{name}/model`

@@ -33,7 +33,7 @@ from utils.safe_yaml import (  # ent#314
 
 # #1028/#2529: the sweep REPORT lives next door; reached through the module
 # object so a test patching it reaches every caller here.
-from . import gitignore_sweep
+from . import gitignore_sweep, personal_files
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +89,9 @@ _TRINITY_AUTHORED_PATHS: Tuple[str, ...] = (
 # committing a deletion. The marker and the key list are passed as argv so the
 # programs need no string literals: the whole constant is spliced into
 # `bash -c "cd <dir> && <cmd>"` and docker-py `shlex.split`s it, so it must
-# carry no double quotes, `$`, backslash or backtick. `_CREDENTIAL_SETTINGS_KEYS`
+# carry no double quotes, `$`, backslash or backtick. `-I`: both run in the
+# agent's git folder and import nothing from it (trinity-enterprise#1684).
+# `_CREDENTIAL_SETTINGS_KEYS`
 # below must equal the agent server's tuple of the same name (parity-tested in
 # test_ent708_settings_json_guard.py).
 _CREDENTIAL_SETTINGS_KEYS: Tuple[str, ...] = (
@@ -105,12 +107,12 @@ _SETTINGS_PARSE = (
     "h=isinstance(d,dict) and a[1] in json.dumps(d.get(a[2]));"
 )
 _SETTINGS_CHECK = (
-    "python3 -c '" + _SETTINGS_PARSE
+    "python3 -I -c '" + _SETTINGS_PARSE
     + "sys.exit(int(not isinstance(d,dict) or h or any(d.get(k) for k in a[3:])))' "
     "/opt/trinity/ hooks " + " ".join(_CREDENTIAL_SETTINGS_KEYS) + " 2>/dev/null"
 )
 _SETTINGS_HEAL_CHECK = (
-    "python3 -c '" + _SETTINGS_PARSE + "sys.exit(int(not h))' "
+    "python3 -I -c '" + _SETTINGS_PARSE + "sys.exit(int(not h))' "
     "/opt/trinity/ hooks 2>/dev/null"
 )
 CONTAINER_ONLY_SETTINGS_GUARD = (
@@ -120,16 +122,6 @@ CONTAINER_ONLY_SETTINGS_GUARD = (
     "&& ! git show HEAD:.claude/settings.json | " + _SETTINGS_HEAL_CHECK + "; "
     "then git reset -q -- .claude/settings.json; "
     "else git rm -q --cached -- .claude/settings.json; fi; fi"
-)
-
-
-# abilityai/trinity-enterprise#1373: the folders the platform writes uploaded
-# documents into (see the comment where `_GITIGNORE_PATTERNS` takes them). A
-# named constant because the start path untracks exactly these and nothing
-# else (`gitignore_clone._build_untrack_dropped_documents_command`).
-_DROPPED_DOCUMENT_PATTERNS: Tuple[str, ...] = (
-    "/inbox/*/**",
-    "/uploads/*/**",
 )
 
 
@@ -151,6 +143,7 @@ _GITIGNORE_PATTERNS: Tuple[str, ...] = (
     ".gemini/settings.json",
     ".gemini/oauth_creds.json",
     ".gemini/installation_id",
+    *personal_files._GEMINI_LOGIN_FILES,
     "credentials.json",
     "*.pem",
     "*.key",
@@ -175,7 +168,7 @@ _GITIGNORE_PATTERNS: Tuple[str, ...] = (
     # own rules works: `!inbox/<folder>/<file>` (no leading slash). Merged into
     # existing agents on sync, which also untracks already-committed matches
     # (history is not rewritten).
-    *_DROPPED_DOCUMENT_PATTERNS,
+    *personal_files._DROPPED_DOCUMENT_PATTERNS,
     # #1596: bulk data / dependency / cache / index dirs that churn on every
     # run and bloat `.git` unboundedly under auto-sync. Git sync is for code +
     # state, not datasets/indexes/deps — those belong in `data_paths` (#1169) or
@@ -205,6 +198,7 @@ _GITIGNORE_PATTERNS: Tuple[str, ...] = (
     ".claude/debug/",
     ".claude/sessions/",
     ".claude/shell-snapshots/",
+    *personal_files._CONVERSATION_PATTERNS,
     # Marketplace plugin caches (#1702): Claude Code copies each installed
     # plugin (skills/agents/hooks) into ~/.claude/plugins/cache/<plugin>@<ver>/.
     # Since HOME == the agent's repo root, that lands in the working tree and
@@ -402,6 +396,7 @@ _GITIGNORE_CREDENTIAL_PATTERNS: Tuple[str, ...] = (
     ".gemini/settings.json",  # trinity-enterprise#986 (see _GITIGNORE_PATTERNS)
     ".gemini/oauth_creds.json",
     ".gemini/installation_id",
+    *personal_files._GEMINI_LOGIN_FILES,
     "credentials.json",
     "*.pem",
     "*.key",
@@ -583,6 +578,9 @@ def _build_rm_cached_ignored_command(git_dir: str) -> str:
     platform's own docs tell template authors to commit). Deriving it makes
     adding an authored path one edit instead of two, and the two cannot drift.
 
+    People's files are exempt on an image without the untracked-file guard: the
+    positional parameters carry the exclusions (see ``personal_files``).
+
     Belt-and-braces: since #2070 the ignore rules themselves no longer match
     these paths, so ``git ls-files -ci`` should not list them at all. The
     pathspec stays for the agent whose ``.gitignore`` still carries the
@@ -615,11 +613,16 @@ def _build_rm_cached_ignored_command(git_dir: str) -> str:
     exempt = " ".join(
         q(f":!{path.rstrip('/')}") for path in _TRINITY_AUTHORED_PATHS
     )
+    gated = " ".join(
+        q(personal_files._pathspec(p, "exclude,glob"))
+        for p in personal_files._GUARD_GATED_UNTRACK_PATTERNS
+    )
     script = (
         f"cd {q(git_dir)} && "
-        f"ignored=$(git ls-files -ci --exclude-standard -- . {exempt}) && "
+        f"{{ {personal_files._untrack_guard_probe(_SETTINGS_GUARD_PROBE_PATH)} && set -- || set -- {gated}; }} && "
+        f'ignored=$(git ls-files -ci --exclude-standard -- . {exempt} "$@") && '
         'if [ -n "$ignored" ]; then '
-        f"git ls-files -ci -z --exclude-standard -- . {exempt} | "
+        f'git ls-files -ci -z --exclude-standard -- . {exempt} "$@" | '
         "xargs -0 git rm --cached --quiet -r --; "
         "fi && "
         # AFTER the rm, never before: a failed `git rm` aborts the `&&` chain

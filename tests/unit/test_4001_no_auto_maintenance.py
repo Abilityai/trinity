@@ -12,6 +12,7 @@ Related flow: docs/memory/feature-flows/git-sync-health.md
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib.util
 import os
 import subprocess
@@ -210,6 +211,9 @@ def operator_home(tmp_path, monkeypatch):
     # it too so a strategy can proceed past it.
     monkeypatch.setattr(git_mod, "run_registered",
                         lambda argv, **kw: rec(["git", "-c", "maintenance.auto=false", *argv[1:]]))
+    # The untracked-file guard asks a real git about this fake repository.
+    monkeypatch.setattr(git_mod, "keep_untracked_files",
+                        lambda *_a, **_kw: contextlib.nullcontext(lambda: []))
     return rec
 
 

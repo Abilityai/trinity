@@ -357,6 +357,12 @@ const LOOP_RESOLVE =
  * `registerDynamicTool` explicitly.
  */
 export const TOOL_ACCESS_POLICY: Readonly<Record<string, ToolAccessPolicy>> = {
+  // --- tool-finder.ts (abilityai/trinity-enterprise#1859) ---
+  find_tools: { kind: "none", why: "no agent target; lists only tools the session may call" },
+  call_tool: {
+    kind: "in-tool",
+    how: "runs the target tool's own registered execute (its enforce gate and audit row) after its own canAccess, the agent's denied tools and its own schema",
+  },
   // --- agents.ts ---
   list_agents: { kind: "in-tool", how: AGENTS_INLINE },
   get_agent: { kind: "enforce", param: "name" },
@@ -616,6 +622,32 @@ export const TOOL_ACCESS_POLICY: Readonly<Record<string, ToolAccessPolicy>> = {
   decide_project_runs: { kind: "baselined", owner: PERSON_ONLY },
   propose_project_changes: { kind: "baselined", owner: "trinity-enterprise#1089: projects/proposals.py — the agent's primary approves (ent#816 first answer wins) + the agent owner's consent ask" },
   propose_project_plan: { kind: "baselined", owner: "trinity-enterprise#1234: projects/plan.py — the steward only; its primary who may change the project approves once, through the proposals path" },
+  // --- declared_workflows.ts (trinity-enterprise#1550) ---
+  list_declared_workflows: { kind: "in-tool", how: "door by key scope (user or agent, allow-list) — a workflow or run id; the backend answers an agent key only for a workflow it is a station of, one uniform 404 otherwise (trinity-enterprise#1550)" },
+  get_declared_workflow: { kind: "in-tool", how: "door by key scope (user or agent, allow-list) — a workflow or run id; the backend answers an agent key only for a workflow it is a station of, one uniform 404 otherwise (trinity-enterprise#1550)" },
+  list_workflow_runs: { kind: "in-tool", how: "door by key scope (user or agent, allow-list) — a workflow or run id; the backend answers an agent key only for a workflow it is a station of, one uniform 404 otherwise (trinity-enterprise#1550)" },
+  get_workflow_run: { kind: "in-tool", how: "door by key scope (user or agent, allow-list) — a workflow or run id; the backend answers an agent key only for a workflow it is a station of, one uniform 404 otherwise (trinity-enterprise#1550)" },
+  declare_workflow: { kind: "baselined", owner: PERSON_ONLY },
+  save_workflow_version: { kind: "baselined", owner: PERSON_ONLY },
+  approve_workflow_station: { kind: "baselined", owner: PERSON_ONLY },
+  reject_workflow_station: { kind: "baselined", owner: PERSON_ONLY },
+  withdraw_workflow_station: { kind: "baselined", owner: PERSON_ONLY },
+  start_workflow_run: { kind: "in-tool", how: "door by key scope (user or agent, allow-list) — a workflow id; the backend accepts an agent key only for a workflow a person named it a starter of, in the current agreed version, in a turn that is its owner's own and running now; one uniform 403 (`agent_not_a_starter`) for a workflow that does not name it or does not exist (trinity-enterprise#1655)" },
+  pause_workflow: { kind: "baselined", owner: PERSON_ONLY },
+  resume_workflow: { kind: "baselined", owner: PERSON_ONLY },
+  archive_workflow: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1655
+  restore_workflow: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1655
+  cancel_workflow_run: { kind: "baselined", owner: PERSON_ONLY },
+  retry_workflow_step: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1552
+  get_workflow_measures: { kind: "in-tool", how: "door by key scope (user or agent, allow-list) — a workflow slug; the backend answers an agent key only for a workflow it is a station of, one uniform 404 otherwise (trinity-enterprise#1554)" },
+  list_workflow_waiting: { kind: "in-tool", how: "door by key scope (user or agent, allow-list) — a workflow id or none; the backend answers an agent key only for workflows it is a station of with every email null, one uniform 404 otherwise (trinity-enterprise#1553)" },
+  approve_workflow_step: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1553
+  reject_workflow_step: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1553
+  set_workflow_limits: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1553
+  get_workflow_catalog: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1655
+  get_workflow_form: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1655
+  check_workflow: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1655
+  record_workflow_step_output: { kind: "baselined", owner: "trinity-enterprise#1550: assert_own_agent first, then the caller's platform-stamped acting turn must be the step's live execution (turn_not_live)" },
   // --- platform_files.ts ---
   list_platform_files: { kind: "in-tool", how: ACT_AS + " — a space id; the backend resolves the space's access for the calling agent on every call (uniform 404 otherwise) (ent#1237)" },
   read_platform_file: { kind: "in-tool", how: ACT_AS + " — a space id and a file name; the backend resolves the space's and the file's access for the calling agent on every call (ent#1237)" },

@@ -50,6 +50,8 @@ def ended(monkeypatch):
     monkeypatch.setattr(dep, "_has_edge", lambda a, t: (a, t) == (CALLER, PEER))
     monkeypatch.setattr(dep, "_spawned_by_caller", lambda a, t, **k: (a, t) == (CALLER, CHILD))
     monkeypatch.setattr(dep.db, "can_user_share_agent", lambda u, a: u in ("owner", "admin"))
+    # trinity-enterprise#1844: every agent here is the key owner's by record.
+    monkeypatch.setattr(dep.db, "get_agent_owner", lambda name: {"owner_username": "owner", "is_system": False})
     monkeypatch.setattr(chat.db, "get_execution",
                         lambda eid: SimpleNamespace(id=eid, agent_name=PEER, source_user_id=1))
     return calls
@@ -65,7 +67,7 @@ def test_an_edge_alone_does_not_let_an_agent_key_end_a_siblings_run(ended):
     assert (exc.value.status_code, exc.value.detail) == (404, "Execution not found in agent")
     # #5129: the same 404, marked as a refusal so cancel_execution answers not_found
     # instead of reading back the run the caller may see but not end.
-    assert exc.value.headers == {"X-Refusal-Reason": "not_yours"}
+    assert exc.value.headers == {"X-Trinity-Error-Code": "not_yours"}
     assert ended == [], "the run must never be reached"
 
 

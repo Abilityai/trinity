@@ -289,18 +289,21 @@ def parse_manifest(yaml_str: str) -> SystemManifest:
         if not isinstance(credentials, list):
             credentials = None  # the legacy map form: unknown, warned, dropped (above)
         if credentials is not None:
-            # trinity-enterprise#1109: names only, each one a variable a
-            # credential ask may fill (so a value pasted here is refused by
-            # shape, and a reserved name by policy).
+            # trinity-enterprise#1109: names only, each one a variable the
+            # platform can set in an agent (so a value pasted here is refused
+            # by shape, and a name the platform writes by policy). The list is
+            # read, never written from: a name the owner sets rather than a
+            # credential ask is listed like any other.
             from services import credential_ask_policy
             for position, entry in enumerate(credentials, start=1):
                 problem = credential_ask_policy.credential_name_problem(entry)
                 if problem is not None:
                     # Named by POSITION, never echoed: a value pasted where a
                     # name belongs would otherwise come back in the error.
+                    words = credential_ask_policy.fill_refusal_message(problem)
                     raise ValueError(
                         f"Agent '{agent_name}' credentials: entry {position} is not a variable "
-                        f"name the platform can set ({problem})")
+                        f"name the platform can set ({problem}): {words[0].lower()}{words[1:]}")
 
         # trinity-enterprise#1512: refused by name (field and bounds), the
         # same bounds the guardrails route enforces.
@@ -593,7 +596,7 @@ async def _preview_member_names(
     """#4889: each member name as the real create will see it. A refused name
     is appended to `preview_failed` with create's own sentence; a deleted
     agent's name the caller will take back is returned as a warning."""
-    from services.agent_service import name_claims
+    from services.agent_service import crud, name_claims
 
     warnings: List[str] = []
     for short_name, final_name in agent_names.items():
@@ -616,6 +619,27 @@ async def _preview_member_names(
                 reason=claim.message, status_code=409))
         elif claim.reusable:
             warnings.append(f"{final_name}: {claim.message}")
+        else:
+            # #4918: create refuses a leftover volume through this function
+            # (#1667, #4889), as apply's snapshot already asks. A reused
+            # deleted name is not probed: its volumes move to the archive
+            # name before create looks.
+            try:
+                refusal = await crud.create_volume_refusal(final_name)
+            except Exception as e:  # noqa: BLE001 — unknown is never "free"
+                logger.warning("[#4918] volume check for %s failed: %s", final_name, e)
+                preview_failed.append(SystemDeployFailure(
+                    name=final_name, short_name=short_name,
+                    template=manifest.agents[short_name].template or "",
+                    reason=("Could not check whether the name has a leftover data volume "
+                            f"({type(e).__name__} — details in backend logs). Retry."),
+                    status_code=503))
+                continue
+            if refusal is not None:
+                preview_failed.append(SystemDeployFailure(
+                    name=final_name, short_name=short_name,
+                    template=manifest.agents[short_name].template or "",
+                    reason=refusal.detail, status_code=409))
     return warnings
 
 
@@ -1530,6 +1554,30 @@ def _export_resources(name: str, label_resources: Optional[Dict]) -> Optional[Di
     return merged or None
 
 
+def _export_runtime(agent: Dict) -> Dict[str, str]:
+    """A member's `runtime` / `runtime_model`, when a redeploy without them
+    would not get the same agent (trinity-enterprise#1383). A Claude Code member
+    on an install whose default is Claude Code writes neither, so its export
+    reads as it always has. Raises on what it cannot know: a runtime new to this
+    build, a member with no container (its row says Claude Code whatever it ran
+    on), a model that could not be read."""
+    from services import runtime_catalog
+    from services.docker_service import read_runtime_model
+
+    if agent.get("needs_start"):
+        raise LookupError("no container")
+    label = agent.get("runtime")
+    if not label:
+        return {}  # the caller's row names none: nothing to say
+    runtime = runtime_catalog.canonical(label)
+    if runtime is None:
+        raise ValueError("unknown runtime label")
+    if runtime == runtime_catalog.get_default_runtime() == runtime_catalog.FALLBACK_RUNTIME:
+        return {}
+    model = read_runtime_model(agent["name"], strict=True)
+    return {"runtime": runtime, **({"runtime_model": model} if model else {})}
+
+
 def export_manifest(system_name: str, agents: List[Dict], *,
                     naming: Optional[str] = None,
                     viewer: Optional[User] = None) -> str:
@@ -1644,6 +1692,13 @@ def export_manifest(system_name: str, agents: List[Dict], *,
         except Exception as e:
             logger.warning(f"Failed to get the resources of {full_name}: {e}")
             unobserved_reads.append(f"resources of {full_name}")
+
+        # trinity-enterprise#1383: what the member runs on. Create-only on apply.
+        try:
+            config.update(_export_runtime(agent))
+        except Exception as e:
+            logger.warning(f"Failed to get the runtime of {full_name}: {type(e).__name__}")
+            unobserved_reads.append(f"runtime of {full_name}")
 
         readable = _export_readable(viewer, full_name)
         withheld.extend(f"{group} of {full_name}" for group, ok in readable.items() if not ok)

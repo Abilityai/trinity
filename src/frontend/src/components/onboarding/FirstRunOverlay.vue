@@ -209,7 +209,7 @@ onBeforeUnmount(() => { firstRun.overlayOpen = false })
 
 /**
  * The registry context. Step components receive it read-only; C's credential
- * steps (ent#582) read `claudeAuthConfigured` and `isAdmin` off it.
+ * steps (ent#582) read `claudeAuthConfigured`, `modelSource` and `isAdmin` off it.
  */
 const ctx = computed(() => ({
   // "Loaded" means the read SUCCEEDED — a failed flags fetch reports Claude as
@@ -227,6 +227,7 @@ const ctx = computed(() => ({
   hasEmail: !!auth.userEmail,
   userEmail: auth.userEmail,
   claudeAuthConfigured: sessions.claudeAuthConfigured,
+  modelSource: sessions.modelSource,
   telemetryEnabled: sessions.telemetrySharingEnabled,
   telemetryHardDisabled: sessions.telemetrySharingHardDisabled,
   telemetryDismissed: sessions.telemetrySharingDismissed,
@@ -288,8 +289,10 @@ const nextLabel = ref('')
 const closeConsequence = computed(() => {
   const claude = steps.value.find((s) => s.key === 'claude')
   const idle = claude && states.value.claude !== 'done'
-    ? 'Your agents stay idle until you connect Claude in Settings → Integrations. '
+    ? 'Your agents stay idle until you connect a model. '
     : ''
+  // One door for every source: an OpenRouter key or a local address saved in
+  // Settings → Integrations does not also make OpenCode the default runtime.
   return `${idle}Anything you have not done stays where each step said — and Settings → General → Re-run setup brings this back.`
 })
 

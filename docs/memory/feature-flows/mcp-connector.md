@@ -27,7 +27,7 @@ the public repo and the entitlement gate was dropped front and back. Part B
 
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
-| GET | `/{name}/connector` | `OwnedAgentByName` | Owner status: enabled, allow-list, `has_key`, `key_prefix`, `mcp_url`, snippets (placeholder key) |
+| GET | `/{name}/connector` | `OwnedAgentByName` | Owner status: enabled, allow-list, `has_key`, `key_prefix`, `mcp_url`, snippets (placeholder key), `sign_in` (the addresses where a person can sign in; `null` without a sign-in provider) |
 | PUT | `/{name}/connector` | `require_person` + `OwnedAgentByName` | Set enable + `exposed_playbooks` (or `expose_all_playbooks` to clear the allow-list) |
 | POST | `/{name}/connector/key` | `require_interactive` + `OwnedAgentByName` | Mint/regenerate the scoped key — **secret returned once**; auto-enables; snippets embed the real key. Atomic delete-old + insert-new (single-active-key invariant) |
 | DELETE | `/{name}/connector/key` | `require_person` + `OwnedAgentByName` | Revoke all connector-scoped keys (idempotent) |
@@ -39,8 +39,18 @@ the public repo and the entitlement gate was dropped front and back. Part B
 - **Scoped key**: a row in the OSS `mcp_api_keys` table with `scope='connector'`,
   `agent_name` bound. Generated/hashed via `McpKeyOperations` so
   `validate_mcp_api_key` recognizes it. The OSS auth fence fences a connector key
-  to exactly `POST /{agent}/chat` + `GET /{agent}/connector/playbooks` — it cannot
-  reach owner ops or any other agent.
+  to exactly `POST /{agent}/chat` + `GET /{agent}/connector/playbooks`, `/receipt` and
+  `/result` — it cannot reach owner ops or any other agent.
+- **One switch, with or without a key (trinity-enterprise#1753).** `enabled` turns the
+  connector on for everybody: people who sign in (Part E) and holders of a key. The panel
+  shows it, the address to share and the skill list whether or not a key exists, and
+  revoking the key leaves the connector on and says so. Off refuses a key on every route it
+  has, the chat included (`connector_service.refuse_key_while_off`, 403
+  `Connector is disabled for this agent`); a sign-in gets the uniform 404 of its fence.
+- **An agent that is not up has a name (trinity-enterprise#1753).** The chat route and the
+  playbook list set `X-Trinity-Error-Code: agent_not_running` or `agent_starting`, with the
+  status, body and `Retry-After` they had. A 503 alone is also a run that started and
+  failed.
 - **Allow-list** (`enterprise_connectors.exposed_playbooks`, JSON array; NULL ⇒ all
   `user_invocable`): `resolve_exposed_playbooks` drops `user_invocable:false`
   unconditionally (even if explicitly listed); `automation:gated` is passed through
@@ -67,6 +77,10 @@ An external user on the agent's `agent_sharing` allow-list signs in from their M
 client with the 6-digit email code and uses the connector **without a pre-minted
 key**. Flag-gated `MCP_INLINE_AUTH_ENABLED`, **default OFF**. Requirements: `docs/memory/requirements/mcp.md` §7.6.
 
+**Being replaced by Part E** where a sign-in provider is registered. An address that offers
+sign-in answers a call without a credential with the browser sign-in, so this one never
+opens there; the panel says so and shows no keyless setup for such an address.
+
 ```
 MCP client (no key in config)
   │  no Authorization header
@@ -83,12 +97,12 @@ tools advertised: request_login, verify_login, list_playbooks, run_playbook, ask
   ▼
 request_login({email})               tools/auth.ts
   │  POST /api/internal/mcp-auth/request   (X-Internal-Secret)
-  │  backend: known-address check → create_login_code → fire-and-forget email
+  │  backend: email-login switch → known-address check → create_login_code → fire-and-forget email
   │  ALWAYS one constant 202 body; no audit row
   ▼
 verify_login({code})                 tools/auth.ts
   │  POST /api/internal/mcp-auth/verify
-  │  backend: rate limits → verify_login_code → get_or_create_email_user (role=user, #314)
+  │  backend: rate limits → email-login switch → verify_login_code → get_or_create_email_user (role=user, #314)
   │           → resolve_accessible_agents → audit login_success/failed
   │  returns {verified, username, agents[]} — NO credential
   ▼
@@ -192,6 +206,18 @@ email, so it stays as sensitive as the rest of the internal surface.
 returns a flat 403 rather than writing an `access_requests` row, because that gate
 runs per tool call and would otherwise be a spam vector (§7.6).
 
+**Turn tier (abilityai/trinity-enterprise#1625):** after the per-call gate, `dispatch_chat` asks
+`turn_tier_service.door_match(db, agent, email)` and stamps the account as
+`source_matched_user_id` on the row it creates in advance (`create_chat_execution`, Part C
+below), the row the turn is rated from (owner or admin `owner`, a shared person
+`(share, person, uid)`); it passes the same account to the dispatch. The gate already
+requires access and sign-in creates the account, so every keyless caller is matched and a
+shared caller has no shell. A failing lookup answers `502` before the row exists and
+dispatches nothing. The request body cannot name the
+account (`McpInlineChatRequest` has no such field; the email is the MCP session's,
+bound at `verify_login`). A person signed in to the MCP server itself (requirements
+`mcp.md` §7.9) does not come through here: the backend knows that caller as an account.
+
 ## Part C — a run longer than the tool call (trinity-enterprise#1412)
 
 An MCP client gives a tool call about half a minute. The MCP server therefore waits
@@ -294,7 +320,9 @@ reply over and forgets the key, so the call after it starts a new run.
 The row for this door is created in `mcp_auth_service.create_chat_execution`, before
 dispatch. A door that creates its own row stamps whose turn it is itself (`execute_task`
 stamps nothing on a row it was handed), so the helper takes every attribution column as a
-keyword and offers the new row to `execution_attribution.record_row`.
+keyword (today the verified email and the account its door matched,
+abilityai/trinity-enterprise#1625) and offers the new row to
+`execution_attribution.record_row`.
 
 **Gated playbooks.** A request the skill gate holds answers `pending_approval`. Nothing
 is sent to a connector key later, and the hint the MCP server appends for that case names
@@ -342,3 +370,106 @@ caller, so `get_result` cannot read it.
 `connector-long-runs.test.ts` (the real `TrinityClient` over a stubbed `fetch`),
 `inline-auth.test.ts`; `tests/unit/test_1412_connector_receipt.py` (the keyed read and the
 fence), `tests/unit/test_848_mcp_inline_auth.py` (the email session's claim and row).
+
+## Part D — what a connector key sends and is answered (trinity-enterprise#1681)
+
+A connector key reaches its agent through `POST /api/agents/{agent}/chat`, the route every
+caller uses. For this principal the route takes less and answers less. Requirements:
+`docs/memory/requirements/mcp.md` §7.5.
+
+```
+POST /api/agents/{agent}/chat   (connector key)     routers/chat.py  chat_with_agent
+  │  connector_service.is_connector_principal(current_user)
+  │  request: message + caller_wait_ms            refused_chat_fields → 422
+  │           any other field set                  connector_field_not_allowed
+  ▼           (before the project check, the claim, the slot and the row)
+the turn runs as a visitor's (#5227)
+  ▼
+answer:   a reply            → connector_service.chat_answer   ConnectorChatAnswer
+          a replay           → the same function, over the stored snapshot
+          a run still going  → status queued_timeout + the run id
+          a failed turn      → connector_service.chat_error_detail: code + one sentence
+```
+
+**Turn tier (#5227):** the key is one shared secret, so the turn is nobody's.
+`turn_tier_service.is_connector_key` (the principal's `connector_agent`, or scope `connector`;
+not `is_connector_principal`, which also answers yes for a person signed in from an app) makes
+`turn_origin_user_id` and `turn_origin_email` answer nobody, and `chat_signals.chat_trigger`
+answers `mcp` with or without `X-Via-MCP`. The row therefore carries the key
+(`source_mcp_key_id`, `source_mcp_key_name`), the trigger `mcp` and no person, and
+`turn_actor` rates it `(share, visitor, None)`: the shell follows `visitor_shell`, standing
+work is refused (`standing_work_refused`), and owner-only files stay closed. The same rule
+reaches the skill gate (its trigger, its requester text and the held request), the agent's
+prompt (the key's name, no `user:`), the queued capacity item, and the `chat_started` and
+`idempotent_replay` audit rows (`mcp_client`, the key's id, no email). The turn runs with
+`isolated_session`, so each `ask` starts a fresh conversation.
+The result read of Part C decides by the key on the row and is unchanged. Rows written before
+the upgrade keep the minting user.
+
+**Where the turn is stored.** Its message and reply go to a `chat_sessions` row of their own,
+status `connector` (`db/chat.py::CONNECTOR_RECORD`), one per agent and minting user, never to
+that person's active session: the Chat tab, a voice call and `/chat/history` on a pull agent
+build the person's next turn from their session, and a visitor's words must not get there.
+`db/chat.py` leaves the record out of every read (the lists, one session by id, its messages,
+the persistent history) unless the caller asks for it. `GET …/chat/sessions?status=connector`
+lists the records and `GET …/chat/sessions/{id}?status=connector` opens one, for the minting
+user and an admin; the agent's owner sees each run under Executions. Messages stored before
+the upgrade stay in the minting user's session.
+
+- **The answer is built from named fields**: `run_id`, `agent`, `status`, `response`, `started_at`, `completed_at`, `message`
+  (`models.ConnectorChatAnswer`). Nothing is copied from the turn's answer by default, so a
+  field that answer gains later stays out until it is named. The two times are read from the
+  run's row; a row that cannot be read costs the times, never the reply.
+- **A replay is shaped at the answer**, not at the store, so a snapshot of any age is
+  answered the same way.
+- **A failed turn** keeps the route's status and headers (`X-Trinity-Error-Code`,
+  `X-Trinity-Execution-Id`, `Retry-After`). Its body is the code, one fixed sentence, and the
+  retry hint when the turn gave one. A refused turn (`turn_refused`: the visitor switch is
+  off on a runtime that cannot limit a turn) answers *This agent isn't taking conversations from connected apps right now. Please contact its owner.* instead (#5227);
+  a person signed in from an app gets the same answer.
+- **The request is an allow-list too** (`connector_service.CHAT_REQUEST_FIELDS`): the message
+  and the wait the connector tools send with every call. `model`, `project_id` and `wake`
+  are refused, and so is a field the request model gains later, until it is named.
+  `X-Source-Agent` is refused for every principal that is not that agent
+  (`resolve_source_agent`), and the calling-turn header is kept for an agent key only.
+- **The tools hold the same fields.** `run_playbook` and `ask` pass a reply through
+  `connectorAnswer` (`tools/connector.ts`), which builds the same named fields and adds
+  `execution_id` beside `run_id`, as `get_result` does. Receipts, gate answers and the
+  client's busy answer are not replies and are not touched.
+- **The keyless door** answers its own named model (`McpInlineChatResponse`: `agent`,
+  `response`, `execution_id`); the tool gives both doors one shape.
+- **Every other principal** (a signed-in session, a personal key, an agent calling an
+  agent) sends and receives what it did.
+
+**Tests.** `tests/unit/test_ent1681_connector_chat_answer.py` (the route, driven with its
+three service calls replaced: fresh, replayed, receipt, failed, refused fields, the other
+principals), `src/mcp-server/src/connector.test.ts` (the tools).
+
+## Part E — a person signed in to the MCP server (trinity-enterprise#1753)
+
+One address, `/mcp`, for every agent the person can use. Rules: requirements `mcp.md` §7.9.
+
+```
+app → POST /mcp (Bearer <sign-in token>)        server.ts authenticate
+  │  POST /api/mcp/validate                      whose token; the scope `oauth`
+  ▼
+list_playbooks / run_playbook / ask / get_result tools/connector.ts  resolveAgent
+  │  agent named      → used as it is; the backend decides
+  │  not named        → POST /api/mcp/validate?agents=1, read now, never remembered
+  │                     none → said so · one → used · several → named, to choose from
+  ▼
+the four connector routes                        dependencies → mcp_sign_in_gate.enforce_routes
+  │  connector off, not shared, no such agent → one 404 `sign_in_no_access`
+  ▼
+answer                                           signInRefusal(err, starts)
+     each named refusal is one sentence. "Try again" is said only where nothing can have
+     run; a run that may have started asks the person to check first.
+```
+
+The owner's side is `components/connector/ShareAddress.vue` on the connector panel, fed by
+`ConnectorStatus.sign_in` and `external_access`.
+
+Tests: `src/mcp-server/src/connector-sign-in.test.ts`,
+`tests/unit/test_ent1753_sign_in_part_two.py`, `test_ent1753_agent_not_running.py`,
+`test_ent1753_connector_off.py`, `src/frontend/tests/unit/connectorChannelPanel.mount.spec.js`,
+`shareAddress.mount.spec.js`.

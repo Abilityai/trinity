@@ -170,10 +170,11 @@ class TestRuleADelegation:
         db = _Db()
         assert tts.turn_actor(db, CALLER, execution=_row(CALLER, caller=CALLER, trigger="self_task")) == ("share", "person", MATE)
 
-    def test_a_visitors_delegation_stays_a_visitor(self):
-        """No person on the row: the callee's `visitor_shell` governs, as before."""
+    def test_a_delegation_with_nobody_on_it_is_a_shared_person(self):
+        """No person on the row, and an agent's call is not a visitor's door: a
+        shared person with nobody behind it, whatever the callee's `visitor_shell`."""
         db = _Db()
-        assert tts.turn_actor(db, CALLEE, execution=_row(CALLEE, uid=None, caller=CALLER)) == ("share", "visitor", None)
+        assert tts.turn_actor(db, CALLEE, execution=_row(CALLEE, uid=None, caller=CALLER)) == ("share", "person", None)
         assert db.access_calls == []
 
     def test_the_owner_delegating_is_still_the_owner(self):

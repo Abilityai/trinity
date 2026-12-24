@@ -164,7 +164,7 @@ describe("cancel_execution — ends one run and reads it back", () => {
       terminate: new ApiError(
         404,
         JSON.stringify({ detail: "Execution not found in agent" }),
-        new Headers({ "X-Refusal-Reason": "not_yours" }),
+        new Headers({ "X-Trinity-Error-Code": "not_yours" }),
       ),
       rows: [{ id: "e-1", agent_name: "studio-planner", status: "running" }],
     });

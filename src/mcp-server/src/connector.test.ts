@@ -11,8 +11,8 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 
-import { ConnectorRetryKeys, createConnectorTools } from "./tools/connector.js";
-import { ChatWaitEnded, parseGateResult } from "./client.js";
+import { ConnectorRetryKeys, connectorAnswer, createConnectorTools } from "./tools/connector.js";
+import { ChatWaitEnded, TrinityClient as RealClient, parseGateResult } from "./client.js";
 import type { TrinityClient } from "./client.js";
 import type { McpAuthContext } from "./types.js";
 
@@ -20,8 +20,9 @@ function fakeClient(chats: Array<{ agent: string; message: string }>) {
   const fake: Partial<TrinityClient> = {
     getBaseUrl: () => "http://localhost:8000",
     getConnectorPlaybooks: async (_agent: string) => [
-      { name: "cso", description: "audit" },
+      { name: "cso", description: "audit", script: false },
       { name: "commit" },
+      { name: "nightly", script: true },
     ],
     chat: async (agent: string, message: string) => {
       chats.push({ agent, message });
@@ -50,7 +51,15 @@ describe("connector tools", () => {
     const out = await tools.listPlaybooks.execute({}, { session: session("agent-1") });
     const parsed = JSON.parse(out);
     assert.equal(parsed.agent, "agent-1");
-    assert.deepEqual(parsed.playbooks.map((p: any) => p.name), ["cso", "commit"]);
+    assert.deepEqual(parsed.playbooks.map((p: any) => p.name), ["cso", "commit", "nightly"]);
+  });
+
+  it("list_playbooks carries the backend's script mark unchanged (#1512)", async () => {
+    const tools = createConnectorTools(fakeClient([]), false);
+    const out = JSON.parse(await tools.listPlaybooks.execute({}, { session: session("agent-1") }));
+    assert.deepEqual(out.playbooks.map((p: any) => [p.name, p.script]),
+      [["cso", false], ["commit", undefined], ["nightly", true]]);
+    assert.match(tools.listPlaybooks.description, /script: true/);
   });
 
   it("run_playbook dispatches an exposed playbook to the bound agent", async () => {
@@ -356,5 +365,146 @@ describe("#1412 ConnectorRetryKeys", () => {
     keys.dropRun("alice", RUN);
     assert.equal(keys.keyFor("alice", "a", "m"), "k3");
     assert.equal(keys.keyFor("bob", "a", "m"), "k2");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// trinity-enterprise#1681 — what run_playbook and ask hand the client
+// ---------------------------------------------------------------------------
+
+/** What a turn answers its caller: the reply, and the run's own records. */
+const turnAnswer = () => ({
+  response: "the reply",
+  execution_log: [{ type: "system", cwd: "/home/developer" }, { type: "assistant", tool: "Bash" }],
+  execution_log_simplified: [{ tool: "Bash" }],
+  metadata: { cost_usd: 0.07, duration_ms: 1600, input_tokens: 9 },
+  session: { total_cost_usd: 1.5, model: "sonnet" },
+  execution: { id: RUN, task_execution_id: RUN, queue_status: "running" },
+  timestamp: "2026-12-15T18:26:21",
+  added_tomorrow: { anything: 1 },
+});
+
+/** The whole answer. A field joins it by being named in `connectorAnswer`. */
+const ANSWER_KEYS = ["agent", "execution_id", "message", "response", "run_id", "status"];
+const ANSWER = {
+  run_id: RUN, execution_id: RUN, agent: "agent-1", status: "finished",
+  response: "the reply", message: "Finished.",
+};
+
+describe("#1681 what run_playbook and ask hand the client", () => {
+  it("ask answers the reply and the run's identity, built from named fields", async () => {
+    const { client } = longRunClient([turnAnswer()]);
+    const out = await call(createConnectorTools(client, false).ask, { message: "hi" });
+    assert.deepEqual(Object.keys(out).sort(), ANSWER_KEYS);
+    assert.deepEqual(out, ANSWER);
+  });
+
+  it("run_playbook answers the same fields", async () => {
+    const { client } = longRunClient([turnAnswer()]);
+    const out = await call(createConnectorTools(client, false).runPlaybook, { name: "report" });
+    assert.deepEqual(out, ANSWER);
+  });
+
+  it("the run's times are kept when the answer names them, and a replay says so", async () => {
+    const { client } = longRunClient([{
+      run_id: RUN, agent: "agent-1", status: "finished", response: "the reply",
+      started_at: "2026-12-15T18:26:17Z", completed_at: "2026-12-15T18:26:21Z",
+      message: "Finished.", idempotent_replay: true,
+    }]);
+    const out = await call(createConnectorTools(client, false).ask, { message: "hi" });
+    assert.deepEqual(out, {
+      ...ANSWER,
+      started_at: "2026-12-15T18:26:17Z", completed_at: "2026-12-15T18:26:21Z",
+      idempotent_replay: true,
+    });
+  });
+
+  it("the keyless answer has the same shape", () => {
+    assert.deepEqual(
+      connectorAnswer({ agent: "agent-1", response: "the reply", execution_id: RUN }, "agent-1"),
+      ANSWER,
+    );
+  });
+
+  it("an answer that is not a reply is left as it is", () => {
+    const busy = { error: "Agent is busy", queue_status: "queue_full", retry_after: 30, agent: "agent-1" };
+    assert.equal(connectorAnswer(busy, "agent-1"), busy);
+    assert.equal(connectorAnswer("text", "agent-1"), "text");
+    assert.equal(connectorAnswer(null, "agent-1"), null);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// trinity-enterprise#1752 — a person's own chat limit
+// ---------------------------------------------------------------------------
+
+describe("#1752 a person past their chat limit", () => {
+  const WORDS = "Too many messages to this agent. Try again in 42 seconds.";
+  const signedIn = (): McpAuthContext => ({
+    userId: "ana@example.com", keyName: "claude.ai", keyId: "signin:" + "a".repeat(32),
+    scope: "oauth", mcpApiKey: "trinity_sit_a_" + "a".repeat(32) + "_" + "A".repeat(43),
+  } as McpAuthContext);
+
+  /** The real client against a backend that answers every chat with `answer`. */
+  async function refusedWith(answer: () => Response, tool: "ask" | "runPlaybook" = "ask") {
+    const realFetch = globalThis.fetch;
+    const keys: string[] = [];
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/connector/playbooks")) {
+        return new Response(JSON.stringify([{ name: "report" }]), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (!url.endsWith("/api/agents/agent-1/chat")) throw new Error(`unstubbed fetch: ${url}`);
+      keys.push(String((init?.headers as Record<string, string>)["Idempotency-Key"]));
+      return answer();
+    }) as typeof fetch;
+    try {
+      const tools = createConnectorTools(new RealClient("http://backend.test"), true);
+      const args = { agent: "agent-1", ...(tool === "ask" ? { message: "hi" } : { name: "report" }) };
+      const first = JSON.parse(await (tools[tool] as any).execute(args, { session: signedIn() }));
+      const second = JSON.parse(await (tools[tool] as any).execute(args, { session: signedIn() }));
+      return { first, second, keys };
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  }
+
+  const limited = () => new Response(JSON.stringify({ detail: WORDS }), {
+    status: 429,
+    headers: { "content-type": "application/json", "retry-after": "42", "x-trinity-error-code": "too_many_messages" },
+  });
+
+  for (const tool of ["ask", "runPlaybook"] as const) {
+    it(`${tool} says "too many messages" in the backend's own words, and nothing about a run`, async () => {
+      const { first } = await refusedWith(limited, tool);
+      assert.deepEqual(first, { error: "too_many_messages", agent: "agent-1", message: WORDS });
+    });
+  }
+
+  it("the refusal ends the occurrence: the same call later is a new request", async () => {
+    const { second, keys } = await refusedWith(limited);
+    assert.equal(second.error, "too_many_messages");
+    assert.equal(keys.length, 2);
+    assert.notEqual(keys[0], keys[1]);
+  });
+
+  it("without the backend's words it still says when to come back in plain words", async () => {
+    const { first } = await refusedWith(() => new Response("<html>", {
+      status: 429, headers: { "x-trinity-error-code": "too_many_messages" },
+    }));
+    assert.deepEqual(first, {
+      error: "too_many_messages", agent: "agent-1",
+      message: "Too many messages to this agent. Try again later.",
+    });
+  });
+
+  it("a 429 that does not carry the name keeps the cautious answer (#3244), without naming operator tools", async () => {
+    const { first } = await refusedWith(() => new Response(JSON.stringify({ detail: WORDS }), {
+      status: 429, headers: { "content-type": "application/json", "retry-after": "42" },
+    }));
+    assert.deepEqual(first, {
+      error: "run_failed", agent: "agent-1",
+      message: "The run did not finish. It may have done part of the work, so check before you ask again.",
+    });
   });
 });

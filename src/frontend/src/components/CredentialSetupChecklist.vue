@@ -192,7 +192,7 @@ watch(
 <template>
   <!-- The surface is BaseCard (#2122); `flush` because the header/body
        sections own their internal padding. -->
-  <BaseCard flush>
+  <BaseCard data-analytics-block flush>
     <div class="px-4 py-3 border-b border-gray-200 dark:border-gray-700 flex items-start justify-between gap-3">
       <div>
         <h3 class="text-lg font-medium text-gray-900 dark:text-white">Credential Setup</h3>

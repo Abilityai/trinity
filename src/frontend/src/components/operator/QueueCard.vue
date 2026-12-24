@@ -1,5 +1,5 @@
 <template>
-  <div
+  <div data-analytics-block
     class="bg-white dark:bg-gray-800 rounded-xl border transition-all duration-200"
     data-testid="queue-card"
     :aria-expanded="isExpanded"
@@ -105,6 +105,13 @@
         data-testid="queue-approval-run"
       >{{ runNotice }}</p>
 
+      <!-- trinity-enterprise#1749: the answer this person may not give, and why. -->
+      <p
+        v-if="withheld"
+        class="mx-4 mb-4 rounded-lg bg-status-info-50 dark:bg-status-info-900/20 px-3 py-2 text-sm text-status-info-700 dark:text-status-info-300"
+        data-testid="queue-not-approvable"
+      >{{ withheld.text }}</p>
+
       <!-- trinity-enterprise#980: an approval addressed to someone else — said
            up front, with no controls, rather than learned from a refusal. -->
       <p
@@ -115,6 +122,11 @@
         Waiting on <span class="font-semibold">{{ addressedWaiting }}</span>.
         Only they can decide this, from their Workspace Inbox.
       </p>
+      <p
+        v-else-if="!item.gate && waitsForNobody(item)"
+        class="mx-4 mb-4 rounded-lg bg-status-warning-50 dark:bg-status-warning-900/20 px-3 py-2 text-sm text-status-warning-700 dark:text-status-warning-300"
+        data-testid="queue-waits-for-nobody"
+      >{{ NOBODY_CAN_ANSWER }}</p>
 
       <!-- Context (collapsible) -->
       <div v-if="item.context && Object.keys(item.context).length > 0" class="px-4 pb-4">
@@ -131,8 +143,8 @@
           <div v-for="(value, key) in item.context" :key="key" class="flex gap-3 text-xs py-0.5">
             <span class="text-gray-400 dark:text-gray-400 font-mono min-w-[100px]">{{ key }}</span>
             <a
-              v-if="isUrl(String(value))"
-              :href="String(value)"
+              v-if="webLink(value)"
+              :href="webLink(value)"
               target="_blank"
               rel="noopener"
               class="text-blue-600 dark:text-blue-400 hover:underline font-mono"
@@ -267,17 +279,18 @@ import AskMarkdown from './AskMarkdown.vue'
 import { useOperatorQueueStore } from '../../stores/operatorQueue'
 import { useAgentsStore } from '../../stores/agents'
 import { agentNameTooltip } from '../../utils/agentName'
+import { webLink } from '../../utils/webLink'
 import {
   queueTypeLabel, queueResponseKind, queueSyncBadge, queueReaskBadges, queueSeenLine,
   SOMETHING_ELSE, SOMETHING_ELSE_LABEL, offeredChips, decidedByOptions, buildQueueResponse,
-  approvalRunNotice,
+  approvalRunNotice, notApprovable, answerableChips,
 } from '../../utils/operatorQueue'
 import AgentAvatar from '../AgentAvatar.vue'
 import BaseBadge from '../base/BaseBadge.vue'
 import InlineError from '../InlineError.vue'
 import QueueProposal from './QueueProposal.vue'
 import GatedSkillRequest from './GatedSkillRequest.vue'
-import { isGateCard, gateReadOnly, gateRejecting, addressedReadOnly, addressedWaitingOn } from '../../utils/skillGateCard'
+import { isGateCard, gateReadOnly, gateRejecting, addressedReadOnly, addressedWaitingOn, waitsForNobody, NOBODY_CAN_ANSWER } from '../../utils/skillGateCard'
 
 const props = defineProps({
   item: { type: Object, required: true }
@@ -302,6 +315,8 @@ const notAddressee = computed(() => store.notAddresseeItemId === props.item.id)
 // trinity-enterprise#1437: the platform's per-viewer `approval_run`.
 const runNotice = computed(() => approvalRunNotice(props.item))
 const runLifts = computed(() => props.item?.approval_run?.code === 'approver')
+// trinity-enterprise#1749: what THIS person may not answer and why (per viewer).
+const withheld = computed(() => notApprovable(props.item))
 
 const isExpanded = computed(() => store.expandedItemId === props.item.id)
 const agentAvatarUrl = computed(() => {
@@ -331,7 +346,7 @@ watch(isExpanded, (val) => {
 // sends only after an explicit pick, so a note never silently becomes an
 // instruction.
 const CHIP_IDLE_CLASS = 'border-gray-200 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:border-gray-300 dark:hover:border-gray-500'
-const chips = computed(() => offeredChips(props.item))
+const chips = computed(() => answerableChips(props.item))
 const offersSomethingElse = computed(() => !decidedByOptions(props.item))
 const decision = computed(() => selectedOption.value
   ?? (offersSomethingElse.value && responseText.value.trim() ? SOMETHING_ELSE : null))
@@ -387,7 +402,4 @@ function timeAgo(isoString) {
   return `${diffDay}d ago`
 }
 
-function isUrl(str) {
-  return str.startsWith('http://') || str.startsWith('https://')
-}
 </script>

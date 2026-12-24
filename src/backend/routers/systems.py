@@ -1,8 +1,10 @@
+# mcp: systems.ts (deploy_system, list_systems, restart_system, get_system_manifest, teardown_system, apply_system); one system's detail and the bundled manifest catalogue have no tool
 """
 System deployment routes for the Trinity backend.
 
 Provides endpoints for deploying multi-agent systems from YAML manifests.
 """
+import asyncio
 import logging
 from typing import Optional
 
@@ -495,6 +497,7 @@ async def restart_system(
 
     try:
         from routers.agents import get_accessible_agents, start_agent_internal
+        from services import agent_runtime_record
         from services.docker_service import get_agent_container
 
         # Get all agents user can access
@@ -516,6 +519,7 @@ async def restart_system(
 
         restarted = []
         failed = []
+        runtime_assumed = []
 
         for agent in system_agents:
             agent_name = agent['name']
@@ -528,8 +532,10 @@ async def restart_system(
                         logger.info(f"Stopped agent '{agent_name}' for system restart")
 
                 # Start agent (with Trinity injection)
-                await start_agent_internal(agent_name)
+                result = await start_agent_internal(agent_name)
                 restarted.append(agent_name)
+                if agent_runtime_record.notice_from(result, agent_name):
+                    runtime_assumed.append(agent_name)
                 logger.info(f"Restarted agent '{agent_name}' for system '{system_name}'")
 
             except Exception as e:
@@ -538,7 +544,9 @@ async def restart_system(
 
         return {
             "restarted": restarted,
-            "failed": failed
+            "failed": failed,
+            # #5118: members started on an assumed runtime; the log says why.
+            "runtime_assumed": runtime_assumed,
         }
 
     except HTTPException:
@@ -584,8 +592,9 @@ async def get_system_manifest(
         # Export manifest. trinity-enterprise#1030: `?naming=prefixed|bare`
         # overrides; absent, the exporter infers it from the members' names.
         try:
-            yaml_content = export_manifest(
-                system_name, system_agents, naming=naming, viewer=current_user)
+            # Off the loop: it reads each member's container (ent#1383).
+            yaml_content = await asyncio.to_thread(
+                export_manifest, system_name, system_agents, naming=naming, viewer=current_user)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
 

@@ -1101,6 +1101,7 @@ import {
 // ent#557: the tab title's unread half. The router owns the label; this pushes
 // the count. See `utils/tabTitle.js` for why neither writes `document.title`.
 import { setUnreadCount, clearUnreadCount } from '@/utils/tabTitle'
+import { track } from '@/utils/productAnalytics'
 import {
   VOICE_QUERY_KEY,
   voiceAutoStart,
@@ -3076,6 +3077,11 @@ function setReplyTarget(reply) {
 watch(() => route.params.sessionId, (sid) => {
   if (replyTarget.value && sid !== replyTarget.value.sessionId) replyTarget.value = null
 })
+// trinity-enterprise#1872: a topic (a chat or a room) opened by its URL. Sent only on an
+// operator's own Workspace; the facade refuses a client's session.
+watch([() => route.params.sessionId, () => route.params.roomId], ([sid, rid], [oldSid, oldRid] = []) => {
+  if ((sid && sid !== oldSid) || (rid && rid !== oldRid)) track('workspace_topic_opened')
+}, { immediate: true })
 // ent#738: …and the URL does not always name the chat. On a landing with no
 // session id the conversation resolves the chat itself, so New chat or another
 // agent changes the conversation (`convKey`) without the route watcher above

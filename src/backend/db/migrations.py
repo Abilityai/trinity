@@ -4607,6 +4607,18 @@ def _migrate_schedule_workspace_delivery(cursor, conn):
     conn.commit()
 
 
+def _migrate_git_config_via_token_provider(cursor, conn):
+    """trinity-enterprise#1279: was this agent created on the repo-token
+    provider's credential? Existing rows read 0: they keep the platform PAT.
+
+    Postgres counterpart: `0131_git_config_via_token_provider`.
+    """
+    _safe_add_column(
+        cursor, "agent_git_config", "via_token_provider",
+        "ALTER TABLE agent_git_config ADD COLUMN via_token_provider INTEGER DEFAULT 0",
+    )
+
+
 def _migrate_schedule_email_results(cursor, conn):
     """ent#1391 — mail each run's result to the person who asked. Three nullable
     columns, no backfill, no index (read only through the schedule row already
@@ -4624,6 +4636,23 @@ def _migrate_schedule_email_results(cursor, conn):
             f"ALTER TABLE agent_schedules ADD COLUMN {name} {kind}",
             log_msg=f"Adding {name} to agent_schedules (ent#1391)...",
         )
+    conn.commit()
+
+
+def _migrate_execution_script_run(cursor, conn):
+    """#1512 — a script playbook run is marked on its execution row.
+
+    One nullable TEXT column on `schedule_executions` holding a JSON object
+    (playbook, script, exit code, commit, ...). NULL = a model run, so every
+    existing row reads as before; no default, no backfill.
+    PostgreSQL half: Alembic `0130_execution_script_run`.
+    """
+    _safe_add_column(
+        cursor,
+        "schedule_executions",
+        "script_run",
+        "ALTER TABLE schedule_executions ADD COLUMN script_run TEXT",
+    )
     conn.commit()
 
 
@@ -5105,6 +5134,25 @@ def _migrate_execution_continues_execution_id(cursor, conn):
         "schedule_executions",
         "continues_execution_id",
         "ALTER TABLE schedule_executions ADD COLUMN continues_execution_id TEXT",
+    )
+    conn.commit()
+
+
+def _migrate_execution_source_matched_user(cursor, conn):
+    """abilityai/trinity-enterprise#1625 — a door records the account it matched.
+
+    One nullable column on `schedule_executions`. A channel DM, a public-link
+    session and a keyless MCP caller carry no `source_user_id`; when the door's
+    verified address matches an account with access to the agent, the door
+    records that account here at dispatch and the row is rated as it. Nullable,
+    no backfill: old rows stay NULL and are rated as before.
+    PostgreSQL half: Alembic `0128_execution_source_matched_user`.
+    """
+    _safe_add_column(
+        cursor,
+        "schedule_executions",
+        "source_matched_user_id",
+        "ALTER TABLE schedule_executions ADD COLUMN source_matched_user_id INTEGER",
     )
     conn.commit()
 
@@ -5768,6 +5816,56 @@ def _migrate_agent_ownership_default_model(cursor, conn):
     conn.commit()
 
 
+def _migrate_agent_ownership_runtime(cursor, conn):
+    """#5118 — the runtime an agent runs on, where a lost container cannot take it.
+
+    Adds ``runtime`` and ``runtime_model`` to ``agent_ownership``, nullable with
+    no default: NULL runtime means "not on record". No backfill here: only the
+    agent's container knows the value, so ``services/agent_runtime_record.py``
+    fills it at boot. Mirrored by Alembic revision 0132_agent_ownership_runtime.
+    """
+    for column in ("runtime", "runtime_model"):
+        _safe_add_column(
+            cursor,
+            "agent_ownership",
+            column,
+            f"ALTER TABLE agent_ownership ADD COLUMN {column} TEXT",
+        )
+    conn.commit()
+
+
+def _migrate_operator_queue_answered_via(cursor, conn):
+    """abilityai/trinity-enterprise#1631 — the door an answer came through.
+
+    Adds ``answered_via`` to ``operator_queue``, nullable, no backfill: NULL is
+    "not answered, or answered before this column". Mirrored by Alembic
+    revision 0133_operator_queue_answered_via.
+    """
+    _safe_add_column(
+        cursor,
+        "operator_queue",
+        "answered_via",
+        "ALTER TABLE operator_queue ADD COLUMN answered_via TEXT",
+    )
+    conn.commit()
+
+
+def _migrate_operator_queue_ended_for(cursor, conn):
+    """abilityai/trinity-enterprise#1632 — whose turn an agent ended its ask in.
+
+    One nullable column on `operator_queue`, written when the agent withdraws or
+    replaces its own pending ask. No default and no backfill: NULL means "not
+    known", which is what a row from before the column is.
+
+    PostgreSQL twin: Alembic `0134_operator_queue_ended_for`.
+    """
+    _safe_add_column(
+        cursor, "operator_queue", "ended_for",
+        "ALTER TABLE operator_queue ADD COLUMN ended_for TEXT",
+    )
+    conn.commit()
+
+
 def _migrate_agent_memory_facts(cursor, conn):
     """trinity-enterprise#1022 (MEM-002) — retrieval memory facts.
 
@@ -6100,6 +6198,113 @@ def _migrate_public_user_memory_writes_section(cursor, conn):
                      "ALTER TABLE public_user_memory_writes ADD COLUMN section TEXT NOT NULL DEFAULT 'notes'")
 
 
+# abilityai/trinity-enterprise#1624 — `visitor_shell` defaults off.
+VISITOR_SHELL_ALERT_MARKER = "visitor_shell_alert_pending"
+
+
+def visitor_shell_materialised(raw):
+    """The stored guardrails text that keeps one agent's `visitor_shell`
+    answer the same once a missing value reads off, or None to leave it.
+
+    Before abilityai/trinity-enterprise#1624 a missing value read ON: no row
+    value (NULL or empty text), JSON `null`, or an object without the key.
+    Those get `"visitor_shell": true` written, every other key kept. An
+    explicit value of any kind, JSON that is not an object, and text that is
+    not JSON already read off (or as set) and are left alone. So is a value
+    nested too deep to parse (RecursionError): the reader answers off for it,
+    and the upgrade must not stop the backend from starting over it. Pure, so
+    both tracks and the tests share it. The Alembic revision 0129 calls this
+    at upgrade time, so its behaviour is frozen: change it only with a new
+    migration.
+    """
+    import json
+
+    if raw is None or raw == "":
+        return json.dumps({"visitor_shell": True})
+    try:
+        config = json.loads(raw)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    if config is None:
+        return json.dumps({"visitor_shell": True})
+    if not isinstance(config, dict) or "visitor_shell" in config:
+        return None
+    config["visitor_shell"] = True
+    return json.dumps(config)
+
+
+def _visitor_shell_on(raw) -> bool:
+    import json
+
+    try:
+        config = json.loads(raw) if raw else None
+    except (TypeError, ValueError, RecursionError):
+        return False
+    return isinstance(config, dict) and config.get("visitor_shell") is True
+
+
+def run_visitor_shell_default_off(run, *, now_iso: str) -> list:
+    """abilityai/trinity-enterprise#1624 — every existing agent keeps the
+    `visitor_shell` answer it had (`visitor_shell_materialised`), and the live,
+    non-ephemeral agents that are on afterwards are recorded under
+    `VISITOR_SHELL_ALERT_MARKER` (a JSON list) for the boot step that files
+    one alert per agent (`services/visitor_shell_alerts.py`). Shared by both
+    tracks (`run(sql, params, fetch=False)` adapts the driver, the 0118
+    shape); both run it inside their migration transaction, so the rows and
+    the record land together. The record is written only when absent, so a
+    re-run never refills one the boot step has drained to `[]`. Returns the
+    names recorded.
+    """
+    rows = run(
+        "SELECT agent_name, guardrails_config, deleted_at, is_ephemeral FROM agent_ownership",
+        {}, fetch=True,
+    )
+    tell = []
+    for name, raw, deleted_at, is_ephemeral in rows:
+        after = visitor_shell_materialised(raw)
+        if after is not None:
+            run(
+                "UPDATE agent_ownership SET guardrails_config = :g WHERE agent_name = :n",
+                {"g": after, "n": name},
+            )
+        if deleted_at is None and not is_ephemeral and _visitor_shell_on(after if after is not None else raw):
+            tell.append(name)
+    if tell and not run("SELECT 1 FROM system_settings WHERE key = :k",
+                        {"k": VISITOR_SHELL_ALERT_MARKER}, fetch=True):
+        import json
+
+        run(
+            "INSERT INTO system_settings (key, value, updated_at) VALUES (:k, :v, :t)",
+            {"k": VISITOR_SHELL_ALERT_MARKER, "v": json.dumps(sorted(tell)), "t": now_iso},
+        )
+    return sorted(tell)
+
+
+def _migrate_visitor_shell_default_off(cursor, conn):
+    """abilityai/trinity-enterprise#1624 — `visitor_shell` reads off when it is
+    not set; existing agents keep what they had (`run_visitor_shell_default_off`).
+    Data only. On a fresh install the first pass meets no tables and the
+    second an empty `agent_ownership`, so nothing is written. Mirrored by the
+    Alembic revision 0129_visitor_shell_default_off.
+    """
+    cursor.execute(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' "
+        "AND name IN ('agent_ownership', 'system_settings')"
+    )
+    if cursor.fetchone()[0] < 2:
+        return
+
+    def _run(sql, params, fetch=False):
+        cursor.execute(sql, params)
+        return cursor.fetchall() if fetch else None
+
+    told = run_visitor_shell_default_off(_run, now_iso=utc_now_iso())
+    conn.commit()
+    if told:
+        logger.info("visitor_shell kept on for %d existing agent(s); one alert each at boot (abilityai/trinity-enterprise#1624)",
+                    len(told))
+
+
 MIGRATIONS = [
     ("agent_sharing", _migrate_agent_sharing_table),
     ("schedule_executions_observability", _migrate_schedule_executions_observability),
@@ -6297,4 +6502,11 @@ MIGRATIONS = [
     ("guardrail_events_table", _migrate_guardrail_events_table),
     ("schedule_email_results", _migrate_schedule_email_results),
     ("operator_queue_raise_history", _migrate_operator_queue_raise_history),
+    ("execution_source_matched_user", _migrate_execution_source_matched_user),
+    ("visitor_shell_default_off", _migrate_visitor_shell_default_off),
+    ("execution_script_run", _migrate_execution_script_run),
+    ("git_config_via_token_provider", _migrate_git_config_via_token_provider),
+    ("agent_ownership_runtime", _migrate_agent_ownership_runtime),
+    ("operator_queue_answered_via", _migrate_operator_queue_answered_via),
+    ("operator_queue_ended_for", _migrate_operator_queue_ended_for),
 ]

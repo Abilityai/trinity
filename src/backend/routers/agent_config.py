@@ -767,6 +767,11 @@ def _validate_guardrails_payload(body: dict) -> dict:
         return {}
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail="Body must be a JSON object")
+    # trinity-enterprise#1637: the allowed commands have their own writer, with
+    # its own rules. A body that names them here is refused, not ignored, so a
+    # caller is never left believing it changed them.
+    if "allowed_commands" in body:
+        raise HTTPException(status_code=400, detail="allowed_commands cannot be changed through this route")
 
     cleaned: dict = {}
     for field, (lo, hi) in _GUARDRAILS_NUMBER_BOUNDS.items():
@@ -800,7 +805,8 @@ def _validate_guardrails_payload(body: dict) -> dict:
         cleaned[field] = value
 
     # ent#926: may channel and public-link visitors' turns use the shell (and run
-    # on Gemini/Codex)? Read live per turn by turn_tier_service; absent = on.
+    # on Gemini/Codex)? Read live per turn by turn_tier_service; absent = off
+    # (abilityai/trinity-enterprise#1624), so a save that leaves it out turns it off.
     if "visitor_shell" in body:
         if not isinstance(body["visitor_shell"], bool):
             raise HTTPException(status_code=400, detail="visitor_shell must be true or false")
@@ -886,10 +892,18 @@ async def set_agent_guardrails(
         agent_name, cleaned,
         before_write=lambda row: _require_session_to_change_seat_reach(row, cleaned, current_user))
 
+    # trinity-enterprise#1623: the switch decides how every seated creator's
+    # schedules run, so their alerts are decided again now that it committed:
+    # raised the moment it goes off, ended when it is back on. Off the loop;
+    # never raises.
+    if "primary_reach" in cleaned:
+        from services import schedule_tier_alerts
+        await asyncio.to_thread(schedule_tier_alerts.sync_agent, agent_name)
+
     return {
         "message": "Guardrails updated (restart agent to apply)",
         "agent_name": agent_name,
-        "guardrails": stored,
+        "guardrails": {k: v for k, v in stored.items() if k != "allowed_commands"},
     }
 
 

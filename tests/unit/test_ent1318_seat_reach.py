@@ -488,6 +488,9 @@ class _Req:
     def __init__(self, method, template):
         self.method = method
         self.scope = {"path": _concrete(template), "route": SimpleNamespace(path=template)}
+        # What routing fills in: the agent the path names (trinity-enterprise#1623
+        # admits a seated turn's schedule on the key's own agent only).
+        self.path_params = {k: A for k in re.findall(r"\{(agent_name|name)\}", template)}
 
 
 @pytest.fixture
@@ -534,10 +537,18 @@ class TestFence:
     @pytest.mark.parametrize("key", STANDING_ROWS)
     def test_no_standing_work(self, world, key):
         """Gate item 1: a schedule the key creates is recorded as the owner's,
-        so its runs would be the owner's own, outliving the seat."""
+        so its runs would be the owner's own, outliving the seat. The schedule
+        create alone takes the seated turn, named by its header, as that
+        person's (trinity-enterprise#1623): it is recorded as theirs, never the
+        owner's. Without the header, or from any other turn, it is refused."""
         row = _TABLE[key]
         _running(world, "e-seat")
         for run in ("e-seat", None, "manual", "e-owner"):       # by header, then by ledger
+            if run == "e-seat" and row.get("seat_turn_records_person") is True:
+                principal = _key(run)
+                dep._enforce_standing_work_fence(_Req(row["method"], row["path"]), principal)
+                assert principal._seat_turn_person == SEATED[2], key
+                continue
             with pytest.raises(dep.HTTPException) as exc:
                 dep._enforce_standing_work_fence(_Req(row["method"], row["path"]), _key(run))
             assert exc.value.status_code == 403, (key, run)
@@ -593,11 +604,14 @@ class TestFence:
     def test_the_refusal_says_whose_turn_it_is(self, world):
         """True for a seated person too: they are a person the agent is shared with."""
         _running(world, "e-seat")
-        assert dep._turn_refusal_detail(_key("e-seat"), "standing_work") == dep.STANDING_WORK_REFUSED
+        # A standing-work refusal is coded (abilityai/trinity-enterprise#1624).
+        assert dep._turn_refusal_detail(_key("e-seat"), "standing_work") == {
+            "code": dep.STANDING_WORK_REFUSED_CODE, "message": dep.STANDING_WORK_REFUSED}
         assert dep._turn_refusal_detail(_key("e-seat"), "owner_tier") == dep.OWNER_TIER_TURN_REFUSED
         for run in (None, "e-owner"):
-            assert (dep._turn_refusal_detail(_key(run), "standing_work")
-                    == dep.STANDING_WORK_REFUSED_RUNNING_TURN)
+            assert dep._turn_refusal_detail(_key(run), "standing_work") == {
+                "code": dep.STANDING_WORK_TURN_RUNNING_CODE,
+                "message": dep.STANDING_WORK_REFUSED_RUNNING_TURN}
             assert (dep._turn_refusal_detail(_key(run), "owner_tier")
                     == dep.OWNER_TIER_TURN_REFUSED_RUNNING_TURN)
 
@@ -1064,8 +1078,9 @@ class TestScheduleReads:
         direct = tts.schedule_run_tier(db, A, schedule)
         through = tts.schedule_run_tier(tts.RunTierLookups(db), A, schedule)
         assert (direct.tier, direct.kind) == (through.tier, through.kind) == (tts.OWNER, tts.SEAT)
+        # trinity-enterprise#1623: a seated creator's runs read `seat`, not `owner`.
         assert tts.schedule_read_fields(tts.RunTierLookups(db), A, schedule,
-                                        show_creator=False, viewer_id=MATE)["runs_as"] == "owner"
+                                        show_creator=False, viewer_id=MATE)["runs_as"] == "seat"
 
     def test_a_list_asks_about_each_creator_once(self):
         db = _Db()
@@ -1148,11 +1163,12 @@ class TestApprovals:
         from services import approver_run_service as approver
         db = _Db()
         row = {"agent_name": A}
-        assert approver._wake_has_shell(db, row, _row(A, uid=OWNER), None) is True
-        assert approver._wake_has_shell(db, row, _row(A), None) is False     # shared, as today
+        owner = approver.Approver(OWNER)
+        assert approver._wake_does_it(db, row, _row(A, uid=OWNER), owner, None) is True
+        assert approver._wake_does_it(db, row, _row(A), owner, None) is False     # shared, as today
         _seat((MATE, A))
         assert tts.turn_actor(db, A, execution=_row(A)) == SEATED
-        assert approver._wake_has_shell(db, row, _row(A), None) is False     # seated: unchanged
+        assert approver._wake_does_it(db, row, _row(A), owner, None) is False     # seated: unchanged
 
     def test_a_gated_request_of_a_seated_person_keeps_the_lift(self, monkeypatch):
         from services import skill_gate_service as gate
