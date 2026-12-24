@@ -1925,6 +1925,13 @@ class TaskExecutionService:
         # always receives a concrete model string. Avoids the stale "sonnet"
         # hardcode in base-image.
         try:
+            # abilityai/trinity-enterprise#1893: an agent on the source whose
+            # running container lost it is refused before any agent call. One
+            # container read per turn (none when the route already read it),
+            # off the event loop.
+            if model_source_provider.is_managed(agent_name):
+                await model_source_provider.check_turn(
+                    agent_name, _resolve_agent_runtime(agent_name), dispatching=True)
             model, _stamp_default = (
                 (_default_model_for(agent_name), True) if model is None
                 else (_model_for_turn(agent_name, model), False)
@@ -1934,7 +1941,10 @@ class TaskExecutionService:
             # stored pin or the stored default of this run (a schedule, loop or
             # reminder). The run ends failed in the provider's words, before any
             # agent call — never raised out of the dispatch, never another model.
-            error_msg = model_source_provider.refusal_row_text(agent_name, str(e))
+            # abilityai/trinity-enterprise#1893: a refusal that carries its own
+            # row text keeps it (the provider has no words for its code).
+            error_msg = getattr(e, "row_text", None) or model_source_provider.refusal_row_text(
+                agent_name, str(e))
             # #1804: the shared terminal writer — CAS, close the paired
             # activity (a producer's pre-created row may carry one), emit the
             # terminal event and the channel report on a win.

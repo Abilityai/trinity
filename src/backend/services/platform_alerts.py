@@ -733,6 +733,7 @@ def observe(
     priority: str = "high",
     context: Optional[Mapping] = None,
     keep_text: bool = False,  # #3254: a pending row keeps its text; the reading only counts
+    to_email: Optional[str] = None,
 ) -> str:
     """Report a new reading of a platform condition (#3246). Never raises.
 
@@ -744,6 +745,10 @@ def observe(
     rule calls it worse; else
     a fresh row is filed with the kind's lifetime as `expires_at`, measured
     from this reading. Returns one of the ``OBSERVED_*`` outcomes.
+
+    ``to_email`` addresses a fresh row to one person, so it reaches their
+    Workspace Inbox as well as the Operating Room. The caller passes a
+    platform-derived address (the agent's owner), never agent-authored text.
     """
     try:
         k = KINDS.get(kind)
@@ -777,6 +782,8 @@ def observe(
             "created_at": utc_now_iso(),
             "expires_at": _iso_z(now + lifetime) if lifetime is not None else None,
         }
+        if to_email:
+            item["addressed_to_email"] = to_email
         cap = None
         if k.budgeted_type:
             from services import operator_queue_service as oqs
