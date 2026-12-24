@@ -21,6 +21,14 @@
  * The page view of the screen on show when the SDK arrives was raised before
  * it existed; the latest one is kept and `start()` sends it once.
  *
+ * Per person (C7): the config read carries the browser's time zone in
+ * `X-Time-Zone` so the answer is this person's own. Nothing is read and the
+ * chunk is never imported while the instance's terms screen is on show; the
+ * first measured screen after it starts the facade. `withdraw()` stops the
+ * SDK at once, has the chunk forget what it kept in this browser, and tells
+ * every other tab of this browser to do the same (a `BroadcastChannel`, or a
+ * storage marker where there is none).
+ *
  * The relay answers 200 `{}` with `x-analytics-relay: off` when it refuses
  * because analytics is off. The pinned SDK shows page code no response
  * header and no 2xx body, so the facade cannot see that answer through the
@@ -32,18 +40,28 @@ import { clean, isListed } from './analyticsEvents'
 
 export const CONFIG_PATH = '/api/enterprise/assistant/analytics'
 export const OFF_HEADER = 'x-analytics-relay'
-export const RENEW_MS = 10 * 60 * 1000
+export const RENEW_MS = 240 * 1000
+export const TIME_ZONE_HEADER = 'X-Time-Zone'
+export const CHANNEL_NAME = 'trinity-analytics'
+export const OFF_MARKER = 'trinity-analytics-off'
+const TERMS_ROUTE = 'TermsAcceptance'
+
+function browserTimeZone() {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || '' } catch { return '' }
+}
+const defaultRead = () => api.get(CONFIG_PATH, { headers: { [TIME_ZONE_HEADER]: browserTimeZone() } })
 
 /** Route names the facade never reports or records, whoever is signed in. */
 export const UNMEASURED_ROUTES = Object.freeze(['Setup', 'Login', 'PublicChat', 'shared-canvas', 'TermsAcceptance', 'MobileAdmin'])
 const WORKSPACE_ROUTE = /^Workspace/
 
 const deps = {
-  readConfig: () => api.get(CONFIG_PATH),
+  readConfig: defaultRead,
   loadSdk: () => import('./productAnalyticsSdk.js'),
   win: typeof window !== 'undefined' ? window : null,
   setTimer: (fn, ms) => setTimeout(fn, ms),
   clearTimer: (t) => clearTimeout(t),
+  Channel: typeof BroadcastChannel !== 'undefined' ? BroadcastChannel : null,
 }
 
 const state = {
@@ -56,6 +74,10 @@ const state = {
   measured: false,    // is the current screen one that may be reported and recorded
   generation: 0,      // bumped by stop(), so a start that loses the race does nothing
   pending: null,      // the page view raised before the SDK loaded (the latest only)
+  routeName: '',      // the current route's name
+  heldForTerms: false, // a start refused on the terms screen, made when it is left
+  channel: null,      // this tab's BroadcastChannel, once listening
+  listening: false,
 }
 
 /** For tests only: swap the collaborators and forget every state. */
@@ -66,6 +88,17 @@ export function _configure(overrides = {}) {
   state.template = '/'
   state.measured = false
   state.pending = null
+  state.routeName = ''
+  state.heldForTerms = false
+  try { state.channel?.close?.() } catch { /* closed */ }
+  state.channel = null
+  if (state.listening) deps.win?.removeEventListener?.('storage', onStorage)
+  state.listening = false
+}
+
+/** For tests only: the collaborators in use. */
+export function _deps() {
+  return deps
 }
 
 export function isRunning() {
@@ -112,16 +145,25 @@ function schedule() {
  * often; overlapping calls share one read. Never throws.
  */
 export function start() {
+  if (state.routeName === TERMS_ROUTE) {
+    // The instance's terms are not accepted yet: nothing is read or imported.
+    state.heldForTerms = true
+    return Promise.resolve(false)
+  }
   if (state.starting) return state.starting
   const generation = state.generation
   state.starting = (async () => {
     let answer
     try {
-      answer = readView(await deps.readConfig())
+      answer = readView(await (deps.readConfig || defaultRead)())
     } catch {
       answer = { offered: false, on: false }
     }
     if (generation !== state.generation) return false
+    if (state.routeName === TERMS_ROUTE) {
+      state.heldForTerms = true
+      return false
+    }
     state.view = { offered: answer.offered, on: answer.on }
     if (!answer.on) {
       stopNow()
@@ -163,6 +205,57 @@ function stopNow() {
   if (sdk) {
     try { sdk.stop() } catch { /* already stopped */ }
   }
+}
+
+function forgetHere(key) {
+  // The chunk is asked only when it was loaded in this tab; a tab that never
+  // ran the SDK has nothing of it in memory, and the storage it shares with
+  // the other tabs is cleared by the tab that withdrew.
+  const keyNow = key || state.config?.key
+  const had = !!state.sdk
+  stopNow()
+  state.view = { offered: state.view.offered, on: false }
+  if (!had || !keyNow) return Promise.resolve()
+  return Promise.resolve(deps.loadSdk())
+    .then((chunk) => { chunk?.forget?.(keyNow) })
+    .catch(() => { /* nothing loaded, nothing kept */ })
+}
+
+/**
+ * The person withdrew: stop now, forget what the SDK kept in this browser,
+ * and tell the other tabs. The facade's part only; the server records it.
+ */
+export function withdraw() {
+  const key = state.config?.key
+  const done = forgetHere(key)
+  try {
+    if (deps.Channel) {
+      if (!state.channel) state.channel = new deps.Channel(CHANNEL_NAME)
+      state.channel.postMessage({ type: 'withdrawn' })
+    } else {
+      const store = deps.win?.localStorage
+      store?.setItem(OFF_MARKER, String(Date.now()))
+      store?.removeItem(OFF_MARKER)
+    }
+  } catch { /* the other tabs learn it at their next config read */ }
+  return done
+}
+
+function onStorage(event) {
+  if (event?.key === OFF_MARKER && event.newValue) forgetHere()
+}
+
+/** Listen for a withdrawal made in another tab of this browser. Once per tab. */
+export function listen() {
+  if (state.listening) return
+  state.listening = true
+  try {
+    if (deps.Channel) {
+      if (!state.channel) state.channel = new deps.Channel(CHANNEL_NAME)
+      state.channel.onmessage = (event) => { if (event?.data?.type === 'withdrawn') forgetHere() }
+    }
+  } catch { /* fall through to the storage event */ }
+  deps.win?.addEventListener?.('storage', onStorage)
 }
 
 /** Sign-out, or anything else that ends this person's measuring. */
@@ -209,6 +302,14 @@ export function templateOf(route) {
  */
 export function page(route, options = {}) {
   state.template = templateOf(route)
+  state.routeName = typeof route?.name === 'string' ? route.name : ''
+  if (state.routeName === TERMS_ROUTE && state.sdk) {
+    stopNow()
+    state.heldForTerms = true
+  } else if (state.routeName !== TERMS_ROUTE && state.heldForTerms) {
+    state.heldForTerms = false
+    start()
+  }
   const measured = isMeasured(route, options)
   const changed = measured !== state.measured
   state.measured = measured

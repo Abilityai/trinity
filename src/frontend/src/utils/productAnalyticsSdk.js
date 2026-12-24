@@ -330,6 +330,51 @@ const handle = {
   },
 }
 
+// What the pinned SDK keeps in this browser, by name: its persistence
+// (`ph_<key>_posthog`), its opt-in/out flag (`__ph_opt_in_out_<key>`), the
+// window and session ids and the recording buffer all start with one of these.
+const STORAGE_PREFIXES = Object.freeze(['ph_', '__ph'])
+
+/**
+ * The person withdrew (trinity-enterprise#1872): stop the SDK, opt it out,
+ * drop its identity, and delete what it kept in this browser — both
+ * storages, its cookies and the pinned remote config. Never throws.
+ */
+export function forget(key, win = window) {
+  try {
+    if (client) {
+      // The opt-out is kept in the SDK's own storage, which is deleted
+      // below, so the stopped instance (its page listeners stay attached)
+      // must also drop everything itself.
+      client.set_config({
+        before_send: () => null, autocapture: false, capture_pageview: false,
+        capture_pageleave: false, rageclick: false, capture_dead_clicks: false,
+        capture_heatmaps: false, disable_session_recording: true,
+      })
+      client.stopSessionRecording()
+      client.opt_out_capturing()
+      client.reset(true)
+    }
+  } catch { /* already stopped */ }
+  client = null
+  for (const store of [win.localStorage, win.sessionStorage]) {
+    try {
+      const names = []
+      for (let i = 0; i < store.length; i++) names.push(store.key(i))
+      for (const name of names) if (name && STORAGE_PREFIXES.some((p) => name.startsWith(p))) store.removeItem(name)
+    } catch { /* storage unavailable */ }
+  }
+  try {
+    for (const part of (win.document?.cookie || '').split(';')) {
+      const name = part.split('=')[0].trim()
+      if (name && STORAGE_PREFIXES.some((p) => name.startsWith(p))) {
+        win.document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/`
+      }
+    }
+  } catch { /* no cookies */ }
+  try { if (win._POSTHOG_REMOTE_CONFIG && key) delete win._POSTHOG_REMOTE_CONFIG[key] } catch { /* none */ }
+}
+
 export function _client() {
   return client
 }

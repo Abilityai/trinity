@@ -38,6 +38,8 @@ export const useProductAnalyticsStore = defineStore('productAnalytics', {
       if (this.bound) return
       this.bound = true
       const auth = useAuthStore()
+      // A withdrawal made in another tab of this browser stops this one too.
+      analytics.listen()
       watch(() => auth.isAuthenticated, () => { this.refresh() }, { immediate: true })
       win?.addEventListener?.('focus', () => { if (auth.isAuthenticated && analytics.renews()) this.refresh() })
     },

@@ -29,7 +29,7 @@ const requests = vi.hoisted(() => {
   return seen
 })
 
-import { start, _client } from '../../src/utils/productAnalyticsSdk'
+import { start, _client, forget } from '../../src/utils/productAnalyticsSdk'
 import { SDK_PROPERTIES, SDK_DROPPED } from '../../src/utils/analyticsEvents'
 
 // A recognisable fake ticket: `<user>.<expiry>.<64 hex>`.
@@ -154,4 +154,34 @@ describe('the real SDK against the `$` allowlist', () => {
     }
     expect([...paths].sort()).toEqual(['e/', 's/'])
   })
+})
+
+// Last in the file: it ends the SDK the scenario above started (C7).
+describe('forget() after a withdrawal, on the real SDK', () => {
+  const kept = () => {
+    const names = []
+    for (const store of [window.localStorage, window.sessionStorage]) {
+      for (let i = 0; i < store.length; i++) names.push(store.key(i))
+    }
+    return names.filter((n) => n.startsWith('ph_') || n.startsWith('__ph'))
+  }
+
+  it('leaves no SDK key in either storage, no SDK cookie and no pinned remote config', async () => {
+    expect(kept().length, 'the SDK kept something: the test would prove nothing').toBeGreaterThan(0)
+    document.cookie = 'ph_test_key_1872_posthog=x; path=/'
+    forget('test_key_1872')
+    expect(_client()).toBeNull()
+    // Two flush intervals: no timer of the stopped SDK writes its storage back.
+    await new Promise((r) => setTimeout(r, 7000))
+    expect(kept()).toEqual([])
+    expect(document.cookie.includes('ph_')).toBe(false)
+    expect(window._POSTHOG_REMOTE_CONFIG?.test_key_1872).toBeUndefined()
+  }, 20000)
+
+  it('sends nothing after forget()', async () => {
+    const before = requests.length
+    document.getElementById('b').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    await new Promise((r) => setTimeout(r, 4000))
+    expect(requests.slice(before).map((r) => `${new URL(r.url).pathname.slice(-3)} ${bodyText(r.body).slice(0, 300)}`)).toEqual([])
+  }, 15000)
 })
