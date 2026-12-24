@@ -27,9 +27,16 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels that pull request's older run (#5467).
+# Every other event keeps a group of its own, so nothing on dev is cancelled.
+concurrency:
+  group: requirements-structure-guard-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   guard:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
 

@@ -13,6 +13,7 @@ jobs:
       !github.event.issue.pull_request &&
       contains(github.event.comment.body, '/claim')
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Check if already assigned
         id: check
@@ -89,6 +90,7 @@ jobs:
       !github.event.issue.pull_request &&
       contains(github.event.comment.body, '/unclaim')
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Unclaim issue
         uses: actions/github-script@v9

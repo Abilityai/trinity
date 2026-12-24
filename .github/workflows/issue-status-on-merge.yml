@@ -77,6 +77,7 @@ permissions:
 jobs:
   mark-in-dev:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Mark referenced issues as status-in-dev
         uses: actions/github-script@v9

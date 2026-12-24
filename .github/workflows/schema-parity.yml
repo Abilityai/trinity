@@ -126,9 +126,16 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels that pull request's older run (#5467).
+# Every other event keeps a group of its own, so nothing on dev is cancelled.
+concurrency:
+  group: schema-parity-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   schema-parity:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     # #2434. Started for every run of this job, including the ones that self-skip
     # — a service container cannot be conditional. That costs an image pull on an
