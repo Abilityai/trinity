@@ -17,6 +17,7 @@ on:
       - 'tests/unit/test_lilu257_opencode_runtime.py'
       - 'tests/unit/test_ent1387_opencode_real_binary.py'
       - 'tests/unit/test_ent1387_opencode_start_check.py'
+      - 'tests/unit/test_ent1389_opencode_plugins.py'
       - '.github/workflows/opencode-real-binary.yml'
   push:
     branches: [dev, main]
@@ -25,6 +26,7 @@ on:
       - 'tests/unit/test_lilu257_opencode_runtime.py'
       - 'tests/unit/test_ent1387_opencode_real_binary.py'
       - 'tests/unit/test_ent1387_opencode_start_check.py'
+      - 'tests/unit/test_ent1389_opencode_plugins.py'
       - '.github/workflows/opencode-real-binary.yml'
 
 permissions:
@@ -89,6 +91,7 @@ jobs:
         run: |
           python -m pytest tests/unit/test_lilu257_opencode_runtime.py tests/unit/test_ent1387_opencode_real_binary.py \
             tests/unit/test_ent1387_opencode_start_check.py::test_ent1387_opencode_start_check_real_binary \
+            tests/unit/test_ent1389_opencode_plugins.py \
             -k "real_binary or ent1387" \
             -rs --timeout=300 --junitxml=junit-opencode.xml
 

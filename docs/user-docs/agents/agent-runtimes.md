@@ -36,6 +36,7 @@ On the Agent Detail page, a runtime badge shows which runtime the agent is using
 | Workspace session resume | Yes | No (headless turns never resume) | No (history replayed as text) | Yes |
 | MCP support | Yes | Yes | Yes | Yes (tools named `trinity_<tool>`) |
 | Cost reporting | Reported by the CLI | Estimated from tokens | Estimated from tokens | Reported by the CLI |
+| Template and platform [plugins](#plugins-on-opencode) | Yes | No | No | Skills only, picked by the model |
 | CLI version | Pinned in the base image | Pinned in the base image | Pinned in the base image | Pinned in the base image |
 
 Safety controls are not the same on every runtime. Platform controls (which credentials the agent holds, which agents and platform calls its key may reach) apply to every runtime, and so does credential redaction of stored results: the backend scrubs execution output whichever CLI produced it. The in-container controls differ:
@@ -151,6 +152,21 @@ For example, `OPENCODE_PROVIDER_LMSTUDIO_BASE_URL=http://your-host:1234/v1` make
 OpenCode resumes its own chat session from turn to turn and in the Session tab, reports cost from the provider, reads its instructions from `AGENTS.md` like Codex, and calls Trinity's MCP tools as `trinity_<tool>`; Trinity adjusts the platform prompt for that spelling.
 
 **Trinity tools on OpenCode.** An OpenCode agent sees the Trinity tools it uses most (the ones its platform prompt names, such as `chat_with_agent`, `ask_operator`, `report` and `set_reminder`) plus two more: `find_tools`, which searches the other Trinity tools by what they do and returns their full definitions, and `call_tool`, which runs one by name. This keeps every request small: the full list was most of an OpenCode agent's first request. A tool run through `call_tool` follows the same rules as a direct call, and a tool the agent is not allowed (its Tool access profile or disallowed tools) is refused through `call_tool` too and never shown by `find_tools`. Its platform prompt tells it that a Trinity tool named to it (in a project wake message, for example) but not in its list is run through `call_tool`. Activity and execution logs name the tool that ran, not `call_tool`. To show OpenCode agents every tool instead, an admin turns off **Give OpenCode agents a core set of Trinity tools** under Settings → Access (the `opencode_core_tool_list` setting); it applies within a few seconds, and an agent's turn already running keeps the short list until it ends. Claude Code, Codex and Gemini agents always see every tool.
+
+### Plugins on OpenCode
+
+An OpenCode agent gets the plugins its template declares in `template.yaml` `plugins:`, and Trinity's own plugin (`trinity@abilityai`), installed at each start the same way as on Claude Code. OpenCode cannot load a Claude Code plugin itself, so Trinity copies each plugin's skills to `~/.agents/skills/.trinity-plugins/<plugin>/<skill>/`, where OpenCode finds them. The model sees each one as `<plugin>:<skill>` (for example `trinity:onboard`) with its description and loads it with OpenCode's `skill` tool when the task calls for it. The copies are rebuilt at every start that runs the plugin step, are never committed by auto-sync, and go away when the plugin does. A start skips the plugin step when Trinity's own plugin is switched off (`TRINITY_PLATFORM_PLUGINS=0`) and the template declares none; copies from an earlier start then stay until a start that runs it. Trinity's own plugin is copied first, so the limits below always leave it room.
+
+What does not carry over, recorded with a reason under `opencode` in `~/.trinity/plugins-state.json`:
+
+- Typing `/<plugin>:<skill>` answers "Unknown command". Ask for the task in words instead, and the model picks the skill. Running a plugin skill by name is planned.
+- A plugin's commands, subagents, hooks, MCP servers, LSP servers and output styles are not used.
+- A skill marked `disable-model-invocation: true` is left out, because only a person may run it and that needs running it by name.
+- A plugin skill's scripts do not get `CLAUDE_PLUGIN_ROOT` in their environment; the path is written into the skill's text instead. `${CLAUDE_PLUGIN_DATA}` and `$ARGUMENTS` stay as written.
+- A turn that starts while the copies are being replaced can be refused once; the next turn passes.
+- At most 20,000 files and folders are copied in all. Each skill's description is shortened to 2,048 characters, and a skill is left out once all the listed descriptions together would pass 65,536 characters, because OpenCode puts every description into the model's instructions on every turn.
+- If another process keeps the agent's `~/.agents` folder locked for more than 15 seconds at start, or the volume's file system cannot lock it, the previous copies are kept for that start and the reason is recorded.
+- Codex and Gemini CLI agents get no plugins.
 
 ### Headless runs on Claude Code
 
