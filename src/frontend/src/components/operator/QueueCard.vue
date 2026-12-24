@@ -1,5 +1,5 @@
 <template>
-  <div
+  <div data-analytics-block
     class="bg-white dark:bg-gray-800 rounded-xl border transition-all duration-200"
     data-testid="queue-card"
     :aria-expanded="isExpanded"

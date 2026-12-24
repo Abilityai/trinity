@@ -7,13 +7,13 @@ EXISTS`` on both directions: a fresh PostgreSQL build meets a column that
 already exists (the 0052 rule). Mirrors the SQLite
 ``agent_ownership_opencode_provider`` migration.
 
-Revision ID: 0133_agent_ownership_opencode_provider
-Revises: 0132_agent_ownership_runtime
+Revision ID: 0134_agent_ownership_opencode_provider
+Revises: 0133_operator_queue_answered_via
 """
 from alembic import op
 
-revision = "0133_agent_ownership_opencode_provider"
-down_revision = "0132_agent_ownership_runtime"
+revision = "0134_agent_ownership_opencode_provider"
+down_revision = "0133_operator_queue_answered_via"
 branch_labels = None
 depends_on = None
 
