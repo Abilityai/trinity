@@ -391,16 +391,47 @@ def test_another_conflict_keeps_its_class_and_text(proxy, monkeypatch):
     assert pull["conflict_class"] == push.conflict_class == "UNCOMMITTED_LOCAL"
 
 
-def test_adopting_main_answers_with_the_sentence(proxy, monkeypatch):
+def _adopt_main(proxy, monkeypatch, agent):
     from unittest.mock import AsyncMock
     activity = types.ModuleType("services.activity_service")
     activity.activity_service = types.SimpleNamespace(
         get_current_activities=AsyncMock(return_value=[]))
     monkeypatch.setitem(sys.modules, "services.activity_service", activity)
-    monkeypatch.setattr(proxy, "agent_httpx_client",
-                        _Agent(500, f"reset_failed: error: Entry '{CHAT}' not uptodate."))
-    assert CHAT in asyncio.run(proxy.reset_to_main_preserve_state("a1"))["message"]
-    assert "safe" in asyncio.run(proxy.reset_to_main_preserve_state("a1"))["message"]
+    monkeypatch.setattr(proxy, "agent_httpx_client", agent)
+    result = asyncio.run(proxy.reset_to_main_preserve_state("a1"))
+    assert result["error"] == "proxy_failed" and result["status_code"] == 500
+    return result["message"]
+
+
+@pytest.mark.parametrize("detail", [
+    f"reset_failed: error: Entry '{CHAT}' not uptodate.", RAW_PULL], ids=["entry", "list"])
+def test_adopting_main_answers_with_the_sentence(proxy, monkeypatch, detail):
+    message = _adopt_main(proxy, monkeypatch, _Agent(500, detail))
+    assert CHAT in message and "safe" in message
+
+
+def test_adopting_main_keeps_an_ordinary_error(proxy, monkeypatch):
+    """The answer is JSON, where a tab is two characters: read as plain text, the
+    file list has no file in it, and the refusal passes for one without a name."""
+    detail = RAW_PULL.replace(CHAT, "src/app.py")
+    assert _adopt_main(proxy, monkeypatch, _Agent(500, detail)) == detail
+    assert _adopt_main(proxy, monkeypatch, _Agent(500, "y" * 600)) == "y" * 500
+
+
+@pytest.mark.parametrize("body", [None, ["x"], {"detail": {"code": "x"}}, {}],
+                         ids=["no-json", "list", "detail-no-text", "no-detail"])
+def test_adopting_main_without_a_readable_detail(proxy, monkeypatch, body):
+    """The plain text is the fallback, with the sentence and the bound."""
+    def read():
+        if body is None:
+            raise ValueError("not JSON")
+        return body
+
+    for text, said in ((f"Entry '{CHAT}' not uptodate", _explain(RAW_RESET)),
+                       ("<html>" + "y" * 600, "<html>" + "y" * 494)):
+        agent = _Agent(500, "")
+        agent.answer.text, agent.answer.json = text, read
+        assert _adopt_main(proxy, monkeypatch, agent) == said
 
 
 def test_the_health_reading_carries_the_sentence(monkeypatch):

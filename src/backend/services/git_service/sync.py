@@ -403,9 +403,17 @@ async def reset_to_main_preserve_state(agent_name: str) -> Dict[str, Any]:
                 "error": response.headers.get("X-Conflict-Type", "conflict"),
                 "message": detail,
             }
+        # From the JSON, as a Push and a Pull read it: in the raw text a newline and
+        # a tab are escaped, so Git's file list could not be read.
+        try:
+            detail = response.json().get("detail")
+        except Exception:  # noqa: BLE001
+            detail = None
+        if not isinstance(detail, str) or not detail:
+            detail = response.text
         return {
             "error": "proxy_failed",
-            "message": _refusal(response.text)[0][:500],
+            "message": _refusal(detail)[0][:500],
             "status_code": response.status_code,
         }
 
