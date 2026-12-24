@@ -884,6 +884,39 @@ def test_a_request_from_a_channel_is_answered_in_a_direct_message(slack, notices
     assert [n[:2] for n in notices()] == [(SHARED_TOKEN, "DU1")]
 
 
+def test_a_channel_request_is_answered_by_the_agents_own_bot_first(slack, notices, monkeypatch):
+    """The request does not say which bot was asked, so the agent's own goes first."""
+    from adapters import per_agent_bot
+    monkeypatch.setattr(per_agent_bot, "_token_provider", {AGENT: "xoxb-dedicated"}.get)
+    _restricted(slack)
+    slack.http.profiles["U1"] = OTHER
+    _say(slack, "hello", dm=False)
+    assert [n[:2] for n in notices()] == [("xoxb-dedicated", "DU1-xoxb-dedicated")]
+
+
+def test_another_agents_dedicated_bot_is_not_used(slack, notices, monkeypatch):
+    from adapters import per_agent_bot
+    monkeypatch.setattr(per_agent_bot, "_token_provider", {"zq1688-second": "xoxb-dedicated"}.get)
+    _restricted(slack)
+    slack.http.profiles["U1"] = OTHER
+    _say(slack, "hello", dm=False)
+    assert [n[:2] for n in notices()] == [(SHARED_TOKEN, "DU1")]
+
+
+def test_the_notice_follows_a_request_renewed_while_it_was_decided(slack, notices, monkeypatch):
+    _restricted(slack)
+    _sign_in(slack, OTHER)
+    decide = slack.db.decide_access_request
+
+    def renewed(*a):
+        slack.db.upsert_access_request(AGENT, OTHER, "slack", identity={
+            "requester_channel_id": "U5", "requester_chat_id": "DU5"})
+        return decide(*a)
+
+    monkeypatch.setattr(slack.db, "decide_access_request", renewed)
+    assert [n[:2] for n in notices()] == [(SHARED_TOKEN, "DU5")]
+
+
 def test_a_channel_request_skips_a_bot_that_does_not_know_the_person(slack, notices, monkeypatch):
     from adapters import per_agent_bot
     monkeypatch.setattr(per_agent_bot, "_token_provider", lambda agent: "xoxb-dedicated")

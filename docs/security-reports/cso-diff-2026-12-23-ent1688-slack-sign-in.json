@@ -1,6 +1,7 @@
 {
  "version": "1.2.3",
  "date": "2026-12-23",
+ "rerun": "2026-12-24 at 02eae0bfb, for the approval notice",
  "mode": "daily",
  "scope": "diff",
  "branch": "feature/1688-slack-sign-in-door",
@@ -88,11 +89,27 @@
    "file": "src/backend/adapters/slack_sign_in.py",
    "title": "when Slack's profile lookup fails, a suspended account behind the profile address is not seen",
    "exploit": "a person whose profile address belongs to a suspended account signs in with a second active account of their own and writes while the lookup fails; they get that second account's rights and nothing of the suspended one"
+  },
+  {
+   "id": 4,
+   "severity": "LOW",
+   "confidence": 9,
+   "status": "VERIFIED",
+   "evidence": "SUPPORTED",
+   "state": "open, reported",
+   "category": "notice-from-a-disabled-bot",
+   "owasp_2025": null,
+   "asi": null,
+   "llm": null,
+   "phase": 9,
+   "file": "src/backend/services/proactive_message_service.py",
+   "title": "the approval notice may come from a dedicated bot its owner has switched off",
+   "exploit": "none; the notice reaches the right person, but nobody reads an answer to that bot"
   }
  ],
  "hypotheses": [],
  "coverage_gaps": [
-  "no live Slack workspace",
+  "the approval notice on a live Slack workspace",
   "several workers guessing at once: the budget check and count are one step per worker only",
   "no image built, no dependency scanner (no dependency changed)"
  ],
@@ -104,8 +121,8 @@
   "critical": 0,
   "high": 0,
   "medium": 1,
-  "low": 2,
-  "open": 1
+  "low": 3,
+  "open": 2
  },
  "trend": "diff run: none"
 }
