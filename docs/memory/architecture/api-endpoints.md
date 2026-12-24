@@ -472,6 +472,11 @@ All five require `X-Internal-Secret` **AND** `MCP_INLINE_AUTH_ENABLED`; with the
 | POST | `/api/internal/mcp-auth/chat` | `X-Internal-Secret` + flag | Dispatch a playbook turn as the verified email; re-gated per call. Idempotency is scoped by `make_inline_auth_scope(agent, email)` — folding the **email** in, because MCP clients derive deterministic keys from call args, so two verified users of one shared agent would otherwise share a `(scope, key)` and the second would receive the first's response snapshot and `execution_id` (cross-user disclosure reachable by accident, not just malice). A wait that ends on a live run answers `504` with `detail.error == "wait_ended"` and the run's id; a repeat answers `200` with the stored receipt, or with the run's reply once it has finished with success, and `X-Idempotent-Replay: true` (trinity-enterprise#1412) |
 | POST | `/api/internal/mcp-auth/receipt` | `X-Internal-Secret` + flag | Which run a chat's idempotency key names, for one `(agent, verified email, key)`: `{state: none \| in_flight \| completed, execution_id}`. A read of the claim (`idempotency_service.peek`): takes no claim, starts nothing; re-gated per call (trinity-enterprise#1412). The connector key's twin is `GET /api/agents/{name}/connector/receipt?key=` |
 
+### Internal agent restart (#5450)
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| POST | `/api/internal/agents/{name}/restart` | `X-Internal-Secret` | Stop, then cold start one agent inside the backend, so config drift and a rebuilt base image are applied. For a host operator with no admin login. A stopped agent is started. Returns the start result (`recreated`, `recreate_reason`, …). 404 unknown agent; 409 system agent, ephemeral agent, or a start the managed model source refuses. A failure after the stop leaves the agent stopped. Audited as `agent_lifecycle` / `restart`, failures included |
+
 ### Fan-Out (FANOUT-001)
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|

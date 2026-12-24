@@ -8,6 +8,7 @@ moved here so the router holds routes and auth gates and nothing else
 #2389): the gate stays in the router precisely so the #2389 fence-vs-gate
 scans keep reading live handler source.
 """
+import asyncio
 import os
 import logging
 import concurrent.futures
@@ -24,6 +25,7 @@ from services.agent_client import get_agent_client
 from services import schedule_tier_alerts
 from services.agent_service.lifecycle import public_skills_result, restart_agent_internal
 from services.agent_service.stats import invalidate_context_stats_cache
+from services.model_source_provider import ModelSourceUnavailable
 from redis_breaker_util import get_breaker_redis, SingleFlightLock, LeaseState
 from utils.helpers import utc_now_iso
 from services.platform_audit_service import platform_audit_service, AuditEventType
@@ -187,6 +189,62 @@ async def get_fleet_health_impl(
         "healthy_count": len(healthy_agents),
         "healthy_agents": healthy_agents
     }
+
+
+async def restart_agent_for_operator(agent_name: str, request: Request) -> dict:
+    """Restart one agent for a host operator who holds the internal secret and
+    no admin login (#5450). The route gate already checked the secret.
+
+    Stop, then a cold start, so pending config drift and a rebuilt base image
+    are applied (#1809) inside the backend, where the model source provider is
+    registered. A stopped agent is started. The system agent and ephemeral
+    agents are refused for the reasons ``restart_fleet_impl`` skips them; an
+    ephemeral flag that cannot be read stops the restart, because a recreate
+    would destroy that agent's workspace.
+
+    Returns ``start_agent_internal``'s dict, with the skills result projected as
+    every other surface projects it (#2991). A failure after the stop leaves the
+    agent stopped, so it is audited too.
+    """
+    owner = await asyncio.to_thread(db.get_agent_owner, agent_name)
+    if not owner:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    if owner.get("is_system"):
+        raise HTTPException(status_code=409, detail="The system agent cannot be restarted here")
+    if (await asyncio.to_thread(db.get_agent_ephemeral_info, agent_name) or {}).get("is_ephemeral"):
+        raise HTTPException(status_code=409, detail="An ephemeral agent cannot be restarted")
+
+    details = {"result": "failed"}
+    try:
+        result = await restart_agent_internal(agent_name)
+        details = {
+            "result": "success",
+            "recreated": bool(result.get("recreated")),
+            "recreate_reason": result.get("recreate_reason"),
+        }
+    except Exception as e:
+        details["error"] = e.__class__.__name__
+        if isinstance(e, (HTTPException, ModelSourceUnavailable)):
+            raise  # platform-authored text; the app handler answers the second
+        logger.error("Internal restart: %s failed: %s", agent_name, e, exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to restart agent ({e.__class__.__name__} — details in backend logs)",
+        ) from None
+    finally:
+        invalidate_context_stats_cache()
+        await platform_audit_service.log(
+            event_type=AuditEventType.AGENT_LIFECYCLE,
+            event_action="restart",
+            source="api",
+            actor_ip=request.client.host if request.client else None,
+            target_type="agent",
+            target_id=agent_name,
+            endpoint=request.scope["path"],
+            request_id=getattr(request.state, "request_id", None),
+            details=details,
+        )
+    return {**result, "skills_result": public_skills_result(result.get("skills_result"))}
 
 
 async def restart_fleet_impl(

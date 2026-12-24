@@ -351,13 +351,33 @@ def test_leaving_the_source_removes_its_names_on_recreate(monkeypatch):
     assert env["KEEP"] == "1"
 
 
-def test_leftover_names_are_removed_even_with_no_provider(monkeypatch):
-    """The entitlement went away: no provider, and the container still points
-    at the source. The recreate removes the names without asking anyone."""
-    p = _Provider()
-    old = dict(_managed_env(p), AGENT_RUNTIME="claude-code")
-    env = _recreate_env(monkeypatch, "scout", old, platform=False)
-    assert _auth(env) == {}
+@pytest.mark.parametrize("runtime", ["claude-code", "opencode", "gemini-cli"])
+@pytest.mark.parametrize("platform", [True, False])
+def test_recreate_of_a_managed_container_with_no_provider_is_refused(monkeypatch, runtime, platform):
+    """abilityai/trinity#5450: a process that never registered the provider (an
+    operator's `docker exec ... python3 -c`) cannot tell "left the source" from
+    "nobody to ask". It stops before the old container is touched."""
+    old = dict(_managed_env(_Provider()), AGENT_RUNTIME=runtime)
+    with pytest.raises(msp.ModelSourceUnavailable):
+        _recreate_env(monkeypatch, "scout", old, platform=platform)
+    _real_lifecycle.container_stop.assert_not_awaited()
+    _real_lifecycle.container_remove.assert_not_awaited()
+
+
+def test_a_non_claude_agent_that_left_the_source_is_cleared(monkeypatch):
+    """The in-backend leave: a provider is registered and says not managed."""
+    old = dict(_managed_env(_Provider()), AGENT_RUNTIME="opencode", KEEP="1")
+    msp.register_provider(_Provider(managed=()))
+    env = _recreate_env(monkeypatch, "scout", old, platform=True)
+    assert _auth(env) == {"ANTHROPIC_API_KEY": PLATFORM_KEY}
+    assert env["KEEP"] == "1"
+
+
+def test_an_assigned_subscription_clears_the_source_with_no_provider(monkeypatch):
+    """A subscription outranks the source, so the payer is known without asking."""
+    old = dict(_managed_env(_Provider()), AGENT_RUNTIME="claude-code")
+    env = _recreate_env(monkeypatch, "scout", old, subscription="sub-1")
+    assert _auth(env) == {"CLAUDE_CODE_OAUTH_TOKEN": SUB_TOKEN}
 
 
 # ---------------------------------------------------------------------------
@@ -430,7 +450,8 @@ def test_matcher_sees_leftover_source_names_after_leaving(monkeypatch, db_kw):
         env.pop("ANTHROPIC_API_KEY")
     if db_kw.get("platform"):
         env["ANTHROPIC_API_KEY"] = PLATFORM_KEY
-    # No provider: the entitlement went away.
+    # The agent left: a provider is registered and says not managed.
+    msp.register_provider(_Provider(managed=()))
     assert _matches(monkeypatch, env, **db_kw) is False
     new = _recreate_env(monkeypatch, "scout", env, **db_kw)
     assert _matches(monkeypatch, new, **db_kw) is True

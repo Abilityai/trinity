@@ -360,6 +360,7 @@ NO_TRINITY_CREDENTIAL = {
     "routers/internal.py::internal_agent_pre_check": OTHER_CREDENTIAL + " (X-Internal-Secret)",
     "routers/internal.py::internal_agent_brief_readiness": OTHER_CREDENTIAL + " (X-Internal-Secret)",
     "routers/internal.py::internal_agent_run_state": OTHER_CREDENTIAL + " (X-Internal-Secret)",
+    "routers/internal.py::internal_agent_restart": OTHER_CREDENTIAL + " (X-Internal-Secret)",
     "routers/internal.py::execute_task_internal": OTHER_CREDENTIAL + " (X-Internal-Secret)",
     "routers/internal.py::validate_execution": OTHER_CREDENTIAL + " (X-Internal-Secret)",
     "routers/internal.py::schedule_retry_dropped": OTHER_CREDENTIAL + " (X-Internal-Secret)",
