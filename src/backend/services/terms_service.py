@@ -307,7 +307,61 @@ async def accept(user: Any, version: str, *, actor_ip: Optional[str],
     }
 
 
-async def accept_in_request(user: Any, version: str, request: Any, background: Any) -> dict:
+# --- A notice shown with the terms (trinity-enterprise#1872) ----------------
+#
+# A module may show a notice under the instance's terms. What the person saw
+# is recorded by the accept itself, never by a second call from the browser:
+# ``register_notice_hook(fn)`` registers ``fn(user_id, notice, ip, time_zone)``,
+# called INLINE on a new acceptance whose body carried ``notice`` (the dict as
+# sent; the module validates it). The hook must be quick — keep the record —
+# and may hand back an awaitable (its delivery), which runs after the
+# response. A hook that raises, or a delivery that fails, is logged; the
+# acceptance never fails or waits because of it.
+
+NoticeHook = Callable[[int, Dict[str, Any], Optional[str], Optional[str]], Any]
+_NOTICE_HOOKS: List[NoticeHook] = []
+
+
+def register_notice_hook(fn: NoticeHook) -> None:
+    """Register a consumer of the notice shown with accepted terms. Idempotent."""
+    if fn not in _NOTICE_HOOKS:
+        _NOTICE_HOOKS.append(fn)
+        logger.info("[terms] notice hook registered: %s", getattr(fn, "__qualname__", fn))
+
+
+def notice_hooks() -> tuple:
+    return tuple(_NOTICE_HOOKS)
+
+
+def run_notice_hooks(user_id: Optional[int], notice: Any, ip: Optional[str],
+                     time_zone: Optional[str]) -> list:
+    """Call every notice hook inline; answer the deliveries they handed back.
+    Never raises."""
+    if user_id is None or not isinstance(notice, dict) or not notice:
+        return []
+    deliveries = []
+    for fn in tuple(_NOTICE_HOOKS):
+        try:
+            out = fn(user_id, notice, ip, time_zone)
+        except Exception:  # noqa: BLE001 — a consumer never fails an acceptance
+            logger.exception("[terms] notice hook %s failed for user %s", _hook_name(fn), user_id)
+            continue
+        if inspect.isawaitable(out):
+            deliveries.append(out)
+    return deliveries
+
+
+async def run_notice_deliveries(deliveries: list) -> None:
+    """After the response: await each delivery a notice hook handed back."""
+    for delivery in deliveries:
+        try:
+            await delivery
+        except Exception:  # noqa: BLE001 — the module keeps it and retries on its own
+            logger.exception("[terms] notice delivery failed")
+
+
+async def accept_in_request(user: Any, version: str, request: Any, background: Any,
+                            notice: Any = None) -> dict:
     """One acceptance, whole: the door, the record, the consumers. Every page a
     person accepts on calls this (``POST /api/terms/accept``, and the MCP sign-in
     of trinity-enterprise#1752), so none of the three can be left out of one."""
@@ -342,6 +396,16 @@ async def accept_in_request(user: Any, version: str, request: Any, background: A
         # door, a member's agent) never hold the acceptance up, once per new row.
         background.add_task(run_acceptance_hooks, out["user_id"], out["email"],
                             out["version"], out["accepted_at"])
+        # trinity-enterprise#1872: the notice the screen showed with these
+        # terms, kept by its module now, delivered after the response.
+        if notice is not None:
+            headers = getattr(request, "headers", None) or {}
+            deliveries = run_notice_hooks(
+                out["user_id"], notice,
+                request.client.host if request.client else None,
+                headers.get("x-time-zone"))
+            if deliveries:
+                background.add_task(run_notice_deliveries, deliveries)
     return out
 
 
@@ -437,6 +501,7 @@ def clear_acceptance_hooks() -> None:
     """Drop every hook, both kinds — used by tests."""
     _HOOKS.clear()
     _INLINE_HOOKS.clear()
+    _NOTICE_HOOKS.clear()
 
 
 def acceptance_hooks() -> tuple:

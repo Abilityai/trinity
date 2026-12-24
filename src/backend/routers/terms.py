@@ -105,7 +105,8 @@ async def accept_terms(body: TermsAccept, request: Request, background: Backgrou
         from dependencies import HUMAN_ONLY_DETAIL
         raise HTTPException(status_code=403, detail=dict(HUMAN_ONLY_DETAIL))
     try:
-        return await terms_service.accept_in_request(current_user, body.version, request, background)
+        return await terms_service.accept_in_request(current_user, body.version, request, background,
+                                                     notice=body.notice)
     except TermsError as e:
         _raise(e)
 

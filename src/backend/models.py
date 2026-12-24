@@ -7010,6 +7010,10 @@ class TermsCurrent(BaseModel):
 
 class TermsAccept(BaseModel):
     version: str = Field(..., max_length=100)
+    # trinity-enterprise#1872: a notice a module showed under the terms
+    # (`{variant, version, sha256}`), passed as sent to its notice hook. Never
+    # validated here: an accept never fails because of it.
+    notice: Optional[Dict[str, Any]] = None
 
 
 class TermsAccepted(BaseModel):
