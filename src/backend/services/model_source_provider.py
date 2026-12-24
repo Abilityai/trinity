@@ -427,15 +427,70 @@ def _shown(value: str) -> str:
     return value if len(value) <= 64 else value[:64] + "…"
 
 
+# abilityai/trinity-enterprise#1893: an agent on the source whose running
+# container lost the source's names. Said to the owner; names no model and no
+# provider prefix.
+SOURCE_NOT_IN_CONTAINER = (
+    "This agent lost its connection to the included models after an update. "
+    "Restart the agent to fix it.")
+
+
+def _read_container_env(agent_name: str) -> Optional[Dict[str, str]]:
+    """The running container's env, or None when it cannot be read (no
+    container, Docker unreadable). Never raises."""
+    try:
+        from services.docker_service import get_agent_container
+
+        container = get_agent_container(agent_name)
+        if container is None:
+            return None
+        pairs = (container.attrs.get("Config") or {}).get("Env") or []
+        return dict(p.split("=", 1) for p in pairs if "=" in p)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[model_source_provider] container env unreadable for %s: %s",
+                       agent_name, type(e).__name__)
+        return None
+
+
+# Injected so tests (and the module's leaf status) never need Docker.
+container_env_reader: Callable[[str], Optional[Dict[str, str]]] = _read_container_env
+
+
+def _source_not_in_container_error():
+    from services.model_catalog import InvalidModelError
+
+    class _Refusal(InvalidModelError):
+        """``str()`` is the owner's sentence (a chat route's 422 detail);
+        ``row_text`` is the tagged text a refused run stores, so the provider's
+        words for an unknown code never replace it."""
+        code = "source_not_in_container"
+        row_text = f"{REFUSED_TAG} {SOURCE_NOT_IN_CONTAINER}"
+
+    return _Refusal(SOURCE_NOT_IN_CONTAINER)
+
+
+def _check_container(agent_name: str) -> None:
+    """Refuse a turn of an agent on the source whose running container does
+    not carry the source: its runtime would get a bare level as its model.
+    A container that cannot be read lets the turn go on (today's error)."""
+    env = container_env_reader(agent_name)
+    if env is not None and env.get(MARKER_ENV) != MARKER_VALUE:
+        logger.warning("[model_source_provider] %s is on the source but its container "
+                       "does not carry it", agent_name)
+        raise _source_not_in_container_error()
+
+
 def _resolve(agent_name: str, requested: Optional[str], *, stored: bool,
              owner_tier: bool = False) -> Optional[str]:
     """The provider's answer for an agent on the source. ``InvalidModelError``
     passes through; any other failure is logged and refused in a sentence: a
-    held key row decides (ruling 5, 2026-12-17), never today's path."""
+    held key row decides (ruling 5, 2026-12-17), never today's path. A
+    model the provider names is refused when the running container lost the
+    source (abilityai/trinity-enterprise#1893)."""
     from services.model_catalog import InvalidModelError
 
     try:
-        return _provider.resolve_model(agent_name, requested, stored=stored, owner_tier=owner_tier)
+        model = _provider.resolve_model(agent_name, requested, stored=stored, owner_tier=owner_tier)
     except InvalidModelError:
         raise
     except Exception as e:  # noqa: BLE001
@@ -443,6 +498,9 @@ def _resolve(agent_name: str, requested: Optional[str], *, stored: bool,
                        agent_name, type(e).__name__)
         raise InvalidModelError(
             "The model source could not be read for this agent. Try again later.") from None
+    if model is not None:
+        _check_container(agent_name)
+    return model
 
 
 def _is_owner_tier(owner_tier: Optional[Callable[[], bool]]) -> bool:

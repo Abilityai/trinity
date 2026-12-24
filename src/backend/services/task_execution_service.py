@@ -1934,7 +1934,10 @@ class TaskExecutionService:
             # stored pin or the stored default of this run (a schedule, loop or
             # reminder). The run ends failed in the provider's words, before any
             # agent call — never raised out of the dispatch, never another model.
-            error_msg = model_source_provider.refusal_row_text(agent_name, str(e))
+            # abilityai/trinity-enterprise#1893: a refusal that carries its own
+            # row text keeps it (the provider has no words for its code).
+            error_msg = getattr(e, "row_text", None) or model_source_provider.refusal_row_text(
+                agent_name, str(e))
             # #1804: the shared terminal writer — CAS, close the paired
             # activity (a producer's pre-created row may carry one), emit the
             # terminal event and the channel report on a win.
