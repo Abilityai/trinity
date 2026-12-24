@@ -317,6 +317,28 @@ async def get_registration_terms():
         raise HTTPException(status_code=e.status_code, detail=e.detail()) from None
 
 
+@router.get("/registration-terms/consent")
+async def get_registration_consent(request: Request, time_zone: str = ""):
+    """An optional separate consent offered beside the registration terms
+    (trinity-enterprise#1872).
+
+    No auth. 404 unless setup is open and the provider of registration terms
+    applies and offers a separate consent at all. Then 200 ``{"show": false}``
+    (no box: the provider said none, could not answer, or answered out of
+    shape) or ``{"show": true, "version", "sentence"}``. The provider is asked
+    with exactly the caller's address and ``time_zone`` (an IANA-shaped name,
+    else unknown); answers are cached briefly per (address, time zone) and the
+    asks per address are bounded. The sentence is plain text.
+    """
+    if db.get_setting_value('setup_completed', 'false') == 'true' or \
+            not setup_registration.consent_route_open():
+        raise HTTPException(status_code=404, detail="Not found")
+    offer = await setup_registration.separate_consent(_get_client_ip(request), time_zone)
+    if offer is None:
+        return {"show": False}
+    return {"show": True, "version": offer["version"], "sentence": offer["sentence"]}
+
+
 @router.post("/admin-password")
 async def set_admin_password(
     data: SetAdminPasswordRequest, request: Request, background_tasks: BackgroundTasks
@@ -453,6 +475,15 @@ async def set_admin_password(
         except setup_registration.RegistrationTermsError as e:
             raise HTTPException(status_code=e.status_code, detail=e.detail()) from None
 
+    # trinity-enterprise#1872: a decision on the optional separate consent is
+    # settled here (the provider asked fresh; never raises) and recorded only
+    # on the registration-terms path. Setup completes the same either way.
+    separate_decision = None
+    if registration_version is not None and data.separate_consent is not None:
+        separate_decision = await setup_registration.decide_separate_consent(
+            data.separate_consent.model_dump(), _get_client_ip(request)
+        )
+
     taken_claim = _take_claim(data.claim_code, data.email) if claim_mode else None
     # trinity-enterprise#1312: on the email-bound form the email is the admin's
     # only sign-in identity, so it is stored in the same write as the password
@@ -503,6 +534,13 @@ async def set_admin_password(
         if taken_claim is not None:
             _restore_claim(taken_claim)
         raise
+
+    if separate_decision is not None:
+        try:
+            setup_registration.record_separate_consent(separate_decision)
+        except Exception as e:  # noqa: BLE001 — a lost decision reads as not agreed
+            logger.warning("Setup could not keep the separate consent decision: %s",
+                           type(e).__name__)
 
     # Register the operator email as the admin's sign-in identity (#82 Phase 1).
     # No verification email is sent: a fresh install has no email provider

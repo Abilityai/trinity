@@ -1221,6 +1221,7 @@ OWN_AUTH: Dict[str, Tuple[str, str]] = {
     "routers/setup.py::get_setup_status": ("GET /api/setup/status", "unauthenticated by design (first-run status)"),
     "routers/setup.py::set_admin_password": ("POST /api/setup/admin-password", "unauthenticated by design until setup completes, then refused"),
     "routers/setup.py::get_registration_terms": ("GET /api/setup/registration-terms", "unauthenticated by design: open only until setup completes and only with a registration-terms provider registered; reads nothing from the caller (trinity-enterprise#1329)"),
+    "routers/setup.py::get_registration_consent": ("GET /api/setup/registration-terms/consent", "unauthenticated by design: open only until setup completes and only when the registration-terms provider offers a separate consent; passes the caller's address and time zone only, asks bounded per address (trinity-enterprise#1872)"),
     "routers/webhooks.py::trigger_webhook": ("POST /api/webhooks/{webhook_token}", "the webhook token in the path is the credential"),
     "routers/paid.py::get_paid_agent_info": ("GET /api/paid/{agent_name}/info", "public paid-agent listing (x402)"),
     "routers/paid.py::paid_chat": ("POST /api/paid/{agent_name}/chat", "x402 payment is the credential"),
