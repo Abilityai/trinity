@@ -12,6 +12,7 @@ gate and map errors. Only a person ends an ask (`reject_non_person_principal`).
 """
 
 import json
+import asyncio
 import logging
 from typing import Any, Dict, List, NamedTuple, Optional, Set
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
@@ -38,8 +39,11 @@ from dependencies import (
 from db_models import User
 from services.platform_audit_service import platform_audit_service, AuditEventType
 from services.operator_queue_choices import ReservedAnswerError, ResponseNotOfferedError
-from services import approver_run_service, ask_service, operator_queue_service, skill_gate_service
+from services import (
+    approver_run_service, ask_service, operator_queue_service, skill_gate_service, turn_tier_service,
+)
 from utils import request_memo
+from utils.person_label import recorded_email
 from services import credential_ask_policy, credential_destination, credential_sink
 
 logger = logging.getLogger(__name__)
@@ -196,6 +200,36 @@ def _for_principal(items: List[Dict[str, Any]], current_user: User) -> List[Dict
     ]
 
 
+@request_memo.memoized
+def _turn_name(kind: str, ref: str) -> Optional[str]:
+    """The schedule's or the account's name, read once per page (#4672)."""
+    if kind == turn_tier_service.AUTHOR_SCHEDULE:
+        schedule = db.get_schedule(ref)
+        return schedule.name if schedule else None
+    return recorded_email(db.get_user_by_id(int(ref)))
+
+
+def _ended_turn(item: Dict[str, Any], current_user: User) -> Optional[Dict[str, Any]]:
+    """Whose turn the agent ended its own ask in, for a person's view
+    (abilityai/trinity-enterprise#1632): `{kind: person | schedule | nobody,
+    name}`, or None when it is not known. Who else talks to the agent is its
+    owner's to see: anybody else reads a person's name only when it is their
+    own. A name that cannot be read is None and never fails the list."""
+    kind, _, ref = (item.get("ended_for") or "").partition(":")
+    if kind == turn_tier_service.AUTHOR_NOBODY:
+        return {"kind": "nobody", "name": None}
+    if kind not in (turn_tier_service.AUTHOR_USER, turn_tier_service.AUTHOR_SCHEDULE):
+        return None
+    name = None
+    try:
+        if (kind == turn_tier_service.AUTHOR_SCHEDULE or ref == str(current_user.id)
+                or approver_run_service.owner_tier_viewer(item["agent_name"], current_user.username)):
+            name = _turn_name(kind, ref)
+    except Exception:  # noqa: BLE001 - a missing name, not a missing list
+        logger.warning("could not name whose turn ended an ask", exc_info=True)
+    return {"kind": "person" if kind == turn_tier_service.AUTHOR_USER else "schedule", "name": name}
+
+
 def _person_rows(items: List[Dict[str, Any]], current_user: User) -> List[Dict[str, Any]]:
     # #3242: whether the reserved "(something else)" answer applies — the
     # sink's own predicate, so no operator surface offers a chip that 422s.
@@ -203,7 +237,11 @@ def _person_rows(items: List[Dict[str, Any]], current_user: User) -> List[Dict[s
     # trinity-enterprise#755: `gate` is the gated-skill approval card's
     # platform view (None for every other row) — who asked, who it waits
     # on, whether THIS person may decide, how it ended.
-    return [{**item, "decided_by_options": ask_service.decided_by_options(item),
+    # abilityai/trinity-enterprise#1632: the stored reference stays here; the
+    # view says it in words (`ended_turn`).
+    return [{**{k: v for k, v in item.items() if k != "ended_for"},
+             "ended_turn": _ended_turn(item, current_user),
+             "decided_by_options": ask_service.decided_by_options(item),
              "gate": skill_gate_service.card_view(
                  item, viewer_email=current_user.email,
                  run_viewer=current_user.username, name_approvers=True),
@@ -224,10 +262,10 @@ def _person_rows(items: List[Dict[str, Any]], current_user: User) -> List[Dict[s
              # why (a run's starter on an irreversible release), worked out
              # per viewer, never written on the row. Person rows only. The
              # viewer is named as the family's answer path names a person:
-             # the email, else the username (an account with no email, such
-             # as the admin, starts and answers under its username).
+             # the email, else a label no address can equal (an account with no
+             # email, such as the admin, starts and answers under its username).
              "not_approvable": ask_service.withheld_answer(
-                 item, getattr(current_user, "email", None) or getattr(current_user, "username", None))}
+                 item, recorded_email(current_user))}
             for item in items]
 
 
@@ -249,7 +287,9 @@ _READBACK_FIELDS = (
 def _actor(current_user: User, request: Request) -> ask_service.Actor:
     scope = getattr(current_user, "mcp_scope", None)
     return ask_service.Actor(
-        email=current_user.email or current_user.username,
+        # The email or none (abilityai/trinity-enterprise#1670): a username is free
+        # text and may read as the address of the person an ask waits for.
+        email=current_user.email or None,
         user=current_user,
         ip=request.client.host if request.client else None,
         endpoint=request.scope["path"],
@@ -431,7 +471,8 @@ async def get_queue_item(
     _assert_agent_accessible(item["agent_name"], accessible)
     if _hidden_for(item, current_user):
         raise HTTPException(status_code=404, detail="Queue item not found")  # ent#866
-    visible = _for_principal(operator_queue_service.annotate_aging([item]), current_user)
+    visible = await asyncio.to_thread(
+        lambda: _for_principal(operator_queue_service.annotate_aging([item]), current_user))
     if not visible:
         # #715: a row about a person reads, to a machine, like one that is not there.
         raise HTTPException(status_code=404, detail="Queue item not found")
@@ -682,8 +723,9 @@ async def get_agent_queue_items(
         # trinity-enterprise#866/#980: before the limit, like the line above
         **_fence_filters(fence),
     )
-    items = _for_principal(
-        operator_queue_service.annotate_aging(_drop_hidden(items, fence)), current_user)
+    shown = _drop_hidden(items, fence)
+    items = await asyncio.to_thread(
+        lambda: _for_principal(operator_queue_service.annotate_aging(shown), current_user))
     return {"agent_name": agent_name, "items": items, "count": len(items)}
 
 

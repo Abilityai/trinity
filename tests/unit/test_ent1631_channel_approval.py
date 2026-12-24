@@ -325,6 +325,29 @@ class TestWhoIsRefused:
         assert not CODE.search("\n".join(replies)) and "1 waits for you in the Workspace" in replies[0]
         world.untouched(item)
 
+    def test_an_approver_standing_in_for_an_empty_primary_seat_answers(self, world):
+        """abilityai/trinity-enterprise#1630: the row stays `to: primary`; the
+        role that decides it is the approver's."""
+        world.provider.kinds["primary"] = []
+        _run_sql("UPDATE users SET email=NULL WHERE id=:i", i=world.ids[OWNER])
+        item = world.ask("primary")
+        code = world.code()
+        assert world.say(MATE, "/approvals") == [NOTHING]
+        world.untouched(item)
+        world.say(SEATED, f"/answer {code} 1")
+        row = world.row(item)
+        assert (row["to_role"], row["status"], row["response"]) == ("primary", "responded", "Approve")
+        assert row["responded_by_email"] == world.email[SEATED]
+
+    def test_an_approver_who_stood_in_and_was_removed_does_not(self, world):
+        world.provider.kinds["primary"] = []
+        _run_sql("UPDATE users SET email=NULL WHERE id=:i", i=world.ids[OWNER])
+        item = world.ask("primary")
+        code = world.code()
+        world.provider.kinds["approver"] = [world.email[MATE]]
+        assert world.say(SEATED, f"/answer {code} 1") == [NOTHING]
+        world.untouched(item)
+
     def test_a_group_chat(self, world):
         item = world.ask()
         code = world.code()
@@ -371,6 +394,12 @@ class TestCouldNotCheck:
         item = world.ask()
         code = world.code()
         world.provider.kinds["approver"] = RuntimeError("down")
+        self._refused(world, item, code)
+
+    def test_the_seat_provider_answers_nonsense(self, world):
+        item = world.ask()
+        code = world.code()
+        world.provider.people_for = lambda *_: {"emails": "not a list"}
         self._refused(world, item, code)
 
     def test_the_reach_lookup_fails(self, world, monkeypatch):

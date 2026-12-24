@@ -128,6 +128,7 @@ from utils.credential_sanitizer import (
 )
 from utils.helpers import utc_now_iso
 from utils.log_masking import masked_text
+from utils.person_label import recorded_email
 from db.write_params import ChatMessageFields, ExecutionResult, TaskExecutionFields
 
 logger = logging.getLogger(__name__)
@@ -238,7 +239,7 @@ async def prepare_chat_execution(
         triggered_by=triggered_by,
         fields=TaskExecutionFields(
             source_user_id=turn_tier_service.turn_origin_user_id(db, current_user),
-            source_user_email=turn_tier_service.turn_origin_email(db, current_user, current_user.email or current_user.username),
+            source_user_email=turn_tier_service.turn_origin_email(db, current_user, recorded_email(current_user)),
             source_agent_name=x_source_agent,
             source_mcp_key_id=getattr(current_user, "mcp_key_id", None),
             source_mcp_key_name=getattr(current_user, "mcp_key_name", None),
@@ -438,7 +439,7 @@ def build_chat_payload(
             # #5227: a connector key's holder is not the person who minted the
             # key, so the agent is told the key's name and no user.
             source_user_email=(None if turn_tier_service.is_connector_key(current_user)
-                               else current_user.email or current_user.username),
+                               else recorded_email(current_user)),
             source_agent_name=x_source_agent,
             source_mcp_key_name=getattr(current_user, "mcp_key_name", None),
             source_mcp_key_id=getattr(current_user, "mcp_key_id", None),
@@ -1856,7 +1857,7 @@ async def run_pulled_chat_turn(
                 on_resume_failure=lambda: db.set_chat_session_claude_id(session.id, None),
                 execution_id=task_execution_id,
                 source_user_id=turn_tier_service.turn_origin_user_id(db, current_user),
-                source_user_email=turn_tier_service.turn_origin_email(db, current_user, user_email),
+                source_user_email=turn_tier_service.turn_origin_email(db, current_user, recorded_email(current_user)),
                 source_agent_name=x_source_agent,
                 source_mcp_key_id=getattr(current_user, "mcp_key_id", None),
                 source_mcp_key_name=getattr(current_user, "mcp_key_name", None),
@@ -2637,7 +2638,7 @@ async def create_task_execution_and_activities(
         triggered_by=triggered_by,
         fields=TaskExecutionFields(
             source_user_id=turn_tier_service.turn_origin_user_id(db, current_user),
-            source_user_email=turn_tier_service.turn_origin_email(db, current_user, current_user.email or current_user.username),
+            source_user_email=turn_tier_service.turn_origin_email(db, current_user, recorded_email(current_user)),
             source_agent_name=x_source_agent,
             source_mcp_key_id=getattr(current_user, "mcp_key_id", None),
             source_mcp_key_name=getattr(current_user, "mcp_key_name", None),
@@ -3167,7 +3168,7 @@ async def _dispatch_async(
         is_self_task=is_self_task,
         self_task_activity_id=self_task_activity_id,
         user_id=current_user.id,
-        user_email=current_user.email or current_user.username,
+        user_email=recorded_email(current_user),
         subscription_id=subscription_id,
         x_source_agent=x_source_agent,
         idem=idem,
@@ -3231,7 +3232,7 @@ async def _dispatch_async(
             collaboration_activity_id=collaboration_activity_id,
             x_source_agent=x_source_agent,
             user_id=current_user.id,
-            user_email=current_user.email or current_user.username,
+            user_email=recorded_email(current_user),
             subscription_id=subscription_id,
             is_self_task=is_self_task,
             self_task_activity_id=self_task_activity_id,
@@ -3405,7 +3406,7 @@ async def _dispatch_sync_immediate(
         message=request.message,
         triggered_by=triggered_by,
         source_user_id=turn_tier_service.turn_origin_user_id(db, current_user),
-        source_user_email=turn_tier_service.turn_origin_email(db, current_user, current_user.email or current_user.username),
+        source_user_email=turn_tier_service.turn_origin_email(db, current_user, recorded_email(current_user)),
         source_agent_name=x_source_agent,
         source_mcp_key_id=getattr(current_user, "mcp_key_id", None),
         source_mcp_key_name=getattr(current_user, "mcp_key_name", None),
@@ -3501,7 +3502,7 @@ async def _dispatch_sync(
         is_self_task=is_self_task,
         self_task_activity_id=self_task_activity_id,
         user_id=current_user.id,
-        user_email=current_user.email or current_user.username,
+        user_email=recorded_email(current_user),
         subscription_id=subscription_id,
         x_source_agent=x_source_agent,
         idem=idem,
@@ -3606,7 +3607,7 @@ async def dispatch_parallel_task(
             request_text=gate_text,
             context_text=skill_gate_service.requester_context_text(
                 mcp_key_name=getattr(current_user, "mcp_key_name", None),
-                source_email=current_user.email or current_user.username),
+                source_email=recorded_email(current_user)),
             requester=skill_gate_service.requester_from_principal(
                 current_user, source_agent=x_source_agent,
                 # The platform-injected turn (#2392) first; the model-typed
@@ -3622,7 +3623,7 @@ async def dispatch_parallel_task(
                     timeout_seconds=request.timeout_seconds,
                     allowed_tools=request.allowed_tools,
                     source_user_id=turn_tier_service.turn_origin_user_id(db, current_user),
-                    source_user_email=turn_tier_service.turn_origin_email(db, current_user, current_user.email or current_user.username),
+                    source_user_email=turn_tier_service.turn_origin_email(db, current_user, recorded_email(current_user)),
                     source_agent_name=x_source_agent,
                     source_mcp_key_id=getattr(current_user, "mcp_key_id", None),
                     source_mcp_key_name=getattr(current_user, "mcp_key_name", None),

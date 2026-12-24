@@ -1681,6 +1681,10 @@ operator_queue = Table(
     # answering door names itself (`ask_service.Actor.via`). NULL: not answered,
     # or answered before the column. Read back only as a label.
     Column("answered_via", Text),
+    # abilityai/trinity-enterprise#1632: whose turn the agent ended its own ask in
+    # (withdraw or replace), written in the same UPDATE as the ending:
+    # "user:<id>" | "schedule:<id>" | "nobody" | NULL (not known). Person view only.
+    Column("ended_for", Text),
     Index(
         "uq_operator_queue_pending_subject",
         "agent_name", "subject",

@@ -3202,12 +3202,19 @@ export class TrinityClient {
    * 200 with the receipt (`status: "withdrawn"`, or `"replayed"` when this
    * agent already withdrew it). A refusal (404 ask_not_found / 409 ask_ended /
    * 422 invalid_reason) is thrown as an ApiError carrying the named code.
+   * `turn` is the withdrawing turn (#2392), as for `raiseAsk`: the resolved card
+   * says whose turn it was (abilityai/trinity-enterprise#1632).
    */
-  async withdrawAsk(agentName: string, requestId: string, body: OperatorAskWithdraw): Promise<OperatorAskReceipt> {
+  async withdrawAsk(
+    agentName: string, requestId: string, body: OperatorAskWithdraw, turn?: string,
+  ): Promise<OperatorAskReceipt> {
     return this.request<OperatorAskReceipt>(
       "POST",
       `/api/agents/${encodeURIComponent(agentName)}/operator-queue/${encodeURIComponent(requestId)}/withdraw`,
       body,
+      false,
+      undefined,
+      turn ? { "X-Trinity-Execution-Id": turn } : undefined,
     );
   }
 

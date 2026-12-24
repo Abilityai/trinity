@@ -4763,6 +4763,9 @@ class SkillGateApproverStatus(BaseModel):
     # trinity-enterprise#881: why it reaches nobody — `unfilled` (nobody fills
     # it) | `not_shared` (its people can't open the agent) — or null.
     unreachable: Optional[str] = None
+    # trinity-enterprise#1630: who approves while nobody holds the primary seat
+    # (`owner` | `approver`), or null.
+    stood_in: Optional[str] = None
 
 
 class SkillGateMapResponse(BaseModel):

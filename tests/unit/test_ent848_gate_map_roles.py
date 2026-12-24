@@ -83,14 +83,20 @@ def test_a_role_on_the_roster_is_saved_lower_cased(world, seat):
 
 def test_a_role_the_roster_names_in_another_case_is_known(world, seat):
     """The provider's ids are lower-cased on the way in (`Head-of-Sales`)."""
-    seat(roles=ROSTER)
+    seat(roles=ROSTER, role_people={"head-of-sales": {"emails": [DANA]}})
     out = _run(world.gms.set_gate(FIN, "deal", changes={"approver": "role:head-of-sales"}, ctx=world.ctx))
     assert out["gate"]["approver"] == "role:head-of-sales"
 
 
-def test_a_named_role_nobody_fills_is_saved_with_a_warning(world, seat):
+def test_a_named_role_nobody_fills_is_refused_and_a_deploy_keeps_it_with_a_warning(world, seat):
+    """abilityai/trinity-enterprise#1630: a person is told when they save it."""
     seat(roles=ROSTER, role_people={"finance": {"emails": []}})
-    out = _run(world.gms.set_gate(FIN, "pay-invoice", changes={"approver": "role:finance"}, ctx=world.ctx))
+    with pytest.raises(world.gms.SkillGateMapRefused) as e:
+        _run(world.gms.set_gate(FIN, "pay-invoice", changes={"approver": "role:finance"}, ctx=world.ctx))
+    assert (e.value.status_code, e.value.code) == (422, "approver_unassigned")
+    assert world.db.list_agent_skill_gates(FIN) == []
+    out = _run(world.gms.set_gate(FIN, "pay-invoice", changes={"approver": "role:finance"}, ctx=world.ctx,
+                                  keep_unreachable=True))
     assert out["warnings"] == ["approver_unassigned"]
     assert out["gate"]["approver_reachable"] is False
     assert [g["approver_reachable"] for g in world.gms.list_gates(FIN)["gates"]] == [False]
@@ -118,7 +124,7 @@ def test_a_bad_role_is_refused_by_name_and_writes_nothing(world, seat, roster, a
 
 
 def test_the_roster_read_is_for_the_agent_being_gated(world, seat):
-    p = seat(roles=ROSTER)
+    p = seat(roles=ROSTER, role_people={"finance": {"emails": [DANA]}})
     _run(world.gms.set_gate(FIN, "pay-invoice", changes={"approver": "role:finance"}, ctx=world.ctx))
     assert ("approver_roles_for", FIN) in p.calls
 
@@ -159,10 +165,11 @@ def test_get_lists_roles_after_the_kinds_with_label_and_role_id(env, seat):
     assert body["approver_kinds"] == ["primary", "approver"]   # stays kinds
     k = _by_kind(body)
     assert k["role:finance"] == {"kind": "role:finance", "reachable": True, "viewer_fills": True,
-                                 "label": "Finance", "role_id": "finance", "unreachable": None}
+                                 "label": "Finance", "role_id": "finance", "unreachable": None, "stood_in": None}
     assert k["role:head-of-sales"] == {"kind": "role:head-of-sales", "reachable": False,
                                        "viewer_fills": False, "label": "Head of sales",
-                                       "role_id": "head-of-sales", "unreachable": "unfilled"}
+                                       "role_id": "head-of-sales", "unreachable": "unfilled",
+                                       "stood_in": None}
     assert k["primary"]["role_id"] is None
     assert "example.com" not in str(body["approvers"]).lower()
 
