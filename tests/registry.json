@@ -12537,7 +12537,7 @@
         "channels",
         "security"
       ],
-      "description": "A Slack sender signs in with an emailed code in a direct message, and for 30 days their direct messages are rated as their account. Slack events go through the real adapter, router, access gate, door match and database; Slack's HTTP client, the email sender, the container lookup and the dispatch are replaced. Covers who is matched and who stays a visitor, the address order, the words, channels, the attempt budget, request limits, login policy, suspended accounts, Redis and database failures, double delivery, dedicated bots, the older code step, and both migration tracks."
+      "description": "A Slack sender signs in with an emailed code in a direct message, and for 30 days their direct messages are rated as their account. Slack events go through the real adapter, router, access gate, door match and database; Slack's HTTP client, the email sender, the container lookup and the dispatch are replaced. Covers who is matched and who stays a visitor, the address order, the words, channels, the attempt budget, request limits, login policy, suspended accounts, Redis and database failures, double delivery, dedicated bots, the older code step, the approval notice to the person who asked, and both migration tracks."
     },
     {
       "file": "unit/test_sign_in_token.py",

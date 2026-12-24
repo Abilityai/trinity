@@ -21,10 +21,16 @@ _ts = itertools.count(1)
 
 
 class SlackHTTP:
-    """Slack's Web API: answers `users.info` from `profiles`, records posts."""
+    """Slack's Web API: answers `users.info` from `profiles`, records posts.
+
+    A bot sees the people of its own workspace only (`members`: token -> user
+    ids; a token not listed sees everybody), and a direct message channel
+    belongs to one bot (`dms`: (token, user) -> channel)."""
 
     def __init__(self):
         self.profiles: dict = {}
+        self.members: dict = {}
+        self.dms: dict = {}
         self.posts: list = []
         self.users_info_ok = True
 
@@ -35,14 +41,33 @@ class SlackHTTP:
             email = self.profiles.get(params["user"])
             return _json({"ok": True, "user": {"id": params["user"], "name": "p", "real_name": "P",
                                                "profile": {"email": email} if email else {}}})
+        if url.endswith("/users.lookupByEmail"):
+            found = [u for u, e in self.profiles.items() if e == params["email"] and self._sees(headers, u)]
+            return _json({"ok": True, "user": {"id": found[0]}} if found
+                         else {"ok": False, "error": "users_not_found"})
         return _json({"ok": True, "channel": {"name": "room"}})
 
+    def _sees(self, headers, user):
+        members = self.members.get(_token(headers))
+        return members is None or user in members
+
+    def dm_of(self, token, user):
+        return self.dms.get((token, user)) or (f"D{user}" if token == SHARED_TOKEN else f"D{user}-{token}")
+
     async def post(self, url, headers=None, json=None, **_):
+        if url.endswith("/conversations.open"):
+            if not self._sees(headers, json["users"]):
+                return _json({"ok": False, "error": "user_not_found"})
+            return _json({"ok": True, "channel": {"id": self.dm_of(_token(headers), json["users"])}})
         if url.endswith("/chat.postMessage"):
             self.posts.append(SimpleNamespace(
-                token=(headers or {}).get("Authorization", "").removeprefix("Bearer "),
+                token=_token(headers),
                 channel=json["channel"], text=json["text"].strip(), thread=json.get("thread_ts")))
         return _json({"ok": True, "ts": "1.1"})
+
+
+def _token(headers):
+    return (headers or {}).get("Authorization", "").removeprefix("Bearer ")
 
 
 def _json(data):

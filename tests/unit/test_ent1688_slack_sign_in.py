@@ -759,6 +759,189 @@ def test_deleting_the_workspace_deletes_its_sign_ins(slack):
     assert _row() is None
 
 
+# -- the approval notice ------------------------------------------------------
+# "I'll let you know once the agent owner responds." The address signed in with
+# need not be on any Slack profile, so the notice goes to the Slack user the
+# request recorded, from the bot they wrote to. The real route approves.
+
+NOTICE = "✅ Access to {} approved by the agent owner. You can now message the agent here."
+
+
+@pytest.fixture
+def notices(slack, monkeypatch):
+    """`decide(...)` answers the one pending request and returns what Slack was
+    sent; `decide.audit` holds the notice's audit rows."""
+    import routers.sharing as sharing
+    from services import proactive_message_service as pms
+
+    rows = []
+
+    class _Audit:
+        async def log(self, **kw):
+            rows.append(kw)
+
+    monkeypatch.setattr(pms, "platform_audit_service", _Audit())
+    monkeypatch.setattr(sharing, "platform_audit_service", _Audit())
+    monkeypatch.setattr(sharing, "manager", None)
+
+    def decide(approve=True, agent=AGENT):
+        rid = scalar("SELECT id FROM access_requests WHERE agent_name=:a AND status='pending'", a=agent)
+        before = len(slack.http.posts)
+
+        async def go():
+            request = SimpleNamespace(client=None, scope={"path": "/x"}, state=SimpleNamespace())
+            out = await sharing.decide_access_request_endpoint(
+                agent, rid, sharing.AccessRequestDecision(approve=approve), request,
+                SimpleNamespace(username="zq1688-owner", id=1, role="creator", email=None))
+            await asyncio.gather(*[t for t in asyncio.all_tasks() if t is not asyncio.current_task()])
+            return out
+
+        decide.result = asyncio.run(go())
+        decide.audit = [r["details"] for r in rows if "message_preview" in r["details"]]
+        return [(p.token, p.channel, p.text) for p in slack.http.posts[before:]]
+
+    return decide
+
+
+def test_the_notice_reaches_a_person_whose_address_is_on_no_profile(slack, notices):
+    _restricted(slack)
+    assert _sign_in(slack, OTHER) == PENDING.format(OTHER)
+    assert notices() == [(SHARED_TOKEN, "DU1", NOTICE.format(AGENT))]
+    assert [a["success"] for a in notices.audit] == [True]
+    assert notices.result.status == "approved"
+
+
+def test_the_request_records_slacks_ids_and_not_what_was_typed(slack):
+    _restricted(slack)
+    _say(slack, "login <mailto:u9@example.com|u9@example.com>")
+    _say(slack, slack.codes["u9@example.com"])
+    row = slack.db.list_access_requests(AGENT)[0]
+    assert (row["requester_channel_id"], row["requester_chat_id"]) == ("U1", "DU1")
+
+
+def test_a_profile_address_that_belongs_to_somebody_else_now_does_not_get_the_notice(slack, notices):
+    _restricted(slack)
+    _sign_in(slack, OTHER)
+    slack.http.profiles["U2"] = OTHER
+    assert [n[1] for n in notices()] == ["DU1"]
+
+
+def test_a_request_through_a_dedicated_bot_is_answered_by_that_bot(slack, notices, monkeypatch):
+    second = _dedicated_bot(slack, monkeypatch)
+    slack.db.set_access_policy(second, require_email=True, open_access=False)
+    slack.http.dms["xoxb-dedicated", "U1"] = "DDED"
+    assert _sign_in(slack, OTHER, bot="UDEDICATED", channel="DDED") == PENDING.format(OTHER)
+    assert notices(agent=second) == [("xoxb-dedicated", "DDED", NOTICE.format(second))]
+
+
+def test_a_request_through_the_shared_bot_is_not_answered_by_the_dedicated_one(slack, notices, monkeypatch):
+    from adapters import per_agent_bot
+    monkeypatch.setattr(per_agent_bot, "_token_provider", lambda agent: "xoxb-dedicated")
+    _restricted(slack)
+    _sign_in(slack, OTHER)
+    assert [n[:2] for n in notices()] == [(SHARED_TOKEN, "DU1")]
+
+
+def test_a_dedicated_bot_alone_can_answer(slack, notices, monkeypatch):
+    second = _dedicated_bot(slack, monkeypatch)
+    slack.db.set_access_policy(second, require_email=True, open_access=False)
+    slack.http.dms["xoxb-dedicated", "U1"] = "DDED"
+    _sign_in(slack, OTHER, bot="UDEDICATED", channel="DDED")
+    slack.db.delete_slack_workspace(TEAM)
+    assert [n[:2] for n in notices(agent=second)] == [("xoxb-dedicated", "DDED")]
+
+
+def test_another_workspace_is_not_written_to(slack, notices):
+    """Its bot can open a chat with the same id, and that is somebody else."""
+    slack.db.create_slack_workspace("T0AAA", "A", "xoxb-other", None)
+    _restricted(slack)
+    _sign_in(slack, OTHER)
+    assert [n[:2] for n in notices()] == [(SHARED_TOKEN, "DU1")]
+
+
+def test_a_bot_that_is_gone_is_not_replaced_by_another(slack, notices):
+    _restricted(slack)
+    _sign_in(slack, OTHER)
+    slack.http.profiles["U2"] = OTHER
+    slack.http.dms[SHARED_TOKEN, "U1"] = "DNEWAPP"
+    assert notices() == []
+    assert notices.audit[0]["success"] is False
+    assert notices.audit[0]["error"].startswith("recipient_not_found")
+    assert notices.result.status == "approved"
+
+
+@pytest.mark.parametrize("other_first", [True, False])
+def test_a_request_from_a_channel_is_answered_in_a_direct_message(slack, notices, monkeypatch, other_first):
+    """In the workspace of the channel, whatever order the workspaces are in."""
+    slack.db.create_slack_workspace("T0AAA", "A", "xoxb-other", None)
+    ordered = sorted(slack.db.get_all_slack_workspaces(), key=lambda w: (w["team_id"] == TEAM) == other_first)
+    assert (ordered[0]["team_id"] != TEAM) == other_first
+    monkeypatch.setattr(slack.db, "get_all_slack_workspaces", lambda: ordered)
+    _restricted(slack)
+    slack.http.profiles["U1"] = OTHER
+    _say(slack, "hello", dm=False)
+    assert scalar("SELECT requester_chat_id FROM access_requests WHERE email=:e", e=OTHER) == CHANNEL
+    assert [n[:2] for n in notices()] == [(SHARED_TOKEN, "DU1")]
+
+
+def test_a_channel_request_skips_a_bot_that_does_not_know_the_person(slack, notices, monkeypatch):
+    from adapters import per_agent_bot
+    monkeypatch.setattr(per_agent_bot, "_token_provider", lambda agent: "xoxb-dedicated")
+    slack.http.members["xoxb-dedicated"] = set()
+    slack.errors_expected = True        # open_dm_channel logs Slack's refusal
+    _restricted(slack)
+    slack.http.profiles["U1"] = OTHER
+    _say(slack, "hello", dm=False)
+    assert [n[:2] for n in notices()] == [(SHARED_TOKEN, "DU1")]
+
+
+def test_a_row_without_an_id_is_still_found_by_its_address(slack, notices):
+    _restricted(slack)
+    slack.db.upsert_access_request(AGENT, OTHER, "slack")
+    slack.http.profiles["U7"] = OTHER
+    assert [n[:2] for n in notices()] == [(SHARED_TOKEN, "DU7")]
+
+
+def test_another_channels_request_never_goes_to_slack(slack, notices):
+    """Telegram records an id too, and finds the person by its own chat link."""
+    slack.db.upsert_access_request(AGENT, OTHER, "telegram", identity={"requester_channel_id": "U1"})
+    assert notices() == []
+    assert (notices.audit[0]["channel"], notices.audit[0]["success"]) == ("telegram", False)
+    assert "No Telegram bot" in notices.audit[0]["error"]
+
+
+def test_a_blocked_person_gets_no_notice(slack, notices):
+    _restricted(slack)
+    _sign_in(slack, OTHER)
+    _run("INSERT INTO channel_client_blocks (id, agent_name, channel, client_id, blocked_at) "
+         "VALUES ('b1', :a, 'slack', 'U1', '2026-12-01T00:00:00Z')", a=AGENT)
+    assert notices() == []
+    assert "recipient_blocked" in notices.audit[0]["error"]
+
+
+@pytest.mark.parametrize("broken", ["open", "post"])
+def test_a_failure_writes_the_audit_row_and_keeps_the_approval(slack, notices, monkeypatch, broken):
+    from services.slack_service import slack_service
+
+    async def fail(*a, **k):
+        raise RuntimeError("slack is down")
+
+    _restricted(slack)
+    _sign_in(slack, OTHER)
+    monkeypatch.setattr(slack_service, "open_dm_channel" if broken == "open" else "send_message", fail)
+    assert notices() == []
+    assert (notices.audit[0]["success"], notices.audit[0]["error"]) == (False, "slack is down")
+    assert notices.result.status == "approved"
+    assert slack.db.email_has_agent_access(AGENT, OTHER)
+
+
+def test_a_denial_sends_nothing(slack, notices):
+    _restricted(slack)
+    _sign_in(slack, OTHER)
+    assert notices(approve=False) == []
+    assert notices.result.status == "denied" and notices.audit == []
+
+
 REVISION = "0135_slack_sign_ins"
 
 
