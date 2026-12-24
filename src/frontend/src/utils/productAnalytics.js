@@ -52,6 +52,8 @@ function browserTimeZone() {
 const defaultRead = () => api.get(CONFIG_PATH, { headers: { [TIME_ZONE_HEADER]: browserTimeZone() } })
 export const CONSENT_PATH = `${CONFIG_PATH}/consent`
 const defaultSendConsent = (body) => api.post(CONSENT_PATH, body)
+export const NOTICE_PATH = `${CONFIG_PATH}/notice`
+const NOTICE_VARIANTS = Object.freeze(['standard', 'region'])
 
 /** Route names the facade never reports or records, whoever is signed in. */
 export const UNMEASURED_ROUTES = Object.freeze(['Setup', 'Login', 'PublicChat', 'shared-canvas', 'TermsAcceptance', 'MobileAdmin'])
@@ -272,6 +274,38 @@ export function listen() {
 export function stop() {
   stopNow()
   state.view = { ...state.view, on: false }
+}
+
+function noticeOf(value) {
+  const n = servedPart(value)
+  return n && NOTICE_VARIANTS.includes(n.variant) && typeof n.text === 'string' && n.text
+    && typeof n.version === 'string' && typeof n.sha256 === 'string' ? n : null
+}
+
+/**
+ * The first sign-in notice for the terms screen, as served for this person,
+ * or null (none served, no private module, any fault). Reads only: nothing is
+ * imported and nothing starts.
+ */
+export async function readNotice() {
+  try {
+    const { data } = await api.get(NOTICE_PATH, { headers: { [TIME_ZONE_HEADER]: browserTimeZone() } })
+    return noticeOf(data?.notice)
+  } catch {
+    return null
+  }
+}
+
+/** The terms were accepted with this notice shown: say so. Never throws. */
+export async function sendNotice(notice) {
+  const n = noticeOf(notice)
+  if (!n) return false
+  try {
+    await api.post(NOTICE_PATH, { variant: n.variant, version: n.version, sha256: n.sha256 })
+    return true
+  } catch {
+    return false
+  }
 }
 
 /**
