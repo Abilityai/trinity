@@ -117,7 +117,7 @@ Message body cap: 4,000 characters. Read or update the caps via `GET /api/settin
 | Execution timeout | 120 seconds |
 | Allowed tools | WebSearch, WebFetch |
 
-Rate limit and tool values are configurable via settings (`channel_rate_limit_max`, `channel_rate_limit_window`, `channel_allowed_tools`); `Read` is added automatically when the message carries readable files. The tool list is applied only while the platform setting `allowed_tools_enforcement` is `on` (off by default); with it off, a reply's tools are set by the agent's guardrails, such as **Visitor shell**.
+Rate limit and tool values are configurable via settings (`channel_rate_limit_max`, `channel_rate_limit_window`, `channel_allowed_tools`); `Read` is added automatically when the message carries readable files. The tool list is a visitor's, and today every Slack sender is treated as a visitor, because Slack cannot yet recognise a person. It is applied only while the platform setting `allowed_tools_enforcement` is `on` (off by default); with it off, a reply's tools are set by the agent's guardrails, such as **Visitor shell**.
 
 ## For Agents
 

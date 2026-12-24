@@ -356,7 +356,7 @@ This is on top of the top-level `scripts` folder, which the policy holds by name
 
 ## A run's allow list (`allowed_tools`, trinity-enterprise#1396)
 
-An allow list is the other direction from `disallowed_tools`: the tools a run may use and no others. It is set per run, never per agent: a schedule, loop, reminder or fan-out an owner narrowed, a frozen skill-gate approval, and every Slack, Telegram and WhatsApp turn (`channel_allowed_tools`, plus `Read` for a file and the voice-reply tool, `architecture/integrations.md`).
+An allow list is the other direction from `disallowed_tools`: the tools a run may use and no others. It is set per run, never per agent: a schedule, loop, reminder or fan-out an owner narrowed, a frozen skill-gate approval, and a channel turn from a visitor (`channel_allowed_tools`, plus `Read` for a file and the voice-reply tool, `architecture/integrations.md`). A channel sender matched to an account carries no list: their role on the agent decides what the turn may use.
 
 ```
 caller (schedule / loop / channel router / ...)  allowed_tools=[...]
@@ -376,8 +376,8 @@ agent server
 - **Why not `--allowedTools`.** Every headless Claude turn runs with `--dangerously-skip-permissions`; under it `--allowedTools` only pre-approves, so a tool off the list ran. `--tools` removes built-ins, and leaves every MCP tool in place, so MCP tools are held by the hook.
 - **The hook** runs as `/usr/bin/env -i /usr/local/bin/python3 -I -S -c <program> <list as JSON>`: no environment, no site, code in its own arguments. It denies a tool the list does not give and anything it cannot read. A `disableAllHooks: true` in the agent's own user or local settings switched a command-line hook off; `disableAllHooks: false` in the same `--settings` holds it on (the command line ranks above those files). An agent-written hook answering "allow" does not lift a deny.
 - **Entries.** `Read` (a built-in), `mcp__trinity` or `mcp__trinity__*` (a whole server), `mcp__trinity__send_voice_reply` (one tool). `Bash(git *)` grants `Bash`. An empty list is no list; a list of only blank entries gives no tool.
-- **Default off.** With the switch off the list is not sent, which is what ran before (no runtime applied it). How existing agents move over before it is turned on is an open product decision; nothing else reads the setting.
-- **Tests:** `tests/unit/test_ent1396_allowed_tools_enforced.py` (the argv, the hook executed on each tool, Codex and Gemini refusals, the switch, both doors, the router's two additions); the off-cases on each door in `test_2328_per_task_max_turns_wire.py` and `test_2317_pull_envelope_parity.py`.
+- **Default off.** With the switch off the list is not sent, which is what ran before (no runtime applied it). It stays off by default until Slack can recognise a person (trinity-enterprise#1688), because today every Slack sender is a visitor; an instance with no Slack users who run scripts may turn it on earlier. Nothing else reads the setting.
+- **Tests:** `tests/unit/test_ent1396_channel_list_visitors_only.py` (through the real router: a matched owner, admin, seated or shared person gets no list and keeps their role's reach, a shared person still has no shell; an unmatched sender, any Slack sender and a group get the list; the list is attached exactly when the rating says visitor); `tests/unit/test_ent1396_allowed_tools_enforced.py` (the argv, the hook executed on each tool, Codex and Gemini refusals, the switch, both doors, the router's two additions); the off-cases on each door in `test_2328_per_task_max_turns_wire.py` and `test_2317_pull_envelope_parity.py`.
 
 ## Agent-Side Enforcement (`docker/base-image/`)
 

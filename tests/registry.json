@@ -1,6 +1,17 @@
 {
   "test_files": [
     {
+      "file": "unit/test_ent1396_channel_list_visitors_only.py",
+      "feature": "trinity-enterprise#1396",
+      "added": "2026-12-24",
+      "categories": [
+        "backend",
+        "security",
+        "unit"
+      ],
+      "description": "The channel tool list is a visitor's. Through the real message router and the real adapters' identity code (the #1625 harness): the owner or an admin on Telegram or WhatsApp after /login gets no list and rates owner with the shell; a seated person gets no list and rates (owner, seat); a shared person gets no list, rates a shared person and still has no shell while the owner's visitor_shell is on (a visitor's turn then has it). An unmatched Telegram sender, a stranger with a login but no access, any Slack sender (even the owner) and a group message get the channel list and rate visitor. Over every case the list is attached exactly when the rating says visitor, and the router's trigger is one the rating reads the match on."
+    },
+    {
       "file": "unit/test_ent1396_allowed_tools_enforced.py",
       "feature": "trinity-enterprise#1396",
       "added": "2026-12-23",

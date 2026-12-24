@@ -111,7 +111,7 @@
   - `channel_rate_limit_max` — Messages per window (default: 30)
   - `channel_rate_limit_window` — Window in seconds (default: 60)
   - `channel_timeout_seconds` — no reader since #221 (channel executions use the agent's own timeout); setting it has no effect
-  - `channel_allowed_tools` — Comma-separated tool list (default: WebSearch,WebFetch). Applied only while `allowed_tools_enforcement` is `on` (default `off`, trinity-enterprise#1396); the router adds `Read` for a non-image file and `mcp__trinity__send_voice_reply` when voice replies are on for the channel
+  - `channel_allowed_tools` — Comma-separated tool list (default: WebSearch,WebFetch). Sent only for a visitor, a sender matched to no account (a matched owner, admin, seated or shared person carries none; their role decides), and applied only while `allowed_tools_enforcement` is `on` (default `off` until Slack can recognise a person, trinity-enterprise#1396, trinity-enterprise#1688); the router adds `Read` for a non-image file and `mcp__trinity__send_voice_reply` when voice replies are on for the channel
 - **API Endpoints (new in 2026-03-26)**:
   - `GET /api/settings/slack/status` — Transport connection state + workspace info
   - `POST /api/settings/slack/connect` — Save app token + start Socket Mode
