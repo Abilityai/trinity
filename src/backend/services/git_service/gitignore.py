@@ -459,10 +459,6 @@ for _managed_line in (*_GITIGNORE_MANAGED_LINES, *_GITIGNORE_GUARD_GATED_SUPERSE
 del _managed_line
 
 
-
-
-
-
 def _build_gitignore_merge_command(git_dir: str) -> str:
     """Build a bash command that REBUILDS ``{git_dir}/.gitignore`` as
 
@@ -578,8 +574,9 @@ def _build_rm_cached_ignored_command(git_dir: str) -> str:
     platform's own docs tell template authors to commit). Deriving it makes
     adding an authored path one edit instead of two, and the two cannot drift.
 
-    People's files are exempt on an image without the untracked-file guard: the
-    positional parameters carry the exclusions (see ``personal_files``).
+    People's files are exempt on an image without the untracked-file guard, and
+    frozen instead: the positional parameters carry the exclusions (see
+    ``personal_files``). With the guard, the freeze is lifted before the untrack.
 
     Belt-and-braces: since #2070 the ignore rules themselves no longer match
     these paths, so ``git ls-files -ci`` should not list them at all. The
@@ -613,13 +610,13 @@ def _build_rm_cached_ignored_command(git_dir: str) -> str:
     exempt = " ".join(
         q(f":!{path.rstrip('/')}") for path in _TRINITY_AUTHORED_PATHS
     )
-    gated = " ".join(
-        q(personal_files._pathspec(p, "exclude,glob"))
-        for p in personal_files._GUARD_GATED_UNTRACK_PATTERNS
-    )
     script = (
         f"cd {q(git_dir)} && "
-        f"{{ {personal_files._untrack_guard_probe(_SETTINGS_GUARD_PROBE_PATH)} && set -- || set -- {gated}; }} && "
+        f"if {personal_files._untrack_guard_probe(_SETTINGS_GUARD_PROBE_PATH)}; "
+        f"then set --; {personal_files._unfreeze_command()}; "
+        # A freeze that failed must not keep a credential in the index.
+        f"else set -- {personal_files._specs('exclude,glob')}; "
+        f"{personal_files._freeze_command()} || :; fi && "
         f'ignored=$(git ls-files -ci --exclude-standard -- . {exempt} "$@") && '
         'if [ -n "$ignored" ]; then '
         f'git ls-files -ci -z --exclude-standard -- . {exempt} "$@" | '
@@ -649,14 +646,6 @@ def _build_rm_cached_ignored_command(git_dir: str) -> str:
         f"sed 's#^#{gitignore_sweep._SWEEP_TAG_SHADOW}#'; :; }}"
     )
     return f"bash -c {shlex.quote(script)}"
-
-
-
-
-
-
-
-
 
 
 async def _git_toplevel(container_name: str) -> Optional[str]:

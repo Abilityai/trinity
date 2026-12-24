@@ -2,13 +2,16 @@
 taken out of Git (abilityai/trinity-enterprise#1845).
 
 Taking one out of the index is only safe where the agent server keeps the live
-copy through the next rebase (`agent_server/utils/untracked_guard.py`). So both
-untrack paths, a Push and an agent start, leave these alone on an image without
-it: that agent gets the ignore lines only. A Push still untracks every OTHER rule
-there, as before: a committed credential should leave the index.
+copy through the next rebase (`agent_server/utils/untracked_guard.py`). On an
+image without it, both untrack paths, a Push and an agent start, FREEZE these
+instead: Git's skip-worktree flag keeps the repository's old copy, commits no new
+turn, and every sync operation leaves the live file alone. The image with the
+guard clears the flag first and then untracks. A Push still untracks every OTHER
+rule on both, as before: a committed credential should leave the index.
 """
+import re
 import shlex
-from typing import Tuple
+from typing import List, Optional, Tuple
 
 # Conversations a runtime keeps in the agent's home. HOME is the repo root, so a
 # sync committed every person's turns. `.gemini/tmp/` holds the Gemini CLI's
@@ -68,6 +71,41 @@ def _untrack_guard_probe(probe_path: str) -> str:
     )
 
 
+def _specs(magic: str = "glob") -> str:
+    """Every gated pattern as shell-quoted pathspecs."""
+    return " ".join(
+        shlex.quote(_pathspec(p, magic)) for p in _GUARD_GATED_UNTRACK_PATTERNS
+    )
+
+
+def _unfreeze_command() -> str:
+    """Shell: clear the skip-worktree flag on every frozen file, also one the
+    agent's own `!` line keeps in Git by now. Must run before `git rm --cached`,
+    which refuses a flagged path. Writes nothing when no file is frozen."""
+    specs = _specs()
+    return (
+        f"{{ ! git ls-files -t -- {specs} | grep -q '^S ' || "
+        f"git ls-files -t -z -- {specs} | "
+        "while IFS= read -r -d '' entry; do "
+        'case "$entry" in "S "*) printf \'%s\\0\' "${entry#S }";; esac; done | '
+        "git update-index -z --no-skip-worktree --stdin; }"
+    )
+
+
+def _freeze_command() -> str:
+    """Shell: set the skip-worktree flag on every tracked, ignored personal file,
+    and clear it on one that is no longer ignored. Writes the index only when a
+    flag has to change: the agent's own Git commands want the same lock."""
+    specs = _specs()
+    ignored = "git ls-files -ci --exclude-standard"
+    return (
+        f"{{ {{ [ \"$(git ls-files -t -- {specs} | grep -c '^S ')\" = "
+        f"\"$({ignored} -t -- {specs} | grep -c '^S ')\" ] || {_unfreeze_command()}; }} && "
+        f"{{ ! {ignored} -t -- {specs} | grep -q '^H ' || "
+        f"{ignored} -z -- {specs} | git update-index -z --skip-worktree --stdin; }}; }}"
+    )
+
+
 def _is_conversation(path: str) -> bool:
     """Is this untracked path a stored conversation?"""
     path = path.strip('"')  # git quotes a name that is not plain ASCII
@@ -77,3 +115,52 @@ def _is_conversation(path: str) -> bool:
         path.startswith(p) if p.endswith("/") else path == p
         for p in _CONVERSATION_PATTERNS
     )
+
+
+def _is_personal(path: str) -> bool:
+    """Is this path one the two untrack paths handle?"""
+    parts = path.split("/")
+    return _is_conversation(path) or (parts[0] in ("inbox", "uploads") and len(parts) > 2)
+
+
+_KEEPS_OWN_COPY = "keeps its own copy of"
+_LOCAL_CHANGES_REFUSED = "local changes to the following files would be overwritten"
+_NOT_UPTODATE_RE = re.compile(r"Entry '(.+?)' not uptodate")
+_PULL_WOULD_OVERWRITE_RE = re.compile(
+    r"The update would overwrite files you created: (.+?)\. Move or rename them", re.S)
+
+
+def _refused_paths(text: str) -> List[str]:
+    """The files named in Git's refusal, or in the agent server's words for it."""
+    paths = [line.strip() for line in text.splitlines() if line.startswith("\t")]
+    paths += _NOT_UPTODATE_RE.findall(text)
+    for listed in _PULL_WOULD_OVERWRITE_RE.findall(text):
+        paths += listed.split(", ")
+    return paths
+
+
+def explain_kept_file_refusal(text: Optional[str]) -> Optional[str]:
+    """The sentence a person reads when Git refused to touch a frozen file, else
+    None. Said here because the agent that meets this runs an older image.
+
+    It happens when someone changed or deleted that file in the repository. A
+    background sync records only the first line of Git's error, which names no
+    file; it commits or stashes every ordinary edit first, so a refusal without
+    a name is about a frozen one.
+    """
+    text = text or ""
+    paths = _refused_paths(text)
+    named = next((p for p in paths if _is_personal(p)), None)
+    if named is None and (paths or _LOCAL_CHANGES_REFUSED not in text):
+        return None
+    what = f"{named}, which" if named else "a conversation or document"
+    return (
+        f"The repository changed or deleted {what} this agent {_KEEPS_OWN_COPY}, so Git "
+        "stopped. The agent's copy is safe. Delete it from the repository, update "
+        "the agent's base image, then stop and start the agent."
+    )
+
+
+def is_kept_file_refusal(text: Optional[str]) -> bool:
+    """Is this recorded sync error the sentence above?"""
+    return _KEEPS_OWN_COPY in (text or "")
