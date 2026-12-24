@@ -296,16 +296,15 @@ export async function readNotice() {
   }
 }
 
-/** The terms were accepted with this notice shown: say so. Never throws. */
-export async function sendNotice(notice) {
+/**
+ * What the terms accept carries about a notice that was shown: its variant,
+ * version and hash (never its text) and the browser's time zone, or null.
+ * The server records it inside the accept; the browser sends nothing else.
+ */
+export function noticeForAccept(notice) {
   const n = noticeOf(notice)
-  if (!n) return false
-  try {
-    await api.post(NOTICE_PATH, { variant: n.variant, version: n.version, sha256: n.sha256 })
-    return true
-  } catch {
-    return false
-  }
+  if (!n) return null
+  return { notice: { variant: n.variant, version: n.version, sha256: n.sha256 }, timeZone: browserTimeZone() }
 }
 
 /**

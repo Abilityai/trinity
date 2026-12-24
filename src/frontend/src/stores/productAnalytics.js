@@ -55,11 +55,6 @@ export const useProductAnalyticsStore = defineStore('productAnalytics', {
       return analytics.readNotice()
     },
 
-    /** The terms were accepted with this notice shown. Never throws. */
-    sendNotice(notice) {
-      return analytics.sendNotice(notice)
-    },
-
     bind(win = typeof window !== 'undefined' ? window : null) {
       if (this.bound) return
       this.bound = true

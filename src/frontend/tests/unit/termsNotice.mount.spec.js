@@ -8,9 +8,11 @@
  *    byte for byte (markup shown literally, spaces kept);
  *  - nothing is shown when none is served, or the read fails (404 on an
  *    instance without the private module, 500, a network fault);
- *  - accepting the terms sends the notice that was shown, once, after the
- *    terms accept succeeded; a failing notice send still lands the person;
- *  - no notice shown → nothing sent; a refused terms accept → nothing sent.
+ *  - accepting the terms carries the notice that was shown (variant, version,
+ *    hash — never its text) and the browser's time zone in the ONE accept
+ *    request; the server records it (round 2, item B): the browser makes no
+ *    record call of its own, whatever the accept answers;
+ *  - no notice shown → the accept carries none.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
@@ -104,30 +106,31 @@ describe('TermsAcceptance — the first sign-in notice', () => {
     expect(router.currentRoute.value.path).not.toBe('/terms')
   })
 
-  it('accepting sends the shown notice once, after the terms accept', async () => {
+  it('the accept carries the shown notice and the time zone; no record call of its own', async () => {
     serve({ ...NOTICE })
-    const { wrapper } = await mountAt()
-    await accept(wrapper)
-    const urls = api.post.mock.calls.map(([url]) => url)
-    expect(urls).toEqual([ACCEPT_URL, NOTICE_URL])
-    expect(noticePosts()[0][1]).toEqual({ variant: 'region', version: 'n-fake-1', sha256: SHA })
-  })
-
-  it('a failing notice send still lands the person', async () => {
-    serve({ ...NOTICE })
-    api.post.mockImplementation((url) => (url === ACCEPT_URL ? Promise.resolve({ data: { version: '2026-11' } }) : Promise.reject(refusal(502))))
     const { wrapper, router } = await mountAt()
     await accept(wrapper)
-    expect(noticePosts()).toHaveLength(1)
+    expect(api.post.mock.calls.map(([url]) => url)).toEqual([ACCEPT_URL])
+    const [, body, config] = api.post.mock.calls[0]
+    expect(body).toEqual({ version: '2026-11', notice: { variant: 'region', version: 'n-fake-1', sha256: SHA } })
+    expect(typeof config.headers['X-Time-Zone']).toBe('string')
+    expect(noticePosts()).toHaveLength(0)
     expect(router.currentRoute.value.path).not.toBe('/terms')
-    expect(wrapper.text()).not.toContain('was not recorded')
   })
 
-  it('a refused terms accept sends no notice', async () => {
+  it('no notice shown: the accept carries none', async () => {
+    serve(null)
+    const { wrapper } = await mountAt()
+    await accept(wrapper)
+    expect(api.post.mock.calls).toEqual([[ACCEPT_URL, { version: '2026-11' }]])
+  })
+
+  it('a refused terms accept makes no record call', async () => {
     serve({ ...NOTICE })
     api.post.mockImplementation(() => Promise.reject(refusal(500)))
     const { wrapper } = await mountAt()
     await accept(wrapper)
     expect(noticePosts()).toHaveLength(0)
+    expect(api.post.mock.calls.map(([url]) => url)).toEqual([ACCEPT_URL])
   })
 })

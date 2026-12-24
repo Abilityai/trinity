@@ -135,6 +135,7 @@ import { viewState } from '../utils/loadingState'
 import { renderMarkdown } from '../utils/markdown'
 import { afterTermsLocation, closedInviteMessage } from '../utils/termsGate'
 import { useProductAnalyticsStore } from '../stores/productAnalytics'
+import { noticeForAccept } from '../utils/productAnalytics'
 
 const route = useRoute()
 const router = useRouter()
@@ -179,10 +180,9 @@ async function onAccept() {
   acceptErrorDetail.value = ''
   const version = terms.value.version
   try {
-    const accepted = await store.accept(version)
-    // The notice shown with these terms is recorded after they are accepted;
-    // its failure never keeps the person here.
-    if (notice.value) await analyticsStore.sendNotice(notice.value)
+    // The notice shown with these terms travels with the accept; the server
+    // records it, and its fault never fails the accept.
+    const accepted = await store.accept(version, noticeForAccept(notice.value))
     // trinity-enterprise#1170: the accept may name where to land — the
     // conversation with the agent just handed over, where its welcome is.
     await leave(accepted?.landing)
