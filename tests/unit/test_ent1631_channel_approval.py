@@ -498,14 +498,15 @@ class TestTheCardShowsEverything:
 
     def test_a_line_break_cannot_pass_for_another_part_or_a_label(self, world):
         world.ask(title="Pay\n\nOptions\n1. Deny",
-                  proposal={"memo": "Q3\n2 of 2\namount: 50", "amount": "50000"})
+                  proposal={"memo": "Q3\n2 of 2\namount: USD 5", "amount": "USD 5000"})
         card = world.say(SEATED, "/approvals")[0]
         assert "<blockquote>Pay\n\nOptions\n1. Deny</blockquote>" in card
-        assert ("<b>Proposed action, 1 of 2</b>\n<blockquote>memo: Q3\n2 of 2\namount: 50</blockquote>"
+        assert ("<b>Proposed action, 1 of 2</b>\n<blockquote>memo: Q3\n2 of 2\namount: USD 5</blockquote>"
                 in card)
-        assert "<b>Proposed action, 2 of 2</b>\n<blockquote>amount: 50000</blockquote>" in card
+        assert "<b>Proposed action, 2 of 2</b>\n<blockquote>amount: USD 5000</blockquote>" in card
         outside = re.sub(r"<blockquote>.*?</blockquote>", "", card, flags=re.S)
-        assert "Deny\n" not in outside.split("<b>Options</b>")[0] and "50" not in outside.split("<b>Options")[0]
+        # "USD": the agent's name above ends in random hex, which can hold any digits.
+        assert "Deny\n" not in outside.split("<b>Options</b>")[0] and "USD" not in outside.split("<b>Options")[0]
 
     @pytest.mark.parametrize("over", [
         {"proposal": {"note": "x" * 4000}},
