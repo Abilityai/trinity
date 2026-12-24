@@ -108,7 +108,7 @@ describe('the pinned config', () => {
 describe('before_send', () => {
   const beforeSend = makeBeforeSend(where)
 
-  it('rewrites every URL, path and referrer to the template; an external referrer keeps its origin only', () => {
+  it('rewrites every kept URL and path to the template; host, referrer and first-touch properties are dropped (ent#1872 allowlist)', () => {
     const out = beforeSend({
       event: '$pageview',
       properties: {
@@ -123,11 +123,21 @@ describe('before_send', () => {
     })
     expect(out.properties).toEqual({
       screen: 'AgentDetail',
-      $current_url: 'https://inst.example.org/agents/:name', $pathname: '/agents/:name', $host: 'inst.example.org',
-      $referrer: 'https://site.example.com', $referring_domain: 'site.example.com',
+      $current_url: 'https://inst.example.org/agents/:name', $pathname: '/agents/:name',
       $prev_pageview_pathname: '/agents/:name',
     })
-    expect(out.$set_once).toEqual({ $initial_current_url: 'https://inst.example.org/agents/:name', $initial_pathname: '/agents/:name' })
+    expect(out.$set_once).toEqual({})
+  })
+
+  it('a recording keeps no recorder custom event but the page view: the SDK config with the relay address never leaves (ent#1872)', () => {
+    const snap = beforeSend({ event: '$snapshot', properties: { $snapshot_data: [
+      { type: 5, data: { tag: '$posthog_config', payload: { config: { api_host: 'https://inst.example.org/relay/TICKETQ7' } } } },
+      { type: 5, data: { tag: '$session_options', payload: { api_host: 'TICKETQ7' } } },
+      { type: 5, data: { tag: '$pageview', payload: { href: 'https://inst.example.org/agents/acme-secret' } } },
+      { type: 3, data: { source: 0 } },
+    ] } })
+    expect(snap.properties.$snapshot_data.map((d) => d.data.tag || d.type)).toEqual(['$pageview', 3])
+    expect(JSON.stringify(snap)).not.toContain('TICKETQ7')
   })
 
   it('rewrites every href inside a recording, at any depth, and the heatmap keys', () => {

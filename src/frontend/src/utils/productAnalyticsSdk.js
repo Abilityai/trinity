@@ -103,6 +103,20 @@ function rewriteHrefs(node, here, depth = 0) {
   }
 }
 
+/**
+ * The recorder's own custom events (rrweb type 5) that may stay in a
+ * recording. Every other one is dropped: `$posthog_config` and
+ * `$session_options` carry the SDK's whole config, the relay address with its
+ * ticket among it (trinity-enterprise#1872).
+ */
+export const RECORDING_TAGS = Object.freeze(['$pageview'])
+const CUSTOM_EVENT = 5
+
+function keepRecorded(item) {
+  if (!item || typeof item !== 'object' || item.type !== CUSTOM_EVENT) return true
+  return RECORDING_TAGS.includes(item.data?.tag)
+}
+
 /** What may leave of one clicked element: its tag and its position, nothing else. */
 function bareElement(el) {
   const tag = el && typeof el.tag_name === 'string' && /^[a-z][a-z0-9-]*$/i.test(el.tag_name)
@@ -188,7 +202,10 @@ export function makeBeforeSend(where) {
         }
         out.properties.$heatmap_data = data
       }
-      if (out.event === '$snapshot') rewriteHrefs(out.properties.$snapshot_data, here)
+      if (out.event === '$snapshot') {
+        if (Array.isArray(out.properties.$snapshot_data)) out.properties.$snapshot_data = out.properties.$snapshot_data.filter(keepRecorded)
+        rewriteHrefs(out.properties.$snapshot_data, here)
+      }
       return out
     } catch {
       return null

@@ -1,0 +1,157 @@
+// @vitest-environment jsdom
+/**
+ * trinity-enterprise#1872 — the `$` property allowlist, pinned against the real SDK.
+ *
+ * The pinned SDK build the app bundles runs here in jsdom with `fetch`
+ * stubbed (nothing leaves the test process). A scenario drives what the app
+ * turns on: identify, a page view, autocaptured clicks, a rage click, the
+ * heatmap flush and a recording. Every `$` key the SDK hands to `before_send`
+ * must be classified in `analyticsEvents.js`, kept (`SDK_PROPERTIES`) or
+ * dropped (`SDK_DROPPED`): an unclassified key fails, so a version bump that
+ * adds one forces a review. The bodies that were sent are then opened and
+ * checked: only kept keys, none of the keys that carry a host, the relay
+ * ticket only in the request path, and the two relay paths only.
+ */
+import { describe, it, expect, vi, beforeAll } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { gunzipSync, strFromU8, strToU8 } from 'fflate'
+
+// The SDK takes `window.fetch` once, when its module is evaluated.
+const requests = vi.hoisted(() => {
+  const seen = []
+  const fake = async (url, init) => {
+    seen.push({ url: String(url), body: init?.body })
+    return new Response('{"status":"Ok"}', { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+  globalThis.fetch = fake
+  if (typeof window !== 'undefined') window.fetch = fake
+  return seen
+})
+
+import { start, _client } from '../../src/utils/productAnalyticsSdk'
+import { SDK_PROPERTIES, SDK_DROPPED } from '../../src/utils/analyticsEvents'
+
+// A recognisable fake ticket: `<user>.<expiry>.<64 hex>`.
+const TICKET = `4242.9999999999.${'a'.repeat(64)}`
+const RELAY = `/api/enterprise/assistant/analytics/relay/${TICKET}`
+const HOST_KEYS = ['$host', '$session_entry_host', '$lib_custom_api_host', '$snapshot_host']
+const BAGS = ['properties', '$set', '$set_once']
+const WAIT = { timeout: 30000, interval: 50 }
+
+function bodyText(body) {
+  if (body == null) return ''
+  const bytes = typeof body === 'string' ? strToU8(body) : body instanceof Uint8Array ? body : new Uint8Array(body)
+  let text
+  try { text = strFromU8(gunzipSync(bytes)) } catch { text = strFromU8(bytes) }
+  return text.startsWith('data=') ? decodeURIComponent(text.slice(5)) : text
+}
+
+function sentEvents() {
+  const out = []
+  for (const r of requests) {
+    let parsed
+    try { parsed = JSON.parse(bodyText(r.body)) } catch { continue }
+    for (const e of Array.isArray(parsed) ? parsed : (parsed.batch || [parsed])) if (e && typeof e === 'object') out.push(e)
+  }
+  return out
+}
+
+const dollarKeys = (events) => {
+  const keys = new Set()
+  for (const e of events) for (const bag of BAGS) for (const k of Object.keys(e[bag] || {})) if (k.startsWith('$')) keys.add(k)
+  return keys
+}
+
+const handed = []
+let sent = []
+beforeAll(async () => {
+  window.history.pushState({}, '', '/agents/x?tab=files')
+  document.body.innerHTML = '<main><button id="b">x</button><a id="l" href="/agents/y">y</a></main>'
+  document.addEventListener('click', (e) => e.preventDefault())
+  const sdk = start(
+    { key: 'test_key_1872', person: 'a-0123456789abcdef0123456789abcdef', instance: 'inst-1', relay: { path: RELAY } },
+    { active: () => true, now: () => ({ origin: window.location.origin, template: '/agents/:name' }) },
+  )
+  const client = _client()
+  const appHook = client.config.before_send
+  client.set_config({ before_send: (event) => {
+    handed.push(JSON.parse(JSON.stringify(event)))
+    return appHook(event)
+  } })
+  // A second identify after a reset, so the `$identify` event and its person bags are handed over too.
+  client.reset()
+  client.identify('a-fedcba9876543210fedcba9876543210')
+  sdk.capture('$pageview', { screen: 'AgentDetail' })
+  sdk.record(true)
+  await vi.waitFor(() => expect(client.sessionRecordingStarted()).toBe(true), WAIT)
+  const button = document.getElementById('b')
+  for (let i = 0; i < 4; i++) button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: 3, clientY: 4 }))
+  document.getElementById('l').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: 5, clientY: 6 }))
+  sdk.capture('chat_sent', { surface: 'agent' })
+  await vi.waitFor(() => {
+    const names = new Set(sentEvents().map((e) => e.event))
+    for (const name of ['$identify', '$pageview', '$autocapture', '$rageclick', 'chat_sent', '$snapshot', '$$heatmap']) expect(names, name).toContain(name)
+  }, WAIT)
+  sent = sentEvents()
+}, 70000)
+
+describe('the real SDK against the `$` allowlist', () => {
+  it('the installed SDK is the exact version package.json pins', () => {
+    // vitest runs from src/frontend (the config's root).
+    const pkg = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8'))
+    const installed = JSON.parse(readFileSync(resolve(process.cwd(), 'node_modules/posthog-js/package.json'), 'utf8')).version
+    expect(pkg.dependencies['posthog-js']).toMatch(/^\d+\.\d+\.\d+$/)
+    expect(installed).toBe(pkg.dependencies['posthog-js'])
+  })
+
+  it('every `$` key the SDK hands to before_send is classified, kept or dropped', () => {
+    const keys = dollarKeys(handed)
+    expect(keys.size).toBeGreaterThan(20)
+    const unclassified = [...keys].filter((k) => !SDK_PROPERTIES.includes(k) && !SDK_DROPPED.includes(k)).sort()
+    expect(unclassified, 'classify each in analyticsEvents.js').toEqual([])
+  })
+
+  it('what was sent carries kept `$` keys only, and every bag of person properties is empty', () => {
+    expect(sent.length).toBeGreaterThan(0)
+    const leaked = [...dollarKeys(sent)].filter((k) => !SDK_PROPERTIES.includes(k)).sort()
+    expect(leaked).toEqual([])
+    for (const e of sent) for (const bag of ['$set', '$set_once']) expect(Object.keys(e[bag] || {}), `${e.event}.${bag}`).toEqual([])
+  })
+
+  it('the four keys that carry a host were handed over and none was sent', () => {
+    const handedKeys = dollarKeys(handed)
+    for (const key of HOST_KEYS) expect(handedKeys, `${key} not seen: the test would prove nothing`).toContain(key)
+    const sentKeys = dollarKeys(sent)
+    for (const key of HOST_KEYS) expect(sentKeys.has(key), key).toBe(false)
+  })
+
+  it('the ticket appears only in the request path: no body, no query, no browser storage', () => {
+    for (const r of requests) {
+      const url = new URL(r.url)
+      expect(url.search.includes(TICKET), r.url).toBe(false)
+      const text = bodyText(r.body)
+      const at = text.indexOf(TICKET)
+      expect(at, `body of ${url.pathname}: ${text.slice(Math.max(0, at - 300), at + 100)}`).toBe(-1)
+    }
+    for (const store of [window.localStorage, window.sessionStorage]) {
+      for (let i = 0; i < store.length; i++) {
+        const key = store.key(i)
+        expect(`${key}=${store.getItem(key)}`.includes(TICKET), key).toBe(false)
+      }
+    }
+    expect(document.cookie.includes(TICKET)).toBe(false)
+  })
+
+  it('every request goes to this origin, through the relay, on `e/` or `s/` only', () => {
+    expect(requests.length).toBeGreaterThan(0)
+    const paths = new Set()
+    for (const r of requests) {
+      const url = new URL(r.url)
+      expect(url.origin).toBe(window.location.origin)
+      expect(url.pathname.startsWith(`${RELAY}/`), url.pathname).toBe(true)
+      paths.add(url.pathname.slice(RELAY.length + 1))
+    }
+    expect([...paths].sort()).toEqual(['e/', 's/'])
+  })
+})
