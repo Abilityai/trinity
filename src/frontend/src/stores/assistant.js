@@ -19,6 +19,7 @@
  */
 import { defineStore } from 'pinia'
 import api from '../api'
+import { track } from '../utils/productAnalytics'
 import { pressWorkflows } from '../utils/assistantWorkflows'
 import { workflowsLabel } from '../utils/assistantCards'
 import { useOnboardingStore } from './onboarding'
@@ -378,6 +379,19 @@ function creditsLine(a, name) {
 function agentUsed(a) {
   const n = a?.agent_messages_used
   return typeof n === 'number' && n > 0 ? ` · your agent used ${n}` : ''
+}
+
+/**
+ * trinity-enterprise#1872: a build the panel read back is `agent_created`
+ * from the assistant, with how many it made (never which). Once per card:
+ * `counted` is kept with the conversation, so the read-back after a reload
+ * does not count a build the page already counted.
+ */
+function countBuilt(entry, outcome) {
+  if (entry.counted || !(outcome?.created > 0)) return false
+  entry.counted = true
+  track('agent_created', { source: 'assistant', created_count: outcome.created })
+  return true
 }
 
 export const useAssistantStore = defineStore('assistant', {
@@ -922,6 +936,11 @@ export const useAssistantStore = defineStore('assistant', {
         })
         reached = true
         heldTry = 0
+        // trinity-enterprise#1872: what the person sent arrived; a note the page sends on its own is not counted.
+        if (shown) {
+          track('assistant_message_sent')
+          track('chat_sent', { surface: 'assistant' })
+        }
 
         return await this._land(data, route, { shown, message, firstSession })
       } catch (error) {
@@ -1609,6 +1628,7 @@ export const useAssistantStore = defineStore('assistant', {
         return
       }
       const outcome = builtBeforeReload(entry.card, made)
+      countBuilt(entry, outcome)
       entry.state = outcome.kind
       entry.reason = outcome.reason
       this.keep()
@@ -1738,7 +1758,7 @@ export const useAssistantStore = defineStore('assistant', {
           return
         }
         entry.reason = 'Continue below.'
-        this.openAccount()
+        this.openAccount(route?.name)
         return
       }
       entry.state = 'running'
@@ -1747,6 +1767,7 @@ export const useAssistantStore = defineStore('assistant', {
         entry.since = Date.now()   // ent#1449: a reload reads it back for as long as the build may run
         this.keep()
         outcome = await this.build(entry.card)
+        if (countBuilt(entry, outcome)) this.keep()   // a reload from here on does not count it again
         // ent#1450: a build installs its agents' avatars after it creates them, and
         // nothing broadcasts an avatar, so the board read on `agent_created` has no
         // faces. Its answer is the moment they are in: the board reads its list again.
@@ -1983,8 +2004,9 @@ export const useAssistantStore = defineStore('assistant', {
      * shows the subscription terms first; one without them answers 404 and the
      * panel signs in by email exactly as before.
      */
-    async openAccount() {
+    async openAccount(from) {
       if (!this.subscribing) return this.closeAccount()   // ent#1663: nothing is asked for
+      track('subscription_page_opened', { from })  // trinity-enterprise#1872: the route name only
       if (this.byCode !== false) {
         this.account = byCodeAccount({ step: 'sub-terms', busy: true })
         try {
@@ -2162,6 +2184,7 @@ export const useAssistantStore = defineStore('assistant', {
 
     /** The subscription started, by either path: open the checkout, or say so and answer what was held. */
     async finishSubscribing(data, route) {
+      track('subscription_started')  // trinity-enterprise#1872: started, by either path
       // The by-code confirm names the address masked or not at all: either would
       // replace the full one this instance holds, so only a plain address is kept.
       const offered = this.offeredPlanName

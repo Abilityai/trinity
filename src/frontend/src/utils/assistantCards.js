@@ -955,9 +955,9 @@ export function builtBeforeReload(card, made) {
   const label = cardLabel(card)
   const missing = card.design.agents.map((a) => a.name).filter((n) => !made.includes(n))
   const on = `It was built before the page reloaded. On this instance: ${made.join(', ')}.`
-  if (!missing.length) return { kind: 'done', reason: on, line: `${outcomeLine('done', label)} ${on}` }
+  if (!missing.length) return { kind: 'done', reason: on, line: `${outcomeLine('done', label)} ${on}`, created: made.length }
   const reason = `${on} Not on this instance: ${missing.join(', ')}.`
-  return { kind: 'unsure', reason, line: outcomeLine('unsure', label, reason) }
+  return { kind: 'unsure', reason, line: outcomeLine('unsure', label, reason), created: made.length }
 }
 
 /** What a finished build is told to the assistant as: what exists now, and what does not. */
@@ -972,8 +972,10 @@ export function buildOutcome(card, report) {
   // trinity-enterprise#1446: how a built system shows on the Grid (titles, avatars,
   // department, lines) and what could not be set, with why. Never a problem of the build.
   const team = made.length && typeof report?.team?.line === 'string' ? ` ${report.team.line.slice(0, 900)}` : ''
-  if (!troubled.length) return { kind: 'done', line: `${outcomeLine('done', label)} Built ${parts.join(', ')}.${team}`, reason: '' }
+  // trinity-enterprise#1872: `created` is how many it made, for the product analytics count.
+  const created = made.length
+  if (!troubled.length) return { kind: 'done', line: `${outcomeLine('done', label)} Built ${parts.join(', ')}.${team}`, reason: '', created }
   const kind = made.length ? 'unsure' : 'refused'
   const reason = made.length ? `Built ${parts.join(', ')}. Not finished: ${problems}.${team}` : problems
-  return { kind, line: outcomeLine(kind, label, reason), reason }
+  return { kind, line: outcomeLine(kind, label, reason), reason, created }
 }

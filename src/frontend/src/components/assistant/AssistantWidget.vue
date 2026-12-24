@@ -561,7 +561,7 @@
               <template v-else-if="!store.subscribed">Ask stays free.</template>
             </template>
           </p>
-          <BaseButton v-if="!store.subscribed && store.subscribing" size="sm" data-testid="assistant-upgrade" @click="store.openAccount()">Subscribe to {{ store.offeredPlanName }}</BaseButton>
+          <BaseButton v-if="!store.subscribed && store.subscribing" size="sm" data-testid="assistant-upgrade" @click="store.openAccount(route?.name)">Subscribe to {{ store.offeredPlanName }}</BaseButton>
         </div>
 
         <!-- Signing in and subscribing -->
@@ -857,6 +857,7 @@ import { describePage } from '../../utils/assistantContext'
 import { starterGroups } from '../../utils/assistantStarters'
 import { CORE_AGENT_ROLES, coreTeamSentence, inFirstSession, isFirstSession, openingGroup, openingWith } from '../../utils/firstSession'
 import { renderMarkdown } from '../../utils/markdown'
+import { track } from '../../utils/productAnalytics'
 
 defineProps({
   // A route may name tabs where the launcher would cover a page control (#3446).
@@ -1139,6 +1140,7 @@ async function open({ quiet = false } = {}) {
   if (!quiet) {
     rememberOpen(true)
     focusInput()
+    track('assistant_opened', { from: route?.name })  // trinity-enterprise#1872: opened by the person
   }
   // What the empty screen offers depends on the agents; reading them is local.
   setup.fetchChecklist(true)
