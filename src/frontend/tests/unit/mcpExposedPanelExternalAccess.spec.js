@@ -81,3 +81,14 @@ describe('ent#1101 exposed panel honours external MCP access', () => {
     expect(offCallout().exists()).toBe(false)
   })
 })
+
+describe('#5227 the key section says whoever holds the key is a visitor', () => {
+  it.each([false, true])('shows the visitor note beside the copy actions (has_key: %s)', async (hasKey) => {
+    await render(connector({ has_key: hasKey, key_prefix: hasKey ? 'trinity_mcp_c' : null }))
+    const note = w.find('[data-testid="connector-key-visitor-note"]')
+    expect(note.exists()).toBe(true)
+    expect(note.text()).toContain('Whoever uses this key is a visitor')
+    expect(note.find('strong').text()).toBe('Channel and public visitors may run commands')
+    expect(note.text()).toContain('It never acts as you. To use your own access, connect as yourself.')
+  })
+})

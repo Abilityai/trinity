@@ -11,8 +11,8 @@ API endpoints for agent chat, voice, streaming, and public chat access.
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/agents/{name}/chat` | POST | Send message (stream-json output); accepts `files` attachments (see below) |
-| `/api/agents/{name}/chat/sessions` | GET | List sessions |
-| `/api/agents/{name}/chat/sessions/{id}` | GET | Session with messages |
+| `/api/agents/{name}/chat/sessions` | GET | List sessions. `?status=connector` lists the conversations held through connector keys you created, which no other list shows |
+| `/api/agents/{name}/chat/sessions/{id}` | GET | Session with messages. Add `?status=connector` to open a connector key's conversations |
 | `/api/agents/{name}/chat/sessions/{id}/close` | POST | Close session |
 | `/api/agents/{name}/chat/history/persistent` | GET | Persistent history |
 | `/api/agents/{name}/chat/history` | GET | The agent's current `/chat` conversation |

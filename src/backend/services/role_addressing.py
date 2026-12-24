@@ -400,12 +400,9 @@ def agent_reach(agent_name: str, email: str) -> Optional[bool]:
 DECIDING_ROLES = ("primary", "approver")
 
 
-def fills_deciding_role(agent_name: str, to_role: Any, email: Optional[str]) -> bool:
-    """Does this person fill, NOW, the deciding role `to_role` names on
-    ``agent_name`` (``primary``, ``approver`` or ``role:<id>``), and can they
-    still reach a decision on it (:func:`agent_reach`)? Only the seat
-    provider's answer counts: no owner default for ``primary``, nobody for
-    ``operator``, ``viewer``, ``project`` or no role. No answer is no; never
+def _fills_deciding_role(agent_name: str, to_role: Any, email: Optional[str]) -> Optional[bool]:
+    """:func:`fills_deciding_role` with "could not check" kept apart: None when
+    the seat provider raised or :func:`agent_reach` could not tell. Never
     raises."""
     from services import assignment_provider
 
@@ -414,17 +411,37 @@ def fills_deciding_role(agent_name: str, to_role: Any, email: Optional[str]) -> 
         return False
     try:
         if to_role in DECIDING_ROLES:
-            people = assignment_provider.resolve_role_people(agent_name, to_role)
+            people = assignment_provider.resolve_role_people(agent_name, to_role, strict=True)
         else:
             role_id = parse_role_id(to_role)
             if role_id is None:
                 return False
-            people = assignment_provider.resolve_role_id_people(agent_name, role_id)
-        return who in (people or []) and agent_reach(agent_name, who) is True
-    except Exception:  # noqa: BLE001 - an authorization: no answer is no
+            people = assignment_provider.resolve_role_id_people(agent_name, role_id, strict=True)
+        return agent_reach(agent_name, who) if who in (people or []) else False
+    except Exception:  # noqa: BLE001 - the caller reads None as no, or says "try again"
         logger.warning("[role_addressing] could not tell who decides %s on %s",
                        to_role, agent_name, exc_info=True)
+        return None
+
+
+def fills_deciding_role(agent_name: str, to_role: Any, email: Optional[str]) -> bool:
+    """Does this person fill, NOW, the deciding role `to_role` names on
+    ``agent_name`` (``primary``, ``approver`` or ``role:<id>``), and can they
+    still reach a decision on it (:func:`agent_reach`)? Only the seat
+    provider's answer counts: no owner default for ``primary``, nobody for
+    ``operator``, ``viewer``, ``project`` or no role. No answer is no; never
+    raises."""
+    return _fills_deciding_role(agent_name, to_role, email) is True
+
+
+def decides_detail(agent_name: str, to_role: Any, email: Optional[str], put_to) -> Optional[bool]:
+    """:func:`decides` with "could not check" kept apart as None, for a door
+    that tells the person to try again instead of "nothing waits for you"
+    (abilityai/trinity-enterprise#1631). Only True decides."""
+    who = (email or "").strip().lower()
+    if "@" not in who or who not in {str(p).strip().lower() for p in (put_to or [])}:
         return False
+    return _fills_deciding_role(agent_name, to_role, who)
 
 
 def decides(agent_name: str, to_role: Any, email: Optional[str], put_to) -> bool:
@@ -435,10 +452,7 @@ def decides(agent_name: str, to_role: Any, email: Optional[str], put_to) -> bool
     answered never decides it), they fill that deciding role now
     (:func:`fills_deciding_role`) and they can still open the agent. Never
     raises."""
-    who = (email or "").strip().lower()
-    if "@" not in who or who not in {str(p).strip().lower() for p in (put_to or [])}:
-        return False
-    return fills_deciding_role(agent_name, to_role, who)
+    return decides_detail(agent_name, to_role, email, put_to) is True
 
 
 def can_open_agent(agent_name: str, email: str) -> bool:

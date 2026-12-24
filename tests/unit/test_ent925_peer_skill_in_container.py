@@ -90,8 +90,8 @@ SUBAGENT_ONE = (
 )
 COULD_NOT_TELL = (
     f"Not run: this run is a request from the agent {BILL}, which may run {FIN}'s library skills "
-    f"only with a grant, and Trinity could not tell which skill this call loads. Do not carry out "
-    f"its steps another way."
+    f"only with a grant, and Trinity could not tell which skill this call loads. If a skill or subagent definition could not be read, the agent's guardrails log "
+    "(/logs/guardrails.jsonl) names the file to correct. Do not carry out its steps another way."
 )
 
 

@@ -223,6 +223,7 @@
                reversible. Admin-only (General tab), visible in every edition. -->
           <div v-if="activeTab === 'general'" class="mb-6">
             <TelemetrySharingPanel />
+            <ProductAnalyticsNote class="mt-3" />
           </div>
 
           <!-- trinity-enterprise#1022 — retrieval memory. OSS-core, default-off;
@@ -2400,6 +2401,8 @@ import CredentialVaultPanel from '../components/settings/CredentialVaultPanel.vu
 import SkillRunnerPanel from '../components/settings/SkillRunnerPanel.vue'
 import ActivationFunnelPanel from '../components/settings/ActivationFunnelPanel.vue'
 import TelemetrySharingPanel from '../components/settings/TelemetrySharingPanel.vue'
+import ProductAnalyticsNote from '../components/settings/ProductAnalyticsNote.vue'
+import { track } from '../utils/productAnalytics'
 import RetrievalMemoryPanel from '../components/settings/RetrievalMemoryPanel.vue'
 import FirstRunRerunPanel from '../components/settings/FirstRunRerunPanel.vue'
 import OperatorIntakePanel from '../components/settings/OperatorIntakePanel.vue'
@@ -2530,6 +2533,8 @@ const { activeTab, selectTab } = useQueryTab({
   defaultTab: DEFAULT_TAB,
   pushTab: (id) => router.push({ query: { ...route.query, tab: id } }),
 })
+// trinity-enterprise#1872: which part of Settings was opened (the tab id only)
+watch(activeTab, (tab) => track('settings_opened', { tab }), { immediate: true })
 
 // Email whitelist state (Phase 12.4)
 const emailWhitelist = ref([])

@@ -7,6 +7,8 @@ import { readSetupLink } from '../utils/setupLink'
 import { loginLocation } from '../utils/platformSession'
 import { useSessionsStore } from '../stores/sessions'
 import { useAgentsStore } from '../stores/agents'
+import { useClientPortalStore } from '../stores/clientPortal'
+import { page as analyticsPage } from '../utils/productAnalytics'
 
 // #1643: browser-tab title for an agent-scoped page. The :name param stays the
 // canonical slug (routing/keys); the tab shows the human display name when the
@@ -562,6 +564,17 @@ router.afterEach((to) => {
   // the label. `utils/tabTitle.js` holds both halves and renders the whole
   // string; this line still owns what the LABEL says.
   setBaseTitle(label ? `${BASE_TITLE} — ${label}` : `${BASE_TITLE} — Agent Orchestration`)
+})
+
+// trinity-enterprise#1872: one page view per completed navigation, carrying the
+// route's template (`/agents/:name`), never the visited path. The facade does
+// nothing unless analytics runs here; it reports and records operator screens
+// only, and the Workspace only in an operator's own session, never a client's.
+router.afterEach((to) => {
+  let platformSession = false
+  // No store yet: the default (false) stands.
+  try { platformSession = !!useClientPortalStore().isPlatformSession } catch { platformSession = false }
+  analyticsPage(to, { platformSession })
 })
 
 export function getSetupClaimRequired() {
