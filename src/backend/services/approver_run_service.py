@@ -927,7 +927,11 @@ def source_label(db, origin) -> str:
         return f"{label} by {creator}" if creator else label
     channel = getattr(origin, "source_channel", None)
     trigger = str(getattr(origin, "triggered_by", "") or "").lower()
-    if not channel and trigger in T.OWNER_CONFIGURED_TRIGGERS:
+    if not channel and trigger in T.OWNER_CONFIGURED_TRIGGERS and not (
+        trigger == "manual"
+        and getattr(origin, "source_user_id", None) is None
+        and getattr(origin, "source_mcp_key_id", None)
+    ):
         return _OWN_RUN_SOURCES.get(trigger, OWN_RUN_LABEL)
     return _VISITOR_SOURCES.get(str(channel or trigger).lower(), "a visitor")
 
