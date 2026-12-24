@@ -19,7 +19,7 @@ Multi-layer health monitoring for the agent fleet with real-time alerts, automat
 
 1. **Docker layer** -- Container status, CPU/memory usage, restart count, OOM detection. CPU is recorded as a percent of the agent's own CPU limit, so 100 means the agent is at its cap however many cores the host has, and the CPU warning and critical thresholds compare against that number.
 2. **Network layer** -- Agent HTTP reachability with latency tracking.
-3. **Business layer** -- Runtime availability, context usage, error rates.
+3. **Business layer** -- Runtime availability, context usage, error rates, and on an OpenCode agent the test turn it runs when its container starts: a test turn that did not complete makes the agent unhealthy, with the reason (see [Agent Runtimes](../agents/agent-runtimes.md#how-failures-are-reported)).
 
 **Heartbeat Liveness:** In addition to the periodic health-check loop, each running agent pushes a lightweight heartbeat to the backend every 5 seconds. See [Agent Heartbeats](#agent-heartbeats) below.
 
