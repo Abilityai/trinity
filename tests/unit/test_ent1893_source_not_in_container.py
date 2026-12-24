@@ -181,3 +181,50 @@ def test_a_task_ends_failed_with_the_sentence(chat_layer, monkeypatch, pin):  # 
     stored = [c for c in mock_db.update_execution_status.call_args_list
               if c.kwargs.get("status") == TaskExecutionStatus.FAILED]
     assert any(f"{msp.REFUSED_TAG} {SENTENCE}" in str(c) for c in stored)
+
+
+# --------------------------------------------------------------------------- #
+# The refusal tells the provider, so it can heal the agent at once
+# --------------------------------------------------------------------------- #
+class _HealingProvider(_Provider):
+    def __init__(self, fail=False):
+        super().__init__()
+        self.told, self.fail = [], fail
+
+    def source_not_in_container(self, agent_name):
+        self.told.append(agent_name)
+        if self.fail:
+            raise RuntimeError("heal could not be scheduled")
+
+
+def test_a_refusal_tells_the_provider_once(monkeypatch):
+    provider = _HealingProvider()
+    msp.register_provider(provider)
+    _container(monkeypatch, STRIPPED)
+    with pytest.raises(InvalidModelError) as e:
+        msp.managed_default_model("agent1", "opencode", None)
+    assert str(e.value) == SENTENCE
+    assert provider.told == ["agent1"]
+
+
+def test_a_container_carrying_the_source_tells_the_provider_nothing(monkeypatch):
+    provider = _HealingProvider()
+    msp.register_provider(provider)
+    _container(monkeypatch, dict(ON_SOURCE))
+    assert msp.managed_default_model("agent1", "opencode", None) == "level-b"
+    assert provider.told == []
+
+
+def test_a_provider_hook_that_raises_keeps_the_owners_sentence(monkeypatch):
+    msp.register_provider(_HealingProvider(fail=True))
+    _container(monkeypatch, STRIPPED)
+    with pytest.raises(InvalidModelError) as e:
+        msp.managed_default_model("agent1", "opencode", None)
+    assert str(e.value) == SENTENCE
+
+
+def test_a_provider_without_the_hook_still_refuses(monkeypatch):
+    _container(monkeypatch, STRIPPED)          # the autouse _Provider has no hook
+    with pytest.raises(InvalidModelError) as e:
+        msp.managed_default_model("agent1", "opencode", None)
+    assert str(e.value) == SENTENCE

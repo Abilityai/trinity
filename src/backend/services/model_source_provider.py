@@ -477,7 +477,22 @@ def _check_container(agent_name: str) -> None:
     if env is not None and env.get(MARKER_ENV) != MARKER_VALUE:
         logger.warning("[model_source_provider] %s is on the source but its container "
                        "does not carry it", agent_name)
+        _tell_provider_source_lost(agent_name)
         raise _source_not_in_container_error()
+
+
+def _tell_provider_source_lost(agent_name: str) -> None:
+    """Tell the provider a turn was refused because the container lost the
+    source, so it can put it back (optional hook). Never raises: the refusal
+    stands whatever the provider does."""
+    hook = getattr(_provider, "source_not_in_container", None) if _provider is not None else None
+    if hook is None:
+        return
+    try:
+        hook(agent_name)
+    except Exception as e:  # noqa: BLE001
+        logger.error("[model_source_provider] source_not_in_container failed for %s: %s",
+                     agent_name, type(e).__name__)
 
 
 def _resolve(agent_name: str, requested: Optional[str], *, stored: bool,
