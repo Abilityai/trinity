@@ -15,8 +15,10 @@
  *   3. `[data-analytics-block]` subtrees, images, canvas, media and frames are
  *      not serialised at all;
  *   4. `before_send` drops anything not in `analyticsEvents.js`, rewrites
- *      every URL, path, referrer and recorded `href` to the route template, and
- *      cuts every clicked element down to its tag and position.
+ *      every URL, path, referrer and recorded `href` to the route template
+ *      under a fixed placeholder origin (the instance's own host never
+ *      leaves), keeps only the listed recording event types, and cuts every
+ *      clicked element down to its tag and position.
  *
  * The pinned SDK sends to two paths only, `e/` (events and heatmaps) and
  * `s/` (recordings), both through the instance's own relay. Its one worker
@@ -30,6 +32,13 @@ export const BLOCK_SELECTOR =
   '[data-analytics-block], img, picture, svg image, canvas, video, audio, iframe, embed, object, input[type=file]'
 export const MASK = '*****'
 const URL_KEY = /(url|pathname|referrer|referring_domain|href)$/i
+/**
+ * What stands for this instance's origin in everything that leaves: a fixed
+ * name under the reserved `.invalid` top-level domain, so `$current_url`, the
+ * heatmap keys and recorded links never name the real host (review 4).
+ */
+export const PLACEHOLDER_ORIGIN = 'https://instance.trinity.invalid'
+const PLACEHOLDER_HOST = new URL(PLACEHOLDER_ORIGIN).host
 
 /** The remote config this chunk gives itself instead of fetching one. */
 export function pinnedRemoteConfig() {
@@ -63,7 +72,8 @@ export function pinnedRemoteConfig() {
 
 /**
  * Rewrite one URL-ish value to what may leave: a same-origin URL becomes the
- * origin plus the route template, a path becomes the template, anything from
+ * placeholder origin plus the route template, a path becomes the template,
+ * this instance's bare host becomes the placeholder host, anything from
  * elsewhere keeps its origin only.
  */
 export function rewriteUrl(value, here) {
@@ -72,10 +82,13 @@ export function rewriteUrl(value, here) {
   if (value.startsWith('/')) return here.template
   try {
     const url = new URL(value)
-    if (url.origin === here.origin) return here.origin + here.template
+    if (url.origin === here.origin) return PLACEHOLDER_ORIGIN + here.template
     return url.origin
   } catch {
     // A bare domain (`$referring_domain`) or something unparseable.
+    let own = ''
+    try { own = new URL(here.origin).host } catch { /* no origin known */ }
+    if (own && value.toLowerCase() === own.toLowerCase()) return PLACEHOLDER_HOST
     return /^[A-Za-z0-9.-]+(:\d+)?$/.test(value) ? value : MASK
   }
 }
@@ -104,17 +117,22 @@ function rewriteHrefs(node, here, depth = 0) {
 }
 
 /**
- * The recorder's own custom events (rrweb type 5) that may stay in a
- * recording. Every other one is dropped: `$posthog_config` and
+ * What a recording may hold, as a list of what is KEPT (review 5): the rrweb
+ * full snapshot (2), incremental snapshots (3), the meta event (4, its href
+ * rewritten below) and, of the recorder's custom events (5), only the tags in
+ * `RECORDING_TAGS`. Everything else is removed: plugin events (6, console and
+ * network plugins), the load markers (0, 1), any type a later recorder adds,
+ * and anything not shaped as an event. `$posthog_config` and
  * `$session_options` carry the SDK's whole config, the relay address with its
  * ticket among it (trinity-enterprise#1872).
  */
+export const RECORDING_TYPES = Object.freeze([2, 3, 4, 5])
 export const RECORDING_TAGS = Object.freeze(['$pageview'])
 const CUSTOM_EVENT = 5
 
 function keepRecorded(item) {
-  if (!item || typeof item !== 'object' || item.type !== CUSTOM_EVENT) return true
-  return RECORDING_TAGS.includes(item.data?.tag)
+  if (!item || typeof item !== 'object' || !RECORDING_TYPES.includes(item.type)) return false
+  return item.type !== CUSTOM_EVENT || RECORDING_TAGS.includes(item.data?.tag)
 }
 
 /** What may leave of one clicked element: its tag and its position, nothing else. */
@@ -203,7 +221,9 @@ export function makeBeforeSend(where) {
         out.properties.$heatmap_data = data
       }
       if (out.event === '$snapshot') {
-        if (Array.isArray(out.properties.$snapshot_data)) out.properties.$snapshot_data = out.properties.$snapshot_data.filter(keepRecorded)
+        // A recording body in any other shape cannot be filtered: drop it.
+        if (!Array.isArray(out.properties.$snapshot_data)) return null
+        out.properties.$snapshot_data = out.properties.$snapshot_data.filter(keepRecorded)
         rewriteHrefs(out.properties.$snapshot_data, here)
       }
       return out
@@ -275,10 +295,7 @@ export function buildConfig({ relay, where }) {
       compress_events: true,
     },
 
-    get_current_url: () => {
-      const here = where.now()
-      return here.origin + here.template
-    },
+    get_current_url: () => PLACEHOLDER_ORIGIN + where.now().template,
     before_send: makeBeforeSend(where),
   }
 }

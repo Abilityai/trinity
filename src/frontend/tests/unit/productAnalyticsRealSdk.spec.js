@@ -29,7 +29,7 @@ const requests = vi.hoisted(() => {
   return seen
 })
 
-import { start, _client, forget } from '../../src/utils/productAnalyticsSdk'
+import { start, _client, forget, PLACEHOLDER_ORIGIN } from '../../src/utils/productAnalyticsSdk'
 import { SDK_PROPERTIES, SDK_DROPPED } from '../../src/utils/analyticsEvents'
 
 // A recognisable fake ticket: `<user>.<expiry>.<64 hex>`.
@@ -47,12 +47,23 @@ function bodyText(body) {
   return text.startsWith('data=') ? decodeURIComponent(text.slice(5)) : text
 }
 
+// A recording's compressed parts are gzip in latin-1 strings: open every one.
+function opened(node, depth = 0) {
+  if (depth > 60) return node
+  if (typeof node === 'string' && node.length > 10 && node.charCodeAt(0) === 0x1f && node.charCodeAt(1) === 0x8b) {
+    try { return opened(JSON.parse(strFromU8(gunzipSync(strToU8(node, true)))), depth + 1) } catch { return node }
+  }
+  if (Array.isArray(node)) return node.map((n) => opened(n, depth + 1))
+  if (node && typeof node === 'object') return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, opened(v, depth + 1)]))
+  return node
+}
+
 function sentEvents() {
   const out = []
   for (const r of requests) {
     let parsed
     try { parsed = JSON.parse(bodyText(r.body)) } catch { continue }
-    for (const e of Array.isArray(parsed) ? parsed : (parsed.batch || [parsed])) if (e && typeof e === 'object') out.push(e)
+    for (const e of Array.isArray(parsed) ? parsed : (parsed.batch || [parsed])) if (e && typeof e === 'object') out.push(opened(e))
   }
   return out
 }
@@ -67,7 +78,9 @@ const handed = []
 let sent = []
 beforeAll(async () => {
   window.history.pushState({}, '', '/agents/x?tab=files')
-  document.body.innerHTML = '<main><button id="b">x</button><a id="l" href="/agents/y">y</a></main>'
+  document.body.innerHTML = '<main><button id="b" title="SECRET_TITLE" aria-label="SECRET_ARIA" alt="SECRET_ALT">x</button>' +
+    '<input id="i" placeholder="SECRET_PLACEHOLDER"><a id="l" href="/agents/y">y</a>' +
+    '<a id="far" href="https://elsewhere.example/p?q=1">z</a></main>'
   document.addEventListener('click', (e) => e.preventDefault())
   const sdk = start(
     { key: 'test_key_1872', person: 'a-0123456789abcdef0123456789abcdef', instance: 'inst-1', relay: { path: RELAY } },
@@ -97,6 +110,46 @@ beforeAll(async () => {
 }, 70000)
 
 describe('the real SDK against the `$` allowlist', () => {
+  it('the instance host leaves nowhere: $current_url, heatmap keys and recorded links carry the placeholder origin', () => {
+    const host = window.location.host
+    const all = JSON.stringify(sent)
+    expect(all.includes(host), `the instance host ${host} was sent`).toBe(false)
+    const urls = sent.map((e) => e.properties?.$current_url).filter(Boolean)
+    expect(urls.length, 'no $current_url sent: the test would prove nothing').toBeGreaterThan(0)
+    for (const u of urls) expect(u).toBe(`${PLACEHOLDER_ORIGIN}/agents/:name`)
+    const heat = sent.filter((e) => e.event === '$$heatmap').flatMap((e) => Object.keys(e.properties?.$heatmap_data || {}))
+    expect(heat.length, 'no heatmap key sent').toBeGreaterThan(0)
+    for (const k of heat) expect(k).toBe(`${PLACEHOLDER_ORIGIN}/agents/:name`)
+    const hrefs = []
+    const walk = (n) => {
+      if (Array.isArray(n)) n.forEach(walk)
+      else if (n && typeof n === 'object') for (const [k, v] of Object.entries(n)) (k === 'href' && typeof v === 'string') ? hrefs.push(v) : walk(v)
+    }
+    walk(sent.filter((e) => e.event === '$snapshot'))
+    expect(hrefs.length, 'no recorded href: the test would prove nothing').toBeGreaterThan(0)
+    for (const h of hrefs.filter((x) => !/^\*+$/.test(x))) expect([`${PLACEHOLDER_ORIGIN}/agents/:name`, '/agents/:name', 'https://elsewhere.example']).toContain(h)
+    expect(hrefs.some((h) => h.startsWith(PLACEHOLDER_ORIGIN)), 'the meta event href was not rewritten').toBe(true)
+  })
+
+  it('attribute masking on the pinned library covers title, aria-label, alt and placeholder', () => {
+    const snaps = JSON.stringify(sent.filter((e) => e.event === '$snapshot'))
+    expect(snaps.includes('"tagName":"button"'), 'the button was not recorded: the test would prove nothing').toBe(true)
+    const all = JSON.stringify(sent)
+    for (const secret of ['SECRET_TITLE', 'SECRET_ARIA', 'SECRET_ALT', 'SECRET_PLACEHOLDER']) expect(all.includes(secret), secret).toBe(false)
+  })
+
+  it('a recording carries only the listed rrweb types: no plugin event, no unlisted custom tag', () => {
+    const types = new Set()
+    for (const e of sent.filter((x) => x.event === '$snapshot')) {
+      for (const item of e.properties.$snapshot_data || []) {
+        types.add(item.type)
+        if (item.type === 5) expect(['$pageview']).toContain(item.data?.tag)
+      }
+    }
+    expect(types.size).toBeGreaterThan(0)
+    for (const t of types) expect([2, 3, 4, 5]).toContain(t)
+  })
+
   it('the installed SDK is the exact version package.json pins', () => {
     // vitest runs from src/frontend (the config's root).
     const pkg = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8'))
