@@ -50,6 +50,8 @@ function browserTimeZone() {
   try { return Intl.DateTimeFormat().resolvedOptions().timeZone || '' } catch { return '' }
 }
 const defaultRead = () => api.get(CONFIG_PATH, { headers: { [TIME_ZONE_HEADER]: browserTimeZone() } })
+export const CONSENT_PATH = `${CONFIG_PATH}/consent`
+const defaultSendConsent = (body) => api.post(CONSENT_PATH, body)
 
 /** Route names the facade never reports or records, whoever is signed in. */
 export const UNMEASURED_ROUTES = Object.freeze(['Setup', 'Login', 'PublicChat', 'shared-canvas', 'TermsAcceptance', 'MobileAdmin'])
@@ -57,6 +59,7 @@ const WORKSPACE_ROUTE = /^Workspace/
 
 const deps = {
   readConfig: defaultRead,
+  sendConsent: defaultSendConsent,
   loadSdk: () => import('./productAnalyticsSdk.js'),
   win: typeof window !== 'undefined' ? window : null,
   setTimer: (fn, ms) => setTimeout(fn, ms),
@@ -67,7 +70,7 @@ const deps = {
 const state = {
   sdk: null,          // the chunk's handle, while running
   config: null,       // the last `on` answer
-  view: { offered: false, on: false },
+  view: { offered: false, on: false, consent: null, notice: null },
   starting: null,     // the in-flight start, so overlapping calls share one read
   timer: null,
   template: '/',      // the current route's template, never its real path
@@ -84,7 +87,7 @@ const state = {
 export function _configure(overrides = {}) {
   Object.assign(deps, overrides)
   stopNow()
-  state.view = { offered: false, on: false }
+  state.view = { offered: false, on: false, consent: null, notice: null }
   state.template = '/'
   state.measured = false
   state.pending = null
@@ -113,9 +116,16 @@ export function renews() {
   return state.view.on
 }
 
-/** What the private module last answered: `{offered, on}`. */
+/**
+ * What the private module last answered: `{offered, on, consent, notice}`.
+ * `consent` and `notice` are the served texts as they came, or null.
+ */
 export function view() {
   return { ...state.view }
+}
+
+function servedPart(value) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : null
 }
 
 function where() {
@@ -128,11 +138,11 @@ function where() {
 function readView(response) {
   const data = response?.data
   const off = String(response?.headers?.[OFF_HEADER] || '').toLowerCase() === 'off'
-  if (off || !data || typeof data !== 'object') return { offered: false, on: false }
+  if (off || !data || typeof data !== 'object') return { offered: false, on: false, consent: null, notice: null }
   const on = data.on === true && typeof data.key === 'string' && !!data.key
     && typeof data.relay?.path === 'string' && data.relay.path.startsWith('/api/')
     && typeof data.person === 'string' && typeof data.instance === 'string'
-  return { offered: data.offered === true, on, data }
+  return { offered: data.offered === true, on, data, consent: servedPart(data.consent), notice: servedPart(data.notice) }
 }
 
 function schedule() {
@@ -157,14 +167,14 @@ export function start() {
     try {
       answer = readView(await (deps.readConfig || defaultRead)())
     } catch {
-      answer = { offered: false, on: false }
+      answer = { offered: false, on: false, consent: null, notice: null }
     }
     if (generation !== state.generation) return false
     if (state.routeName === TERMS_ROUTE) {
       state.heldForTerms = true
       return false
     }
-    state.view = { offered: answer.offered, on: answer.on }
+    state.view = { offered: answer.offered, on: answer.on, consent: answer.consent, notice: answer.notice }
     if (!answer.on) {
       stopNow()
       return false
@@ -188,7 +198,7 @@ export function start() {
     } catch {
       // A chunk that will not load (a stale deploy, a blocker) leaves the page as it was.
       stopNow()
-      state.view = { offered: answer.offered, on: false }
+      state.view = { ...state.view, on: false }
       return false
     }
   })().finally(() => { state.starting = null })
@@ -214,7 +224,7 @@ function forgetHere(key) {
   const keyNow = key || state.config?.key
   const had = !!state.sdk
   stopNow()
-  state.view = { offered: state.view.offered, on: false }
+  state.view = { ...state.view, on: false }
   if (!had || !keyNow) return Promise.resolve()
   return Promise.resolve(deps.loadSdk())
     .then((chunk) => { chunk?.forget?.(keyNow) })
@@ -261,7 +271,26 @@ export function listen() {
 /** Sign-out, or anything else that ends this person's measuring. */
 export function stop() {
   stopNow()
-  state.view = { offered: state.view.offered, on: false }
+  state.view = { ...state.view, on: false }
+}
+
+/**
+ * The person's own choice from the Settings switch, for the version and hash
+ * they were shown. A withdrawal stops this tab and the others before the
+ * request leaves. Then the config is read again, so the page follows what was
+ * recorded. Resolves `{ ok: true }` or `{ ok: false, status, code }`.
+ */
+export async function decide(agreed, { version, sha256 } = {}) {
+  if (!agreed) await withdraw()
+  let failure = null
+  try {
+    await deps.sendConsent({ agreed: !!agreed, version, sha256 })
+  } catch (e) {
+    const status = e?.response?.status || 0
+    failure = { ok: false, status, code: e?.response?.data?.detail?.code || '' }
+  }
+  await start()
+  return failure || { ok: true }
 }
 
 /**

@@ -6,7 +6,8 @@
  * in, stops it on sign-out (whichever path signed them out), and, while
  * analytics is on, reads the config again whenever the tab regains focus. An
  * off answer is not asked again until the next page load or sign-in. The
- * note reads `offered`/`on`.
+ * Settings switch and note read `consent` (the served texts) and call
+ * `decide()`.
  */
 import { defineStore } from 'pinia'
 import { watch } from 'vue'
@@ -17,6 +18,8 @@ export const useProductAnalyticsStore = defineStore('productAnalytics', {
   state: () => ({
     offered: false,
     on: false,
+    consent: null,   // the served consent: required, state, version, sha256, text
+    notice: null,    // the served first sign-in notice, or null
     bound: false,
   }),
 
@@ -31,7 +34,20 @@ export const useProductAnalyticsStore = defineStore('productAnalytics', {
       const seen = analytics.view()
       this.offered = auth.isAuthenticated && seen.offered
       this.on = auth.isAuthenticated && seen.on
+      this.consent = auth.isAuthenticated ? seen.consent || null : null
+      this.notice = auth.isAuthenticated ? seen.notice || null : null
       return this.on
+    },
+
+    /** The Settings switch: record this person's own choice, then follow it. */
+    async decide(agreed) {
+      const result = await analytics.decide(agreed, { version: this.consent?.version, sha256: this.consent?.sha256 })
+      const seen = analytics.view()
+      this.offered = seen.offered
+      this.on = seen.on
+      this.consent = seen.consent || null
+      this.notice = seen.notice || null
+      return result
     },
 
     bind(win = typeof window !== 'undefined' ? window : null) {
