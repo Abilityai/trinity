@@ -302,11 +302,14 @@ async def send_session_message(
     # covers both call sites.
     # Abilityai/lilu#652: runtime-aware — an OpenCode agent takes `provider/model`.
     try:
+        _runtime = get_agent_runtime(name)
         body.model = model_source_provider.validate_dispatch(
-            name, body.model, get_agent_runtime(name),
+            name, body.model, _runtime,
             # trinity-enterprise#1350: only a person at the owner tier may name a dearer level.
             owner_tier=lambda: dependencies.agent_viewer_tier(current_user, name) == dependencies.VIEWER_OWNER,
         )
+        # abilityai/trinity-enterprise#1893: the container still carries the source.
+        await model_source_provider.check_turn(name, _runtime)
     except InvalidModelError as e:
         raise HTTPException(status_code=422, detail=str(e))
 

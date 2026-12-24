@@ -117,6 +117,97 @@ def test_rebuild_from_nothing_without_the_provider_refuses(monkeypatch):
     assert err.value.code == "model_source_not_loaded"
 
 
+def test_a_refused_rebuild_mints_and_retires_no_key(monkeypatch):
+    """Review finding 7: the real `recreate_missing_container` refuses before
+    the old keys are deactivated and a new one minted, so a refused rebuild
+    leaves no unused active key."""
+    from unittest.mock import AsyncMock, MagicMock
+    from _ent1350_harness import fake_db
+
+    _edition(monkeypatch, True)
+    mod = real_lifecycle
+    db = fake_db()
+    db.get_agent_owner.return_value = {"owner_username": "ada"}
+    monkeypatch.setattr(mod, "db", db)
+    monkeypatch.setattr(mod, "validate_base_image", MagicMock())
+    monkeypatch.setattr(mod, "_read_template_yaml_from_volume", AsyncMock(return_value={}))
+    monkeypatch.setattr(mod.agent_runtime_record, "runtime_for_rebuild",
+                        lambda *a, **k: ("opencode", None, False))
+    monkeypatch.setattr(mod, "get_agent_default_resources", lambda: {"cpu": "2", "memory": "4g"})
+    monkeypatch.setattr(mod, "get_agent_full_capabilities", lambda: False)
+    monkeypatch.setattr(mod, "get_next_available_port", lambda: 2299)
+    monkeypatch.setattr(mod, "derive_agent_token", lambda name: f"tok-{name}")
+    monkeypatch.setattr(mod, "_git_token_coverage", AsyncMock(return_value=False))
+    run = AsyncMock()
+    monkeypatch.setattr(mod, "_provision_folders_and_run_agent_container", run)
+    with pytest.raises(msp.ModelSourceUnavailable):
+        asyncio.run(mod.recreate_missing_container("scout"))
+    db.create_agent_mcp_api_key.assert_not_called()
+    db.deactivate_agent_mcp_keys.assert_not_called()
+    run.assert_not_awaited()
+
+
+@pytest.mark.parametrize("runtime,env,subscription,refuses", [
+    ("opencode", {}, None, True),                       # rebuild from nothing
+    ("opencode", opencode_managed_env(), None, True),   # recreate on the source
+    ("claude-code", opencode_managed_env(), None, True),
+    ("claude-code", opencode_managed_env(), "sub-1", False),  # subscription branch
+    ("claude-code", {}, None, False),
+])
+def test_the_pre_mint_check_matches_the_auth_env(monkeypatch, runtime, env, subscription, refuses):
+    """The start path asks this before `heal_agent_mcp_key_env` mints: the same
+    answer `apply_claude_auth_env` gives later, so a refused recreate mints nothing."""
+    from _ent1350_harness import fake_db
+
+    _edition(monkeypatch, True)
+    monkeypatch.setattr(real_lifecycle, "db", fake_db(subscription=subscription))
+    rebuilding = not env
+    if refuses:
+        with pytest.raises(msp.ModelSourceUnavailable):
+            real_lifecycle.require_model_source_loaded("scout", env, runtime, rebuilding=rebuilding)
+        with pytest.raises(msp.ModelSourceUnavailable):
+            real_lifecycle.apply_claude_auth_env("scout", dict(env), runtime,
+                                                 non_claude_drops_api_key=rebuilding)
+    else:
+        real_lifecycle.require_model_source_loaded("scout", env, runtime, rebuilding=rebuilding)
+        real_lifecycle.apply_claude_auth_env("scout", dict(env), runtime,
+                                             non_claude_drops_api_key=rebuilding)
+
+
+def test_the_409_sentence_is_true_for_any_process(monkeypatch):
+    """Review finding 5: a script beside the backend, or the backend itself
+    after its edition failed to load; plain words, no internal names."""
+    _edition(monkeypatch, True)
+    with pytest.raises(msp.ModelSourceUnavailable) as err:
+        msp.require_provider("scout", "opencode", {}, rebuilding=True)
+    text = str(err.value)
+    assert text == msp.NOT_LOADED_SENTENCE
+    assert "standalone script" not in text and "process" not in text
+    assert "restart Trinity's backend" in text and "Restart the agent" in text
+
+
+def test_a_platform_alert_can_be_addressed_to_a_person(monkeypatch):
+    """The checkpoint C alert reaches the owner's Workspace Inbox: `to_email`
+    lands on the row as `addressed_to_email`."""
+    from unittest.mock import MagicMock
+    import services.platform_alerts as pa
+
+    kind = "test_ent1893_addressed"
+    monkeypatch.setitem(pa.KINDS, kind, pa.Kind(
+        name=kind, prefix="test-ent1893-", lifetime=pa.LIFETIME_NET, clears=pa.CLEARS_HOOK))
+    db = MagicMock()
+    db.find_pending_operator_queue_by_subject.return_value = None
+    db.find_person_ended_operator_queue_by_subject.return_value = None
+    db.create_platform_operator_queue_item.return_value = {"outcome": "created", "changed": False}
+    import database
+    monkeypatch.setattr(database, "db", db)
+    pa.observe("scout", kind, "scout", title="t", question="q", to_email="owner@example.com")
+    item = db.create_platform_operator_queue_item.call_args.args[1]
+    assert item["addressed_to_email"] == "owner@example.com"
+    pa.observe("scout", kind, "scout", title="t", question="q")
+    assert "addressed_to_email" not in db.create_platform_operator_queue_item.call_args.args[1]
+
+
 def test_claude_rebuild_off_the_source_is_unchanged(monkeypatch):
     """A Claude Code agent rebuilt with no old env is never refused: the
     included models are offered on OpenCode only."""
@@ -184,38 +275,78 @@ def test_the_refusal_is_the_apps_409(monkeypatch):
 # through the seam.
 # --------------------------------------------------------------------------- #
 
-_AGENT_SERVICE = Path(__file__).resolve().parents[2] / "src" / "backend" / "services" / "agent_service"
+_SERVICES = Path(__file__).resolve().parents[2] / "src" / "backend" / "services"
 _LAUNCHERS = {"_create_agent_container", "_provision_folders_and_run_agent_container"}
-# containers_run callers that start a helper container, never an agent.
+# Launches that start a helper container (or the system agent, which the seam
+# excludes by name), never an agent on the source. Keyed `<module>.<function>`.
 _HELPERS = {
     "_shared_folder_mounts": "transient helper for a shared-folder volume",
     "_public_volume_mount": "transient helper for the public volume",
     "_copy_volume": "transient helper copying a volume on rename",
     "_read_template_yaml_from_volume": "transient helper reading template.yaml",
+    "docker_utils.containers_run": "the wrapper every launch goes through",
+    "docker_utils._run": "the body of that wrapper",
+    "system_agent_service._create_system_agent":
+        "the system agent: the seam never consults the provider for it",
+    "deploy._prepopulate_workspace_from_template":
+        "transient helper container that pre-populates a workspace volume",
 }
 _SEAM = {"apply_claude_auth_env", "_apply_persisted_auth_env", "_create_env_with_model_source"}
+_LAUNCH = "<launch>"  # a direct `<client>.containers.run/create(...)`
 
 
-def _call_graph():
+def _call_names(node):
+    names = set()
+    for c in ast.walk(node):
+        if isinstance(c, ast.Call):
+            f = c.func
+            if isinstance(f, ast.Name):
+                names.add(f.id)
+            elif isinstance(f, ast.Attribute):
+                names.add(f.attr)
+                if f.attr in ("run", "create") and isinstance(f.value, ast.Attribute) \
+                        and f.value.attr == "containers":
+                    names.add(_LAUNCH)
+    return names
+
+
+def _call_graph(root=_SERVICES, *, qualified=False):
     calls = {}
-    for path in _AGENT_SERVICE.rglob("*.py"):
+    for path in root.rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                names = set()
-                for c in ast.walk(node):
-                    if isinstance(c, ast.Call):
-                        f = c.func
-                        names.add(f.id if isinstance(f, ast.Name) else getattr(f, "attr", None))
-                calls.setdefault(node.name, set()).update(names)
+                key = f"{path.stem}.{node.name}" if qualified else node.name
+                calls.setdefault(key, set()).update(_call_names(node))
     return calls
+
+
+def _runners(calls):
+    """Every launch: a call to the containers_run wrapper, or a direct
+    `containers.run/create`. A name in _LAUNCHERS or the agent_service helpers
+    is reported bare (those names are unique), anything else qualified."""
+    out = set()
+    for f, c in calls.items():
+        if "containers_run" in c or _LAUNCH in c:
+            bare = f.split(".", 1)[-1]
+            out.add(bare if bare in _LAUNCHERS or bare in _HELPERS else f)
+    return out
+
+
+def test_the_guard_sees_a_direct_launch_anywhere_under_services(tmp_path):
+    """Review finding 1: a direct `containers.run` outside agent_service counts."""
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "elsewhere.py").write_text(
+        "def sneaky(client, env):\n    return client.containers.run('img', environment=env)\n"
+        "def also(client):\n    client.containers.create('img')\n")
+    assert _runners(_call_graph(tmp_path, qualified=True)) == {"elsewhere.sneaky", "elsewhere.also"}
 
 
 def test_every_agent_container_launch_builds_its_env_through_the_seam():
     calls = _call_graph()
-    runners = {f for f, c in calls.items() if "containers_run" in c}
+    runners = _runners(_call_graph(qualified=True))
     assert runners == _LAUNCHERS | set(_HELPERS), (
-        "a new containers_run caller: route its env through the model source seam, "
-        "or list it as a helper with a reason")
+        "a new agent-container launch under services/: route its env through the "
+        f"model source seam, or list it as a helper with a reason: {sorted(runners - _LAUNCHERS - set(_HELPERS))}")
 
     def ok(fn, seen=frozenset()):
         if calls[fn] & _SEAM:

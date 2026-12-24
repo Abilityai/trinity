@@ -1925,6 +1925,13 @@ class TaskExecutionService:
         # always receives a concrete model string. Avoids the stale "sonnet"
         # hardcode in base-image.
         try:
+            # abilityai/trinity-enterprise#1893: an agent on the source whose
+            # running container lost it is refused before any agent call. One
+            # container read per turn (none when the route already read it),
+            # off the event loop.
+            if model_source_provider.is_managed(agent_name):
+                await model_source_provider.check_turn(
+                    agent_name, _resolve_agent_runtime(agent_name), dispatching=True)
             model, _stamp_default = (
                 (_default_model_for(agent_name), True) if model is None
                 else (_model_for_turn(agent_name, model), False)

@@ -606,6 +606,15 @@ async def start_agent_internal(
             from services import agent_mcp_key_service
             rebaked = await agent_mcp_key_service.rebake_system_agent_key(container)
         elif not mcp_key_match:
+            # abilityai/trinity-enterprise#1893: the recreate below refuses when
+            # the model source is not loaded here; ask first, so a refused
+            # recreate leaves no freshly minted key behind.
+            _env = _container_env_dict(container)
+            require_model_source_loaded(
+                agent_name, _env,
+                _env.get('AGENT_RUNTIME')
+                or ((container.attrs.get("Config") or {}).get("Labels") or {}).get('trinity.agent-runtime')
+                or 'claude-code')
             from services import agent_mcp_key_service
             mcp_env_overrides = await agent_mcp_key_service.heal_agent_mcp_key_env(agent_name)
 
@@ -1975,6 +1984,11 @@ async def recreate_missing_container(agent_name: str):
         # exits on boot. Claude Code does not read this flag, so its metrics still flow.
         env_vars["OTEL_SDK_DISABLED"] = "true"
 
+    # abilityai/trinity-enterprise#1893: the auth env below refuses when the
+    # model source is not loaded here; ask before the old keys are deactivated
+    # and a new one minted, so a refused rebuild changes no key.
+    require_model_source_loaded(agent_name, env_vars, runtime, rebuilding=True)
+
     # Mint a fresh agent-scoped MCP key (the old key's plaintext is unrecoverable
     # — only the hash is stored). Same wiring as create: enables collab +
     # heartbeat. Owner resolved from the ownership row.
@@ -2067,6 +2081,29 @@ async def recreate_missing_container(agent_name: str):
         memory=memory,
         full_capabilities=full_capabilities,
     )
+
+
+def _container_env_dict(container) -> dict:
+    pairs = ((getattr(container, "attrs", None) or {}).get("Config") or {}).get("Env") or []
+    return dict(p.split("=", 1) for p in pairs if "=" in p)
+
+
+def require_model_source_loaded(
+    agent_name: str, env_vars: dict, runtime: Optional[str], *, rebuilding: bool = False,
+) -> None:
+    """Raise now the refusal :func:`apply_claude_auth_env` would raise later for
+    a model source that is not loaded in this process
+    (abilityai/trinity-enterprise#1893), so a caller asks before it mints a key
+    or changes anything. Reads only ``env_vars``; never modifies it."""
+    if model_source_provider.is_registered():
+        return
+    if is_claude_runtime(runtime):
+        if db.get_agent_subscription_id(agent_name) is not None:
+            return  # the subscription branch never consults the source
+        model_source_provider.require_provider(agent_name, runtime, dict(env_vars))
+        return
+    model_source_provider.require_provider(
+        agent_name, runtime, dict(env_vars), rebuilding=rebuilding)
 
 
 def apply_claude_auth_env(

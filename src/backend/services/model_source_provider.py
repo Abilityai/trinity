@@ -12,8 +12,11 @@ runtimes this module has an env path for: Claude Code and OpenCode
 (trinity-enterprise#1350). The provider still decides which of them it offers;
 an env path here only means the seam can carry the runtime.
 
-Protocol (all sync and DB-only: nothing here may touch the network, because
-``agent_env`` runs on the agent start path):
+Protocol (all sync and DB-only: no provider hook may touch the network,
+because ``agent_env`` runs on the agent start path). This module itself reads
+Docker in one place only, :func:`check_turn`: one read of a running
+container's env per turn, for an agent on the source, off the event loop's
+thread (abilityai/trinity-enterprise#1893):
 
     provider.agent_env(agent_name, runtime) -> Optional[dict[str, str]]
         The container env that points this agent's runtime at the source,
@@ -75,6 +78,8 @@ never swallowed. The system agent never consults the provider.
 """
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import importlib.util
 import logging
 import re
@@ -265,6 +270,13 @@ def container_guardrails(agent_name: str, runtime: Optional[str], stored):
 
 
 NOT_LOADED_CODE = "model_source_not_loaded"
+# True whichever program asked: a script run beside the backend, or the
+# backend itself when its startup failed to load the edition.
+NOT_LOADED_SENTENCE = (
+    "This agent was not rebuilt. The program that tried to rebuild it has not "
+    "loaded the agent's model source, and rebuilding without it would cut the "
+    "agent off from its models. Restart the agent from Trinity. If Trinity "
+    "itself shows this message, restart Trinity's backend first.")
 
 
 def _edition_present() -> bool:
@@ -298,8 +310,7 @@ def require_provider(agent_name: str, runtime: Optional[str], env_vars: Dict[str
         logger.error("[model_source_provider] refused a container env for %s: "
                      "no provider registered in this process", agent_name)
         raise ModelSourceUnavailable(
-            "This agent's model source is not loaded in this process. Recreate it "
-            "through the running backend (start or restart), not a standalone script.",
+            NOT_LOADED_SENTENCE,
             code=NOT_LOADED_CODE)
 
 
@@ -469,16 +480,66 @@ def _source_not_in_container_error():
     return _Refusal(SOURCE_NOT_IN_CONTAINER)
 
 
-def _check_container(agent_name: str) -> None:
+def _restart_carries_source(agent_name: str, runtime: Optional[str]) -> bool:
+    """Would a restart build this agent a container on the source? Only then
+    can "Restart the agent" fix a container that lacks it. A runtime the seam
+    has no env path for never carries it; a Claude Code agent with a
+    subscription is built on the subscription (it comes first). Fails closed
+    (False: the turn goes on as before this check existed)."""
+    family = _family(runtime)
+    if family not in _ENV_RUNTIMES:
+        return False
+    if family not in _CLAUDE_RUNTIMES:
+        return True
+    try:
+        from database import db
+
+        return db.get_agent_subscription_id(agent_name) is None
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[model_source_provider] subscription unreadable for %s: %s",
+                       agent_name, type(e).__name__)
+        return False
+
+
+# Injected so tests decide it without a database.
+restart_carries_source: Callable[[str, Optional[str]], bool] = _restart_carries_source
+
+# Agents a route already checked in this request's context, so the run it
+# dispatches (same context) does not read the container again. Consumed by the
+# run's check: a long-lived loop that dispatches many runs never inherits one.
+_turn_checked: contextvars.ContextVar[frozenset] = contextvars.ContextVar(
+    "model_source_turn_checked", default=frozenset())
+
+
+async def check_turn(agent_name: str, runtime: Optional[str], *, dispatching: bool = False) -> None:
     """Refuse a turn of an agent on the source whose running container does
-    not carry the source: its runtime would get a bare level as its model.
-    A container that cannot be read lets the turn go on (today's error)."""
-    env = container_env_reader(agent_name)
+    not carry the source: its runtime would get a bare level as its model
+    (abilityai/trinity-enterprise#1893).
+
+    No read for an agent off the source or one a restart would not put back on
+    it. At most one read per turn: a route's check (``dispatching=False``)
+    marks the agent in its context, and the run it dispatches
+    (``dispatching=True``) takes the mark instead of reading again. The read
+    runs in a worker thread, never on the event loop. A container that cannot
+    be read lets the turn go on (today's error).
+    """
+    if not is_managed(agent_name, runtime):
+        return
+    checked = _turn_checked.get()
+    if agent_name in checked:
+        if dispatching:
+            _turn_checked.set(checked - {agent_name})
+        return
+    if not restart_carries_source(agent_name, runtime):
+        return
+    env = await asyncio.to_thread(container_env_reader, agent_name)
     if env is not None and env.get(MARKER_ENV) != MARKER_VALUE:
         logger.warning("[model_source_provider] %s is on the source but its container "
                        "does not carry it", agent_name)
         _tell_provider_source_lost(agent_name)
         raise _source_not_in_container_error()
+    if not dispatching:
+        _turn_checked.set(checked | {agent_name})
 
 
 def _tell_provider_source_lost(agent_name: str) -> None:
@@ -499,9 +560,9 @@ def _resolve(agent_name: str, requested: Optional[str], *, stored: bool,
              owner_tier: bool = False) -> Optional[str]:
     """The provider's answer for an agent on the source. ``InvalidModelError``
     passes through; any other failure is logged and refused in a sentence: a
-    held key row decides (ruling 5, 2026-12-17), never today's path. A
-    model the provider names is refused when the running container lost the
-    source (abilityai/trinity-enterprise#1893)."""
+    held key row decides (ruling 5, 2026-12-17), never today's path. Reads no
+    container: a turn's container check is :func:`check_turn`, so a settings
+    read of the agent's model never touches Docker."""
     from services.model_catalog import InvalidModelError
 
     try:
@@ -513,8 +574,6 @@ def _resolve(agent_name: str, requested: Optional[str], *, stored: bool,
                        agent_name, type(e).__name__)
         raise InvalidModelError(
             "The model source could not be read for this agent. Try again later.") from None
-    if model is not None:
-        _check_container(agent_name)
     return model
 
 
