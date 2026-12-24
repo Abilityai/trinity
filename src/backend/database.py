@@ -2163,6 +2163,9 @@ class DatabaseManager:
         """#3380 — the /chat thread a turn answers, or None."""
         return self._schedule_ops.get_execution_chat_session_id(execution_id)
 
+    def list_execution_session_ids(self, agent_name: str):
+        return self._schedule_ops.list_execution_session_ids(agent_name)
+
     def resume_session_belongs_to_user(
         self, agent_name: str, claude_session_id: str, user_id: int
     ) -> bool:

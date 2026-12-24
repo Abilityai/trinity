@@ -564,7 +564,14 @@ class SyncHealthService:
         sync_state = payload.get("sync_state") or {}
         last_sync_status = sync_state.get("last_sync_status") or "never"
         last_sync_at = sync_state.get("last_sync_at")
+        # trinity-enterprise#1845: Git's refusal over a file the agent keeps is
+        # stored as the sentence a person reads, for every surface at once.
         last_error_summary = sync_state.get("last_error_summary")
+        last_error_summary = (
+            git_service.explain_kept_file_refusal(last_error_summary) or last_error_summary)
+        last_pull_error = sync_state.get("last_pull_error")
+        last_pull_error = (
+            git_service.explain_kept_file_refusal(last_pull_error) or last_pull_error)
 
         last_commit = (payload.get("last_commit") or {})
         local_head_sha = last_commit.get("sha")
@@ -646,7 +653,7 @@ class SyncHealthService:
             last_pull_at=_pull_text(sync_state.get("last_pull_at"), 64),
             last_pull_status=_pull_status(sync_state.get("last_pull_status")),
             behind_after_pull=_coerce_nonneg_int(sync_state.get("behind_after_pull")),
-            last_pull_error=_pull_text(sync_state.get("last_pull_error"), 500),
+            last_pull_error=_pull_text(last_pull_error, 500),
             last_successful_pull_at=_pull_text(sync_state.get("last_successful_pull_at"), 64),
             consecutive_pull_failures=_coerce_nonneg_int(sync_state.get("consecutive_pull_failures")),
             consecutive_pull_skips=_coerce_nonneg_int(sync_state.get("consecutive_pull_skips")),
@@ -938,6 +945,10 @@ class SyncHealthService:
                 "the `repo` scope), or set a per-agent token that has it. The "
                 "next sync pushes everything that is waiting."
             )
+        elif git_service.is_kept_file_refusal(error):
+            title = "Git sync stopped on a file the agent keeps"
+            question = f"{agent_name}: {git_service.KEPT_FILE_REFUSED}"
+            context["cause"] = "kept_file_changed"
         else:
             title = "Git sync failing"
             question = f"{agent_name}'s git sync has failed {failures} times in a row."

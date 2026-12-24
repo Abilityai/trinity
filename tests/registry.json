@@ -4722,7 +4722,32 @@
         "git",
         "security"
       ],
-      "description": "abilityai/trinity-enterprise#1845: the shipped .gitignore merge and untrack scripts on a real repository. Conversations of Gemini CLI, Codex and Claude Code are not staged and authored files are; committed ones are untracked at a Push and at a start, only where the container's agent server has the guard; every conversation path of the Files policy has an ignore rule; the owner's alert names the history and never advises committing a conversation again."
+      "description": "abilityai/trinity-enterprise#1845: the shipped .gitignore merge and untrack scripts on a real repository. Conversations of Gemini CLI, Codex and Claude Code are not staged and authored files are; committed ones are untracked at a Push and at a start, only where the container's agent server has the guard; every conversation path of the Files policy has an ignore rule, and no rule of the agent's own brings one back, while Claude Code's memory notes can be synced; the owner's alert names the history and never advises committing a conversation again."
+    },
+    {
+      "file": "unit/test_ent1845_frozen_copy.py",
+      "feature": "an older image keeps a committed conversation as it was",
+      "added": "2026-12-24",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "git",
+        "security"
+      ],
+      "description": "abilityai/trinity-enterprise#1845: the shipped start and Push scripts on real repositories, then the real sync operations. On an image without the untracked-file guard a tracked conversation or document is frozen: no new turn is committed, and the live file survives the auto-sync, both pull cycles, Push, every Pull strategy and adopt-main. The image with the guard clears the flag before it untracks. When the repository changes or deletes a frozen file, Push, Pull, the health reading and the alert say one sentence instead of Git's error, and what it advises works. The limit is pinned too: a frozen file with no new content follows the repository, one with a new turn is refused."
+    },
+    {
+      "file": "unit/test_ent1845_conversation_growth.py",
+      "feature": "stored conversations nobody can continue are removed",
+      "added": "2026-12-23",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security"
+      ],
+      "description": "abilityai/trinity-enterprise#1845: the real session sweep with the real image script on a temporary home, on files the pinned Gemini CLI wrote. A Gemini CLI or Codex conversation goes with its tool outputs after 24 idle hours unless a source names it, one test per source; an unreadable source, a missing marker, an older image or a failing script removes nothing; near-leftovers, short-id twins, linked folders and unknown files stay. Both runtimes publish the agent's own conversation."
     },
     {
       "file": "unit/test_2080_harness_contract.py",

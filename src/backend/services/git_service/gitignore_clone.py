@@ -121,20 +121,20 @@ def _build_untrack_personal_files_command(git_dir: str) -> str:
     ``personal_files._GUARD_GATED_UNTRACK_PATTERNS``, and ``ls-files -ci --exclude-standard``
     still asks git whether each file is ignored, so an agent's own negation
     (``!inbox/<folder>/<file>``) keeps a document tracked. Index only — the
-    working tree is untouched. Does nothing in a container whose agent server
-    cannot keep an untracked file through a rebase: there the next auto-sync
-    could delete the live copy (#1845). Reports in the sweep's ``removed`` tags so
+    working tree is untouched. In a container whose agent server cannot keep an
+    untracked file through a rebase, the next auto-sync could delete the live
+    copy, so there the files are frozen instead (``personal_files``, #1845), and
+    where it can, the freeze is lifted first. Reports in the sweep's ``removed`` tags so
     ``gitignore_sweep._parse_gitignore_sweep`` reads it, and only AFTER a
     successful ``git rm`` (the ``&&`` chain), as the Push sweep does.
     """
     q = shlex.quote
-    specs = " ".join(
-        q(personal_files._pathspec(p))
-        for p in personal_files._GUARD_GATED_UNTRACK_PATTERNS
-    )
+    specs = personal_files._specs()
     script = (
         f"cd {q(git_dir)} && "
-        f"{{ {personal_files._untrack_guard_probe(gitignore._SETTINGS_GUARD_PROBE_PATH)} || exit 0; }} && "
+        f"{{ {personal_files._untrack_guard_probe(gitignore._SETTINGS_GUARD_PROBE_PATH)} || "
+        f"{{ {personal_files._freeze_command()}; exit; }}; }} && "
+        f"{personal_files._unfreeze_command()} && "
         f"ignored=$(git ls-files -ci --exclude-standard -- {specs}) && "
         'if [ -n "$ignored" ]; then '
         f"git ls-files -ci -z --exclude-standard -- {specs} | "
