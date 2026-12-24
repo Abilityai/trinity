@@ -375,7 +375,10 @@ _AUTONOMOUS_TRIGGERS = frozenset(
      "skill_gate", "caller_wake", "project_steward",
      # trinity-enterprise#1550: a step of a declared run; the runner reads
      # its end from the execution row, nobody reads its reply.
-     "run_step"}
+     "run_step",
+     # abilityai/trinity-enterprise#1766: a library skill run on the shared
+     # runner for a calling agent, the `agent` shape: an agent reads the reply.
+     "skill_run"}
 )
 
 
