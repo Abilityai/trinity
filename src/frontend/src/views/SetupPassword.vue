@@ -189,6 +189,13 @@
                 <input id="acceptRegistrationTerms" type="checkbox" v-model="termsAccepted" :disabled="loading" required />
                 <label for="acceptRegistrationTerms">I have read and accept the {{ terms.title || 'terms' }}.</label>
               </div>
+              <!-- trinity-enterprise#1872: a separate consent the provider may
+                   offer. Its own unticked box; the served sentence as plain
+                   text; setup completes the same ticked or not. -->
+              <div v-if="consentOffer" class="checkrow" data-testid="separate-consent">
+                <input id="separateConsent" type="checkbox" v-model="consentTicked" :disabled="loading" />
+                <label for="separateConsent">{{ consentOffer.sentence }}</label>
+              </div>
             </div>
 
             <!-- trinity-enterprise#1510: the tick sits under the terms, out of sight on a small screen; say what the button waits for. -->
@@ -361,6 +368,34 @@ async function loadTerms() {
     termsState.value = e?.response?.status === 404 ? 'none' : 'unavailable'
   }
 }
+// trinity-enterprise#1872: an optional separate consent, asked only once the
+// terms are shown, with the browser's time zone. Any fault (404, 5xx,
+// timeout, malformed) is no box; the submit never waits on it.
+const CONSENT_URL = '/api/setup/registration-terms/consent'
+const consentOffer = ref(null)
+const consentTicked = ref(false)
+function browserTimeZone() {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || '' } catch { return '' }
+}
+async function loadConsent() {
+  consentOffer.value = null
+  consentTicked.value = false
+  try {
+    const { data } = await axios.get(CONSENT_URL, { params: { time_zone: browserTimeZone() }, timeout: 5000 })
+    // The version AND hash of the text shown go back with the decision, so
+    // the server records it only for the text this page showed (finding 1).
+    if (data?.show === true && typeof data.version === 'string' && data.version &&
+        typeof data.sentence === 'string' && data.sentence &&
+        typeof data.sha256 === 'string' && /^[0-9a-f]{64}$/.test(data.sha256)) {
+      consentOffer.value = { version: data.version, sha256: data.sha256, sentence: data.sentence }
+    }
+  } catch { /* no box */ }
+}
+watch(termsState, (state, was) => {
+  if (state === 'ready' && was !== 'ready') loadConsent()
+  else if (state !== 'ready') consentOffer.value = null
+})
+
 watch(() => linkMode.value && !linkProblem.value, (open, was) => {
   if (open && !was) loadTerms()
 }, { immediate: true })
@@ -390,6 +425,9 @@ async function handleSubmit() {
       consent_updates: consentUpdates.value && !!emailValue,
       ...(claimRequired.value ? { claim_code: linkMode.value ? link.claim : claimCode.value.trim() } : {}),
       ...(termsState.value === 'ready' ? { registration_terms_version: terms.value.version } : {}),
+      ...(termsState.value === 'ready' && consentOffer.value
+        ? { separate_consent: { version: consentOffer.value.version, sha256: consentOffer.value.sha256, agreed: consentTicked.value === true, time_zone: browserTimeZone() } }
+        : {}),
     })
     try { sessionStorage.removeItem(SETUP_LINK_FLAG) } catch { /* nothing stored */ }
 

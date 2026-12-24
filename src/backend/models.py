@@ -5414,6 +5414,17 @@ class AgentQuotaUpdate(BaseModel):
 # =============================================================================
 
 
+class SetupSeparateConsent(BaseModel):
+    """trinity-enterprise#1872: the decision on a separate consent a provider
+    of registration terms may offer at setup. Sent only when the box was shown."""
+    version: str = Field(..., min_length=1, max_length=100)
+    # The hash of the text the page showed (from the offer). A decision whose
+    # version and hash are not the pair offered at submit is not recorded.
+    sha256: Optional[str] = Field(None, max_length=64)
+    agreed: StrictBool
+    time_zone: Optional[str] = Field(None, max_length=64)
+
+
 class SetAdminPasswordRequest(BaseModel):
     """Request body for creating the admin account at first-time setup.
 
@@ -5438,6 +5449,9 @@ class SetAdminPasswordRequest(BaseModel):
     # accepted on the setup page. Read only when a provider of registration
     # terms is registered and the claim is an emailed link; ignored otherwise.
     registration_terms_version: Optional[str] = Field(None, max_length=100)
+    # trinity-enterprise#1872: the decision on an optional separate consent.
+    # Recorded only on the registration-terms path; never gates setup.
+    separate_consent: Optional[SetupSeparateConsent] = None
     # Optional operator profile — all skippable; setup completes without them.
     company: Optional[str] = Field(None, max_length=200)
     name: Optional[str] = Field(None, max_length=200)
@@ -6996,6 +7010,10 @@ class TermsCurrent(BaseModel):
 
 class TermsAccept(BaseModel):
     version: str = Field(..., max_length=100)
+    # trinity-enterprise#1872: a notice a module showed under the terms
+    # (`{variant, version, sha256}`), passed as sent to its notice hook. Never
+    # validated here: an accept never fails because of it.
+    notice: Optional[Dict[str, Any]] = None
 
 
 class TermsAccepted(BaseModel):

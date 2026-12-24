@@ -25,7 +25,7 @@ const requests = vi.hoisted(() => {
 import { gunzipSync, strFromU8 } from 'fflate'
 import { PostHog } from 'posthog-js/dist/module.full.no-external'
 import {
-  BLOCK_SELECTOR, MASK, buildConfig, makeBeforeSend, pinnedRemoteConfig, rewriteUrl, start, _client,
+  BLOCK_SELECTOR, MASK, PLACEHOLDER_ORIGIN, RECORDING_TYPES, buildConfig, makeBeforeSend, pinnedRemoteConfig, rewriteUrl, start, _client,
 } from '../../src/utils/productAnalyticsSdk'
 
 const here = { origin: 'https://inst.example.org', template: '/agents/:name' }
@@ -79,7 +79,7 @@ describe('the pinned config', () => {
       }
     `)
     expect(typeof before_send).toBe('function')
-    expect(get_current_url()).toBe('https://inst.example.org/agents/:name')
+    expect(get_current_url()).toBe(`${PLACEHOLDER_ORIGIN}/agents/:name`)
   })
 
   it('masks every input and text node, blocks the sensitive subtrees, captures no canvas, network or fonts', () => {
@@ -108,7 +108,7 @@ describe('the pinned config', () => {
 describe('before_send', () => {
   const beforeSend = makeBeforeSend(where)
 
-  it('rewrites every URL, path and referrer to the template; an external referrer keeps its origin only', () => {
+  it('rewrites every kept URL and path to the template; host, referrer and first-touch properties are dropped (ent#1872 allowlist)', () => {
     const out = beforeSend({
       event: '$pageview',
       properties: {
@@ -123,11 +123,35 @@ describe('before_send', () => {
     })
     expect(out.properties).toEqual({
       screen: 'AgentDetail',
-      $current_url: 'https://inst.example.org/agents/:name', $pathname: '/agents/:name', $host: 'inst.example.org',
-      $referrer: 'https://site.example.com', $referring_domain: 'site.example.com',
+      $current_url: `${PLACEHOLDER_ORIGIN}/agents/:name`, $pathname: '/agents/:name',
       $prev_pageview_pathname: '/agents/:name',
     })
-    expect(out.$set_once).toEqual({ $initial_current_url: 'https://inst.example.org/agents/:name', $initial_pathname: '/agents/:name' })
+    expect(out.$set_once).toEqual({})
+  })
+
+  it('a recording keeps no recorder custom event but the page view: the SDK config with the relay address never leaves (ent#1872)', () => {
+    const snap = beforeSend({ event: '$snapshot', properties: { $snapshot_data: [
+      { type: 5, data: { tag: '$posthog_config', payload: { config: { api_host: 'https://inst.example.org/relay/TICKETQ7' } } } },
+      { type: 5, data: { tag: '$session_options', payload: { api_host: 'TICKETQ7' } } },
+      { type: 5, data: { tag: '$pageview', payload: { href: 'https://inst.example.org/agents/acme-secret' } } },
+      { type: 3, data: { source: 0 } },
+    ] } })
+    expect(snap.properties.$snapshot_data.map((d) => d.data.tag || d.type)).toEqual(['$pageview', 3])
+    expect(JSON.stringify(snap)).not.toContain('TICKETQ7')
+  })
+
+  it('a recording keeps only the listed rrweb types: plugin events and any unlisted type are removed (review 5)', () => {
+    expect([...RECORDING_TYPES].sort()).toEqual([2, 3, 4, 5])
+    const snap = beforeSend({ event: '$snapshot', properties: { $snapshot_data: [
+      { type: 0, data: {} }, { type: 1, data: {} },
+      { type: 6, data: { plugin: 'rrweb/console@1', payload: { payload: ['LEAKQ1'] } } },
+      { type: 99, data: { x: 'LEAKQ2' } }, { data: { x: 'LEAKQ3' } }, 'LEAKQ4', null,
+      { type: 2, data: { node: {} } }, { type: 3, data: { source: 0 } }, { type: 4, data: { width: 1 } },
+      { type: 5, data: { tag: '$pageview', payload: {} } },
+    ] } })
+    expect(snap.properties.$snapshot_data.map((d) => d.type)).toEqual([2, 3, 4, 5])
+    expect(JSON.stringify(snap)).not.toMatch(/LEAKQ/)
+    expect(beforeSend({ event: '$snapshot', properties: { $snapshot_data: 'LEAKQ5' } })).toBeNull()
   })
 
   it('rewrites every href inside a recording, at any depth, and the heatmap keys', () => {
@@ -139,7 +163,8 @@ describe('before_send', () => {
     expect(JSON.stringify(snap)).not.toContain('acme-secret')
     const heat = beforeSend({ event: '$$heatmap', properties: { $heatmap_data: {
       'https://inst.example.org/agents/acme-secret': [{ x: 1 }], 'https://inst.example.org/agents/b': [{ x: 2 }] } } })
-    expect(heat.properties.$heatmap_data).toEqual({ 'https://inst.example.org/agents/:name': [{ x: 1 }, { x: 2 }] })
+    expect(heat.properties.$heatmap_data).toEqual({ [`${PLACEHOLDER_ORIGIN}/agents/:name`]: [{ x: 1 }, { x: 2 }] })
+    expect(JSON.stringify(snap)).not.toContain('inst.example.org')
   })
 
   it('keeps tag and position of a chain-only element and drops an unreadable chain', () => {
@@ -157,7 +182,9 @@ describe('before_send', () => {
   })
 
   it('rewriteUrl: a same-origin URL becomes the template, a foreign one its origin, junk the mask', () => {
-    expect(rewriteUrl('https://inst.example.org/x/y?z', here)).toBe('https://inst.example.org/agents/:name')
+    expect(rewriteUrl('https://inst.example.org/x/y?z', here)).toBe(`${PLACEHOLDER_ORIGIN}/agents/:name`)
+    expect(rewriteUrl('inst.example.org', here)).toBe(new URL(PLACEHOLDER_ORIGIN).host)
+    expect(PLACEHOLDER_ORIGIN).toMatch(/^https:\/\/[a-z.-]+\.invalid$/)
     expect(rewriteUrl('https://evil.example.net/p?q=1', here)).toBe('https://evil.example.net')
     expect(rewriteUrl('$direct', here)).toBe('$direct')
     expect(rewriteUrl('not a url at all', here)).toBe(MASK)

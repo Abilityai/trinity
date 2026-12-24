@@ -13102,6 +13102,25 @@
         "privacy"
       ],
       "description": "The public tree names no analytics vendor host and holds no project key: every tracked file is scanned for a host of the vendor and for something shaped like one of its project keys, and the served Content-Security-Policy, the nginx files that render it, the compose files and .env.example do not name the vendor at all. A tree guard whose consumer is CI itself; the patterns are proven to bite on planted examples, and the vendor's name is spelled in pieces so the file passes its own scan."
+    },
+    {
+      "file": "unit/test_ent1872_separate_consent_seam.py",
+      "feature": "trinity-enterprise#1872",
+      "added": "2026-12-24",
+      "categories": [
+        "backend",
+        "setup",
+        "terms"
+      ]
+    },
+    {
+      "file": "unit/test_ent1872_terms_notice_seam.py",
+      "feature": "trinity-enterprise#1872",
+      "added": "2026-12-24",
+      "categories": [
+        "backend",
+        "terms"
+      ]
     }
   ]
 }
