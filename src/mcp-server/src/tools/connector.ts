@@ -167,7 +167,11 @@ const SAY = {
     "If the agent is yours, turn it on in the agent's settings.",
   notRunning: "This agent is not running. Its owner can start it.",
   starting: "This agent is starting. Try again in a minute.",
-  refused: "This agent can't run for you with the access you have. Ask its owner to let it work for you in full.",
+  // An agent that cannot limit a turn takes full access only. On some runtimes no
+  // switch of the owner's changes that, so the owner is not named.
+  refused:
+    "This agent can't run for you. It works only for people with full access to it, and a share alone does not give that. " +
+    "Asking again will not help.",
   notFinished: "The run did not finish. It may have done part of the work, so check before you ask again.",
 } as const;
 

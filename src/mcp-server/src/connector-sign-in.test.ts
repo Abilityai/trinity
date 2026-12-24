@@ -29,7 +29,9 @@ const N5 = 'You can use several agents. Call this tool again with "agent" set to
 const N6 = "There is no agent you can use yet. Ask the person who shared an agent with you to turn on its connector. If the agent is yours, turn it on in the agent's settings.";
 const N7 = "This agent is not running. Its owner can start it.";
 const N7B = "This agent is starting. Try again in a minute.";
-const N8 = "This agent can't run for you with the access you have. Ask its owner to let it work for you in full.";
+const N8 =
+  "This agent can't run for you. It works only for people with full access to it, and a share alone does not give that. " +
+  "Asking again will not help.";
 const N13 = "The run did not finish. It may have done part of the work, so check before you ask again.";
 
 interface Reply { status: number; body: unknown; headers?: Record<string, string> }
