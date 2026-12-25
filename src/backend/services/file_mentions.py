@@ -30,7 +30,6 @@ _PLAIN = re.compile(r"(?<![^\s\uFEFF])@")
 # splits a command's arguments like a shell, which takes one backslash and any
 # quotes away, so these need two backslashes and every at sign counts but the
 # one inside an address (`name@example.com`).
-_COMMAND = re.compile(r"[\s\uFEFF]*/")
 _IN_COMMAND = re.compile(r"(?<![A-Za-z0-9._%+-])@")
 
 
@@ -40,7 +39,7 @@ def without_mentions(text: Any) -> Any:
     unchanged."""
     if not isinstance(text, str) or "@" not in text:
         return text
-    if _COMMAND.match(text):
+    if text.replace("\ufeff", " ").lstrip().startswith("/"):
         return _IN_COMMAND.sub(lambda _m: "\\\\@", text)
     return _PLAIN.sub(lambda _m: "\\@", text)
 
