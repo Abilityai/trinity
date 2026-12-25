@@ -454,6 +454,39 @@ async def test_a_clean_exit_with_no_step_and_no_marker_is_not_loaded(monkeypatch
     assert _health(monkeypatch) == ("not_loaded", "not_loaded")
 
 
+@pytest.mark.parametrize("marker", ["none", "loaded"])
+@pytest.mark.asyncio
+async def test_a_turn_without_its_guard_is_not_loaded_before_a_model_source_refusal(
+    monkeypatch, turn, marker
+):
+    """The marker is read before the model source's refusal: a started turn
+    whose guard did not load ends `guardrails_not_loaded`, with its event and
+    `/health` status, even when the source refused a call in it. With the
+    marker in place the same stream is the source's 400, so the refusal is
+    live here and only the order decides."""
+    runtime, spawns = turn
+    refusal = {"source_status": 403, "source_code": "plan_limit", "message": "Over the plan's limit."}
+    monkeypatch.setattr(
+        opencode_runtime, "model_source_error_refusal",
+        lambda data: refusal if data.get("message") == "refused [plan_limit]" else None,
+    )
+    error = {"type": "error", "sessionID": "ses_1", "error": {
+        "name": "APIError", "data": {"message": "refused [plan_limit]", "statusCode": 403}}}
+    spawns.marker, spawns.returncode = marker, 1
+    spawns.stdout_lines = _step()[:1] + [json.dumps(error)]
+    with pytest.raises(HTTPException) as exc:
+        await runtime.execute_headless("hi", model="anthropic/claude-sonnet-5", execution_id="exec-7")
+    if marker == "none":
+        assert exc.value.status_code == 500
+        assert exc.value.detail["metadata"]["error_code"] == GUARDRAILS_NOT_LOADED
+        assert [e["reason"] for e in _events(spawns.spool)] == ["missing"]
+        assert _health(monkeypatch) == ("not_loaded", "not_loaded")
+    else:
+        assert exc.value.status_code == 400
+        assert exc.value.detail["source_code"] == "plan_limit"
+        assert _events(spawns.spool) == []
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "ending, kwargs, status",
