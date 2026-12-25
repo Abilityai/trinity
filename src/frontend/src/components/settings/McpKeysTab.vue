@@ -18,8 +18,16 @@
         Create API Key
       </button>
       <!-- ent#1912: one quiet secondary action, after the primary so the pane's
-           first control is unchanged; everything it says is inside the dialog. -->
-      <BaseButton variant="secondary" size="sm" data-testid="connect-computer-button" @click="showConnect = true">Connect my computer</BaseButton>
+           first control is unchanged; everything it says is inside the dialog.
+           The secondary primitive, with the box of "Create API Key" beside it
+           (px-4 py-2, text-sm on its 20px line, 1px border) so the two match in
+           height and type size. -->
+      <BaseButton
+        variant="secondary"
+        class="!px-4 !py-2 !text-sm !leading-5 shadow-sm"
+        data-testid="connect-computer-button"
+        @click="showConnect = true"
+      >Connect my computer</BaseButton>
       </div>
     </div>
     <ConnectComputerDialog v-model="showConnect" @closed="fetchApiKeys" />

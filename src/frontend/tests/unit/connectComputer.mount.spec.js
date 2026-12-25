@@ -76,6 +76,23 @@ const q = (id) => document.querySelector(`[data-testid="${id}"]`)
 beforeEach(() => { vi.clearAllMocks() })
 afterEach(() => { vi.useRealTimers(); w?.unmount(); w = null; document.body.innerHTML = '' })
 
+const BUTTON_LABEL = 'Connect my computer'
+// The box a button renders with: an important (`!`) utility beats the plain one
+// for the same property; `text-sm` carries a 20px line unless a leading says
+// otherwise.
+const IMPLIED_LEADING = { 'text-sm': 'leading-5' }
+function box(el) {
+  const cls = el.classes()
+  const pick = (re) => {
+    const imp = cls.find((c) => c.startsWith('!') && re.test(c.slice(1)))
+    return imp ? imp.slice(1) : cls.find((c) => re.test(c))
+  }
+  const size = pick(/^text-(xs|sm|base|lg|\[\d)/)
+  return { px: pick(/^px-/), py: pick(/^py-/), size, leading: pick(/^leading-/) || IMPLIED_LEADING[size], border: cls.includes('border') }
+}
+const norm = (t) => t.replace(/\s+/g, ' ').trim().replace(/Created .*?Last used/, 'Created <date>Last used')
+const PANE_WITHOUT_FEATURE = "MCP API Keys Manage API keys for accessing the Trinity MCP server Create API Key External MCP accessOn — set hereConnect to MCP Server Add this to your .mcp.json configuration: { \"mcpServers\": { \"trinity\": { \"type\": \"http\", \"url\": \"https://trinity.example.com/mcp\", \"headers\": { \"Authorization\": \"Bearer YOUR_API_KEY\" } } } }1 activedefaultActivetrinity_mcp_x...Created <date>Last used never 0 requests Revoke Delete"
+
 describe('ent#1912 the MCP Keys pane gains one quiet button', () => {
   async function renderPane(role) {
     signIn(role)
@@ -89,12 +106,17 @@ describe('ent#1912 the MCP Keys pane gains one quiet button', () => {
     await flushPromises()
   }
 
-  it('keeps the existing controls and adds only the button, secondary and small', async () => {
+  it('keeps the existing controls and adds only the button, secondary and the same size', async () => {
     await renderPane('admin')
     const button = w.find('[data-testid="connect-computer-button"]')
     expect(button.exists()).toBe(true)
     expect(button.text()).toBe('Connect my computer')
     expect(button.classes().join(' ')).not.toContain('bg-action-primary-600')
+    // Same height and type size as "Create API Key" beside it: the same padding,
+    // text size and border width (jsdom has no layout, so the box classes are it).
+    const create = w.findAll('button').find((b) => b.text().includes('Create API Key'))
+    expect(box(button)).toEqual(box(create))
+    expect(box(button)).toEqual({ px: 'px-4', py: 'py-2', size: 'text-sm', leading: 'leading-5', border: true })
     // The existing controls are all still there.
     expect(w.findAll('button').some((b) => b.text().includes('Create API Key'))).toBe(true)
     expect(w.find('button[role="switch"][aria-label*="External MCP access"]').exists()).toBe(true)
@@ -104,12 +126,14 @@ describe('ent#1912 the MCP Keys pane gains one quiet button', () => {
 
   it('says nothing new before the press and asks the server for nothing new', async () => {
     await renderPane('creator')
+    // A text delta, not a denylist: the pane's rendered text with the feature
+    // equals its text without the feature plus exactly the button label, so
+    // any other added word fails here. PANE_WITHOUT_FEATURE is the same pane,
+    // same data, mounted at the commit before ent#1912; the one locale-bound
+    // date is masked on both sides.
     const text = document.body.textContent
-    expect(text.split('Connect my computer').length - 1).toBe(1)
-    for (const s of [words.INTRO, words.WORKSPACE_ONLY, words.PRIVATE_NOTE, words.SHORTCUT_SUMMARY,
-      words.EXPIRED, words.NEW_CODE, "Your computer can't reach"]) {
-      expect(text).not.toContain(s)
-    }
+    expect(text.split(BUTTON_LABEL).length - 1).toBe(1)
+    expect(norm(text.replace(BUTTON_LABEL, ''))).toBe(PANE_WITHOUT_FEATURE)
     expect(q('connect-computer-dialog')).toBeNull()
     expect(apiMock.post).not.toHaveBeenCalled()
   })
