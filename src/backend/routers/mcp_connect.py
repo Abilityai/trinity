@@ -1,7 +1,7 @@
 # mcp: none — grant surface, human-only (Invariant #8 grant-vs-use)
 """Connect my computer (ent#1912): a one-time connect code for a coding agent.
 
-Two routes:
+Three routes:
 
 * ``POST /api/mcp/connect-codes`` — a signed-in person (a JWT session,
   ``require_interactive``, the same gate as ``POST /api/mcp/keys``) asks for a
@@ -11,6 +11,8 @@ Two routes:
   and named after the computer. Scope, owner and count are fixed here and never
   read from the body. Everything that can refuse is checked before the code is
   spent; the person is re-checked (suspension, role, sign-out) after.
+* ``GET /api/mcp/connect/instructions`` — **unauthenticated**, static markdown:
+  the procedure the coding agent follows. It carries no secret.
 
 Neither the code, its full hash, nor the minted key reaches a log line, an
 audit row or an exception text.
@@ -26,7 +28,7 @@ from typing import Any, Optional
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 
 from config import ALGORITHM, SECRET_KEY
 from database import McpApiKeyCreate, db
@@ -239,6 +241,15 @@ async def _refused_after_match(request, reason, status, *, actor=None, code_ref=
         details={"reason": reason, "code_ref": code_ref},
     )
     return _refuse(status, reason, message=message)
+
+
+@router.get("/connect/instructions")
+async def connect_instructions(request: Request):
+    """The connect procedure for a coding agent (ent#1912). Public, no secret."""
+    return PlainTextResponse(
+        connect.instructions_markdown(_instance_url(request)),
+        media_type="text/markdown; charset=utf-8",
+    )
 
 
 @router.post("/connect")

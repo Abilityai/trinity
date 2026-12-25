@@ -282,6 +282,32 @@ class TestExchange:
         assert audit[2]["details"]["source"] == "connect_code"
         assert body["api_key"] not in repr(audit) and code not in repr(audit)
 
+    @pytest.mark.parametrize("override", [None, "https://mcp.example.com/mcp"])
+    def test_mcp_url_is_what_resolve_mcp_url_really_returns(self, client, monkeypatch, override):
+        """CP2 stubbed ``resolve_mcp_url``; this runs the real one, both branches."""
+        from routers.settings import mcp_url as mcp_url_mod
+
+        class _Settings:
+            def get_setting_value(self, key, default=None):
+                return override if key == mcp_url_mod.MCP_URL_SETTING_KEY else default
+
+        monkeypatch.setattr(mcp_url_mod, "db", _Settings())
+        monkeypatch.delenv("MCP_BIND_ADDRESS", raising=False)
+        monkeypatch.setattr(route, "resolve_mcp_url", mcp_url_mod.resolve_mcp_url)
+        code = _issue(client)["code"]
+        resp = _exchange(client, code)
+        assert resp.status_code == 200, resp.text
+        expected = override or "http://testserver:8080/mcp"
+        assert resp.json()["mcp_url"] == expected
+
+        probe = FastAPI()
+
+        @probe.get("/probe")
+        def _probe(request: Request):
+            return {"url": mcp_url_mod.resolve_mcp_url(request)}
+
+        assert TestClient(probe).get("/probe").json()["url"] == resp.json()["mcp_url"]
+
     def test_second_exchange_is_used(self, client, sqlite_db, audit):
         code = _issue(client)["code"]
         assert _exchange(client, code).status_code == 200

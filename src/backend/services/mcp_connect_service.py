@@ -36,6 +36,7 @@ import enum
 import hashlib
 import json
 import logging
+import os
 import re
 import secrets
 from dataclasses import dataclass
@@ -321,3 +322,18 @@ def consume_code(code: str) -> ConsumeResult:
     if kind == "expired":
         return ConsumeResult(ConsumeOutcome.EXPIRED, ref)
     return ConsumeResult(ConsumeOutcome.UNKNOWN, ref)
+
+
+# ---------------------------------------------------------------------------
+# The instructions a coding agent reads (CP3)
+# ---------------------------------------------------------------------------
+
+_INSTRUCTIONS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mcp_connect_instructions.md")
+_INSTANCE_PLACEHOLDER = "{{INSTANCE_URL}}"
+
+
+def instructions_markdown(instance_url: str) -> str:
+    """The connect procedure, static apart from the instance URL. No secret."""
+    with open(_INSTRUCTIONS_PATH, encoding="utf-8") as fh:
+        template = fh.read()
+    return template.replace(_INSTANCE_PLACEHOLDER, instance_url.rstrip("/"))

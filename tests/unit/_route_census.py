@@ -1225,6 +1225,7 @@ OWN_AUTH: Dict[str, Tuple[str, str]] = {
     # credential: issued only to a signed-in session (require_interactive), 100 random bits, hashed,
     # single use, 10 minutes, re-checked against sign-out, suspension and role; scope fixed server-side.
     "routers/mcp_connect.py::exchange_connect_code": ("POST /api/mcp/connect", "unauthenticated by design: the one-time connect code in the body is the credential, issued only to a signed-in session (ent#1912)"),
+    "routers/mcp_connect.py::connect_instructions": ("GET /api/mcp/connect/instructions", "unauthenticated by design: static connect procedure for a coding agent, apart from the instance URL; carries no secret (ent#1912)"),
     "routers/webhooks.py::trigger_webhook": ("POST /api/webhooks/{webhook_token}", "the webhook token in the path is the credential"),
     "routers/paid.py::get_paid_agent_info": ("GET /api/paid/{agent_name}/info", "public paid-agent listing (x402)"),
     "routers/paid.py::paid_chat": ("POST /api/paid/{agent_name}/chat", "x402 payment is the credential"),
