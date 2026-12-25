@@ -153,7 +153,7 @@ The JSON-RPC error code is `-32003` for both. Only `GET` or `HEAD /health` (the 
 | `events.ts` | 4 | Agent event pub/sub |
 | `docs.ts` | 2 | `get_agent_requirements`, `ask_trinity` — agent documentation and grounded Q&A about Trinity |
 | `channels.ts` | 2 | Channel group discovery + proactive group messaging (Telegram and Slack) |
-| `messages.ts` | 1 | `send_message` — proactive message to a person, addressed by role |
+| `messages.ts` | 1 | `send_message` — proactive message to a person, addressed by role; `to: role:<id>` also reaches an agent that holds the role's seat |
 | `voice.ts` | 1 | `send_voice_reply` — speak one reply of the current channel turn as a voice note (see [Voice Replies](../advanced/voice-replies.md)) |
 | `files.ts` | 1 | `share_file` — publish file to a signed download URL |
 | `memory.ts` | 2 | `write_user_memory` — per-user memory blob, isolated server-side; `search_memory` — search the agent's retrieval memory on demand |

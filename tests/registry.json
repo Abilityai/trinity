@@ -1290,6 +1290,18 @@
       "description": "trinity-enterprise#1007 item 1: ask_operator `to: role:<id>` — the sink resolves a canon role on the raising agent's own roster with ent#881 reachability, stores the id lower-cased (a mixed-case retry replays without differs), and refuses every arm by name (role_unavailable / role_unassigned / role_cannot_open_agent; a malformed id is invalid_to naming the form) with the role's label and never a person; the gate's _can_open delegates to role_addressing.can_open_agent and its patch surface still governs _approvers."
     },
     {
+      "file": "unit/test_ent1853_role_delivery.py",
+      "feature": "trinity-enterprise#1853",
+      "added": "2026-12-25",
+      "categories": [
+        "unit",
+        "reports",
+        "proactive-messaging",
+        "role-addressing"
+      ],
+      "description": "trinity-enterprise#1853: a report or a message `to: role:<id>` through the real routers, database and /task dispatch. People seated in the role first; otherwise one one-way run on the agent that holds the seat. One role_unassigned body through the same reads for no holder, no permission and another owner's holder; ephemeral senders and Workspace-only owners reach nobody; only the sender's own key in its own running turn; the run is attributed and rated like a direct call, a public-link visitor's as a shared turn; refusals store nothing; no answer names the holder; repeats, the hourly cap, the data markers and the audit row."
+    },
+    {
       "file": "unit/test_ent1007_mcp_fork_body.py",
       "feature": "trinity-enterprise#1007",
       "added": "2026-10-31",
@@ -11643,6 +11655,94 @@
       "description": "A verified email on a Telegram or WhatsApp DM, a public link or a keyless MCP connection is rated as the matching account. Drives the real doors: the channel router's _handle_message_inner with the real Slack, Telegram and WhatsApp adapters' identity code, the public verify and chat routes over HTTP (sync and async), and the inline MCP auth chat route; the dispatch records the row from the door's keywords and the real turn_actor rates it by id and from the ledger. Owner and admin rate owner on every door; a shared person rates (share, person, uid); a stranger, a share to an address with no account, an unconfirmed public-link code, an anonymous link, and a group (its unlocking message included) stay visitors; a Slack DM with only a profile address stays a visitor for the owner, an admin and a shared person, and one whose sender redeemed an emailed code is rated as that account; a Telegram or WhatsApp chat link matches only while its verified_at is strictly under 30 days old and not before the account's created_at (29 days matched, 31 days, exactly 30 days, missing, unreadable, account created after: visitor, never a refused turn; naive, +00:00 and Z values compared as times; a fresh /login through the real handler renews it), for the owner, an admin and a shared person on each channel, while the public-link and keyless MCP matches carry no such age; a seated person is matched only through register_person_match_provider (strict True, a raise matches nobody); a suspended account is never matched; a failing lookup refuses the turn at each door. The matched row is rated live: share removed, admin demoted, account suspended or deleted mid-turn never become a visitor; the column counts only on door triggers; continuations, child turns, overlap (running_share_people) and the turn-tier answer follow the match. execute_task passes it through and the skill gate freezes and replays it (the row the approved run writes is rated as the account). A matched shared person's child on a sibling agent they cannot open follows the delegation rule; an unreadable account at rating time is a shared person with nobody behind it. A sign-in code redeemed on Telegram or WhatsApp /login or the public-link confirm is charged to the address's web sign-in budget (fakeredis): once spent the right code is refused, from any client IP, and a success clears it. AST scan: only the three doors (plus the pass-through, the replay and the row model) name source_matched_user_id, and no request model accepts it. Both migration tracks (SQLite entry, Alembic 0128)."
     },
     {
+      "file": "unit/test_ent1916_mention_text.py",
+      "feature": "abilityai/trinity-enterprise#1916",
+      "added": "2026-12-25",
+      "categories": [
+        "backend",
+        "security",
+        "unit"
+      ],
+      "description": "File mentions in a message are written as plain text: every character the CLI accepts before an at sign, a slash command's arguments, and the forms that must not change (email addresses, channel mentions, text with no at sign)."
+    },
+    {
+      "file": "unit/test_ent1916_who_may_mention.py",
+      "feature": "abilityai/trinity-enterprise#1916",
+      "added": "2026-12-25",
+      "categories": [
+        "backend",
+        "security",
+        "unit"
+      ],
+      "description": "Which turns may use file mentions, on a real database through the turn-tier answer: an owner-tier person's own conversation and their schedule's own text; every other trigger, a key's call, an unreadable row and an unlisted trigger may not."
+    },
+    {
+      "file": "unit/test_ent1916_push_doors.py",
+      "feature": "abilityai/trinity-enterprise#1916",
+      "added": "2026-12-25",
+      "categories": [
+        "backend",
+        "security",
+        "unit"
+      ],
+      "description": "The body the push sender posts to the agent, for each kind of person; one escape across a connect retry and both re-issues; the caller's payload and the stored message stay the person's own text."
+    },
+    {
+      "file": "unit/test_ent1916_pull_door.py",
+      "feature": "abilityai/trinity-enterprise#1916",
+      "added": "2026-12-25",
+      "categories": [
+        "backend",
+        "security",
+        "unit"
+      ],
+      "description": "The pull claim's payload follows the same rule, also behind a redelivery banner."
+    },
+    {
+      "file": "unit/test_ent1916_no_other_door.py",
+      "feature": "abilityai/trinity-enterprise#1916",
+      "added": "2026-12-25",
+      "categories": [
+        "backend",
+        "security",
+        "unit"
+      ],
+      "description": "No code outside the known senders posts a message to an agent, so the rule cannot be bypassed by a new door (AST walk, pinned counts)."
+    },
+    {
+      "file": "unit/test_ent1916_spawn_switch.py",
+      "feature": "abilityai/trinity-enterprise#1916",
+      "added": "2026-12-25",
+      "categories": [
+        "agent-server",
+        "security",
+        "unit"
+      ],
+      "description": "The real argv of every Claude spawn (chat, isolated, task, cold retries) for each platform answer served over HTTP: file mentions off unless the answer is a true `mentions`."
+    },
+    {
+      "file": "unit/test_ent1916_workspace_lines.py",
+      "feature": "abilityai/trinity-enterprise#1916",
+      "added": "2026-12-25",
+      "categories": [
+        "backend",
+        "security",
+        "unit"
+      ],
+      "description": "In a Workspace chat only the text the person typed may mention a file: the replayed conversation, spoken lines, provider lines, files and the quoted message are plain on resumed and cold turns, and a voice call's wording with them. Drives the real portal_chat."
+    },
+    {
+      "file": "unit/test_ent1916_smoke.py",
+      "feature": "abilityai/trinity-enterprise#1916",
+      "added": "2026-12-25",
+      "categories": [
+        "agent-server",
+        "security",
+        "unit"
+      ],
+      "description": "The verdict of the image build's file-mention smoke: an opened file, a control that opened nothing and a run that proved nothing all fail; its escaped cases are what the backend writes; the Dockerfile step."
+    },
+    {
       "file": "unit/test_ent1494_skill_shell_smoke.py",
       "feature": "abilityai/trinity-enterprise#1494",
       "added": "2026-12-14",
@@ -13106,6 +13206,19 @@
         "database"
       ],
       "description": "abilityai/trinity-enterprise#1844: an agent's key narrowed by the tier rule reads back, by id, a run its own agent dispatched with that same key (row names the agent AND carries the key's id). Through the real /task and fan-out writers in a member's and a delegated turn: detail, log, stream and the fan-out batch open, the batch only for legs carrying both; the lists do not change. Stays closed: another agent's dispatch, a dispatch with no source agent, a row naming the agent with another key or none, a reused agent name, a replaced key and a rename (the stated limits), any read while a shared person's turn runs, and a turn header naming another person's finished turn. Decided before the row; only the by-id readers call it."
+    },
+    {
+      "file": "unit/test_ent1857_agent_handoff_admin_role.py",
+      "feature": "abilityai/trinity-enterprise#1857",
+      "added": "2026-12-25",
+      "categories": [
+        "backend",
+        "unit",
+        "security",
+        "auth",
+        "database"
+      ],
+      "description": "abilityai/trinity-enterprise#1857 on a real database, real keys and the real routes: an admin's role does not travel with their agents. A turn an admin's agent hands to another owner's agent (task with and without X-Source-Agent, second hop, fan-out, loop, A2A) rates a shared person, as another creator's agent does; a person who comes through an admin's agent does too; the next agent of the same owner works for an admin's chain as for anyone's. The called agent's key then reads only that person's runs and no chat history. The key's scope decides, revoked keys included; a deleted or unreadable key counts as an agent's. Unchanged: an admin person by session, user key or sign-in, an agent the admin owns, the system agent, an event delivery, a person's reminder. A linkless wake, a held request's prediction, a room post and a phone call do not give the role back, for a seated admin either. A wake after an event delivery carries nobody. An agent's reply in a room that wakes the next agent does not lend an admin's role, through the real chain of posts, for a Workspace admin and an engine turn too; the admin's own post and Continue do. A scan fails any call that names a person without the key and is not listed with its reason."
     },
     {
       "file": "unit/test_5383_opencode_concurrent_runs.py",
