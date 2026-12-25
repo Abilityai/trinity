@@ -48,6 +48,8 @@ import logging
 import os
 import re
 import tempfile
+import threading
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Iterable, Mapping, Optional
 
@@ -140,8 +142,9 @@ ROUTING_KEYS = frozenset({
 })
 
 # Each runtime's own endpoint names, protected on that runtime only, read from
-# the CLI version the image pins (Claude Code 2.1.322, Codex 0.147.0, Gemini
-# 0.62.0). A Claude agent's `.env` may still carry `OPENAI_BASE_URL` for its own
+# the CLI version the image pinned then (Claude Code 2.1.322, Codex 0.147.0,
+# Gemini 0.62.0). Claude Code is now 2.1.355 (#5403): its binary was not
+# re-read, and the changelog for 2.1.323 to 2.1.355 adds no endpoint name. A Claude agent's `.env` may still carry `OPENAI_BASE_URL` for its own
 # MCP servers and scripts (`${OPENAI_BASE_URL}/v1` is a documented `.mcp.json`
 # shape): Claude Code never reads it, and neither does that Codex.
 RUNTIME_ENDPOINT_KEYS = {
@@ -268,9 +271,114 @@ def is_runtime_protected_key(key: str) -> bool:
 
 
 def refused_env_names(env_file: Path = ENV_FILE) -> list:
-    """The names `.env` sets that `build_execution_env` ignores, sorted. Names
-    only, for a notice the owner can read; never values."""
-    return sorted(key for key in parse_env_file(env_file) if is_protected_key(key))
+    """The names `.env` sets that `build_execution_env` ignores, sorted, each
+    as `display_env_name` shows it. Names only, for a notice the owner can
+    read; never values. At most `REFUSED_FAMILY_NAMES_MAX` names, then one
+    ``(and N more)`` entry."""
+    names = sorted({display_env_name(key) for key in parse_env_file(env_file) if is_protected_key(key)})
+    if len(names) > REFUSED_FAMILY_NAMES_MAX:
+        rest = len(names) - REFUSED_FAMILY_NAMES_MAX
+        names = names[:REFUSED_FAMILY_NAMES_MAX] + [f"(and {rest} more)"]
+    return names
+
+
+# ---------------------------------------------------------------------------
+# What the owner is shown about refused names (trinity-enterprise#1385)
+# ---------------------------------------------------------------------------
+
+# A name `.env` sets is agent-written text. It is shown as written only when it
+# is a plain variable name of at most this length; anything else is shown in a
+# fixed alphabet (`_SAFE_NAME_CHARS`, everything else as `\xNN` / `\uNNNN`),
+# cut at this length and marked with its full length. So a shown name holds no
+# control character, comma, quote or markup, and no space or bracket outside
+# the cut marker (`...[N chars]`); one that was not plain is never a plain name
+# either (it starts with a digit, or holds `.`, `-`, `\` or the cut marker), so
+# it cannot read as another name. Used for the owner's
+# record, the per-turn notice and the log lines below, on every runtime.
+REFUSED_NAME_MAX_LEN = 128
+_PLAIN_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_SAFE_NAME_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-")
+
+# The record keeps every name refused by its exact name (a fixed, short list)
+# and, of the names refused as members of a family (`OPENCODE_*`, `BUN_*`,
+# `GIT_CONFIG_KEY_*`, ...), the first this many.
+# Past that, `refused_names_truncated()` says the list is incomplete, so a flood
+# of family names can neither grow the record nor push an exact name out of it.
+REFUSED_FAMILY_NAMES_MAX = 32
+
+# Shown name -> when a run environment last left it out (ISO-Z). Memory only:
+# the agent can rewrite `.env`, not this process, so removing a line after it
+# was refused does not remove it here. Lost when the agent server restarts.
+_REFUSED_AT_SPAWN: Dict[str, str] = {}
+_REFUSED_FAMILY_COUNT = 0
+_REFUSED_TRUNCATED = False
+_REFUSED_LOCK = threading.Lock()
+
+
+def display_env_name(key: str) -> str:
+    """``key`` as the owner is shown it (see `REFUSED_NAME_MAX_LEN`)."""
+    if len(key) <= REFUSED_NAME_MAX_LEN and _PLAIN_ENV_NAME.fullmatch(key):
+        return key
+    shown = []
+    used = 0
+    for ch in key:
+        if ch in _SAFE_NAME_CHARS:
+            piece = ch
+        else:
+            point = ord(ch)
+            piece = f"\\x{point:02x}" if point < 0x100 else (
+                f"\\u{point:04x}" if point < 0x10000 else f"\\U{point:08x}")
+        if used + len(piece) > REFUSED_NAME_MAX_LEN:
+            return "".join(shown) + f"...[{len(key)} chars]"
+        shown.append(piece)
+        used += len(piece)
+    return "".join(shown)
+
+
+def _reports_refusals() -> bool:
+    """The owner's record of refused names is kept on OpenCode only."""
+    return runtime_family() == "opencode"
+
+
+def _refused_by_exact_name(key: str) -> bool:
+    return (
+        key in PROTECTED_KEYS
+        or is_routing_key(key)
+        or is_opt_out_key(key)
+        or key in RUNTIME_PROTECTED_KEYS.get(runtime_family(), ())
+        or (key in _SOURCE_FENCED_KEYS and model_source_marked())
+    )
+
+
+def _note_refused(key: str) -> None:
+    """Record that a run environment left ``key`` out. Name only."""
+    global _REFUSED_FAMILY_COUNT, _REFUSED_TRUNCATED
+    if not _reports_refusals():
+        return
+    shown = display_env_name(key)
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    with _REFUSED_LOCK:
+        if shown not in _REFUSED_AT_SPAWN and not _refused_by_exact_name(key):
+            if _REFUSED_FAMILY_COUNT >= REFUSED_FAMILY_NAMES_MAX:
+                _REFUSED_TRUNCATED = True
+                return
+            _REFUSED_FAMILY_COUNT += 1
+        _REFUSED_AT_SPAWN[shown] = now
+
+
+def refused_at_spawn() -> Dict[str, str]:
+    """Copy of the record: shown name -> when it was last left out."""
+    with _REFUSED_LOCK:
+        return dict(_REFUSED_AT_SPAWN)
+
+
+def refused_names_truncated() -> Optional[bool]:
+    """Whether the record left out family names past its cap; ``None`` on a
+    runtime that keeps no record."""
+    if not _reports_refusals():
+        return None
+    with _REFUSED_LOCK:
+        return _REFUSED_TRUNCATED
 
 
 def is_routing_key(key: str) -> bool:
@@ -668,32 +776,39 @@ def build_execution_env(
     managed = model_source_managed()
 
     file_env = parse_env_file(env_file)
+    # trinity-enterprise#1385: every branch of this loop that leaves a name out
+    # records it for the owner (`_note_refused`, a no-op off OpenCode; a test
+    # holds each `continue` here to it).
     for key, value in file_env.items():
         if is_source_fenced_key(key) or (
             managed and (key == MODEL_SOURCE_TOKEN_KEY or key in MODEL_SOURCE_UNSET_KEYS)
         ):
+            _note_refused(key)
             logger.warning(
                 "ignoring %s from .env: this agent's model use goes through a "
-                "managed model source, which only the platform sets", key,
+                "managed model source, which only the platform sets", display_env_name(key),
             )
             continue
         if is_routing_key(key):
+            _note_refused(key)
             logger.warning(
                 "ignoring %s from .env: it decides where the runtime sends its "
                 "traffic and credentials, so only the platform or the container "
-                "can set it", key,
+                "can set it", display_env_name(key),
             )
             continue
         if is_opt_out_key(key):
+            _note_refused(key)
             logger.warning(
                 "ignoring %s from .env: it is part of the runtime's vendor-traffic "
-                "opt-out, which the platform holds on", key,
+                "opt-out, which the platform holds on", display_env_name(key),
             )
             continue
         if is_protected_key(key):
+            _note_refused(key)
             logger.warning(
                 "ignoring %s from .env: it controls what the runtime executes "
-                "or loads and is not settable from credentials", key,
+                "or loads and is not settable from credentials", display_env_name(key),
             )
             continue
         env[key] = value
@@ -809,7 +924,7 @@ def auth_override_env_layers(override) -> tuple:
 # prompt tells the model to save there when "the user explicitly asks you to
 # remember something". On a turn that serves someone other than the owner that
 # competes with `write_user_memory` and can land a person's note where every
-# other user's turn reads it. Claude Code (2.1.281 through the pinned 2.1.322) reads this
+# other user's turn reads it. Claude Code (2.1.281 through 2.1.322; the pin is now 2.1.355) reads this
 # variable: truthy (1/true/yes/on) takes the memory system out of the spawn.
 AUTO_MEMORY_OFF_ENV = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 
@@ -909,4 +1024,38 @@ def env_drift_report(env_file: Path = ENV_FILE) -> list:
             "equal": bool(in_file and in_proc and file_env[key] == os.environ[key]),
             "suppressed_for_spawn": key in force_unset,
         })
+    if _reports_refusals():
+        report = _with_refusals(report)
     return report
+
+
+def _with_refusals(report: list) -> list:
+    """trinity-enterprise#1385, OpenCode only: each row's name as
+    `display_env_name` shows it, plus `refused_for_spawn` (the next run
+    environment leaves the name out, or one already did since this server
+    started) and `last_refused_at` (when one last did, else None); then a row
+    for each recorded name `.env` no longer holds."""
+    recorded = refused_at_spawn()
+    out, seen = [], set()
+    for row in report:
+        key = row["key"]
+        shown = display_env_name(key)
+        last = recorded.get(shown)
+        out.append({
+            **row,
+            "key": shown,
+            "refused_for_spawn": bool(last) or (row["in_file"] and is_protected_key(key)),
+            "last_refused_at": last,
+        })
+        seen.add(shown)
+    for shown in sorted(set(recorded) - seen):
+        out.append({
+            "key": shown,
+            "in_file": False,
+            "in_process_env": shown in os.environ,
+            "equal": False,
+            "suppressed_for_spawn": False,
+            "refused_for_spawn": True,
+            "last_refused_at": recorded[shown],
+        })
+    return out

@@ -140,7 +140,7 @@
         <p class="flex items-center gap-1.5 text-xl font-bold leading-tight">
           <!-- Held open for the gliding wordmark above on md+; shown as is on a phone. -->
           <span class="md:invisible" data-testid="assistant-title">Trinity</span>
-          <span v-if="store.subscribed" class="px-1.5 py-0.5 text-[10px] font-bold leading-none rounded bg-white/20">PRO</span>
+          <span v-if="store.subscribed" class="px-1.5 py-0.5 text-[10px] font-bold leading-none rounded bg-white/20 uppercase" data-testid="assistant-plan-badge">{{ store.planName }}</span>
         </p>
         <!-- ent#1697: in credits, the line opens into what they were spent on -->
         <button
@@ -580,15 +580,15 @@
           <p class="font-medium text-gray-900 dark:text-gray-100">{{ limitWords }}</p>
           <p class="text-[12.5px] text-gray-600 dark:text-gray-300">
             <!-- trinity-enterprise#1663: subscribing is offered only when Trinity says so -->
-            <template v-if="trialEnded && store.subscribing">Subscribe to Trinity Pro to keep using the assistant; nothing you built is stopped. Ask stays free either way.</template>
+            <template v-if="trialEnded && store.subscribing">Subscribe to {{ store.offeredPlanName }} to keep using the assistant; nothing you built is stopped. Ask stays free either way.</template>
             <template v-else-if="trialEnded">Nothing you built is stopped. Ask stays free.</template>
             <template v-else>
               <template v-if="resetWords">It comes back {{ resetWords }}. </template>
-              <template v-if="!store.subscribed && store.subscribing">Trinity Pro gives you much more, and bigger teams. Ask stays free either way.</template>
+              <template v-if="!store.subscribed && store.subscribing">{{ store.offeredPlanName }} gives you credits every month. Ask stays free either way.</template>
               <template v-else-if="!store.subscribed">Ask stays free.</template>
             </template>
           </p>
-          <BaseButton v-if="!store.subscribed && store.subscribing" size="sm" data-testid="assistant-upgrade" @click="store.openAccount()">Subscribe to Trinity Pro</BaseButton>
+          <BaseButton v-if="!store.subscribed && store.subscribing" size="sm" data-testid="assistant-upgrade" @click="store.openAccount(route?.name)">Subscribe to {{ store.offeredPlanName }}</BaseButton>
         </div>
 
         <!-- Signing in and subscribing -->
@@ -598,7 +598,7 @@
           data-testid="assistant-account"
         >
           <div class="flex items-center justify-between gap-2">
-            <p class="font-medium text-gray-900 dark:text-gray-100">Subscribe to Trinity Pro</p>
+            <p class="font-medium text-gray-900 dark:text-gray-100">Subscribe to {{ store.offeredPlanName }}</p>
             <BaseButton variant="ghost" size="sm" :disabled="store.account.busy" @click="store.closeAccount()">Cancel</BaseButton>
           </div>
 
@@ -757,7 +757,7 @@
           <div v-else-if="store.account.step === 'subscribe'" class="space-y-3">
             <p class="text-gray-900 dark:text-gray-100">Signed in as <span class="font-medium">{{ store.status.email }}</span>.</p>
             <InlineError v-if="store.account.error" :message="store.account.error" />
-            <BaseButton size="sm" :loading="store.account.busy" loading-label="Starting…" data-testid="assistant-subscribe" @click="store.subscribe(route)">Start Trinity Pro</BaseButton>
+            <BaseButton size="sm" :loading="store.account.busy" loading-label="Starting…" data-testid="assistant-subscribe" @click="store.subscribe(route)">Start {{ store.offeredPlanName }}</BaseButton>
           </div>
 
           <p v-else class="text-gray-900 dark:text-gray-100">
@@ -884,6 +884,7 @@ import { describePage } from '../../utils/assistantContext'
 import { starterGroups } from '../../utils/assistantStarters'
 import { CORE_AGENT_ROLES, coreTeamSentence, inFirstSession, isFirstSession, openingGroup, openingWith } from '../../utils/firstSession'
 import { renderMarkdown } from '../../utils/markdown'
+import { track } from '../../utils/productAnalytics'
 
 defineProps({
   // A route may name tabs where the launcher would cover a page control (#3446).
@@ -1110,7 +1111,9 @@ function elapsed(since) {
 // Which limit was reached, in one sentence (Abilityai/trinity-gateway#37): the trial's days
 // end it for good, so nothing "comes back"; messages name their number and period.
 // ent#1697: a trial counted in credits has no reset, so using them ends it the same way.
-const creditsTrialEnded = computed(() => store.limit?.reached === 'credits' && !store.subscribed && store.limit?.credits && store.limit.credits.resets_at == null)
+// ent#1876: an instance with no plan has used no trial: its credits say `plan_needed`.
+const noPlan = computed(() => store.limit?.credits?.plan_needed === true)
+const creditsTrialEnded = computed(() => store.limit?.reached === 'credits' && !store.subscribed && !noPlan.value && store.limit?.credits && store.limit.credits.resets_at == null)
 const trialEnded = computed(() => store.limit?.reached === 'days' || Boolean(creditsTrialEnded.value))
 const creditsOpen = ref(false)
 // trinity-enterprise#1663: an offer to subscribe kept from before is not shown while subscribing is off.
@@ -1119,6 +1122,7 @@ const limitWords = computed(() => {
   const l = store.limit || {}
   // trinity-enterprise#1645: the instance's own sentence when it sends one; the words below are for an older one.
   if (typeof l.notice === 'string' && l.notice.trim()) return l.notice.trim()
+  if (noPlan.value) return 'This instance has no plan yet.'
   if (creditsTrialEnded.value) return 'Your trial credits are used.'
   if (l.reached === 'credits') return "You've used this period's credits."
   if (trialEnded.value) return l.days_limit ? `Your ${l.days_limit}-day free trial has ended.` : 'Your free trial has ended.'
@@ -1164,6 +1168,7 @@ async function open({ quiet = false } = {}) {
   if (!quiet) {
     rememberOpen(true)
     focusInput()
+    track('assistant_opened', { from: route?.name })  // trinity-enterprise#1872: opened by the person
   }
   // What the empty screen offers depends on the agents; reading them is local.
   setup.fetchChecklist(true)

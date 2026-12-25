@@ -764,6 +764,18 @@ benchmark read using the recorded origin (both deferred from #2571); `main.py`
 adopting `utils/app_version.py` (debt inbox
 `2026-09-03-main-version-resolver-adopt-util`).
 
+### 45.3 Product analytics on a hosted instance (trinity-enterprise#1872)
+
+A hosted instance may load a product analytics provider through the private
+module; a self-installed instance never does, and `DO_NOT_TRACK` keeps it off.
+The OSS side is a loader that stays inert until the private module's config
+read answers `on`: a facade (`utils/productAnalytics.js`), one event registry
+that refuses any unlisted event or property (`utils/analyticsEvents.js`), and a
+lazily imported SDK chunk with every capture option pinned in code and content
+masked before it leaves (`utils/productAnalyticsSdk.js`). Admins see a
+read-only note under Settings → General; there is no switch. Flow:
+[product-analytics.md](../feature-flows/product-analytics.md).
+
 ---
 
 ## Ephemeral "Ghost" Agents (trinity-enterprise#69)
@@ -1796,7 +1808,9 @@ agent owns through (**owned**), or the agent's own name in `supporting_agents`
 seat comes from Trinity's record through `assignment_provider.resolve_seat`, not
 from the template: the seat the agent **holds** itself (that seat only), else
 the seats its assigned people hold — primary first; a shared companion owns the
-union. `x-role` is neither required nor read. An agent with no seat owns nothing
+union. The seat id and the objective's `owner: role:<id>` are compared without
+case, as a role id is everywhere it addresses people (the record keeps the id as
+written; an ask stores it lower-cased). `x-role` is neither required nor read. An agent with no seat owns nothing
 — a `no_seat` finding says so — and can still support. `supporting_agents` is
 read as before but frozen: nothing new is built on agent names in canon.
 

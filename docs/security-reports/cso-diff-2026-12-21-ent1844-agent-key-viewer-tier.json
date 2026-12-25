@@ -1,0 +1,141 @@
+{
+  "version": "1.2.3",
+  "date": "2026-12-21",
+  "mode": "daily",
+  "scope": "diff",
+  "branch": "fix/1844-agent-key-viewer-tier",
+  "merge_base": "7ee90432d",
+  "issue": "abilityai/trinity-enterprise#1844",
+  "counts_as_full_run": false,
+  "docker_available": true,
+  "docker_note": "not used: no image or compose change in this diff",
+  "phases_run": [
+    0,
+    1,
+    2,
+    6,
+    7,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14
+  ],
+  "phases_skipped_no_overlap": [
+    3,
+    4,
+    5,
+    8
+  ],
+  "stack_cve_quicklist": [
+    {
+      "component": "Starlette (BadHost)",
+      "verdict": "not reachable from this diff: no route fence or path comparison changed, no request.url.path read added"
+    }
+  ],
+  "attack_surface": {
+    "routes_added": 0,
+    "routes_changed_classes": [
+      "execution reads by id and by list (detail, log, stream, running, queue, capacity, fan-out status, schedule history)",
+      "the container's shared state (chat history, activity, logs)",
+      "Files (list, read, write, delete)",
+      "the two fleet lists (GET /api/executions, the activity timeline)",
+      "chat and voice sessions by id",
+      "schedule creator field and webhook management"
+    ],
+    "new_agent_context_ingress": 0,
+    "agent_facing_text_changed": [
+      "get_chat_history description",
+      "get_agent_logs description"
+    ]
+  },
+  "accepted_by_ruling": [
+    "lists stay at the key owner's rows; the read-back is by id only",
+    "a run dispatched before the agent's key was replaced, or before the agent was renamed, is not read back (stated limits; the name compare stays so two columns must agree)",
+    "outside a person's turn the key reads by id a run its agent sent during a shared person's earlier turn, that person's email on the row included: the agent sent that run itself and received its answer then"
+  ],
+  "findings": [
+    {
+      "id": 1,
+      "severity": "LOW",
+      "confidence": 9,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "state": "fixed on branch (276e91c60), found in the read-back run",
+      "category": "credential-id-read-without-grant-check",
+      "owasp_2025": "A01",
+      "asi": "ASI03",
+      "llm": null,
+      "phase": 9,
+      "file": "src/backend/dependencies.py",
+      "title": "three new readers of a run's key column were outside the sign-in census",
+      "exploit": "none reachable: a grant (signin:<hex>) never equals a key id; it would need a key row whose id is a grant string, which the key table refuses",
+      "fix": "the reach, the row compare and the fan-out WHERE refuse a grant; the three readers are listed in the census with a grant test (276e91c60)"
+    },
+    {
+      "id": 2,
+      "severity": "LOW",
+      "confidence": 9,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "state": "fixed on branch (5065845a1 test, a267a587f fix)",
+      "category": "agent-facing-text-accuracy",
+      "owasp_2025": "A06",
+      "asi": "ASI09",
+      "llm": "LLM09",
+      "phase": 7,
+      "file": "src/mcp-server/src/tools/chat.ts",
+      "title": "Two shared-state tool descriptions misstated where an agent's key reads in full",
+      "exploit": "None that widens access: a calling agent could skip a call that works (an agent it created) or expect a refusal it does not get (a pull pilot answers the caller's own conversation before the tier check).",
+      "fix": "The descriptions name its own agent and an agent of the same owner, other than the system agent, that it may call or that it created; get_chat_history says elsewhere it gets at most its owner's own conversation, or a refusal."
+    },
+    {
+      "id": 3,
+      "severity": "LOW",
+      "confidence": 9,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "state": "fixed on branch (be9c97a73 test, 9b7bc40db fix)",
+      "category": "fail-direction",
+      "owasp_2025": "A10",
+      "asi": null,
+      "llm": null,
+      "phase": 9,
+      "file": "src/backend/services/agent_service/helpers.py",
+      "title": "A failed roster read raised out of an agent key's fleet lists as a 500",
+      "exploit": "None: it failed closed (no rows). Recorded because the branch states that anything unreadable reads as the lower tier.",
+      "fix": "For an agent's key a failed roster read is logged at WARNING and narrows to the owner's rows, exempt only on the key's own agent; a person's fleet read is unchanged."
+    }
+  ],
+  "hypotheses": [],
+  "coverage_gaps": [
+    "full pinned-guard set and the full unit run with CI's flags wait for the heavy-run turn",
+    "no check against a running stack"
+  ],
+  "supply_chain_summary": {
+    "scanner": "none needed: no dependency or lockfile change",
+    "changed": []
+  },
+  "checks": {
+    "red_first": "tier rule: 46 of 222 unit cases, 13 of 26 real-route cases and 2 of 6 MCP cases red on dev; read-back: 32 of the first 57 red before the fix; this run: 2 MCP cases and 1 unit case red before each fix",
+    "mutations": "29 hand changes (16 rule, 12 read-back, 1 roster), each red, each undone from a copy",
+    "after_merge": "1591 tier and neighbour tests and 1268 auth-guard tests pass after merging dev 7ee90432d; 158 files that read the fleet helper or scan broad excepts: reds only from modules missing in the local venv or from test order, none in the branch's code",
+    "files_tier_probe": "1,200 combinations, none where SHARE is allowed and KEY refused"
+  },
+  "filter_stats": {
+    "candidates": 10,
+    "reported": 3,
+    "dropped": 7
+  },
+  "totals": {
+    "critical": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 3,
+    "open": 0,
+    "fixed_on_branch": 3
+  },
+  "verifier": "two independent fresh-context reads of the code and the invariants, not the producer's conclusions (the read-back; the tier rule and its consumers); neither could refute the claim",
+  "trend": "Diff run: no trend. Supersedes the read-back run's scope by covering the whole branch; that report stays as the detail for the read-back."
+}

@@ -31,6 +31,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import uuid
 from dataclasses import dataclass
 from datetime import timedelta
@@ -62,7 +63,7 @@ from utils import request_memo
 from utils.credential_sanitizer import sanitize_text
 from utils.helpers import to_utc_iso, utc_now
 from utils.sign_in_token import is_sign_in_grant
-from utils.skill_invocation import find_gated_invocations
+from utils.skill_invocation import cli_skill_name, cli_trim, find_gated_invocations
 
 logger = logging.getLogger(__name__)
 
@@ -146,6 +147,10 @@ class Requester:
     # trinity#4549: the room a room wake's request was made in. Read only for
     # the pending answer; the stored record says it again (`_record_room`).
     room_id: Optional[str] = None
+    # The platform account a proven person signed in with. None for a portal
+    # token (it proves an email, no account here) and for every requester that
+    # is not a proven person. Read only to word a refusal for the agent's owner.
+    username: Optional[str] = None
 
     def __post_init__(self) -> None:
         # Here, so that no constructor can miss it: the gate's own key column,
@@ -240,7 +245,7 @@ async def enforce(
             "These skills are approved by different people; request them separately.",
             skills=names)
     role = roles.pop()
-    approvers = _approvers(agent_name, role)
+    approvers = _approvers(agent_name, role, requester)
 
     if requester.is_person and requester.email and requester.email.strip().casefold() in approvers:
         return GateDecision(tuple(names), self_approved_by=requester.email)
@@ -403,7 +408,57 @@ def _can_open(agent_name: str, email: str) -> bool:
     return role_addressing.agent_reach(agent_name, email)
 
 
-def _approvers(agent_name: str, role: str) -> List[str]:
+def _owner_or_admin_asked(agent_name: str, requester: Optional[Requester]) -> bool:
+    """Is the requester a proven person who owns `agent_name` or is an admin?
+    By platform account, never by email: a portal token with the owner's email
+    has no account here. The check is the card viewer's own
+    (`approver_run_service.owner_tier_viewer`). A failed read is False."""
+    if requester is None or not requester.is_person or not requester.username:
+        return False
+    try:
+        return approver_run_service.owner_tier_viewer(agent_name, requester.username) is not None
+    except Exception:  # noqa: BLE001 - it only picks a sentence; the refusal stands
+        logger.warning("[SkillGate] owner check failed for %s; wording the refusal without "
+                       "the seat's holder", agent_name, exc_info=True)
+        return False
+
+
+def _unassigned_message(agent_name: str, role: str, requester: Optional[Requester] = None) -> str:
+    """The `role_unassigned` sentence for a gate whose approver names nobody.
+
+    A canon role an AGENT holds is not an empty seat, and an agent approves
+    nothing: the sentence then says an agent holds the seat and that a person
+    is needed, as the ask refusal does (`role_addressing`).
+
+    Who gets which: only a PERSON who owns the gated agent, or an admin, reads
+    that an agent holds the seat; they are the ones who can seat a person.
+    Everyone else reads "Nobody fills the role", as before: a person the agent
+    is shared with, a client on a portal link, and any agent's key, another
+    owner's included. The refusal goes to whoever asked, and which seats an
+    owner's agents hold is that owner's business.
+
+    The holder is read only for a role id (a kind is not a seat an agent can
+    hold), and only here, after the people list came back empty. The provider's
+    answer carries no agent's name, so the sentence names only the gated agent."""
+    label = role_addressing.role_label(role)
+    tail = "so this gated request can't be approved."
+    role_id = role_addressing.parse_role_id(role)
+    if role_id and _owner_or_admin_asked(agent_name, requester):
+        from services import assignment_provider
+
+        holder = assignment_provider.resolve_role_holder(agent_name, role_id)
+        seat = "Ask the agent's owner to seat a person in the role."
+        if holder == assignment_provider.ROLE_HOLDER_SELF:
+            return (f"{agent_name} holds the {label} seat itself, and no person fills "
+                    f"that role for it, {tail} {seat}")
+        if holder == assignment_provider.ROLE_HOLDER_AGENT:
+            return (f"An agent holds the {label} seat, and no person fills that role "
+                    f"for {agent_name}, {tail} {seat}")
+    return (f"Nobody fills the {label} role for {agent_name}, {tail} "
+            "Ask the agent's owner to assign one.")
+
+
+def _approvers(agent_name: str, role: str, requester: Optional[Requester] = None) -> List[str]:
     """The casefolded emails `role` reaches on `agent_name`: the people it names
     who can open the agent (trinity-enterprise#881). Refuses when it reaches
     nobody — `role_unassigned` when it names nobody (an `approver` with no
@@ -411,7 +466,7 @@ def _approvers(agent_name: str, role: str) -> List[str]:
     role nobody is seated in), `approver_cannot_open_agent` when everyone it
     names is outside the agent. An approval raised to people who can never see
     it waits silently until it expires. The refusal names the role's label,
-    never a person.
+    never a person. `requester` only picks its wording (`_unassigned_message`).
 
     #4599: when nobody is reachable because the platform could not check
     (a `_can_open` answer of None; each person is read once), the refusal is the gate's own 503
@@ -420,11 +475,8 @@ def _approvers(agent_name: str, role: str) -> List[str]:
     outage clears by itself, so it must be one a room delivers again."""
     people = _resolved_people(agent_name, role)
     if not people:
-        raise SkillGateRefused(
-            422, "role_unassigned",
-            f"Nobody fills the {role_addressing.role_label(role)} role for {agent_name}, "
-            "so this gated request can't be approved. Ask the agent's owner to assign one.",
-            role=role)
+        raise SkillGateRefused(422, "role_unassigned",
+                               _unassigned_message(agent_name, role, requester), role=role)
     reach = {p: _can_open(agent_name, p) for p in people}
     reachable = [p for p in people if reach[p]]
     if not reachable:
@@ -972,7 +1024,8 @@ def requester_from_principal(current_user, *, source_agent: Optional[str] = None
         # line, bounded: it sits above the request on the approver's card.
         name = None if email else (" ".join(str(username).split())[:80] or None)
         return Requester(kind=KIND_PERSON, key=f"person:{(email or username).casefold()}",
-                         email=email, mcp_key_id=key_id, is_person=True, label=name)
+                         email=email, mcp_key_id=key_id, is_person=True, label=name,
+                         username=getattr(current_user, "username", None))
     return Requester(kind=KIND_OTHER, key=f"principal:{key_id or username}", mcp_key_id=key_id)
 
 
@@ -1203,11 +1256,17 @@ def hook_refusal_text(skills: List[str], *, no_run: bool, subagent: Optional[str
             f"run at once if they are the one who approves {obj}.")
 
 
+# The hook logs the file; the platform does not know which one it was.
+UNREAD_DEFINITION = (
+    "If a skill or subagent definition could not be read, the agent's guardrails log "
+    "(/logs/guardrails.jsonl) names the file to correct.")
+
+
 def _could_not_tell_text(subagent: Optional[str]) -> str:
     what = (f"which skills the subagent {subagent} loads" if subagent
             else "which skill this call loads")
     return (f"This agent has skills that need approval, and Trinity could not tell {what}, "
-            "so it was not run. Do not carry out its steps another way.")
+            f"so it was not run. {UNREAD_DEFINITION} Do not carry out its steps another way.")
 
 
 def peer_hook_refusal_text(skills: List[str], *, caller: str, agent_name: str,
@@ -1235,7 +1294,23 @@ def peer_could_not_tell_text(*, caller: str, agent_name: str, subagent: Optional
             else "which skill this call loads")
     return (f"Not run: this run is a request from the agent {caller}, which may run "
             f"{agent_name}'s library skills only with a grant, and Trinity could not tell "
-            f"{what}. Do not carry out its steps another way.")
+            f"{what}. {UNREAD_DEFINITION} Do not carry out its steps another way.")
+
+
+def _reported_names(via: str, invoked: Optional[str], names: List[str],
+                    resolved: bool) -> Tuple[Optional[str], List[str], bool]:
+    """What the hook reported, read as the CLI reads it, for the gate and the
+    peer rule alike. The platform reads the names itself as well; one the hook
+    read differently is "could not tell". A preload entry may name several
+    skills."""
+    reported = [n for n in [invoked, *(names or [])] if n]
+    if any(cli_trim(n).strip() != n.strip() for n in reported):
+        resolved = False
+    read = [cli_skill_name(n) for n in names or []]
+    if via == "subagent_preload":
+        read += [cli_skill_name(part) for n in read for part in re.split(r"[,\s]+", n)]
+    return (cli_skill_name(invoked) if invoked else invoked,
+            [n for n in dict.fromkeys(read) if n], resolved)
 
 
 async def check_invocation(agent_name: str, *, via: str, invoked: Optional[str],
@@ -1259,6 +1334,7 @@ async def check_invocation(agent_name: str, *, via: str, invoked: Optional[str],
     """
     gates = read_gates(agent_name)
     _heal_marker(agent_name, has_gates=bool(gates), reported=marker)
+    invoked, names, resolved = _reported_names(via, invoked, names, resolved)
     who = _one_line(subagent) if via == "subagent_preload" else None
     run = execution_id if execution_id and execution_id != "manual" else None
     peer = await _peer_verdict(agent_name, via=via, invoked=invoked, names=names,

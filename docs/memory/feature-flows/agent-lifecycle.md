@@ -420,6 +420,13 @@ async def start_agent_internal(agent_name: str) -> dict:
     if not needs_recreation and not was_already_running:
         needs_recreation = not check_agent_name_env_matches(container, agent_name)
 
+    # trinity-enterprise#1388: an OpenCode container whose OPENROUTER_API_KEY or
+    # OPENCODE_DEFAULT_PROVIDER_BASE_URL differs from the platform settings is
+    # recreated on COLD start only; other runtimes and ephemeral agents never.
+    if not needs_recreation and not was_already_running:
+        if not check_opencode_provider_env_matches(container):
+            needs_recreation = not is_ephemeral
+
     # #1809: image predicate — a rebuilt trinity-agent-base is adopted on the
     # next COLD start. Lazy (the Docker round-trip runs only when no other
     # predicate already fired), gated on `not was_already_running` (a start of

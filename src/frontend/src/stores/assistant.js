@@ -19,6 +19,7 @@
  */
 import { defineStore } from 'pinia'
 import api from '../api'
+import { track } from '../utils/productAnalytics'
 import { pressWorkflows } from '../utils/assistantWorkflows'
 import { workflowsLabel } from '../utils/assistantCards'
 import { useOnboardingStore } from './onboarding'
@@ -449,6 +450,15 @@ function usageWords(a) {
   return ''
 }
 
+/**
+ * trinity-enterprise#1876: the plans an instance can be on, by the name a person reads.
+ * Any other value (no plan, a retired one, one this build does not know) is no plan.
+ */
+const PLAN_NAMES = Object.freeze({ start: 'Start', grow: 'Grow', scale: 'Scale' })
+function planName(plan) {
+  return typeof plan === 'string' && Object.hasOwn(PLAN_NAMES, plan) ? PLAN_NAMES[plan] : ''
+}
+
 /** ent#1697: a whole number of credits, as people write it ("4,200"). */
 function creditCount(n) {
   return Math.max(0, Math.round(Number(n) || 0)).toLocaleString('en-US')
@@ -461,10 +471,10 @@ function creditCount(n) {
  * are used. A trial ended on its days is said by planLine before this. Nothing left: the
  * instance's own notice when it sends one. The cost of the last turn is not shown.
  */
-function creditsLine(a, pro) {
+function creditsLine(a, name) {
   const c = a?.credits
   if (!c || typeof c !== 'object' || typeof c.left !== 'number') return ''
-  const plan = pro ? 'Trinity Pro · ' : ''
+  const plan = name ? `${name} · ` : ''
   const resets = dayOf(c.resets_at)
   const when = resets ? ` · resets ${resets}` : ''
   if (Math.round(c.left) <= 0) {
@@ -473,7 +483,7 @@ function creditsLine(a, pro) {
   }
   const left = creditCount(c.left)
   const noun = Math.round(c.left) === 1 ? 'credit' : 'credits'
-  if (!pro && c.resets_at == null) {
+  if (!name && c.resets_at == null) {
     const until = dayOf(a.trial_ends_at)
     if (until) return `${left} trial ${noun} left · until ${until}`
     if (typeof a.days_left === 'number') return `${left} trial ${noun} left · ${a.days_left} ${a.days_left === 1 ? 'day' : 'days'} left`
@@ -486,6 +496,19 @@ function creditsLine(a, pro) {
 function agentUsed(a) {
   const n = a?.agent_messages_used
   return typeof n === 'number' && n > 0 ? ` · your agent used ${n}` : ''
+}
+
+/**
+ * trinity-enterprise#1872: a build the panel read back is `agent_created`
+ * from the assistant, with how many it made (never which). Once per card:
+ * `counted` is kept with the conversation, so the read-back after a reload
+ * does not count a build the page already counted.
+ */
+function countBuilt(entry, outcome) {
+  if (entry.counted || !(outcome?.created > 0)) return false
+  entry.counted = true
+  track('agent_created', { source: 'assistant', created_count: outcome.created })
+  return true
 }
 
 export const useAssistantStore = defineStore('assistant', {
@@ -538,11 +561,19 @@ export const useAssistantStore = defineStore('assistant', {
     available: (state) => !state.absent && Boolean(state.status?.available),
     /** ent#1320: `{ reason, message }` when the instance has the assistant off; else null. */
     off: (state) => offOf(state),
-    subscribed: (state) => state.status?.plan === 'pro',
-    // trinity-enterprise#1663: subscribing to Pro is offered only when Trinity says so
+    // trinity-enterprise#1876: on Start, Grow or Scale; anything else is no plan.
+    subscribed: (state) => Boolean(planName(state.status?.plan)),
+    /** The plan's name ("Start", "Grow", "Scale"), or '' when the instance is on none. */
+    planName: (state) => planName(state.status?.plan),
+    /** ent#1876: the plan the status offers to subscribe to (`start` / `grow` / `scale`), or '' when it names none. */
+    offeredPlan: (state) => (planName(state.status?.plan_offered) ? state.status.plan_offered : ''),
+    offeredPlanName: (state) => planName(state.status?.plan_offered),
+    // trinity-enterprise#1663: subscribing is offered only when Trinity says so
     // plainly. Off (prod, until legal clears the subscription terms), unknown or an
     // older module: no Subscribe button, no terms screen, no request is sent.
-    subscribing: (state) => state.status?.subscribing === true,
+    // ent#1876: and only to a plan the status names; with none named nothing is offered
+    // (there is no plan picker here).
+    subscribing: (state) => state.status?.subscribing === true && Boolean(planName(state.status?.plan_offered)),
     // False only when the account is known and the terms it accepted are not the
     // current version. No current version to compare with: let Trinity decide.
     termsCurrent: (state) => {
@@ -579,15 +610,21 @@ export const useAssistantStore = defineStore('assistant', {
       if (!s?.contacted) return 'Ask it anything about this instance'
       if (s.reachable === false) return "Can't reach Trinity right now"
       const a = s.allowance
-      const pro = s.plan === 'pro'
+      // ent#1876: an instance with no plan: the notice the status sends, as it came.
+      if (a?.credits?.plan_needed === true) {
+        const notice = typeof a.notice === 'string' ? a.notice.trim() : ''
+        return notice || 'No plan yet'
+      }
+      const name = planName(s.plan)
       // The trial's other limit is its days (Abilityai/trinity-gateway#37); absent on an older gateway.
       // trinity-enterprise#1661: the date the trial ends, read live from the gateway; absent on an older one.
       const until = dayOf(a?.trial_ends_at)
       // ent#1697: ended on its days whatever its credits say, so this comes before the credits line.
-      if (!pro && a?.reached === 'days') return until ? `Free trial ended on ${until}` : 'Free trial ended'
-      const credits = creditsLine(a, pro)
+      if (!name && a?.reached === 'days') return until ? `Free trial ended on ${until}` : 'Free trial ended'
+      const credits = creditsLine(a, name)
       if (credits) return credits
-      if (pro) return 'Trinity Pro'
+      // ent#1876: on a plan without credits in the allowance, the plan's name; never "Free".
+      if (name) return name
       if (!a) return 'Free'
       const days = typeof a.days_left === 'number'
         ? ` · ${a.days_left} ${a.days_left === 1 ? 'day' : 'days'} left${until ? `, until ${until}` : ''}` : ''
@@ -1048,6 +1085,11 @@ export const useAssistantStore = defineStore('assistant', {
         reached = true
         heldTry = 0
         if (record) this.pressSettled(record.id)
+        // trinity-enterprise#1872: what the person sent arrived; a note the page sends on its own is not counted.
+        if (shown) {
+          track('assistant_message_sent')
+          track('chat_sent', { surface: 'assistant' })
+        }
 
         return await this._land(data, route, { shown, message, firstSession })
       } catch (error) {
@@ -1784,6 +1826,7 @@ export const useAssistantStore = defineStore('assistant', {
         return
       }
       const outcome = builtBeforeReload(entry.card, made)
+      countBuilt(entry, outcome)
       entry.state = outcome.kind
       entry.reason = outcome.reason
       this.keep()
@@ -2166,7 +2209,7 @@ export const useAssistantStore = defineStore('assistant', {
           return
         }
         entry.reason = 'Continue below.'
-        this.openAccount()
+        this.openAccount(route?.name)
         return
       }
       entry.state = 'running'
@@ -2191,6 +2234,7 @@ export const useAssistantStore = defineStore('assistant', {
           this.keep()
           return this.followBuild(messageId, cardId, route)
         }
+        if (countBuilt(entry, outcome)) this.keep()   // a reload from here on does not count it again
         // ent#1450: a build installs its agents' avatars after it creates them, and
         // nothing broadcasts an avatar, so the board read on `agent_created` has no
         // faces. Its answer is the moment they are in: the board reads its list again.
@@ -2469,8 +2513,9 @@ export const useAssistantStore = defineStore('assistant', {
      * shows the subscription terms first; one without them answers 404 and the
      * panel signs in by email exactly as before.
      */
-    async openAccount() {
+    async openAccount(from) {
       if (!this.subscribing) return this.closeAccount()   // ent#1663: nothing is asked for
+      track('subscription_page_opened', { from })  // trinity-enterprise#1872: the route name only
       if (this.byCode !== false) {
         this.account = byCodeAccount({ step: 'sub-terms', busy: true })
         try {
@@ -2547,6 +2592,7 @@ export const useAssistantStore = defineStore('assistant', {
       try {
         ({ data } = await api.post(`${BASE}/subscription/confirm`, {
           code: digits, accept: this.account.ticked === true, version: this.account.subTerms?.version || '',
+          plan: this.offeredPlan,
         }))
       } catch (error) {
         if (detail(error)?.code === 'terms_changed') await this.reloadSubscriptionTerms(BY_CODE_REFUSALS.terms_changed)
@@ -2631,7 +2677,8 @@ export const useAssistantStore = defineStore('assistant', {
       this.account.busy = true
       this.account.error = ''
       try {
-        const { data } = await api.post(`${BASE}/subscription/start`, {})
+        // ent#1876: the plan the status offered; `subscribing` is false without one.
+        const { data } = await api.post(`${BASE}/subscription/start`, { plan: this.offeredPlan })
         await this.finishSubscribing(data, route)
       } catch (error) {
         if (detail(error)?.code === 'sign_in_first') {   // the terms changed since the status was read
@@ -2646,8 +2693,10 @@ export const useAssistantStore = defineStore('assistant', {
 
     /** The subscription started, by either path: open the checkout, or say so and answer what was held. */
     async finishSubscribing(data, route) {
+      track('subscription_started')  // trinity-enterprise#1872: started, by either path
       // The by-code confirm names the address masked or not at all: either would
       // replace the full one this instance holds, so only a plain address is kept.
+      const offered = this.offeredPlanName
       const { email, ...rest } = data || {}
       this.status = { ...this.status, ...rest }
       if (typeof email === 'string' && email.includes('@') && !email.includes('•')) this.status.email = email
@@ -2663,7 +2712,7 @@ export const useAssistantStore = defineStore('assistant', {
       // it now, with the subscription said in the same breath.
       const held = this.held
       this.held = ''
-      const done = outcomeLine('done', 'Subscribe to Trinity Pro')
+      const done = outcomeLine('done', `Subscribe to ${planName(this.status?.plan) || offered || 'a plan'}`)
       if (held) await this.send(`${done} Now answer what they asked just before, which the limit stopped: "${held}"`, route, { shown: false })
       else if (this.conversationId) await this.send(done, route, { shown: false })
     },

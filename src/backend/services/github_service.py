@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from typing import Optional, Tuple
 from enum import Enum
 
+from utils.log_masking import masked_traceback
+
 logger = logging.getLogger(__name__)
 
 
@@ -127,6 +129,18 @@ class GitHubService:
                 **kwargs
             )
             return response
+
+    def _network_failure(self, what: str, e: httpx.RequestError) -> str:
+        """Log a request that never got an answer, and name it by class.
+
+        httpx's text for a header it refuses quotes the header whole, so for a
+        token carrying a line break or control character it is the token
+        (abilityai/trinity-enterprise#1149). The log keeps the detail with the
+        held token masked; the caller's error carries only the class name.
+        Call it inside the ``except`` block, where ``e`` is still bound.
+        """
+        logger.warning("GitHub API %s failed: %s", what, masked_traceback(e, self.pat))
+        return type(e).__name__
 
     @staticmethod
     def issue_client(transport: Optional[httpx.AsyncBaseTransport] = None) -> httpx.AsyncClient:
@@ -291,7 +305,11 @@ class GitHubService:
         try:
             response = await self._request("GET", "/user")
         except Exception as e:  # httpx transport / timeout / DNS
-            logger.warning(f"GitHub token validation could not reach the API: {e}")
+            # Masked: httpx's text can quote the token (ent#1149).
+            logger.warning(
+                "GitHub token validation could not reach the API: %s",
+                masked_traceback(e, self.pat),
+            )
             return "unreachable", None
 
         if response.status_code == 200:
@@ -340,32 +358,37 @@ class GitHubService:
             GitHubRepoInfo with existence and details
         """
         full_name = f"{owner}/{name}"
+        # Only the request sits in the try; the error is raised after it, so
+        # neither its text nor its chain carries httpx's (ent#1149).
+        failure = None
         try:
             response = await self._request("GET", f"/repos/{full_name}")
-            if response.status_code == 200:
-                data = response.json()
-                return GitHubRepoInfo(
-                    exists=True,
-                    full_name=full_name,
-                    owner=owner,
-                    name=name,
-                    private=data.get("private"),
-                    default_branch=data.get("default_branch")
-                )
-            elif response.status_code == 404:
-                return GitHubRepoInfo(
-                    exists=False,
-                    full_name=full_name,
-                    owner=owner,
-                    name=name
-                )
-            else:
-                raise GitHubError(
-                    f"GitHub API error: {response.status_code}",
-                    status=response.status_code,
-                )
         except httpx.RequestError as e:
-            raise GitHubError(f"Network error: {e}")
+            failure = self._network_failure(f"repository check for {full_name}", e)
+        if failure:
+            raise GitHubError(f"Network error: {failure}")
+        if response.status_code == 200:
+            data = response.json()
+            return GitHubRepoInfo(
+                exists=True,
+                full_name=full_name,
+                owner=owner,
+                name=name,
+                private=data.get("private"),
+                default_branch=data.get("default_branch")
+            )
+        elif response.status_code == 404:
+            return GitHubRepoInfo(
+                exists=False,
+                full_name=full_name,
+                owner=owner,
+                name=name
+            )
+        else:
+            raise GitHubError(
+                f"GitHub API error: {response.status_code}",
+                status=response.status_code,
+            )
 
     async def list_branches(self, repo: str, limit: int = 10) -> list:
         """List up to ``limit`` branches of ``repo`` as [{name, sha}].
@@ -374,12 +397,15 @@ class GitHubService:
         commits). Raises GitHubError on API failure so callers can't mistake
         an outage for emptiness. (trinity-enterprise#93)
         """
+        failure = None
         try:
             response = await self._request(
                 "GET", f"/repos/{repo}/branches", params={"per_page": limit}
             )
         except httpx.RequestError as e:
-            raise GitHubError(f"Network error listing branches: {e}")
+            failure = self._network_failure(f"branch list for {repo}", e)
+        if failure:
+            raise GitHubError(f"Network error listing branches: {failure}")
         if response.status_code == 200:
             return [
                 {"name": b.get("name"), "sha": (b.get("commit") or {}).get("sha")}
@@ -399,10 +425,13 @@ class GitHubService:
         immune to pagination, unlike list_branches. Raises GitHubError on API
         failure. (trinity-enterprise#93)
         """
+        failure = None
         try:
             response = await self._request("GET", f"/repos/{repo}/branches/{branch}")
         except httpx.RequestError as e:
-            raise GitHubError(f"Network error reading branch: {e}")
+            failure = self._network_failure(f"branch read for {repo}", e)
+        if failure:
+            raise GitHubError(f"Network error reading branch: {failure}")
         if response.status_code == 200:
             return (response.json().get("commit") or {}).get("sha")
         if response.status_code == 404:
@@ -498,6 +527,6 @@ class GitHubService:
         except httpx.RequestError as e:
             return GitHubCreateResult(
                 success=False,
-                error=f"Network error: {e}"
+                error=f"Network error: {self._network_failure(f'repository create for {owner}/{name}', e)}"
             )
 

@@ -143,6 +143,18 @@ class AssignmentProvider(Protocol):
     # them per role through the SAME function `enforce` uses (ent#754).
     # def approver_roles_for(self, agent_name: str) -> Optional[dict]: ...
 
+    # OPTIONAL: whether an AGENT is on record as the holder of canon role
+    # ``role_id``, as ``agent_name`` may be told it. ``{"holder": "self"}``
+    # when ``agent_name`` holds the seat itself, ``{"holder": "agent"}`` when
+    # another agent the provider lets it hear about does, ``{"holder": None}``
+    # when none does. Never an agent's name: any other key is ignored here. A
+    # held seat fills nothing: an agent never decides or answers for a role
+    # (:func:`resolve_role_id_people` lists people only), so this answer is for
+    # WORDING a refusal truthfully and is never an authorization input. Read
+    # through ``getattr`` by :func:`resolve_role_holder`; a provider that
+    # predates it leaves the refusal worded as before.
+    # def role_holder_for(self, agent_name: str, role_id: str) -> Optional[dict]: ...
+
     # OPTIONAL (trinity-enterprise#1030): seat ``agent_name`` in canon role
     # ``role_id`` — the first WRITE on this seam, how a system manifest's
     # ``seat:`` reaches the record. The core has ALREADY judged the principal
@@ -297,7 +309,7 @@ def _emails_from(answer: Any, method: str, agent_name: str, role: str) -> Option
     return out
 
 
-def resolve_role_people(agent_name: str, role: str) -> Optional[List[str]]:
+def resolve_role_people(agent_name: str, role: str, *, strict: bool = False) -> Optional[List[str]]:
     """The emails a registered provider says fill ``role`` on ``agent_name``, or
     ``None`` for no answer (trinity-enterprise#611).
 
@@ -306,6 +318,9 @@ def resolve_role_people(agent_name: str, role: str) -> Optional[List[str]]:
     malformed shape — because the caller's fallback is the same for all of them:
     the core defaults. An empty list is a real answer ("nobody fills it").
     Addresses are lower-cased, de-duplicated in order, and must look like one.
+
+    ``strict``: a provider that raised raises here too, for a caller that must
+    tell "nobody" from "could not check" (abilityai/trinity-enterprise#1631).
     """
     provider = _provider
     people_for = getattr(provider, "people_for", None) if provider is not None else None
@@ -314,6 +329,8 @@ def resolve_role_people(agent_name: str, role: str) -> Optional[List[str]]:
     try:
         answer = people_for(agent_name, role)
     except Exception:  # noqa: BLE001 — a provider bug must not break a create
+        if strict:
+            raise
         logger.warning(
             "[assignment_provider] provider.people_for failed for %s/%s; "
             "using the core defaults", agent_name, role, exc_info=True,
@@ -322,7 +339,8 @@ def resolve_role_people(agent_name: str, role: str) -> Optional[List[str]]:
     return _emails_from(answer, "people_for", agent_name, role)
 
 
-def resolve_role_id_people(agent_name: str, role_id: str) -> Optional[List[str]]:
+def resolve_role_id_people(agent_name: str, role_id: str, *,
+                           strict: bool = False) -> Optional[List[str]]:
     """The emails a registered provider says fill canon role ``role_id`` on
     ``agent_name``, or ``None`` for no answer (trinity-enterprise#848).
 
@@ -330,6 +348,7 @@ def resolve_role_id_people(agent_name: str, role_id: str) -> Optional[List[str]]
     degraded case (no provider, no ``people_for_role_id``, ``None``, a raise, a
     malformed shape), ``[]`` for a real "nobody" — but the caller's fallback
     differs: a role id has no owner default, so both refuse the gate.
+    ``strict`` as on :func:`resolve_role_people`.
     """
     provider = _provider
     fn = getattr(provider, "people_for_role_id", None) if provider is not None else None
@@ -338,12 +357,46 @@ def resolve_role_id_people(agent_name: str, role_id: str) -> Optional[List[str]]
     try:
         answer = fn(agent_name, role_id)
     except Exception:  # noqa: BLE001 — a provider bug must never widen a gate
+        if strict:
+            raise
         logger.warning(
             "[assignment_provider] provider.people_for_role_id failed for %s/%s; "
             "treating the role as unfilled", agent_name, role_id, exc_info=True,
         )
         return None
     return _emails_from(answer, "people_for_role_id", agent_name, role_id)
+
+
+#: What :func:`resolve_role_holder` may answer besides ``None``.
+ROLE_HOLDER_SELF = "self"
+ROLE_HOLDER_AGENT = "agent"
+
+
+def resolve_role_holder(agent_name: str, role_id: str) -> Optional[str]:
+    """Whether an agent is on record as the holder of canon role ``role_id``,
+    as ``agent_name`` may be told it: :data:`ROLE_HOLDER_SELF` (it holds the
+    seat itself), :data:`ROLE_HOLDER_AGENT` (another agent does), or ``None``.
+
+    ``None`` for every degraded case too (no provider, no ``role_holder_for``,
+    an answer of ``None``, a raise, a malformed shape or an unknown value), so
+    a caller words its refusal as if no agent held the seat. It carries no
+    agent's name, and it is never an authorization input: a held seat fills no
+    role (see the Protocol note).
+    """
+    provider = _provider
+    fn = getattr(provider, "role_holder_for", None) if provider is not None else None
+    if fn is None:
+        return None
+    try:
+        answer = fn(agent_name, role_id)
+    except Exception:  # noqa: BLE001 — a provider bug must never break a refusal
+        logger.warning(
+            "[assignment_provider] provider.role_holder_for failed for %s/%s; "
+            "wording the refusal without it", agent_name, role_id, exc_info=True,
+        )
+        return None
+    holder = answer.get("holder") if isinstance(answer, Mapping) else None
+    return holder if holder in (ROLE_HOLDER_SELF, ROLE_HOLDER_AGENT) else None
 
 
 def resolve_approver_roles(agent_name: str) -> Optional[List[Dict[str, Optional[str]]]]:

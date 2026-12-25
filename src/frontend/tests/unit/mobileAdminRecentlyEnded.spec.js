@@ -76,6 +76,19 @@ describe('/m — Recently ended', () => {
     expect(w.find('[data-testid="queue-recently-ended"]').text()).toContain('Answered by op@example.com')
   })
 
+  // abilityai/trinity-enterprise#1631
+  it('names the channel an answer came through, when the server names one', async () => {
+    const ended = { status: 'responded', response: 'approve', disposition: 'answered', disposed_by_email: 'op@example.com' }
+    const w = await mountView([
+      row('chat', { ...ended, answered_through: 'Telegram', disposed_at: '2026-09-25T10:00:00Z' }),
+      row('page', { ...ended, answered_through: null, disposed_at: '2026-09-24T10:00:00Z' }),
+    ])
+    const [chat, page] = w.findAll('[data-testid="queue-ended-card"]').map((c) => c.text())
+    expect(chat).toContain('Answered by op@example.com via Telegram')
+    expect(page).toContain('Answered by op@example.com')
+    expect(page).not.toContain('via')
+  })
+
   it('renders no strip when nothing has ended', async () => {
     const w = await mountView([row('pending-1')])
     expect(w.find('[data-testid="queue-recently-ended"]').exists()).toBe(false)

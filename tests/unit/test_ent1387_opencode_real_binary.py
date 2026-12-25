@@ -27,6 +27,7 @@ binary, or put it on ``PATH``.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -99,6 +100,8 @@ class _Model(BaseHTTPRequestHandler):
 
     mode = "answer"
     reply = "ok"
+    # #5383: seconds to wait before answering a request whose body holds the key.
+    delays: ClassVar[dict] = {}
     requests: ClassVar[list] = []
     release = threading.Event()
 
@@ -108,6 +111,9 @@ class _Model(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         type(self).requests.append(body)
+        for key, seconds in type(self).delays.items():
+            if key in json.dumps(body):
+                time.sleep(seconds)
         if type(self).mode == "silent":
             type(self).release.wait(120)
             return
@@ -142,7 +148,7 @@ class _Model(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def model():
-    _Model.mode, _Model.reply, _Model.requests = "answer", "ok", []
+    _Model.mode, _Model.reply, _Model.requests, _Model.delays = "answer", "ok", [], {}
     _Model.release = threading.Event()
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Model)
     server.daemon_threads = True
@@ -431,3 +437,39 @@ async def test_the_store_check_finds_a_snapshot_store_when_snapshots_are_on(
     monkeypatch.setattr(opencode_runtime, "top_layer_content", _snapshots_on)
     await _turn_in_a_git_workspace(rt, home)
     assert _git_stores(tmp_path, besides=home / ".git") != []
+
+
+# -- two turns at once (#5383) --------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_two_turns_at_once_in_one_home_both_finish(runtime, model, monkeypatch):
+    """A second task arrives while the first is still waiting on its model (a
+    delegation's wake beside the caller's run). Both finish, in one home, and
+    neither is ended by the no-step watchdog or retried. Measured on the pinned
+    binary in a Linux container with the image's provider seed: 14 of 14 runs
+    finished; without the seed OpenCode installs its plugin as the turn starts
+    and the first turn hung (trinity-enterprise#1387), which is why the CI job
+    installs the seed."""
+    rt, _home, _root = runtime
+    model[0].delays = {"first task": 5}
+    monkeypatch.setenv("OPENCODE_STALL_TIMEOUT_SEC", "40")
+    monkeypatch.setenv("OPENCODE_STALL_RETRIES", "0")
+
+    async def turn(text, after):
+        await asyncio.sleep(after)
+        return await rt.execute_headless(
+            f"Reply with ok. {text}", model="fake/m", timeout_seconds=90,
+            execution_id=text.replace(" ", "-"),
+        )
+
+    started = time.monotonic()
+    first, second = await asyncio.gather(turn("first task", 0), turn("second task", 1.5))
+    elapsed = time.monotonic() - started
+    for response, _log, metadata, session_id in (first, second):
+        assert response == "ok"
+        assert metadata.stall_retries == 0
+        assert session_id and session_id.startswith("ses_")
+    assert first[3] != second[3]
+    # The first waits 5 s on its model; neither came near the 40 s window.
+    assert elapsed < 30, elapsed

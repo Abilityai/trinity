@@ -95,6 +95,8 @@ TABLES = {
             voice_name TEXT,
             public_channel_model TEXT,
             default_model TEXT,
+            runtime TEXT,
+            runtime_model TEXT,
             public_channel_system_prompt TEXT,
             guardrails_config TEXT,
             file_sharing_enabled INTEGER DEFAULT 0,
@@ -1957,6 +1959,8 @@ TABLES = {
             -- agent's own pending alert) carries the first raise's date and a count
             first_raised_at TEXT,
             raise_count INTEGER,
+            -- abilityai/trinity-enterprise#1631: the door an answer came through
+            answered_via TEXT,
             FOREIGN KEY (responded_by_id) REFERENCES users(id)
         )
     """,
