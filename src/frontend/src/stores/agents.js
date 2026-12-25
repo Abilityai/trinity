@@ -1304,6 +1304,33 @@ export const useAgentsStore = defineStore('agents', {
       return response.data
     },
 
+    // What the owner keeps for themselves (trinity-enterprise#1636): files,
+    // folders and tools no other person's turn may use. Read and saved whole, as
+    // the list above. Removing it is a route of its own: it is always there.
+    async getDeniedAccess(name) {
+      const authStore = useAuthStore()
+      const response = await axios.get(`/api/agents/${name}/denied-access`, {
+        headers: authStore.authHeader
+      })
+      return response.data
+    },
+
+    async setDeniedAccess(name, { paths, tools }, seq) {
+      const authStore = useAuthStore()
+      const response = await axios.put(`/api/agents/${name}/denied-access`, { paths, tools, seq }, {
+        headers: authStore.authHeader
+      })
+      return response.data
+    },
+
+    async clearDeniedAccess(name) {
+      const authStore = useAuthStore()
+      const response = await axios.delete(`/api/agents/${name}/denied-access`, {
+        headers: authStore.authHeader
+      })
+      return response.data
+    },
+
     // Tool access (GUARD-008, trinity-enterprise#341) — the profile, its five
     // cards with per-runtime coverage, and whether a restart is waiting.
     async getToolAccess(name) {

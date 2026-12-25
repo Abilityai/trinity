@@ -89,6 +89,42 @@ describe('the "Your access" block', () => {
   })
 })
 
+describe('while the owner keeps files or tools (trinity-enterprise#1636)', () => {
+  const KEPT = 'Its owner has kept some files and tools for themselves. If you ask for one, the agent tells you.'
+  const REFUSED = 'Its owner has kept some files and tools for themselves, and this agent cannot keep them out of a ' +
+    'conversation with you. Until its owner changes that, it does not take your messages.'
+  // The words in reading order, whatever whitespace the template leaves between blocks.
+  const read = (w) => w.text().replace(/\s+/g, ' ').replace('Your access ', 'Your access')
+    .replace(`${OFF_RUNS} `, OFF_RUNS)
+  const block = (props) => mount(PortalAgentReach, { props: { ownerKeeps: true, turnRuns: true, ...props } })
+
+  it('a seated person is no longer told that the reach includes the secrets', () => {
+    const w = block({ worksInFull: true })
+    expect(w.find('[data-testid="portal-agent-reach-full"]').text()).not.toContain('.env')
+    expect(w.find('[data-testid="portal-agent-reach-full"]').text()).toContain('it works in full for you')
+    expect(w.find('[data-testid="portal-agent-reach-kept"]').text()).toBe(KEPT)
+  })
+
+  it('a shared person reads the same sentence under the same heading', () => {
+    const w = block({ worksInFull: null })
+    expect(read(w)).toBe(`Your access${KEPT}`)
+  })
+
+  it('a seated person held back reads both', () => {
+    const w = block({ worksInFull: false })
+    expect(read(w)).toBe(`Your access${OFF_RUNS}${KEPT}`)
+  })
+
+  it.each([[true], [false], [null]])('an agent that refuses the turn says only that (seat %s)', (worksInFull) => {
+    expect(read(block({ worksInFull, turnRuns: false }))).toBe(`Your access${REFUSED}`)
+  })
+
+  it.each([[false], [null], [undefined]])('ownerKeeps %s adds nothing', (ownerKeeps) => {
+    expect(block({ ownerKeeps, worksInFull: null }).text()).toBe('')
+    expect(read(block({ ownerKeeps, worksInFull: true }))).toBe(`Your access${FULL}`)
+  })
+})
+
 describe('the Info tab passes the page payload through', () => {
   let router
   beforeEach(() => {
@@ -111,6 +147,11 @@ describe('the Info tab passes the page payload through', () => {
   it.each([[true], [false], [null]])('works_in_full %s reaches the block', async (value) => {
     const w = await details({ agent_name: 'scout', header: { name: 'scout' }, works_in_full: value })
     expect(w.findComponent(PortalAgentReach).props('worksInFull')).toBe(value)
+  })
+
+  it.each([[true], [false], [null]])('owner_keeps %s reaches the block', async (value) => {
+    const w = await details({ agent_name: 'scout', header: { name: 'scout' }, owner_keeps: value })
+    expect(w.findComponent(PortalAgentReach).props('ownerKeeps')).toBe(value)
   })
 
   it.each([[true], [false], [null]])('turn_runs %s reaches the block', async (value) => {
