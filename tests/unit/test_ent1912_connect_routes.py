@@ -447,6 +447,17 @@ class TestExchange:
         assert resp.status_code == 403 and _code(resp) == "connect_code_revoked"
         assert _keys(sqlite_db) == []
 
+    def test_username_now_names_a_different_person(self, client, sqlite_db):
+        """The issuer's username was re-used by another user id: the code is dead.
+
+        The row is found by username, so only the owner-id match tells the
+        re-created account apart from the one that asked for the code."""
+        code = _issue(client)["code"]
+        _set_role(sqlite_db, "ada", id=9)
+        resp = _exchange(client, code)
+        assert resp.status_code == 403 and _code(resp) == "connect_code_revoked"
+        assert _keys(sqlite_db) == []
+
     def test_demoted_to_workspace_only(self, client, sqlite_db):
         code = _issue(client)["code"]
         _set_role(sqlite_db, "ada", role="user")
@@ -472,6 +483,39 @@ class TestExchange:
         monkeypatch.setattr(svc, "_redis", lambda: None)
         resp = _exchange(client, code)
         assert resp.status_code == 503 and _code(resp) == "connect_unavailable"
+
+
+class TestIssueRealAuth:
+    """The issue route behind the REAL ``get_current_user`` (no override)."""
+
+    @pytest.fixture
+    def real_client(self, sqlite_db, redis_client, switch, audit):
+        application = FastAPI()
+        application.include_router(route.router)
+        return TestClient(application)
+
+    @staticmethod
+    def _forged():
+        now = int(time.time())
+        return jwt.encode(
+            {"sub": "ada", "jti": "forged", "iat": now, "iat_ms": now * 1000, "exp": now + 3600},
+            "not-the-signing-key-" + secrets.token_hex(16), algorithm=ALGORITHM,
+        )
+
+    @pytest.mark.parametrize("where", ["header", "cookie", "query"])
+    def test_forged_signature_is_401_and_stores_nothing(self, real_client, redis_client, where):
+        token = self._forged()
+        kwargs = {"json": {}}
+        if where == "header":
+            kwargs["headers"] = {"Authorization": f"Bearer {token}"}
+        elif where == "cookie":
+            real_client.cookies.set("access_token", token)
+            real_client.cookies.set("token", token)
+        else:
+            kwargs["params"] = {"token": token, "access_token": token}
+        resp = real_client.post(ISSUE, **kwargs)
+        assert resp.status_code == 401, resp.text
+        assert not redis_client.keys("mcpconnect:*")
 
 
 def test_neither_code_nor_key_reaches_a_log_record(client, caplog):
