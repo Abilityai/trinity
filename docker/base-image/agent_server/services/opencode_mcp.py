@@ -32,7 +32,16 @@ Shape mapping
 ``{"type":"http"|"sse"|…, "url", "headers"}``  ``{"type":"remote","url","headers"}``
 ``{"command","args","env"}``                   ``{"type":"local","command":[cmd,*args],"environment"}``
 ``{"enabled": false, …}``                      ``{"enabled": false}`` (OpenCode's disabled shape)
+``trinity`` ``X-Trinity-Execution-Id``         ``{env:TRINITY_EXECUTION_ID}`` (#5459, below)
 ======================================  ==========================================
+
+The execution-id header (#5459): ``trinity_mcp`` writes Claude's
+``${TRINITY_EXECUTION_ID:-manual}``, which OpenCode leaves as text. On the
+``trinity`` entry, and only for that exact literal, the value becomes
+:func:`opencode_authority.env_reference`, which ``dumps`` writes as the live
+``{env:TRINITY_EXECUTION_ID}``; OpenCode resolves it from the turn's own spawn
+env. A plain ``{env:`` string would be escaped on write. No id is written into
+any file, so concurrent turns share the same text.
 
 ``url`` decides remote even when ``type`` is absent, because the Claude shape
 makes ``type`` optional for stdio servers and Trinity's own template omits it.
@@ -52,6 +61,9 @@ import logging
 import os
 from typing import Dict, Mapping, Optional
 
+from .opencode_authority import env_reference
+from .trinity_mcp import EXECUTION_ID_HEADER, EXECUTION_ID_HEADER_VALUE
+
 logger = logging.getLogger(__name__)
 
 _AGENT_HOME = "/home/developer"
@@ -63,6 +75,9 @@ ENV_MCP_CONFIG_PATH = "TRINITY_MCP_CONFIG_PATH"
 #: ``url`` maps to OpenCode ``remote`` regardless — this set exists only to
 #: make the intent readable and to spot a truly unknown type in the logs.
 _REMOTE_TYPES = frozenset({"http", "sse", "http-stream", "streamable-http", "remote"})
+
+#: The spawn-env variable holding the turn's execution id (#5459).
+_EXECUTION_ID_ENV = "TRINITY_EXECUTION_ID"
 
 
 def mcp_config_path() -> str:
@@ -119,6 +134,11 @@ def _map_one(name: str, entry: Mapping) -> Optional[dict]:
         headers = entry.get("headers")
         if isinstance(headers, Mapping) and headers:
             mapped["headers"] = {str(k): str(v) for k, v in headers.items()}
+            if (
+                name == TRINITY_SERVER
+                and mapped["headers"].get(EXECUTION_ID_HEADER) == EXECUTION_ID_HEADER_VALUE
+            ):
+                mapped["headers"][EXECUTION_ID_HEADER] = env_reference(_EXECUTION_ID_ENV)
         return mapped
 
     command = entry.get("command")
@@ -180,3 +200,49 @@ def apply_mcp_config(
     if added:
         logger.info("[OpenCode] wired %d MCP server(s): %s", len(added), ", ".join(sorted(added)))
     return config
+
+
+# trinity-enterprise#1859: an OpenCode agent's key is shown a core set of
+# Trinity tools plus `call_tool`, which runs any other tool by name. OpenCode's
+# permissions match `trinity_<tool>`, so they cannot see the tool a
+# `trinity_call_tool` call names; the Trinity MCP server refuses it instead,
+# from this header (the container's list) and the backend's stored list.
+TRINITY_SERVER = "trinity"
+DENIED_TOOLS_HEADER = "X-Trinity-Denied-Tools"
+_TRINITY_PREFIX = "mcp__trinity__"
+
+
+def trinity_denied_tools(disallowed_tools) -> list:
+    """The Trinity tools a Claude-name deny list names, as bare tool names;
+    ``*`` when it denies the whole server. Order-stable, de-duplicated."""
+    out: list = []
+    for name in disallowed_tools or ():
+        if not isinstance(name, str):
+            continue
+        name = name.strip()
+        if name in ("mcp__trinity", "mcp__trinity__*"):
+            tool = "*"
+        elif name.startswith(_TRINITY_PREFIX):
+            tool = name[len(_TRINITY_PREFIX):]
+        else:
+            continue
+        if tool and tool not in out:
+            out.append(tool)
+    return out
+
+
+def apply_trinity_denied_header(config: Dict[str, object], disallowed_tools) -> None:
+    """Put this turn's denied Trinity tools on the Trinity MCP entry's headers.
+    Set on every turn, empty when nothing is denied. In place."""
+    mcp = config.get("mcp")
+    entry = mcp.get(TRINITY_SERVER) if isinstance(mcp, dict) else None
+    if not isinstance(entry, dict) or entry.get("type") != "remote":
+        return
+    headers = dict(entry.get("headers") or {})
+    headers[DENIED_TOOLS_HEADER] = ",".join(trinity_denied_tools(disallowed_tools))
+    entry = dict(entry)
+    entry["headers"] = headers
+    mcp = dict(mcp)
+    mcp[TRINITY_SERVER] = entry
+    config["mcp"] = mcp
+

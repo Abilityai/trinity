@@ -15,6 +15,7 @@
     ref="formEl"
     class="mt-2"
     autocomplete="off"
+    data-analytics-block
     :data-testid="`${prefix}-form-${ask.id}`"
     @submit.prevent="submit"
   >
@@ -31,7 +32,7 @@
         autocorrect="off"
         data-1p-ignore="true"
         data-lpignore="true"
-        :disabled="sending"
+        :disabled="sending || refused"
         placeholder="Type or paste the value"
         :data-testid="`${prefix}-input-${ask.id}`"
       />
@@ -49,16 +50,19 @@
         size="sm"
         :loading="sending"
         loading-label="Storing…"
-        :disabled="!value"
+        :disabled="!value || refused"
         :data-testid="`${prefix}-send-${ask.id}`"
       >Send</BaseButton>
     </div>
     <p class="mt-1 text-xs" :data-testid="`${prefix}-caption-${ask.id}`">
-      <template v-if="destination">
-        Sent to the agent {{ destination.agent_name }} on the Trinity at {{ destination.host }} and stored there as {{ name }}. Nothing is kept here after delivery; it never appears in the chat, and the agent that asked is only told it was delivered.
+      <template v-if="refused">
+        Nothing can be stored under this name from here. Dismiss this ask to tell the agent.
+      </template>
+      <template v-else-if="destination">
+        Will be sent to the agent {{ destination.agent_name }} on the Trinity at {{ destination.host }} and stored there as {{ name }}. Nothing is kept here after delivery; it never appears in the chat, and the agent that asked is only told it was delivered.
       </template>
       <template v-else>
-        Stored on the agent as {{ name }}. It never appears in the chat, and the agent is only told it was provided.
+        Will be stored on the agent as {{ name }}. It never appears in the chat, and the agent is only told it was provided.
       </template>
     </p>
     <div v-if="error" class="mt-1.5" :data-testid="`${prefix}-error-${ask.id}`">
@@ -97,9 +101,14 @@ const value = ref('')
 const revealed = ref(false)
 const sending = ref(false)
 const error = ref('')
+// A name the platform will not set, here or on the Trinity it goes to: no
+// value fixes that, so the field and Send stay off and the caption keeps the
+// way out after the message is closed.
+const NAME_REFUSALS = new Set(['invalid_credential_name', 'destination_name_refused'])
+const refused = ref(false)
 
-// Typing again is the fix for every refusal; the old words go with it.
-watch(value, (v) => { if (v) error.value = '' })
+// Typing again is the fix for every other refusal; the old words go with it.
+watch(value, (v) => { if (v && !refused.value) error.value = '' })
 
 // The refusals the sink names, in the person's words. Anything else is the
 // server's own message, which never carries the value (the route's contract).
@@ -110,6 +119,7 @@ const COPY = {
   // trinity-enterprise#1109: a delivery to another Trinity that did not land —
   // each a plain retry; the server's own sentence names the host.
   destination_key_missing: "The agent that asked doesn't hold a key to that Trinity yet, so nothing was stored. Once it does, send the value again.",
+  runtime_unreadable: "The platform couldn't check which runtime this agent runs, so nothing was stored. Try again in a minute.",
 }
 
 function refusalCopy(err) {
@@ -121,12 +131,20 @@ function refusalCopy(err) {
       : 'This ask was already answered or ended, so nothing was stored.'
   }
   if (code && COPY[code]) return COPY[code]
+  if (code === 'invalid_credential_name') {
+    return `${detail.message || 'This ask names a variable the platform will not set.'} Nothing was stored, and sending again won't change that.`
+  }
+  if (code === 'destination_name_refused') {
+    // The Trinity it goes to will not set this name; its own sentence names
+    // the host and says what to do.
+    return detail.message || "The Trinity this goes to won't set this variable, so nothing was stored. Sending again won't change that."
+  }
   const said = code ? detail.message : typeof detail === 'string' ? detail : ''
   return said || "Couldn't store the value. Nothing was posted to the chat; try again."
 }
 
 async function submit() {
-  if (sending.value || !value.value) return
+  if (sending.value || refused.value || !value.value) return
   // Held in this call only: the field is emptied before the request goes out,
   // so no state of the component keeps the value whatever the server answers.
   const secret = value.value
@@ -141,6 +159,7 @@ async function submit() {
     emit('provided', answered)
   } catch (err) {
     error.value = refusalCopy(err)
+    refused.value = NAME_REFUSALS.has(err?.response?.data?.detail?.code)
   } finally {
     sending.value = false
   }

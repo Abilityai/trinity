@@ -166,7 +166,7 @@ def test_allowlist_entries_still_exist() -> None:
 # Matching the interpreter is only half of "CI runs what we ship". Python 3.13
 # removed `audioop`, so the backend image pins a replacement:
 #
-#     docker/backend/Dockerfile:  "audioop-lts; python_version >= '3.13'"
+#     src/backend/requirements.txt:  audioop-lts; python_version >= "3.13"
 #
 # CI does NOT install the image — it installs tests/requirements-test.txt. When
 # the bump landed, that file had no such pin, so on 3.13
@@ -202,7 +202,7 @@ _TEST_REQUIREMENTS = _ROOT / "tests" / "requirements-test.txt"
 # The scheduler installs from a requirements FILE, not an inline pip line, which
 # is also why the regex above cannot demand shell quoting.
 _IMAGE_DEP_SOURCES = (
-    "docker/backend/Dockerfile",
+    "src/backend/requirements.txt",
     "docker/scheduler/requirements.txt",
 )
 

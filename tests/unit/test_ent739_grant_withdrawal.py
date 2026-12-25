@@ -61,6 +61,20 @@ class _Db:
     def get_shared_volume_name(self, src):
         return f"agent-{src}-shared"
 
+    def get_volume_base_pin(self, src):
+        return None    # never renamed (#1669)
+
+    # The mount-mode rule's reads (core-agent.md §9.3 FR-1): one owner for every
+    # agent here, so each permitted source mounts read-write.
+    def get_agent_owner(self, name):
+        return {"owner_username": "owner"}
+
+    def can_user_share_agent(self, username, agent):
+        return True
+
+    def can_user_access_agent(self, username, agent):
+        return True
+
 
 def _container(*dests):
     return SimpleNamespace(attrs={"Mounts": [{"Destination": d} for d in dests]})

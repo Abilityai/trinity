@@ -19,6 +19,7 @@ from sqlalchemy.exc import OperationalError
 
 from database import db
 from services import ask_service, credential_ask_policy, credential_destination, skill_gate_service
+from services import approver_run_service
 from services import wake_policy
 from services.operator_queue_choices import (
     SOMETHING_ELSE,
@@ -325,6 +326,8 @@ def _project(item: dict, *, viewer_email: Optional[str] = None,
         ended_at=ended_at,
         ended_by=ended_by,
         answered_by=_answered_by(item, ended_by),
+        answered_through=(item.get("answered_through")
+                          if ended_by in ("you", "someone_else") else None),
         **_own_answer(item, ended_by),
         shared=_is_shared(item),
         chat_id=chat_id if isinstance(chat_id, str) else None,
@@ -333,6 +336,10 @@ def _project(item: dict, *, viewer_email: Optional[str] = None,
         project=project,
         resume_requested=resume_requested,
         sync=_coarse_sync(item),
+        approval_run=_approval_run(item, viewer_email, is_platform),
+        # trinity-enterprise#1749: what this viewer may not answer and why —
+        # per viewer, so nobody else reads it.
+        not_approvable=ask_service.withheld_answer(item, viewer_email),
         aging=bool(is_aged(item)),
         decided_by_options=ask_service.decided_by_options(item),
         gate=skill_gate_service.card_view(
@@ -358,6 +365,23 @@ def _project(item: dict, *, viewer_email: Optional[str] = None,
             if item.get("type") == "credential" else None),
         destination=_project_destination(item, context),
     )
+
+
+def _approval_run(item: dict, viewer_email: Optional[str], is_platform: bool):
+    """What this viewer's answer will do (trinity-enterprise#1437), for a
+    platform person only: the owner or an admin answering here with their
+    account. A portal token's answer never runs with owner-level access, so it
+    is told nothing new. The account is the one the viewer's email names: a
+    platform principal's email comes from its own `users` row."""
+    if not is_platform or not viewer_email or item.get("status") != "pending":
+        return None
+    try:
+        user = db.get_user_by_email(viewer_email.strip().lower())
+    except Exception:  # noqa: BLE001 — a notice is never a reason to fail a read
+        return None
+    if not user:
+        return None
+    return approver_run_service.card_notice(item, viewer_id=user.get("id"), viewer_email=viewer_email)
 
 
 def _coarse_sync(item: dict) -> str:
@@ -734,8 +758,14 @@ def _owned_ask(item_id: str, email: str, is_platform: bool, *, strict: bool = Fa
 
 def answer_ask(item_id: str, email: str, is_platform: bool,
                response: Optional[str], response_text: Optional[str],
-               acknowledge_divergence: bool = False) -> WorkspaceAsk:
-    """Answer one ask as the addressee. Raises `AskError` with a named code."""
+               acknowledge_divergence: bool = False, *,
+               responded_by_id: Optional[int] = None,
+               via: Optional[str] = None) -> WorkspaceAsk:
+    """Answer one ask as the addressee. Raises `AskError` with a named code.
+
+    `responded_by_id` (trinity-enterprise#1437) is the platform account the
+    router resolved, for a platform person only; a portal token answers with
+    none, as before. `via` is the credential kind, for the audit row."""
     # #2375: the decision is REQUIRED. `response` is the field the agent reads
     # (the write-back copies it to the queue file verbatim; the ent#329 resume
     # frames it as "the answer"), so a note-only body would clear the ask while
@@ -779,10 +809,13 @@ def answer_ask(item_id: str, email: str, is_platform: bool,
     # thin broadcast, and the ent#329 resume (ent#430 — ONE dispatch surface).
     # A workspace-specific write would fork all of them.
     #
-    # `responded_by_id=None` is deliberate: it is a `users` FK and a workspace
-    # client has no row there. Writing one would be a lie in the audit trail, so
-    # the responder KIND is recorded instead — "answered by a client" must stay
-    # distinguishable from "answered by an operator whose account was deleted".
+    # `responded_by_id` stays None for a portal token: it is a `users` FK and a
+    # workspace client has no row there. Writing one would be a lie in the audit
+    # trail, so the responder KIND is recorded instead — "answered by a client"
+    # must stay distinguishable from "answered by an operator whose account was
+    # deleted". A platform person answering here IS that account
+    # (trinity-enterprise#1437), and the id is what lets their approval run as
+    # their own turn; an email alone never does.
     #
     # A plain `def` on a worker thread, and the sink is synchronous for exactly
     # this caller: its audit and broadcast hop to the loop, never awaited here.
@@ -791,8 +824,9 @@ def answer_ask(item_id: str, email: str, is_platform: bool,
             item,
             response=response,
             response_text=response_text,
-            actor=ask_service.Actor(email=email),
-            responded_by_id=None,
+            actor=ask_service.Actor(email=email, via=via),
+            responded_by_id=(str(responded_by_id)
+                             if is_platform and responded_by_id is not None else None),
             divergence_acknowledged=bool(
                 acknowledge_divergence and item.get("sync_state") in ("changed", "closed_by_filer")
             ),
@@ -860,7 +894,8 @@ def answer_ask(item_id: str, email: str, is_platform: bool,
 async def provide_credential(item_id: str, email: str, is_platform: bool, value: str, *,
                              actor_ip: Optional[str] = None,
                              endpoint: Optional[str] = None,
-                             request_id: Optional[str] = None) -> WorkspaceAsk:
+                             request_id: Optional[str] = None,
+                             via: Optional[str] = None) -> WorkspaceAsk:
     """The secret field's sink (trinity-enterprise#1066): store ``value`` as the
     credential a `credential` ask names, then answer the ask BY NAME.
 
@@ -921,14 +956,14 @@ async def provide_credential(item_id: str, email: str, is_platform: bool, value:
         await credential_sink.set_env_value(
             agent, name, value, actor_email=email, ask_id=item_id,
             actor_ip=actor_ip, endpoint=endpoint, request_id=request_id,
-            destination=destination)
+            destination=destination, ask_rule=True)
     except credential_sink.CredentialSinkError as e:
         raise AskError(e.status_code, e.code, e.message, dict(e.data))
 
     try:
         ending = ask_service.answer(
             item, response="provided", response_text=None,
-            actor=ask_service.Actor(email=email, ip=actor_ip, endpoint=endpoint),
+            actor=ask_service.Actor(email=email, ip=actor_ip, endpoint=endpoint, via=via),
             responded_by_id=None, via_credential_sink=True,
         )
     except (ask_service.AskNotFound, ask_service.AskConflict):

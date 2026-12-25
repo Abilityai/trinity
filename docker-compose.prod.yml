@@ -113,6 +113,8 @@ services:
       - SMTP_PASSWORD=${SMTP_PASSWORD:-}
       # SendGrid transport (EMAIL_PROVIDER=sendgrid) — read by src/backend/config.py (#771)
       - SENDGRID_API_KEY=${SENDGRID_API_KEY:-}
+      # Instance-wide ceiling on sign-in code emails per minute (trinity-enterprise#1265)
+      - VERIFICATION_EMAIL_MAX_PER_MINUTE=${VERIFICATION_EMAIL_MAX_PER_MINUTE:-60}
       - GITHUB_CLIENT_ID=${GITHUB_CLIENT_ID}
       - GITHUB_CLIENT_SECRET=${GITHUB_CLIENT_SECRET}
       - NOTION_CLIENT_ID=${NOTION_CLIENT_ID}
@@ -214,6 +216,11 @@ services:
       # Prod compose launches standalone (no base merge / env_file), so wire it here too.
       - SKILLS_RECONCILE_MAX_REMOVALS=${SKILLS_RECONCILE_MAX_REMOVALS:-10}   # per-agent blast-radius cap
       - SKILLS_FLEET_INJECT_CONCURRENCY=${SKILLS_FLEET_INJECT_CONCURRENCY:-5}  # parallel agents per sweep
+      # Script playbooks (#1512): scripts run at once across the fleet. Resolved
+      # Settings row (script_runner_pool_size) -> this variable -> 8, read when the
+      # runner starts. Empty default like the ent#671 fallbacks: unset reaches the
+      # container unset and the code default answers.
+      - SCRIPT_RUNNER_POOL_SIZE=${SCRIPT_RUNNER_POOL_SIZE:-}  # 1-64; restart to apply
       # Public webhook trigger hardening (#1023, #1424) — 60s windows fixed in code.
       # Prod compose launches standalone (no base merge / env_file), so wire it here too.
       - WEBHOOK_RATE_LIMIT=${WEBHOOK_RATE_LIMIT:-10}             # triggers per token per 60s
@@ -419,12 +426,9 @@ services:
       # Internal API shared secret (C-003) - for scheduler/agent communication
       - INTERNAL_API_SECRET=${INTERNAL_API_SECRET}
       # UNSET resolves to the bundled PostgreSQL. Set-but-EMPTY (`DATABASE_URL=`)
-      # selects SQLite, which the image refuses unless TRINITY_ALLOW_SQLITE=1
-      # (#4175). Any other postgresql:// URL points at an operator-managed server
+      # selects SQLite, which the image refuses (#4175). Any other postgresql:// URL points at an operator-managed server
       # (docs/POSTGRESQL_SETUP.md).
       - DATABASE_URL=${DATABASE_URL-postgresql://trinity:${POSTGRES_PASSWORD}@postgres:5432/trinity}
-      # #4175: time-boxed. With DATABASE_URL= (empty), keeps this release on SQLite.
-      - TRINITY_ALLOW_SQLITE=${TRINITY_ALLOW_SQLITE:-}
       - DB_POOL_SIZE=${DB_POOL_SIZE:-10}
       - DB_MAX_OVERFLOW=${DB_MAX_OVERFLOW:-20}
       # #4671 / #4674: the event-loop probe (services/loop_health.py). A loop
@@ -635,6 +639,9 @@ services:
       - BUG_REPORTING_ENABLED=${BUG_REPORTING_ENABLED:-true}
       - ASK_TRINITY_ENABLED=${ASK_TRINITY_ENABLED:-true}
       - DO_NOT_TRACK=${DO_NOT_TRACK:-0}
+      # Request-header buffer size (render-nginx.sh): 8k, 16k, 32k or 64k. The
+      # default fits the chunked cookies of a sign-in proxy in front of Trinity.
+      - TRINITY_CLIENT_HEADER_BUFFER_SIZE=${TRINITY_CLIENT_HEADER_BUFFER_SIZE:-32k}
     depends_on:
       backend:
         condition: service_healthy
@@ -787,8 +794,6 @@ services:
       # #300/#3159: the same database the backend uses — see the backend's
       # DATABASE_URL comment for why the default uses `-` with no colon.
       - DATABASE_URL=${DATABASE_URL-postgresql://trinity:${POSTGRES_PASSWORD}@postgres:5432/trinity}
-      # #4175: time-boxed. With DATABASE_URL= (empty), keeps this release on SQLite.
-      - TRINITY_ALLOW_SQLITE=${TRINITY_ALLOW_SQLITE:-}
       # Scheduler uses the same `backend` ACL user (identical access patterns).
       - "REDIS_URL=redis://backend:${REDIS_BACKEND_PASSWORD:?REDIS_BACKEND_PASSWORD must be set in .env}@redis:6379"
       - HEALTH_PORT=8001

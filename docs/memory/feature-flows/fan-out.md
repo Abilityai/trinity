@@ -273,6 +273,7 @@ The former monolithic `db/schedules.py` was split into the `db/schedules/` mixin
 | Unsupported policy | 422 | "Only 'best-effort' policy is supported" |
 | Cross-agent target | 400 | "Fan-out target must be 'self' or '{name}'" |
 | Agent not found | 404 | From `get_authorized_agent` dependency |
+| Agent stopped (container exists, not running) | 503 | "Agent is not running: '{name}' is stopped; start it with start_agent, then send the work again." — refused before the idempotency claim and any subtask row (#4891, `services/agent_run_state.py`) |
 | Auth failure | 401 | From `get_current_user` dependency |
 | Wait deadline exceeded | 200 | `status: "deadline_exceeded"`; still-open subtasks (including ones not yet dispatched) report `status: "running"` and keep running — poll the GET (#2524) |
 | Per-subtask timeout (per-agent config) | 200 | Per-task `status: "failed"` with `error_code: "timeout"` from TaskExecutionService; other subtasks continue |

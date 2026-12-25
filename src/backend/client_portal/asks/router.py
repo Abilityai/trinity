@@ -116,6 +116,10 @@ def answer_ask(
             item_id, principal.email, principal.is_platform,
             body.response, body.response_text,
             acknowledge_divergence=body.acknowledge_divergence,
+            # trinity-enterprise#1437: a platform account answers as itself, so
+            # its approval can run as its own turn; a portal token never does.
+            responded_by_id=principal.user_id if principal.is_platform else None,
+            via=principal.credential,
         )
     except AskError as e:
         _raise(e)
@@ -152,6 +156,7 @@ async def provide_credential(
             actor_ip=request.client.host if request.client else None,
             endpoint=request.scope.get("path"),
             request_id=getattr(request.state, "request_id", None),
+            via=principal.credential,
         )
     except AskError as e:
         _raise(e)

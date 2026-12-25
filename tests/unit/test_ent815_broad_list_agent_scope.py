@@ -721,6 +721,10 @@ def test_b15_strict_permissions_never_answer_a_docker_fault_with_no_peers(
     # lookup, then the fleet list; a fleet-list fault is "200 with no peers".
     monkeypatch.setitem(g, "get_agent_container", lambda name: object())
     monkeypatch.setitem(helpers_g, "list_all_agents_fast", lambda: [])
+    # trinity-enterprise#1486: the fleet list's helper now asks Docker for a snapshot to list an agent that
+    # has a row and no container. A Docker fault makes that snapshot unreadable too; left unpinned it read the
+    # CI runner's real daemon ({}: no containers) and listed every agent as stopped.
+    monkeypatch.setitem(helpers_g, "agent_container_states", lambda: None)
     monkeypatch.setitem(g, "agent_container_states",
                         lambda: (_ for _ in ()).throw(AssertionError("lenient read took a snapshot")))
     lenient = client.get(f"/api/agents/{me}/permissions")

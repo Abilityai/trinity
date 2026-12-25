@@ -415,8 +415,10 @@ def test_backend_embeds_the_httpx_class_name_the_markers_match():
 
 
 def test_backend_not_running_and_breaker_wording_still_match():
-    chat_router = _src("routers/chat.py")
-    assert 'detail="Agent is not running"' in chat_router
+    # #4891: the refusal is one sentence shared by every work-starting path;
+    # it keeps the prefix this marker matches.
+    from services.agent_run_state import not_running_detail
+    assert not_running_detail("a", "exited").lower().startswith("agent is not running")
     assert "agent is not running" in R.TRANSPORT_BODY_MARKERS
 
     tes = _src("services/task_execution_service.py")
@@ -638,3 +640,12 @@ def test_every_require_agent_answer_test_is_marked_requires_model():
 
 def test_requires_model_marker_is_registered():
     assert '"requires_model:' in (REPO / "pyproject.toml").read_text()
+
+
+@pytest.mark.parametrize("code", ["agent_not_running", "agent_starting"])
+def test_an_agent_that_is_not_up_by_name_is_still_a_race(code):
+    """abilityai/trinity-enterprise#1753 names what the body alone used to say."""
+    from services import agent_run_state
+    assert code in (agent_run_state.NOT_RUNNING_CODE, agent_run_state.STARTING_CODE)
+    verdict = R.classify_unavailable(_resp(body=_detail("Agent is not running"), headers={"X-Trinity-Error-Code": code}))
+    assert (verdict.readiness, verdict.code) == (True, code)

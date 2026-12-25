@@ -53,6 +53,15 @@ class TaskExecutionErrorCode(str, Enum):
     # Agent-to-agent hop past inter_agent_max_chain_depth (#2806). Refused before
     # a row exists, so it only ever appears on the X-Trinity-Error-Code header.
     INTER_AGENT_DEPTH_EXCEEDED = "inter_agent_depth_exceeded"
+    # A managed model source refused the call (trinity-enterprise#1597): never a
+    # subscription or key fault, never counted by the AUTH breaker, never walked.
+    MODEL_SOURCE_REFUSED = "model_source_refused"
+    # A chat turn outside the agent's own conversation was not sent
+    # (trinity-enterprise#1849): the agent's image cannot keep it apart (409;
+    # the owner rebuilds and restarts), or that could not be checked (502;
+    # retrying works). Only a sync /chat answers them.
+    AGENT_IMAGE_OUTDATED = "agent_image_outdated"
+    ISOLATION_CHECK_FAILED = "isolation_check_failed"
 
 
 @dataclass
@@ -85,6 +94,21 @@ class TaskExecutionResult:
     # as `retryable=False` — while the agent sat on a fresh subscription and a
     # re-send would very likely have worked (#2638 gap 4).
     subscription_switch: Optional[dict] = None
+    # #1512: the run was a script playbook, so `error` is the platform's own
+    # first line followed by what the script printed. See `failure_words`.
+    script_run: bool = False
+
+
+def failure_words(result) -> str:
+    """The part of a failed result's ``error`` a status reader may match on.
+
+    Readers answer 429 on "at capacity" and 504 on "timed out". A script's
+    output rides in ``error`` below the platform's first line, and matching it
+    would let the script pick the HTTP answer: "busy, try again" for a run that
+    failed and may have acted. A model run's text is returned whole.
+    """
+    error = getattr(result, "error", None) or ""
+    return error.partition("\n")[0] if getattr(result, "script_run", False) is True else error
 
 
 @dataclass
@@ -147,7 +171,9 @@ def _aware_utc(dt: Optional[datetime]) -> Optional[datetime]:
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
 
-def terminal_from_callback_payload(payload: Any, execution_id: str) -> TerminalEnvelope:
+def terminal_from_callback_payload(
+    payload: Any, execution_id: str, agent_name: Optional[str] = None
+) -> TerminalEnvelope:
     """Normalize an agent-reported terminal (the #1083 ``ExecutionResultEnvelope``
     shape) into the ``TerminalEnvelope`` ``apply_result`` consumes.
 
@@ -195,6 +221,24 @@ def terminal_from_callback_payload(payload: Any, execution_id: str) -> TerminalE
             # Unknown codes are non-fatal — apply_result only special-cases AUTH.
             error_code = None
 
+    error_text = getattr(payload, "error", None)
+    # trinity-enterprise#1597: a managed model source's refusal, typed or (an
+    # older reading) labelled "auth" — coded, and stored tagged with its words.
+    from services.failure_classifier import is_model_source_refusal  # noqa: WPS433
+
+    if (
+        error_code is not None
+        and error_code.value == TaskExecutionErrorCode.MODEL_SOURCE_REFUSED.value
+    ) or (
+        error_code is not None
+        and error_code.value == TaskExecutionErrorCode.AUTH.value
+        and is_model_source_refusal(error_text or "")
+    ):
+        from services.model_source_provider import refusal_row_text  # noqa: WPS433
+
+        error_code = TaskExecutionErrorCode.MODEL_SOURCE_REFUSED
+        error_text = refusal_row_text(agent_name or "", error_text or "")
+
     # #3012: an agent image older than #3012 reports a model the CLI refused as
     # 503 → error_code "auth", which would trip the AUTH dispatch breaker. The
     # error text says what it really was.
@@ -226,7 +270,7 @@ def terminal_from_callback_payload(payload: Any, execution_id: str) -> TerminalE
         execution_id=execution_id,
         status=status,
         response=getattr(payload, "response", None),
-        error=getattr(payload, "error", None),
+        error=error_text,
         error_code=error_code,
         metadata=getattr(payload, "metadata", None) or {},
         execution_log=getattr(payload, "execution_log", None),

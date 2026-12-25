@@ -212,6 +212,9 @@ class TestNoPathSends:
 
     def test_a_retry_a_sync_freeze_stops(self):
         svc = _service()
+        # ent#1480: the failed row is re-read when the retry fires; a real
+        # waiting row reads pending_retry, or the retry ends there.
+        svc.db.get_execution.return_value.status = "pending_retry"
         svc.db.sync_freeze_reason.return_value = "push denied"
 
         _run(svc._execute_retry(

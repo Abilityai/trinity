@@ -73,6 +73,13 @@ class FakeDocker:
             raise self.volume_probe_error
         return f"agent-{name}-workspace" in self.volumes
 
+    async def side_volumes_present(self, name: str) -> List[str]:
+        """#4889: the public/shared half of `create_volume_refusal`."""
+        if self.volume_probe_error is not None:
+            raise self.volume_probe_error
+        return [v for v in (f"agent-{name}-public", f"agent-{name}-shared")
+                if v in self.volumes]
+
     def get(self, name: str):
         if name in self.unreadable_labels:
             return None
@@ -180,6 +187,7 @@ def make_world(monkeypatch, tmp_path=None) -> World:
     monkeypatch.setattr(docker_service, "agent_container_states", docker.states)
     monkeypatch.setattr(system_service, "_member_container", docker.get)
     monkeypatch.setattr(crud, "workspace_volume_exists", docker.workspace_volume_exists)
+    monkeypatch.setattr(crud, "side_volumes_present", docker.side_volumes_present)
     monkeypatch.setattr(crud, "get_agent_by_name",
                         lambda n: SimpleNamespace(name=n) if n in docker.containers else None)
     monkeypatch.setattr(docker_service, "list_all_agents_fast", _raise_fast)

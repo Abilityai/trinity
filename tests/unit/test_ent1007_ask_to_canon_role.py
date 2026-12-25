@@ -277,7 +277,8 @@ class TestEveryFailureArmIsNamed:
         assert (e.status_code, e.code) == (422, "role_unavailable")
         assert e.extra.get("role") == f"role:{ROLE}"
         assert "assignments" in e.message
-        assert "primary" in e.message and "operator" in e.message
+        # An approval is never pointed at the operators (trinity-enterprise#1630).
+        assert "primary" in e.message and "operator" not in e.message
         assert _rows(real_db, agent) == []
 
     def test_a_provider_with_no_answer_for_the_role_is_role_unavailable(self, real_db, agent, people):
@@ -312,7 +313,8 @@ class TestEveryFailureArmIsNamed:
         e = _refused(agent)
         assert (e.status_code, e.code) == (422, "role_unavailable")
         assert "is not installed, has no answer for this role, or could not answer" in e.message
-        assert "primary" in e.message and "operator" in e.message
+        # An approval is never pointed at the operators (trinity-enterprise#1630).
+        assert "primary" in e.message and "operator" not in e.message
         assert "@" not in e.message and "alice" not in e.message.lower()
         assert _rows(real_db, agent) == []
 
@@ -323,6 +325,42 @@ class TestEveryFailureArmIsNamed:
         assert LABEL in e.message
         assert e.extra.get("role") == f"role:{ROLE}"
         assert _rows(real_db, agent) == []
+
+    @pytest.mark.parametrize("holder, sentence", [
+        (None, f"Nobody fills the {LABEL} role for this agent yet. Ask the agent's owner "
+               "to seat someone, or address the approval to primary."),
+        ("self", f"This agent holds the {LABEL} seat itself, and no person fills that role "
+                 "for it. An ask needs a person to answer it: ask this agent's owner to seat "
+                 "a person in the role, or address the approval to primary."),
+        ("agent", f"An agent holds the {LABEL} seat, and no person fills that role for this "
+                  "agent. An ask needs a person to answer it: ask this agent's owner to seat "
+                  "a person in the role, or address the approval to primary."),
+    ])
+    def test_a_seat_only_an_agent_holds_is_refused_in_words_that_say_so(
+            self, real_db, agent, holder, sentence):
+        """An agent recorded as the holder of the seat answers no ask. The code
+        and the status stay; the sentence says who holds the seat, never which
+        agent, and what a person must do."""
+        provider = _provide(roles={ROLE: []})
+        asked = []
+
+        def role_holder_for(agent_name, role_id):
+            asked.append((agent_name, role_id))
+            return {"holder": holder, "agent_name": "another-team-bot"}
+
+        provider.role_holder_for = role_holder_for
+        e = _refused(agent)
+        assert (e.status_code, e.code) == (422, "role_unassigned")
+        assert e.message == sentence
+        assert "another-team-bot" not in e.message and agent not in e.message
+        assert asked == [(agent, ROLE)]
+        assert _rows(real_db, agent) == []
+
+    def test_a_filled_role_never_asks_who_holds_the_seat(self, real_db, agent, people):
+        provider = _provide(roles={ROLE: [people["alice"]]})
+        provider.role_holder_for = lambda *a: pytest.fail("the holder read is for a refusal only")
+        _raise(agent)
+        assert _row(real_db, agent)["resolved_to"] == [people["alice"]]
 
     def test_nobody_seated_can_open_the_agent_is_role_cannot_open_agent(self, real_db, agent, people, roster):
         roster["reach"][people["alice"]] = False
@@ -380,10 +418,10 @@ class TestTheToVocabulary:
         e = _refused(agent, to="viewer")
         assert (e.status_code, e.code) == (422, "role_unassigned")
 
-    def test_a_report_or_a_message_still_cannot_address_a_role_id(self, agent):
-        """Scope pin (ruling T4): only the ask sink takes a role id. The one
-        rule reports and messages resolve through (`role_addressing.resolve`)
-        still refuses it `invalid_to`."""
+    def test_the_rule_for_role_words_still_refuses_a_role_id(self, agent):
+        """`role_addressing.resolve` answers the role words only, which keeps a
+        voice note off role ids. An ask, and since trinity-enterprise#1853 a
+        report or a message, read them through functions of their own."""
         from services import role_addressing
         _provide(roles={ROLE: ["someone@example.com"]})
         with pytest.raises(role_addressing.RoleRefused) as info:

@@ -345,6 +345,8 @@ def _load_crud(monkeypatch, docker_available=True):
 @pytest.fixture
 def crud_env(monkeypatch):
     crud, ctx = _load_crud(monkeypatch, docker_available=True)
+    from unit._offline_network import stub_github_reads
+    stub_github_reads(monkeypatch, crud)
     try:
         yield crud, ctx
     finally:
@@ -356,6 +358,8 @@ def crud_env(monkeypatch):
 @pytest.fixture
 def crud_env_no_docker(monkeypatch):
     crud, ctx = _load_crud(monkeypatch, docker_available=False)
+    from unit._offline_network import stub_github_reads
+    stub_github_reads(monkeypatch, crud)
     try:
         yield crud, ctx
     finally:
@@ -459,6 +463,24 @@ async def test_case1_local_template_happy_path(crud_env):
     ctx["db"].register_agent_owner.assert_called_once()
     ctx["git_service"].materialize_persistent_state.assert_awaited_once()
     ctx["git_service"].materialize_data_paths.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_create_builds_consume_mounts_with_the_creators_authority(crud_env, monkeypatch):
+    """core-agent.md §9.3 FR-1: the ownership row is written after the container
+    is built, so `create_agent_internal` hands the creator to the mount rule."""
+    from types import SimpleNamespace
+    crud, ctx = crud_env
+    ctx["db"].get_shared_folder_config.return_value = SimpleNamespace(
+        expose_enabled=False, consume_enabled=True)
+    asked = []
+    monkeypatch.setattr(crud, "consumed_shared_folders",
+                        lambda name, owner=None: asked.append((name, owner)) or [])
+    await crud.create_agent_internal(
+        _local_config("loc-consumer"), _user(username="the-creator"), None)
+
+    assert asked == [("loc-consumer", "the-creator")]
+    _agent_run_kwargs(ctx)  # the agent container was built after the mounts
 
 
 @pytest.mark.asyncio
@@ -914,11 +936,13 @@ async def test_case8_pat_fork_tier_persisted(crud_env, monkeypatch):
 async def test_case9_volume_base_reserved_409_before_1667_probe(crud_env):
     crud, ctx = crud_env
     ctx["db"].is_volume_base_reserved.return_value = True
+    ctx["db"].get_volume_base_holder.return_value = None  # #4889: holder not named
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as exc:
         await crud.create_agent_internal(_local_config("renamed"), _user(), None)
     assert exc.value.status_code == 409
-    assert "belong to another agent" in exc.value.detail
+    # #4889: a holder the caller cannot see gets the uniform refusal.
+    assert "reserved by an agent you cannot manage" in exc.value.detail
     # The #1664 gate (line 298) precedes the #1667 volume probe (line 336).
     ctx["docker_utils"].volume_get.assert_not_awaited()
 
@@ -927,13 +951,14 @@ async def test_case9_volume_base_reserved_409_before_1667_probe(crud_env):
 async def test_case9_volume_base_reserved_409_even_with_adopt(crud_env):
     crud, ctx = crud_env
     ctx["db"].is_volume_base_reserved.return_value = True
+    ctx["db"].get_volume_base_holder.return_value = None  # #4889: holder not named
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as exc:
         await crud.create_agent_internal(
             _local_config("renamed2"), _user(), None,
             adopt_existing_workspace=True)
     assert exc.value.status_code == 409
-    assert "belong to another agent" in exc.value.detail
+    assert "reserved by an agent you cannot manage" in exc.value.detail
 
 
 # ===========================================================================
@@ -960,15 +985,39 @@ async def test_case10_leftover_volume_refused(crud_env):
 @pytest.mark.asyncio
 async def test_case10_leftover_volume_adopted(crud_env):
     crud, ctx = crud_env
-    ctx["docker_utils"].volume_get.side_effect = None
-    ctx["docker_utils"].volume_get.return_value = MagicMock()
+    # Only the WORKSPACE pre-exists: adopt covers that one volume and nothing
+    # else (#4889 — a leftover public/shared volume is refused, case10b).
+    async def _workspace_only(name):
+        if name.endswith("-workspace"):
+            return MagicMock()
+        raise _NotFound(name)
+
+    ctx["docker_utils"].volume_get.side_effect = _workspace_only
     await crud.create_agent_internal(
         _local_config("adopt-vol"), _user(), None,
         adopt_existing_workspace=True)
     # Adopt proceeds to create the container; the pre-existing workspace volume
-    # is mounted, not re-created.
+    # is mounted, not re-created (public/shared are created fresh).
     ctx["docker_utils"].containers_run.assert_awaited()
-    ctx["docker_utils"].volume_create.assert_not_awaited()
+    created = [c.kwargs.get("name") or (c.args[0] if c.args else None)
+               for c in ctx["docker_utils"].volume_create.await_args_list]
+    assert "agent-adopt-vol-workspace" not in created
+
+
+@pytest.mark.asyncio
+async def test_case10b_adopt_never_covers_a_leftover_public_volume(crud_env):
+    """#4889: adopt names the workspace deploy-local just wrote; a leftover
+    public/shared volume of an earlier agent is refused for every caller."""
+    crud, ctx = crud_env
+    ctx["docker_utils"].volume_get.side_effect = None
+    ctx["docker_utils"].volume_get.return_value = MagicMock()
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as exc:
+        await crud.create_agent_internal(
+            _local_config("adopt-vol"), _user(), None,
+            adopt_existing_workspace=True)
+    assert exc.value.status_code == 409 and "agent-adopt-vol-public" in exc.value.detail
+    ctx["docker_utils"].containers_run.assert_not_awaited()
 
 
 # ===========================================================================
@@ -987,12 +1036,23 @@ async def test_case11_existence_guard_409(crud_env, monkeypatch, source):
     elif source == "get_agent_owner":
         ctx["db"].get_agent_owner.return_value = {"owner": "someone"}
     else:
+        # #4889: a reserved-only name is a soft-deleted agent's; one this
+        # caller cannot manage stays refused, and the refusal says so.
         ctx["db"].is_agent_name_reserved.return_value = True
+        ctx["db"].get_name_holder.return_value = {
+            "agent_name": "dupe", "owner_id": -1, "owner_username": "someone",
+            "deleted_at": "2026-12-01T10:00:00Z", "is_system": 0, "is_ephemeral": 0,
+            "volume_base_name": None}
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as exc:
         await crud.create_agent_internal(_local_config("dupe"), _user(), None)
     assert exc.value.status_code == 409
-    assert "already exists" in exc.value.detail
+    if source == "get_agent_owner":
+        assert "already exists" in exc.value.detail  # the caller manages it
+    else:
+        # #4889: a container or deleted agent the caller cannot manage gets
+        # the uniform refusal (ent#695), which never says whose it is.
+        assert "reserved by an agent you cannot manage" in exc.value.detail
 
 
 # ===========================================================================
@@ -1686,6 +1746,9 @@ async def test_ent705_agent_default_on_the_creators_own_repo_gets_the_trio(crud_
     assert env["GIT_WORKING_BRANCH"] == "main"  # the harness's reserved branch
     assert env["GIT_SYNC_AUTO"] == "true"
     ctx["db"].set_git_auto_sync_enabled.assert_called_once_with("gc-agent", True)
+    # a PAT-tier create does not mark its row as created through the app
+    reserve = ctx["git_service"].reserve_and_generate_instance_id.call_args
+    assert "via_token_provider" not in reserve.kwargs
     ctx["db"].set_freeze_schedules_if_sync_failing.assert_called_once_with("gc-agent", True)
     # probed once — the default's probe stands in for validation's
     ctx["git_service"].probe_push_access.assert_awaited_once_with(_OWN_REPO, "user-pat")
@@ -2019,6 +2082,203 @@ async def test_ent704_git_mode_pushes_for_fork_to_own(crud_env, monkeypatch):
 
 
 # ===========================================================================
+# trinity-enterprise#1279 — a create through the GitHub App, no PAT configured
+# ===========================================================================
+# AC1: a private template in an installed organization creates with no PAT.
+# The installation token reads, validates and probes; the container gets the
+# broker flag and no token; nothing is persisted.
+
+_APP_TOKEN = "ghs_1279_create_token"
+
+
+def _app_install(monkeypatch, crud, ctx, *, permissions=None, error=None, others=(),
+                 selection="selected"):
+    """Register a provider and route the resolver through it, with no PAT tier."""
+    from services import github_token_provider as gtp
+
+    class _P:
+        async def token_for_repo(self, repo, perms=None):
+            if error:
+                raise error
+            return gtp.RepoToken(
+                _APP_TOKEN, "2026-11-25T12:00:00Z",
+                permissions={"contents": "write", "metadata": "read"}
+                if permissions is None else permissions,
+                repository_selection=selection)
+
+    gtp.register_provider(_P())
+    monkeypatch.setattr(crud, "resolve_github_pat", MagicMock(return_value=("", "none")))
+
+    async def _resolve(repo, agent_name=None, owner_id=None, permissions=None):
+        if error:
+            raise gtp.GithubTokenUnavailable("mint failed")
+        return _APP_TOKEN, "app", "2026-11-25T12:00:00Z"
+
+    ctx["settings_service"].resolve_github_token = _resolve
+    ctx["db"].get_git_config_agent_names_for_repo = MagicMock(return_value=list(others))
+    ctx["git_service"].probe_push_access = AsyncMock(return_value=("ok", ""))
+    return gtp
+
+
+@pytest.fixture
+def _clear_provider():
+    yield
+    from services import github_token_provider as gtp
+    gtp.clear_provider()
+
+
+@pytest.mark.asyncio
+async def test_ent1279_a_covered_private_repo_creates_with_no_pat(crud_env, monkeypatch, _clear_provider):
+    crud, ctx = crud_env
+    _app_install(monkeypatch, crud, ctx)
+    result = await _create_own_repo(crud, ctx, monkeypatch, "app-agent")
+
+    env = _agent_run_kwargs(ctx)["environment"]
+    assert env["TRINITY_GIT_TOKEN_BROKER"] == "1"
+    for key in ("GITHUB_PAT", "GH_TOKEN", "GITHUB_TOKEN"):
+        assert key not in env
+    assert _APP_TOKEN not in str(env)
+    # the installation token read the template and probed the push
+    reads = ctx["template_service"].fetch_template_metadata_result_for_create.call_args_list
+    assert reads and all(c.kwargs.get("pat") == _APP_TOKEN for c in reads)
+    ctx["git_service"].probe_push_access.assert_awaited_once_with(_OWN_REPO, _APP_TOKEN)
+    # never persisted as a per-agent PAT
+    ctx["db"].set_agent_github_pat.assert_not_called()
+    assert result.git_mode["token_tier"] == "app"
+    assert result.git_mode["source_mode"] is False
+    assert env["GIT_SYNC_AUTO"] == "true"
+    # the row is marked as created on the provider's credential
+    reserve = ctx["git_service"].reserve_and_generate_instance_id.call_args
+    assert reserve.kwargs.get("via_token_provider") is True
+
+
+@pytest.mark.asyncio
+async def test_ent1279_a_read_only_app_creates_a_pull_only_agent(crud_env, monkeypatch, _clear_provider):
+    crud, ctx = crud_env
+    _app_install(monkeypatch, crud, ctx, permissions={"contents": "read", "metadata": "read"})
+    result = await _create_own_repo(crud, ctx, monkeypatch, "app-ro")
+
+    env = _agent_run_kwargs(ctx)["environment"]
+    assert env["TRINITY_GIT_TOKEN_BROKER"] == "1"
+    assert env["GIT_SOURCE_MODE"] == "true" and "GIT_SYNC_AUTO" not in env
+    assert result.git_mode["source_mode"] is True
+    assert "Contents: Read and write" in result.git_mode["reason"]
+    ctx["git_service"].probe_push_access.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ent1279_a_failed_mint_refuses_the_create_before_any_container(
+        crud_env, monkeypatch, _clear_provider):
+    from fastapi import HTTPException
+    from services import github_token_provider as gtp
+
+    crud, ctx = crud_env
+    _app_install(monkeypatch, crud, ctx, error=gtp.GithubTokenUnavailable("suspended"))
+    with pytest.raises(HTTPException) as raised:
+        await _create_own_repo(crud, ctx, monkeypatch, "app-fail")
+    assert raised.value.status_code == 503
+    assert raised.value.detail["code"] == "GITHUB_APP_TOKEN_UNAVAILABLE"
+    assert not any(c.kwargs.get("detach") for c in ctx["docker_utils"].containers_run.call_args_list)
+
+
+@pytest.mark.asyncio
+async def test_ent1279_an_app_on_all_repositories_creates_no_container(
+        crud_env, monkeypatch, _clear_provider):
+    from fastapi import HTTPException
+
+    crud, ctx = crud_env
+    _app_install(monkeypatch, crud, ctx, selection="all")
+    with pytest.raises(HTTPException) as raised:
+        await _create_own_repo(crud, ctx, monkeypatch, "app-all")
+    assert raised.value.status_code == 400
+    assert raised.value.detail["code"] == "GITHUB_APP_ALL_REPOSITORIES"
+    ctx["template_service"].fetch_template_metadata_result_for_create.assert_not_called()
+    assert not any(c.kwargs.get("detach") for c in ctx["docker_utils"].containers_run.call_args_list)
+
+
+@pytest.mark.asyncio
+async def test_ent1279_no_agent_key_refuses_the_create_and_bakes_nothing(
+        crud_env, monkeypatch, _clear_provider):
+    """Without the agent key the container cannot fetch its token, and baking
+    the platform PAT instead would hand a working-branch agent the
+    install-wide credential."""
+    crud, ctx = crud_env
+    _app_install(monkeypatch, crud, ctx)
+    monkeypatch.setattr(crud, "_mint_agent_mcp_key", lambda config, user: (None, None))
+    with pytest.raises(Exception) as raised:
+        await _create_own_repo(crud, ctx, monkeypatch, "app-nokey")
+    assert raised.value.status_code == 503
+    assert raised.value.detail["code"] == "GITHUB_APP_AGENT_KEY_MISSING"
+    ctx["db"].delete_git_config.assert_called()  # the reserved branch is rolled back
+    assert not any(c.kwargs.get("detach") for c in ctx["docker_utils"].containers_run.call_args_list)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("others,catalog", [(["someone-else"], False), ([], True)])
+async def test_ent1279_an_explicit_working_branch_on_a_shared_repo_is_refused(
+        crud_env, monkeypatch, _clear_provider, others, catalog):
+    """The app needs no credential from the creator, so `source_mode=false`
+    still has to pass the shared-repository checks."""
+    from fastapi import HTTPException
+
+    crud, ctx = crud_env
+    _app_install(monkeypatch, crud, ctx, others=others)
+    # side_effect outranks the return_value `_create_own_repo` sets.
+    ctx["template_service"].is_catalog_github_template.side_effect = lambda repo: catalog
+    with pytest.raises(HTTPException) as raised:
+        await _create_own_repo(crud, ctx, monkeypatch, "app-explicit", source_mode=False)
+    assert raised.value.status_code == 400
+    assert raised.value.detail["code"] == "GITHUB_APP_SHARED_REPO"
+    assert "someone-else" not in raised.value.detail["error"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("permissions", [{"contents": "read", "metadata": "read"}, {"metadata": "read"}])
+async def test_ent1279_an_explicit_working_branch_needs_the_app_to_write(
+        crud_env, monkeypatch, _clear_provider, permissions):
+    """An unshared repo the installation can only read: `source_mode=false`
+    would give a working branch whose every push fails, so it is refused."""
+    from fastapi import HTTPException
+
+    crud, ctx = crud_env
+    _app_install(monkeypatch, crud, ctx, permissions=permissions)
+    with pytest.raises(HTTPException) as raised:
+        await _create_own_repo(crud, ctx, monkeypatch, "app-readonly", source_mode=False)
+    assert raised.value.status_code == 400
+    assert raised.value.detail["code"] == "GITHUB_APP_NO_WRITE"
+
+
+@pytest.mark.asyncio
+async def test_ent1279_an_explicit_working_branch_on_a_writable_unshared_repo_is_kept(
+        crud_env, monkeypatch, _clear_provider):
+    crud, ctx = crud_env
+    _app_install(monkeypatch, crud, ctx)
+    result = await _create_own_repo(crud, ctx, monkeypatch, "app-writable", source_mode=False)
+    assert result.git_mode["source_mode"] is False
+
+
+@pytest.mark.asyncio
+async def test_ent1279_a_fork_never_asks_the_app(crud_env, monkeypatch, _clear_provider):
+    """Fork-to-own is PAT-only: a failed app lookup must not block it."""
+    from services import github_token_provider as gtp
+    from services.agent_service.fork_to_own import ForkToOwnResult
+
+    crud, ctx = crud_env
+    _app_install(monkeypatch, crud, ctx, error=gtp.GithubTokenUnavailable("suspended"))
+    _script_github_template(ctx, fork_to_own_meta="required")
+    _patch_repo_validation(monkeypatch, crud)
+    monkeypatch.setattr(
+        crud, "fork_template_to_own_repo",
+        AsyncMock(return_value=ForkToOwnResult("alice/brain", "main", False)))
+    cfg = _github_config(
+        "app-fork",
+        fork_to_own={"destination_repo": "alice/brain",
+                     "github_pat": "ghp_userpat", "private": True})
+    result = await crud.create_agent_internal(cfg, _user(), None)
+    assert result.git_mode["reason"] == "fork-to-own: the agent owns its fork"
+
+
+# ===========================================================================
 # #4387 — template `library_skills:` reach `_materialize_agent_files` only
 # through the §21.3.1 `skills.manage` fence. Drives a whole creation so the
 # CALL SITE is pinned: handing `tr.declared_library_skills` straight through
@@ -2145,3 +2405,265 @@ async def test_4387_an_ephemeral_creation_never_runs_the_library_skills_fence(
         c.args[1] for c in ctx["db"].agent_has_capability.call_args_list
         if len(c.args) > 1
     ]
+
+
+# ===========================================================================
+# #4890 — instructions given at creation: delivered after the rollback fence,
+# and the verdict rides the create answer
+# ===========================================================================
+
+
+@pytest.fixture
+def instructions_delivery(crud_env, monkeypatch):
+    crud, ctx = crud_env
+    sent = []
+    verdict = {"written": False, "reason": "agent_not_ready", "detail": "NOT written"}
+
+    async def _deliver(name, text):
+        sent.append((name, text))
+        return verdict
+
+    monkeypatch.setattr(crud.custom_instructions, "deliver_custom_instructions", _deliver)
+    # A real AgentStatus, so the answer's shape is the one a caller receives.
+    from datetime import datetime, timezone
+    from models import AgentStatus
+    monkeypatch.setattr(crud, "get_agent_status_from_container", lambda c: AgentStatus(
+        name="briefed", status="running", port=2222,
+        created=datetime(2026, 12, 3, tzinfo=timezone.utc), resources={}))
+    return crud, ctx, sent, verdict
+
+
+@pytest.mark.asyncio
+async def test_4890_a_create_with_instructions_delivers_them_once_and_says_how_it_went(
+    instructions_delivery,
+):
+    crud, _ctx, sent, verdict = instructions_delivery
+    status = await crud.create_agent_internal(
+        AgentConfig(name="briefed", custom_instructions="Be brief."), _user(), None)
+
+    assert sent == [("briefed", "Be brief.")]
+    # Not delivered is an answer, never a rolled-back creation.
+    assert status is not None
+    assert status.custom_instructions_delivery == verdict
+
+
+@pytest.mark.asyncio
+async def test_4890_a_create_without_instructions_waits_for_nothing(instructions_delivery):
+    crud, _ctx, sent, _verdict = instructions_delivery
+    await crud.create_agent_internal(AgentConfig(name="plain"), _user(), None)
+
+    assert sent == []
+
+
+@pytest.fixture
+def ordered_delivery(instructions_delivery, monkeypatch):
+    """Records, in order, the instructions delivery and the library-skills
+    spawn. `_materialize_agent_files` is spied to report a delivery as owed
+    when it was asked to defer it, as the real one does."""
+    crud, ctx, sent, verdict = instructions_delivery
+    order, materialized = [], []
+
+    async def _materialize(*args, **kwargs):
+        materialized.append(kwargs)
+        if kwargs.get("defer_library_skill_delivery"):
+            return True
+        order.append("skills-spawned-inside-materialize")
+        return False
+
+    async def _deliver(name, text):
+        order.append("instructions")
+        return verdict
+
+    monkeypatch.setattr(crud, "_materialize_agent_files", _materialize)
+    monkeypatch.setattr(crud.custom_instructions, "deliver_custom_instructions", _deliver)
+    monkeypatch.setattr(crud, "_spawn_library_skill_delivery",
+                        lambda name: order.append(f"skills:{name}"))
+    return crud, order, materialized
+
+
+@pytest.mark.asyncio
+async def test_4890_the_instructions_are_written_before_the_skill_delivery_starts(ordered_delivery):
+    """validation z9dvuNP3tut: the library-skills delivery rewrites CLAUDE.md,
+    so it starts only once the instructions are in it."""
+    crud, order, materialized = ordered_delivery
+    await crud.create_agent_internal(
+        AgentConfig(name="briefed", custom_instructions="Be brief."), _user(), None)
+
+    (kw,) = materialized
+    assert kw["defer_library_skill_delivery"] is True
+    assert order == ["instructions", "skills:briefed"]
+
+
+@pytest.mark.asyncio
+async def test_4890_without_instructions_the_skill_delivery_is_not_held_back(ordered_delivery):
+    crud, order, materialized = ordered_delivery
+    await crud.create_agent_internal(AgentConfig(name="plain"), _user(), None)
+
+    (kw,) = materialized
+    assert kw["defer_library_skill_delivery"] is False
+    assert order == ["skills-spawned-inside-materialize"]
+
+
+@pytest.mark.asyncio
+async def test_4890_a_create_without_instructions_answers_in_the_old_shape(instructions_delivery):
+    """No new key, null or otherwise, on a create that carried no instructions
+    (nor on any other AgentStatus payload)."""
+    from fastapi.encoders import jsonable_encoder
+
+    crud, _ctx, _sent, verdict = instructions_delivery
+    plain = await crud.create_agent_internal(AgentConfig(name="plain"), _user(), None)
+    assert "custom_instructions_delivery" not in jsonable_encoder(plain)
+
+    briefed = await crud.create_agent_internal(
+        AgentConfig(name="briefed", custom_instructions="Be brief."), _user(), None)
+    assert jsonable_encoder(briefed)["custom_instructions_delivery"] == verdict
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("defer", [True, False])
+async def test_4890_materialize_defers_the_skill_delivery_only_when_asked(
+    crud_env, monkeypatch, defer,
+):
+    """The real `_materialize_agent_files`: asked to defer, it starts no
+    delivery and reports one owed; otherwise it starts it, as before."""
+    crud, _ctx = crud_env
+    spawned = []
+    monkeypatch.setattr(crud, "_assign_declared_library_skills", AsyncMock(return_value=["a"]))
+    monkeypatch.setattr(crud, "_spawn_library_skill_delivery", spawned.append)
+
+    owed = await crud._materialize_agent_files(
+        AgentConfig(name="lib-agent"), {}, None, None, None, None, "eugene", None, None,
+        declared_library_skills=["a"], defer_library_skill_delivery=defer,
+    )
+
+    assert owed is defer
+    assert spawned == ([] if defer else ["lib-agent"])
+
+
+# ===========================================================================
+# trinity-enterprise#1512 — run limits declared by the template / the caller
+# ===========================================================================
+
+
+def _person(**kw):
+    """A real person's session: the MagicMock user reads every identity
+    attribute as truthy, which the person predicate rightly refuses."""
+    u = _user(**kw)
+    u.connector_agent = None
+    u.portal_delegate = False
+    u.is_event_loopback = False
+    u.vouched_source_agent = None
+    return u
+
+
+def _template_root_with(monkeypatch, crud, yaml_text):
+    root = Path(tempfile.mkdtemp(prefix="trinity_1512_templates_")).resolve()
+    (root / "scout").mkdir()
+    (root / "scout" / "template.yaml").write_text(yaml_text)
+    monkeypatch.setattr(crud, "_LOCAL_TEMPLATE_ROOTS", (root, root))
+
+
+def _baked_guardrails(ctx):
+    import json as _json
+    raw = _agent_run_kwargs(ctx)["environment"].get("AGENT_GUARDRAILS")
+    return _json.loads(raw) if raw else None
+
+
+def _stored_guardrails(ctx):
+    calls = ctx["db"].set_guardrails_config.call_args_list
+    return calls[-1].args[1] if calls else None
+
+
+_TEMPLATE_LIMITS = ("type: business-assistant\n"
+                    "run_limits:\n  max_turns_task: 500\n  execution_timeout_sec: 7200\n")
+
+
+@pytest.mark.asyncio
+async def test_ent1512_template_run_limits_are_baked_and_stored(crud_env, monkeypatch):
+    crud, ctx = crud_env
+    _template_root_with(monkeypatch, crud, _TEMPLATE_LIMITS)
+    await crud.create_agent_internal(_local_config("rl-tpl"), _person(), None)
+
+    want = {"max_turns_task": 500, "execution_timeout_sec": 7200}
+    assert _baked_guardrails(ctx) == want  # the first start runs with them
+    stored = _stored_guardrails(ctx)
+    assert {k: stored[k] for k in want} == want
+    assert stored["run_limits_declared"] == want  # what was declared, for apply
+
+
+@pytest.mark.asyncio
+async def test_ent1512_caller_limits_win_field_by_field(crud_env, monkeypatch):
+    crud, ctx = crud_env
+    _template_root_with(monkeypatch, crud, _TEMPLATE_LIMITS)
+    await crud.create_agent_internal(
+        _local_config("rl-over", run_limits={"max_turns_task": 300}), _person(), None)
+    assert _baked_guardrails(ctx) == {"max_turns_task": 300, "execution_timeout_sec": 7200}
+
+
+@pytest.mark.asyncio
+async def test_ent1512_caller_turn_limit_below_the_default_is_raised_and_said(crud_env):
+    """Operator ruling 2026-12-05: a create never sets a turn limit below 200."""
+    crud, ctx = crud_env
+    status = await crud.create_agent_internal(
+        _local_config("rl-low", run_limits={"max_turns_task": 50}), _person(), None)
+    assert _baked_guardrails(ctx) == {"max_turns_task": 200}
+    stored = _stored_guardrails(ctx)
+    assert stored["max_turns_task"] == 200
+    assert stored["run_limits_declared"] == {"max_turns_task": 200}
+    assert status.run_limits_raised == [
+        {"field": "max_turns_task", "declared": 50, "applied": 200}]
+
+
+@pytest.mark.asyncio
+async def test_ent1512_template_turn_limit_below_the_default_is_raised_and_said(
+        crud_env, monkeypatch):
+    crud, ctx = crud_env
+    _template_root_with(monkeypatch, crud, "run_limits:\n  max_turns_chat: 40\n")
+    status = await crud.create_agent_internal(_local_config("rl-tlow"), _person(), None)
+    assert _baked_guardrails(ctx) == {"max_turns_chat": 200}
+    assert _stored_guardrails(ctx)["max_turns_chat"] == 200
+    assert status.run_limits_raised == [
+        {"field": "max_turns_chat", "declared": 40, "applied": 200}]
+
+
+@pytest.mark.asyncio
+async def test_ent1512_template_out_of_range_refuses_before_any_container(crud_env, monkeypatch):
+    crud, ctx = crud_env
+    _template_root_with(monkeypatch, crud, "run_limits:\n  max_turns_task: 900\n")
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as e:
+        await crud.create_agent_internal(_local_config("rl-bad"), _person(), None)
+    assert e.value.status_code == 400
+    assert "run_limits_out_of_range" in e.value.detail and "1 and 500" in e.value.detail
+    assert not any(c.kwargs.get("detach")
+                   for c in ctx["docker_utils"].containers_run.call_args_list)
+
+
+def test_ent1512_caller_limits_out_of_range_are_a_named_validation_error():
+    with pytest.raises(ValueError) as e:
+        _local_config("rl-422", run_limits={"execution_timeout_sec": 10})
+    assert "run_limits_out_of_range" in str(e.value)
+
+
+@pytest.mark.asyncio
+async def test_ent1512_agent_key_without_agents_manage_gets_the_defaults(crud_env, monkeypatch):
+    crud, ctx = crud_env
+    _template_root_with(monkeypatch, crud, _TEMPLATE_LIMITS)
+    import dependencies
+    monkeypatch.setattr(dependencies.db, "agent_has_capability", lambda a, c: False)
+    # The ent#591 template-source bound is its own suite's subject.
+    monkeypatch.setattr(crud.template_source_policy, "enforce", AsyncMock())
+    caller = _person(agent_name="parent")
+    caller.mcp_scope = "agent"
+    caller.vouched_source_agent = None
+    await crud.create_agent_internal(_local_config("rl-held"), caller, None)
+    assert _baked_guardrails(ctx) is None
+    assert _stored_guardrails(ctx) is None
+
+
+@pytest.mark.asyncio
+async def test_ent1512_no_declaration_changes_nothing(crud_env):
+    crud, ctx = crud_env
+    await crud.create_agent_internal(_local_config("rl-none"), _person(), None)
+    assert _baked_guardrails(ctx) is None
+    assert _stored_guardrails(ctx) is None

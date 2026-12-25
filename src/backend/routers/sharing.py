@@ -5,7 +5,7 @@ Agent sharing routes for the Trinity backend.
 import asyncio
 import json
 import logging
-from typing import List
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
@@ -26,6 +26,7 @@ from services import (
     people_search_service,
 )
 from services.client_roster_service import ClientControlError, get_client_roster
+from services import shared_folder_mount_sweep
 from services.platform_audit_service import platform_audit_service, AuditEventType
 from services.proactive_message_service import proactive_message_service
 
@@ -54,6 +55,8 @@ async def _notify_access_request_approval(
     agent_name: str,
     recipient_email: str,
     channel: str,
+    requester_id: Optional[str] = None,
+    requester_chat_id: Optional[str] = None,
 ) -> None:
     """Fire-and-forget post-approval notification (#951).
 
@@ -68,6 +71,8 @@ async def _notify_access_request_approval(
             recipient_email=recipient_email,
             channel=channel,  # type: ignore[arg-type]
             text=_build_access_grant_text(agent_name),
+            requester_id=requester_id,
+            requester_chat_id=requester_chat_id,
         )
     except Exception as e:
         logger.warning(
@@ -121,10 +126,13 @@ async def share_agent_endpoint(
     # login whitelist or the Users table. Whitelist rows earlier shares wrote
     # stay, and now yield Workspace-only `user` accounts.
 
+    # trinity-enterprise#1856: the agent's name only. Every `/ws` client that
+    # may see the agent gets this event, and who it is shared with is the
+    # owner's to read (`GET /shares`).
     if manager:
         await manager.broadcast(json.dumps({
             "event": "agent_shared",
-            "data": {"name": agent_name, "shared_with": share_request.email}
+            "data": {"name": agent_name}
         }))
 
     # SEC-001: audit share
@@ -208,14 +216,15 @@ async def unshare_agent_endpoint(
     if not container:
         raise HTTPException(status_code=404, detail="Agent not found")
 
-    success = db.unshare_agent(agent_name, current_user.username, email)
+    # §9.3 FR-3: the edges this share carried go with it, in the same transaction.
+    success, withdrawn = db.unshare_agent_withdrawing_edges(agent_name, current_user.username, email)
     if not success:
         raise HTTPException(status_code=404, detail=f"No sharing found for {email}")
 
     if manager:
         await manager.broadcast(json.dumps({
             "event": "agent_unshared",
-            "data": {"name": agent_name, "removed_user": email}
+            "data": {"name": agent_name}
         }))
 
     # SEC-001: audit unshare
@@ -229,8 +238,12 @@ async def unshare_agent_endpoint(
         target_id=agent_name,
         endpoint=request.scope["path"],
         request_id=getattr(request.state, "request_id", None),
-        details={"removed_email": email},
+        details={"removed_email": email, "withdrawn_edges": withdrawn},
     )
+    # §9.3 FR-4: the sweep rebuilds a running consumer once it is idle; the hint
+    # only spares it the wait for its next full scan.
+    if withdrawn:
+        await asyncio.to_thread(shared_folder_mount_sweep.note_withdrawn, withdrawn)
 
     return {"message": f"Sharing removed for {email}"}
 
@@ -420,9 +433,15 @@ async def revoke_channel_client_endpoint(
             agent_name, body.channel, body.client_id, actor_username=current_user.username)
     except ClientControlError as e:
         raise HTTPException(status_code=e.status_code, detail=e.detail)
+    # The withdrawn edges name the client's own agents: they go to the audit
+    # row (admin-only) and the sweep, never into the response to this agent's owner.
+    withdrawn = result.pop("withdrawn_edges", [])
     await _audit_client_control(request, current_user, "channel_client_revoke", agent_name,
                                 {"channel": body.channel, "client_id": body.client_id,
-                                 "removed_email": result["email"]})
+                                 "removed_email": result["email"],
+                                 "withdrawn_edges": withdrawn})
+    if withdrawn:
+        await asyncio.to_thread(shared_folder_mount_sweep.note_withdrawn, withdrawn)
     return result
 
 
@@ -511,20 +530,24 @@ async def decide_access_request_endpoint(
         if manager:
             await manager.broadcast(json.dumps({
                 "event": "agent_shared",
-                "data": {"name": agent_name, "shared_with": existing["email"]},
+                "data": {"name": agent_name},
             }))
 
         # #951: notify the requester on their originating channel. Fire-and-
         # forget — approval must succeed even if the channel transport is
         # unavailable or the user has since revoked their chat binding. Audit
         # of delivered/skipped/failed lives in the service method.
-        channel = (existing.get("channel") or "").lower()
+        # Read from the decided row, so the channel and who asked are of the
+        # same, latest request (abilityai/trinity-enterprise#1688).
+        channel = (updated.get("channel") or "").lower()
         if channel in _NOTIFIABLE_APPROVAL_CHANNELS:
             asyncio.create_task(
                 _notify_access_request_approval(
                     agent_name=agent_name,
                     recipient_email=existing["email"],
                     channel=channel,
+                    requester_id=updated.get("requester_channel_id"),
+                    requester_chat_id=updated.get("requester_chat_id"),
                 )
             )
 

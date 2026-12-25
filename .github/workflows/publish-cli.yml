@@ -13,6 +13,11 @@ permissions:
   contents: write
   id-token: write  # Required for trusted publishing
 
+# A release build restores and saves no Actions cache
+# (abilityai/trinity-enterprise#1125). Nothing here uses one; this makes it a
+# stated, enforced property rather than an accident.
+cache-mode: none
+
 jobs:
   publish:
     name: Build and publish to PyPI
@@ -23,11 +28,11 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0  # Need full history for tag detection
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.12'
 
@@ -107,7 +112,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Wait for PyPI availability
         run: |

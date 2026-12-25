@@ -282,12 +282,20 @@ def helper_env(tmp_path):
 
 
 def _fill(helper_env, protocol="https", host="github.com", **overrides):
-    """Ask git for a credential; returns the CompletedProcess."""
+    """Ask git for a credential; returns the CompletedProcess.
+
+    Run from the scratch directory, never from inside this checkout: a
+    repository's own `.git/config` is read whatever `GIT_CONFIG_NOSYSTEM` and
+    `GIT_CONFIG_GLOBAL` say. A CI runner may write credential settings there
+    (`credential.interactive=never` turns the generic failure into "unable to
+    get password from user"), and they would then decide what git prints.
+    """
     env = {**helper_env.env, **overrides}
     return subprocess.run(
         ["git", "credential", "fill"],
         input=f"protocol={protocol}\nhost={host}\n\n",
         env=env, capture_output=True, text=True, timeout=30,
+        cwd=helper_env.tmp,
     )
 
 

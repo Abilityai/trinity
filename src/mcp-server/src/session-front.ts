@@ -27,6 +27,13 @@
  *    bearer-equivalent) are never signed and never revived: their ids pass
  *    through untouched and keep the strict 404.
  *
+ *  - A person's sign-in (trinity-enterprise#1752) is bound by its GRANT, which
+ *    the token names in its readable part: the token is replaced every hour and
+ *    the session goes on. The secret part is checked behind this module, on
+ *    every request. The 401 of an outside caller carries the pointer to the
+ *    sign-in page from here, because this is the one place every 401 passes:
+ *    the library's own, `authenticate`'s, and the one a revival relays.
+ *
  * Fail-closed: no secret, or the listener cannot be captured (a library
  * upgrade moved `http.createServer`), means a warning and today's behaviour.
  * `session-front.guard.test.ts` fails the build when the capture point moves.
@@ -39,13 +46,16 @@ import {
   randomBytes,
   timingSafeEqual,
 } from "node:crypto";
-import { classifyPeer, REASON_UNREACHABLE, refusalFor, type ExternalAccessSource, type PeerClass, type Verdict } from "./external-access.js";
+import { classifyPeer, edgeHeader, REASON_UNREACHABLE, refusalFor, type ExternalAccessSource, type PeerClass, type SignInSource, type Verdict } from "./external-access.js";
+import { BACKEND_SILENT, parseSignInToken } from "./sign-in-token.js";
 
 type Listener = (req: IncomingMessage, res: ServerResponse) => void;
 
 const HEADER = "mcp-session-id";
 /** ent#1101 — set by `front()` on every forwarded request; an incoming copy is stripped. No consumer yet. */
 export const PEER_CLASS_HEADER = "x-trinity-peer-class";
+/** Inside addresses named in the Cloudflare-header warning after a start; later ones are refused or served without a line. */
+const MAX_EDGE_WARNINGS = 8;
 /**
  * ent#1101 — the ONLY off-box requests that pass while the switch is off (or
  * unverified): the fastmcp health path (default `/health`, no `basePath` set
@@ -56,6 +66,8 @@ export const PEER_CLASS_HEADER = "x-trinity-peer-class";
  */
 export const HEALTH_PATH = "/health";
 const STREAM_PATH = "/mcp";
+/** The paths that open a session: the stream, and the legacy SSE transport. */
+const SESSION_PATHS: ReadonlySet<string> = new Set([STREAM_PATH, "/sse"]);
 const ID_PREFIX = "t1";
 const RAND_BYTES = 16;
 const TAG_BYTES = 16;
@@ -88,7 +100,11 @@ export function bearerKey(header: string | string[] | undefined): string | undef
   return h.substring(7);
 }
 
-const keyFingerprint = (key: string): Buffer => createHash("sha256").update(key).digest();
+/** What a session is bound to: the key, or the grant of a sign-in token. A header cannot hold the NUL. */
+const keyFingerprint = (key: string): Buffer => {
+  const token = parseSignInToken(key);
+  return createHash("sha256").update(token?.kind === "access" ? `grant\0${token.grantId}` : key).digest();
+};
 
 /** Strict base64url: the decoded bytes must re-encode to the exact input. */
 function decodeExact(part: string, bytes: number): Buffer | undefined {
@@ -223,6 +239,8 @@ export interface SessionFrontOptions {
   externalAccess: ExternalAccessSource;
   /** ent#1101 — the peer rule (default: `classifyPeer` over the socket address); injected by tests. */
   classifyPeer?: (req: IncomingMessage) => PeerClass;
+  /** trinity-enterprise#1752 — where a person signs in; absent when this server asks for no credential at all. */
+  signIn?: SignInSource;
 }
 
 export interface SessionFront {
@@ -259,6 +277,9 @@ export async function startWithSessionFront(
 
   const classify = opts.classifyPeer ?? ((req: IncomingMessage) => classifyPeer(req.socket?.remoteAddress));
   let warnedBridgePeer = false;
+  // One line per distinct inside address, so one caller cannot use up the line
+  // of a tunnel route that is set up wrong. Bounded, so it cannot flood the log.
+  const warnedEdgeAddrs = new Set<string>();
 
   // ent#1101: the listener is captured UNCONDITIONALLY — the external-access
   // gate must front every request whether or not a secret enables revival —
@@ -272,7 +293,14 @@ export async function startWithSessionFront(
     if (!listener) return (original as any).apply(http, args);
     inner = listener;
     const rest = args.filter((a) => a !== listener);
-    return (original as any).call(http, ...rest, front);
+    const server = (original as any).call(http, ...rest, front);
+    // Past node's default count of 1,000 header lines the answer depends on
+    // the version: 22.23.0 and 24.16.0 drop the extra lines and serve the
+    // request, which would hide a Cloudflare header from the rule in `front`;
+    // 22.24 and 24.19 answer 431. With no count limit the rule depends on
+    // neither. Node's header SIZE limit (16 KiB) still answers 431.
+    server.maxHeadersCount = 0;
+    return server;
   };
   try {
     await start();
@@ -439,35 +467,88 @@ export async function startWithSessionFront(
     // session layer. The peer class is stamped on every forwarded request.
     // Off-box, the decision is an ALLOWLIST on the parsed path: only the
     // health probe and a session DELETE pass without an "on" verdict.
-    const peer = classify(req);
+    //
+    // The socket address is not the whole answer: a tunnel route that reaches
+    // this server under a name other than the pinned ones arrives from the
+    // agent network. A request that carries one of Cloudflare's request
+    // headers came from outside whatever its address, so an on-box peer with
+    // one is off-box. It can only restrict, and it sits here, after the peer
+    // rule, so an injected rule gets it too.
+    let peer = classify(req);
+    const edge = peer === "on-box" ? edgeHeader(req.headers) : undefined;
+    if (edge) {
+      peer = "off-box";
+      const addr = req.socket?.remoteAddress ?? "unknown";
+      if (warnedEdgeAddrs.size < MAX_EDGE_WARNINGS && !warnedEdgeAddrs.has(addr)) {
+        warnedEdgeAddrs.add(addr);
+        console.warn(`[external-access] a request from an inside address (${addr}) carries the Cloudflare header ${edge}: it is treated as an outside caller, so External MCP access applies to it. A tunnel route that reaches the MCP server over the agent network looks like this; the bundled tunnel reaches it through the frontend or as http://trinity-mcp-server:8080. Logged once per address, for the first ${MAX_EDGE_WARNINGS} addresses after a start.`);
+      }
+    }
     setRequestHeader(req, PEER_CLASS_HEADER, peer);
     if (peer === "off-box" && !offBoxAlwaysOpen(req.method, req.url)) {
       const fresh = opts.externalAccess.cached();
       if (fresh) {
-        if (fresh.kind !== "on") return refuse(req, res, fresh);
-        return afterGate(req, res);
+        if (fresh.kind !== "on") return refuse(req, res, fresh, edge !== undefined);
+        return outside(req, res);
       }
       req.pause();
       opts.externalAccess.verdict().then(
         (verdict) => {
-          if (verdict.kind !== "on") return refuse(req, res, verdict);
+          if (verdict.kind !== "on") return refuse(req, res, verdict, edge !== undefined);
           req.resume();
-          afterGate(req, res);
+          outside(req, res);
         },
         (error) => {
           console.error("[ent#1101] external-access verdict failed:", error);
-          refuse(req, res, { kind: "unverified", reason: REASON_UNREACHABLE });
+          refuse(req, res, { kind: "unverified", reason: REASON_UNREACHABLE }, edge !== undefined);
         }
       );
       return;
     }
+    if (peer === "off-box") return outside(req, res);
     afterGate(req, res);
   }
 
-  function refuse(req: IncomingMessage, res: ServerResponse, verdict: Verdict): void {
+  /**
+   * An outside caller past the gate: every 401 points at the sign-in of the
+   * address it came in on, and where there is one a caller with no credential
+   * gets that answer here, before the keyless tier (#848) would open a session
+   * that never learns about it. The agent network is never pointed anywhere.
+   */
+  function outside(req: IncomingMessage, res: ServerResponse): void {
+    const pointer = opts.signIn?.signInAt(req.headers.host);
+    if (!pointer) return afterGate(req, res);
+    const keyless = bearerKey(req.headers.authorization) === undefined;
+    if (pointer !== "unknown") pointOn401(res, `Bearer ${keyless ? "" : 'error="invalid_token", '}resource_metadata="${pointer}"`);
+    const opensSession = SESSION_PATHS.has(parsedPath(req.url) ?? "") && (req.method === "POST" || req.method === "GET");
+    if (!keyless || !opensSession) return afterGate(req, res);
+    req.resume();
+    req.on("data", () => {});
+    const [status, message] = pointer === "unknown" ? [503, BACKEND_SILENT] : [401, "Missing or invalid Authorization header"];
+    if (status === 503) res.setHeader("Retry-After", "5");
+    res.setHeader("Content-Type", "application/json");
+    res.writeHead(status as number).end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32000, message }, id: null }));
+  }
+
+  function pointOn401(res: ServerResponse, challenge: string): void {
+    const writeHead = res.writeHead;
+    (res as any).writeHead = function (status: number, ...rest: any[]) {
+      if (status === 401) {
+        for (const o of rest) {
+          if (!o || typeof o !== "object" || Array.isArray(o)) continue;
+          for (const k of Object.keys(o)) if (k.toLowerCase() === "www-authenticate") delete o[k];
+        }
+        res.setHeader("WWW-Authenticate", challenge);
+      }
+      return (writeHead as any).call(this, status, ...rest);
+    };
+  }
+
+  /** `byHeader`: the peer was on-box by its address and off-box by a Cloudflare header, so it is no bridge gateway. */
+  function refuse(req: IncomingMessage, res: ServerResponse, verdict: Verdict, byHeader: boolean): void {
     const refusal = refusalFor(verdict)!;
     const addr = req.socket?.remoteAddress ?? "";
-    if (!warnedBridgePeer && /^(::ffff:)?172\./.test(addr)) {
+    if (!byHeader && !warnedBridgePeer && /^(::ffff:)?172\./.test(addr)) {
       warnedBridgePeer = true;
       console.warn(`[ent#1101] refused an off-box MCP peer at ${addr} that looks like a Docker bridge address (a host-forwarded raw-port caller, or an IPv6-enabled daemon); agents on trinity-agent-network are never refused. First occurrence only.`);
     }

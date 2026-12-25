@@ -22,6 +22,8 @@
  * person's yes: trinity-enterprise#1354).
  */
 
+import { OFFER_LABEL as PRIVATE_LABEL, ASKED_NOTE as PRIVATE_NOTE } from './privateAccess'
+
 const enc = encodeURIComponent
 const agentPath = (name) => `/api/agents/${enc(name)}`
 
@@ -30,13 +32,13 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 export const CARD_ACTIONS = Object.freeze({
   'schedule-on': {
     fields: ['agent', 'schedule_id'],
-    label: (c, f) => `Turn on the schedule "${scheduleName(c, f)}" for ${c.agent}`,
+    label: (c, f) => `Turn on the schedule "${scheduleName(c, f)}" for ${agentWords(c.agent, f)}`,
     call: (c) => ['post', `${agentPath(c.agent)}/schedules/${enc(c.schedule_id)}/enable`],
     held: async (http, c) => (await schedule(http, c))?.enabled === true,
   },
   'schedule-off': {
     fields: ['agent', 'schedule_id'],
-    label: (c, f) => `Turn off the schedule "${scheduleName(c, f)}" for ${c.agent}`,
+    label: (c, f) => `Turn off the schedule "${scheduleName(c, f)}" for ${agentWords(c.agent, f)}`,
     call: (c) => ['post', `${agentPath(c.agent)}/schedules/${enc(c.schedule_id)}/disable`],
     held: async (http, c) => (await schedule(http, c))?.enabled === false,
   },
@@ -51,25 +53,25 @@ export const CARD_ACTIONS = Object.freeze({
   },
   'autonomy-on': {
     fields: ['agent'],
-    label: (c) => `Switch Autonomy on for ${c.agent}`,
+    label: (c, f) => `Switch Autonomy on for ${agentWords(c.agent, f)}`,
     call: (c) => ['put', `${agentPath(c.agent)}/autonomy`, { enabled: true }],
     held: async (http, c) => (await read(http, `${agentPath(c.agent)}/autonomy`))?.autonomy_enabled === true,
   },
   'autonomy-off': {
     fields: ['agent'],
-    label: (c) => `Switch Autonomy off for ${c.agent}`,
+    label: (c, f) => `Switch Autonomy off for ${agentWords(c.agent, f)}`,
     call: (c) => ['put', `${agentPath(c.agent)}/autonomy`, { enabled: false }],
     held: async (http, c) => (await read(http, `${agentPath(c.agent)}/autonomy`))?.autonomy_enabled === false,
   },
   'start-agent': {
     fields: ['agent'],
-    label: (c) => `Start ${c.agent}`,
+    label: (c, f) => `Start ${agentWords(c.agent, f)}`,
     call: (c) => ['post', `${agentPath(c.agent)}/start`, {}],
     held: async (http, c) => (await read(http, agentPath(c.agent)))?.status === 'running',
   },
   'stop-agent': {
     fields: ['agent'],
-    label: (c) => `Stop ${c.agent}`,
+    label: (c, f) => `Stop ${agentWords(c.agent, f)}`,
     call: (c) => ['post', `${agentPath(c.agent)}/stop`, {}],
     held: async (http, c) => {
       const status = (await read(http, agentPath(c.agent)))?.status
@@ -78,13 +80,13 @@ export const CARD_ACTIONS = Object.freeze({
   },
   share: {
     fields: ['agent', 'email'],
-    label: (c) => `Share ${c.agent} with ${c.email}`,
+    label: (c, f) => `Share ${agentWords(c.agent, f)} with ${c.email}`,
     call: (c) => ['post', `${agentPath(c.agent)}/share`, { email: c.email }],
     held: async (http, c) => shareEmails(await read(http, `${agentPath(c.agent)}/shares`)).includes(c.email.toLowerCase()),
   },
   unshare: {
     fields: ['agent', 'email'],
-    label: (c) => `Stop sharing ${c.agent} with ${c.email}`,
+    label: (c, f) => `Stop sharing ${agentWords(c.agent, f)} with ${c.email}`,
     call: (c) => ['delete', `${agentPath(c.agent)}/share/${enc(c.email)}`],
     held: async (http, c) => {
       const shares = await read(http, `${agentPath(c.agent)}/shares`)
@@ -129,6 +131,29 @@ const shareEmails = (data) =>
 
 const permitted = (data) =>
   Array.isArray(data?.permitted_agents) ? data.permitted_agents.map((a) => a?.name).filter(Boolean) : []
+
+/**
+ * ent#1647: an agent as the person reads it, the label the screens show
+ * (`display_label`), falling back to its name. Only for words on the page: what
+ * is sent or called keeps the name.
+ */
+export function agentWords(name, fleet) {
+  if (typeof name !== 'string') return ''
+  return (fleet || []).find((a) => a?.name === name)?.label || name
+}
+
+/**
+ * ent#1647: the short names of the agents a card acts on, whatever its kind:
+ * what the assistant is told after the card is pressed names them.
+ */
+export function cardAgents(card) {
+  const names = [card?.agent, card?.args?.agent_name, ...(card?.action === 'tool' && /^(start|stop|delete)_agent$/.test(card.tool) ? [card.args?.name] : []),
+    ...(Array.isArray(card?.agents) ? card.agents : [])]
+  return [...new Set(names.filter((n) => typeof n === 'string' && n))]
+}
+
+/** The same, bounded like the other words a tool card takes from its arguments. */
+const who = (name, fleet) => (typeof name === 'string' ? agentWords(name, fleet).slice(0, 80) : '')
 
 function scheduleName(card, fleet) {
   const agent = (fleet || []).find((a) => a.name === card.agent)
@@ -183,6 +208,8 @@ export function validBuild(raw) {
       to_do_after: list(d.to_do_after, 300),
       agents: d.agents.slice(0, 20).map((a) => ({
         name: text(a?.name, 60),
+        // ent#1644: the role title the person reads as the agent's name; the slug stays under it.
+        title: typeof a?.title === 'string' ? a.title.trim().slice(0, 80) : '',
         job: text(a?.job, 400),
         credentials: list(a?.credentials, 80),
         schedule: a?.schedule ? { name: text(a.schedule.name, 120), cron: text(a.schedule.cron, 60) } : null,
@@ -525,24 +552,75 @@ export function validTool(raw) {
   return card
 }
 
+// ent#1756: the workflows card. Its own limit, not the tool card's 4000: the whole
+// card at most 140,000 characters, each change at most 64 KB (the instance's own
+// measure, UTF-8). Anything it cannot show is the line below, never silence.
+export const WORKFLOWS_CARD_MAX = 140000
+export const WORKFLOW_CHANGE_MAX = 64 * 1024
+export const MAX_WORKFLOW_CHANGES = 5
+export const WORKFLOW_KINDS = Object.freeze(['create', 'update', 'pause', 'resume', 'archive', 'restore'])
+export const UNSHOWN_LINE = 'The assistant proposed a change too large or malformed to show here, so nothing was done. Ask it to split the change.'
+const UNSHOWN = Object.freeze({ action: 'unshown', what: 'workflows' })
+const SET_KEYS = ['name', 'schedule', 'starters', 'stations_replace', 'stations_add', 'stations_remove']
+const plainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+const utf8Size = (v) => new TextEncoder().encode(JSON.stringify(v)).length
+
+function validWorkflowChange(c) {
+  if (!plainObject(c) || !WORKFLOW_KINDS.includes(c.kind)) return null
+  const allowed = { create: ['kind', 'definition'], update: ['kind', 'workflow', 'name', 'read_version', 'set'] }[c.kind] || ['kind', 'workflow', 'name']
+  if (Object.keys(c).some((k) => !allowed.includes(k))) return null
+  if (c.kind === 'create') {
+    const d = c.definition
+    if (!plainObject(d) || !Array.isArray(d.stations) || d.stations.length === 0) return null
+  } else {
+    if (typeof c.workflow !== 'string' || !c.workflow || c.workflow.length > 80) return null
+    if (c.name !== undefined && typeof c.name !== 'string') return null
+  }
+  if (c.kind === 'update') {
+    if (!Number.isInteger(c.read_version) || c.read_version < 1) return null
+    const s = c.set
+    if (!plainObject(s) || Object.keys(s).length === 0 || Object.keys(s).some((k) => !SET_KEYS.includes(k))) return null
+    if (s.name !== undefined && (typeof s.name !== 'string' || !s.name.trim())) return null
+    if (s.schedule !== undefined && s.schedule !== null && !plainObject(s.schedule)) return null
+    if (s.starters !== undefined && !Array.isArray(s.starters)) return null
+    for (const k of ['stations_replace', 'stations_add', 'stations_remove']) if (s[k] !== undefined && !Array.isArray(s[k])) return null
+    if ((s.stations_replace || []).some((r) => !plainObject(r) || typeof r.key !== 'string' || !plainObject(r.station))) return null
+    if ((s.stations_add || []).some((r) => !plainObject(r) || (r.after_key !== null && typeof r.after_key !== 'string') || !plainObject(r.station))) return null
+    if ((s.stations_remove || []).some((k) => typeof k !== 'string')) return null
+  }
+  let size
+  try {
+    size = utf8Size(c)
+  } catch {
+    return null
+  }
+  return size <= WORKFLOW_CHANGE_MAX ? JSON.parse(JSON.stringify(c)) : null
+}
+
+/** One to five workflow changes, each checked; a card that fails is `unshown`, never dropped. */
+export function validWorkflows(raw) {
+  if (!plainObject(raw) || raw.action !== 'workflows' || Object.keys(raw).some((k) => !['action', 'changes'].includes(k))) return { ...UNSHOWN }
+  const list = raw.changes
+  if (!Array.isArray(list) || list.length < 1 || list.length > MAX_WORKFLOW_CHANGES) return { ...UNSHOWN }
+  let size
+  try {
+    size = JSON.stringify(list).length
+  } catch {
+    return { ...UNSHOWN }
+  }
+  if (size > WORKFLOWS_CARD_MAX) return { ...UNSHOWN }
+  const changes = list.map(validWorkflowChange)
+  return changes.every(Boolean) ? { action: 'workflows', changes } : { ...UNSHOWN }
+}
+
 // A change the instance asks the person to confirm is not always one that
 // cannot be taken back: only reading runs without a click. These are the ones
 // that cannot (the instance holds the same list).
 const IRREVERSIBLE = /^(delete_|remove_|teardown_|revoke_|clear_|reset_|withdraw_|close_)|^(rename_agent|deploy_system|apply_system|restart_system|unassign_skill_set)$/
 export const irreversibleTool = (card) => card?.action === 'tool' && IRREVERSIBLE.test(card.tool || '')
 
-/**
- * A link Trinity's side supplied, if it is a plain web address; '' otherwise.
- * Nothing else (a `javascript:` or `data:` address) is ever put in an href or opened.
- */
-export function webLink(raw) {
-  try {
-    const url = new URL(String(raw || ''))
-    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : ''
-  } catch {
-    return ''
-  }
-}
+// The web-address rule lives in `utils/webLink.js`; re-exported for this module's importers.
+export { webLink } from './webLink'
 
 /** `delete_agent` as words, and each argument as the person would read it. */
 export function toolWords(card) {
@@ -556,14 +634,17 @@ export function toolWords(card) {
 
 /**
  * The cards of one reply. `raw` is what the gateway sent; every entry is
- * checked here and anything that does not pass is dropped, silently.
+ * checked here. A tool or workflows card that does not pass becomes one visible
+ * line (`unshown`, ent#1756); anything else that does not pass is dropped.
  */
 export function acceptCards(raw, fleet) {
   const cards = []
   for (const item of Array.isArray(raw) ? raw : []) {
     let card = null
     if (item?.action === 'build') card = validBuild(item)
-    else if (item?.action === 'tool') card = validTool(item)
+    else if (item?.action === 'tool') card = validTool(item) || { action: 'unshown', what: 'tool' }
+    // ent#1756: one card for one to five workflow changes; one that cannot be shown is a visible line.
+    else if (item?.action === 'workflows') card = validWorkflows(item)
     else if (item?.action === 'job') card = validJob(item)
     else if (item?.action === 'run') card = validRun(item, fleet)
     else if (item?.action === 'choice') card = validChoice(item)
@@ -572,6 +653,8 @@ export function acceptCards(raw, fleet) {
     else if (item?.action === 'use-claude') card = validUseClaude(item, fleet)
     else if (item?.action === 'upgrade' && Object.keys(item).length === 1) card = { action: 'upgrade' }
     else if (item?.action === 'local-move' && Object.keys(item).length === 1) card = { action: 'local-move' }
+    // ent#1505: the gateway sends it when the person asks to connect their own agent; the page fills it.
+    else if (item?.action === 'private-access' && Object.keys(item).length === 1) card = { action: 'private-access' }
     else card = validCard(item, fleet)
     const duplicate = card && cards.some((c) => JSON.stringify(c) === JSON.stringify(card))
     if (card && !duplicate && cards.length < MAX_CARDS_PER_REPLY) cards.push(card)
@@ -662,25 +745,42 @@ function delivery(args, agent, { update = false } = {}) {
   return cleared ? ' Its results are no longer delivered to a Workspace chat.' : ''
 }
 
+const wfName = (n) => (typeof n === 'string' && n.trim() ? ` “${n.trim().slice(0, 120)}”` : '')
+
+const WF_VERB = Object.freeze({ update: 'change', pause: 'switch off', resume: 'switch on', archive: 'archive', restore: 'restore' })
+const clip = (n) => (typeof n === 'string' && n.trim() ? n.trim().slice(0, 120) : '')
+
+/**
+ * ent#1756: the workflows card's label. A create by the name it saves; every
+ * other kind by the name `read[i]` read from the instance, and plain words
+ * until it is read: never a name only the model supplied (Must 4).
+ */
+export function workflowsLabel(card, read = []) {
+  const parts = (card.changes || []).map((c, i) => (c.kind === 'create'
+    ? clip(c.definition?.name) || 'a new workflow'
+    : `${WF_VERB[c.kind] || 'change'} ${clip(read[i]) || 'a workflow'}`))
+  return `Workflows: ${parts.length ? parts.join(', ') : 'changes'}`
+}
+
 // Tools the page has its own words for. `sentence` is what happens; `button` names it.
 const TOOL_COPY = Object.freeze({
-  chat_with_agent: (a, { firstSession, fills }) => (fills
+  chat_with_agent: (a, { firstSession, fills, fleet }) => (fills
     // ent#1448: writing a knowledge file before the first task; never worded as that task.
-    ? { title: `Write ${str(fills, 200)} on ${str(a.agent_name)}`,
-        sentence: `${str(a.agent_name)} writes ${str(fills, 200)} with what you told the assistant, as you, and does nothing else.`,
+    ? { title: `Write ${str(fills, 200)} on ${who(a.agent_name, fleet)}`,
+        sentence: `${who(a.agent_name, fleet)} writes ${str(fills, 200)} with what you told the assistant, as you, and does nothing else.`,
         button: 'Write the file' }
     : firstSession
-    ? { sentence: `Starts ${str(a.agent_name)} on its first task now, as you.`, button: 'Run its first task' }
-    : { sentence: `Gives ${str(a.agent_name)} this task to run now, as you.`, button: 'Run the task' }),
-  create_agent_schedule: (a) => ({
-    sentence: `${str(a.agent_name)} will run “${str(a.name, 120)}” ${cronWords(a.cron_expression, a.timezone)}.`
-      + delivery(a, str(a.agent_name))
+    ? { sentence: `Starts ${who(a.agent_name, fleet)} on its first task now, as you.`, button: 'Run its first task' }
+    : { sentence: `Gives ${who(a.agent_name, fleet)} this task to run now, as you.`, button: 'Run the task' }),
+  create_agent_schedule: (a, { fleet }) => ({
+    sentence: `${who(a.agent_name, fleet)} will run “${str(a.name, 120)}” ${cronWords(a.cron_expression, a.timezone)}.`
+      + delivery(a, who(a.agent_name, fleet))
       + (a.enabled === false ? ' It is added switched off.' : ''),
     button: a.enabled === false ? 'Add it switched off' : 'Switch it on',
   }),
   toggle_agent_schedule: (a, { fleet }) => {
     const which = scheduleTitle(a, fleet)
-    const its = `${str(a.agent_name)}'s schedule${which ? ` ${which}` : ''}`
+    const its = `${who(a.agent_name, fleet)}'s schedule${which ? ` ${which}` : ''}`
     // ent#1399: the title in plain words too, not the tool's name.
     return a.enabled === false
       ? { title: `Switch off ${its}`, sentence: `Switches off ${its}: it does not run until it is switched on again.`, button: 'Switch it off' }
@@ -693,16 +793,36 @@ const TOOL_COPY = Object.freeze({
       ? `: it will run ${cronWords(a.cron_expression, updateZone(a, fleet))}`
       : (zone ? `: its times are now read in ${zone}` : '')
     const state = a.enabled === true ? ', and switches it on' : a.enabled === false ? ', and switches it off' : ''
-    const sentence = `Changes ${str(a.agent_name)}'s schedule${which ? ` ${which}` : ''}${when}${state}.${delivery(a, str(a.agent_name), { update: true })}`
+    const sentence = `Changes ${who(a.agent_name, fleet)}'s schedule${which ? ` ${which}` : ''}${when}${state}.${delivery(a, who(a.agent_name, fleet), { update: true })}`
     return { sentence, button: 'Change it' }
   },
   trigger_agent_schedule: (a, { fleet }) => {
     const which = scheduleTitle(a, fleet)
-    return { sentence: `${str(a.agent_name)} runs its schedule${which ? ` ${which}` : ''} once, now, as you.`, button: 'Run it now' }
+    return { sentence: `${who(a.agent_name, fleet)} runs its schedule${which ? ` ${which}` : ''} once, now, as you.`, button: 'Run it now' }
   },
-  start_agent: (a) => ({ sentence: `Starts ${str(a.name)}.`, button: 'Start it' }),
-  stop_agent: (a) => ({ sentence: `Stops ${str(a.name)}. It can be started again.`, button: 'Stop it' }),
-  delete_agent: (a) => ({ sentence: `Deletes ${str(a.name)} from this instance. This cannot be undone.`, button: 'Delete it' }),
+  start_agent: (a, { fleet }) => ({ sentence: `Starts ${who(a.name, fleet)}.`, button: 'Start it' }),
+  stop_agent: (a, { fleet }) => ({ sentence: `Stops ${who(a.name, fleet)}. It can be started again.`, button: 'Stop it' }),
+  delete_agent: (a, { fleet }) => ({ sentence: `Deletes ${who(a.name, fleet)} from this instance. This cannot be undone.`, button: 'Delete it' }),
+  // ent#1756: every workflow tool in the page's words. The panel proposes saves on the workflows
+  // card; these are the backstop so no workflow tool ever reads as its own name. A run-time
+  // tool says "a workflow": `name` is not its parameter, so it could only be the model's text;
+  // the exact arguments sit behind the tool card's Details line.
+  declare_workflow: (a) => ({ sentence: `Saves a new workflow${wfName(a.definition?.name || a.name)}, as you.`, button: 'Save it' }),
+  save_workflow_version: (a) => ({ sentence: `Saves a new version of the workflow${wfName(a.definition?.name || a.name)}, as you.`, button: 'Save it' }),
+  start_workflow_run: () => ({ sentence: 'Starts a run of a workflow now, as you.', button: 'Start a run' }),
+  pause_workflow: (a) => ({ sentence: `Switches off the workflow${wfName(a.name)}: no new run starts until it is switched on again.`, button: 'Switch it off' }),
+  resume_workflow: (a) => ({ sentence: `Switches on the workflow${wfName(a.name)}: runs start again.`, button: 'Switch it on' }),
+  archive_workflow: (a) => ({ sentence: `Archives the workflow${wfName(a.name)}: its schedule stops and no run starts. Every run and version is kept; restored, it comes back switched off.`, button: 'Archive it' }),
+  restore_workflow: (a) => ({ sentence: `Restores the workflow${wfName(a.name)}. It comes back switched off.`, button: 'Restore it' }),
+  cancel_workflow_run: () => ({ sentence: 'Cancels a run of a workflow. Steps already done stay done.', button: 'Cancel the run' }),
+  retry_workflow_step: () => ({ sentence: 'Runs a failed step of a workflow again. It may already have done something: run it again only if that is safe.', button: 'Run the step again' }),
+  approve_workflow_step: () => ({ sentence: 'Says yes to a step of a workflow waiting for approval, as you.', button: 'Approve' }),
+  reject_workflow_step: () => ({ sentence: 'Says no to a step of a workflow waiting for approval. The run ends for good.', button: 'Reject' }),
+  set_workflow_limits: () => ({ sentence: 'Changes how many runs of a workflow may be open at once and start in an hour.', button: 'Change the limits' }),
+  approve_workflow_station: () => ({ sentence: 'Agrees, as the agent\'s owner, that a workflow may run this step on your agent.', button: 'Agree' }),
+  reject_workflow_station: () => ({ sentence: 'Refuses, as the agent\'s owner, to let a workflow run this step on your agent: that version cannot run.', button: 'Refuse' }),
+  withdraw_workflow_station: () => ({ sentence: 'Withdraws your agreement for a step on your agent: that version stops at its next step; a step already running finishes.', button: 'Withdraw' }),
+  record_workflow_step_output: () => ({ sentence: 'Records what a step of a workflow handed on, as you.', button: 'Record it' }),
 })
 
 /** What a tool card says will happen, and what its button says. Never the tool's parameters. */
@@ -720,23 +840,28 @@ export function cardButton(card, fleet, { firstSession = false } = {}) {
 }
 
 export function cardLabel(card, fleet, { firstSession = false } = {}) {
-  if (firstRunCard(card, firstSession)) return `Run its first task: ${card.args.agent_name.slice(0, 80)}`
+  if (firstRunCard(card, firstSession)) return `Run its first task: ${who(card.args.agent_name, fleet)}`
   if (card.action === 'job') return `Making "${card.title}"`
-  if (card.action === 'run') return `${card.title} on ${card.agent}`
+  if (card.action === 'run') return `${card.title} on ${agentWords(card.agent, fleet)}`
   if (card.action === 'choice') return card.question
   if (card.action === 'feedback') return `Send ${feedbackKind(card).toLowerCase()}: ${card.summary}`
   if (card.action === 'build') return `Build "${card.design.title}"`
-  if (card.action === 'upgrade') return 'Subscribe to Trinity Pro'
+  if (card.action === 'upgrade') return 'Subscribe to a plan'
+  if (card.action === 'unshown') return UNSHOWN_LINE
+  if (card.action === 'workflows') return workflowsLabel(card)
   if (card.action === 'local-move') return 'Bring in the agents you run in Claude Code'
+  if (card.action === 'private-access') return PRIVATE_LABEL
   if (claudeCard(card)) return 'Connect Claude'
-  if (card.action === 'credential') return `${card.name} for ${card.agent || 'this instance'}`
-  if (card.action === 'use-claude') return `Use ${CLAUDE_KINDS[card.kind]} on these agents: ${card.agents.join(', ')}`
+  if (card.action === 'credential') return `${card.name} for ${card.agent ? agentWords(card.agent, fleet) : 'this instance'}`
+  if (card.action === 'use-claude') return `Use ${CLAUDE_KINDS[card.kind]} on these agents: ${card.agents.map((n) => agentWords(n, fleet)).join(', ')}`
   if (card.action === 'tool') {
     const own = toolCopy(card, { fleet }).title
     if (own) return own
     const { title, details } = toolWords(card)
     const first = details.find((d) => ['name', 'agent name', 'agent'].includes(d.key)) || details[0]
-    return first ? `${title}: ${first.value.slice(0, 80)}` : title
+    if (!first) return title
+    const value = ['name', 'agent name', 'agent'].includes(first.key) ? agentWords(first.value, fleet) : first.value
+    return `${title}: ${value.slice(0, 80)}`
   }
   return CARD_ACTIONS[card.action].label(card, fleet)
 }
@@ -747,9 +872,13 @@ export function cardNote(card, { firstSession = false, fleet = [], brain = null,
   if (card.action === 'run') return "Running on the agent. Keep talking or close this panel: I'll come back with the result."
   if (card.action === 'choice') return ''
   if (card.action === 'local-move') return 'You run these on your own machine. Nothing here changes until your agents arrive.'
+  if (card.action === 'private-access') return PRIVATE_NOTE
   if (card.action === 'feedback') return 'Goes to the people who make Trinity, with the page you are on and your Trinity version. Nothing else is attached.'
   if (card.action === 'build') return 'Creates these agents on this instance, as you. Nothing is switched on.'
   if (card.action === 'tool') return toolCopy(card, { firstSession, fleet }).sentence
+  // ent#1756: the workflows card says its own; nothing to add under a line that could not be shown.
+  if (card.action === 'workflows') return 'Nothing is saved until you press the button. Each save is a new version, as you.'
+  if (card.action === 'unshown') return ''
   if (claudeCard(card)) {
     return 'The assistant cannot see what you paste. It is saved on this instance as its Claude credential, and the assistant is only told whether it was saved.'
   }
@@ -761,16 +890,17 @@ export function cardNote(card, { firstSession = false, fleet = [], brain = null,
     // ent#1416: so is the Chief of Staff, when it is on the card too.
     const hasBrain = Boolean(brain && card.agents.includes(brain))
     const hasChief = Boolean(chief && card.agents.includes(chief))
+    const [chiefWords, brainWords] = [agentWords(chief, fleet), agentWords(brain, fleet)]
     const why = hasBrain && hasChief
-      ? ` ${chief} and ${brain} are the chief of staff and the company brain this instance came with, so they run on the same Claude.`
+      ? ` ${chiefWords} and ${brainWords} are the chief of staff and the company brain this instance came with, so they run on the same Claude.`
       : hasBrain
-        ? ` ${brain} is the company brain this instance came with, so it runs on the same Claude.`
+        ? ` ${brainWords} is the company brain this instance came with, so it runs on the same Claude.`
         : hasChief
-          ? ` ${chief} is the chief of staff this instance came with, so it runs on the same Claude.`
+          ? ` ${chiefWords} is the chief of staff this instance came with, so it runs on the same Claude.`
           : ''
     return `Switches only these agents, as you.${why} A running one restarts, which takes about a minute. Nothing else changes.`
   }
-  if (card.action === 'upgrade') return "A larger allowance and bigger teams. We email a code to this instance's registered address to confirm."
+  if (card.action === 'upgrade') return "A plan with credits every month. We email a code to this instance's registered address to confirm."
   return CARD_ACTIONS[card.action]?.note || 'Runs as you, not as the assistant.'
 }
 
@@ -825,9 +955,9 @@ export function builtBeforeReload(card, made) {
   const label = cardLabel(card)
   const missing = card.design.agents.map((a) => a.name).filter((n) => !made.includes(n))
   const on = `It was built before the page reloaded. On this instance: ${made.join(', ')}.`
-  if (!missing.length) return { kind: 'done', reason: on, line: `${outcomeLine('done', label)} ${on}` }
+  if (!missing.length) return { kind: 'done', reason: on, line: `${outcomeLine('done', label)} ${on}`, created: made.length }
   const reason = `${on} Not on this instance: ${missing.join(', ')}.`
-  return { kind: 'unsure', reason, line: outcomeLine('unsure', label, reason) }
+  return { kind: 'unsure', reason, line: outcomeLine('unsure', label, reason), created: made.length }
 }
 
 /** What a finished build is told to the assistant as: what exists now, and what does not. */
@@ -842,8 +972,10 @@ export function buildOutcome(card, report) {
   // trinity-enterprise#1446: how a built system shows on the Grid (titles, avatars,
   // department, lines) and what could not be set, with why. Never a problem of the build.
   const team = made.length && typeof report?.team?.line === 'string' ? ` ${report.team.line.slice(0, 900)}` : ''
-  if (!troubled.length) return { kind: 'done', line: `${outcomeLine('done', label)} Built ${parts.join(', ')}.${team}`, reason: '' }
+  // trinity-enterprise#1872: `created` is how many it made, for the product analytics count.
+  const created = made.length
+  if (!troubled.length) return { kind: 'done', line: `${outcomeLine('done', label)} Built ${parts.join(', ')}.${team}`, reason: '', created }
   const kind = made.length ? 'unsure' : 'refused'
   const reason = made.length ? `Built ${parts.join(', ')}. Not finished: ${problems}.${team}` : problems
-  return { kind, line: outcomeLine(kind, label, reason), reason }
+  return { kind, line: outcomeLine(kind, label, reason), reason, created }
 }

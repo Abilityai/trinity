@@ -237,6 +237,10 @@ class ScheduleQueueMixin:
                 # ent#1225: a continuation's auto-memory follows the turn it
                 # continues (`memory_subject.keeps_shared_auto_memory`).
                 schedule_executions.c.continues_execution_id,
+                # The account a door matched (abilityai/trinity-enterprise#1625):
+                # the auto-memory rule rates the row with every column
+                # `turn_tier_service.LEDGER_COLUMNS` names.
+                schedule_executions.c.source_matched_user_id,
             )
         )
         # A lost race on one conversation (#2843) raises IntegrityError on the
@@ -819,6 +823,37 @@ class ScheduleQueueMixin:
                     status=status,
                     completed_at=now,
                     error=reason,
+                )
+            )
+            return result.rowcount > 0
+
+    def cancel_pending_retry_execution(self, execution_id: str, reason: str = "cancelled") -> bool:
+        """trinity-enterprise#1480: end a scheduled run that waits on its retry.
+
+        CAS on ``pending_retry`` with ``retry_scheduled_at`` still set — the
+        retry has not been taken by the scheduler (which clears the column when
+        its trigger fires). Clearing the column here keeps restart recovery from
+        re-arming it; the scheduler re-reads the status at fire time and runs
+        nothing for a row that is no longer ``pending_retry``.
+
+        Returns True if the row was waiting and is now CANCELLED.
+        """
+        now = utc_now_iso()
+        with get_engine().begin() as conn:
+            result = conn.execute(
+                update(schedule_executions)
+                .where(
+                    and_(
+                        schedule_executions.c.id == execution_id,
+                        schedule_executions.c.status == TaskExecutionStatus.PENDING_RETRY,
+                        schedule_executions.c.retry_scheduled_at.isnot(None),
+                    )
+                )
+                .values(
+                    status=TaskExecutionStatus.CANCELLED,
+                    completed_at=now,
+                    error=reason,
+                    retry_scheduled_at=None,
                 )
             )
             return result.rowcount > 0

@@ -165,6 +165,28 @@ describe('registration terms on a setup link', () => {
     expect(push).toHaveBeenCalledWith('/')
   })
 
+  // trinity-enterprise#1510: on a pool instance the button stayed disabled until the person scrolled the terms to their
+  // end, where the tick is, and nothing said so. The page names what the button waits for, beside it.
+  it('a disabled submit says it waits for the terms tick, and stops saying so once ticked', async () => {
+    termsAnswer(TERMS)
+    const w = await mountLinkPage()
+    expect(submitDisabled(w)).toBe(true)
+    const why = w.find('[data-testid="setup-submit-waits-for"]')
+    expect(why.exists()).toBe(true)
+    expect(why.text()).toBe('To continue, tick “I have read and accept the Service terms.” under the terms above.')
+    expect(w.find('button.cta').attributes('aria-describedby')).toBe('setup-submit-waits-for')
+    await tick(w).setValue(true)
+    expect(submitDisabled(w)).toBe(false)
+    expect(w.find('[data-testid="setup-submit-waits-for"]').exists()).toBe(false)
+  })
+
+  it('no terms on the page: nothing about a tick is said', async () => {
+    termsAnswer(httpError(404))
+    const w = await mountLinkPage()
+    expect(submitDisabled(w)).toBe(false)
+    expect(w.find('[data-testid="setup-submit-waits-for"]').exists()).toBe(false)
+  })
+
   it('503: a "could not be loaded" line with Retry, submit disabled; Retry loads them', async () => {
     termsAnswer(httpError(503, { detail: { code: 'registration_terms_unavailable', retryable: true } }), TERMS)
     const w = await mountLinkPage()

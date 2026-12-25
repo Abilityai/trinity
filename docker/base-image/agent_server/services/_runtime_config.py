@@ -24,6 +24,42 @@ _DEFAULT_MAX_TURNS_CHAT = 200
 _DEFAULT_MAX_TURNS_TASK = 200
 _DEFAULT_EXECUTION_TIMEOUT_SEC = 1800  # GUARD-003 (#313): 30 min wall clock for chat
 
+# trinity-enterprise#1492: skill and command shell lines off on every Claude
+# turn. The root-owned drop-in `managed-settings.d/55-skill-shell.json` is the
+# main layer. Claude Code skips every managed file while it holds a
+# server-managed settings payload (trinity-enterprise#1176), so each spawn also
+# passes the key as command-line settings, which rank above the agent-writable
+# user, project and local settings files. Both were checked on 2.1.322 and 2.1.355 with no
+# network (tests/unit/test_ent1492_skill_shell_off.py).
+SKILL_SHELL_OFF_ARGS = ("--settings", json.dumps({"disableSkillShellExecution": True}))
+
+# abilityai/trinity-enterprise#1916: Claude Code opens a file the prompt mentions
+# with no tool call, so no hook sees it. This is the CLI's own switch for that.
+# It goes in the `env` of the same command-line settings, not in the process
+# environment: an `env` entry in the agent-writable settings files overrides the
+# process environment, and command-line settings override those files. The image
+# build checks it on the pinned CLI (hooks/file-mentions-smoke.py).
+FILE_MENTIONS_OFF_ENV = {"CLAUDE_CODE_DISABLE_FILE_MENTIONS": "1"}
+
+
+def turn_settings_args(file_mentions: bool = False) -> tuple:
+    """The one `--settings` argument of a Claude turn: skill shell lines off, and
+    file mentions off unless this turn may use them (a strict True)."""
+    if file_mentions is True:
+        return SKILL_SHELL_OFF_ARGS
+    flag, value = SKILL_SHELL_OFF_ARGS
+    return flag, json.dumps({**json.loads(value), "env": FILE_MENTIONS_OFF_ENV})
+
+# trinity-enterprise#1512: what a task stopped by the agent's own turn limit
+# tells a person, in plain words, with the one step that helps. Said by every
+# runtime that enforces the limit (Claude Code, OpenCode). No number in it: the
+# backend substring-matches a failure for "401"/"403" (failure_classifier).
+TURN_LIMIT_REMEDY = (
+    "The task used every turn it is allowed and stopped before it finished. To let it "
+    "finish, raise \"Max turns (task)\" in the agent's Settings › Guardrails, or split "
+    "the work into smaller tasks."
+)
+
 
 def _load_guardrails() -> dict:
     """Load guardrails config, falling back to baseline, then {}."""

@@ -150,6 +150,7 @@ class TestCreateExecution:
             "open_canvas_id": "canvas-1", "chain_depth": 2,
             "a2a_caller_identity": "aauth:echo@a.example",
             "continues_execution_id": "exec-origin-1",
+            "source_matched_user_id": 7,
         }
         # Guard the guard: this test covers every field the object has.
         assert set(values) == {f.name for f in dataclasses.fields(TaskExecutionFields)}
@@ -327,13 +328,19 @@ def test_facade_passes_each_object_through(tmp_db):
 
     fields = TaskExecutionFields(chain_depth=1)
     mgr.create_task_execution("a", "m", "mcp", fields)
-    # trinity-enterprise#751: the caller-chosen id rides through too (None here).
+    # trinity-enterprise#751: the caller-chosen id rides through too (None here),
+    # and trinity-enterprise#1437: the schedule an approved gated replay belongs to.
     mgr._schedule_ops.create_task_execution.assert_called_once_with(
-        "a", "m", "mcp", fields, execution_id=None)
+        "a", "m", "mcp", fields, execution_id=None, schedule_id=None)
     mgr._schedule_ops.create_task_execution.reset_mock()
     mgr.create_task_execution("a", "m", "mcp", fields, execution_id="exec-chosen")
     mgr._schedule_ops.create_task_execution.assert_called_once_with(
-        "a", "m", "mcp", fields, execution_id="exec-chosen")
+        "a", "m", "mcp", fields, execution_id="exec-chosen", schedule_id=None)
+    mgr._schedule_ops.create_task_execution.reset_mock()
+    mgr.create_task_execution("a", "m", "schedule", fields, execution_id="exec-chosen",
+                              schedule_id="sched-1")
+    mgr._schedule_ops.create_task_execution.assert_called_once_with(
+        "a", "m", "schedule", fields, execution_id="exec-chosen", schedule_id="sched-1")
 
     source = ExecutionSource(source_user_id=1)
     mgr.create_schedule_execution("s", "a", "m", "manual", source)

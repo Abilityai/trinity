@@ -387,6 +387,7 @@ console.log(`Registered ${totalTools} tools`);
 | `get_agent_logs` | 297-326 | `{agent_name, lines?}` | `GET /api/agents/{name}/logs` |
 | `fan_out` | 390-590 | `{agent_name, tasks[], timeout_seconds?, max_concurrency?, model?, system_prompt?, allowed_tools?}` | `POST /api/agents/{name}/fan-out` |
 | `get_fan_out_result` | `tools/executions.ts` | `{agent_name, fan_out_id}` | `GET /api/agents/{name}/fan-out/{fan_out_id}` (#2670) |
+| `cancel_execution` | `tools/executions.ts` | `{agent_name, execution_id}` | `POST /api/agents/{name}/executions/{id}/terminate`, then `GET …/executions/{id}` read-back (trinity-enterprise#1480) |
 
 > **Chain-depth refusal (#2806)**: when the backend refuses an agent-to-agent hop with 403 `inter_agent_depth_exceeded`, `client.chat` / `task` / `fanOut` return a typed `DepthRefusal` (`parseDepthRefusal`) instead of throwing, and `chat_with_agent` (sequential, parallel, pull-routed) and `fan_out` return `{status: "inter_agent_depth_exceeded", agent, depth, max_depth, retryable: false, message}`. Any other 403 still throws `API error (403)`. Since #2973 `run_agent_loop`, `trigger_agent_schedule` and `emit_event` render the same refusal through `client.ts::depthRefusalFromError`. Tests: `src/mcp-server/src/chat-depth.test.ts`, `src/mcp-server/src/tools/depth-refusal.test.ts`.
 
@@ -468,7 +469,7 @@ chat_with_agent({
 **When `parallel: false` (default)** *(updated 2025-12-30)*:
 - Calls `POST /api/agents/{name}/chat`
 - Uses execution queue (one at a time per agent)
-- Maintains conversation context by resuming the agent's own chat session by id (`--resume`, #2958; shared by every `/chat` caller of the agent, never a headless run's). A different effective model or a `DELETE /api/chat/history` starts a fresh session
+- Maintains conversation context by resuming a conversation by id (`--resume`, #2958; never a headless run's): the agent's own chat session for a turn that serves the owner, the caller's own for another person's direct turn, and a fresh one for every other turn (trinity-enterprise#1837, `requirements/auth.md` §2.11). An agent on an older base image that cannot keep such a turn apart gets it as a task, or the call is refused with the reason (409 `agent_image_outdated`, 502 `isolation_check_failed`; trinity-enterprise#1849). A different effective model or a `DELETE /api/chat/history` starts a fresh session
 - On a pull pilot (#3127) the turn is queued and claimed by the agent's worker. Context is per `chat_sessions` row (one per agent and user; an agent key resolves to its owner, so all of one owner's agents share it), resumed from `chat_sessions.cached_claude_session_id`. A second turn of the same session waits on the resume lock for up to one turn's lock TTL, then 429 `capacity`. A full backlog answers 429 `capacity`. `DELETE /api/chat/history` clears the cached ids; the Chat tab writes the same rows, so its "New chat" also starts a fresh MCP conversation
 - A turn that crosses the context limit can pay a one-off auto-compaction: recorded as `compact_metadata` on the row, summarised in the response's `execution.compaction`, and returned by `get_execution_result` (#2958)
 - Agent-to-agent calls (with `X-Source-Agent` header) now create `schedule_executions` record (visible in Tasks tab)

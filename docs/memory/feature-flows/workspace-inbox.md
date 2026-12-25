@@ -158,7 +158,22 @@ Sign-in / reload on bare /workspace
               badges in the card header, portalAskUrgency's row rule, 30 s clock) and
               agent-label ("<display name> recommends"); order inside the card: body
               (PortalMarkdown) → QueueProposal (a gated-skill approval: GatedSkillRequest,
-              ent#755, skill-gate.md §7) → QueueBrief lead (Why now → "{agent}
+              ent#755, skill-gate.md §7; every row uncapped when the viewer's answer runs
+              it with owner-level access; a workflow run's approval / stop request,
+              `proposal.kind ∈ {workflow_approval, workflow_stop}` (trinity-enterprise#1749,
+              utils/workflowRequest.js): the rows behind a closed "Details", options read
+              with a capital — the value sent stays the option — and "Open the run" to
+              the run page only for a platform role above `user` (the run route checks
+              `workflow_runs`; the card reads no operator store, #837); only a run-page-shaped path is linked;
+              an answer the viewer may not give (a run's starter, when the step it releases
+              cannot be undone) arrives as the card's per-viewer `not_approvable`
+              (`{text, options}`, `ask_service.withheld_answer` over a provider the raising
+              family registers; never written on the row, so no other addressee reads it):
+              the card shows `text` before any button and drops those options
+              (`utils/operatorQueue.js::notApprovable` / `answerableChips`, shared with the
+              operator queue card, item detail and `/m`); the server still refuses the answer) → the approval-run notice (`approval_run`,
+              trinity-enterprise#1437: who it runs as, where it came from, where the
+              reply goes; operating-room.md) → QueueBrief lead (Why now → "{agent}
               recommends") → options (stacked with an impact hint when the brief has one)
               → answer row → QueueBrief fallback ("If you don't answer by …") — the brief
               is the E2 seam, fixture-tested; L8 supplies it
@@ -643,8 +658,12 @@ fence instead: the platform chose the addressee; the roster was never its fence.
   note, a project consent card, a reach row) never moves. `readdress_item` is
   the one-row primitive beneath it (compare-and-set on the address columns
   and `status='pending'`; the Workspace chat keys dropped on a single-addressee
-  change and the new person's Main re-attached). Nobody filling `primary` →
-  NULL audience (the operators, as a fresh raise); an unfilled `approver` /
+  change and the new person's Main re-attached). An agent's `primary`
+  approval is re-stamped with the seat that chose its new audience, so its
+  answer fence follows the seat (trinity-enterprise#1629). Nobody filling `primary` →
+  a question: NULL audience (the operators, as a fresh raise); an approval: the
+  owner when they can answer it, else it keeps its stamp with an empty audience
+  and waits for the next primary (trinity-enterprise#1630); an unfilled `approver` /
   `viewer` → rows untouched (ent#1053), and so is an `approver` seat nobody
   in it can open (#4501: an agent's `approver` ask records only the seated
   approvers who can open the agent, refused `role_cannot_open_agent` when none

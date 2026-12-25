@@ -144,7 +144,7 @@ from db.skill_gates import SkillGateOperations
 from db.seat_decisions import SeatDecisionOperations
 from db.seat_ask_class_state import SeatAskClassStateOperations
 from db.skill_sources import SkillSourcesOperations
-from db.public_chat import PublicChatOperations
+from db.public_chat import PublicChatOperations, SessionIdentifierInUseError
 from db.tags import TagOperations
 from db.system_views import SystemViewOperations
 from db.notifications import NotificationOperations
@@ -1233,8 +1233,11 @@ class DatabaseManager:
     def count_non_system_agents(self) -> int:
         return self._agent_ops.count_non_system_agents()
 
-    def delete_agent_ownership(self, agent_name: str):
-        return self._agent_ops.delete_agent_ownership(agent_name)
+    def delete_agent_ownership(self, agent_name: str, *, expected_id=None):
+        return self._agent_ops.delete_agent_ownership(agent_name, expected_id=expected_id)
+
+    def get_agent_row_id(self, agent_name: str):
+        return self._agent_ops.get_agent_row_id(agent_name)
 
     def deactivate_agent_mcp_keys(self, agent_name: str) -> int:
         """Deactivate an agent's agent/connector-scoped MCP keys (#1811)."""
@@ -1252,8 +1255,8 @@ class DatabaseManager:
         """ent#591: live agents another agent created (the bound's impact read)."""
         return self._agent_ops.list_agent_created_agent_names()
 
-    def purge_agent_ownership(self, agent_name: str):
-        return self._agent_ops.purge_agent_ownership(agent_name)
+    def purge_agent_ownership(self, agent_name: str, *, expected_id=None):
+        return self._agent_ops.purge_agent_ownership(agent_name, expected_id=expected_id)
 
     def find_soft_deleted_agents_past_retention(self, retention_days: int, limit: int = 5000):
         return self._agent_ops.find_soft_deleted_agents_past_retention(retention_days, limit)
@@ -1291,6 +1294,19 @@ class DatabaseManager:
 
     def get_volume_base_name(self, agent_name: str):
         return self._agent_ops.get_volume_base_name(agent_name)
+
+    def get_volume_base_pin(self, agent_name: str):
+        return self._agent_ops.get_volume_base_pin(agent_name)
+
+    # #4889: who holds a name, and moving a deleted agent off it.
+    def get_name_holder(self, agent_name: str):
+        return self._agent_ops.get_name_holder(agent_name)
+
+    def get_volume_base_holder(self, volume_base: str):
+        return self._agent_ops.get_volume_base_holder(volume_base)
+
+    def move_deleted_agent_to(self, agent_name: str, archive_name: str):
+        return self._agent_ops.move_deleted_agent_to(agent_name, archive_name)
 
     def set_volume_base_name(self, agent_name: str, volume_base: str):
         return self._agent_ops.set_volume_base_name(agent_name, volume_base)
@@ -1339,6 +1355,9 @@ class DatabaseManager:
     def unshare_agent(self, agent_name: str, owner_username: str, share_with_email: str):
         return self._agent_ops.unshare_agent(agent_name, owner_username, share_with_email)
 
+    def unshare_agent_withdrawing_edges(self, agent_name: str, owner_username: str, share_with_email: str):
+        return self._agent_ops.unshare_agent_withdrawing_edges(agent_name, owner_username, share_with_email)
+
     def get_agent_shares(self, agent_name: str):
         return self._agent_ops.get_agent_shares(agent_name)
 
@@ -1357,6 +1376,10 @@ class DatabaseManager:
     def agents_shared_with_user(self, agent_names, username: str):
         # #4671: the batch form of `is_agent_shared_with_user`.
         return self._agent_ops.agents_shared_with_user(agent_names, username)
+
+    def share_pairs(self, agent_names, emails):
+        # trinity-enterprise#1623: the shares among agents × emails, one query.
+        return self._agent_ops.share_pairs(agent_names, emails)
 
     def can_user_share_agent(self, username: str, agent_name: str):
         return self._agent_ops.can_user_share_agent(username, agent_name)
@@ -1780,6 +1803,10 @@ class DatabaseManager:
     ) -> bool:
         return self._schedule_ops.cancel_queued_execution(execution_id, reason, status)
 
+    def cancel_pending_retry_execution(self, execution_id: str, reason: str = "cancelled") -> bool:
+        # trinity-enterprise#1480: a scheduled run waiting on its retry.
+        return self._schedule_ops.cancel_pending_retry_execution(execution_id, reason)
+
     def cancel_queued_for_agent(self, agent_name: str, reason: str = "agent_deleted") -> int:
         return self._schedule_ops.cancel_queued_for_agent(agent_name, reason)
 
@@ -1869,6 +1896,15 @@ class DatabaseManager:
     def set_default_model_if(self, agent_name: str, expected, model):
         return self._agent_ops.set_default_model_if(agent_name, expected, model)
 
+    def get_recorded_runtime(self, agent_name: str):
+        return self._agent_ops.get_recorded_runtime(agent_name)
+
+    def set_recorded_runtime(self, agent_name: str, runtime: str, model: str, *, only_if_blank: bool = False):
+        return self._agent_ops.set_recorded_runtime(agent_name, runtime, model, only_if_blank=only_if_blank)
+
+    def list_agents_without_recorded_runtime(self):
+        return self._agent_ops.list_agents_without_recorded_runtime()
+
     # =========================================================================
     # MCP API Key Management (delegated to db/mcp_keys.py)
     # =========================================================================
@@ -1876,19 +1912,20 @@ class DatabaseManager:
     def create_mcp_api_key(self, username: str, key_data: McpApiKeyCreate):
         return self._mcp_key_ops.create_mcp_api_key(username, key_data)
 
-    def create_agent_mcp_api_key(self, agent_name: str, owner_username: str, description: str = None):
-        return self._mcp_key_ops.create_agent_mcp_api_key(agent_name, owner_username, description)
+    def create_agent_mcp_api_key(self, agent_name: str, owner_username: str, description: str = None,
+                                 scope: str = "agent"):
+        return self._mcp_key_ops.create_agent_mcp_api_key(agent_name, owner_username, description, scope)
 
     def get_agent_mcp_api_key(self, agent_name: str):
         return self._mcp_key_ops.get_agent_mcp_api_key(agent_name)
 
-    def list_active_agent_key_ids(self, agent_name: str):
-        """#1854: ids of the agent's ACTIVE scope='agent' keys (rotation capture)."""
-        return self._mcp_key_ops.list_active_agent_key_ids(agent_name)
+    def list_active_agent_key_ids(self, agent_name: str, scope: str = "agent"):
+        """#1854: ids of the agent's ACTIVE keys of `scope` (rotation capture)."""
+        return self._mcp_key_ops.list_active_agent_key_ids(agent_name, scope)
 
-    def delete_superseded_agent_keys(self, agent_name: str, keep_id: str, key_ids):
-        """#1854: DELETE the named superseded scope='agent' rows (connector-safe)."""
-        return self._mcp_key_ops.delete_superseded_agent_keys(agent_name, keep_id, key_ids)
+    def delete_superseded_agent_keys(self, agent_name: str, keep_id: str, key_ids, scope: str = "agent"):
+        """#1854: DELETE the named superseded rows of `scope` (connector-safe)."""
+        return self._mcp_key_ops.delete_superseded_agent_keys(agent_name, keep_id, key_ids, scope)
 
     def find_mcp_key_by_hash(self, key_hash: str):
         """#1854: metadata-only key lookup by SHA-256 hash (probe + drift predicate)."""
@@ -1906,6 +1943,9 @@ class DatabaseManager:
 
     def get_agent_name_for_agent_key(self, key_id: str):
         return self._mcp_key_ops.get_agent_name_for_agent_key(key_id)
+
+    def get_mcp_key_scope(self, key_id: str):
+        return self._mcp_key_ops.get_mcp_key_scope(key_id)
 
     def delete_agent_mcp_api_key(self, agent_name: str):
         return self._mcp_key_ops.delete_agent_mcp_api_key(agent_name)
@@ -1965,8 +2005,9 @@ class DatabaseManager:
     def update_schedule(self, schedule_id: str, username: str, updates: dict):
         return self._schedule_ops.update_schedule(schedule_id, username, updates)
 
-    def delete_schedule(self, schedule_id: str, username: str):
-        return self._schedule_ops.delete_schedule(schedule_id, username)
+    def delete_schedule_with_outcome(self, schedule_id: str, username: str, *, as_agent_owner: bool = False):
+        return self._schedule_ops.delete_schedule_with_outcome(
+            schedule_id, username, as_agent_owner=as_agent_owner)
 
     def purge_schedule(self, schedule_id: str):
         return self._schedule_ops.purge_schedule(schedule_id)
@@ -2017,6 +2058,10 @@ class DatabaseManager:
     def set_schedule_enabled(self, schedule_id: str, enabled: bool):
         return self._schedule_ops.set_schedule_enabled(schedule_id, enabled)
 
+    def switch_schedule(self, schedule_id: str, enabled: bool, *, actor_id=None, creator_pin=None):
+        return self._schedule_ops.switch_schedule(
+            schedule_id, enabled, actor_id=actor_id, creator_pin=creator_pin)
+
     def update_schedule_run_times(self, schedule_id: str, last_run_at=None, next_run_at=None):
         return self._schedule_ops.update_schedule_run_times(schedule_id, last_run_at, next_run_at)
 
@@ -2035,12 +2080,16 @@ class DatabaseManager:
         fields: Optional[TaskExecutionFields] = None,
         *,
         execution_id: Optional[str] = None,
+        schedule_id: Optional[str] = None,
     ):
         """Create an execution record for a manual/API-triggered task (no schedule).
         Optional columns ride `fields` (#1482, `db/write_params.py`).
-        `execution_id`: a caller-chosen id (trinity-enterprise#751)."""
+        `execution_id`: a caller-chosen id (trinity-enterprise#751).
+        `schedule_id`: the schedule an approved gated replay belongs to
+        (trinity-enterprise#1437); None is the `__manual__` marker."""
         return self._schedule_ops.create_task_execution(
-            agent_name, message, triggered_by, fields, execution_id=execution_id)
+            agent_name, message, triggered_by, fields, execution_id=execution_id,
+            schedule_id=schedule_id)
 
     def get_max_running_chain_depth(self, agent_name: str) -> int:
         """Deepest chain_depth among the agent's running rows, 0 if none (#2806)."""
@@ -2054,9 +2103,12 @@ class DatabaseManager:
         """The running row that set that depth, for a refusal to name (#4357)."""
         return self._schedule_ops.get_deepest_running_chain_row(agent_name)
 
-    def get_running_turn_attribution(self, agent_name: str):
-        """Who each of the agent's running turns is for (trinity-enterprise#926)."""
-        return self._schedule_ops.get_running_turn_attribution(agent_name)
+    def get_running_turn_attribution(self, agent_name: str, since: Optional[str] = None):
+        """Who each of the agent's running turns is for (trinity-enterprise#926);
+        with ``since``, also the turns that ended at or after that instant."""
+        if since is None:
+            return self._schedule_ops.get_running_turn_attribution(agent_name)
+        return self._schedule_ops.get_running_turn_attribution(agent_name, since=since)
 
     def create_schedule_execution(
         self,
@@ -2097,9 +2149,25 @@ class DatabaseManager:
         """#3380 — name the /chat thread this turn answers."""
         return self._schedule_ops.set_execution_chat_session(execution_id, chat_session_id)
 
+    def set_execution_script_run(self, execution_id: str, script_run: dict, *,
+                                 claim_terminal: bool = False,
+                                 unclaimed_only: bool = False) -> bool:
+        """#1512 — write the record of a script playbook run (JSON); with
+        ``claim_terminal`` only while no terminal stands (one-terminal claim)."""
+        return self._schedule_ops.set_execution_script_run(
+            execution_id, script_run, claim_terminal=claim_terminal,
+            unclaimed_only=unclaimed_only)
+
+    def get_execution_script_run(self, execution_id: str):
+        """#1512 — a row's script-run record, or None for a model run."""
+        return self._schedule_ops.get_execution_script_run(execution_id)
+
     def get_execution_chat_session_id(self, execution_id: str):
         """#3380 — the /chat thread a turn answers, or None."""
         return self._schedule_ops.get_execution_chat_session_id(execution_id)
+
+    def list_execution_session_ids(self, agent_name: str):
+        return self._schedule_ops.list_execution_session_ids(agent_name)
 
     def resume_session_belongs_to_user(
         self, agent_name: str, claude_session_id: str, user_id: int
@@ -2161,10 +2229,14 @@ class DatabaseManager:
         return self._schedule_ops.get_execution_failure_stamp(execution_id)
 
     def get_fan_out_executions(self, agent_name: str, fan_out_id: str, limit: int = 200, *,
-                               source_user_id=None):
-        """Every execution row of one fan-out batch (#2670)."""
+                               source_user_id=None, started_by=None, dispatched_with=None):
+        """Every execution row of one fan-out batch (#2670). `started_by`
+        (#4173) adds the legs one turn started to a narrowed read, and
+        `dispatched_with` (trinity-enterprise#1844) the legs one agent's key
+        dispatched."""
         return self._schedule_ops.get_fan_out_executions(
-            agent_name, fan_out_id, limit, source_user_id=source_user_id)
+            agent_name, fan_out_id, limit, source_user_id=source_user_id, started_by=started_by,
+            dispatched_with=dispatched_with)
 
     def get_all_agents_execution_stats(self, hours: int = 24):
         """Get execution statistics for all agents."""
@@ -2240,11 +2312,13 @@ class DatabaseManager:
         instance_id: str,
         sync_paths=None,
         source_branch: str = "main",
-        source_mode: bool = False
+        source_mode: bool = False,
+        via_token_provider: bool = False,
     ):
         return self._schedule_ops.create_git_config(
             agent_name, github_repo, working_branch, instance_id, sync_paths,
-            source_branch=source_branch, source_mode=source_mode
+            source_branch=source_branch, source_mode=source_mode,
+            via_token_provider=via_token_provider,
         )
 
     def get_git_config(self, agent_name: str):
@@ -2345,22 +2419,24 @@ class DatabaseManager:
     # Chat Session and Message Operations (delegated to db/chat.py)
     # =========================================================================
 
-    def get_or_create_chat_session(self, agent_name: str, user_id: int, user_email: str, subscription_id: str = None):
-        return self._chat_ops.get_or_create_chat_session(agent_name, user_id, user_email, subscription_id=subscription_id)
+    def get_or_create_chat_session(self, agent_name: str, user_id: int, user_email: str, subscription_id: str = None,
+                                   connector_record: bool = False):
+        return self._chat_ops.get_or_create_chat_session(agent_name, user_id, user_email, subscription_id=subscription_id,
+                                                         connector_record=connector_record)
 
     def add_chat_message(self, session_id: str, agent_name: str, user_id: int, user_email: str,
                          role: str, content: str, fields: Optional[ChatMessageFields] = None):
         return self._chat_ops.add_chat_message(
             session_id, agent_name, user_id, user_email, role, content, fields)
 
-    def get_chat_session(self, session_id: str):
-        return self._chat_ops.get_chat_session(session_id)
+    def get_chat_session(self, session_id: str, connector_record: bool = False):
+        return self._chat_ops.get_chat_session(session_id, connector_record=connector_record)
 
     def find_chat_session_by_message_source(self, agent_name: str, user_id: int, source: str):
         return self._chat_ops.find_chat_session_by_message_source(agent_name, user_id, source)
 
-    def get_chat_messages(self, session_id: str, limit: int = 100):
-        return self._chat_ops.get_chat_messages(session_id, limit)
+    def get_chat_messages(self, session_id: str, limit: int = 100, connector_record: bool = False):
+        return self._chat_ops.get_chat_messages(session_id, limit, connector_record=connector_record)
 
     def get_agent_chat_history(self, agent_name: str, user_id: int = None, limit: int = 100):
         return self._chat_ops.get_agent_chat_history(agent_name, user_id, limit)
@@ -2605,6 +2681,9 @@ class DatabaseManager:
         return self._skill_gate_request_ops.transition_gate_request(
             request_id, to_state, detail=detail)
 
+    def correct_gate_request_failure(self, request_id: str) -> bool:
+        return self._skill_gate_request_ops.correct_gate_request_failure(request_id)
+
     def mark_gate_request_notified(self, request_id: str) -> bool:
         return self._skill_gate_request_ops.mark_gate_request_notified(request_id)
 
@@ -2622,6 +2701,11 @@ class DatabaseManager:
 
     def list_gate_requests_dispatched_unrecorded(self, claimed_before: str, limit: int = 200):
         return self._skill_gate_request_ops.list_gate_requests_dispatched_unrecorded(claimed_before, limit)
+
+    def list_gate_requests_failed_now_succeeded(self, *, succeeded_after=None,
+                                                succeeded_before=None, limit: int = 200):
+        return self._skill_gate_request_ops.list_gate_requests_failed_now_succeeded(
+            succeeded_after=succeeded_after, succeeded_before=succeeded_before, limit=limit)
 
     def list_gate_requests_without_live_ask(self, created_before: str, limit: int = 200):
         return self._skill_gate_request_ops.list_gate_requests_without_live_ask(created_before, limit)
@@ -3046,6 +3130,9 @@ class DatabaseManager:
     def get_or_create_email_user(self, email: str):
         return self._email_auth_ops.get_or_create_email_user(email)
 
+    def get_or_make_plain_email_user(self, email: str):
+        return self._email_auth_ops.get_or_make_plain_email_user(email)
+
     # =========================================================================
     # Agent Skills (delegated to db/skills.py) - Skills Management System
     # =========================================================================
@@ -3279,11 +3366,16 @@ class DatabaseManager:
     # Public Chat Sessions (delegated to db/public_chat.py) - Phase 12.2.5
     # =========================================================================
 
-    def get_or_create_public_chat_session(self, link_id: str, session_identifier: str, identifier_type: str):
-        return self._public_chat_ops.get_or_create_session(link_id, session_identifier, identifier_type)
+    def get_or_create_public_chat_session(
+        self, link_id: str, session_identifier: str, identifier_type: str,
+        reclaim_identifier: bool = False,
+    ):
+        return self._public_chat_ops.get_or_create_session(
+            link_id, session_identifier, identifier_type, reclaim_identifier=reclaim_identifier
+        )
 
-    def get_public_chat_session_by_identifier(self, link_id: str, session_identifier: str):
-        return self._public_chat_ops.get_session_by_identifier(link_id, session_identifier)
+    def get_public_chat_session_by_identifier(self, link_id: str, session_identifier: str, identifier_type: str):
+        return self._public_chat_ops.get_session_by_identifier(link_id, session_identifier, identifier_type)
 
     def get_public_chat_session(self, session_id: str):
         return self._public_chat_ops.get_session(session_id)
@@ -3887,6 +3979,15 @@ class DatabaseManager:
     def delete_slack_pending_verification(self, slack_user_id: str, slack_team_id: str):
         return self._slack_ops.delete_pending_verification(slack_user_id, slack_team_id)
 
+    def get_slack_sign_in(self, team_id: str, slack_user_id: str):
+        return self._slack_ops.get_sign_in(team_id, slack_user_id)
+
+    def set_slack_sign_in(self, team_id: str, slack_user_id: str, verified_email: str):
+        return self._slack_ops.set_sign_in(team_id, slack_user_id, verified_email)
+
+    def delete_slack_sign_in(self, team_id: str, slack_user_id: str):
+        return self._slack_ops.delete_sign_in(team_id, slack_user_id)
+
     def cleanup_expired_slack_pending_verifications(self):
         return self._slack_ops.cleanup_expired_pending_verifications()
 
@@ -4108,6 +4209,9 @@ class DatabaseManager:
     def get_whatsapp_verified_email(self, binding_id, wa_user_phone):
         return self._whatsapp_channel_ops.get_verified_email(binding_id, wa_user_phone)
 
+    def get_whatsapp_verified_link(self, binding_id, wa_user_phone):
+        return self._whatsapp_channel_ops.get_verified_link(binding_id, wa_user_phone)
+
     def set_whatsapp_verified_email(self, binding_id, wa_user_phone, email):
         return self._whatsapp_channel_ops.set_verified_email(binding_id, wa_user_phone, email)
 
@@ -4202,6 +4306,9 @@ class DatabaseManager:
 
     def list_agent_delegation_history(self, agent_name, limit=10):
         return self._nevermined_delegation_ops.list_delegation_history(agent_name, limit)
+
+    def agent_delegation_bound_elsewhere(self, delegation_id, agent_name):
+        return self._nevermined_delegation_ops.delegation_bound_elsewhere(delegation_id, agent_name)
 
     def insert_agent_delegation(self, agent_name, delegation_id, payment_method_id, provider,
                                 environment, api_key_injected, created_by):
@@ -4298,7 +4405,7 @@ class DatabaseManager:
                                           raised_by, to_role, resolved_to, proposal,
                                           supersedes_expired, exclude_request_id_prefixes=None,
                                           replaces=None, guard_pending_proposal=False,
-                                          carry_raise_history=False):
+                                          carry_raise_history=False, ended_for=None):
         # trinity-enterprise#611: an agent-raised ask — replay, depth cap and insert
         # in one per-agent serialized step. #3130: the prefixes leave platform
         # rows out of the depth cap. #3247: `replaces` ends one of the agent's
@@ -4313,6 +4420,7 @@ class DatabaseManager:
             # abilityai/trinity-enterprise#1367: an alert replacing the agent's
             # own pending alert carries the first raise's date and a count.
             carry_raise_history=carry_raise_history,
+            ended_for=ended_for,  # abilityai/trinity-enterprise#1632
         )
 
     def prune_operator_queue_terminal_items(self, retention_days, responded_retention_days, limit=5000):
@@ -4378,17 +4486,18 @@ class DatabaseManager:
     def respond_to_operator_queue_item(self, item_id, response, response_text,
                                         responded_by_id, responded_by_email,
                                         divergence_acknowledged=False, terminal=False,
-                                        expect_address=None):
+                                        expect_address=None, answered_via=None):
         # trinity-enterprise#1096: `expect_address` adds the address to the CAS.
         return self._operator_queue_ops.respond_to_item(
             item_id, response, response_text, responded_by_id, responded_by_email,
             divergence_acknowledged=divergence_acknowledged, terminal=terminal,
-            expect_address=expect_address,
+            expect_address=expect_address, answered_via=answered_via,
         )
 
-    def withdraw_operator_queue_item(self, agent_name, item_id, *, reason):
+    def withdraw_operator_queue_item(self, agent_name, item_id, *, reason, ended_for=None):
         # trinity-enterprise#901: the agent ends its own pending ask, no successor.
-        return self._operator_queue_ops.withdraw_item(agent_name, item_id, reason=reason)
+        return self._operator_queue_ops.withdraw_item(
+            agent_name, item_id, reason=reason, ended_for=ended_for)
 
     def cancel_operator_queue_item(self, item_id, *, disposed_by_email, reason=None,
                                    disposition="cancelled", expect_address=None):
@@ -4416,6 +4525,10 @@ class DatabaseManager:
         # trinity-enterprise#1095: the pending rows a role change moves — an
         # allowlist (the agent's raises, gated-skill approvals), raw address.
         return self._operator_queue_ops.list_pending_role_addressed(agent_name, to_role)
+
+    def list_pending_gate_cards(self, agent_name):
+        # trinity-enterprise#1630: gated-skill approvals put to another role.
+        return self._operator_queue_ops.list_pending_gate_cards(agent_name)
 
     def readdress_operator_queue_item(self, item_id, people, single, *, expect_single,
                                       expect_resolved_raw, context=None, expect_context_raw=None):

@@ -108,8 +108,9 @@ def agent():
 
 
 def execution(agent_name, *, triggered_by, message="hello", response="done", status="success",
-              source_user_email=None, source_channel_client=None, error=None):
-    fields = TaskExecutionFields(source_user_email=source_user_email, source_channel_client=source_channel_client)
+              source_user_email=None, source_channel_client=None, error=None, source_channel=None):
+    fields = TaskExecutionFields(source_user_email=source_user_email, source_channel_client=source_channel_client,
+                                 source_channel=source_channel)
     ex = db.create_task_execution(agent_name, message, triggered_by, fields=fields)
     db.update_execution_status(ex.id, status, ExecutionResult(response=response, error=error))
     return ex.id
@@ -318,7 +319,10 @@ class TestCapture:
 
     def test_owner_turn_is_captured_into_the_shared_scope(self, agent, memory_on, haiku):
         haiku.extract = ["The owner wants the Q4 budget summary by Thursday"]
+        # The owner's Workspace turn: the platform stamps who is chatting
+        # (`source_channel="portal"`), which is what rates it as the owner.
         ex = execution(agent.name, triggered_by="public", source_user_email=agent.owner_email,
+                       source_channel="portal",
                        message="I need the Q4 budget summary by Thursday", response="Noted.")
         run(ms.retain_execution(ex))
         assert facts(agent.name, ms.AGENT_SCOPE) == ["The owner wants the Q4 budget summary by Thursday"]
@@ -564,12 +568,12 @@ class TestRoutesAndPins:
         assert first.startswith("# mcp: memory.ts (search_memory)")
 
     def test_dependency_pins_match_image_and_environment(self):
-        """CI-consumed pin: the Dockerfile and requirements-test must name the
-        same exact versions, and they must be what this environment runs."""
-        dockerfile = (REPO / "docker/backend/Dockerfile").read_text()
+        """CI-consumed pin: the image manifest and requirements-test must name
+        the same exact versions, and they must be what this environment runs."""
+        manifest = (REPO / "src/backend/requirements.txt").read_text()
         reqs = (REPO / "tests/requirements-test.txt").read_text()
         for name in ("fastembed", "onnxruntime", "numpy", "tokenizers", "huggingface-hub"):
-            img = re.search(rf"^\s*{re.escape(name)}==([\w.]+)", dockerfile, re.M)
+            img = re.search(rf"^\s*{re.escape(name)}==([\w.]+)", manifest, re.M)
             req = re.search(rf"^{re.escape(name)}==([\w.]+)", reqs, re.M)
             assert img and req, f"{name} must be pinned exactly in both"
             assert img.group(1) == req.group(1), f"{name}: image {img.group(1)} vs test {req.group(1)}"
@@ -578,7 +582,7 @@ class TestRoutesAndPins:
             except md.PackageNotFoundError:
                 # The environment half of the pin needs the package installed —
                 # CI installs tests/requirements-test.txt; a checkout without it
-                # still proves the Dockerfile ↔ requirements half above.
+                # still proves the manifest ↔ requirements half above.
                 pytest.skip(f"{name} is not installed here; the image/test pin parity above still held")
             assert installed == img.group(1), f"{name}: installed {installed} vs pinned {img.group(1)}"
 

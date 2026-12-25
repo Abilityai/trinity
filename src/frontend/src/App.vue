@@ -83,7 +83,9 @@ const showAssistant = computed(() =>
   authStore.profileVerified &&
   authStore.user?.role === 'admin' &&
   enterpriseStore.isEntitled(ASSISTANT_FEATURE) &&
-  assistantStore.available
+  // trinity-enterprise#1320: an assistant the instance has turned off keeps the
+  // corner too, so its panel can say why.
+  (assistantStore.available || Boolean(assistantStore.off))
 )
 // Whether the assistant is offered is the instance's to say, so it is asked
 // once an admin on an entitled build is known. Until it answers, and whenever

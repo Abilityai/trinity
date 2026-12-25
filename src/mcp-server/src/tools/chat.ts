@@ -489,7 +489,8 @@ export type WakeReason =
   | "fan_out"
   | "no_caller"
   | "opted_out"
-  | "caller_declined";
+  | "caller_declined"
+  | "no_return_path";
 export interface WakeFields {
   wake: WakeValue;
   wake_reason?: WakeReason;
@@ -507,6 +508,9 @@ export interface WakeInput {
   policyEnabled?: boolean;
   /** #4538: the dispatch answer says THIS call declined its wake (`wake: false`). */
   declined?: boolean;
+  /** #4818: the dispatch answer says nothing reaches this caller's own caller
+   *  after its turn (a public-link visitor, a paid or an inbound A2A call). */
+  noReturnPath?: boolean;
 }
 
 /**
@@ -552,6 +556,25 @@ export function wakeDeclinedByCall(answer?: unknown): boolean {
   return verdict.source === "call" && verdict.effective === false;
 }
 
+/**
+ * #4818 — did the backend find that the call came from a turn with no return
+ * path?
+ *
+ * Answered with `wake_on_ending: {effective: false, source: "conversation"}`:
+ * the turn's own caller (a public-link visitor, a paid call, an outside A2A
+ * agent) hears nothing after the turn ends, so the backend does not run the
+ * wake. Read before the policy: `wakePolicyFromAnswer` alone would print the
+ * owner's `opted_out`, and the contract's answer to that — `set_reminder` — is
+ * a turn that cannot reach the visitor either.
+ */
+export function wakeNoReturnPath(answer?: unknown): boolean {
+  if (!answer || typeof answer !== "object") return false;
+  const raw = (answer as { wake_on_ending?: unknown }).wake_on_ending;
+  if (!raw || typeof raw !== "object") return false;
+  const verdict = raw as { effective?: unknown; source?: unknown };
+  return verdict.source === "conversation" && verdict.effective === false;
+}
+
 export function resolveWake(input: WakeInput): WakeFields | undefined {
   const no = (wake_reason: WakeReason): WakeFields => ({ wake: "none", wake_reason });
   if (!input.hasCaller) return no("no_caller");
@@ -560,6 +583,7 @@ export function resolveWake(input: WakeInput): WakeFields | undefined {
   if (input.isSelfTask) return no("self_task");
   if (input.batch) return no("fan_out");
   if (input.declined) return no("caller_declined");
+  if (input.noReturnPath) return no("no_return_path");
   if (input.policyEnabled === false) return no("opted_out");
   if (input.policyEnabled === true) return { wake: "on_ending" };
   return undefined;
@@ -576,10 +600,10 @@ export function resolveWake(input: WakeInput): WakeFields | undefined {
  *
  * The decision above still names them — it is the full verdict, and the places
  * that EXPLAIN a wake (audit rows, `get_agent_info`) want the reason even when
- * the receipt does not print it. Only `nothing_ran`, `fan_out`, `opted_out` and
- * `caller_declined` (#4538, the receipt confirming the caller's own choice)
- * reach a caller that dispatched to a sibling and would otherwise be entitled
- * to expect a turn.
+ * the receipt does not print it. Only `nothing_ran`, `fan_out`, `opted_out`,
+ * `caller_declined` (#4538, the receipt confirming the caller's own choice) and
+ * `no_return_path` (#4818, read the result in this turn) reach a caller that
+ * dispatched to a sibling and would otherwise be entitled to expect a turn.
  */
 const WAKE_REASONS_THE_RECEIPT_KEEPS_QUIET = new Set<WakeReason>([
   "no_caller",
@@ -719,6 +743,7 @@ export async function runAgentChat(
       isSelfTask,
       policyEnabled: wakePolicyFromAnswer(answer),
       declined: wakeDeclinedByCall(answer),
+      noReturnPath: wakeNoReturnPath(answer),
     });
 
   // #946 pull pilot: route a SEQUENTIAL agent→agent call through the
@@ -990,7 +1015,7 @@ export function createChatTools(
       // delegation-contract.test.ts pins the published length.
       description:
         "Delegate a task to another agent and get back its reply or a receipt." +
-        "\n\n**Modes:** `parallel=false` (default) continues the agent's own chat session; `parallel=true` runs " +
+        "\n\n**Modes:** `parallel=false` (default) continues a conversation with the agent; `parallel=true` runs " +
         "a stateless task; `async=true` answers with a receipt at once.\n\n" +
         DELEGATION_CONTRACT,
       parameters: z.object({
@@ -1008,12 +1033,16 @@ export function createChatTools(
             "If true, run in parallel task mode (stateless, no queue). " +
             "Use for independent tasks that don't need conversation history. " +
             "Multiple parallel=true calls can run simultaneously. " +
-            "If false (default), the message continues this agent's own chat session — shared by every " +
-            "caller of this agent, never a scheduled or other headless run's — through its execution queue. " +
+            "If false (default), the message goes through the agent's execution queue and continues a " +
+            "conversation, never a scheduled or other headless run's: the agent's own chat session when the " +
+            "call serves the agent's owner, or the caller's own conversation with the agent when another " +
+            "person calls with their own key or sign-in (on Codex and OpenCode that person's call starts " +
+            "fresh each time). When you are an agent, a call made for someone other than the agent's owner " +
+            "starts a fresh conversation each time, so put everything the agent needs in the message. " +
             "A turn that crosses the context limit can pay a one-off auto-compaction: it is recorded as " +
             "`compact_metadata`, readable via `get_execution_result`, and is not a sign the agent is degraded. " +
-            "The session restarts after a model change or a `/api/chat/history` reset. " +
-            "On a pull-pilot agent each calling user has their own session instead."
+            "The agent's own session restarts after a model change or a `/api/chat/history` reset; the " +
+            "reset also ends every person's conversation."
           ),
         model: z
           .string()
@@ -1153,7 +1182,11 @@ export function createChatTools(
       description:
         "Retrieve the conversation history with a specific agent. " +
         "Returns all messages exchanged with the agent in the current session. " +
-        "Useful for reviewing what tasks have been assigned and their responses.",
+        "Useful for reviewing what tasks have been assigned and their responses. " +
+        // trinity-enterprise#1844: the calling agent reads this before it calls.
+        "An agent's key reads the whole conversation only on its own agent and on an agent of the same owner, other than the system agent, that it may call or that it created. " +
+        "On any other agent it gets at most its owner's own conversation, or a refusal; " +
+        "a run the calling agent started there stays readable with get_execution_result, unless the agent's key or name has changed since.",
       parameters: z.object({
         agent_name: z
           .string()
@@ -1175,7 +1208,10 @@ export function createChatTools(
       description:
         "Get the container logs for an agent. " +
         "Useful for debugging issues, checking startup messages, or monitoring agent activity. " +
-        "Returns the most recent log lines from the agent's container.",
+        "Returns the most recent log lines from the agent's container. " +
+        // trinity-enterprise#1844: the calling agent reads this before it calls.
+        "An agent's key may read this only on its own agent and on an agent of the same owner, other than the system agent, that it may call or that it created. " +
+        "On any other agent the platform refuses it.",
       parameters: z.object({
         agent_name: z
           .string()

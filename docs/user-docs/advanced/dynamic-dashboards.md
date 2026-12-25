@@ -58,7 +58,7 @@ sections:                       # required, at least one
 | `markdown` | `content` | Rendered Markdown |
 | `table` | `columns`, `rows` | A table |
 | `list` | `items` | A bullet or numbered list |
-| `link` | `label`, `url` | A link or button |
+| `link` | `label`, `url` | A link or button. `url` is an `http://` or `https://` address, a path in Trinity such as `/agents/my-agent`, or a `mailto:` or `tel:` address; a widget with any other address is skipped |
 | `image` | `src`, `alt` | An image |
 | `divider` | — | A horizontal rule |
 | `spacer` | — | Vertical space |
@@ -238,7 +238,7 @@ status: active
 
 The join needs only the agent's canon declaration (`x-canon` in `template.yaml`). Trinity reads the active objectives the agent owns or supports, and joins each metric to its latest recorded value and freshness.
 
-- **Owned** objectives are the ones whose `owner: role:<id>` names the agent's seat on record: the seat the agent holds itself, or else the seats held by the people it serves, its primary first. The `x-role` entry in `template.yaml` does not decide this. An agent with no seat owns nothing and gets a `no_seat` finding that says what to do; objectives that name it in `supporting_agents` still show.
+- **Owned** objectives are the ones whose `owner: role:<id>` names the agent's seat on record: the seat the agent holds itself, or else the seats held by the people it serves, its primary first. Capital letters do not matter: `role:Head-Of-Sales` and `role:head-of-sales` name the same seat. The `x-role` entry in `template.yaml` does not decide this. An agent with no seat owns nothing and gets a `no_seat` finding that says what to do; objectives that name it in `supporting_agents` still show.
 - **Guard metrics** are numbers the objective must not move while it is pursued. Each guard joins the same metric list, tagged `role: "guard"`, and is always judged as a hold — `on_target` within its `tolerance` or `off_target` — whatever direction the metric declares elsewhere. Guards are counted in `summary.guards`, apart from the objective's own metrics, so an objective without guards reports exactly as before. A guard list that is not a list (`guard_metrics_invalid`), a guard with no target yet (`guard_target_unset`) or a guard given a direction (`guard_direction_invalid`, the word is ignored) is named as a finding.
 
 Each row reports the target, the actual, whether it is stale, and a gap:
@@ -251,11 +251,17 @@ Objective files are read from the agent's container on each request, so a stoppe
 
 ## Related: the Brain Orb
 
-The `dashboard.yaml` widgets above are one way an agent renders its own state. Knowledge-base agents — like the bundled **Cornelius** second-brain — can also publish a **Brain Orb**: a self-rendering "mind" page that draws the agent's own notes, edges, and activity as a live 3D knowledge graph on the agent's **Brain** tab.
+The `dashboard.yaml` widgets above are one way an agent renders its own state. Knowledge-base agents — like the **Company Brain** (`cornelius`) a fresh install comes with — can also publish a **Brain Orb**: a self-rendering "mind" page that draws the agent's own notes, edges, and activity as a live 3D knowledge graph on the agent's **Brain** tab.
 
 ![The Brain Orb — Cornelius's Self-Rendering Mind, a 3D knowledge graph woven from the agent's own notes, edges, and activity](../../screenshots/brain-orb.png)
 
-The Brain Orb is a **capability-gated** surface: it appears only for agents that ship the `brain-orb` capability (Cornelius-class agents) and only when the platform Brain Orb flag is enabled — it is **off by default**. An admin turns it on under **Settings → General → Brain Orb** (or `BRAIN_ORB_ENABLED`); a saved setting overrides the environment variable and applies without a restart. The agent owns generation and scope state; Trinity reads and renders it.
+The Brain Orb is a **capability-gated** surface: it appears only for agents that ship the `brain-orb` capability (Cornelius-class agents) and only when the platform Brain Orb flag is enabled. The flag is **off by default**, with one exception: a fresh install that seeds the Company Brain switches it on, unless a value is already stored. An admin turns it on or off under **Settings → General → Brain Orb** (or `BRAIN_ORB_ENABLED`); a saved setting overrides the environment variable and applies without a restart. The agent owns generation and scope state; Trinity reads and renders it.
+
+**Ambient mode.** The Brain Orb page has a watch-only mode for a screen you leave running. Click **ambient** in the control strip, or press `M`. The controls and the cursor disappear and the orb shows the agent at work: the agent's name and a clock; counts of notes, links and notes new today; its status; the last run, the next scheduled run, queued work, context used, and runs and cost over 24 hours; the notes the current run used; a mood; and a ribbon of the last 30 minutes. When the agent is idle it replays the most recent run and labels it as a replay, not live. Any key, any click or a scroll leaves the mode and returns the orb exactly as it was; moving the pointer does nothing.
+
+Ambient mode only reads, through the routes the page already uses, so it shows a viewer nothing they could not already open. It never shows prompt text, replies, reasoning, raw commands, search queries, file names other than notes, or web addresses. Someone the agent is shared with sees only their own runs, and the page says that activity and used notes are hidden. It refreshes every 15 seconds and pauses while the browser tab is hidden. There is no URL parameter that opens the page in ambient mode. In this release the mode cannot be entered at phone width.
+
+**Search.** When the orb looks up a note that is not among the ones it has loaded, it asks the agent's own search hook (`~/.trinity/brain-orb/search`) through `POST /api/agents/{name}/brain-orb/tool`. The route is read-only and open to anyone with access to the agent. The hook receives only two values: the query, as plain search text of at most 512 characters, and a `limit` when one was sent (1 to 50; a value that is not a number becomes 5). Any other field in the request is dropped, so a hook that used to read other fields no longer gets them. Some punctuation does not reach the hook as typed: `$100` is searched as `100`, and a straight apostrophe or quote arrives as its typographic form, so a hook that matches text exactly no longer finds a phrase with an apostrophe. An agent with no search hook answers `404` *KB search not supported*.
 
 ## For Agents
 

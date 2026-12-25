@@ -25,7 +25,7 @@ After Slack's consent screen, Trinity sends you back to `FRONTEND_URL` when it i
 ### Per-Agent Channel Binding (Agent **Settings › Channels**)
 
 1. Open the agent detail page and open **Settings › Channels**.
-2. Under **Channels**, click **Configure** on the **Slack** row — the Slack configuration opens in a dialog.
+2. Under **Messaging**, click **Configure** on the **Slack** row — the Slack configuration opens in a dialog.
 3. Click **Create Channel**. A dedicated Slack channel is created and bound to this agent.
 4. All messages in that channel are routed to the bound agent.
 5. To disconnect, click **Unbind**.
@@ -35,7 +35,7 @@ After Slack's consent screen, Trinity sends you back to `FRONTEND_URL` when it i
 DMs to the Slack bot are routed to the workspace's **DM-default agent**. By default the first agent bound to a workspace becomes the DM default, but you can reassign it at any time.
 
 1. Open the agent detail page for the agent you want to receive DMs.
-2. Go to the **Settings › Channels** → Slack Channel section.
+2. Go to **Settings › Channels** → **Messaging** → the **Slack** row.
 3. Click **Set as DM Default**.
 4. The previous DM-default agent retains its channel binding but no longer receives DMs.
 
@@ -64,6 +64,21 @@ Transport -> Adapter -> Router -> Agent -> Response
 - **The agent replies as itself.** Replies post with the agent's name and its avatar as the per-message bot icon (via the `chat:write.customize` scope), so multiple agents in one workspace are visually distinct.
 
 By default, every agent shares one workspace bot and is told apart by that per-message name and avatar — so a channel with several agents already reads as distinct voices.
+
+### Signing In
+
+The agent knows you by the email on your Slack profile, and that is enough to be let in. It is not enough to be treated as your Trinity account, because a workspace admin can change that email. To be treated as yourself, sign in from a direct message to the bot:
+
+1. Send `login you@example.com`.
+2. Reply with the 6-digit code from the email. It is valid for 10 minutes.
+
+For 30 days your direct messages count as coming from that account: the owner and an admin get everything they get in their own chats, and a person the agent is shared with is a shared person. That also means no commands for a shared person, and a Gemini, Codex or OpenCode agent refuses their message, even where visitors may run commands. Send `logout` to go back.
+
+- `whoami` shows the address you signed in with. After 30 days it says how to renew: send `login` with your address again.
+- One sign-in covers every agent in the workspace, including agents with their own bot. What you may do is decided for each agent.
+- It works in direct messages only. In a channel you stay a visitor, and the bot refuses an address or a code typed there.
+- If your profile shows no email and the agent needs one, signing in also gives you access in direct messages.
+- After 5 wrong codes for an address in 15 minutes the bot answers "Too many attempts. Try again in a few minutes.", even to the right code. These count together with the same address's Trinity sign-in.
 
 ### Per-Agent Dedicated Bots (enterprise)
 
@@ -148,7 +163,10 @@ Full request/response schemas are in the [Swagger docs](http://localhost:8000/do
 - Webhook Mode requires a publicly accessible URL.
 - Thread tracking applies only to threads started by a bot message or @mention.
 - Rate limits are per Slack user, not per agent.
-- When an agent asks a Slack user to reply with their email for verification, code requests are capped at 5 per user, 3 per address and 20 per workspace in 10 minutes; over a cap the bot replies *Too many sign-in code requests. Try again in 10 minutes.* and the user can retry after the window.
+- In a channel the agent does not use what it remembers about you, does not save anything to it, and does not record your answers as decisions. A file it shares there is not listed in your Workspace Files tab. Everyone in the channel reads the reply, so these belong to direct messages.
+- Anyone who takes over your Slack account writes as you until you send `logout` or the 30 days end.
+- Signing in does not open an agent in a channel: there, an agent that needs a verified email uses only the one on your Slack profile.
+- When a Slack user signs in, or an agent asks them to reply with their email for verification, code requests are capped at 5 per user, 3 per address and 20 per workspace in 10 minutes; over a cap the bot replies *Too many sign-in code requests. Try again in 10 minutes.* and the user can retry after the window.
 
 ## See Also
 

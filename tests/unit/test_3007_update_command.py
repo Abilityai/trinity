@@ -62,6 +62,13 @@ _GOOD_HTML = (
     '<body><div id="app"></div></body></html>'
 )
 
+# What the dev shape's frontend (the Vite dev server) answers on / (#4934).
+_VITE_DEV_HTML = (
+    '<!DOCTYPE html><html lang="en"><head>'
+    '<script type="module" src="/@vite/client"></script></head>'
+    '<body><div id="app"></div><script type="module" src="/src/main.js"></script></body></html>'
+)
+
 # --------------------------------------------------------------------------- #
 # Stubs
 # --------------------------------------------------------------------------- #
@@ -589,6 +596,44 @@ def test_verify_without_frontend_url_uses_local_port_and_says_so(tmp_path):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "http://localhost:3000" in proc.stdout
     assert "--url" in proc.stdout, "an unpublished check must say how to verify the real entry point"
+
+
+def _serve_vite_dev(inst: Instance, base: str = "https://trinity.example.com") -> None:
+    inst.serve(base + "/", _VITE_DEV_HTML)
+    inst.serve(base + "/src/main.js", "import { createApp } from 'vue'")
+
+
+def test_dev_shape_update_verifies_against_the_vite_dev_server(tmp_path):
+    # #4934: plain start.sh runs the Vite dev server, which never references a
+    # hashed /assets/ bundle; a healthy dev update must not end in "did not verify".
+    inst = Instance(tmp_path, enterprise=False)
+    _serve_vite_dev(inst)
+    env = _ent_env(inst, STUB_CONFIG_FILES=inst.config_files("docker-compose.yml"),
+                   STUB_BOOT_LOG="INFO boot\n")
+    proc = inst.run("--yes", env=env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "Install shape: dev" in proc.stdout
+    assert "dev server entry module" in proc.stdout
+    assert "Updated " in proc.stdout, "the closing report must run"
+
+
+def test_dev_shape_verify_accepts_vite_dev_server_but_not_a_foreign_page(tmp_path):
+    inst = Instance(tmp_path, enterprise=False)
+    _serve_vite_dev(inst)
+    dev = {"STUB_CONFIG_FILES": inst.config_files("docker-compose.yml")}
+    proc = inst.run("--verify", env=dev)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    # The same page is not a built UI: prod still requires the hashed bundle.
+    proc = inst.run("--verify", env={"STUB_CONFIG_FILES": inst.config_files(_PROD)})
+    assert proc.returncode != 0
+    assert "no hashed /assets/ bundle" in proc.stderr
+    # Dev entry module missing, or another site on the port: still a failure.
+    inst.fail("https://trinity.example.com/src/main.js")
+    proc = inst.run("--verify", env=dev)
+    assert proc.returncode != 0 and "did not answer 200" in proc.stderr
+    inst.serve("https://trinity.example.com/", '<html><body>Welcome to nginx!</body></html>')
+    proc = inst.run("--verify", env=dev)
+    assert proc.returncode != 0 and "/src/main.js" in proc.stderr
 
 
 def test_enterprise_registration_missing_from_boot_log_fails(tmp_path):

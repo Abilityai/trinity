@@ -126,7 +126,7 @@ NO_SCHEDULE = {"cause": None, "schedule": None, "creator": None, "remedy": None}
 def test_the_route_answers_the_agents_own_key():
     # A shared person: share tier, no shell. The answer names no person, and a
     # turn that is not a schedule's carries no schedule cause (#4281).
-    assert _call() == {"tier": "share", "kind": "person", "shell": False, **NO_SCHEDULE}
+    assert _call() == {"tier": "share", "kind": "person", "shell": False, "mentions": False, **NO_SCHEDULE}
 
 
 def test_the_route_names_why_a_schedule_backed_turn_is_shared():
@@ -135,7 +135,7 @@ def test_the_route_names_why_a_schedule_backed_turn_is_shared():
                                             "name": ""}, can_share=False)
     db.get_schedule.return_value.name = "Morning brief"
     db.get_agent_owner.return_value = {"owner_username": "owner"}
-    assert _call(tier_db=db) == {"tier": "share", "kind": "person", "shell": False,
+    assert _call(tier_db=db) == {"tier": "share", "kind": "person", "shell": False, "mentions": False,
                                  "cause": "creator_not_owner_tier", "schedule": "Morning brief",
                                  "creator": "mate", "remedy": "take_over"}
 
@@ -146,7 +146,7 @@ def test_an_owner_rated_schedule_turn_carries_no_cause():
     from routers import agents
     with patch.object(agents, "db", db):
         answer = asyncio.run(agents.agent_execution_turn_tier(AGENT, "e1", _Request("Bearer trinity_mcp_k")))
-    assert answer == {"tier": "owner", "kind": None, "shell": True, **NO_SCHEDULE}
+    assert answer == {"tier": "owner", "kind": None, "shell": True, "mentions": False, **NO_SCHEDULE}
 
 
 def test_the_route_needs_a_bearer_token():
@@ -175,7 +175,7 @@ def test_the_route_gives_an_owner_by_rule_turn_the_shell(kind):
     is full owner tier; the kind is echoed, the person is not."""
     from services import turn_tier_service
     with patch.object(turn_tier_service, "turn_actor", return_value=("owner", kind, 9)):
-        assert _call() == {"tier": "owner", "kind": kind, "shell": True, **NO_SCHEDULE}
+        assert _call() == {"tier": "owner", "kind": kind, "shell": True, "mentions": False, **NO_SCHEDULE}
 
 
 # ---- ent#926 2026-10-19: a schedule rates as its creator; visitors vs persons ----------
@@ -244,10 +244,10 @@ def test_the_route_answers_no_shell_for_a_turn_whose_schedule_cannot_be_read(how
     """What the hook and the Gemini/Codex runtimes act on. The switch is on and
     reaches this code: a channel turn on the same db does get the shell."""
     db = _unreadable_schedule_db(how, "webhook")
-    assert _call(tier_db=db) == {"tier": "share", "kind": "person", "shell": False,
+    assert _call(tier_db=db) == {"tier": "share", "kind": "person", "shell": False, "mentions": False,
                                  **NO_SCHEDULE, "cause": "schedule_unreadable"}
     db.get_execution.return_value = _exec(user_id=None, triggered_by="slack")
-    assert _call(tier_db=db) == {"tier": "share", "kind": "visitor", "shell": True, **NO_SCHEDULE}
+    assert _call(tier_db=db) == {"tier": "share", "kind": "visitor", "shell": True, "mentions": False, **NO_SCHEDULE}
 
 
 def test_a_schedule_with_no_recorded_creator_is_the_owners():
@@ -274,8 +274,8 @@ def test_a_channel_turn_is_a_visitor():
     ("owner", None, {"visitor_shell": False}, True),       # the owner's turns always
     ("share", "person", {}, False),                        # a shared person never
     ("share", "person", {"visitor_shell": True}, False),
-    ("share", "visitor", {}, True),                        # default on: channels keep working
-    ("share", "visitor", {"visitor_shell": True}, True),
+    ("share", "visitor", {}, False),                       # default off (abilityai/trinity-enterprise#1624)
+    ("share", "visitor", {"visitor_shell": True}, True),   # the owner turned it on
     ("share", "visitor", {"visitor_shell": False}, False), # the owner turned it off
     ("unknown", None, {}, False),
 ])
@@ -284,7 +284,10 @@ def test_who_gets_the_shell(tier, kind, setting, expected):
     db = MagicMock()
     db.get_guardrails_config.return_value = setting
     assert t.shell_allowed(db, AGENT, tier, kind) is expected
-    assert t.restricts_standing_work(db, AGENT, tier, kind) is (tier != "owner" and not expected)
+    # Owner-tier routes follow the shell; standing work never follows the switch
+    # (abilityai/trinity-enterprise#1624): every turn that is not the owner's is refused it.
+    assert t.restricts_owner_tier(db, AGENT, tier, kind) is (tier != "owner" and not expected)
+    assert t.restricts_standing_work(db, AGENT, tier, kind) is (tier != "owner")
 
 
 def test_an_unreadable_setting_turns_the_shell_off():
@@ -299,7 +302,7 @@ def test_an_unreadable_setting_turns_the_shell_off():
 def test_the_route_tells_a_visitor_its_shell_answer():
     db = _db(execution=_exec(user_id=None, triggered_by="telegram"))
     db.get_guardrails_config.return_value = {"visitor_shell": False}
-    assert _call(tier_db=db) == {"tier": "share", "kind": "visitor", "shell": False, **NO_SCHEDULE}
+    assert _call(tier_db=db) == {"tier": "share", "kind": "visitor", "shell": False, "mentions": False, **NO_SCHEDULE}
 
 
 # ---- a refused turn is a 403, never a retryable 503 (found live 2026-10-19) -------------

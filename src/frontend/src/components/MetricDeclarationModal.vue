@@ -92,7 +92,15 @@
           <legend class="mb-2 text-sm font-medium text-gray-900 dark:text-white">
             {{ isEdit ? 'Kind of number' : 'What kind of number is it?' }}
           </legend>
-          <p v-if="isEdit" class="text-sm text-gray-700 dark:text-gray-300" data-testid="metric-type-locked">
+          <!-- #4585: when template.yaml declares another type than the one
+               the platform kept, the kept type is the true one and the note
+               says the file's was refused. `form.type` stays the file's, so
+               Save passes the edit form's type rule. -->
+          <p v-if="isEdit && refusedType" class="text-sm text-gray-700 dark:text-gray-300" data-testid="metric-type-locked">
+            {{ typeTitle(refusedType) }}
+            <span class="text-xs text-status-warning-700 dark:text-status-warning-400" data-testid="metric-type-refused-note"> — {{ typeRefusalNote(refusedType, form.type) }}</span>
+          </p>
+          <p v-else-if="isEdit" class="text-sm text-gray-700 dark:text-gray-300" data-testid="metric-type-locked">
             {{ typeTitle(form.type) }}
             <span class="text-xs text-gray-600 dark:text-gray-300"> · fixed once declared, so earlier points keep their meaning.</span>
           </p>
@@ -313,6 +321,7 @@ import {
   previewLines,
   readRefusal,
   staleHelp,
+  typeRefusalNote,
   typeTitle,
 } from '../utils/metricDeclaration'
 
@@ -338,6 +347,8 @@ const advanced = ref(false)
 const showYaml = ref(true)
 const form = reactive(blankForm())
 const initialPreview = ref([])
+// The type the platform kept when template.yaml declares another (#4585).
+const refusedType = ref(null)
 
 const built = computed(() => payloadFromForm(form))
 const preview = computed(() => previewLines(built.value.payload))
@@ -380,6 +391,7 @@ async function open() {
   submitError.value = null
   fieldErrors.value = {}
   editor.value = null
+  refusedType.value = null
   Object.assign(form, blankForm())
   const data = await readEditor()
   if (!data) return
@@ -390,6 +402,7 @@ async function open() {
       return
     }
     Object.assign(form, formFromDeclaration(current))
+    refusedType.value = current.type_change_refused ? current.stored_type : null
     advanced.value = Boolean(current.recorded_by || current.dimensions?.length
       || current.warning_threshold !== null || current.critical_threshold !== null)
   }

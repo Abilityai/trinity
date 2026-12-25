@@ -37,14 +37,14 @@ Apache 2.0 &middot; independently pentested, UnderDefense Grade A &middot; we ru
 > Find this useful? ⭐ [Star the repo](https://github.com/abilityai/trinity) - it's how other people find Trinity.
 
 > [!NOTE]
-> **📦 Trinity 1.0.5** (2026-11-17, [release notes](docs/releases/1.0.5.md)) makes an agent's seat on the team workable day to day:
-> - **Projects you run work from** - a board, task runs, briefs for agents, and a steward that works in Track, Propose or Auto (Enterprise)
-> - **agents that wake** when their question is answered or the work they delegated ends
-> - **memory you can search**, off until you turn it on
-> - **Direct voice calls**, systems that reconcile to their manifest, and one `trinity update` command
-> - **closed to the network by default** - external MCP access and agent SSH stay on the host until an admin opens them
+> **📦 Trinity 1.1.1** (2026-12-25, [release notes](docs/releases/1.1.1.md)) adds script playbooks, a choice of runtime when an agent is created, and full work for the people seated on an agent:
+> - **script playbooks** - a playbook can run a script file instead of a model, at no model cost
+> - **choose the runtime** - in the create dialog, with an instance default in Settings
+> - **seated people get the agent in full** - and answer its approvals from a private Telegram chat
+> - **use an agent from an app** - sign in over MCP with your own account
+> - **security hardening** - we recommend that every install updates
 >
-> [What's new →](https://docs.ability.ai/whats-new) · [Release notes →](docs/releases/1.0.5.md) · Previous: [v1.0.0](docs/releases/1.0.0.md)
+> [What's new →](https://docs.ability.ai/whats-new) · [Release notes →](docs/releases/1.1.1.md) · Previous: [v1.1.0](docs/releases/1.1.0.md)
 
 ## See it move
 

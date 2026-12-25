@@ -42,6 +42,9 @@ on:
       - 'scripts/deploy/start.sh'
       - 'tests/deploy/**'
       - 'src/mcp-server/Dockerfile'
+      # The backend image's pins (trinity-enterprise#1124): a change here
+      # changes what the image installs, so it must rebuild and boot it.
+      - 'src/backend/requirements.txt'
       - '.github/workflows/container-security.yml'
   pull_request:
   workflow_dispatch:
@@ -59,7 +62,7 @@ jobs:
     timeout-minutes: 20
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0  # need base history to diff the PR's changed paths
 
@@ -85,7 +88,10 @@ jobs:
           fi
           CHANGED="$(git diff --name-only "$PR_BASE_SHA...$PR_HEAD_SHA")"
           echo "Changed files in PR:"; echo "$CHANGED"
-          if printf '%s\n' "$CHANGED" | grep -qE '^(docker/|docker-compose[^/]*\.yml$|scripts/deploy/start\.sh$|src/mcp-server/Dockerfile$|\.github/workflows/container-security\.yml$)'; then
+          # src/backend/requirements.txt holds the backend image's pins
+          # (trinity-enterprise#1124). A Dependabot bump edits only that file,
+          # so without it here the required boot would self-skip on every bump.
+          if printf '%s\n' "$CHANGED" | grep -qE '^(docker/|docker-compose[^/]*\.yml$|scripts/deploy/start\.sh$|src/mcp-server/Dockerfile$|src/backend/requirements\.txt$|\.github/workflows/container-security\.yml$)'; then
             echo "relevant=true" >> "$GITHUB_OUTPUT"
             echo "container-surface files changed — running the full verification."
           else
@@ -210,7 +216,7 @@ jobs:
 
       - name: Upload failure artifacts
         if: failure() && steps.changes.outputs.relevant == 'true'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: container-security-failure
           path: trinity-logs.txt
@@ -233,7 +239,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Render every supported compose file set
         run: |
@@ -280,6 +286,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Run ensure_docker_gid regression test
         run: bash tests/deploy/test_docker_gid.sh

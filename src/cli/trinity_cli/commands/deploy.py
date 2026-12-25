@@ -46,12 +46,28 @@ def _is_git_repo(path: Path) -> bool:
     return (path / ".git").exists()
 
 
+# Packaging only needs a file list, so it does not depend on the directory's own
+# git configuration, and never needs the network. Every `git` call in the CLI
+# passes both of these.
+_GIT_CONFIG_OVERRIDES = (
+    "-c", "core.fsmonitor=false",
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "protocol.file.allow=never",
+)
+_GIT_ENV_OVERRIDES = {
+    "GIT_NO_LAZY_FETCH": "1",  # git >= 2.45; older versions ignore it
+    "GIT_ALLOW_PROTOCOL": "",  # no transport at all; takes precedence over protocol.* config
+}
+
+
 def _git_ls_files(root: Path) -> list[str]:
     """Use git ls-files to get tracked + untracked (non-ignored) files."""
     try:
         result = subprocess.run(
-            ["git", "ls-files", "--cached", "--others", "--exclude-standard"],
+            ["git", *_GIT_CONFIG_OVERRIDES,
+             "ls-files", "--cached", "--others", "--exclude-standard"],
             cwd=root,
+            env={**os.environ, **_GIT_ENV_OVERRIDES},
             capture_output=True,
             text=True,
             timeout=30,
@@ -115,7 +131,18 @@ def _create_archive(root: Path) -> bytes:
         entry = _manifest_entry(full, rel)
         if entry is None:
             return
-        tar.add(str(full), arcname=rel)
+        info = tar.gettarinfo(str(full), arcname=rel)
+        if info.islnk():
+            # A second name of a file already in the archive: tarfile would
+            # store it as a hard-link member, which the backend refuses
+            # (#4939). Ship it as a regular file with its own content.
+            info.type = tarfile.REGTYPE
+            info.linkname = ""
+            info.size = full.stat().st_size
+            with open(full, "rb") as fh:
+                tar.addfile(info, fh)
+        else:
+            tar.add(str(full), arcname=rel)
         manifest.append(entry)
 
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:

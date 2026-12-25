@@ -604,7 +604,9 @@ class TestCreateRefusesAReservedVolumeBase:
                 await crud.create_agent_internal(config, MagicMock())
 
         assert exc.value.status_code == 409
-        assert "data volumes" in str(exc.value.detail)
+        # #4889: the holder is not one this caller may see, so the refusal is
+        # the uniform sentence (named holders: test_4889_reuse_deleted_agent_name).
+        assert "reserved by an agent you cannot manage" in str(exc.value.detail)
         # Fail BEFORE any container/volume work — no half-built agent.
         db.get_agents_by_owner.assert_not_called()
 

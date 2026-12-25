@@ -409,6 +409,77 @@ so it reconciles (all under `_REPO_LOCK`, every child via `run_registered`):
   lacked, before the rebase) and `last_successful_push_at` (stamped on success)
   in `sync-state.json`, for the divergence-age work (trinity-enterprise#706).
 
+### 1b-2. Files taken out of Git survive the reconcile (trinity-enterprise#1845)
+
+The platform untracks files a new ignore rule covers (uploaded
+documents, stored conversations, credentials). An ignored file is one Git may overwrite: a
+rebase onto a remote that still tracks it checked the old copy out over the live
+one, then replayed the removal and deleted it, exit 0. A `git stash pop` tracked
+it again, and the next `git add -A` committed it.
+
+`agent_server/utils/untracked_guard.py::keep_untracked_files(home, *refs)` wraps
+every operation in `routers/git.py` that rewrites the working tree: the auto-sync
+rebase, `_with_stash` (both automatic integrations and the clean Pull), the Push
+with `pull_first`, `stash_reapply`, `force_reset`, and the reset to main. An AST
+test fails a new one outside it.
+
+- **What** is chosen by state: on disk, ignored, not in the index, and in a tree
+  or commit involved (target, HEAD, their merge base, the local commits).
+- **Hold**: a hard link in `.git/trinity-held-files/`, so a turn being written
+  goes on in the same file. A mounted folder inside the home gets a copy, since
+  no link can cross file systems. A list of what to do is written before the
+  first link and removed last. Never in a commit; emptied when the operation ends.
+- **After**: the file is put back where it is missing or Git wrote its own copy,
+  and taken out of the index again. After a reset, which brings the old ignore
+  list back, the path also gets a line in `.git/info/exclude`; a `!rule` in
+  `.gitignore` still wins over it. The same line keeps files that were ignored
+  before the reset and never committed away from `git clean` and `git add -A`.
+- **The repository's own file wins** when the repository added it and the agent
+  never had it in Git, or when someone brought it back. The agent's differing
+  copy goes to `.trinity/backup/kept-files/<time>/`, which the Files tab shows to
+  the owner only. So does a file whose place was taken by a folder, a file or a
+  symlink: the guard never writes through a link the repository brought.
+- **Fails closed**: a file that cannot be held stops the operation before Git
+  runs. The auto-sync cycle also takes its own commit back and records `failed`,
+  naming the file.
+- **Cut short** (a kill, or the agent's own git holding `index.lock`):
+  `recover_held_files` finishes from the list at the start of every cycle and
+  before a Push stages anything.
+- **Not covered**: a Git command the agent runs itself.
+
+**An image without the guard: the frozen copy.** Untracking there would lose the
+live file, and leaving it alone commits every new turn. So the same two entry
+points, a Push and an auto-sync agent's start, set Git's skip-worktree flag on
+every tracked, ignored document and conversation (`personal_files._freeze_command`).
+
+- The repository keeps the old copy and `git add -A` skips the file. As long as the
+  repository's copy does not move, a rebase, merge, stash or hard reset leaves the
+  live one alone, and the flag survives them.
+- A document the agent's own `!` line keeps in Git is not frozen, and is freed if
+  it was. The index is written only when a flag has to change.
+- On an image with the guard, both entry points run `_unfreeze_command` before the
+  untrack: `git rm --cached` refuses a flagged path and would abort the sweep.
+- **The repository changes or deletes a frozen file.** It depends on the live one:
+  - With new content (turns its committed copy lacks), Git refuses the update and
+    the live file stays.
+  - Without, it follows the repository, as any tracked file does: the next sync
+    replaces or deletes it and reports success. The content is still in Git
+    history. So nobody should delete stored conversations from the repository by
+    hand before the image is updated; the start on the new image takes them out.
+- **The refusal** reads "Your local changes ... would be overwritten", or "not
+  uptodate" on a hard reset. `personal_files.explain_kept_file_refusal` turns that into one
+  sentence, on the backend because the agent runs the old image: in the Push,
+  Pull and adopt-main answers (without a conflict class, whose fixed page advice
+  cannot work here), and in `last_error_summary` / `last_pull_error` as
+  `_sync_agent` stores them, so the health reading carries it too. The
+  two background cycles record only Git's first line, which names no file.
+- **The text is the agent's**, so it is bounded: only the first 8 KB is searched (the
+  searches run on the event loop and cost more than the text is long), and the file name
+  in the sentence is cut at 200 characters. The alert's question is a fixed sentence
+  (`KEPT_FILE_REFUSED`) with no word of the agent's; the excerpt is in its details, cut
+  at 240.
+- **Tests**: `tests/unit/test_ent1845_frozen_copy.py`.
+
 ### 1c. Durability owner and `.claude/settings.json` (trinity-enterprise#708)
 
 **Ruling (2026-09-25): on a deployed agent the platform heartbeat owns
@@ -591,7 +662,9 @@ SyncHealthService._poll_loop (SYNC_HEALTH_POLL_INTERVAL_SECONDS, default 60 s)
     │     ├── if consecutive_failures crossed 3 (or is still ≥ 3, re-read ≤ once per 6 h):
     │     │     └── platform_alerts.observe(agent, 'sync_failing', agent,
     │     │           priority='high', …) — row type 'sync_failing' kept;
-    │     │         the falling edge prior ≥ 3 > new → platform_alerts.clear
+    │     │         any poll with a `success` cycle → platform_alerts.clear
+    │     │         if a row is pending (#4509: looked up, a "no row" trusted
+    │     │         ≤ 6 h; not only on the falling edge prior ≥ 3 > new)
     │     │         #2107: when last_error_summary is a refused push
     │     │         (git_service.is_push_denied) the item is titled
     │     │         "Git token can't push", says it will not recover on
@@ -601,11 +674,13 @@ SyncHealthService._poll_loop (SYNC_HEALTH_POLL_INTERVAL_SECONDS, default 60 s)
     │     │     divergence: platform_alerts.observe(agent, 'sync_diverged',
     │     │     agent) — row type 'sync_diverged' kept; the subject makes it
     │     │     ONE row per episode across polls, restarts and a fail-open
-    │     │     double leader; the episode ending (diverged_since cleared)
-    │     │     → platform_alerts.clear; counts + recommendation only
-    │     ├── #1595 git_bloat alerts (same edge-trigger pattern; two kinds,
-    │     │   row type 'git_bloat' on both; size cleared when .git falls back
-    │     │   under the bound, maintenance only on the agent's own 'repacked …'):
+    │     │     double leader; any poll with a computable tuple and no
+    │     │     episode (#4509) → platform_alerts.clear; counts +
+    │     │     recommendation only
+    │     ├── #1595 git_bloat alerts (filed on the crossing; two kinds,
+    │     │   row type 'git_bloat' on both; size cleared on any poll whose own
+    │     │   measurement is under the bound (#4509), maintenance only on the
+    │     │   agent's own 'repacked …'):
     │     │     ├── git_dir_bytes crossed GIT_DIR_ALERT_BYTES (10 GiB) → git_bloat_size
     │     │     └── maintenance_failures crossed 3 → git_bloat_maintenance
     │     └── #2742 WARNING on a newly observed lock_recovery / index_lock_stuck

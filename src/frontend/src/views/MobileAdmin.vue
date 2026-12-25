@@ -266,7 +266,11 @@
                      on the same card that offers the decision (desktop parity). -->
                 <!-- trinity-enterprise#755: a gated-skill approval has its own card. -->
                 <GatedSkillRequest v-if="item.gate" :item="item" class="mt-2" />
-                <QueueProposal v-else-if="item.proposal" :proposal="item.proposal" class="mt-2" />
+                <QueueProposal v-else-if="item.proposal" :proposal="item.proposal" :uncapped="item.approval_run?.code === 'approver'" class="mt-2" />
+                <!-- trinity-enterprise#1437: what THIS answer will do (desktop parity). -->
+                <p v-if="approvalRunNotice(item)" class="ops-card-body mt-2" data-testid="queue-approval-run">{{ approvalRunNotice(item) }}</p>
+                <!-- trinity-enterprise#1749: the answer this person may not give, and why (desktop parity). -->
+                <p v-if="notApprovable(item)" class="ops-card-body mt-2" data-testid="queue-not-approvable">{{ notApprovable(item).text }}</p>
                 <!-- Controls switch on the item TYPE (desktop parity), and an
                      approval is never answered on one tap: select → restated
                      consequence → optional note → explicit Send. The decision
@@ -285,11 +289,14 @@
                 <p v-if="addressedWaitingOn(item)" class="ops-card-type" data-testid="queue-addressed-waiting">
                   Waiting on {{ addressedWaitingOn(item) }}. Only they can decide this, from their Workspace Inbox.
                 </p>
+                <p v-else-if="!item.gate && waitsForNobody(item)" class="ops-card-type" data-testid="queue-waits-for-nobody">
+                  {{ NOBODY_CAN_ANSWER }}
+                </p>
                 <template v-if="gateReadOnly(item) || addressedReadOnly(item)" />
                 <template v-else-if="queueResponseKind(item) === 'approval'">
                   <div class="ops-options" role="group" aria-label="Options">
                     <button
-                      v-for="(opt, idx) in offeredChips(item)"
+                      v-for="(opt, idx) in answerableChips(item)"
                       :key="idx + ':' + opt"
                       type="button"
                       class="ops-option-btn"
@@ -312,6 +319,9 @@
                   <div v-if="selectedOptions[item.id]" class="ops-approval-form" data-testid="queue-approval-form">
                     <p v-if="selectedOptions[item.id] === SOMETHING_ELSE" class="ops-card-body" role="status" data-testid="queue-consequence">
                       Sending your instruction to {{ item.agent_name }} — it will carry out none of the options and re-plan from your text.
+                    </p>
+                    <p v-else-if="approvalRunLifts(item, selectedOptions[item.id])" class="ops-card-body" role="status" data-testid="queue-consequence">
+                      Sending <strong>{{ selectedOptions[item.id] }}</strong> to {{ item.agent_name }} — it runs the proposed action once, {{ item.approval_run?.reach === 'seat' ? 'as your own turn' : 'with owner-level access' }}.
                     </p>
                     <p v-else class="ops-card-body" role="status" data-testid="queue-consequence">
                       Sending <strong><AskMarkdown :text="selectedOptions[item.id]" inline /></strong> to {{ item.agent_name }} — it reads this as your decision on its next run.
@@ -697,13 +707,16 @@ import {
   notAddresseeMessage, respondRefusedAsNotAddressee } from '../utils/operatorQueue'
 // trinity-enterprise#611: a second line so the #2370 import pin above stays byte-exact.
 import { queueEnding, queueEndingText, queueSeenLine, recentlyEnded } from '../utils/operatorQueue'
+// trinity-enterprise#1437: its own line, for the same reason.
+import { approvalRunNotice, approvalRunLifts, notApprovable, answerableChips } from '../utils/operatorQueue'
 import { readQueueSnapshot, pendingPartialLine } from '../utils/operatorQueueRead'
 import { formatLocalDateTime } from '../utils/timestamps'
 import LoadFailed from '../components/LoadFailed.vue'
 import InlineError from '../components/InlineError.vue'
 import QueueProposal from '../components/operator/QueueProposal.vue'
 import GatedSkillRequest from '../components/operator/GatedSkillRequest.vue'
-import { gateReadOnly, gateRejecting, addressedReadOnly, addressedWaitingOn } from '../utils/skillGateCard'
+import { gateReadOnly, gateRejecting, addressedReadOnly, addressedWaitingOn, waitsForNobody, NOBODY_CAN_ANSWER } from '../utils/skillGateCard'
+import { ratePercent } from '../utils/successRate'
 
 const route = useRoute()
 const authStore = useAuthStore()
@@ -1629,15 +1642,15 @@ function stopPolling() {
 
 // ─── Success Rate Helpers ────────────────────────────────────────────────────
 
+// #5127: a rate is null while no run in its window has finished; the week's
+// rate then stands in, and with neither the card shows no bar.
 function getAgentSuccessPercent(agentName) {
   const stats = executionStats.value[agentName]
-  if (stats && stats.task_count_24h > 0) {
-    return Math.round(stats.success_rate || 0)
-  }
-  if (stats && (stats.task_count_7d || 0) > 0) {
-    return Math.round(stats.success_rate_7d || 0)
-  }
-  return 0
+  if (!stats) return 0
+  const today = stats.task_count_24h > 0 ? ratePercent(stats.success_rate) : null
+  if (today !== null) return today
+  const week = (stats.task_count_7d || 0) > 0 ? ratePercent(stats.success_rate_7d) : null
+  return week ?? 0
 }
 
 function getSuccessBarClass(percent) {

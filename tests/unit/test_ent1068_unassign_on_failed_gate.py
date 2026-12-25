@@ -194,7 +194,7 @@ def _set_gate(name, skill, **changes):
 
 
 def _refuse_after_validation(monkeypatch):
-    async def refusing(agent_name, skill_name, *, changes, ctx):
+    async def refusing(agent_name, skill_name, *, changes, ctx, **_kw):
         raise SkillGateMapRefused(404, "agent_not_found", "Agent not found")
     monkeypatch.setattr(skill_gate_map_service, "set_gate", refusing)
     return "agent_not_found"
@@ -294,10 +294,10 @@ class TestSwitchOnUnassigns:
         _held(world, "research", "deploy")
         real = skill_gate_map_service.set_gate
 
-        async def fail_research(agent_name, skill_name, *, changes, ctx):
+        async def fail_research(agent_name, skill_name, *, changes, ctx, **kw):
             if skill_name == "research":
                 raise SkillGateMapRefused(404, "agent_not_found", "Agent not found")
-            return await real(agent_name, skill_name, changes=changes, ctx=ctx)
+            return await real(agent_name, skill_name, changes=changes, ctx=ctx, **kw)
 
         monkeypatch.setattr(skill_gate_map_service, "set_gate", fail_research)
         res = _apply(world, monkeypatch, _manifest({"research": {}, "deploy": {}}))
@@ -363,8 +363,8 @@ class TestReportOnlyCases:
         _held(world, "research")
         real = skill_gate_map_service.set_gate
 
-        async def lands_then_raises(agent_name, skill_name, *, changes, ctx):
-            await real(agent_name, skill_name, changes=changes, ctx=ctx)
+        async def lands_then_raises(agent_name, skill_name, *, changes, ctx, **kw):
+            await real(agent_name, skill_name, changes=changes, ctx=ctx, **kw)
             raise RuntimeError("connection reset after commit")
 
         monkeypatch.setattr(skill_gate_map_service, "set_gate", lands_then_raises)

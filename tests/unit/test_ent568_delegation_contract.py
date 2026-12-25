@@ -64,7 +64,9 @@ RUNTIMES = ("claude-code", "codex", "gemini-cli", "")
 # paragraph shed the detail its own parameter descriptions carry in full (which
 # are not cut). What is left is 12 chars of headroom on the published
 # description — raising this number again without trimming something is how the
-# end of the contract stops being read.
+# end of the contract stops being read. #4818 added the `no_return_path` /
+# Public Link Access Mode sentence to the wake bullet and paid for it out of the
+# text (four other bullets tightened): 1,801 chars, 13 of headroom.
 MAX_CONTRACT_CHARS = 1810
 
 # Every backticked token in the contract, classified. A token outside these
@@ -115,6 +117,9 @@ FIELD_PRODUCERS = {
 # an instruction to stop waiting for a turn that is never dispatched.
 WAKE_VALUES = {"on_ending", "none"}
 WAKE_VALUE_PRODUCER = "src/mcp-server/src/tools/chat.ts"
+# #4818: the `wake_reason` values the contract names, each one a branch of the
+# same producer: a reason the receipt cannot print is advice no caller ever gets.
+WAKE_REASONS = {"no_return_path"}
 EVENTS = {TASK_COMPLETED_EVENT, TASK_FAILED_EVENT}
 # argument spellings -> (tool, the parameters its schema must declare)
 ARGUMENT_FORMS = {"parallel=true, async=true": ("chat_with_agent", ("parallel", "async"))}
@@ -293,7 +298,7 @@ def test_a_confirmed_failure_is_retried_word_for_word():
 
 def test_every_backticked_token_is_classified():
     known = (TOOLS | set(TOOL_GLOBS) | set(STATUS_PRODUCERS) | set(FIELD_PRODUCERS)
-             | EVENTS | set(ARGUMENT_FORMS) | WAKE_VALUES)
+             | EVENTS | set(ARGUMENT_FORMS) | WAKE_VALUES | WAKE_REASONS)
     unclassified = []
     for token in _backticked():
         call = re.fullmatch(r"([a-z_]+)\(([^)]*)\)", token)
@@ -351,6 +356,19 @@ def test_every_wake_value_the_contract_names_is_carried_by_the_receipt():
     assert "export function resolveWake(" in src, "resolveWake is gone from chat.ts"
     for value in sorted(named):
         assert f'"{value}"' in src, f"`{value}` is taught but chat.ts never answers it"
+
+
+def test_every_wake_reason_the_contract_names_is_answered_by_the_receipt():
+    """#4818: `resolveWake` must be able to return the reason, and the receipt
+    must print it (it is not one of the reasons the receipt keeps quiet)."""
+    named = {t for t in _backticked() if t in WAKE_REASONS}
+    assert named == WAKE_REASONS, f"the contract names {named}, not {WAKE_REASONS}"
+    src = (REPO_ROOT / WAKE_VALUE_PRODUCER).read_text(encoding="utf-8")
+    resolver = src.split("export function resolveWake(", 1)[1].split("\n}\n", 1)[0]
+    quiet = src.split("WAKE_REASONS_THE_RECEIPT_KEEPS_QUIET", 1)[1].split("]);", 1)[0]
+    for reason in sorted(named):
+        assert f'no("{reason}")' in resolver, f"`{reason}` is taught but resolveWake never answers it"
+        assert f'"{reason}"' not in quiet, f"`{reason}` is taught but the receipt keeps it quiet"
 
 
 def test_every_field_the_contract_names_is_carried_by_an_answer():

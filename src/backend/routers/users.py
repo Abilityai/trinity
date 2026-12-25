@@ -73,7 +73,7 @@ def _bind_attempt_scope(user_id, email: str) -> str:
 
 
 def _email_can_be_delivered() -> bool:
-    """False when the provider is `console`: the code only reaches the server log."""
+    """False when the provider is `console`, which sends no mail."""
     from services.settings_service import settings_service
     return settings_service.get_email_provider() != "console"
 
@@ -206,8 +206,8 @@ async def change_my_password(
     has one — an email-only account gets 409 `no_password`. On success every
     other session of the account is signed out and the response carries the
     caller's fresh token. MCP API keys are not sessions: `revoke_api_keys`
-    revokes the ones this person minted, otherwise the response says how many
-    still work. Audited either way; no password reaches the audit row.
+    revokes the ones this person minted and ends their sign-ins from apps,
+    otherwise the response says how many keys still work. Audited either way; no password reaches the audit row.
     """
     import jwt
 
@@ -240,13 +240,16 @@ async def change_my_password(
         event_action="password_changed",
         details={"other_sessions_signed_out": result.other_sessions_signed_out,
                  "api_keys_revoked": result.revoked_key_ids,
-                 "api_keys_active": result.active_key_count}, **audit)
+                 "api_keys_active": result.active_key_count,
+                 "apps_disconnected": result.apps_disconnected}, **audit)
     return ChangePasswordResponse(
         access_token=result.access_token,
         other_sessions_signed_out=result.other_sessions_signed_out,
         admin_env_stale=result.admin_env_stale,
         api_keys_revoked=len(result.revoked_key_ids),
         api_keys_active=result.active_key_count,
+        apps_disconnected=result.apps_disconnected,
+        apps_connected=result.apps_connected,
     )
 
 

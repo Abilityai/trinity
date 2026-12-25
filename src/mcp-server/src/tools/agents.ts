@@ -332,7 +332,33 @@ export function createAgentTools(
         custom_instructions: z
           .string()
           .optional()
-          .describe("Custom behavioral instructions for the agent"),
+          .describe(
+            "Instructions for the agent, written into its CLAUDE.md once the new agent answers " +
+            "(added as a section when the template ships its own CLAUDE.md); the create waits up to 120 s for it. " +
+            "The answer's custom_instructions_delivery says whether they were written: written=false means " +
+            "nothing was written, and its detail says why. " +
+            "Refused (422 CUSTOM_INSTRUCTIONS_NOT_APPLICABLE) for a 'github:' template that stays " +
+            "git-synced, whose CLAUDE.md belongs to the repository: edit it there, or use import_intent 'copy', " +
+            "which cuts the agent off from the repository for good. An agent key needs the " +
+            "instructions.manage permission to set them on a durable agent."
+          ),
+        runtime: z
+          .enum(["claude-code", "opencode", "codex", "gemini-cli"])
+          .optional()
+          .describe(
+            "The runtime the agent runs on. Omit it to get the instance default (Claude Code unless an admin " +
+            "changed it). A template that declares its own runtime wins over this. Call list_runtimes first: " +
+            "it says what each runtime needs and whether this instance has it. OpenCode with no provider " +
+            "configured is refused (400 runtime_not_configured) with the place to fix it; nothing is created " +
+            "and no other runtime is used in its place."
+          ),
+        runtime_model: z
+          .string()
+          .optional()
+          .describe(
+            "The model the agent's container is created with. For OpenCode a 'provider/model' id " +
+            "(e.g. 'openrouter/anthropic/claude-sonnet-5', 'ollama/qwen3.6:27b'). Omit it for the runtime's default."
+          ),
         source_branch: z
           .string()
           .optional()
@@ -417,6 +443,8 @@ export function createAgentTools(
           tools?: string[];
           mcp_servers?: string[];
           custom_instructions?: string;
+          runtime?: "claude-code" | "opencode" | "codex" | "gemini-cli";
+          runtime_model?: string;
           source_branch?: string;
           kind?: "agent" | "deployment";
           import_intent?: "copy" | "clone" | "fork";
@@ -437,6 +465,8 @@ export function createAgentTools(
           tools: args.tools,
           mcp_servers: args.mcp_servers,
           custom_instructions: args.custom_instructions,
+          runtime: args.runtime,
+          runtime_model: args.runtime_model,
           source_branch: args.source_branch,
           kind: args.kind,
           import_intent: args.import_intent,
@@ -498,7 +528,7 @@ export function createAgentTools(
         "Rename an agent in the Trinity platform. " +
         "Changes the agent name across all references (database, container, UI). " +
         "System agents cannot be renamed. " +
-        "The agent will be briefly stopped during the rename operation. " +
+        "If the agent is running, it is stopped during the rename and left stopped afterwards; call start_agent with the new name to start it again. " +
         HUMAN_ONLY_WHO_MAY_CALL.person,
       canAccess: humanOnlyToolAccess("person"),
       parameters: z.object({
@@ -567,6 +597,76 @@ export function createAgentTools(
     },
 
     // ========================================================================
+    // list_deleted_agents / recover_agent - bring back a deleted agent (trinity-enterprise#1486)
+    // ========================================================================
+    listDeletedAgents: {
+      name: "list_deleted_agents",
+      description:
+        "List the agents that were deleted but that this instance still holds, newest first: each with when it " +
+        "was deleted and the date it is purged for good (null: kept until purged by hand). Until that date " +
+        "recover_agent brings one back with its files, schedules and settings, so a deleted agent listed here can " +
+        "still be undone. WHO MAY CALL: an administrator, with a user-scoped or system-scoped key or a signed-in " +
+        "session; agent sessions are not shown it.",
+      parameters: z.object({}),
+      canAccess: humanOnlyToolAccess("admin"),
+      execute: async (_params: unknown, context?: { session?: McpAuthContext }) => {
+        const rows = await getClient(context?.session).listDeletedAgents();
+        return JSON.stringify(
+          rows.map((r) => ({ name: r.agent_name, deleted_at: r.deleted_at, purge_eta: r.purge_eta })),
+          null,
+          2
+        );
+      },
+    },
+
+    recoverAgent: {
+      name: "recover_agent",
+      description:
+        "Bring back an agent that was deleted, exactly as it was: its files, schedules, settings, sharing and " +
+        "history. It is recovered, started (the container is rebuilt from its kept workspace) and read back; " +
+        "the answer says whether it is in the agent list and running. Refused, with the reason, when the " +
+        "instance no longer holds it (never deleted, already back, or past its purge date — see " +
+        "list_deleted_agents). WHO MAY CALL: an administrator, with a user-scoped or system-scoped key or a " +
+        "signed-in session; agent sessions are not shown it.",
+      parameters: z.object({
+        name: z.string().describe("The name of the deleted agent to bring back"),
+      }),
+      canAccess: humanOnlyToolAccess("admin"),
+      execute: async ({ name }: { name: string }, context?: { session?: McpAuthContext }) => {
+        const apiClient = getClient(context?.session);
+        try {
+          await apiClient.recoverAgent(name);
+        } catch (error) {
+          if (error instanceof ApiError && error.status === 404) {
+            return (
+              `Not recovered: this instance does not hold a deleted agent named '${name}'. Either it was never ` +
+              "deleted, it is already back, or it was past its purge date and is gone for good. " +
+              "list_deleted_agents shows what can still be brought back."
+            );
+          }
+          throw error;
+        }
+        const lines = [`Recovered ${name}: its files, schedules and settings are back.`];
+        try {
+          const started = await apiClient.startAgent(name);
+          lines.push(started.message);
+        } catch (error) {
+          lines.push(
+            `It could not be started (${error instanceof Error ? error.message : String(error)}); ` +
+              `it is in the agent list, stopped: call start_agent to start it.`
+          );
+        }
+        try {
+          const agent = await apiClient.getAgent(name);
+          lines.push(`Read back: ${name} is in the agent list, status ${agent.status}.`);
+        } catch {
+          lines.push(`Read back: ${name} could not be read back from the agent list.`);
+        }
+        return lines.join("\n");
+      },
+    },
+
+    // ========================================================================
     // start_agent - Start a stopped agent
     // ========================================================================
     startAgent: {
@@ -607,6 +707,23 @@ export function createAgentTools(
         const apiClient = getClient(authContext);
         const result = await apiClient.stopAgent(name);
         return result.message;
+      },
+    },
+
+    // ========================================================================
+    // list_runtimes - What each runtime needs, before an agent is created
+    // ========================================================================
+    listRuntimes: {
+      name: "list_runtimes",
+      description:
+        "List the runtimes a new agent can be created on (Claude Code, OpenCode, Codex, Gemini CLI). " +
+        "Each entry says what the runtime needs, whether this instance has it (`available`, with `reason` and " +
+        "`fix` when it does not), and which one is the instance default. Call it before create_agent with a " +
+        "`runtime`. No key is returned.",
+      parameters: z.object({}),
+      execute: async (_params: unknown, context?: { session?: McpAuthContext }) => {
+        const apiClient = getClient(context?.session);
+        return JSON.stringify(await apiClient.listRuntimes(), null, 2);
       },
     },
 
@@ -922,6 +1039,7 @@ export function createAgentTools(
             "(files carry sha256, symlinks carry link_target, dirs omitted; the manifest never lists itself). " +
             "2. Create the archive with the SAME excludes: `COPYFILE_DISABLE=1 tar -czf agent.tar.gz --exclude='.git' --exclude='node_modules' --exclude='__pycache__' --exclude='.venv' -C /path/to agent-dir` " +
             "(COPYFILE_DISABLE=1 prevents macOS '._*' AppleDouble pollution; such members are skipped server-side with a warning). " +
+            "Hard links are refused (400 INVALID_ARCHIVE): if two names in the directory are the same file, add --hard-dereference with GNU tar; with a tar that has no such option (e.g. macOS bsdtar), replace the second name with a copy of the file first. " +
             "3. Base64 encode: `base64 -i agent.tar.gz` (macOS) or `base64 agent.tar.gz` (Linux). " +
             "4. Pass the base64 string here. " +
             "Exclude .git, node_modules, __pycache__, and .venv from the archive."
@@ -1204,6 +1322,63 @@ export function createAgentTools(
         );
 
         return JSON.stringify(response, null, 2);
+      },
+    },
+
+    // ========================================================================
+    // get_agent_run_limits / set_agent_run_limits (trinity-enterprise#1512)
+    // ========================================================================
+    getAgentRunLimits: {
+      name: "get_agent_run_limits",
+      description:
+        "Read an agent's run limits: turns for a task (`max_turns_task`), turns for a chat (`max_turns_chat`) " +
+        "and the time limit in seconds (`execution_timeout_sec`). Each comes with its `source`: `default` " +
+        "(the platform's), `declared` (written by its template or system manifest) or `set_by_hand` (changed " +
+        "in Settings or with set_agent_run_limits; a system re-apply never overwrites it). " +
+        "`turn_limit_enforced` is false on Gemini and Codex, which have no turn cap; `note` then says so. " +
+        "Access control: agents can read self or permitted agents.",
+      parameters: z.object({
+        agent_name: z.string().describe("Agent name"),
+      }),
+      execute: async (
+        { agent_name }: { agent_name: string },
+        context?: { session?: McpAuthContext }
+      ) => {
+        const apiClient = getClient(context?.session);
+        const limits = await apiClient.getAgentRunLimits(agent_name);
+        return JSON.stringify(limits, null, 2);
+      },
+    },
+
+    setAgentRunLimits: {
+      name: "set_agent_run_limits",
+      description:
+        "Set an agent's run limits: turns for a task, turns for a chat (up to 500; a turn limit is never set below " +
+        "the platform default of 200 here: a lower value is raised to 200 and `raised` in the answer says so) and " +
+        "the time limit in seconds (60 to 7200). Name only the " +
+        "limits to change; the others, and every other guardrail, are kept. The limits you set read " +
+        "`set_by_hand`, so a later system apply leaves them alone. They apply when the agent next restarts. " +
+        "On Gemini and Codex the turn limits are stored but not enforced. " +
+        HUMAN_ONLY_WHO_MAY_CALL.person,
+      canAccess: humanOnlyToolAccess("person"),
+      parameters: z.object({
+        agent_name: z.string().describe("Agent name"),
+        max_turns_task: z.number().int().optional().describe("Turns for a task (scheduled or delegated run), at most 500; below 200 is raised to 200"),
+        max_turns_chat: z.number().int().optional().describe("Turns for a chat, at most 500; below 200 is raised to 200"),
+        execution_timeout_sec: z.number().int().optional().describe("Time limit for a run in seconds, 60 to 7200"),
+      }),
+      execute: async (
+        args: { agent_name: string; max_turns_task?: number; max_turns_chat?: number; execution_timeout_sec?: number },
+        context?: { session?: McpAuthContext }
+      ) => {
+        const apiClient = getClient(context?.session);
+        const limits: Record<string, number> = {};
+        for (const field of ["max_turns_task", "max_turns_chat", "execution_timeout_sec"] as const) {
+          if (args[field] !== undefined) limits[field] = args[field] as number;
+        }
+        const result = await apiClient.setAgentRunLimits(args.agent_name, limits);
+        console.log(`[set_agent_run_limits] ${Object.keys(limits).join(", ")} for agent '${args.agent_name}'`);
+        return JSON.stringify(result, null, 2);
       },
     },
   };

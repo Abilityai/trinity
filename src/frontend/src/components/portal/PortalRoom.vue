@@ -41,7 +41,7 @@
           <PortalAvatar
             v-for="a in agentParticipants"
             :key="a"
-            :name="a"
+            :name="labelFor(a)"
             :size="18"
             :title="a"
           />
@@ -125,7 +125,7 @@
           :disabled="adding"
           @click="addAgent(a.name)"
         >
-          <PortalAvatar :name="a.name" :size="16" />
+          <PortalAvatar :name="agentDisplayName(a)" :size="16" />
           {{ a.name }}
         </button>
       </div>
@@ -136,7 +136,7 @@
          (#2624) — it floats over the transcript rather than taking layout, so
          appearing and disappearing never reflows what is being read. -->
     <div class="relative flex-1 min-h-0 flex flex-col">
-    <div ref="scrollEl" class="flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 py-5" @scroll.passive="onTranscriptScroll">
+    <div ref="scrollEl" data-analytics-block class="flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 py-5" @scroll.passive="onTranscriptScroll">
       <div class="max-w-[var(--ws-message-max,64rem)] mx-auto space-y-6">
         <p v-if="loading" class="text-center text-sm text-gray-400">Loading…</p>
         <!-- trinity-enterprise#701: the room answered "not found" — the reader
@@ -167,7 +167,7 @@
           </div>
 
           <div v-else class="flex items-start gap-2.5">
-            <PortalAvatar :name="m.sender_identity" :size="28" class="mt-0.5" />
+            <PortalAvatar :name="m.sender_kind === 'agent' ? labelFor(m.sender_identity) : m.sender_identity" :size="28" class="mt-0.5" />
             <div class="max-w-[85%]">
               <div class="text-xs text-gray-500 dark:text-gray-400 mb-0.5">{{ m.sender_identity }}</div>
               <!-- #2515: the sender label stays out here (a room row is
@@ -202,7 +202,7 @@
              has the rows, so a reload never shows a room that gave up. -->
         <div v-if="roomLiveItems.length" class="space-y-2" data-testid="portal-room-work">
           <div v-for="it in roomLiveItems" :key="it.id" class="flex items-start gap-2.5">
-            <PortalAvatar :name="it.agent_name" :size="28" class="mt-0.5" />
+            <PortalAvatar :name="labelFor(it.agent_name)" :size="28" class="mt-0.5" />
             <!-- #2795: the card has always RENDERED a Stop button — it was
                  simply never handed the two props that turn it on, so a room
                  was the one surface where live work could not be interrupted.
@@ -223,7 +223,7 @@
           </div>
         </div>
         <div v-else-if="workingAgents.length" class="flex items-start gap-2.5">
-          <PortalAvatar :name="workingAgents[0]" :size="28" class="mt-0.5" />
+          <PortalAvatar :name="labelFor(workingAgents[0])" :size="28" class="mt-0.5" />
           <div class="rounded-2xl rounded-bl-md bg-gray-100 dark:bg-gray-800 px-3.5 py-2.5 flex items-center gap-2">
             <span class="inline-flex gap-1">
               <span class="w-1.5 h-1.5 rounded-full bg-gray-400 animate-bounce" style="animation-delay:0ms"></span>
@@ -459,7 +459,7 @@ import { noOneCalled, peopleRows, personToken, tagsFor, typeaheadHeading } from 
 import BaseButton from '@/components/base/BaseButton.vue'
 import PortalJumpToLatest from './PortalJumpToLatest.vue'
 import { workSignalFromRoom } from './portalRail'
-import { roomTranscriptComplete } from './portalInbox'
+import { agentLabels, roomTranscriptComplete, agentLabelOf } from './portalInbox'
 import { usePortalFileDrop } from '@/composables/usePortalFileDrop'
 import PortalAttachmentChip from './PortalAttachmentChip.vue'
 import { useComposerDraft } from '@/composables/useComposerDraft'
@@ -506,6 +506,10 @@ const props = defineProps({
 const emit = defineEmits(['open-menu', 'rooms-changed', 'toggle-star', 'participants-changed', 'work-state', 'open-work', 'dismiss-carry-notice', 'open-project', 'left-room', 'read'])
 
 const store = useClientPortalStore()
+// #5069: an agent's avatar tile takes its display label, like the sidebar
+// and the header (#4518), so one agent draws one tile everywhere.
+const labels = computed(() => agentLabels(props.roster))
+const labelFor = (name) => agentLabelOf(labels.value, name)
 
 const room = ref(null)
 // ent#473: the header's rename. The shell renames and re-reads the list; the

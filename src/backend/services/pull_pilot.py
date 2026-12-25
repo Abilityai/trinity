@@ -163,7 +163,12 @@ PULL_REACHABLE_TRIGGERS = frozenset(
      "skill_gate", "caller_wake",
      # trinity-enterprise#1236: the project steward wake is dispatched through
      # `execute_task` like a loop iteration, so it reaches a pull pilot.
-     "project_steward"}
+     "project_steward",
+     # trinity-enterprise#1550: a step of a declared run, dispatched the same way.
+     "run_step",
+     # abilityai/trinity-enterprise#1766: a skill run, dispatched through the
+     # `dispatch_and_await_terminal` adapter like the `agent` row it replaced.
+     "skill_run"}
 )
 
 
@@ -176,6 +181,12 @@ PULL_UNPULLED_TRIGGERS: Dict[str, str] = {
         "labels a public_user_memory_writes history row written by the MEM-001 "
         "background summarizer (trinity-enterprise#962); it is never an "
         "execution's trigger and dispatches no agent work"
+    ),
+    "approved_action": (
+        "an owner's or admin's approval running as their own turn "
+        "(trinity-enterprise#1437) must run at most once, and a pull queue "
+        "re-delivers a turn whose lease expired; it is pushed, and on a pull "
+        "pilot it is not queued at capacity either"
     ),
 }
 

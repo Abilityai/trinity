@@ -6,6 +6,7 @@
 
 | Date | Changes |
 |------|---------|
+| 2026-12-16 | Ending a share withdraws the edges from that person's agents to the agent (core-agent.md §9.3 FR-3); see [Agent Lifecycle Integration → Share Removal](#share-removal). |
 | 2026-10-15 | abilityai/trinity-enterprise#662: what an edge EXPOSES — a peer may invoke the callee's declared skills; a library-assigned one (individual or set-propagated) needs a per-skill grant. New section below. |
 | 2026-10-07 | trinity-enterprise#815: `GET /api/agents/{name}/permissions?strict=true` — one tri-state Docker snapshot, 503 when Docker cannot be read (never "200, no peers"); `getPermittedAgents(name, {strict: true})` throws instead of returning `[]`. Caller: the MCP's broad `list_operator_queue`. Without the flag, unchanged. |
 | 2026-02-19 | **BREAKING**: Changed default permissions to restrictive. New agents start with NO permissions (was: bidirectional with same-owner agents). Updated `grant_default_permissions()` to no-op. |
@@ -38,6 +39,7 @@ When an agent is created, it starts with **NO permissions** to communicate with 
 2. **Permitted list**: Agent can only communicate with agents in its permission list
 3. **Explicit grant required**: All permissions must be explicitly granted by owner
 4. **Unidirectional**: Permissions are directional (A->B does not imply B->A)
+5. **An edge granted on a share ends with it**: removing a person's share on agent A removes every edge from that person's agents to A (see Share Removal below)
 
 ## Entry Points
 
@@ -573,6 +575,12 @@ except Exception as e:
 ```
 
 > **Note**: As of 2026-02-19, `grant_default_permissions()` returns 0 (restrictive default). The call is kept for API compatibility. Owners must configure permissions via the UI.
+
+### Share Removal
+
+**File**: `src/backend/db/agent_settings/sharing.py` (`unshare_agent_withdrawing_edges`)
+
+A person who holds a share on agent A may grant their own agent B the edge B → A (the edge needs owner on B and access on A). When the share is removed — `DELETE /api/agents/{name}/share/{email}` or `POST /api/agents/{name}/clients/revoke` — the same transaction deletes every edge `X → A` whose source X that account owns (soft-deleted agents included), with the per-skill grants on those edges, unless the account still opens A (its owner, or an admin). The routes' audit rows carry `withdrawn_edges`. Every reader of the edge then answers no (calls, `/reach`, event delivery, metric reads, shared-folder mounts), and a running consumer of A's shared folder is rebuilt without the mount at its first idle moment (`agent-shared-folders.md` → Permission Integration). Sharing A again does not restore the edges. `db.unshare_agent` keeps its boolean answer and withdraws too.
 
 ### Agent Deletion
 

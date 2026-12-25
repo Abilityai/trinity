@@ -365,7 +365,7 @@ def _fallback_client(*, marker_ok=True):
     client = SimpleNamespace()
     client.written = []
 
-    async def write_file(path, content):
+    async def write_file(path, content, **_kw):
         client.written.append((path, content))
         if path.endswith("/.trinity-skill.json") and not marker_ok:
             return {"success": False, "error": "disk full"}

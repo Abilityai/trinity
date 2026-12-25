@@ -40,10 +40,12 @@
                wrapped segment (a long line, a run of spaces) never starts at the
                left edge, where only a real line start (a sender line) sits.
                4ch: a wrapped segment also sits right of the `  | ` marker
-               that starts a post's further lines. -->
+               that starts a post's further lines.
+               trinity-enterprise#1437: unbounded for a viewer whose Approve runs
+               it with owner-level access — they read all of it before deciding. -->
           <div
-            class="font-mono text-gray-900 dark:text-gray-100 overflow-y-auto"
-            :class="foldable && folded ? 'max-h-24' : 'max-h-80'"
+            class="font-mono text-gray-900 dark:text-gray-100"
+            :class="runsAsApprover ? '' : (foldable && folded ? 'max-h-24 overflow-y-auto' : 'max-h-80 overflow-y-auto')"
             data-testid="gate-card-input"
           ><div
             v-for="(line, i) in inputLines"
@@ -106,7 +108,7 @@
       v-if="deciding"
       class="mt-2 text-[12.5px] text-gray-600 dark:text-gray-300"
       data-testid="gate-card-hint"
-    >Approve runs it once, exactly as written. Reject runs nothing.</p>
+    >{{ hint }}</p>
     <p
       v-if="outcome"
       class="mt-2 flex flex-wrap items-center gap-2 text-[12.5px] text-gray-600 dark:text-gray-300"
@@ -130,7 +132,7 @@
 import { computed, ref } from 'vue'
 import BaseBadge from '../base/BaseBadge.vue'
 import BaseButton from '../base/BaseButton.vue'
-import { gateOutcome, gateInputLong } from '../../utils/skillGateCard'
+import { gateOutcome, gateInputLong, standInNote, waitsForNobody, nobodyUntil } from '../../utils/skillGateCard'
 import { formatLocalDateTime, formatRelativeTime } from '../../utils/timestamps'
 import { kindOptionLabel } from '../../utils/skillCards'
 import { isWorkspaceOnlyRole } from '../../utils/workspaceOnly'
@@ -155,15 +157,32 @@ const input = computed(() => {
 })
 const inputLines = computed(() => input.value.split('\n'))
 const long = computed(() => gateInputLong(input.value))
+// trinity-enterprise#1437: this viewer's Approve runs it as their own turn —
+// with owner-level access, or (abilityai/trinity-enterprise#1675) a seated
+// decider's, with the access the agent has when they chat with it.
+const runsAsApprover = computed(() => gate.value.runs_as_approver === true)
+const hint = computed(() => {
+  const to = requester.value.label || 'whoever asked'
+  if (!runsAsApprover.value) return 'Approve runs it once, exactly as written. Reject runs nothing.'
+  if (gate.value.runs_as_reach === 'seat') {
+    return 'Approve runs it once, exactly as written, as your own turn: with the access the agent ' +
+      `has when you chat with it, commands included. Its reply goes back to ${to}. Reject runs nothing.`
+  }
+  return 'Approve runs it once, exactly as written, in a turn recorded as yours with owner-level ' +
+    `access, and its reply goes back to ${to}. Reject runs nothing.`
+})
 // PR #3648 review: with a Request row shown, the full input — what Approve
-// runs — is never folded away under it, so nothing it carries can hide.
-const foldable = computed(() => long.value && !gate.value.request)
+// runs — is never folded away under it, so nothing it carries can hide. Nor
+// for a viewer whose Approve runs it with owner-level access (#1437).
+const foldable = computed(() => long.value && !gate.value.request && !runsAsApprover.value)
 const folded = ref(true)
 const outcome = computed(() => gateOutcome(props.item))
 // Who it is waiting on, for a viewer who cannot decide it — and only while it waits.
 const waiting = computed(() => (
   !outcome.value && props.item.status === 'pending' && gate.value.can_decide !== true
-    ? (gate.value.waiting_on || []).join(', ') || kindOptionLabel(gate.value.waiting_role?.value, gate.value.waiting_role?.label) || ''
+    ? (gate.value.waiting_on?.length ? gate.value.waiting_on.join(', ') + standInNote(props.item) : '')
+      || (waitsForNobody(props.item) ? nobodyUntil(props.item) : '')
+      || kindOptionLabel(gate.value.waiting_role?.value, gate.value.waiting_role?.label) || ''
     : ''
 ))
 

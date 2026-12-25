@@ -13,8 +13,8 @@ Each continuation row now names the turn it continues
 (`schedule_executions.continues_execution_id`), written only by the platform
 and only for a turn that was RUNNING on that agent when the platform recorded
 it. `turn_actor` rates a continuation as that turn. A link that cannot be
-followed rates a shared person with nobody behind it (no shell, no reads); a
-row with no link is rated as before.
+followed rates a shared person with nobody behind it (no shell, no reads); so
+does a row with no link, which names nobody.
 
 Everything runs on a real database. The producers' own dispatch is replaced by
 a writer that records the RUNNING row from the kwargs the producer handed it.
@@ -168,9 +168,9 @@ def test_a_lookup_that_raises_fails_closed(world, monkeypatch):
     assert T.turn_actor(db, A, cont) == (T.SHARE, T.PERSON, None)
 
 
-def test_a_row_with_no_link_is_rated_as_before(world):
+def test_a_row_with_no_link_names_nobody_and_is_a_shared_person(world):
     cont = _row(A, "operator_response")
-    assert T.turn_actor(db, A, cont) == (T.SHARE, T.VISITOR, None)
+    assert T.turn_actor(db, A, cont) == (T.SHARE, T.PERSON, None)
 
 
 def test_the_link_is_followed_only_on_a_continuation(world):
@@ -659,6 +659,121 @@ def test_a_resume_reported_to_the_workspace_keeps_the_workspace_rule(world, resu
     assert T.shell_allowed(db, A, tier, kind) is False
 
 
+# ---------------------------------------------------------------------------
+# a person seated on the agent answers a colleague's ask: today's answer
+# ---------------------------------------------------------------------------
+# An optional module may seat people on an agent; while the owner's switch is on their
+# turns are rated `(owner, seat, P)`. The rule above is not changed for them: a seated
+# person's answer continues their own turn and nobody else's. These pin that, on the
+# real path, so that changing it is a decision (abilityai/trinity-enterprise#1622).
+
+STRANGER_EMAIL = "zq1225-stranger@example.com"
+
+
+@pytest.fixture
+def seats(world):
+    """The module's answer: a set of (user id, agent) a test fills. The slot is
+    module state, cleared before and after."""
+    seated = set()
+    T.clear_person_tier_providers()
+    T.register_seat_reach_provider(lambda _db, user_id, agent: (user_id, agent) in seated)
+    yield seated
+    T.clear_person_tier_providers()
+
+
+def _seated_ask(world, seats, *, asker=MATE, answerer=STRANGER) -> str:
+    """A turn of a seated `asker` on A, with `answerer` seated beside them.
+    STRANGER gets the agent shared: a seat counts only with access."""
+    db.share_agent(A, OWNER, STRANGER_EMAIL)
+    seats.update({(world.ids[asker], A), (world.ids[answerer], A)})
+    origin = _row(A, "chat", source_user_id=world.ids[asker])
+    assert T.turn_actor(db, A, origin) == (T.OWNER, T.SEAT, world.ids[asker])
+    assert T._person_tier(db, world.ids[answerer], A) == (T.OWNER, T.SEAT, world.ids[answerer])
+    return origin
+
+
+def test_a_seated_persons_answer_to_a_seated_colleagues_ask_wakes_a_turn_with_no_commands(
+        world, resume, seats):
+    origin = _seated_ask(world, seats)
+    woken = asyncio.run(resume.svc.maybe_dispatch_resume(
+        _item(origin), response="yes", responded_by_email=STRANGER_EMAIL))
+    assert resume.sent[-1]["continues_execution_id"] == T.NO_SINGLE_ORIGIN
+    tier, kind, person = T.turn_actor(db, A, woken)
+    assert (tier, kind, person) == (T.SHARE, T.PERSON, None)            # nobody's turn: no reads
+    assert T.shell_allowed(db, A, tier, kind) is False
+
+
+def test_a_seated_person_cancelling_a_seated_colleagues_ask_wakes_one_with_no_commands_too(
+        world, resume, seats):
+    """One rule serves the answerer and the canceller (`_continuation_of`)."""
+    origin = _seated_ask(world, seats)
+    woken = asyncio.run(resume.svc.maybe_dispatch_ending(
+        [_item(origin, item_id="c1")], disposition="cancelled",
+        disposed_by_email=STRANGER_EMAIL, disposed_by_id=str(world.ids[STRANGER])))
+    assert T.turn_actor(db, A, woken) == (T.SHARE, T.PERSON, None)
+
+
+def test_a_seated_person_answering_their_own_ask_continues_their_own_turn(world, resume, seats):
+    """The control for the two pins above: in this world a seat is rated, and
+    the asking turn's own person stands as it, as before."""
+    origin = _seated_ask(world, seats)
+    woken = asyncio.run(resume.svc.maybe_dispatch_resume(
+        _item(origin), response="yes", responded_by_email=MATE_EMAIL))
+    assert resume.sent[-1]["continues_execution_id"] == origin
+    tier, kind, person = T.turn_actor(db, A, woken)
+    assert (tier, kind, person) == (T.OWNER, T.SEAT, world.ids[MATE])
+    assert T.shell_allowed(db, A, tier, kind) is True
+    assert T.restricts_standing_work(db, A, tier, kind) is True         # the fence stays closed
+
+
+@pytest.mark.parametrize("standing", ["owner", "delegated", "visitor"])
+def test_a_seated_answer_does_not_continue_a_turn_that_is_not_a_seated_persons(
+        world, resume, seats, standing):
+    """Nor an owner-tier asking turn, nor a visitor's. MATE is the seated
+    answerer; the delegated turn is for STRANGER, who cannot open A."""
+    seats.add((world.ids[MATE], A))
+    assert T._person_tier(db, world.ids[MATE], A) == (T.OWNER, T.SEAT, world.ids[MATE])
+    origin = _origins(world)[standing]
+    assert T.turn_actor(db, A, origin) == EXPECTED[standing](world)
+    woken = asyncio.run(resume.svc.maybe_dispatch_resume(
+        _item(origin), response="yes", responded_by_email=MATE_EMAIL))
+    assert resume.sent[-1]["continues_execution_id"] == T.NO_SINGLE_ORIGIN
+    assert T.turn_actor(db, A, woken) == (T.SHARE, T.PERSON, None)
+
+
+def test_a_seated_answer_from_the_workspace_discussion_still_has_no_commands(
+        world, resume, seats, monkeypatch):
+    """Through the Workspace discussion door too: when the answerer opened a
+    discussion about the ask and answered there, the resume is reported into
+    that chat, records no link and names nobody, so it has no commands."""
+    from config import PORTAL_SOURCE_CHANNEL
+    origin = _seated_ask(world, seats)
+    monkeypatch.setattr(resume.svc, "_workspace_destination", lambda item, email: {
+        "source_channel": PORTAL_SOURCE_CHANNEL, "source_channel_chat_id": "chat-1622",
+        "source_channel_client": STRANGER_EMAIL})
+    sent = {}
+
+    async def _adapter(**kwargs):
+        sent.update(kwargs)
+        row = db.create_task_execution(
+            agent_name=kwargs["agent_name"], message=kwargs["message"],
+            triggered_by=kwargs["triggered_by"],
+            fields=TaskExecutionFields(**{k: kwargs[k] for k in (
+                *_ROW_KWARGS, "source_channel", "source_channel_chat_id", "source_channel_client")
+                if k in kwargs}),
+        )
+        return SimpleNamespace(execution_id=row.id, status="running", error=None)
+
+    import services.task_execution_service as tes
+    monkeypatch.setattr(tes, "dispatch_and_await_terminal", _adapter)
+    woken = asyncio.run(resume.svc.maybe_dispatch_resume(
+        _item(origin), response="yes", responded_by_email=STRANGER_EMAIL))
+    assert "continues_execution_id" not in sent
+    tier, kind, person = T.turn_actor(db, A, woken)
+    assert (tier, kind, person) == (T.SHARE, T.PERSON, None)
+    assert T.shell_allowed(db, A, tier, kind) is False
+
+
 @pytest.mark.parametrize("standing,keeps", [("owner", True), ("shared", False),
                                             ("visitor", False), ("delegated", False)])
 def test_auto_memory_follows_the_continued_turn(world, standing, keeps):
@@ -704,9 +819,9 @@ def ended(world, resume, raised, monkeypatch):
     monkeypatch.setattr(ors, "spawn_ending_dispatch",
                         lambda rows, **kw: spawned.append(ors.maybe_dispatch_ending(rows, **kw)))
 
-    def _end_by(standing, email, how="answer", request_id="a1225-e", user=None):
+    def _end_by(standing, email, how="answer", request_id="a1225-e", user=None, linked=True):
         origin = _origins(world)[standing]
-        raised(request_id, turn=origin)
+        raised(request_id, turn=origin if linked else None)
         item = next(i for i in db.list_operator_queue_items(agent_name=A)
                     if i.get("request_id") == request_id)
         # As `routers/operator_queue.py::_actor` builds it for a signed-in person.
@@ -752,10 +867,29 @@ def test_a_shared_person_answering_their_own_ask_stands_as_their_turn(world, end
     assert T.turn_actor(db, A, woken) == (T.SHARE, T.PERSON, world.ids[MATE])
 
 
-def test_the_owner_answering_a_shared_persons_ask_stands_as_that_person(world, ended):
-    """Following the link never rates above the answerer."""
+def test_the_owner_answering_a_shared_persons_question_stands_as_that_person(world, ended):
+    """Following the link never rates above the answerer. The ask is a question
+    with no proposed action, so the answer continues the asking turn. An
+    approval whose proposed action the owner approves runs as the owner's own
+    turn instead (trinity-enterprise#1437, `test_ent1437_approver_run.py`)."""
     woken = ended("shared", OWNER_EMAIL)
     assert T.turn_actor(db, A, woken) == (T.SHARE, T.PERSON, world.ids[MATE])
+
+
+@pytest.mark.parametrize("how", ["answer", "cancel"])
+@pytest.mark.parametrize("email", [MATE_EMAIL, OWNER_EMAIL], ids=["shared-person", "owner"])
+def test_the_wake_for_an_ask_that_recorded_no_turn_is_a_shared_person(world, ended, how, email):
+    """An ask that recorded no raising turn (one filed with no turn id) names
+    no turn to stand as. Its wake names nobody and is a shared person with
+    nobody behind it, whoever answered: never a visitor, whom the owner's
+    switch may give the shell."""
+    assert db.set_guardrails_config(A, {"visitor_shell": True})
+    woken = ended("owner", email, how, linked=False)
+    assert db.get_execution(woken).continues_execution_id is None
+    tier, kind, person = T.turn_actor(db, A, woken)
+    assert (tier, kind, person) == (T.SHARE, T.PERSON, None)
+    assert T.shell_allowed(db, A, tier, kind) is False
+    assert T.restricts_owner_tier(db, A, tier, kind) is True
 
 
 def _no_email_user(username: str, role: str) -> User:

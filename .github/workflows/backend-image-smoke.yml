@@ -75,7 +75,7 @@ jobs:
       COMPOSE_PROJECT_NAME: trinity-smoke
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Generate boot secrets (.env)
         # docker-compose.prod.yml fails to render unless ADMIN_PASSWORD,
@@ -173,7 +173,7 @@ jobs:
           docker run --rm \
             -e REDIS_URL='redis://smoke:smoke@localhost:6379/0' \
             -e SECRET_KEY='smoke' \
-            -e TRINITY_ALLOW_SQLITE=1 \
+            -e TRINITY_REQUIRE_POSTGRES=0 \
             "$IMG" \
             python -c "import redis_breaker_util; import services.agent_client; import main; print('IMPORT OK')"
 
@@ -202,7 +202,7 @@ jobs:
 
       - name: Upload failure artifacts
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: backend-image-smoke-failure
           path: backend-image-smoke-logs.txt

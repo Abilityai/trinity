@@ -25,11 +25,11 @@ const SHARED_PERSON_BODY = JSON.stringify({
   detail: { code: "schedule_runs_as_shared_person", message: SHARED_PERSON_MESSAGE },
 });
 
-function fakeConflict(body: string): TrinityClient {
+function fakeConflict(body: string, headers?: Headers): TrinityClient {
   return {
     getBaseUrl: () => "http://localhost:8000",
     triggerAgentSchedule: async () => {
-      throw new ApiError(409, body);
+      throw new ApiError(409, body, headers);
     },
   } as unknown as TrinityClient;
 }
@@ -40,8 +40,8 @@ const ctx = {
 
 type Exec = (p: Record<string, unknown>, c?: { session?: McpAuthContext }) => Promise<string>;
 
-async function trigger(body: string): Promise<Record<string, unknown>> {
-  const exec = createScheduleTools(fakeConflict(body), false).triggerAgentSchedule.execute as Exec;
+async function trigger(body: string, headers?: Headers): Promise<Record<string, unknown>> {
+  const exec = createScheduleTools(fakeConflict(body, headers), false).triggerAgentSchedule.execute as Exec;
   return JSON.parse(await exec({ agent_name: "alpha", schedule_id: "s1" }, ctx)) as Record<string, unknown>;
 }
 
@@ -58,6 +58,21 @@ describe("#4281 trigger_agent_schedule: which 409 is 'already running'", () => {
     const out = await trigger(LOCK_BODY);
     assert.equal(out.status, "already_running");
     assert.match(String(out.message), /list_recent_executions/);
+  });
+
+  // #4892: the backend relays the run in flight as X-Execution-Id; the caller
+  // gets that id to follow instead of starting another run.
+  it("the running-lock 409 hands back the in-flight run's execution id (#4892)", async () => {
+    const out = await trigger(LOCK_BODY, new Headers({ "X-Execution-Id": "run-in-flight" }));
+    assert.equal(out.status, "already_running");
+    assert.equal(out.execution_id, "run-in-flight");
+    assert.match(String(out.message), /run-in-flight/);
+  });
+
+  it("without the header the answer carries no invented id", async () => {
+    const out = await trigger(LOCK_BODY);
+    assert.equal(out.status, "already_running");
+    assert.equal("execution_id" in out, false);
   });
 
   it("schedule_runs_as_shared_person is a refusal carrying the backend's code and message", async () => {

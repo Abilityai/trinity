@@ -163,6 +163,8 @@ SENDGRID_API_KEY = os.getenv("SENDGRID_API_KEY", "")
 RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")
 ```
 
+`VERIFICATION_EMAIL_MAX_PER_MINUTE` (the instance-wide ceiling, see Email Service below) is read per send by `services/email_service.py`, not `config.py`; the three compose files pass it to the backend with the same default.
+
 **Setting can also be overridden via system_settings table:**
 - Key: `email_auth_enabled`
 - Value: `"true"` or `"false"`
@@ -822,10 +824,20 @@ The `agent_sharing` / `access_request` sources remain on rows written before the
 
 | Provider | Config | Use Case |
 |----------|--------|----------|
-| `console` | Default | Development - prints to console/logs |
+| `console` | Default | Development - sends nothing; the mail body is logged only with `EMAIL_CONSOLE_LOG_BODY=true` |
 | `smtp` | SMTP_HOST, SMTP_USER, SMTP_PASSWORD | Standard email server |
 | `sendgrid` | SENDGRID_API_KEY | SendGrid API |
 | `resend` | RESEND_API_KEY | Resend API (recommended) |
+
+### Instance-wide ceiling (trinity-enterprise#1265)
+
+Every sign-in surface (web login, MCP inline auth, public-link verification, Workspace sign-in, account email bind, Telegram / WhatsApp `/login`, the Slack email step) sends its code through `send_verification_code`. Each surface caps its own requests; the method also caps the total. Its first step charges one fixed limiter key (`verification_email_ceiling:instance`) through `rate_limiter.check`, run off the event loop. Over `VERIFICATION_EMAIL_MAX_PER_MINUTE` sends in the trailing 60 s (default `DEFAULT_VERIFICATION_EMAILS_PER_MINUTE`; unset, blank or malformed gives the default, a malformed value with a WARN):
+
+- no provider and no relay is reached; the code is still minted by the caller;
+- a WARN is logged with the limit and the window, never the address, the code or the agent;
+- the method answers True, so every caller gives the same reply as for a sent code.
+
+The count is shared through Redis by every worker and every `EmailService` instance; while Redis is unavailable each worker keeps its own count. A limiter fault sends anyway and logs a WARN. Invitation and schedule-result mails (`send_email` / `send_html`) are not counted.
 
 ### Key Methods
 
@@ -1025,10 +1037,11 @@ All operations are logged to audit service:
 backend:
   environment:
     - EMAIL_AUTH_ENABLED=true
-    - EMAIL_PROVIDER=console  # Prints codes to logs
+    - EMAIL_PROVIDER=console  # Sends nothing
+    - EMAIL_CONSOLE_LOG_BODY=true  # Development only: prints the mail body to the backend log
 ```
 
-**Code appears in console:**
+**Code appears in console (only with `EMAIL_CONSOLE_LOG_BODY=true`):**
 ```
 [EMAIL to user@example.com] Subject: Your verification code
 Body: Your verification code is: 123456
@@ -1135,7 +1148,7 @@ curl -X PUT /api/settings/email_auth_enabled \
 - After 1-2 seconds, UI switches to Step 2 (code input)
 - Email sent message appears: "📧 We sent a 6-digit code to testuser@example.com"
 - Countdown timer starts: "Code expires in 10:00"
-- Backend logs show code (if EMAIL_PROVIDER=console)
+- Backend logs show the code (only with EMAIL_PROVIDER=console and `EMAIL_CONSOLE_LOG_BODY=true`)
 
 **Verify**:
 - Check browser console for `[GitPanel]` style logs
@@ -1307,7 +1320,7 @@ curl -X POST http://localhost:8000/api/auth/email/request \
 ```
 
 **Verify:**
-- Check backend logs (if EMAIL_PROVIDER=console)
+- Check backend logs (only with EMAIL_PROVIDER=console and `EMAIL_CONSOLE_LOG_BODY=true`)
 - Check email inbox (if using real email provider)
 - Code should be 6 digits: `123456`
 

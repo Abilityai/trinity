@@ -14,6 +14,7 @@ from enum import Enum
 
 from utils.helpers import parse_iso_timestamp, to_utc_iso
 from utils.addressee import normalize_addressee_email
+from utils.role_id import parse_role_id
 from db_models import WebFileUpload  # noqa: F401 — re-exported for router imports
 from db_models import SubscriptionCredential
 from db_models import AgentShare
@@ -48,16 +49,26 @@ _PAT_SAFE_RE = re.compile(r"^[\x21-\x7E]+$")
 def _validate_pat_secret(v: SecretStr) -> SecretStr:
     """Strip surrounding whitespace and reject a header-unsafe GitHub token."""
     raw = v.get_secret_value().strip()
+    if (refusal := github_pat_charset_error(raw)):
+        raise ValueError(refusal)
+    return SecretStr(raw)
+
+
+def github_pat_charset_error(value: str) -> Optional[str]:
+    """The refusal message for ``value`` as a GitHub token, or None when it
+    passes: for a route that answers a refusal in its own shape (ent#1149).
+    Each message is fixed text, chosen here rather than read off an exception,
+    and never echoes the value — that is the leak this guard exists to prevent."""
+    raw = value.strip()
     if not raw:
-        raise ValueError("github_pat must not be empty")
+        return "github_pat must not be empty"
     if not _PAT_SAFE_RE.match(raw):
-        # Never echo the value — that is the leak this guard exists to prevent.
-        raise ValueError(
+        return (
             "github_pat contains characters that are not valid in a GitHub "
             "token (whitespace, line breaks or control characters). Copy the "
             "token again without surrounding whitespace."
         )
-    return SecretStr(raw)
+    return None
 
 
 class ForkToOwnRequest(BaseModel):
@@ -231,8 +242,17 @@ class AgentConfig(BaseModel):
     # working branch and fork-to-own included) also gets freeze-on-failure.
     kind: Optional[Literal["agent", "deployment"]] = None
     # Multi-runtime support
-    runtime: Optional[str] = "claude-code"  # "claude-code" or "gemini-cli"
+    # Unset = the template's `runtime:` block, else the instance default, else
+    # Claude Code (`services/runtime_catalog.py`, trinity-enterprise#1383).
+    runtime: Optional[str] = None  # "claude-code" | "opencode" | "codex" | "gemini-cli"
     runtime_model: Optional[str] = None  # Model override (e.g., "sonnet-4.5", "gemini-2.5-pro")
+    # A managed model source (trinity-enterprise#1597): read only by a registered
+    # provider's `prepare_create`; with none registered they change nothing.
+    model_source: Optional[str] = Field(default=None, max_length=64)
+    model_tier: Optional[str] = Field(default=None, max_length=64)
+    # Set by the create path when the template itself declared the runtime; a
+    # private attribute, so no request can claim it.
+    _runtime_from_template: bool = PrivateAttr(default=False)
     # Security options
     full_capabilities: Optional[bool] = False  # True = Docker default caps (apt-get works), False = restricted (secure default)
     # Fork-to-own creation (trinity-enterprise#93): copy the github: template
@@ -246,11 +266,21 @@ class AgentConfig(BaseModel):
     # Ephemeral "ghost" agent (trinity-enterprise#69): budgeted, volume-less,
     # hard-discarded at budget. Entitlement-gated at the creation path.
     ephemeral: Optional[EphemeralConfig] = None
+    # trinity-enterprise#1512: run limits to create the agent with (a manifest
+    # member's `run_limits:`, or the caller's). Field by field over the
+    # template's own `run_limits:`; None → the template's, else the default.
+    run_limits: Optional[Dict[str, int]] = None
 
     @field_validator("display_label")
     @classmethod
     def _normalize_display_label(cls, v: Optional[str]) -> Optional[str]:
         return normalize_display_label(v)
+
+    @field_validator("run_limits", mode="before")
+    @classmethod
+    def _validate_run_limits(cls, v):
+        from utils import run_limits
+        return run_limits.parse(v, "Agent")
 
 
 # ent#181/#1640 — the human-facing display label. Shared normalization + a
@@ -334,16 +364,33 @@ class AgentStatus(BaseModel):
     # answer. `pushes` (ent#704) is whether it auto-pushes; fork-to-own is
     # source_mode AND pushes, so the UI must never infer it from source_mode.
     git_mode: Optional[dict] = None
+    # trinity-enterprise#1512: on a create, each declared turn limit raised to
+    # the platform default — [{field, declared, applied}] (operator ruling
+    # 2026-12-05: a declaration never sets one below it). Create response only.
+    run_limits_raised: Optional[List[Dict[str, Any]]] = None
     # trinity-enterprise#1007: the create-time kind, read from the `trinity.kind`
     # label. None = unknown (created before the label, rebuilt by
     # recreate_missing_container, or the system agent) — never a default.
     kind: Optional[Literal["agent", "deployment"]] = None
+    # #5118: the container was rebuilt with nothing on record saying which
+    # runtime it had, so `runtime` is a guess. Read from its label, so it holds
+    # however the agent was started.
+    runtime_assumed: bool = False
 
     class Config:
         json_encoders = {
             # Use to_utc_iso to ensure 'Z' suffix for frontend compatibility
             datetime: lambda v: to_utc_iso(v) if v else None
         }
+
+
+class AgentCreateStatus(AgentStatus):
+    """#4890: the create answer of a call that carried `custom_instructions`.
+    A separate model so that no other AgentStatus payload (a create without
+    instructions, the agent list) gains the key, even as null."""
+    # Whether the instructions were written into CLAUDE.md — {written, reason,
+    # detail}. `written` false means nothing was written; `detail` says why.
+    custom_instructions_delivery: Dict[str, Any]
 
 
 class AgentSubscriptionPressure(BaseModel):
@@ -529,6 +576,11 @@ class User(BaseModel):
     # `dependencies.admit_act_as` and by nothing else. Private and never
     # serialized, like the turn above; read through `act_as_agent_of`.
     _act_as_agent: Optional[str] = PrivateAttr(default=None)
+    # trinity-enterprise#1623: the seated person a schedule this agent key
+    # creates is recorded as. Written only by
+    # `dependencies._enforce_standing_work_fence`, read through
+    # `dependencies.seat_turn_schedule_person`; never serialized.
+    _seat_turn_person: Optional[int] = PrivateAttr(default=None)
 
 
 class Token(BaseModel):
@@ -1041,6 +1093,17 @@ def _validate_audience_email(v: Optional[str]) -> Optional[str]:
     return email
 
 
+def _role_address(v: Optional[str], words: tuple) -> Optional[str]:
+    """One of ``words``, or a canon role id ``role:<id>`` lower-cased
+    (trinity-enterprise#1853)."""
+    if v is None or v in words:
+        return v
+    role_id = parse_role_id(v)
+    if role_id is None:
+        raise ValueError(f"must be one of {', '.join(words)}, or role:<id>")
+    return f"role:{role_id}"
+
+
 class ReportCreate(BaseModel):
     """Request body for an agent publishing a structured report (#918).
 
@@ -1063,12 +1126,18 @@ class ReportCreate(BaseModel):
     # the agent's assignments (`services/role_addressing`), never a person the
     # agent picks. Mutually exclusive with `audience_email`, which stays accepted
     # (deprecated) for two releases. Neither = operator-only, as before.
-    to: Optional[Literal["primary", "approver", "viewer", "operator"]] = None
+    # trinity-enterprise#1853: or a canon role id, ``role:<id>``.
+    to: Optional[str] = Field(None, max_length=128)
     # The turn the agent is publishing from. Used ONLY to resolve which
     # Workspace chat the deliverable card belongs in, server-side — the session
     # is never accepted from the agent, or a report could be posted into a
     # conversation the agent was never part of.
     execution_id: Optional[str] = Field(None, max_length=128)
+
+    @field_validator("to")
+    @classmethod
+    def _check_to(cls, v: Optional[str]) -> Optional[str]:
+        return _role_address(v, ("primary", "approver", "viewer", "operator"))
 
     @field_validator("audience_email")
     @classmethod
@@ -1175,6 +1244,15 @@ class Report(ReportSummary):
     payload: Dict
 
 
+class ReportCreated(Report):
+    """The answer to a publish. ``delivery`` is set only for a report an agent
+    receives through its seat (trinity-enterprise#1853): ``started``,
+    ``queued``, ``waiting_for_approval`` or ``not_delivered`` with
+    ``delivery_reason``. The report is stored in every case."""
+    delivery: Optional[str] = None
+    delivery_reason: Optional[str] = None
+
+
 class FleetReportStats(BaseModel):
     """Aggregate stat-card data for the fleet Reports view (#918)."""
     total: int
@@ -1278,6 +1356,9 @@ class BusinessStatus(str, Enum):
     # #2959: the run left nothing to inspect (empty response), so no verdict
     # was possible. Never files the "Validation Failed" alert; never a PASS.
     VALIDATION_UNAVAILABLE = "validation_unavailable"
+    # The run had the access of the person who started it (a reviewed Run
+    # now), not its schedule's own, so no validation turn followed it.
+    NOT_VALIDATED_CALLER_ACCESS = "not_validated_caller_access"
 
 
 class QueueItemStatus(str, Enum):
@@ -1344,6 +1425,11 @@ class SystemAgentConfig(BaseModel):
     # the agent) or "deployment" (a deployment of a codebase). Omitted → the
     # platform default (AgentConfig.kind, ent#705).
     kind: Optional[Literal["agent", "deployment"]] = None
+    # trinity-enterprise#1383: the runtime this member is created on, and its
+    # model. Omitted → the same precedence as any create (the template's own
+    # `runtime:` block still wins).
+    runtime: Optional[str] = None
+    runtime_model: Optional[str] = None
     # trinity-enterprise#1030: library skills and skill sets (ent#530) this
     # member holds. Additive: what is missing is assigned, an extra is
     # reported, nothing is ever unassigned.
@@ -1372,6 +1458,9 @@ class SystemAgentConfig(BaseModel):
     # (never values). Parsed, validated and previewed; the platform prompts
     # for nothing — the agent reading the manifest asks for each missing one.
     credentials: Optional[List[str]] = None
+    # trinity-enterprise#1512: turns for a task, turns for a chat, time limit
+    # (`utils/run_limits.py` bounds). None → the platform default.
+    run_limits: Optional[Dict[str, int]] = None
 
 
 class SystemPermissions(BaseModel):
@@ -1896,6 +1985,7 @@ class AgentPropagationStatus(BaseModel):
     # "updated", "skipped_per_agent_pat", "skipped_no_pat", "failed",
     # "skipped_env_unreadable" (trinity-enterprise#1073: .env not readable as text, left untouched),
     # "skipped_token_broker" (trinity-enterprise#1278: fetches its own token per git operation)
+    # "skipped_app_working_branch" (trinity-enterprise#1279: a working branch created through the GitHub App never holds the platform PAT)
     status: str
     error: Optional[str] = None
     # #1967: whether the LIVE git remote was re-templated. The `.env` write only
@@ -2600,6 +2690,9 @@ class ConnectorPlaybook(BaseModel):
     description: Optional[str] = None
     argument_hint: Optional[str] = None
     automation: Optional[str] = None
+    # #1512: True when the playbook declares `script:` — it runs as a script,
+    # with no model. A mark only; the file name is not sent to the caller.
+    script: bool = False
 
 
 class McpExternalAccessStatus(BaseModel):
@@ -2607,6 +2700,16 @@ class McpExternalAccessStatus(BaseModel):
     (`settings` | `environment` | `default`) — trinity-enterprise#1101."""
     enabled: bool = False
     source: str = "default"
+
+
+class ConnectorSignIn(BaseModel):
+    """Where a person this agent is shared with can sign in from an app
+    (trinity-enterprise#1753). `readable` False: it cannot be said right now.
+    `opens_browser`: a call without a key to the status's own `mcp_url` gets the
+    browser sign-in, so a setup without a key does not work there."""
+    addresses: List[str] = Field(default_factory=list)
+    readable: bool = True
+    opens_browser: bool = False
 
 
 class ConnectorStatus(BaseModel):
@@ -2627,6 +2730,8 @@ class ConnectorStatus(BaseModel):
     # trinity-enterprise#1101: when off, the connection config above does not
     # answer from outside the box — the UI says so instead of offering it.
     external_access: McpExternalAccessStatus = Field(default_factory=McpExternalAccessStatus)
+    # None in a build without a sign-in module: the panel then says nothing about it.
+    sign_in: Optional[ConnectorSignIn] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
 
@@ -2696,6 +2801,35 @@ class McpInlineChatResponse(BaseModel):
     agent: str
     response: str
     execution_id: Optional[str] = None
+
+
+class McpInlineReceiptRequest(BaseModel):
+    """Body for POST /api/internal/mcp-auth/receipt (trinity-enterprise#1412)."""
+    email: str = Field(..., min_length=3, max_length=254)
+    agent: str = Field(..., min_length=1, max_length=100)
+    idempotency_key: str = Field(..., min_length=1, max_length=255)
+
+
+class ConnectorRunReceipt(BaseModel):
+    """Which run a connector call's idempotency claim names
+    (trinity-enterprise#1412). ``none`` — no live claim; ``in_flight`` — the
+    call is still running; ``completed`` — it answered (a reply, or a receipt
+    for a run still going). A read: it never takes a claim or starts a run."""
+    state: str
+    execution_id: Optional[str] = None
+
+
+class ConnectorChatAnswer(BaseModel):
+    """What the chat route answers a connector key (trinity-enterprise#1681):
+    the reply and the run's identity. Built from these named fields, so a field
+    a turn's answer gains later stays out until it is named here."""
+    run_id: Optional[str] = None
+    agent: str
+    status: str                       # finished
+    response: Optional[str] = None    # the agent's reply
+    started_at: Optional[str] = None
+    completed_at: Optional[str] = None
+    message: str
 
 
 # ---------------------------------------------------------------------------
@@ -2870,6 +3004,7 @@ _PULL_ERROR_CODES = frozenset({
     "model_unsupported",  # #3012 — the agent's model-rejection 400
     "turn_refused",  # ent#926 — a runtime that cannot scope the turn refused it
     "turn_check_unavailable",  # ent#978 — the agent could not ask whose turn it is
+    "model_source_refused",  # ent#1597 — a managed model source refused the call
 })
 # reply.status value set (MESSAGE_ENVELOPE_SCHEMA §2.4/§4; `cancelled` per the
 # live #1083 3-way map — OPEN-1).
@@ -3012,7 +3147,8 @@ class ScheduleAnalyticsResponse(BaseModel):
     success_count: int
     failed_count: int
     cancelled_count: int
-    success_rate: float
+    # Over finished runs; None when none has finished (#5127).
+    success_rate: Optional[float] = None
     duration_ms: DurationPercentiles
     cost: CostTotals
     tool_calls: ToolCallSummary
@@ -4376,12 +4512,14 @@ class SendMessageRequest(IntentKeyFields):
             "Must be in agent_sharing with allow_proactive=1."
         ),
     )
-    to: Optional[Literal["primary", "approver", "viewer"]] = Field(
+    to: Optional[str] = Field(
         default=None,
+        max_length=128,
         description=(
-            "The role to message (ent#606): primary | approver | viewer. The platform "
-            "resolves the person. `operator` is not a message recipient — raise an "
-            "ask of type alert instead."
+            "The role to message (ent#606): primary | approver | viewer, or a canon role "
+            "`role:<id>`. The platform resolves who receives it: the person in the role, or, "
+            "for `role:<id>` with no person, the agent that holds the seat. `operator` is not "
+            "a message recipient — raise an ask of type alert instead."
         ),
     )
     text: str = Field(
@@ -4416,6 +4554,11 @@ class SendMessageRequest(IntentKeyFields):
         ),
     )
 
+    @field_validator("to")
+    @classmethod
+    def _check_to(cls, v: Optional[str]) -> Optional[str]:
+        return _role_address(v, ("primary", "approver", "viewer"))
+
     @model_validator(mode="after")
     def _one_address(self):
         if bool(self.to) == bool(self.recipient_email):
@@ -4442,7 +4585,10 @@ class SendMessageResponse(BaseModel):
     first_execution_id: Optional[str] = None
     # trinity-enterprise#1221: set only for a Workspace delivery —
     # "workspace_inbox" = in their conversation, nothing notifies them.
+    # trinity-enterprise#1853: or, for the agent that holds a role's seat,
+    # started | queued | waiting_for_approval | not_delivered (+ the reason).
     delivery: Optional[str] = None
+    delivery_reason: Optional[str] = None
 
 
 class ProactiveShareUpdate(BaseModel):
@@ -4654,6 +4800,9 @@ class SkillGateApproverStatus(BaseModel):
     # trinity-enterprise#881: why it reaches nobody — `unfilled` (nobody fills
     # it) | `not_shared` (its people can't open the agent) — or null.
     unreachable: Optional[str] = None
+    # trinity-enterprise#1630: who approves while nobody holds the primary seat
+    # (`owner` | `approver`), or null.
+    stood_in: Optional[str] = None
 
 
 class SkillGateMapResponse(BaseModel):
@@ -4825,8 +4974,10 @@ class ScheduleUpdateRequest(BaseModel):
 
 class ScheduleRunsAsReason(BaseModel):
     """Why a schedule's runs have the tier `runs_as` names (#4281)."""
-    # creator_owner_tier | no_recorded_creator | creator_not_owner_tier |
-    # agent_has_no_owner | creator_missing | unknown (the cause could not be read)
+    # creator_owner_tier | no_recorded_creator | creator_seated | creator_not_owner_tier |
+    # seat_reach_off | agent_has_no_owner | creator_lost_access | creator_missing |
+    # unknown (the cause could not be read). creator_lost_access and creator_missing
+    # do not run at all (trinity-enterprise#1623).
     code: str
     message: str
 
@@ -4879,18 +5030,49 @@ class ScheduleResponse(BaseModel):
     # (`turn_tier_service.schedule_run_tier`). `shared_person` runs have no
     # shell and no owner-added tools. None = not computed (a lookup failed),
     # never a guessed `owner`.
-    runs_as: Optional[Literal["owner", "shared_person"]] = None
+    runs_as: Optional[Literal["owner", "seat", "shared_person"]] = None
     runs_as_reason: Optional[ScheduleRunsAsReason] = None
     # Whether the caller created it. The creator's id stays unexposed.
     created_by_you: bool = False
     # The creator's display name, else username: only for the agent's owner
     # tier and for an agent key that is not acting for a shared person.
     created_by: Optional[str] = None
+    # trinity-enterprise#1623: whether the person who created it can still open
+    # the agent. Only beside `created_by` (the owner tier), for a schedule the
+    # caller did not create; None when it cannot be told or is not shown. A
+    # schedule whose creator cannot does not run.
+    created_by_has_access: Optional[bool] = None
     # Whether THIS caller may take the schedule over (#4281): a person at the
     # agent's owner tier who did not create it, on a schedule whose runs are a
     # shared person's because of its creator. Defaults False, like
     # `can_manage_webhook`.
     can_take_over: bool = False
+    # Whether THIS caller's Run now would have more access than the schedule's
+    # own runs (a person at the owner tier, on a schedule another person's
+    # access rates): the page then shows a review first, and the run carries
+    # the caller's access only with the reviewed `updated_at`
+    # (`ScheduleTriggerRequest`). True when it could not be computed.
+    run_now_lifts: bool = False
+    # #4902: whether this schedule will fire, and when it will not, why. Never
+    # true for a schedule held by a fixed, readable reason (the #4910 ruling);
+    # None = not computed (a read failed), never a guess. `next_run_at` is null
+    # whenever `will_fire` is not true (services/schedule_fire_state.py).
+    will_fire: Optional[bool] = Field(
+        default=None,
+        description=(
+            "Whether this schedule will fire. False when a fixed, readable condition holds it "
+            "(see held_by); null when that could not be worked out. "
+            "Conditions decided at each fire are not predicted: the companion readiness gate, "
+            "the agent's own pre-check, capacity, and the run itself failing."
+        ),
+    )
+    held_by: Optional[Literal["schedule_disabled", "autonomy_off", "sync_frozen",
+                              "workspace_unreachable", "agent_stopped"]] = Field(
+        default=None,
+        description="What holds the schedule, in the order a cron fire meets it; null when nothing does.",
+    )
+    will_fire_reason: Optional[str] = Field(
+        default=None, description="A plain sentence with the next step, when will_fire is not true.")
 
     class Config:
         from_attributes = True
@@ -4919,6 +5101,18 @@ class ScheduleTakeOverRequest(BaseModel):
     reviewed: ScheduleReviewed
     delivery: Optional[Literal["clear", "keep"]] = None
     keep_delivery_to: Optional[str] = None
+
+
+class ScheduleTriggerRequest(BaseModel):
+    """`POST /api/agents/{name}/schedules/{id}/trigger` (Run now). The body is
+    optional.
+
+    `expected_updated_at` is the `updated_at` of the schedule read the person
+    reviewed, compared as an instant by the scheduler. A run that would have
+    more access than the schedule's own runs carries the caller's access only
+    with it; without it the run is the schedule's own. A version that no longer
+    matches starts nothing (409 `schedule_changed_since_review`)."""
+    expected_updated_at: Optional[datetime] = None
 
 
 class ExecutionSummary(BaseModel):
@@ -4964,10 +5158,14 @@ class ExecutionSummary(BaseModel):
     # is that person. Booleans only — the email stays on the server.
     gate_self_approved: bool = False
     gate_self_approved_by_viewer: bool = False
+    # #4891: the short reason of a failed run — its error's first line, at
+    # most 200 characters — so a list of failures reads without one
+    # get_execution_result per row. The full text stays on /executions/{id}.
+    error: Optional[str] = None
 
     # EXCLUDED (large fields - fetch via /executions/{id}):
     # - response: Optional[str]      # Full response text
-    # - error: Optional[str]         # Full error text
+    # - error (full text): only its first line is on the row, above
     # - tool_calls: Optional[str]    # JSON array of tool calls
     # - execution_log: Optional[str] # Full Claude Code transcript
 
@@ -5086,6 +5284,25 @@ class SessionMessageRequest(BaseModel):
 class ApiKeyUpdate(BaseModel):
     """Request body for updating an API key."""
     api_key: str
+
+
+class DefaultAgentRuntimeUpdate(BaseModel):
+    """Request body for the instance default runtime (trinity-enterprise#1383)."""
+    runtime: str = Field(max_length=64)
+
+
+class OpenCodeDefaultModelUpdate(BaseModel):
+    """Request body for the OpenCode default model; empty clears it."""
+    model: str = Field(default="", max_length=200)
+
+
+class ModelSourceConnect(BaseModel):
+    """Request body for connecting a model source other than Claude
+    (trinity-enterprise#1388). `api_key` is OpenRouter's, `base_url` is local's."""
+    source: Literal["openrouter", "local"]
+    model: str = Field(max_length=200)
+    api_key: str = Field(default="", max_length=500)
+    base_url: str = Field(default="", max_length=500)
 
 
 class ApiKeyTest(BaseModel):
@@ -5434,7 +5651,8 @@ class ChangePasswordRequest(BaseModel):
     current_password: str = Field(..., max_length=1024)
     new_password: str = Field(..., max_length=1024)
     # Also revoke the MCP API keys this person minted (user / ops / ops_write /
-    # portal delegate scopes; never an agent's own key). Opt-in: keys drive integrations.
+    # portal delegate scopes; never an agent's own key) and end their sign-ins from
+    # apps (trinity-enterprise#1752). Opt-in: keys drive integrations.
     revoke_api_keys: bool = False
 
 
@@ -5451,6 +5669,10 @@ class ChangePasswordResponse(BaseModel):
     # (the cutoff does not reach keys — Settings → MCP Keys lists them).
     api_keys_revoked: int = 0
     api_keys_active: int = 0
+    # Sign-ins from apps ended by this change; null when they could not be ended.
+    apps_disconnected: Optional[int] = 0
+    # trinity-enterprise#1753: sign-ins from apps that still work; None when unknown.
+    apps_connected: Optional[int] = 0
 
 
 class UpdateMyEmailRequest(BaseModel):
@@ -5714,6 +5936,11 @@ class SkillsLibrarySourceStatus(BaseModel):
     layout_conflict: bool = False
     last_sync: Optional[str] = None
     last_sync_status: Optional[str] = None
+    # #5017: no commit has been synced for `ref` yet — the source was never
+    # synced (a fresh install's seed), or its checkout is from an earlier
+    # target (a retarget or the bundled-pin follow). `last_sync_status` then
+    # reads `pending` rather than `never` (`failed` is kept, with the flag).
+    sync_pending: bool = False
     commit_sha: Optional[str] = None
     skill_count: int = 0
     # `last_error` is deliberately NOT here (ent#334, found by /cso).

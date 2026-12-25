@@ -85,6 +85,9 @@ _ALLOWED = {
     "trinity:telegram:update:{binding}:{update_id}, 24 h) — claimed once, never waited on, released or renewed; "
     "Telegram delivers in parallel and out of order, so each id is claimed instead of a <= watermark. A lost "
     "claim (Redis down) falls back to the watermark; not a single-flight lock",
+    "adapters/slack_sign_in.py": "per-message sign-in DEDUP claim (trinity-enterprise#1688: "
+    "slack_sign_in_seen:{team}:{channel}:{ts}, 2 h) — claimed once, never waited on, released or renewed; "
+    "Redis down refuses the sign-in, so a lost claim answers nothing twice; not a single-flight lock",
     "services/subscription_auto_switch.py": "once-per-window NOTIFICATION dedupe markers for the SUB-003 walk (#3470: "
     "agent:api_key_route:, agent:pool_exhausted_notice:) — nothing waits on, releases or renews them, and a lost "
     "marker costs one repeated notice, never a correctness failure; not a single-flight lock",
@@ -96,6 +99,10 @@ _ALLOWED = {
     "services/fleet_image_service.py": "fleetimage:leader — leader lease, stable cross-cycle worker id, the "
     "monitoring shape (#4483)",
     "services/canary_service.py": "canary:leader — Lua-CAD leader lease, the 8th shape (#1881)",
+    "services/shared_folder_mount_sweep.py": "sharedfolders:sweep:leader — leader lease over a stable "
+    "per-worker id with the Lua renew/release scripts, FAILS CLOSED (a duplicated rebuild is worse than a "
+    "delay; core-agent.md §9.3 FR-4). NOT adoptable: SingleFlightLock mints a unique token per acquire and "
+    "fails open. Its per-agent claims DO use SingleFlightLock, and proceed only when `held`",
     "services/queue_stall_service.py": "queuestall:leader — the queue-stall monitor's leader lease (#4635), the "
     "canary's Lua renew/release over a stable per-worker id. NOT adoptable: SingleFlightLock mints a unique token "
     "per acquire, so a lease could never recognise — and therefore never renew — its own grant across ticks",

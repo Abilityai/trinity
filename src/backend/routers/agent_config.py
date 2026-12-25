@@ -1,5 +1,6 @@
-# mcp: permissions.ts (get_agent_capability_grants → GET /capability-grants, read-only, ent#991); everything else — the owner configuration surface (autonomy / timeout / resources / capabilities / tool access — trinity-enterprise#341: no tool reads or writes a profile, agent self-selection is a later grant) and the capability-grant PUT — is a grant, not a use; deliberately unexposed (Invariant #8)
+# mcp: permissions.ts (get_agent_capability_grants → GET /capability-grants, read-only, ent#991); schedules.ts (get_agent_autonomy / set_agent_autonomy → GET / PUT /autonomy, #4902 — the PUT stays require_person + owner-or-admin, and the tool is listed to a person's user key only); agents.ts (get_agent_run_limits → GET /guardrails run_limits, set_agent_run_limits → PUT /run-limits, trinity-enterprise#1512 — the PUT keeps the guardrails gate, and the set tool is listed to a person's user key only); everything else — the owner configuration surface (timeout / resources / capabilities / tool access — trinity-enterprise#341: no tool reads or writes a profile, agent self-selection is a later grant) and the capability-grant PUT — is a grant, not a use; deliberately unexposed (Invariant #8)
 """Per-agent configuration endpoints: api-key, autonomy, read-only, tool access, resources, capabilities, capacity, timeout."""
+import asyncio
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -20,6 +21,7 @@ from dependencies import (
     AuthorizedAgentByName,
     assert_agent_access,
     assert_agent_owner,
+    require_interactive,
     require_person,
 )
 from services import settings_service
@@ -742,11 +744,10 @@ async def set_public_channel_model(
 # Guardrails (GUARD-001)
 # ============================================================================
 
-_GUARDRAILS_NUMBER_BOUNDS = {
-    "max_turns_chat": (1, 500),
-    "max_turns_task": (1, 500),
-    "execution_timeout_sec": (60, 7200),
-}
+# trinity-enterprise#1512: one set of bounds for this route, a template's and a
+# manifest's `run_limits:` (utils/run_limits.py).
+from utils.run_limits import BOUNDS as _RUN_LIMIT_BOUNDS
+_GUARDRAILS_NUMBER_BOUNDS = dict(_RUN_LIMIT_BOUNDS)
 _GUARDRAILS_LIST_FIELDS = ("extra_bash_deny", "extra_path_deny", "disallowed_tools")
 # Same contract as the tool-access Custom editor (tool_access_profiles.MAX_*,
 # trinity-enterprise#341; a parity test holds them equal).
@@ -766,6 +767,11 @@ def _validate_guardrails_payload(body: dict) -> dict:
         return {}
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail="Body must be a JSON object")
+    # trinity-enterprise#1637: the allowed commands have their own writer, with
+    # its own rules. A body that names them here is refused, not ignored, so a
+    # caller is never left believing it changed them.
+    if "allowed_commands" in body:
+        raise HTTPException(status_code=400, detail="allowed_commands cannot be changed through this route")
 
     cleaned: dict = {}
     for field, (lo, hi) in _GUARDRAILS_NUMBER_BOUNDS.items():
@@ -799,11 +805,20 @@ def _validate_guardrails_payload(body: dict) -> dict:
         cleaned[field] = value
 
     # ent#926: may channel and public-link visitors' turns use the shell (and run
-    # on Gemini/Codex)? Read live per turn by turn_tier_service; absent = on.
+    # on Gemini/Codex)? Read live per turn by turn_tier_service; absent = off
+    # (abilityai/trinity-enterprise#1624), so a save that leaves it out turns it off.
     if "visitor_shell" in body:
         if not isinstance(body["visitor_shell"], bool):
             raise HTTPException(status_code=400, detail="visitor_shell must be true or false")
         cleaned["visitor_shell"] = body["visitor_shell"]
+
+    # trinity-enterprise#1318: does the agent work in full (commands, its own
+    # tools, a Gemini/Codex turn) for a person seated on it? Read live per turn
+    # by turn_tier_service; absent = on.
+    if "primary_reach" in body:
+        if not isinstance(body["primary_reach"], bool):
+            raise HTTPException(status_code=400, detail="primary_reach must be true or false")
+        cleaned["primary_reach"] = body["primary_reach"]
 
     return cleaned
 
@@ -824,10 +839,32 @@ async def get_agent_guardrails(
     # trinity-enterprise#341: the profile id only — Custom's remembered list is
     # owner-tier (GET /tool-access); this read is access-tier.
     from services.tool_access_profiles import public_guardrails_view
+    from utils import run_limits
+    stored = db.get_guardrails_config(agent_name)
+    labels = (getattr(container, "attrs", None) or {}).get("Config", {}).get("Labels") or {}
     return {
         "agent_name": agent_name,
-        "guardrails": public_guardrails_view(db.get_guardrails_config(agent_name)),
+        "guardrails": public_guardrails_view(stored),
+        # trinity-enterprise#1512: value + source per limit, and whether this
+        # agent's runtime enforces the turn limits at all.
+        "run_limits": run_limits.view(stored, labels.get("trinity.agent-runtime")),
     }
+
+
+def _require_session_to_change_seat_reach(stored, cleaned: dict, current_user: User) -> None:
+    """Changing `primary_reach` takes a signed-in session (trinity-enterprise#1318):
+    never a key, a person's own user key included, which can sit in an agent's
+    environment where a turn with the shell reads it. A save that leaves the
+    key out, or echoes what is stored, changes nothing and is not asked.
+
+    `stored` is the row this save replaces, handed over by
+    `apply_guardrails_put`, whose write is a compare-and-set on that row: there
+    is no second read for a key to slip a save past."""
+    if "primary_reach" not in cleaned:
+        return
+    stored = stored if isinstance(stored, dict) else {}
+    if cleaned["primary_reach"] is not stored.get("primary_reach", True):
+        require_interactive(current_user)
 
 
 @router.put("/{agent_name}/guardrails")
@@ -838,7 +875,9 @@ async def set_agent_guardrails(
 ):
     """Set per-agent guardrails overrides. Owner-only. Requires container
     recreation to take effect (the runtime config file is written during
-    startup). An empty object clears all overrides."""
+    startup). An empty object clears the overrides, except a stored
+    `primary_reach`: a body that leaves it out keeps it
+    (trinity-enterprise#1318)."""
     assert_agent_owner(current_user, agent_name, detail="Only agent owners can change guardrails settings")
 
     container = get_agent_container(agent_name)
@@ -849,12 +888,83 @@ async def set_agent_guardrails(
     # trinity-enterprise#341: the stored tool-access profile is kept (never
     # taken from the body), and once one is stored the tool list belongs to it.
     from services.agent_service.tool_access import apply_guardrails_put
-    stored = apply_guardrails_put(agent_name, cleaned)
+    stored = apply_guardrails_put(
+        agent_name, cleaned,
+        before_write=lambda row: _require_session_to_change_seat_reach(row, cleaned, current_user))
+
+    # trinity-enterprise#1623: the switch decides how every seated creator's
+    # schedules run, so their alerts are decided again now that it committed:
+    # raised the moment it goes off, ended when it is back on. Off the loop;
+    # never raises.
+    if "primary_reach" in cleaned:
+        from services import schedule_tier_alerts
+        await asyncio.to_thread(schedule_tier_alerts.sync_agent, agent_name)
 
     return {
         "message": "Guardrails updated (restart agent to apply)",
         "agent_name": agent_name,
-        "guardrails": stored,
+        "guardrails": {k: v for k, v in stored.items() if k != "allowed_commands"},
+    }
+
+
+@router.put("/{agent_name}/run-limits")
+async def set_agent_run_limits(
+    agent_name: str,
+    body: dict,
+    request: Request,
+    current_user: User = Depends(require_person_or_capability("agents.manage", self_person_only=True)),
+):
+    """Set an agent's run limits alone (trinity-enterprise#1512): turns for a
+    task, turns for a chat, time limit. Unlike PUT /guardrails, every other
+    guardrail is kept. A turn limit below the platform default is raised to it
+    and the answer says so (`raised`, operator ruling 2026-12-05). Same gate as
+    PUT /guardrails; applies on the agent's next restart."""
+    assert_agent_owner(current_user, agent_name, detail="Only agent owners can change run limits")
+
+    container = await asyncio.to_thread(get_agent_container, agent_name)
+    if not container:
+        raise HTTPException(status_code=404, detail="Agent not found")
+
+    from utils import run_limits
+    from services.agent_service.tool_access import apply_run_limits_put
+    try:
+        limits = run_limits.parse_set(body, f"Agent '{agent_name}'")
+    except run_limits.RunLimitsError as e:
+        raise HTTPException(status_code=422, detail={"code": e.code, "message": e.message})
+    raised = run_limits.raised(limits)
+    applied = run_limits.floored(limits)
+    before = await asyncio.to_thread(db.get_guardrails_config, agent_name)
+    before = before if isinstance(before, dict) else {}
+    stored = apply_run_limits_put(agent_name, applied)
+    # The route a granted agent key and the assistant also reach: say who
+    # changed which limit, from what (trinity-enterprise#1512).
+    await platform_audit_service.log(
+        event_type=AuditEventType.CONFIGURATION,
+        event_action="run_limits",
+        source="api",
+        actor_user=current_user,
+        actor_ip=request.client.host if request.client else None,
+        target_type="agent",
+        target_id=agent_name,
+        endpoint=request.scope["path"],
+        request_id=getattr(request.state, "request_id", None),
+        details={
+            "set": applied,
+            "previous": {f: before.get(f) for f in applied},
+            "raised": raised,
+        },
+    )
+    labels = (getattr(container, "attrs", None) or {}).get("Config", {}).get("Labels") or {}
+    message = "Run limits updated. They apply when the agent next restarts."
+    if raised:
+        message += (f" A turn limit cannot be set below the platform default here, so it was "
+                    f"raised: {run_limits.raised_listing(raised)}.")
+    return {
+        "message": message,
+        "agent_name": agent_name,
+        "restart_required": True,
+        "raised": raised,
+        "run_limits": run_limits.view(stored, labels.get("trinity.agent-runtime")),
     }
 
 

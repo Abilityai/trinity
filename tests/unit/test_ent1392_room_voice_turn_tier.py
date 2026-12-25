@@ -128,28 +128,28 @@ class TestWhoARoomTurnNames:
     def test_a_signed_in_person_is_named_by_user_id(self):
         from shared_sessions import service
 
-        assert service._turn_person(_user(MATE_ID), MATE_EMAIL) == (MATE_ID, MATE_EMAIL)
+        assert service._turn_person(_user(MATE_ID), MATE_EMAIL, AGENT) == (MATE_ID, MATE_EMAIL)
 
     def test_an_account_with_no_email_is_still_named(self):
         """The `ADMIN_PASSWORD` admin has no email; the id is the record."""
         from shared_sessions import service
 
         admin = SimpleNamespace(id=ADMIN_ID, username="admin", role="admin", email=None)
-        assert service._turn_person(admin, None) == (ADMIN_ID, None)
+        assert service._turn_person(admin, None, AGENT) == (ADMIN_ID, None)
 
     def test_a_workspace_participant_is_named_by_verified_email_only(self):
         from shared_sessions import service
 
         principal = SimpleNamespace(email="client@example.org", is_platform=False, is_portal=True)
-        assert service._turn_person(principal, "client@example.org") == (None, "client@example.org")
+        assert service._turn_person(principal, "client@example.org", AGENT) == (None, "client@example.org")
 
     def test_the_engine_s_waker_names_only_a_seated_answerer(self):
         from shared_sessions import service
 
         seated = service.Waker(kind="ask", identity=AGENT, email=OWNER_EMAIL)
         nobody = service.Waker(kind="ask", identity=AGENT)
-        assert service._turn_person(seated, OWNER_EMAIL) == (None, OWNER_EMAIL)
-        assert service._turn_person(nobody, None) == (None, None)
+        assert service._turn_person(seated, OWNER_EMAIL, AGENT) == (None, OWNER_EMAIL)
+        assert service._turn_person(nobody, None, AGENT) == (None, None)
 
     def test_an_agent_s_own_key_names_the_person_of_its_turn_not_its_owner(self, monkeypatch):
         """An agent key resolves to the agent's OWNER. A post it makes while
@@ -160,7 +160,7 @@ class TestWhoARoomTurnNames:
         world = World(executions={"run-1": _room_row(user_id=MATE_ID)})
         monkeypatch.setattr(database, "db", world)
         key = _user(OWNER_ID, agent_name=AGENT, mcp_scope="agent", _acting_execution_id="run-1")
-        assert service._turn_person(key, OWNER_EMAIL) == (MATE_ID, MATE_EMAIL)
+        assert service._turn_person(key, OWNER_EMAIL, AGENT) == (MATE_ID, MATE_EMAIL)
 
     def test_an_agent_s_key_in_a_turn_that_names_nobody_names_nobody(self, monkeypatch):
         import database
@@ -169,7 +169,7 @@ class TestWhoARoomTurnNames:
         world = World(executions={"run-1": _room_row()})
         monkeypatch.setattr(database, "db", world)
         key = _user(OWNER_ID, agent_name=AGENT, mcp_scope="agent", _acting_execution_id="run-1")
-        assert service._turn_person(key, OWNER_EMAIL) == (None, None)
+        assert service._turn_person(key, OWNER_EMAIL, AGENT) == (None, None)
 
     def test_a_failed_lookup_names_nobody(self, monkeypatch):
         import database
@@ -179,7 +179,7 @@ class TestWhoARoomTurnNames:
                       fail_after={"get_execution": 0})
         monkeypatch.setattr(database, "db", world)
         key = _user(OWNER_ID, agent_name=AGENT, mcp_scope="agent", _acting_execution_id="run-1")
-        assert service._turn_person(key, OWNER_EMAIL) == (None, None)
+        assert service._turn_person(key, OWNER_EMAIL, AGENT) == (None, None)
 
 
 # ---------------------------------------------------------------------------
@@ -507,7 +507,8 @@ class TestACallCarriesThePersonOfTheTurnThatPlacedIt:
         assert (captured["turn_user_id"], captured["turn_user_email"]) == (OWNER_ID, OWNER_EMAIL)
 
     def test_an_agent_key_in_a_visitors_turn_places_the_call_for_nobody(self, monkeypatch):
-        """No higher than the turn that placed it: a visitor's turn is a visitor's call."""
+        """No higher than the turn that placed it: a visitor's turn places the call
+        for nobody, and a call's row that names nobody is a shared person's."""
         visitor = _turn_row(email="typed@example.com", trigger="public")
         world = World(executions={"run-1": visitor})
         assert tts.acting_turn(world, _agent_key())[:2] == ("share", "visitor")
@@ -516,12 +517,11 @@ class TestACallCarriesThePersonOfTheTurnThatPlacedIt:
 
         assert (captured["turn_user_id"], captured["turn_user_email"]) == (None, None)
         row = _call_tool_row(monkeypatch, captured)
-        assert tts.turn_actor(world, AGENT, execution=row)[:2] == ("share", "visitor")
+        assert tts.turn_actor(world, AGENT, execution=row)[:2] == ("share", "person")
 
     def test_a_turn_for_a_person_with_no_account_cannot_place_a_call(self, monkeypatch):
-        """Such a turn has no shell, and nothing a call's row can carry says
-        "a person with no account": with no user id it would read as a visitor,
-        whom `visitor_shell` gives the shell. So the call is refused."""
+        """Such a turn has no shell, and nothing a call's row can carry names
+        a person with no account, so the call is refused."""
         from fastapi import HTTPException
 
         nameless = _turn_row(email="nobody@example.com", trigger="room", channel="room")

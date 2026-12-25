@@ -326,6 +326,11 @@ class ScheduleExecution(BaseModel):
     # ent#1225 — the platform-recorded turn this row continues (a wake, an ask
     # resume or ending, a gate notice; a delegated callee's caller turn).
     continues_execution_id: Optional[str] = None
+    # #1512 — JSON record of a script playbook run; None = a model run.
+    script_run: Optional[str] = None
+    # abilityai/trinity-enterprise#1625 — the account a channel DM, a public-link session or a keyless
+    # MCP caller verified and matched at dispatch (the turn is rated as it).
+    source_matched_user_id: Optional[int] = None
 
 
 # =========================================================================
@@ -350,6 +355,9 @@ class AgentGitConfig(BaseModel):
     auto_sync_enabled: bool = False
     freeze_schedules_if_sync_failing: bool = False
     pull_sync_enabled: bool = False  # trinity-enterprise#703: the container's pull cycle
+    # trinity-enterprise#1279: created on the repo-token provider's credential, so
+    # this agent never held the platform PAT and a rebuild must not give it one.
+    via_token_provider: bool = False
 
 
 class GitSyncResult(BaseModel):
@@ -389,7 +397,7 @@ class ChatSession(BaseModel):
     total_cost: float = 0.0
     total_context_used: int = 0
     total_context_max: int = 200000  # #1521: == model_context.DEFAULT_CONTEXT_WINDOW (safe floor). Leaf model — not imported to avoid a services↔db_models cycle; only the no-metadata default.
-    status: str = "active"  # "active" or "closed"
+    status: str = "active"  # "active", "closed", or "connector" (a connector key's record, #5227)
     subscription_id: Optional[str] = None  # SUB-004: subscription active when session started
 
 
@@ -527,8 +535,9 @@ class SharedFolderMount(BaseModel):
     """A mounted shared folder from another agent."""
     source_agent: str  # The agent exposing the folder
     mount_path: str    # Where it's mounted in the consuming agent
-    access_mode: str = "rw"  # "rw" or "ro"
-    currently_mounted: bool = False
+    access_mode: str = "rw"  # "rw" or "ro": the mode the folder is given (§9.3 FR-1)
+    currently_mounted: bool = False  # mounted in the running container, in any mode
+    mode_differs: bool = False  # mounted with the other mode until the next start
 
 
 class SharedFolderInfo(BaseModel):
@@ -1080,7 +1089,7 @@ class SubscriptionWithAgents(SubscriptionCredential):
 class AgentAuthStatus(BaseModel):
     """Auth status for an agent."""
     agent_name: str
-    auth_mode: str  # "subscription", "api_key", "not_configured"
+    auth_mode: str  # "subscription", "managed", "api_key", "not_configured"
     subscription_name: Optional[str] = None
     subscription_id: Optional[str] = None
     has_api_key: bool = False
@@ -1165,6 +1174,9 @@ class AgentHealthStatus(str, Enum):
     UNHEALTHY = "unhealthy"
     CRITICAL = "critical"
     UNKNOWN = "unknown"
+    # #4891: the container was stopped on purpose (exited under a restart
+    # policy that would have brought a crash back). Not an incident.
+    STOPPED = "stopped"
 
 
 class HealthCheckType(str, Enum):
@@ -1182,6 +1194,14 @@ class DockerHealthCheck(BaseModel):
     exit_code: Optional[int] = None
     restart_count: int = 0
     oom_killed: bool = False
+    # #4891: HostConfig.RestartPolicy.Name — tells a deliberate stop from a crash.
+    restart_policy: Optional[str] = None
+    # #4891: State.Error — set when Docker could not start the container (a
+    # failed restart, a `created` container whose start failed). Never a stop.
+    state_error: Optional[str] = None
+    # #4891: a start/restart/recreate is in progress (agent_run_state marker),
+    # so a non-running container is on its way back, not stopped.
+    starting: bool = False
     cpu_percent: Optional[float] = None
     memory_percent: Optional[float] = None
     memory_mb: Optional[float] = None
@@ -1212,6 +1232,10 @@ class BusinessHealthCheck(BaseModel):
     # #1439: identity-clone status from /health ("ok"|"failed"). None when the
     # agent image predates #1439 (older images omit the key) — treated as healthy.
     clone_status: Optional[str] = None
+    # trinity-enterprise#1387: OpenCode's container-start check from /health
+    # ("ok"|"checking"|"not_run"|"stalled"|"failed"|"refused"). None on other
+    # runtimes and older images, treated as healthy.
+    runtime_start_check: Optional[str] = None
     # #1020: richer /health signal. None when the agent image predates #1020
     # (older agents omit these keys). `consecutive_failures` is the signal the
     # dispatch circuit breaker (#526) consumes; `last_task_at` powers liveness.
@@ -1307,6 +1331,7 @@ class FleetHealthSummary(BaseModel):
     unhealthy: int = 0
     critical: int = 0
     unknown: int = 0
+    stopped: int = 0  # #4891
 
 
 class FleetHealthStatus(BaseModel):
@@ -1596,6 +1621,11 @@ class NeverminedPaymentResult(BaseModel):
     #: (`NeverminedPaymentResult(**snapshot)`), and deliberately NOT part of
     #: `_settle_snapshot` — it is about one attempt, not about the receipt.
     retryable: bool = False
+    #: What a settle attempt left behind (#1408): settled / failed / not_charged
+    #: / unknown / token_spent (`services/settle_outcome.py`). None on a verify
+    #: result and on a snapshot stored before #1408, where `outcome_of` derives
+    #: it from `success`.
+    outcome: Optional[str] = None
 
 
 class NeverminedPaymentLog(BaseModel):
@@ -1603,7 +1633,7 @@ class NeverminedPaymentLog(BaseModel):
     id: str
     agent_name: str
     execution_id: Optional[str] = None
-    action: str  # verify, settle, settle_failed, reject
+    action: str  # verify, settle, settle_failed, settle_unknown, reject
     subscriber_address: Optional[str] = None
     credits_amount: Optional[int] = None
     tx_hash: Optional[str] = None

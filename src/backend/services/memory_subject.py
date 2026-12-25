@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 from services import schedule_seat_memory
 
@@ -49,8 +49,13 @@ AGENT_SCOPE_TRIGGERS = frozenset({
 # Named here so a reader can tell "reviewed" from "forgotten": voice/voip turns
 # carry no durable identity we trust for memory, paid turns are anonymous
 # x402 calls, rooms and sessions are multi-party, skill_gate/validation runs are
-# the platform judging the agent, not the agent serving anyone.
-NEVER_TRIGGERS = frozenset({"voice", "voip", "paid", "room", "session", "skill_gate", "validation"})
+# the platform judging the agent, not the agent serving anyone. An
+# `approved_action` run (trinity-enterprise#1437) carries words another person
+# shaped, recorded as the approver's turn: it must not write the owner's memory.
+# A `skill_run` (abilityai/trinity-enterprise#1766) runs one calling agent's
+# input on a runner every permitted caller shares, for nobody the row names.
+NEVER_TRIGGERS = frozenset({"voice", "voip", "paid", "room", "session", "skill_gate", "validation",
+                            "approved_action", "skill_run"})
 
 # No dot inside the runs either side of a domain separator: that overlap made the
 # match quadratic on a long dotted domain (CodeQL py/polynomial-redos). The shape and
@@ -131,6 +136,69 @@ def _norm(value: Optional[str]) -> str:
     return (value or "").strip().lower()
 
 
+class SharedMemoryTurn(NamedTuple):
+    allowed: bool              # may this turn use the agent's shared memory?
+    person: Optional[int]      # when not: the account the turn is rated as, if any
+
+
+# The fires of standing work the agent's key set up. Setting one up is refused
+# to the key while any turn that may not set up standing work runs on the
+# agent (the standing-work fence), so each fire is the owner's own work.
+_FIRES_OF_STANDING_WORK = frozenset({"reminder", "loop"})
+
+
+def _started_by_a_key_beside_a_shell_turn(db, execution) -> bool:
+    """A row an agent's key started directly (a self-task, a fan-out, a call
+    into another agent) while a turn that runs shell commands but may not set
+    up standing work is running on that key's agent: a seated person's turn,
+    or a visitor's with the owner's `visitor_shell` switch on
+    (`turn_tier_service.running_shell_turn_restricts_standing_work`). The key
+    resolves to the agent's owner, so while such a turn runs, a row the key
+    starts is not taken as the owner's own work. A turn without the shell
+    (a shared person's, or a visitor's with the switch off) changes nothing.
+    Decided over the row's whole run (from its `started_at`): such a turn that
+    ran at any moment since the row started counts, though it has ended since,
+    so recall at the start and capture at the end agree."""
+    from services import turn_tier_service
+    get = execution.get if isinstance(execution, dict) else (lambda k: getattr(execution, k, None))
+    key_id = get("source_mcp_key_id")
+    if not key_id or _norm(get("triggered_by")) in _FIRES_OF_STANDING_WORK:
+        return False
+    key_agent = db.get_agent_name_for_agent_key(key_id)
+    if not key_agent:
+        return False
+    return turn_tier_service.running_shell_turn_restricts_standing_work(db, key_agent, since=get("started_at"))
+
+
+def shared_memory_turn(execution: Any) -> SharedMemoryTurn:
+    """Whether a turn may use the agent's shared memory: retrieval memory's
+    agent scope, read or written, and Claude Code's auto-memory directory.
+
+    The ONE line every component that holds memory for the agent asks. Only a
+    turn that may set up standing work (`turn_tier_service.turn_actor`, then
+    not `restricts_standing_work`: owner tier and not a seat) uses it, and not
+    a row rated as the owner's own that the agent's key started directly
+    beside a turn that holds the shell but may not set up standing work
+    (`_started_by_a_key_beside_a_shell_turn`). Fail closed:
+    an unknown turn or a rating that raises is no."""
+    from services import turn_tier_service
+    try:
+        from database import db
+        agent_name = execution.get("agent_name") if isinstance(execution, dict) \
+            else getattr(execution, "agent_name", None)
+        tier, kind, person = turn_tier_service.turn_actor(db, agent_name or "", execution=execution)
+        if turn_tier_service.restricts_standing_work(db, agent_name, tier, kind):
+            return SharedMemoryTurn(False, person)
+        # Only a row rated as the owner's own (no person behind it) is the
+        # shape a key request that names no turn produces; a row that carries
+        # a person (delegated, member) was rated as that person's.
+        if kind is None and _started_by_a_key_beside_a_shell_turn(db, execution):
+            return SharedMemoryTurn(False, None)
+        return SharedMemoryTurn(True, None)
+    except Exception:  # noqa: BLE001 - fail closed: an unrated turn uses no shared memory
+        return SharedMemoryTurn(False, None)
+
+
 def keeps_shared_auto_memory(
     execution: Any, owner_email: Optional[str], owner_id: Optional[int] = None,
 ) -> bool:
@@ -146,16 +214,29 @@ def keeps_shared_auto_memory(
     2. A channel turn: on only for the owner's one-to-one; groups are off.
     3. Multi-party / anonymous triggers (voice, voip, paid, room, ...): off.
     4. A schedule's own fire (cron, Run now, webhook, retry) is the schedule's
-       run, whoever pressed the button: on.
+       run: on (then the line below, which rates the row itself).
     5. A person who drove the turn (``source_user_id``, else
        ``source_user_email``) keeps it only when they ARE the owner, compared
        by user id when both are known — a non-owner admin or a shared user's
        ``/task`` / MCP turn is someone else, even under a headless trigger.
     6. Nobody on the row: on for a known headless trigger, off otherwise.
 
+    And in every case only for a turn that may use the agent's shared memory
+    (`shared_memory_turn`, the line retrieval memory's agent scope follows):
+    the row is rated as itself, so a cron run is its schedule creator's, a Run
+    now is the presser's (a shared person's Run now of the owner's schedule is
+    off, the owner's Run now of any schedule is on), and the owner's
+    one-to-one channel turn counts only when its door matched the owner.
+
     Fail-closed everywhere else: a wrong "off" costs one turn the agent's own
     notes, a wrong "on" is the cross-user leak.
     """
+    return (_serves_the_owner_or_nobody(execution, owner_email, owner_id)
+            and shared_memory_turn(execution).allowed)
+
+
+def _serves_the_owner_or_nobody(execution: Any, owner_email: Optional[str], owner_id: Optional[int]) -> bool:
+    """Rules 1-6 of `keeps_shared_auto_memory`, before the rating line."""
     if isinstance(execution, dict):
         from types import SimpleNamespace
 

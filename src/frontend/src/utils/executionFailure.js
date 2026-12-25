@@ -50,7 +50,31 @@
 export function failureCodeFromSummary(errorSummary) {
   if (typeof errorSummary !== 'string') return null
   const m = /^\[([a-z][a-z_]{0,31})\]\s*/.exec(errorSummary)
-  return m ? m[1] : null
+  if (!m || OWNER_SENTENCE_CODES.has(m[1])) return null
+  return m[1]
+}
+
+/**
+ * Codes whose text after the marker is a sentence written for the owner, not
+ * an operator's diagnostic (trinity-enterprise#1865). A managed model source's
+ * refusal says why, when it comes back and what to do now; a raw code chip in
+ * front of it (`MODEL_SOU…`) adds nothing a person can use. Closed list: every
+ * other code keeps its chip.
+ */
+const OWNER_SENTENCE_CODES = new Set(['model_source_refused'])
+
+/**
+ * A failed execution's error as a person should read it: the owner's sentence
+ * without its marker for the codes above, every other error unchanged.
+ *
+ * @param {string|null|undefined} error
+ * @returns {string} '' when there is nothing to show
+ */
+export function failureTextForPerson(error) {
+  if (typeof error !== 'string') return ''
+  const m = /^\[([a-z][a-z_]{0,31})\]\s*/.exec(error)
+  if (m && OWNER_SENTENCE_CODES.has(m[1])) return error.slice(m[0].length).trim()
+  return error
 }
 
 /**

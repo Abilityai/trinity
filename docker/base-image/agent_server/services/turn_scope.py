@@ -5,10 +5,13 @@ On Claude Code the turn-tier hook (`/opt/trinity/hooks/turn-tier-guard.py`)
 holds a turn for a person the agent is merely shared with to the paths the
 Files API allows them, and gives it no shell. Gemini CLI and Codex run no Claude
 Code hooks, and their own sandboxes need user namespaces the container does not
-grant (see `codex_runtime._resolve_sandbox_mode`). So on those runtimes such a
-turn is refused before the CLI starts, with a reason that names what to do. A
-channel or public-link visitor's turn runs while the owner leaves the
-`visitor_shell` guardrail on (the default); the platform's `shell` answer says.
+grant (see `codex_runtime._resolve_sandbox_mode`). OpenCode runs no Claude Code
+hooks either, and its per-turn tool policy is the agent's read-only mode and
+guardrails, not a fence for one person (trinity-enterprise#1384). So on those
+runtimes such a turn is refused before the CLI starts, with a reason that names
+what to do. A channel or public-link visitor's turn runs while the owner leaves
+the `visitor_shell` guardrail on (the default); the platform's `shell` answer
+says.
 
 This is the one place every turn passes on its way to a non-Claude runtime: the
 backend's push to /api/task, the sync /api/chat, and a turn the pull worker
@@ -25,6 +28,7 @@ instead of a shared person, keyed on `cause`, never on `kind`. Switching the
 runtime would not help that run, so the text does not suggest it. An answer
 with no `cause` gets the text it always got.
 """
+import asyncio
 import logging
 import os
 import re
@@ -51,6 +55,15 @@ REFUSED_VISITOR = (
     "This conversation comes from a channel or a public link, and the agent's owner has "
     "not allowed those to run on {runtime}. The owner can allow it in the agent's "
     "Guardrails settings."
+)
+# trinity-enterprise#1318: a person seated on the agent, held back by the
+# owner's switch (`reason` on a share answer). The hook's copy says the same
+# (`hooks/turn-tier-guard.py`); the words name no seat kind.
+SEAT_REACH_OFF = "seat_reach_off"
+REFUSED_SEAT_REACH_OFF = (
+    "This turn is for a person seated on this agent, and the agent's owner has turned off "
+    "the agent working in full for them here, so it does not run on {runtime}. The owner can "
+    "turn it back on in the agent's Guardrails settings."
 )
 # The class the backend and the pull sink read off the refusal (ent#926).
 ERROR_CODE = "turn_refused"
@@ -154,34 +167,72 @@ def schedule_refusal(runtime: str, detail: dict) -> str:
                                    remedy=SCHEDULE_REMEDIES.get(detail["remedy"], SCHEDULE_REMEDY_GENERIC))
 
 
-async def fetch_turn(agent: str, run: str):
-    """(tier, may_run, kind, schedule) for this turn; may_run is False unless the
-    platform says True; kind is `person` or `visitor` for a share turn, else
-    None; schedule is `schedule_detail` for a share turn, else None."""
+async def _ask(agent: str, run: str):
+    """(tier, answer): owner or share with the platform's answer, or unknown or
+    unreachable with an empty one."""
     key = os.getenv("TRINITY_MCP_API_KEY")
     if not key or not agent:
-        return "unreachable", False, None, None
+        return "unreachable", {}
     base = (os.getenv("TRINITY_BACKEND_URL") or DEFAULT_BACKEND_URL).rstrip("/")
     url = base + TURN_TIER_PATH.format(agent=quote(agent, safe=""), run=quote(run, safe=""))
     try:
         async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as client:
             response = await client.get(url, headers={"Authorization": f"Bearer {key}"})
-    except httpx.HTTPError:
-        return "unreachable", False, None, None
+    except Exception as exc:
+        # Any failure to ask is no answer, as in the hook's request loop (`ask_turn`): httpx also
+        # raises outside `httpx.HTTPError` (`InvalidURL` for a backend URL that does
+        # not parse, an encoding error for a key that cannot go in a header, an
+        # httpcore error it failed to map), and an escape would reach the caller as
+        # a bare 500 instead of the typed 502 (#4396). Cancellation still propagates.
+        # The class only: the message can carry the URL or a piece of the key.
+        logger.warning(f"event=turn_scope_unreachable error={type(exc).__name__}")
+        return "unreachable", {}
     if response.status_code == 404:
-        return "unknown", False, None, None
+        return "unknown", {}
     if response.status_code != 200:
-        return "unreachable", False, None, None
+        return "unreachable", {}
     try:
         answer = response.json()
         tier = answer.get("tier")
     except (ValueError, AttributeError):
-        return "unreachable", False, None, None
+        return "unreachable", {}
     if tier not in ("owner", "share"):
-        return "unreachable", False, None, None
+        return "unreachable", {}
+    return tier, answer
+
+
+async def fetch_turn(agent: str, run: str):
+    """(tier, may_run, kind, schedule) for this turn; may_run is False unless the
+    platform says True; kind is `person` or `visitor` for a share turn, or
+    `seat_reach_off` for a seated person the owner's switch holds back, else
+    None; schedule is `schedule_detail` for a share turn, else None."""
+    tier, answer = await _ask(agent, run)
+    if tier not in ("owner", "share"):
+        return tier, False, None, None
     kind = answer.get("kind") if answer.get("kind") in ("person", "visitor") else None
+    # Only on a share answer: the reason chooses words, it never widens.
+    if tier == "share" and answer.get("reason") == SEAT_REACH_OFF:
+        kind = SEAT_REACH_OFF
     schedule = schedule_detail(answer) if tier == "share" else None
     return tier, answer.get("shell") is True, kind, schedule
+
+
+async def file_mentions_allowed(execution_id: Optional[str]) -> bool:
+    """Whether Claude Code may open the files this turn's message mentions
+    (abilityai/trinity-enterprise#1916). Only when the platform says True: no
+    execution id, no answer, or an older platform's answer means no, and the turn
+    still runs."""
+    if not execution_id:
+        return False
+    try:
+        # httpx limits each phase on its own; this is the whole wait before the spawn.
+        tier, answer = await asyncio.wait_for(_ask(_agent_name(), execution_id), HTTP_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError:
+        tier, answer = "unreachable", {}
+    allowed = answer.get("mentions") is True
+    if not allowed:
+        logger.info(f"event=file_mentions_off execution_id={execution_id} tier={tier}")
+    return allowed
 
 
 async def require_owner_tier(runtime: str, execution_id: Optional[str]) -> None:
@@ -199,7 +250,8 @@ async def require_owner_tier(runtime: str, execution_id: Optional[str]) -> None:
     if schedule:
         text = schedule_refusal(runtime, schedule)
     else:
-        text = (REFUSED_VISITOR if kind == "visitor" else REFUSED).format(runtime=runtime)
+        text = {"visitor": REFUSED_VISITOR, SEAT_REACH_OFF: REFUSED_SEAT_REACH_OFF}.get(
+            kind, REFUSED).format(runtime=runtime)
     # A typed body: the pull sink reads `error_code` off it (#3012), and the
     # backend answers 403, so no caller retries a refusal that cannot change.
     raise HTTPException(status_code=403, detail={"message": text, "error_code": ERROR_CODE})

@@ -21,7 +21,8 @@ As a Trinity platform admin, I want to monitor the health of all agents in real-
 | **healthy** | All checks passing | 4 (lowest) |
 | **degraded** | Performance issues (high CPU, memory, latency) | 3 |
 | **unhealthy** | Critical failures (network unreachable, runtime down) | 2 |
-| **critical** | Container failures (stopped, OOM killed) | 1 (highest) |
+| **critical** | Container failures (crashed exit, not found, OOM killed) | 1 (highest) |
+| **stopped** | Stopped on purpose (#4891): `exited` under the `unless-stopped`/`always` restart policy, or `created`; issue names `start_agent`. Not an alert-worthy degradation; counted in `summary.stopped` | — |
 | **unknown** | No health check data available | 3 |
 
 ### Three-Layer Health Checks
@@ -48,8 +49,11 @@ Layer 1: Docker          Layer 2: Network          Layer 3: Business
 ```
 Docker > Network > Business
 
-CRITICAL: Container not found / stopped / OOM killed
+STOPPED: exited (not OOM) under a restarting policy, or created — the owner stopped it (#4891)
+CRITICAL: Container not found / exited without a restarting policy / dead / OOM killed
 UNHEALTHY: Network unreachable / /health 5xx response / Runtime not available
+         / identity clone failed (#1439) / OpenCode start check stalled, failed or refused
+         (`runtime_start_check`, trinity-enterprise#1387)
 DEGRADED: High CPU/Memory / High latency / High context usage / Stuck executions
          (credential_status == "missing" no longer triggers DEGRADED — removed in SUB-002)
 HEALTHY: All checks passing
@@ -279,6 +283,7 @@ class MonitoringConfig(BaseModel):
     critical_cooldown: int = 300        # 5 min
     unhealthy_cooldown: int = 600       # 10 min
     degraded_cooldown: int = 1800       # 30 min
+    stuck_execution_threshold: int = 1800  # 30 min; business health counts a longer run as stuck
 ```
 
 ---
@@ -532,7 +537,8 @@ async def check_network_health(agent_name: str, timeout: float = 10.0) -> Networ
 
 **Business Health Check** (lines 185-277):
 ```python
-async def check_business_health(agent_name: str, timeout: float = 10.0) -> BusinessHealthCheck:
+async def check_business_health(agent_name: str, timeout: float = 10.0,
+                                stuck_threshold_s: int = 1800) -> BusinessHealthCheck:
     # Check /health for runtime status
     health_response = await client.get(f"http://agent-{agent_name}:8000/health")
     runtime_available = health_response.json().get("runtime_available", True)
@@ -541,7 +547,9 @@ async def check_business_health(agent_name: str, timeout: float = 10.0) -> Busin
     session_response = await client.get(f"http://agent-{agent_name}:8000/api/chat/session")
     context_percent = (context_used / context_max) * 100
 
-    # Check /api/executions/running for stuck executions
+    # Check /api/executions/running for stuck executions: running longer than
+    # stuck_threshold_s, which perform_health_check passes from
+    # MonitoringConfig.stuck_execution_threshold (default 1800 s)
     exec_response = await client.get(f"http://agent-{agent_name}:8000/api/executions/running")
     stuck_execution_count = count_stuck_executions(executions)
 
@@ -640,7 +648,7 @@ async def _send_degradation_alert(self, ...):
 ```
 
 **Specific Alert Types** (lines 272-410):
-- `alert_container_stopped()` - OOM kill, crash, unexpected stop
+- `alert_container_stopped()` - OOM kill, crash, unexpected stop. Not for an owner's stop (`_is_deliberate_stop`, #5111)
 - `alert_high_restart_count()` - Container restarting frequently
 - `alert_resource_critical()` - High CPU/memory usage
 - ~~`alert_subscription_credentials_missing()`~~ - **Removed** (SUB-002): credential file monitoring no longer needed

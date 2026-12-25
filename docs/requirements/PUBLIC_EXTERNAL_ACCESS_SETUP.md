@@ -39,17 +39,21 @@ Configure these paths in Cloudflare dashboard ingress rules:
 
 | Route | Service | Purpose |
 |-------|---------|---------|
-| `/` | `http://frontend:80` | Frontend SPA root |
-| `/chat/*` | `http://frontend:80` | Public chat UI |
-| `/api/public/*` | `http://backend:8000` | Public API + Slack OAuth callback |
-| `/api/telegram/webhook/*` | `http://backend:8000` | Telegram bot webhooks |
-| `/api/whatsapp/webhook/*` | `http://backend:8000` | Twilio WhatsApp inbound webhooks |
-| `/api/paid/*/chat` | `http://backend:8000` | Nevermined paid chat |
-| `/api/paid/*/info` | `http://backend:8000` | Payment info (public) |
-| `/assets/*` | `http://frontend:80` | Static assets (JS, CSS) |
-| `/favicon.ico`, `/vite.svg` | `http://frontend:80` | Icons |
+| `^/chat/.*` | `http://frontend:80` | Public chat UI |
+| `^/api/public/.*` | `http://backend:8000` | Public API + Slack OAuth callback |
+| `^/api/telegram/webhook/.*` | `http://backend:8000` | Telegram bot webhooks |
+| `^/api/whatsapp/webhook/.*` | `http://backend:8000` | Twilio WhatsApp inbound webhooks |
+| `^/api/paid/[^/]+/chat$` | `http://backend:8000` | Nevermined paid chat |
+| `^/api/paid/[^/]+/info$` | `http://backend:8000` | Payment info (public) |
+| `^/api/files/.*` | `http://backend:8000` | Links to files an agent shared (each link carries its own signature) |
+| `^/assets/.*` | `http://frontend:80` | Static assets (JS, CSS) |
+| `^/icons/.*` | `http://frontend:80` | Page icons |
 
-Everything else is not routed (returns 404 from Cloudflare).
+A route's path is a regular expression, and it matches when the request path contains a match, so every route is anchored: enter it exactly as written. An unanchored `/chat/*`, for example, also matches `/api/agents/{name}/chat`, which the frontend forwards with the rest of `/api/`.
+
+**If you published unanchored routes from an earlier version of this page, replace them with these, and remove the `/` route: it publishes the whole hostname.**
+
+Everything not listed gets `http_status:404`, the tunnel's last rule.
 
 ---
 
@@ -71,15 +75,14 @@ Everything else is not routed (returns 404 from Cloudflare).
 
 ### Step 2: Configure Public Hostname
 
-In the tunnel configuration, add a public hostname:
+In the tunnel configuration, add one public hostname entry for each route in the table above, all with the same hostname:
 
 - **Subdomain**: `public` (or instance-specific, e.g., `prod1`)
 - **Domain**: `your-domain.com`
-- **Service**: `http://frontend:80`
+- **Path**: the route, exactly as written
+- **Service**: the route's service
 
-For backend API paths, add additional routes or use a catch-all with path-based routing in Cloudflare Access.
-
-> **Note**: Cloudflare Tunnel routes the entire hostname to one origin service. To split frontend/backend paths, route to `http://frontend:80` — nginx in the frontend container already proxies `/api/*` to the backend.
+> **Note**: Do not add an entry without a path. It publishes the whole hostname, and nginx in the frontend container forwards `/api/*` to the backend.
 
 ### Step 3: Add DNS Record
 
@@ -125,11 +128,11 @@ docker logs trinity-cloudflared --tail 20
 PUBLIC=https://public.your-domain.com
 
 # Should return 200:
-curl -s -o /dev/null -w "%{http_code}" "$PUBLIC/"
 curl -s -o /dev/null -w "%{http_code}" "$PUBLIC/chat/test-token"
 curl -s -o /dev/null -w "%{http_code}" "$PUBLIC/api/public/link/test"
 
 # Should return 404 (not routed):
+curl -s -o /dev/null -w "%{http_code}" "$PUBLIC/"
 curl -s -o /dev/null -w "%{http_code}" "$PUBLIC/api/agents"
 curl -s -o /dev/null -w "%{http_code}" "$PUBLIC/login"
 ```

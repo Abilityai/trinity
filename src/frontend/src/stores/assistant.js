@@ -19,15 +19,19 @@
  */
 import { defineStore } from 'pinia'
 import api from '../api'
+import { track } from '../utils/productAnalytics'
+import { pressWorkflows } from '../utils/assistantWorkflows'
+import { workflowsLabel } from '../utils/assistantCards'
 import { useOnboardingStore } from './onboarding'
 import { buildContext, buildFleet, describePage } from '../utils/assistantContext'
-import { acceptCards, buildOutcome, CARD_ACTIONS, cardButton, cardLabel, cardNote, CLAUDE_KINDS, claudeCard, claudeReadBack, claudeSwitchFor, credentialLine, outcomeLine, readBackOutcome, runCard, stalledOutcome, switchingWords, switchProgress, builtBeforeReload, USE_CLAUDE_TIMEOUT_MS, useClaude, validBuild, webLink, withBrain } from '../utils/assistantCards'
+import { acceptCards, agentWords, buildOutcome, cardAgents, CARD_ACTIONS, cardButton, cardLabel, cardNote, CLAUDE_KINDS, claudeCard, claudeReadBack, claudeSwitchFor, credentialLine, outcomeLine, readBackOutcome, runCard, stalledOutcome, switchingWords, switchProgress, builtBeforeReload, USE_CLAUDE_TIMEOUT_MS, useClaude, validBuild, webLink, withBrain } from '../utils/assistantCards'
 import { useAgentsStore } from './agents'
 import { useNetworkStore } from './network'
 import { useAuthStore } from './auth'
+import { useEnterpriseStore } from './enterprise'
 import { useFirstRunStore } from './firstRun'
 import { examplesOutOfSight, examplesShownOnRequest, examplesToHide, firstResultSeen, inFirstSession, markFirstResultSeen, resultPath } from '../utils/firstSession'
-import { OFFER_LABEL as PRIVATE_LABEL, OFFER_NOTE as PRIVATE_NOTE, markPrivateOffer, offerable as privateOfferable, privateLine, privateOfferAnswered } from '../utils/privateAccess'
+import { markPrivateOffer, privateLine } from '../utils/privateAccess'
 import { usePrivateAccessStore } from './privateAccess'
 import { BRAIN_SETUP_MESSAGE, brainButton, brainContext, brainLabel, brainLine, brainNote, brainOfferAnswered, chiefWords, markBrainOffer, offerable, readyWords } from '../utils/companyBrain'
 
@@ -35,12 +39,15 @@ export const FEATURE_ID = 'assistant'
 
 const BASE = '/api/enterprise/assistant'
 const STEP_TIMEOUT_MS = 260000
+const WORKFLOWS_FEATURE = 'workflow_runs'   // ent#1756: the same entitlement the workflow pages are gated by
 const BUILD_TIMEOUT_MS = 600000
 const BUILD_POLL_MS = 5000       // ent#1449: a build the reload caught, read back from the instance's agents
 const BUILD_STILL_MS = 60000     // the same few of its agents there for this long: the build is over (none there waits for BUILD_TIMEOUT_MS)
 const MAX_STEPS = 40
 const JOB_POLL_MS = 4000
 const RUN_FIRST_POLL_MS = 1500   // a short run is over before the first slow poll
+// ent#1460: the instance answering "no such run" for this long ends the following (not half an hour of "Starting…").
+const RUN_LOST_MS = 60000
 // A plain yes to a design that is waiting. Nothing longer: "yes but change the name" is a message.
 const SAID_YES = /^(yes|yep|yeah|ok|okay|sure|go|go ahead|do it|build it|build|create it|create them|make it|please do|yes please|yes go ahead|ok build it|yes build it)[.! ]*$/i
 const FOLLOWED = ['job', 'run']    // cards the page follows instead of asking about
@@ -69,6 +76,23 @@ const CLAUDE_STILL_MS = 30000    // nothing restarting and nothing moved on for 
 const SETTLE_DELAYS_MS = [500, 1000, 2000, 4000]
 const reportPending = (status) => status?.bind?.state === 'pending'
 let settleRun = 0   // bumped by stopSettling(): a loop from an earlier run reads nothing more
+// trinity-enterprise#1463: right after setup this instance has the registration on record while
+// Trinity may not have received it yet, and refuses a turn (terms_required). A message refused so
+// is shown waiting and sent again after each of these waits; then the panel says so and keeps it.
+const HELD_RETRY_MS = [2000, 3000, 5000, 8000, 12000]
+const HELD_STUCK = "Trinity hasn't finished setting up this instance yet, so your message wasn't sent. Send it again in a minute."
+// The status says no hand-over is under way (none is due: DO_NOT_TRACK, for one), so a minute changes nothing.
+const HELD_NOT_HANDED = "Trinity doesn't have this instance's registration, so your message wasn't sent. This instance isn't sending it to Trinity, so sending again won't help until it does."
+// What is true once the tries run out, by the last status read: a hand-over under way, one refused, or none.
+const heldStuck = (status) => {
+  const bind = status?.bind
+  if (bind?.state === 'pending') return HELD_STUCK
+  if (typeof bind?.message === 'string' && bind.message.trim()) return bind.message
+  return HELD_NOT_HANDED
+}
+const HELD_STOPPED = "Your message wasn't sent yet. Press Send now to send it."
+let heldTry = 0
+let heldRun = 0
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -77,6 +101,21 @@ const newId = () => `m${nextId++}`
 let statusFlight = null
 
 const detail = (error) => error?.response?.data?.detail
+// trinity-enterprise#1320: the instance has the assistant off and its status says
+// why, in its own words. The page words nothing: an `off` without a message is
+// read as no assistant at all. While it is off nothing is sent, followed or kept.
+const offOf = (state) => {
+  const off = state.absent ? null : state.status?.off
+  return off && typeof off.message === 'string' && off.message.trim() ? off : null
+}
+const turnedOff = (error) => detail(error)?.code === 'do_not_track'
+// The client a follower reads through: a refusal saying the assistant is off is noted on `seen`.
+const noting = (seen) => ({
+  get: (...args) => api.get(...args).catch((error) => {
+    if (turnedOff(error)) seen.off = true
+    throw error
+  }),
+})
 // trinity-enterprise#1406: a turn is known to have reached the assistant only once
 // an answer to it came back. No answer at all (the network dropped before one could)
 // or a proxy that could not reach Trinity means it never arrived and may be sent
@@ -97,11 +136,103 @@ const words = (error, fallback) => {
   return (typeof d === 'string' ? d : d?.message) || fallback
 }
 
+// trinity-enterprise#1463: a first message seconds after setup met the gateway's handshake, was
+// answered in full, and the browser's request got no response at all. Each send now carries a
+// turn id; a send that got no answer is sent again with the same id, and the instance hands over
+// the answer it already gave (not asked again, so not counted again), or says it is still on it.
+const RECOVER_DELAYS_MS = [1000, 2000, 4000, 8000, 15000]
+const RUNNING_POLL_MS = 3000
+const lostOnTheWay = (error) => Boolean(error?.isAxiosError) && !error?.response
+  && !['ECONNABORTED', 'ETIMEDOUT', 'ERR_CANCELED'].includes(error?.code)
+const stillRunning = (error) => error?.response?.status === 409 && detail(error)?.code === 'turn_running'
+function newTurnId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+  return `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`
+}
+// trinity-enterprise#1615: a step (the message, and each continue after it) still running on Trinity is
+// followed within Trinity's own limits (up to 14 model calls of up to 3 minutes each), never ended at
+// STEP_TIMEOUT_MS: the instance answers `turn_running` for it, and asking again with the same turn id
+// starts nothing. Past FOLLOW_LIMIT_MS from the step's start it is no longer followed while it runs.
+// The instance holds a step's answer for HOLD_MS (`held.HELD_SECONDS`): a step kept that long is asked
+// for once more on a reload or a return, whenever that is, and its answer comes back with its cards.
+const FOLLOW_LIMIT_MS = 50 * 60000
+const HOLD_MS = 24 * 3600 * 1000
+const STILL_WORKING = 'Still working on it'
+async function postStep(path, body, onRunning, since = Date.now()) {
+  const until = since + FOLLOW_LIMIT_MS
+  let lost = 0
+  for (;;) {
+    try {
+      return await api.post(`${BASE}${path}`, body, { timeout: STEP_TIMEOUT_MS })
+    } catch (error) {
+      if (lostOnTheWay(error) && lost < RECOVER_DELAYS_MS.length) {
+        await wait(RECOVER_DELAYS_MS[lost++])
+      } else if (stillRunning(error) && Date.now() < until) {
+        onRunning?.()
+        await wait(RUNNING_POLL_MS)
+      } else {
+        throw error
+      }
+    }
+  }
+}
+
+// trinity-enterprise#1460: why a turn got no answer, when the answer carries no words of its own.
+// Only a request that got no answer at all is about the connection.
+const TIMED_OUT = new Set([408, 504, 522, 524])
+const STEP_MINUTES = Math.floor(STEP_TIMEOUT_MS / 60000)
+function turnWords(error) {
+  // trinity-enterprise#1463: postTurn only lets a `turn_running` through once it has stopped
+  // waiting, so the 409's own words ("the answer will show here") would be untrue by now.
+  if (stillRunning(error)) {
+    return 'Trinity is still working on that message, and this panel stopped waiting for it. '
+      + 'Wait a minute, then ask what it did. Sending it again counts as a new message.'
+  }
+  const d = detail(error)
+  const own = typeof d === 'string' ? d : d?.message
+  if (own) return own
+  const status = error?.response?.status
+  if (status && TIMED_OUT.has(status)) {
+    return `Trinity took too long to answer (error ${status}), so the answer was lost on the way. It may have done part of it: ask what it did before sending that again.`
+  }
+  if (status) return `Trinity answered with an error (error ${status}) instead of a reply. Try again in a moment; if it keeps happening, tell the Trinity team.`
+  if (['ECONNABORTED', 'ETIMEDOUT'].includes(error?.code)) {
+    return `The assistant didn't answer within ${STEP_MINUTES} minutes, so this panel stopped waiting. It may still have done some of it: ask what it did before sending that again.`
+  }
+  if (!error?.isAxiosError) return 'Something went wrong in this page while handling the answer. Reload the page and try again; the conversation is kept.'
+  return "Couldn't reach the assistant. Check your connection and try again."
+}
+
 // The conversation is kept in this browser so a reload does not lose it, or the
 // builds and runs being followed. A day old, it is let go.
 const KEEP_KEY = 'trinity-assistant-conversation'
 const KEEP_MS = 24 * 3600 * 1000
 const KEEP_MESSAGES = 80
+
+/**
+ * ent#1647: the first sentence of a run's outcome line, the one the panel shows as a note (the
+ * rest is for the assistant). The agent as the screens name it and no execution id. A full stop
+ * inside the title is dropped, so the note is never cut short in the middle of it.
+ */
+const whole = (text) => String(text).replace(/[.!?](?=\s)/g, '')
+function shownRun(state, title, agent) {
+  return `${state}: “${whole(title || 'The run')}” on ${whole(agent)}.`
+}
+
+/**
+ * ent#1647: a card's outcome as the assistant is told it. Its first sentence, the note the panel
+ * shows, names agents by their label; right after it the assistant is told their short names,
+ * so two agents with the same label are never confused. A name the label already says is not repeated.
+ */
+function toldAbout(entry, line) {
+  const names = cardAgents(entry.card).filter((n) => !String(entry.label).includes(n))
+  if (!names.length) return line
+  const said = ` ${names.length === 1 ? 'Agent' : 'Agents'}: ${names.join(', ')}.`
+  const end = line.indexOf(`${entry.label}.`)
+  if (end < 0) return `${line}${said}`
+  const at = end + String(entry.label).length + 1
+  return `${line.slice(0, at)}${said}${line.slice(at)}`
+}
 
 // `stale`: the account is known but the terms it accepted are no longer the current ones.
 const closedAccount = () => ({ step: null, email: '', devCode: '', terms: null, busy: false, error: '', stale: false })
@@ -129,10 +260,35 @@ const BY_CODE_REFUSALS = Object.freeze({
   email_limit: TOO_MANY_CODES,
   email_off: "Trinity can't send email right now, so no code was sent. Try again later.",
   email_failed: "The code couldn't be sent. Try again in a moment.",
+  // trinity-enterprise#1698: starting a paid subscription.
+  already_on_plan: 'This instance is already on a plan, so there is nothing to start.',
+  invalid_gold_support: "Trinity couldn't read that request, so the subscription didn't start. Try again; if it happens again, contact Trinity support.",
+  payment_provider_unavailable: "The payment page couldn't be reached just now, so nothing was started. Try again in a moment.",
+  start_in_progress: 'A subscription for this instance is already being started. Finish paying in the tab that opened, or try again in a minute.',
+  no_subscription: 'This instance has no subscription to change.',
+  billing_not_wired: "Payments aren't set up on Trinity's side yet, so nothing can be changed here. Try again later.",
 })
+
+// ent#1698: the plan section. Which states offer the payment page and cancelling.
+const PLAN_STATES = new Set(['pending', 'active', 'past_due', 'cancelling', 'ended'])
+const MANAGE_STATES = new Set(['active', 'past_due', 'cancelling'])
+const CANCEL_STATES = new Set(['active', 'past_due'])
 // Refusals a new code or another press cannot fix: the panel offers neither.
 const BY_CODE_DEAD_ENDS = new Set(['register_first', 'unknown_instance', 'workspace_only', 'subscription_key_refused', 'subscription_admin_only'])
 const deadEnd = (error) => BY_CODE_DEAD_ENDS.has(detail(error)?.code)
+// ent#1698: manage and cancel share the subscribing gate and its refusals; these
+// say what was refused there (the plan), not subscribing.
+const PLAN_REFUSALS = Object.freeze({
+  register_first: 'This instance is not registered yet. Its admin needs to register it before the plan can be changed or cancelled.',
+  too_many_requests: 'Too many tries for now. Wait a minute, then try again.',
+})
+const planWords = (error, fallback) => {
+  const d = detail(error)
+  if (d?.code === 'subscription_admin_only' && d.admin) {
+    return `Only this instance's admin (${d.admin}) can change or cancel the plan. Ask them to sign in.`
+  }
+  return PLAN_REFUSALS[d?.code] || byCodeWords(error, fallback)
+}
 const TERMS_UNREAD = "The subscription terms couldn't be loaded. Try again in a moment."
 const byCodeWords = (error, fallback) => {
   const d = detail(error)
@@ -175,6 +331,12 @@ function markHelloGiven() {
   } catch { /* it is simply offered again */ }
 }
 
+/** A date as the person reads it, day and month ("21 Dec"); empty when absent or unreadable. */
+function dayOf(iso) {
+  const at = iso ? new Date(iso) : null
+  return at && !Number.isNaN(at.getTime()) ? at.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : ''
+}
+
 /** When the oldest use frees up, in words: "in about 3 hours", "on Friday". Empty when unknown or past. */
 function backIn(resetsAt) {
   const at = resetsAt ? new Date(resetsAt) : null
@@ -185,10 +347,76 @@ function backIn(resetsAt) {
   return hours < 24 ? `in about ${hours} hours` : `on ${at.toLocaleDateString(undefined, { weekday: 'long' })}`
 }
 
+/**
+ * trinity-enterprise#1645: how much of the period's included usage is used, in plain words. Usage is
+ * counted by the work done, not by messages, so it can run out first; `usage` is absent on an older gateway.
+ */
+function usageWords(a) {
+  const period = a.period_hours === 24 ? "today's" : a.period_hours === 168 ? "this week's" : "this period's"
+  if (a.reached === 'spend' || a.usage === 'used') return `${period} included usage used`
+  if (a.usage === 'low') return `most of ${period} included usage used`
+  return ''
+}
+
+/**
+ * trinity-enterprise#1876: the plans an instance can be on, by the name a person reads.
+ * Any other value (no plan, a retired one, one this build does not know) is no plan.
+ */
+const PLAN_NAMES = Object.freeze({ start: 'Start', grow: 'Grow', scale: 'Scale' })
+function planName(plan) {
+  return typeof plan === 'string' && Object.hasOwn(PLAN_NAMES, plan) ? PLAN_NAMES[plan] : ''
+}
+
+/** ent#1697: a whole number of credits, as people write it ("4,200"). */
+function creditCount(n) {
+  return Math.max(0, Math.round(Number(n) || 0)).toLocaleString('en-US')
+}
+
+/**
+ * ent#1697: the header line when the allowance is counted in credits; '' when it is not
+ * (an older instance), so the line below reads as before. A trial has no reset: it shows the
+ * end date its allowance still carries (the instance keeps it), else it ends when its credits
+ * are used. A trial ended on its days is said by planLine before this. Nothing left: the
+ * instance's own notice when it sends one. The cost of the last turn is not shown.
+ */
+function creditsLine(a, name) {
+  const c = a?.credits
+  if (!c || typeof c !== 'object' || typeof c.left !== 'number') return ''
+  const plan = name ? `${name} · ` : ''
+  const resets = dayOf(c.resets_at)
+  const when = resets ? ` · resets ${resets}` : ''
+  if (Math.round(c.left) <= 0) {
+    const notice = typeof a.notice === 'string' ? a.notice.trim() : ''
+    return notice ? `${plan}${notice}` : `${plan}No credits left${when}`
+  }
+  const left = creditCount(c.left)
+  const noun = Math.round(c.left) === 1 ? 'credit' : 'credits'
+  if (!name && c.resets_at == null) {
+    const until = dayOf(a.trial_ends_at)
+    if (until) return `${left} trial ${noun} left · until ${until}`
+    if (typeof a.days_left === 'number') return `${left} trial ${noun} left · ${a.days_left} ${a.days_left === 1 ? 'day' : 'days'} left`
+    return `${left} trial ${noun} left; the trial ends when they are used`
+  }
+  return `${plan}${left} ${noun} left${when}`
+}
+
 /** ent#1424: what the owner's own agent used of the same allowance, said once it used any. */
 function agentUsed(a) {
   const n = a?.agent_messages_used
   return typeof n === 'number' && n > 0 ? ` · your agent used ${n}` : ''
+}
+
+/**
+ * trinity-enterprise#1872: a build the panel read back is `agent_created`
+ * from the assistant, with how many it made (never which). Once per card:
+ * `counted` is kept with the conversation, so the read-back after a reload
+ * does not count a build the page already counted.
+ */
+function countBuilt(entry, outcome) {
+  if (entry.counted || !(outcome?.created > 0)) return false
+  entry.counted = true
+  track('agent_created', { source: 'assistant', created_count: outcome.created })
+  return true
 }
 
 export const useAssistantStore = defineStore('assistant', {
@@ -200,6 +428,7 @@ export const useAssistantStore = defineStore('assistant', {
     conversationId: null,
     messages: [],        // { id, role: 'user' | 'assistant' | 'note', content, cards? }
     sending: false,
+    pendingStep: null,   // ent#1615: the step being followed ({ path, body, at, steps, saying }), kept so a reload picks it up and shows the progress
     activity: '',        // what is being looked at right now
     steps: [],           // every step of the turn in hand, in order
     saying: '',          // what it said it is about to do, while it does it
@@ -212,6 +441,7 @@ export const useAssistantStore = defineStore('assistant', {
     openingKey: '',      // which line that was, until Trinity has been told the person saw it
     corner: 'undecided', // which button the corner of the app holds: 'assistant', 'help', or not yet known (set by App.vue)
     peek: neverOpened(), // a first visit: the launcher says hello in a few words, until opened or waved away
+    peekLift: 0, // px from the bottom of a phone screen for that hello, where the page keeps a row of its own above the corner button (the Grid's legend; set by the Dashboard). 0: the usual place
     checkedAt: 0,        // when the status was last read
     held: '',            // the message the limit stopped, to ask again after subscribing
     waiting: '',         // what the person wrote before agreeing to the terms; sent once they agree
@@ -235,7 +465,51 @@ export const useAssistantStore = defineStore('assistant', {
 
   getters: {
     available: (state) => !state.absent && Boolean(state.status?.available),
-    subscribed: (state) => state.status?.plan === 'pro',
+    /** ent#1320: `{ reason, message }` when the instance has the assistant off; else null. */
+    off: (state) => offOf(state),
+    // trinity-enterprise#1876: on Start, Grow or Scale; anything else is no plan.
+    subscribed: (state) => Boolean(planName(state.status?.plan)),
+    /** The plan's name ("Start", "Grow", "Scale"), or '' when the instance is on none. */
+    planName: (state) => planName(state.status?.plan),
+    /** ent#1876: the plan the status offers to subscribe to (`start` / `grow` / `scale`), or '' when it names none. */
+    offeredPlan: (state) => (planName(state.status?.plan_offered) ? state.status.plan_offered : ''),
+    offeredPlanName: (state) => planName(state.status?.plan_offered),
+    // trinity-enterprise#1663: subscribing is offered only when Trinity says so
+    // plainly. Off (prod, until legal clears the subscription terms), unknown or an
+    // older module: no Subscribe button, no terms screen, no request is sent.
+    // ent#1876: and only to a plan the status names; with none named nothing is offered
+    // (there is no plan picker here).
+    subscribing: (state) => state.status?.subscribing === true && Boolean(planName(state.status?.plan_offered)),
+    /** ent#1698: 'given' (a plan Trinity gave), the subscription's status, or '' when there is no plan to show. */
+    planState: (state) => {
+      if (state.status?.billing === 'given') return planName(state.status?.plan) ? 'given' : ''
+      const s = state.status?.subscription?.status
+      return PLAN_STATES.has(s) ? s : ''
+    },
+    /** ent#1698: what the plan section says and offers. The notice is Trinity's words, as sent. */
+    planSection() {
+      const st = this.planState
+      if (!st) return null
+      const sub = this.status?.subscription || {}
+      const name = planName(sub.plan) || planName(this.status?.plan) || 'Your plan'
+      const notice = typeof sub.notice?.text === 'string' ? sub.notice.text : ''
+      const next = dayOf(sub.next_payment_at)
+      const lines = {
+        given: `${name} — given to this instance by Trinity.`,
+        pending: `${name} starts once your payment goes through.`,
+        active: next ? `${name}. Next payment on ${next}.` : `${name}.`,
+        past_due: `${notice ? '' : "Your last payment didn't go through. "}${name} is kept for now.`,
+        cancelling: dayOf(sub.cancel_at) ? `${name} ends on ${dayOf(sub.cancel_at)}.` : `${name} is cancelled.`,
+        ended: `Your ${name} plan has ended.`,
+      }
+      const can = st !== 'given' && sub.can_manage === true
+      return { state: st, name, line: lines[st], notice: st === 'given' ? '' : notice, manage: can && MANAGE_STATES.has(st), cancel: can && CANCEL_STATES.has(st) }
+    },
+    /** ent#1698: the latest payment notice when it says a payment failed: its words, exactly as Trinity sent them; else ''. */
+    paymentFailedText: (state) => {
+      const notice = state.status?.subscription?.notice
+      return notice?.kind === 'payment_failed' && typeof notice.text === 'string' ? notice.text : ''
+    },
     // False only when the account is known and the terms it accepted are not the
     // current version. No current version to compare with: let Trinity decide.
     termsCurrent: (state) => {
@@ -246,21 +520,56 @@ export const useAssistantStore = defineStore('assistant', {
     /** Someone at this instance has agreed to the trial's terms. Nothing is sent before that. */
     agreed: (state) => Boolean(state.status?.trial_terms?.accepted),
     /** How many builds and runs are being followed right now. */
-    following: (state) => state.messages.reduce((n, m) => n + (m.cards || []).filter((c) => c.state === 'making').length, 0),
+    // ent#1320: none while the assistant is off. Its followers have stopped and left
+    // their cards as they were, so the launcher must not say it is working.
+    following: (state) => (offOf(state) ? 0 : state.messages.reduce((n, m) => n + (m.cards || []).filter((c) => c.state === 'making').length, 0)),
+    /**
+     * ent#1697: what the credits were spent on, one line each, in the words the instance sends
+     * (its `label`, and how many when it says). No kind of spending is named here, so one the
+     * panel has never heard of still shows. Empty when the allowance is not in credits.
+     */
+    creditsSpent: (state) => {
+      if (offOf(state) || !state.status?.contacted || state.status.reachable === false) return []
+      const list = state.status?.allowance?.credits?.spent_by
+      if (!Array.isArray(list)) return []
+      return list
+        .filter((m) => m && typeof m.label === 'string' && m.label.trim() && Math.round(Number(m.spent) || 0) > 0)
+        .map((m) => {
+          const count = typeof m.count === 'number' && m.count > 0 ? `${creditCount(m.count)} ` : ''
+          return `${creditCount(m.spent)} on ${count}${m.label.trim()}`
+        })
+    },
     /** One line for the header: the plan and what is left of the allowance. */
     planLine: (state) => {
       const s = state.status
+      if (offOf(state)) return ''
       if (!s?.contacted) return 'Ask it anything about this instance'
       if (s.reachable === false) return "Can't reach Trinity right now"
       const a = s.allowance
-      if (s.plan === 'pro') return 'Trinity Pro'
-      if (!a) return 'Free'
+      // ent#1876: an instance with no plan: the notice the status sends, as it came.
+      if (a?.credits?.plan_needed === true) {
+        const notice = typeof a.notice === 'string' ? a.notice.trim() : ''
+        return notice || 'No plan yet'
+      }
+      const name = planName(s.plan)
       // The trial's other limit is its days (Abilityai/trinity-gateway#37); absent on an older gateway.
-      if (a.reached === 'days') return 'Free trial ended'
-      const days = typeof a.days_left === 'number' ? ` · ${a.days_left} ${a.days_left === 1 ? 'day' : 'days'} left` : ''
+      // trinity-enterprise#1661: the date the trial ends, read live from the gateway; absent on an older one.
+      const until = dayOf(a?.trial_ends_at)
+      // ent#1697: ended on its days whatever its credits say, so this comes before the credits line.
+      if (!name && a?.reached === 'days') return until ? `Free trial ended on ${until}` : 'Free trial ended'
+      const credits = creditsLine(a, name)
+      if (credits) return credits
+      // ent#1876: on a plan without credits in the allowance, the plan's name; never "Free".
+      if (name) return name
+      if (!a) return 'Free'
+      const days = typeof a.days_left === 'number'
+        ? ` · ${a.days_left} ${a.days_left === 1 ? 'day' : 'days'} left${until ? `, until ${until}` : ''}` : ''
       const left = `Free · ${a.messages_left} ${a.messages_left === 1 ? 'message' : 'messages'} left`
+      // trinity-enterprise#1645: the usage beside the true message count, never folded into it.
+      const usage = usageWords(a)
       // Running low: say when more come back, before the limit says it for us.
-      const back = a.messages_left <= LOW_MESSAGES ? backIn(a.resets_at) : ''
+      const back = a.messages_left <= LOW_MESSAGES || usage ? backIn(a.resets_at) : ''
+      if (usage) return `${left} · ${usage}${back ? ` · more ${back}` : ''}${days}${agentUsed(a)}`
       if (back) return `${left} · more ${back}${days}${agentUsed(a)}`
       const period = a.period_hours === 24 ? 'today' : a.period_hours === 168 ? 'this week' : 'for now'
       return `${left} ${period}${days}${agentUsed(a)}`
@@ -281,8 +590,17 @@ export const useAssistantStore = defineStore('assistant', {
         this.status = data
         this.statusError = ''
         this.checkedAt = Date.now()
+        if (offOf(this)) {
+          // ent#1320: off. Nothing is said or lit, and every follower stops at its next step.
+          this.peek = false
+          this.unread = 0
+          return
+        }
         this.greet(data?.nudge)
         this.dropStale()
+        // trinity-enterprise#1645: a limit still in force is shown from the status too, so it and the
+        // way to subscribe survive a reload. A turn's own answer stays authoritative while one is in hand.
+        if (data?.allowance?.reached && !this.limit && !this.sending) this.limit = data.allowance
         if (reportPending(data) && !this.settling) this._settle()     // not awaited: the panel says it is finishing meanwhile
         // Nobody here has started with the assistant yet: it says hello once per
         // browser session until someone does, whatever this browser saw before.
@@ -341,7 +659,8 @@ export const useAssistantStore = defineStore('assistant', {
       const key = typeof nudge?.key === 'string' ? nudge.key : ''
       // Already on screen (a reload, a second sign-in, a re-read): said once, not again (trinity-enterprise#1356).
       if (this.messages.some((m) => m.opener && !m.local && ((key && m.key === key) || m.content === text))) return
-      this.messages = this.messages.filter((m) => !m.local)      // its own line takes the place of the page's hello
+      // Its own line takes the place of the page's hello; a local card message (ent#1616's open designs) stays.
+      this.messages = this.messages.filter((m) => !(m.local && m.opener))
       this.messages.push({ id: newId(), role: 'assistant', content: text, opener: true, ...(key ? { key } : {}) })
       this.opening = text
       this.openingKey = key
@@ -384,7 +703,7 @@ export const useAssistantStore = defineStore('assistant', {
      * said, with the person's reply.
      */
     welcome(text) {
-      if (this.messages.length || this.sending || !text) return
+      if (this.messages.length || this.sending || !text || offOf(this)) return
       this.messages.push({ id: newId(), role: 'assistant', content: text, opener: true, local: true })
       this.opening = text
     },
@@ -413,7 +732,7 @@ export const useAssistantStore = defineStore('assistant', {
      */
     sawOpening() {
       const key = this.openingKey
-      if (!key) return
+      if (!key || offOf(this)) return
       this.openingKey = ''
       api.post(`${BASE}/opened`, { key }).catch(() => { /* worth telling, never worth an error */ })
     },
@@ -504,13 +823,128 @@ export const useAssistantStore = defineStore('assistant', {
     },
 
     /**
+     * trinity-enterprise#1615: one step of a turn, sent and followed while Trinity still runs it. The
+     * step is kept with the conversation until it ends, so a reload or a return picks its answer up.
+     */
+    async _step(path, body, at = Date.now()) {
+      // The progress made so far goes with it (operator ruling 2026-12-11): a reload shows it again.
+      this.pendingStep = { path, body, at, steps: this.steps.slice(-MAX_STEPS), saying: this.saying }
+      this.keep()
+      try {
+        return await postStep(path, body, () => { this.activity = STILL_WORKING }, at)
+      } finally {
+        this.pendingStep = null
+        this.keep()
+      }
+    },
+
+    /** What follows a step's answer: the steps after it, then the reply and its cards, as after a send. */
+    async _land(data, route, { shown = false, message = '', firstSession = false } = {}) {
+      for (let step = 0; data.status === 'working' && step < MAX_STEPS; step++) {
+        this.conversationId = data.conversation_id
+        this.activity = (data.activity || []).join(' · ')
+        this.steps.push(...(data.activity || []))
+        if (data.text) this.saying = data.text
+        ;({ data } = await this._step('/turn/continue', { conversation_id: data.conversation_id, turn_id: newTurnId() }))
+      }
+      this.conversationId = data.conversation_id || this.conversationId
+      if (data.allowance && this.status) this.status = { ...this.status, contacted: true, reachable: true, allowance: data.allowance, plan: data.allowance.plan }
+
+      if (data.status === 'limit') {
+        this.limit = data.allowance || {}
+        if (shown) this.held = message          // never reached the assistant: asked again once there is room
+        return
+      }
+      this.held = ''
+      if (data.status === 'working') {
+        this.sendError = 'That took more steps than expected. Ask me to continue.'
+        return
+      }
+      // It may have added a schedule: read again before checking cards
+      // against the fleet, and let the page behind the panel catch up.
+      const after = await this.refreshFleet()
+      useAgentsStore().fetchAgents().catch(() => {})
+      // ent#1390: a switch is never offered for an agent the person cannot see.
+      // ent#1408: the company brain is not an example. In the first session it
+      // goes on the same card as the person's own agent: `withBrain` adds it
+      // (whether or not the assistant named it), and the kind check below drops
+      // it again when it is already on that credential. Outside the first
+      // session no example is out of sight unless the Grid hides them, and
+      // then the brain is not named either (`brainIn`).
+      const hidden = this.outOfSight(after)
+      // ent#1416: the Chief of Staff goes on the same card as the brain.
+      const core = firstSession ? this.coreIn(after) : []
+      // ent#1663: an offer to subscribe is dropped while subscribing is not offered.
+      const accepted = acceptCards(data.cards, after).filter((c) => c.action !== 'upgrade' || this.subscribing)
+      // ent#1399: a switch names the kind the instance saved or holds, never the
+      // assistant's guess, and only agents its confirm would be accepted for.
+      const kinds = accepted.some((c) => c.action === 'use-claude') ? await this.claudeKinds() : {}
+      const cards = accepted
+        .map((c) => (c.action === 'use-claude' ? { ...c, agents: withBrain(c.agents.filter((n) => !hidden.has(n)), core) } : c))
+        .map((c) => (c.action === 'use-claude' && c.agents.length > 0 ? claudeSwitchFor(c, kinds) : c))
+        .filter((c) => c && (c.action !== 'use-claude' || c.agents.length > 0))
+      const reply = {
+        id: newId(),
+        role: 'assistant',
+        content: data.text || (cards.length ? '' : 'Done.'),
+        cards: cards.map((card) => ({
+          id: newId(), card, label: cardLabel(card, after, { firstSession }), note: cardNote(card, { firstSession, fleet: after, brain: this.brainIn(after), chief: this.chiefIn(after) }),
+          button: cardButton(card, after, { firstSession }),
+          state: FOLLOWED.includes(card.action) ? 'making' : 'open', reason: '', progress: '', picked: '',
+          since: Date.now(), fraction: null,
+          auto: false,       // a proposed build waits for the owner's click on Build; they can tick create-when-ready (ent#1343)
+        })),
+      }
+      this.messages.push(reply)
+      if (!this.panelOpen) this.unread += 1
+      for (const entry of reply.cards) {
+        if (entry.card.action === 'job') this.followJob(reply.id, entry.id, route)
+        if (entry.card.action === 'run') this.followRun(reply.id, entry.id, route)
+      }
+    },
+
+    /**
+     * trinity-enterprise#1615: a step the page was following when it was reloaded or left. Asked
+     * again with the same turn id, it starts nothing: its answer, or that it still runs, comes back.
+     */
+    async resume(step, route) {
+      if (this.sending || offOf(this) || !step?.path || !step?.body) return
+      this.sending = true
+      this.steps = Array.isArray(step.steps) ? step.steps.filter((x) => typeof x === 'string').slice(-MAX_STEPS) : []
+      this.activity = this.steps.at(-1) || STILL_WORKING
+      this.saying = typeof step.saying === 'string' ? step.saying : ''
+      this.startedAt = step.at || Date.now()
+      try {
+        const { data } = await this._step(step.path, step.body, this.startedAt)
+        const fleet = await this.refreshFleet()
+        const firstSession = inFirstSession(this.status, fleet, useFirstRunStore().seededAgents || [])
+        await this._land(data, route, { firstSession })
+      } catch (error) {
+        if (turnedOff(error)) return this.turnOff()
+        this.sendError = turnWords(error)
+      } finally {
+        this.sending = false
+        this.activity = ''
+        this.steps = []
+        this.saying = ''
+      }
+    },
+
+    /**
      * One turn. `shown` false sends a line the page wrote (a card's outcome):
      * it shows as a short note, not as something the person said, and it is
      * not counted against their messages.
      */
-    async send(text, route, { shown = true, counted = shown } = {}) {
+    async send(text, route, { shown = true, counted = shown, again = false } = {}) {
       const message = String(text || '').trim()
-      if (!message || this.sending) return
+      if (!message || this.sending || offOf(this)) return
+      // ent#1463: what the person sends replaces what is held. The pending retry is cancelled and
+      // `waiting` cleared, so the same words never go twice and older words never go after newer ones.
+      // `again` is the retry itself sending: it keeps its count of tries.
+      if (shown && !again) {
+        this.cancelHeld()
+        this.waiting = ''
+      }
       this.sendError = ''
       this.limit = null
       // "yes, build it" said in words, with one design waiting: that is them pressing its button.
@@ -523,7 +957,8 @@ export const useAssistantStore = defineStore('assistant', {
       const clicked = shown ? this.messages.flatMap((m) => (m.cards || [])
         .filter((c) => c.card.action === 'choice' && c.state === 'picked').map((c) => `${c.card.question} ${c.picked}`)) : []
       if (shown) this.closeChoices()
-      this.messages.push({ id: newId(), role: shown ? 'user' : 'note', content: message })
+      const sentId = newId()
+      this.messages.push({ id: sentId, role: shown ? 'user' : 'note', content: message })
       const said = this.opening
       this.opening = ''
       this.sending = true
@@ -538,95 +973,75 @@ export const useAssistantStore = defineStore('assistant', {
         // ent#1409: the assistant knows where the company brain stands, from the instance.
         // Never more than a short wait: a slow brain leaves the turn without it.
         const brainState = brainContext(await this.brainForTurn())
-        let { data } = await api.post(`${BASE}/turn`, {
+        // ent#1756: a turn never waits on the entitlements read. Known: the turn says workflow_cards
+        // where the instance has workflows. Not known yet: the turn goes without it and the read is
+        // started beside it (once per page load), so a slow or failed read never holds a message.
+        const enterprise = useEnterpriseStore()
+        if (!enterprise.featureFlagsLoaded) enterprise.loadFeatureFlags().catch(() => {})
+        const { data } = await this._step('/turn', {
+          turn_id: newTurnId(),
           conversation_id: this.conversationId,
           message: clicked.length ? `${clicked.join('\n')}\n${message}` : message,
           context: { ...buildContext(route, fleet.filter((a) => !this.outOfSight(fleet).has(a.name))), ...(said ? { said } : {}), ...setupSteps(),
             // trinity-enterprise#1355: the assistant leads this session and follows its script for it.
-            ...(firstSession ? { first_session: true } : {}), ...(brainState ? { brain: brainState } : {}) },
+            ...(firstSession ? { first_session: true } : {}), ...(brainState ? { brain: brainState } : {}),
+            // ent#1756: only where the instance has workflows; this page can draw their card.
+            ...(enterprise.isEntitled(WORKFLOWS_FEATURE) ? { workflow_cards: true } : {}) },
           counted,
-        }, { timeout: STEP_TIMEOUT_MS })
+        })
         reached = true
+        heldTry = 0
+        // trinity-enterprise#1872: what the person sent arrived; a note the page sends on its own is not counted.
+        if (shown) {
+          track('assistant_message_sent')
+          track('chat_sent', { surface: 'assistant' })
+        }
 
-        for (let step = 0; data.status === 'working' && step < MAX_STEPS; step++) {
-          this.conversationId = data.conversation_id
-          this.activity = (data.activity || []).join(' · ')
-          this.steps.push(...(data.activity || []))
-          if (data.text) this.saying = data.text
-          ;({ data } = await api.post(`${BASE}/turn/continue`,
-            { conversation_id: data.conversation_id }, { timeout: STEP_TIMEOUT_MS }))
-        }
-        this.conversationId = data.conversation_id || this.conversationId
-        if (data.allowance && this.status) this.status = { ...this.status, contacted: true, reachable: true, allowance: data.allowance, plan: data.allowance.plan }
-
-        if (data.status === 'limit') {
-          this.limit = data.allowance || {}
-          if (shown) this.held = message          // never reached the assistant: asked again once there is room
-          return
-        }
-        this.held = ''
-        if (data.status === 'working') {
-          this.sendError = 'That took more steps than expected. Ask me to continue.'
-          return
-        }
-        // It may have added a schedule: read again before checking cards
-        // against the fleet, and let the page behind the panel catch up.
-        const after = await this.refreshFleet()
-        useAgentsStore().fetchAgents().catch(() => {})
-        // ent#1390: a switch is never offered for an agent the person cannot see.
-        // ent#1408: the company brain is not an example. In the first session it
-        // goes on the same card as the person's own agent: `withBrain` adds it
-        // (whether or not the assistant named it), and the kind check below drops
-        // it again when it is already on that credential. Outside the first
-        // session no example is out of sight unless the Grid hides them, and
-        // then the brain is not named either (`brainIn`).
-        const hidden = this.outOfSight(after)
-        // ent#1416: the Chief of Staff goes on the same card as the brain.
-        const core = firstSession ? this.coreIn(after) : []
-        const accepted = acceptCards(data.cards, after)
-        // ent#1399: a switch names the kind the instance saved or holds, never the
-        // assistant's guess, and only agents its confirm would be accepted for.
-        const kinds = accepted.some((c) => c.action === 'use-claude') ? await this.claudeKinds() : {}
-        const cards = accepted
-          .map((c) => (c.action === 'use-claude' ? { ...c, agents: withBrain(c.agents.filter((n) => !hidden.has(n)), core) } : c))
-          .map((c) => (c.action === 'use-claude' && c.agents.length > 0 ? claudeSwitchFor(c, kinds) : c))
-          .filter((c) => c && (c.action !== 'use-claude' || c.agents.length > 0))
-        const reply = {
-          id: newId(),
-          role: 'assistant',
-          content: data.text || (cards.length ? '' : 'Done.'),
-          cards: cards.map((card) => ({
-            id: newId(), card, label: cardLabel(card, after, { firstSession }), note: cardNote(card, { firstSession, fleet: after, brain: this.brainIn(after), chief: this.chiefIn(after) }),
-            button: cardButton(card, after, { firstSession }),
-            state: FOLLOWED.includes(card.action) ? 'making' : 'open', reason: '', progress: '', picked: '',
-            since: Date.now(), fraction: null,
-            auto: false,       // a proposed build waits for the owner's click on Build; they can tick create-when-ready (ent#1343)
-          })),
-        }
-        this.messages.push(reply)
-        if (!this.panelOpen) this.unread += 1
-        for (const entry of reply.cards) {
-          if (entry.card.action === 'job') this.followJob(reply.id, entry.id, route)
-          if (entry.card.action === 'run') this.followRun(reply.id, entry.id, route)
-        }
+        return await this._land(data, route, { shown, message, firstSession })
       } catch (error) {
         const code = error?.response?.status
         if (detail(error)?.code === 'terms_required') {     // the terms changed, or were never agreed to here
           this.waiting = shown ? message : this.waiting
           this.messages = this.messages.filter((m) => !(m.role === 'user' && m.content === message))
           await this.loadStatus()
+          // ent#1463: agreed here, so the terms box (the only place that showed `waiting`) stays
+          // away. The panel shows it waiting and sends it again; while the status is being read
+          // again, the settle watch sends it instead.
+          if (shown && this.waiting && this.agreed && !this.settling) this._resendHeld(route)
+          return
+        }
+        if (turnedOff(error)) {
+          // ent#1320: the assistant was turned off after this page read the status.
+          // The status says why; the panel is not hidden and no error is added to it.
+          // A message refused before any step answered never reached the assistant:
+          // it is taken out and the kept copy written once more, while that is still
+          // allowed, so it does not come back unanswered if the switch is unset.
+          if (!reached) {
+            this.messages = this.messages.filter((m) => m.id !== sentId)
+            this.keep()
+          }
+          await this.turnOff()
           return
         }
         if (code === 404 || code === 403) this.absent = true
-        this.sendError = words(error, "Couldn't reach the assistant. Check your connection and try again.")
+        this.sendError = turnWords(error)
         if (!reached && neverArrived(error)) return 'unsent'
       } finally {
         this.sending = false
         this.activity = ''
         this.steps = []
         this.saying = ''
-        if (!this.status?.contacted) this.loadStatus()
+        if (!this.status?.contacted && !offOf(this)) this.loadStatus()
       }
+    },
+
+    /**
+     * ent#1320: a route answered that the assistant is off (the switch was set
+     * after this page read the status). Read the status again, which says why.
+     * Every follower stops at its next step; nothing more is sent.
+     */
+    turnOff() {
+      return this.loadStatus()
     },
 
     /**
@@ -642,20 +1057,31 @@ export const useAssistantStore = defineStore('assistant', {
       for (let i = 0; i < JOB_POLL_LIMIT; i++) {
         await wait(JOB_POLL_MS)
         const entry = find()
-        if (!entry || entry.state !== 'making') return        // the conversation was cleared
+        if (!entry || entry.state !== 'making' || offOf(this)) return        // the conversation was cleared, or the assistant is off
         try {
           seen = (await api.get(`${BASE}/jobs/${encodeURIComponent(jobId)}`)).data
-        } catch {
+        } catch (error) {
+          if (turnedOff(error)) return this.turnOff()
           continue                                            // a missed poll is not an outcome
         }
+        if (offOf(this)) return
         entry.progress = seen.status === 'queued' ? 'Waiting for a builder'
           : `${seen.doing || 'Working'} (step ${Math.min(seen.steps_done + 1, seen.steps)} of ${seen.steps})`
         entry.fraction = seen.steps ? Math.min(1, (seen.steps_done || 0) / seen.steps) : null
-        if (seen.status === 'done' || seen.status === 'failed') break
+        if (seen.discarded || seen.status === 'done' || seen.status === 'failed') break
       }
       const entry = find()
-      if (!entry || entry.state !== 'making') return
-      const design = seen?.status === 'done' ? validBuild(seen.card) : null
+      if (!entry || entry.state !== 'making' || offOf(this)) return
+      if (seen?.discarded) {
+        // ent#1616: let go elsewhere (another tab, or the assistant). Not a failure, and nothing to tell the assistant.
+        entry.state = 'discarded'
+        entry.reason = 'It was discarded elsewhere. The build it held is free again.'
+        this.keep()
+        return
+      }
+      const made = seen?.status === 'done' ? validBuild(seen.card) : null
+      // ent#1616: keep the job id, so the prepared design keeps its Discard however it got here.
+      const design = made && jobId ? { ...made, job_id: jobId } : made
       let line
       if (design) {
         entry.card = design
@@ -670,7 +1096,9 @@ export const useAssistantStore = defineStore('assistant', {
         line = `The design "${design.design.title}" is made and passed the standard's check. They now see it with a Build button; nothing is created until they click it, so it waits for their click.`
       } else {
         entry.state = 'refused'
-        entry.reason = seen?.status === 'failed' ? 'It did not pass the check.' : 'It took too long.'
+        // trinity-enterprise#1860: the gateway's own sentence for why it failed, said for the owner; a gateway
+        // without one gets a sentence that claims no check (a builder can stop before any check runs).
+        entry.reason = seen?.status === 'failed' ? (seen.said || 'It could not be made.') : 'It took too long.'
         line = seen?.status === 'failed'
           ? `That didn't work: making "${title}". ${seen.reason}. ${seen.detail || ''}`.trim()
           : `Not sure it worked: making "${title}". It did not finish in time.`
@@ -687,20 +1115,53 @@ export const useAssistantStore = defineStore('assistant', {
       const { agent, execution_id: runId, title, fills } = find()?.card || {}
       let seen = null
       let firstResult = false
+      let lost = false
       for (let i = 0; i < JOB_POLL_LIMIT; i++) {
         await wait(i < 5 ? RUN_FIRST_POLL_MS : JOB_POLL_MS)
         const entry = find()
-        if (!entry || entry.state !== 'making') return
+        if (!entry || entry.state !== 'making' || offOf(this)) return
         try {
           seen = (await api.get(`${BASE}/runs/${encodeURIComponent(agent)}/${encodeURIComponent(runId)}`)).data
-        } catch {
-          continue
+        } catch (error) {
+          if (turnedOff(error)) return this.turnOff()      // ent#1320: off is not "no such run"
+          // ent#1460: since when the instance has answered, in a row, that it has no such run.
+          // Kept on the card, so a reload goes on with the same minute instead of starting a new one.
+          if (error?.response?.status === 404) {
+            if (!entry.missingSince) {
+              entry.missingSince = Date.now()
+              this.keep()
+            }
+            if (Date.now() - entry.missingSince >= RUN_LOST_MS) {
+              lost = true
+              break
+            }
+          } else if (entry.missingSince) {                   // any other answer breaks the row
+            entry.missingSince = 0
+            this.keep()
+          }
+          continue                                            // any other missed poll is not an outcome
         }
+        if (entry.missingSince) {                             // found: the row is broken
+          entry.missingSince = 0
+          this.keep()
+        }
+        if (offOf(this)) return
         entry.progress = seen.status === 'queued' ? 'Waiting its turn' : 'Running'
         if (seen.ended) break
       }
       const entry = find()
-      if (!entry || entry.state !== 'making') return
+      if (!entry || entry.state !== 'making' || offOf(this)) return
+      if (lost) {
+        // ent#1460: never "Starting…" without end. The card says so and offers to check again;
+        // the assistant is told once, so it can read the run or its file itself and go on.
+        entry.state = 'lost'
+        entry.reason = "Trinity couldn't find this run for a minute, so this card can't tell whether it finished. The agent may still have done it."
+        const told = entry.toldLost
+        entry.toldLost = true
+        this.keep()
+        if (told) return
+        return this.comeBack(`${shownRun("Couldn't follow", title, agentWords(agent, this.fleet))} I could not follow the run "${title}" on ${agent} (execution ${runId}): for a minute this instance answered that it has no such run. The person sees that the card could not follow it, with a button to check again. Look at the run or what it was to produce yourself and go on; do not wait for the card.`, route)
+      }
       let line
       if (seen?.ended && seen.ok) {
         entry.state = 'done'
@@ -712,46 +1173,30 @@ export const useAssistantStore = defineStore('assistant', {
           this.openResult = entry.result
           firstResult = true
         }
-        line = `The run "${title}" on ${agent} finished (execution ${runId}). Read its result and tell the person what it produced.`
+        line = `${shownRun('Finished', title, agentWords(agent, this.fleet))} The run "${title}" on ${agent} finished (execution ${runId}). Read its result and tell the person what it produced.`
       } else if (seen?.ended) {
         entry.state = 'refused'
         entry.reason = seen.error || 'It failed.'
-        line = `The run "${title}" on ${agent} failed (execution ${runId}). ${seen.error || ''} Say what went wrong and what would fix it.`.replace(/\s+/g, ' ')
+        line = `${shownRun("Didn't finish", title, agentWords(agent, this.fleet))} The run "${title}" on ${agent} failed (execution ${runId}). ${seen.error || ''} Say what went wrong and what would fix it.`.replace(/\s+/g, ' ')
       } else {
         entry.state = 'unsure'
         entry.reason = 'It is still going. Ask me about it later.'
-        line = `The run "${title}" on ${agent} is still going after half an hour (execution ${runId}). I have stopped watching it.`
+        line = `${shownRun('Still going after half an hour', title, agentWords(agent, this.fleet))} The run "${title}" on ${agent} is still going after half an hour (execution ${runId}). I have stopped watching it.`
       }
       await this.comeBack(line, route)
       // ent#1409: the company brain is offered after the first result, never before it.
       if (firstResult) await this.offerBrain()
-      // ent#1420: and, on a self-serve instance, making it private. Once.
-      if (firstResult) await this.offerPrivate()
+      // ent#1505: making the instance private is never offered here; the assistant shows it when the
+      // person asks to connect their own agent (the gateway's private-access card), and Settings keeps it.
     },
 
-    /**
-     * ent#1420: offer to make this instance private, once, after the first
-     * result. Only on a self-serve instance whose gateway says it is available
-     * and still public; a "Not now" is kept and it is not offered again here
-     * (Settings always has it). The card holds no state of its own: it shows
-     * the gateway's record, read live.
-     */
-    async offerPrivate() {
-      if (privateOfferAnswered() || !this.status?.leads_setup) return
-      const record = await usePrivateAccessStore().load()
-      if (!privateOfferable(record)) return
-      markPrivateOffer('offered')
-      this.messages.push({
-        id: newId(),
-        role: 'assistant',
-        content: '',
-        cards: [{
-          id: newId(), card: { action: 'private-access' }, label: PRIVATE_LABEL, note: PRIVATE_NOTE,
-          state: 'open', reason: '', progress: '', picked: '', since: Date.now(), fraction: null,
-        }],
-      })
-      if (!this.panelOpen) this.unread += 1
+    /** ent#1460: the person asked to check again on a run the card could not follow. */
+    recheckRun(messageId, cardId, route) {
+      const entry = this.messages.find((m) => m.id === messageId)?.cards?.find((c) => c.id === cardId)
+      if (!entry || entry.state !== 'lost' || offOf(this)) return Promise.resolve()      // ent#1320: nothing followed while off
+      Object.assign(entry, { state: 'making', reason: '', progress: '', since: Date.now(), missingSince: 0 })
       this.keep()
+      return this.followRun(messageId, cardId, route)
     },
 
     /** ent#1420: the person said no to the offer. Kept; the public instance carries on as it is. */
@@ -765,8 +1210,12 @@ export const useAssistantStore = defineStore('assistant', {
     /** ent#1420: the person asked for private access; the assistant hears it, never the invitation. */
     async askedPrivate(route) {
       markPrivateOffer('accepted')
-      await this.comeBack(privateLine(usePrivateAccessStore().record,
-        'The person asked to make this instance private; the card walks them through installing Tailscale, opening the invitation, checking the connection and closing the public door.'), route)
+      const record = usePrivateAccessStore().record
+      // ent#1510: the first sentence is the note the person sees; the rest is for the assistant. On the
+      // own-tailnet method the person opens a Tailscale sign-in link, never an invitation.
+      const opens = record?.method === 'own_tailnet' ? 'opening the Tailscale sign-in link' : 'opening the invitation'
+      await this.comeBack(privateLine(record,
+        `Asked: make this instance private. The person asked for it; the card walks them through installing Tailscale, ${opens}, checking the connection and closing the public door.`), route)
     },
 
     /** ent#1409: where the company brain stands, as the instance says it; null when it cannot be asked. */
@@ -904,18 +1353,21 @@ export const useAssistantStore = defineStore('assistant', {
       for (let i = 0; i < JOB_POLL_LIMIT; i++) {
         await wait(i < 5 ? RUN_FIRST_POLL_MS : JOB_POLL_MS)
         const entry = find()
-        if (!entry || entry.state !== 'making') return
+        if (!entry || entry.state !== 'making' || offOf(this)) return
         try {
           seen = (await api.get(`/api/agents/${encodeURIComponent(agent)}/executions/${encodeURIComponent(runId)}`)).data
         } catch {
           continue
         }
+        // ent#1320: this polls the agent API, which never answers that the assistant is off: ask after every read.
+        if (offOf(this)) return
         entry.progress = ['pending', 'queued'].includes(seen?.status) ? 'Waiting its turn' : `Setting up ${name}`
         if (BRAIN_ENDED.includes(seen?.status)) break
       }
       const entry = find()
-      if (!entry || entry.state !== 'making') return
+      if (!entry || entry.state !== 'making' || offOf(this)) return
       const state = await this.readBrain()
+      if (offOf(this)) return
       let line
       if (state?.state === 'ready') {
         entry.state = 'done'
@@ -937,7 +1389,9 @@ export const useAssistantStore = defineStore('assistant', {
 
     /** Something being followed ended: tell the assistant once it is free to hear it. */
     async comeBack(line, route) {
+      if (offOf(this)) return      // ent#1320: nothing is told to an assistant that is off
       for (let i = 0; this.sending && i < 300; i++) await wait(1000)   // not in the middle of a turn
+      if (offOf(this)) return
       await this.send(line, route, { shown: false })
     },
 
@@ -968,8 +1422,49 @@ export const useAssistantStore = defineStore('assistant', {
       }
     },
 
+    /**
+     * trinity-enterprise#1463: a message Trinity refused only because it has not received
+     * this instance's registration yet. Sent again after a wait; after the last wait the
+     * panel says so and the words stay on screen with a button to send them.
+     */
+    async _resendHeld(route) {
+      const run = ++heldRun
+      if (heldTry >= HELD_RETRY_MS.length) {
+        heldTry = 0
+        this.sendError = heldStuck(this.status)
+        return
+      }
+      await wait(HELD_RETRY_MS[heldTry++])
+      // Sent by hand meanwhile, a newer wait took over, or the terms box / settle watch has it now.
+      if (run !== heldRun || !this.waiting || offOf(this) || !this.agreed || this.settling) return
+      // Signed out meanwhile, as _settle checks: nothing goes without the session it was written in.
+      if (!useAuthStore().isAuthenticated) return
+      if (this.sending) return this._resendHeld(route)
+      const message = this.waiting
+      this.waiting = ''
+      await this.send(message, route, { again: true })
+    },
+
+    /** ent#1463: the pending retry of a held message, if one waits, sends nothing more. */
+    cancelHeld() {
+      heldRun++
+      heldTry = 0
+    },
+
+    /**
+     * ent#1463: the panel is going away. Signed out, the held words go too: they are not left
+     * on screen for whoever signs in next. Signed in, they stay with Send now, and the panel
+     * no longer says they are sent by themselves.
+     */
+    stopHeld() {
+      this.cancelHeld()
+      if (!useAuthStore().isAuthenticated) this.waiting = ''
+      else if (this.waiting && !this.sendError) this.sendError = HELD_STOPPED
+    },
+
     /** What the person wrote before agreeing: kept, and sent the moment they agree. */
     hold(message) {
+      if (offOf(this)) return
       this.waiting = message
     },
 
@@ -1043,10 +1538,12 @@ export const useAssistantStore = defineStore('assistant', {
 
     /** Write the conversation down. Cheap, and called on every change. */
     keep() {
+      if (offOf(this)) return      // ent#1320: neither written nor removed, so it is there if the assistant comes back
       try {
         if (!this.messages.some((m) => !m.local)) return localStorage.removeItem(KEEP_KEY)   // the page's own hello is not a conversation
         localStorage.setItem(KEEP_KEY, JSON.stringify({
           at: Date.now(), conversationId: this.conversationId, messages: this.messages.slice(-KEEP_MESSAGES),
+          ...(this.pendingStep ? { pendingStep: this.pendingStep } : {}),
           since: this.status?.since || this.keptSince || null,
         }))
       } catch { /* storage full or refused: the conversation simply is not kept */ }
@@ -1057,7 +1554,7 @@ export const useAssistantStore = defineStore('assistant', {
      * stood, and every build or run that was being followed is followed again.
      */
     restore(route) {
-      if (this.messages.length) return
+      if (this.messages.length || offOf(this)) return      // ent#1320: nothing restored, nothing followed
       let kept = null
       try {
         kept = JSON.parse(localStorage.getItem(KEEP_KEY) || 'null')
@@ -1093,6 +1590,9 @@ export const useAssistantStore = defineStore('assistant', {
       for (const m of this.messages) {
         for (const c of m.cards || []) if (c.state === 'running') this.recheckCard(m.id, c.id)
       }
+      // ent#1615: a step still being followed when the page went away is followed again, by its turn id.
+      const step = kept.pendingStep
+      if (step && Date.now() - (step.at || 0) < HOLD_MS) this.resume(step, route)
     },
 
     /**
@@ -1111,8 +1611,11 @@ export const useAssistantStore = defineStore('assistant', {
       do {
         await wait(CLAUDE_POLL_MS)
         const entry = find()
-        if (!entry || entry.state !== 'making') return
-        seen = await claudeReadBack(api, entry.card)
+        if (!entry || entry.state !== 'making' || offOf(this)) return
+        const refused = {}
+        seen = await claudeReadBack(noting(refused), entry.card)
+        if (refused.off) return this.turnOff()
+        if (offOf(this)) return
         if (!seen) continue
         if (!seen.moving.length && !seen.off.length) break
         const off = seen.off.join('\n')
@@ -1121,13 +1624,13 @@ export const useAssistantStore = defineStore('assistant', {
         entry.progress = seen.moving.length ? `Restarting ${seen.moving.join(', ')}` : switchingWords(entry.card)
       } while (Date.now() < deadline)
       const entry = find()
-      if (!entry || entry.state !== 'making') return
+      if (!entry || entry.state !== 'making' || offOf(this)) return
       const outcome = over ? stalledOutcome(seen, entry.label, entry.failure) : readBackOutcome(seen, entry.label)
       entry.state = outcome.kind
       entry.reason = outcome.reason
       this.keep()
       useAgentsStore().fetchAgents().catch(() => {})
-      await this.comeBack(outcome.line, route)
+      await this.comeBack(toldAbout(entry, outcome.line), route)
     },
 
     /**
@@ -1148,12 +1651,14 @@ export const useAssistantStore = defineStore('assistant', {
       let still = null   // { key, at }: the same agents there since `at`
       do {
         const entry = find()
-        if (!entry || entry.state !== 'making') return
+        if (!entry || entry.state !== 'making' || offOf(this)) return
         let have = null
         try {
           const { data } = await api.get('/api/agents')
           if (Array.isArray(data)) have = new Set(data.map((a) => a?.name))
         } catch { /* a missed read is not an outcome */ }
+        // ent#1320: this reads the agent API, which never answers that the assistant is off: ask after every read.
+        if (offOf(this)) return
         if (have) {
           made = names.filter((n) => have.has(n))
           if (made.length === names.length) break
@@ -1169,7 +1674,7 @@ export const useAssistantStore = defineStore('assistant', {
         await wait(BUILD_POLL_MS)
       } while (Date.now() < deadline)
       const entry = find()
-      if (!entry || entry.state !== 'making') return
+      if (!entry || entry.state !== 'making' || offOf(this)) return
       entry.progress = ''
       entry.fraction = null
       if (!made?.length) {
@@ -1178,6 +1683,7 @@ export const useAssistantStore = defineStore('assistant', {
         return
       }
       const outcome = builtBeforeReload(entry.card, made)
+      countBuilt(entry, outcome)
       entry.state = outcome.kind
       entry.reason = outcome.reason
       this.keep()
@@ -1197,7 +1703,7 @@ export const useAssistantStore = defineStore('assistant', {
       try {
         held = await spec.held(api, entry.card)
       } catch { /* unreadable: asked again, as before */ }
-      if (entry.state !== 'running') return
+      if (entry.state !== 'running' || offOf(this)) return
       entry.state = held ? 'done' : 'open'
       if (held) entry.reason = 'It was made before the page reloaded.'
       this.keep()
@@ -1213,7 +1719,7 @@ export const useAssistantStore = defineStore('assistant', {
       const until = (entry.since || Date.now()) + USE_CLAUDE_TIMEOUT_MS
       while (live.on && entry.state === 'making' && Date.now() < until) {
         await wait(CLAUDE_POLL_MS)
-        if (!live.on || entry.state !== 'making') return
+        if (!live.on || entry.state !== 'making' || offOf(this)) return      // ent#1320: nothing followed while off
         const seen = await claudeReadBack(api, entry.card)
         if (!seen || !live.on || entry.state !== 'making') continue
         entry.progress = switchProgress(entry.card, seen)
@@ -1284,12 +1790,15 @@ export const useAssistantStore = defineStore('assistant', {
     /** The person answered a card. Confirm makes the change as them. */
     async answerCard(messageId, cardId, confirm, route) {
       const entry = this.messages.find((m) => m.id === messageId)?.cards?.find((c) => c.id === cardId)
-      if (!entry || entry.state !== 'open') return
+      // ent#1320: no card is acted on while the assistant is off, including a build
+      // ticked "create when ready" whose follower finishes during a refused turn.
+      if (!entry || entry.state !== 'open' || offOf(this)) return
+      if (entry.card.action === 'unshown') return   // ent#1756: a line, nothing to answer
       if (!confirm) {
         entry.state = 'declined'
         // ent#1409: a "Not now" to the company brain is kept, so it is not offered again.
         if (entry.card.action === 'brain') markBrainOffer('declined')
-        return this.send(outcomeLine('declined', entry.label), route, { shown: false })
+        return this.send(toldAbout(entry, outcomeLine('declined', entry.label)), route, { shown: false })
       }
       if (entry.card.action === 'brain') {
         entry.state = 'running'
@@ -1298,8 +1807,13 @@ export const useAssistantStore = defineStore('assistant', {
       if (entry.card.action === 'upgrade') {
         // Not a change the page can make by itself: the person signs in first.
         entry.state = 'declined'
+        // ent#1663: a card kept from before subscribing was switched off opens nothing.
+        if (!this.subscribing) {
+          entry.reason = 'Subscribing is not offered right now.'
+          return
+        }
         entry.reason = 'Continue below.'
-        this.openAccount()
+        this.openAccount(route?.name)
         return
       }
       entry.state = 'running'
@@ -1308,12 +1822,15 @@ export const useAssistantStore = defineStore('assistant', {
         entry.since = Date.now()   // ent#1449: a reload reads it back for as long as the build may run
         this.keep()
         outcome = await this.build(entry.card)
+        if (countBuilt(entry, outcome)) this.keep()   // a reload from here on does not count it again
         // ent#1450: a build installs its agents' avatars after it creates them, and
         // nothing broadcasts an avatar, so the board read on `agent_created` has no
         // faces. Its answer is the moment they are in: the board reads its list again.
         useNetworkStore().fetchAgents().catch(() => {})
       } else if (entry.card.action === 'tool') {
         outcome = await this.confirmTool(entry.card, entry.label)
+      } else if (entry.card.action === 'workflows') {
+        outcome = await this.confirmWorkflows(entry)
       } else if (entry.card.action === 'feedback') {
         outcome = await this.sendFeedback(entry.card, entry.label, route)
       } else if (entry.card.action === 'use-claude') {
@@ -1339,7 +1856,7 @@ export const useAssistantStore = defineStore('assistant', {
       useAgentsStore().fetchAgents().catch(() => {})
       entry.state = outcome.kind
       entry.reason = outcome.reason
-      await this.send(outcome.line, route, { shown: false })
+      await this.send(toldAbout(entry, outcome.line), route, { shown: false })
     },
 
     /**
@@ -1465,6 +1982,62 @@ export const useAssistantStore = defineStore('assistant', {
       }
     },
 
+    /**
+     * ent#1756: one press on the workflows card. Every change is checked, then
+     * saved in order through /tools/confirm, as the person; the first refusal
+     * stops the rest. `entry.record` is kept with the conversation, so a reload
+     * during a press never sends a save twice.
+     */
+    async confirmWorkflows(entry) {
+      const call = async (tool, args) => {
+        try {
+          const { data } = await api.post(`${BASE}/tools/confirm`, { tool, args }, { timeout: STEP_TIMEOUT_MS })
+          return { ok: Boolean(data?.ok), content: String(data?.content || '') }
+        } catch (error) {
+          const code = error?.response?.status
+          if (code && code < 500) return { ok: false, content: words(error, `Trinity refused it (${code}).`) }
+          return null   // no answer: not sure it ran
+        }
+      }
+      entry.record = entry.record || {}
+      const out = await pressWorkflows(entry.card.changes, {
+        call,
+        readForm: (id) => this.readWorkflowForm(id),
+        check: (body, id) => this.checkWorkflow(body, id),
+        record: entry.record,
+        keep: () => this.keep(),
+      })
+      return { kind: out.kind, reason: out.line.replace(/^[^:]+: Workflows: /, ''), line: out.line }
+    },
+
+    /** ent#1756 Must 4: the workflows card's label, by the names the card read from the instance. */
+    nameWorkflowsCard(messageId, cardId, read) {
+      const entry = this.messages.find((m) => m.id === messageId)?.cards?.find((c) => c.id === cardId)
+      if (!entry || entry.card?.action !== 'workflows') return
+      const label = workflowsLabel(entry.card, read)
+      if (label === entry.label) return
+      entry.label = label
+      this.keep()
+    },
+
+    /** ent#1756: a saved workflow's form, read as the person (the page's own read). */
+    async readWorkflowForm(workflowId) {
+      const { data } = await api.get(`/api/enterprise/workflows/${encodeURIComponent(workflowId)}/form`)
+      return data
+    },
+
+    /** ent#1756: every refusal a save would meet and who is asked to agree, as the workflow form checks (writes nothing). */
+    async checkWorkflow(body, workflowId) {
+      const { data } = await api.post('/api/enterprise/workflows/check', body, { params: workflowId ? { workflow_id: workflowId } : {} })
+      return data
+    },
+
+    /** ent#1756: the workflow catalog, for the instance's default limits. */
+    async readWorkflowCatalog() {
+      const { data } = await api.get('/api/enterprise/workflows/catalog')
+      return data
+    },
+
     /** Run a change that cannot be undone, now that the person pressed the button. */
     async confirmTool(card, label) {
       try {
@@ -1486,7 +2059,9 @@ export const useAssistantStore = defineStore('assistant', {
      * shows the subscription terms first; one without them answers 404 and the
      * panel signs in by email exactly as before.
      */
-    async openAccount() {
+    async openAccount(from) {
+      if (!this.subscribing) return this.closeAccount()   // ent#1663: nothing is asked for
+      track('subscription_page_opened', { from })  // trinity-enterprise#1872: the route name only
       if (this.byCode !== false) {
         this.account = byCodeAccount({ step: 'sub-terms', busy: true })
         try {
@@ -1510,6 +2085,7 @@ export const useAssistantStore = defineStore('assistant', {
 
     /** Read the subscription terms again: the tick is the person's, for the version they now see. */
     async reloadSubscriptionTerms(notice = '') {
+      if (!this.subscribing) return this.closeAccount()
       this.account = { ...this.account, step: 'sub-terms', ticked: false, sentTo: '', busy: true, error: '' }
       try {
         const { data } = await api.get(`${BASE}/subscription/terms`)
@@ -1523,6 +2099,7 @@ export const useAssistantStore = defineStore('assistant', {
 
     /** Send the code to the registered admin, or a new one. No address goes with it. */
     async sendSubscriptionCode({ resend = false } = {}) {
+      if (!this.subscribing) return this.closeAccount()
       if (!this.account.ticked) {
         this.account.error = BY_CODE_REFUSALS.terms_required
         return
@@ -1549,6 +2126,7 @@ export const useAssistantStore = defineStore('assistant', {
 
     /** The person typed the code, having ticked the terms themselves: start the subscription. */
     async confirmSubscription(code, route) {
+      if (!this.subscribing) return this.closeAccount()
       const digits = String(code || '').trim()
       if (!digits) {
         this.account.error = BY_CODE_REFUSALS.code_required
@@ -1560,6 +2138,7 @@ export const useAssistantStore = defineStore('assistant', {
       try {
         ({ data } = await api.post(`${BASE}/subscription/confirm`, {
           code: digits, accept: this.account.ticked === true, version: this.account.subTerms?.version || '',
+          plan: this.offeredPlan,
         }))
       } catch (error) {
         if (detail(error)?.code === 'terms_changed') await this.reloadSubscriptionTerms(BY_CODE_REFUSALS.terms_changed)
@@ -1576,6 +2155,7 @@ export const useAssistantStore = defineStore('assistant', {
 
     /** The old sign-in-by-email path, for a module without the by-code routes. */
     openSignIn() {
+      if (!this.subscribing) return this.closeAccount()
       const email = this.status?.email
       if (email && !this.termsCurrent) {
         // The current terms are accepted with a code, as at any sign-in.
@@ -1587,6 +2167,59 @@ export const useAssistantStore = defineStore('assistant', {
 
     closeAccount() {
       this.account = closedAccount()
+    },
+
+    /** ent#1698: the plan section, in the account area. It does not depend on being offered a plan. */
+    openPlan() {
+      if (!this.planSection) return
+      this.account = { ...closedAccount(), step: 'plan', confirming: false, manageUrl: '', done: '' }
+    },
+
+    /**
+     * ent#1698: the card and invoices page, in a new tab; a blocked pop-up leaves the address as a link.
+     * Opened without the noopener feature, because with it the browser answers null even when the tab
+     * opened; the new tab's opener is cut here instead.
+     */
+    async managePlan() {
+      this.account = { ...this.account, busy: true, error: '', manageUrl: '' }
+      try {
+        const { data } = await api.post(`${BASE}/subscription/manage`)
+        const url = webLink(data?.url)
+        if (!url) {
+          this.account.error = "The card and invoices page couldn't be opened. Try again in a moment."
+          return
+        }
+        const tab = window.open(url, '_blank')
+        if (tab) {
+          try { tab.opener = null } catch { /* the tab is already elsewhere */ }
+        } else {
+          this.account.manageUrl = url
+        }
+      } catch (error) {
+        this.account.error = planWords(error, "The card and invoices page couldn't be opened. Try again in a moment.")
+      } finally {
+        this.account.busy = false
+      }
+    },
+
+    askCancelPlan(ask = true) {
+      this.account = { ...this.account, confirming: ask, error: '' }
+    },
+
+    /** ent#1698: cancel at the end of the paid period. Trinity's words say when, shown as sent. */
+    async cancelPlan() {
+      this.account = { ...this.account, busy: true, error: '' }
+      try {
+        const { data } = await api.post(`${BASE}/subscription/cancel`)
+        const { email, text, cancel_at: _at, gold_minimum: _gold, ...me } = data || {}
+        if (me.subscription !== undefined) this.status = { ...this.status, ...me }
+        this.account = { ...this.account, confirming: false, done: (typeof text === 'string' && text) || 'Cancelled.' }
+        await this.loadStatus()
+      } catch (error) {
+        this.account.error = planWords(error, "Couldn't cancel the plan. Try again.")
+      } finally {
+        this.account.busy = false
+      }
     },
 
     /** Step 1: Trinity sends a code to this email. */
@@ -1639,17 +2272,19 @@ export const useAssistantStore = defineStore('assistant', {
 
     /** Step 3: start the subscription. A checkout address, when there is one, opens in a new tab. */
     async subscribe(route) {
+      if (!this.subscribing) return this.closeAccount()
       this.account.busy = true
       this.account.error = ''
       try {
-        const { data } = await api.post(`${BASE}/subscription/start`, {})
+        // ent#1876: the plan the status offered; `subscribing` is false without one.
+        const { data } = await api.post(`${BASE}/subscription/start`, { plan: this.offeredPlan })
         await this.finishSubscribing(data, route)
       } catch (error) {
         if (detail(error)?.code === 'sign_in_first') {   // the terms changed since the status was read
           await this.loadStatus()
           if (this.status?.email && !this.termsCurrent) return await this.openSignIn()
         }
-        this.account.error = words(error, "Couldn't start the subscription. Try again.")
+        this.account.error = byCodeWords(error, "Couldn't start the subscription. Try again.")
       } finally {
         this.account.busy = false
       }
@@ -1657,24 +2292,61 @@ export const useAssistantStore = defineStore('assistant', {
 
     /** The subscription started, by either path: open the checkout, or say so and answer what was held. */
     async finishSubscribing(data, route) {
+      track('subscription_started')  // trinity-enterprise#1872: started, by either path
       // The by-code confirm names the address masked or not at all: either would
       // replace the full one this instance holds, so only a plain address is kept.
+      const offered = this.offeredPlanName
       const { email, ...rest } = data || {}
+      // ent#1698: with a payment page open the plan starts only once paid, so the
+      // start answer's plan is never taken as the instance's.
+      if (webLink(data?.checkout_url)) delete rest.plan
       this.status = { ...this.status, ...rest }
       if (typeof email === 'string' && email.includes('@') && !email.includes('•')) this.status.email = email
+      // ent#1698: a start answer never makes the instance subscribed while a
+      // payment is open: its plan is the unchanged one, and the plan starts only
+      // when a status read after the payment names it (checkoutReturned).
       const checkout = webLink(data?.checkout_url)
       if (checkout) {
         window.open(checkout, '_blank', 'noopener')
-        this.account.step = 'checkout'
+        this.account = { ...this.account, step: 'checkout', checkout, checking: false, waitingOn: false }
         return
       }
+      await this.afterSubscribed(route, offered)
+    },
+
+    /**
+     * ent#1698: the person came back from the payment tab. Read the status once
+     * (a focus and a visibility change together are one read); on a plan, the
+     * subscription is done; otherwise say plainly that it has not started yet.
+     */
+    async checkoutReturned(route) {
+      if (this.account.step !== 'checkout' || this.account.checking) return
+      const offered = this.offeredPlanName
+      this.account = { ...this.account, checking: true }
+      try {
+        await this.loadStatus()
+      } finally {
+        this.account = { ...this.account, checking: false }
+      }
+      if (this.account.step !== 'checkout') return
+      if (this.subscribed) return await this.afterSubscribed(route, offered)
+      this.account = { ...this.account, waitingOn: true }
+    },
+
+    /** ent#1698: open the payment page kept from the start again. */
+    reopenCheckout() {
+      if (this.account.checkout) window.open(this.account.checkout, '_blank', 'noopener')
+    },
+
+    /** The subscription is on: close the account step and answer what was held. */
+    async afterSubscribed(route, offered) {
       this.account = closedAccount()
       this.limit = null
       // What they asked when the allowance ran out was never answered: answer
       // it now, with the subscription said in the same breath.
       const held = this.held
       this.held = ''
-      const done = outcomeLine('done', 'Subscribe to Trinity Pro')
+      const done = outcomeLine('done', `Subscribe to ${planName(this.status?.plan) || offered || 'a plan'}`)
       if (held) await this.send(`${done} Now answer what they asked just before, which the limit stopped: "${held}"`, route, { shown: false })
       else if (this.conversationId) await this.send(done, route, { shown: false })
     },
@@ -1683,7 +2355,7 @@ export const useAssistantStore = defineStore('assistant', {
       this.account = { ...closedAccount(), step: 'email' }
     },
 
-    newConversation() {
+    newConversation(route) {
       if (this.sending) return
       this.messages = []
       this.conversationId = null
@@ -1691,6 +2363,72 @@ export const useAssistantStore = defineStore('assistant', {
       this.limit = null
       this.held = ''
       this.opening = ''
+      this.keep()
+      return this.loadOpenDesigns(route)       // ent#1616: a design an earlier conversation left unbuilt
+    },
+
+    /**
+     * trinity-enterprise#1616: a design made from nothing is the instance's, not
+     * the conversation's. Read the ones the gateway still holds unbuilt (in the
+     * making, or prepared) and show each this conversation does not show yet:
+     * a prepared one with Build and Discard, one in the making followed to its end.
+     * Shown as the page's own message, so it is never a conversation by itself.
+     */
+    async loadOpenDesigns(route) {
+      if (offOf(this) || !this.status?.contacted) return
+      let open
+      try {
+        open = (await api.get(`${BASE}/designs/open`)).data?.designs
+      } catch {
+        return                                  // not read: nothing is shown, nothing is lost
+      }
+      if (!Array.isArray(open) || !open.length) return
+      const shown = new Set()
+      for (const m of this.messages) {
+        for (const c of m.cards || []) {
+          if (c.card?.job_id) shown.add(c.card.job_id)
+          if (c.card?.design_id) shown.add(c.card.design_id)
+        }
+      }
+      const cards = []
+      for (const d of open) {
+        if (!d || typeof d.job_id !== 'string' || shown.has(d.job_id) || shown.has(d.card?.design_id)) continue
+        const base = { id: newId(), state: 'open', reason: '', progress: '', picked: '', since: Date.now(), fraction: null, auto: false }
+        if (d.status === 'done') {
+          const design = validBuild(d.card)
+          if (!design) continue
+          const card = { ...design, job_id: d.job_id }
+          cards.push({ ...base, card, label: cardLabel(card), note: cardNote(card), button: cardButton(card) })
+        } else if (d.status === 'queued' || d.status === 'running') {
+          const card = { action: 'job', job_id: d.job_id, title: String(d.title || 'a design').slice(0, 120) }
+          cards.push({ ...base, card, label: cardLabel(card), note: cardNote(card), state: 'making',
+            fraction: d.steps ? Math.min(1, (d.steps_done || 0) / d.steps) : null })
+        }
+        shown.add(d.job_id)
+      }
+      if (!cards.length) return
+      const kept = { id: newId(), role: 'assistant', local: true,
+        content: cards.length === 1 ? 'A design made earlier, not built yet:' : 'Designs made earlier, not built yet:', cards }
+      this.messages.push(kept)
+      for (const c of cards) if (c.card.action === 'job') this.followJob(kept.id, c.id, route)
+    },
+
+    /** ent#1616: the person lets a design from nothing go; the build it held is free at once. */
+    async discardDesign(messageId, cardId) {
+      const entry = this.messages.find((m) => m.id === messageId)?.cards?.find((c) => c.id === cardId)
+      const jobId = entry?.card?.job_id
+      if (!jobId || !['open', 'making'].includes(entry.state)) return
+      if (entry.discarding) return
+      entry.discarding = true
+      try {
+        await api.post(`${BASE}/jobs/${encodeURIComponent(jobId)}/discard`)
+        entry.state = 'discarded'
+        entry.reason = 'The build it held is free again.'
+      } catch (error) {
+        this.sendError = detail(error)?.message || 'That design could not be discarded. Try again in a moment.'
+      } finally {
+        entry.discarding = false
+      }
       this.keep()
     },
   },

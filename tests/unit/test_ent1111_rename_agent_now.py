@@ -402,8 +402,9 @@ class TestRouteDelegates:
             "message": "Agent renamed from 'staging' to 'prod-agent'",
             "old_name": "staging",
             "new_name": "prod-agent",
+            "status": "stopped",  # #4894
             "was_running": True,
-            "note": "Agent needs to be restarted to apply all changes",
+            "note": "Agent is now stopped; call start_agent with name 'prod-agent' to start it again",
         }
 
     async def test_a_stopped_agent_gets_no_restart_note(self, route):
@@ -412,6 +413,7 @@ class TestRouteDelegates:
         out = await route.mod.rename_agent_endpoint(
             "staging", MagicMock(new_name="prod"), _request(), _person())
 
+        assert out["status"] == "stopped"
         assert out["was_running"] is False and out["note"] is None
 
     async def test_the_websocket_managers_are_handed_through(self, route, monkeypatch):
@@ -457,6 +459,7 @@ class TestRouteDelegates:
         ("///", "Invalid agent name after sanitization"),
         ("x" * 64, "Agent name too long (max 63 characters)"),
         ("staging", "New name is the same as current name"),
+        ("Staging!", "New name 'Staging!' sanitizes to 'staging', which is the same as current name"),  # #4894
     ])
     async def test_the_name_400s_are_unchanged(self, route, new_name, detail):
         with pytest.raises(HTTPException) as exc:

@@ -7,7 +7,7 @@ from typing import Optional, List, Dict
 
 import pytz
 from croniter import croniter
-from sqlalchemy import select, insert, update, delete, and_, case
+from sqlalchemy import select, insert, update, delete, and_, or_, case
 from sqlalchemy.exc import IntegrityError
 
 from ..engine import get_engine
@@ -483,26 +483,36 @@ class ScheduleCrudMixin:
 
         return self.get_schedule(schedule_id)
 
-    def delete_schedule(self, schedule_id: str, username: str) -> bool:
-        """Soft-delete a schedule (Issue #834 Phase 1b).
+    def delete_schedule_with_outcome(self, schedule_id: str, username: str, *,
+                                     as_agent_owner: bool = False) -> Dict:
+        """Soft-delete a schedule and say what happened (trinity-enterprise#1627).
 
-        Sets `agent_schedules.deleted_at = NOW`. Executions stay intact —
-        they're billing-relevant (subscription_id rollup) and #772's
-        retention sweep ages them out independently.
+        The only schedule delete: the caller gets what the audit row and the
+        creator's notice need. Soft delete (Issue #834 Phase 1b): sets
+        `deleted_at`; executions stay (billing-relevant, aged out by #772's
+        retention sweep); the scheduler's poll filters `deleted_at IS NULL`, so
+        the schedule stops firing at once; `cleanup_service.py` hard-purges rows
+        past `schedule_soft_delete_retention_days`.
 
-        The scheduler service filters `deleted_at IS NULL` on its
-        enabled-schedules poll, so soft-deleted schedules stop firing
-        immediately. `cleanup_service.py` hard-purges rows past
-        `schedule_soft_delete_retention_days` (default 30).
+        Allowed to its creator, to an admin, and, with `as_agent_owner`, to the
+        agent's live owner. `as_agent_owner` is the router's to set, for a
+        PERSON only: an agent's key carries its owner's username, and must not
+        inherit the owner's delete of a schedule someone else created.
 
-        Idempotent: re-deleting an already-soft-deleted schedule still
-        returns True provided the caller has permission.
+        `outcome`: `changed` (this call deleted it), `unchanged` (it already was),
+        `refused`. `creator_id`, `name` and `agent_name` are the row's as this
+        call read it. The write is bound to that creator, so a take-over landing
+        between the read and the write refuses the delete rather than deleting
+        the taker's schedule and telling the former creator (#4281). The owner's
+        right is checked inside the same UPDATE, so an ownership transfer in
+        between refuses it too.
         """
         from utils.helpers import utc_now_iso
 
+        refused = {"outcome": "refused", "creator_id": None, "name": None, "agent_name": None}
         user = self._user_ops.get_user_by_username(username)
         if not user:
-            return False
+            return refused
 
         with get_engine().begin() as conn:
             # Permission check must read the row *including* soft-deleted
@@ -516,29 +526,46 @@ class ScheduleCrudMixin:
                 select(
                     agent_schedules.c.owner_id,
                     agent_schedules.c.deleted_at,
+                    agent_schedules.c.agent_name,
+                    agent_schedules.c.name,
                 ).where(agent_schedules.c.id == schedule_id)
             ).mappings().first()
             if not row:
-                return False
+                return refused
 
-            if user["role"] != "admin" and row["owner_id"] != user["id"]:
-                return False
+            creator = row["owner_id"]
+            is_admin = user["role"] == "admin"
+            is_creator = creator is not None and creator == user["id"]
+            if not (is_admin or is_creator or as_agent_owner):
+                return refused
+            seen = {"creator_id": creator, "name": row["name"], "agent_name": row["agent_name"]}
 
             if row["deleted_at"] is not None:
-                # Already soft-deleted and the caller is authorised —
-                # idempotent success (router → 204).
-                return True
+                # Already soft-deleted. Idempotent for the creator and an admin
+                # (router → 204); the owner's right is only checked by the write.
+                return {"outcome": "unchanged", **seen} if (is_admin or is_creator) else refused
 
-            # #4281: bound to the creator it authorized, like `update_schedule`.
-            where = [agent_schedules.c.id == schedule_id, agent_schedules.c.deleted_at.is_(None)]
-            if user["role"] != "admin":
-                where.append(agent_schedules.c.owner_id == user["id"])
+            # #4281: bound to the creator this call read, for every caller.
+            where = [
+                agent_schedules.c.id == schedule_id,
+                agent_schedules.c.deleted_at.is_(None),
+                agent_schedules.c.owner_id.is_(None) if creator is None
+                else agent_schedules.c.owner_id == creator,
+            ]
+            if not (is_admin or is_creator):
+                # ent#1627: the agent's live owner, decided by the write itself.
+                where.append(agent_schedules.c.agent_name.in_(
+                    select(agent_ownership.c.agent_name).where(and_(
+                        agent_ownership.c.owner_id == user["id"],
+                        agent_ownership.c.deleted_at.is_(None),
+                    ))
+                ))
             result = conn.execute(
                 update(agent_schedules)
                 .where(and_(*where))
                 .values(deleted_at=utc_now_iso())
             )
-            return result.rowcount > 0
+            return {"outcome": "changed", **seen} if result.rowcount > 0 else refused
 
     # ---- take-over in place (#4281) ---------------------------------------------
 
@@ -750,35 +777,97 @@ class ScheduleCrudMixin:
         return result.rowcount > 0
 
     def set_schedule_enabled(self, schedule_id: str, enabled: bool) -> bool:
-        """Enable or disable a schedule.
+        """Enable or disable a schedule. True when the live schedule exists.
 
         When enabling, calculates and stores next_run_at.
         When disabling, clears next_run_at.
+        Writes even when it already has that state (as it always did): the fleet
+        pause and resume rely on it. See `switch_schedule`.
         """
-        schedule = self.get_schedule(schedule_id)
-        if not schedule:
-            return False
+        return self.switch_schedule(schedule_id, enabled)["outcome"] != "gone"
 
-        next_run_at_iso = None
-        if enabled:
-            next_run_at = self._calculate_next_run_at(
-                schedule.cron_expression,
-                schedule.timezone or "UTC"
-            )
-            if next_run_at:
-                next_run_at_iso = next_run_at.isoformat()
+    def switch_schedule(self, schedule_id: str, enabled: bool, *,
+                        actor_id: Optional[int] = None,
+                        creator_pin: Optional[int] = None) -> Dict:
+        """Switch a schedule on or off and say what happened (trinity-enterprise#1627).
 
+        `outcome`: `changed` (this call flipped it), `unchanged` (it already had
+        that state, or another call flipped it first), `refused` (`creator_pin`
+        is set and the creator is no longer that person: a take-over landed
+        between the caller's check and this write, #4281), `gone` (no live
+        schedule). `creator_id` is the creator this call read.
+
+        The flip is a compare-and-set on the state read, so two callers flipping
+        it at once see one `changed`: one audit row, one notice.
+
+        The webhook: switching off a schedule whose creator is not `actor_id`
+        turns its webhook off too (`webhook_enabled = 0`; the token, the URL and
+        the signing secret stay), so the URL starts nothing while it is off.
+        That holds when the schedule is already off (trinity-enterprise#1623):
+        the call then changes only the webhook, `outcome` stays `unchanged` and
+        `webhook_stopped` says it stopped, compare-and-set on the webhook's state
+        so two such calls stop it once. Switching on, by anyone, turns a kept
+        webhook back on. The creator's own switch leaves the webhook alone: a
+        webhook-only schedule is a switched-off schedule its creator triggers by
+        URL.
+        """
+        live = and_(agent_schedules.c.id == schedule_id, agent_schedules.c.deleted_at.is_(None))
         with get_engine().begin() as conn:
-            result = conn.execute(
-                update(agent_schedules)
-                .where(agent_schedules.c.id == schedule_id)
-                .values(
-                    enabled=1 if enabled else 0,
-                    updated_at=utc_now_iso(),
-                    next_run_at=next_run_at_iso,
+            row = conn.execute(
+                select(
+                    agent_schedules.c.enabled,
+                    agent_schedules.c.owner_id,
+                    agent_schedules.c.cron_expression,
+                    agent_schedules.c.timezone,
+                    agent_schedules.c.webhook_token,
+                    agent_schedules.c.webhook_enabled,
+                ).where(live)
+            ).mappings().first()
+            if not row:
+                return {"outcome": "gone", "creator_id": None, "webhook_stopped": False}
+            creator = row["owner_id"]
+            if creator_pin is not None and creator != creator_pin:
+                return {"outcome": "refused", "creator_id": creator, "webhook_stopped": False}
+
+            was = bool(row["enabled"])
+            next_run_at_iso = None
+            if enabled:
+                next_run_at = self._calculate_next_run_at(row["cron_expression"], row["timezone"] or "UTC")
+                if next_run_at:
+                    next_run_at_iso = next_run_at.isoformat()
+            values = {"enabled": 1 if enabled else 0, "updated_at": utc_now_iso(),
+                      "next_run_at": next_run_at_iso}
+            where = [live]
+            if creator_pin is not None:
+                where.append(agent_schedules.c.owner_id == creator_pin)
+            stop = (not enabled and actor_id is not None and creator is not None
+                    and creator != actor_id and bool(row["webhook_token"]) and bool(row["webhook_enabled"]))
+            if was != enabled:
+                where.append(agent_schedules.c.enabled == 1 if was
+                             else or_(agent_schedules.c.enabled == 0, agent_schedules.c.enabled.is_(None)))
+            elif stop:
+                # Already off: only the webhook changes, once (trinity-enterprise#1623).
+                where.append(agent_schedules.c.webhook_enabled == 1)
+            if stop:
+                values["webhook_enabled"] = 0
+            result = conn.execute(update(agent_schedules).where(and_(*where)).values(**values))
+            if result.rowcount == 0:
+                # Another write landed between the read and this one.
+                now = conn.execute(select(agent_schedules.c.owner_id).where(live)).mappings().first()
+                if not now:
+                    return {"outcome": "gone", "creator_id": creator, "webhook_stopped": False}
+                if creator_pin is not None and now["owner_id"] != creator_pin:
+                    return {"outcome": "refused", "creator_id": now["owner_id"], "webhook_stopped": False}
+                return {"outcome": "unchanged", "creator_id": creator, "webhook_stopped": False}
+            if enabled:
+                conn.execute(
+                    update(agent_schedules)
+                    .where(and_(live, agent_schedules.c.webhook_token.isnot(None),
+                                agent_schedules.c.webhook_enabled == 0))
+                    .values(webhook_enabled=1)
                 )
-            )
-            return result.rowcount > 0
+            return {"outcome": "changed" if was != enabled else "unchanged",
+                    "creator_id": creator, "webhook_stopped": stop}
 
     def update_schedule_run_times(self, schedule_id: str, last_run_at: datetime = None, next_run_at: datetime = None) -> bool:
         """Update schedule run timestamps.

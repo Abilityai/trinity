@@ -4,7 +4,9 @@ Backend-agnostic database test harness (#300).
 Replaces the per-file bespoke pattern (a hand-rolled ``tmp_db`` fixture +
 ``_make_db_schema`` partial DDL + raw ``sqlite3.connect`` seed helpers) that
 hardwired unit tests to SQLite. Tests built on this harness run on **either**
-backend: SQLite always, and PostgreSQL when ``TEST_POSTGRES_URL`` is set.
+backend: SQLite always, and PostgreSQL when ``TEST_POSTGRES_URL`` names a test
+database (``pg_test_target``: the name must mark it for tests,
+abilityai/trinity-enterprise#1130).
 
 Why this exists
 ---------------
@@ -43,6 +45,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+from pg_test_target import postgres_test_url, validate_postgres_test_url
 from sqlalchemy import text
 
 SQLITE = "sqlite"
@@ -50,18 +53,27 @@ POSTGRES = "postgres"
 
 
 def available_backends() -> list[str]:
-    """SQLite always; PostgreSQL only when TEST_POSTGRES_URL is set."""
+    """SQLite always; PostgreSQL only when TEST_POSTGRES_URL names a test database.
+
+    An unmarked URL raises rather than quietly dropping the backend.
+    """
     backends = [SQLITE]
-    if os.getenv("TEST_POSTGRES_URL"):
+    if postgres_test_url("TEST_POSTGRES_URL") is not None:
         backends.append(POSTGRES)
     return backends
 
 
 def _reset_postgres() -> None:
-    """Drop + recreate the public schema for a clean per-test slate."""
+    """Drop + recreate the public schema for a clean per-test slate.
+
+    The engine's own URL is checked here, at the point of destruction: a test
+    can repoint DATABASE_URL after the session check ran.
+    """
     from db.engine import get_engine
 
-    with get_engine().begin() as conn:
+    engine = get_engine()
+    validate_postgres_test_url(engine.url, "DATABASE_URL")
+    with engine.begin() as conn:
         conn.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
         conn.execute(text("CREATE SCHEMA public"))
 

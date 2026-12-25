@@ -64,6 +64,13 @@ SHARE = ["share", "share_user_key"]
 def _tiers(monkeypatch):
     monkeypatch.setattr(dep.db, "can_user_share_agent", lambda u, a: u in ("owner", "admin"))
     monkeypatch.setattr(dep, "agent_may_reach", lambda *a, **k: True)
+    # trinity-enterprise#1844: an agent's key is rated by whose key it is, so the
+    # world records who owns the agent (the key below is one of the owner's) and
+    # that the key may call it. Both on `db`: the suite drops `dependencies`
+    # between tests, so a handler first imported inside a test (the capacity
+    # panel) runs a second copy of the module that the line above does not reach.
+    monkeypatch.setattr(dep.db, "get_agent_owner", lambda name: {"owner_username": "owner", "is_system": False})
+    monkeypatch.setattr(dep.db, "is_agent_permitted", lambda source, target: True)
 
 
 def run(coro):
@@ -476,9 +483,17 @@ def test_the_fleet_helper_exempts_only_the_agents_the_caller_owns(monkeypatch):
     assert helpers.viewer_own_rows(PRINCIPALS["share_user_key"]()) == (ME, ["a-owned"])
 
 
-@pytest.mark.parametrize("who", ["admin", "agent_key"])
-def test_the_fleet_helper_does_not_narrow_an_admin_or_a_key(monkeypatch, who):
-    assert _own_rows(monkeypatch).viewer_own_rows(PRINCIPALS[who]()) == (None, None)
+@pytest.mark.parametrize("who", [PRINCIPALS["admin"], lambda: _p("admin", 2, scope="system", role="admin")],
+                         ids=["admin", "system_key"])
+def test_the_fleet_helper_does_not_narrow_an_admin_or_the_system_key(monkeypatch, who):
+    assert _own_rows(monkeypatch).viewer_own_rows(who()) == (None, None)
+
+
+def test_the_fleet_helper_narrows_an_agent_key_like_its_owner(monkeypatch):
+    """trinity-enterprise#1844: it read `(None, None)`, every row of every agent
+    in its reach. Now its owner's rows, in full on the agents its owner is the
+    recorded owner of and on its own agent (test_ent1844_agent_key_viewer_tier.py)."""
+    assert _own_rows(monkeypatch).viewer_own_rows(PRINCIPALS["agent_key"]()) == (1, ["a-owned", "sibling"])
 
 
 def test_a_person_who_owns_everything_they_reach_is_still_narrowed_with_every_agent_exempt(monkeypatch):
@@ -710,9 +725,7 @@ READ_SITES = {
     ("routers/internal.py", "_fail_execution_row"): "internal shared-secret router (agent -> backend)",
     ("routers/internal.py", "_execute_task_internal_background"): "internal shared-secret router (agent -> backend)",
     ("routers/internal.py", "execute_task_internal"): "internal shared-secret router (scheduler -> backend); reads the scheduler-created row only to offer it to the attribution seam, returns none of it",
-    ("routers/public.py", "public_stream_execution"): "public link token binds the session",
-    ("routers/public.py", "public_execution_status"): "public link token binds the session",
-    ("routers/public.py", "public_terminate_execution"): "public link token binds the session",
+    ("routers/public.py", "_visitor_execution"): "the one read behind the public link's status, stream and terminate: only a turn the link started, and on an email link only the session's own visitor's turn (ent#1436)",
     ("routers/agent_memory.py", "search_retrieval_memory_agent_endpoint"): "agents only; the named run must be RUNNING and no other live turn may resolve to another scope (ent#926's rule); the row only names whose memory, none of it is returned",
     ("routers/public_memory.py", "write_user_memory"): "agents only; the named run must be RUNNING and no other live turn may resolve to another scope (ent#926's rule, #4121); the row names whose notes are written, and only that address comes back",
     ("routers/seat_decisions.py", "_seat_for"): "agents only; the named run must be RUNNING and no other live turn may resolve to another scope (ent#926's rule, ent#1062); reads the row to find the seat a decision belongs to",

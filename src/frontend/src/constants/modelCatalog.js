@@ -9,14 +9,24 @@
 
 export const MODEL_CATALOG = [
   {
-    "id": "claude-opus-5-5",
-    "label": "Claude Opus 5.5",
+    "id": "claude-opus-5-6",
+    "label": "Claude Opus 5.6",
     "note": "Most capable Opus (latest)",
     "publicChannel": true,
     "adminDefaultSelectable": true,
     "recommended": false,
     "workspace": true,
     "workspaceTier": "Most capable"
+  },
+  {
+    "id": "claude-opus-5-5",
+    "label": "Claude Opus 5.5",
+    "note": "Most capable Opus (prior point release)",
+    "publicChannel": true,
+    "adminDefaultSelectable": true,
+    "recommended": false,
+    "workspace": false,
+    "workspaceTier": ""
   },
   {
     "id": "claude-opus-5",
@@ -59,14 +69,24 @@ export const MODEL_CATALOG = [
     "workspaceTier": ""
   },
   {
-    "id": "claude-sonnet-5-5",
-    "label": "Claude Sonnet 5.5",
+    "id": "claude-sonnet-5-6",
+    "label": "Claude Sonnet 5.6",
     "note": "Fast + smart, 1M context (latest)",
     "publicChannel": true,
     "adminDefaultSelectable": true,
-    "recommended": true,
+    "recommended": false,
     "workspace": true,
     "workspaceTier": "Balanced — fast and smart"
+  },
+  {
+    "id": "claude-sonnet-5-5",
+    "label": "Claude Sonnet 5.5",
+    "note": "Fast + smart, 1M context (prior point release)",
+    "publicChannel": true,
+    "adminDefaultSelectable": true,
+    "recommended": true,
+    "workspace": false,
+    "workspaceTier": ""
   },
   {
     "id": "claude-sonnet-5",

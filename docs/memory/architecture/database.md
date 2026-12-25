@@ -14,7 +14,7 @@
 
 ### PostgreSQL by default, SQLite refused in images (#4175, HOST-023)
 
-Every compose file defaults `DATABASE_URL` to the bundled `postgres` service. The images set `TRINITY_REQUIRE_POSTGRES=1`, which arms two refusals in `db/engine.py`: `refuse_sqlite_backend` (from `init_database`, before any file is touched; `TRINITY_ALLOW_SQLITE=1` opens it) and `refuse_empty_postgres_beside_sqlite` (from `alembic_runner.upgrade_to_head`, under the advisory lock, when `trinity.db` has data and `users` is absent or empty; nothing opens it). An `upgrade_to_head` that fires this cannot have built anything. `db/sqlite_to_postgres.py` is the only caller of `allow_sqlite_source=True`, and it must never import `database`, whose import runs `init_database()`. Outside an image the unit tier keeps running on SQLite until the runner is removed.
+Every compose file defaults `DATABASE_URL` to the bundled `postgres` service. The images set `TRINITY_REQUIRE_POSTGRES=1`, which arms two refusals in `db/engine.py`: `refuse_sqlite_backend` (from `init_database`, before any file is touched; nothing opens it) and `refuse_empty_postgres_beside_sqlite` (from `alembic_runner.upgrade_to_head`, under the advisory lock, when `trinity.db` has data and `users` is absent or empty; nothing opens it). An `upgrade_to_head` that fires this cannot have built anything. `db/sqlite_to_postgres.py` is the only caller of `allow_sqlite_source=True`, and it must never import `database`, whose import runs `init_database()`. Outside an image the unit tier keeps running on SQLite until the runner is removed.
 
 ### SQLite (`/data/trinity.db`)
 
@@ -74,7 +74,7 @@ CREATE TABLE agent_ownership (
     voice_name TEXT,                               -- #28: persisted Gemini voice (NULL → 'Kore')
     public_channel_model TEXT,                     -- #894: per-agent model for public channels (NULL → platform default)
     public_channel_system_prompt TEXT,             -- #1205: public/channel-only custom-instructions fragment
-    guardrails_config TEXT,
+    guardrails_config TEXT,                        -- JSON; new rows store {"visitor_shell": false} (abilityai/trinity-enterprise#1624, data migration visitor_shell_default_off / 0129)
     file_sharing_enabled INTEGER DEFAULT 0,        -- FILES-001
     circuit_breaker_enabled INTEGER DEFAULT 0,     -- RELIABILITY-007 (#526): dispatch-breaker opt-in
     mcp_exposed INTEGER DEFAULT 0,                 -- #846: dedicated chat_with_<slug> MCP tool opt-in
@@ -91,6 +91,8 @@ CREATE TABLE agent_ownership (
     ephemeral_expires_at TEXT,                     -- trinity-enterprise#69: ALWAYS set for ghosts; doubles as discard-intent marker
     spawned_by_agent TEXT,                         -- trinity-enterprise#69 Part 2: parent agent name (provenance)
     spawned_by_key_id TEXT,                        -- trinity-enterprise#69 Part 2: parent MCP key id (stable identity)
+    runtime TEXT,                                  -- #5118: runtime its container was created with (NULL = not on record)
+    runtime_model TEXT,                            -- #5118: that container's AGENT_RUNTIME_MODEL
     volume_base_name TEXT,                         -- #1664: base name of the agent's data volumes (NULL = agent_name);
                                                    -- pinned at rename (volumes keep the old name), frozen across re-renames
     FOREIGN KEY (owner_id) REFERENCES users(id),
@@ -371,7 +373,7 @@ CREATE INDEX idx_activities_execution ON agent_activities(related_execution_id);
 
 Data strategy: `chat_messages.tool_calls` holds the aggregated JSON summary; `agent_activities` holds granular per-tool rows; observability fields (cost, context) live in `chat_messages`/`schedule_executions` only — activity queries JOIN for them.
 
-**chat_sessions / chat_messages** (persistent chat — survives container restarts/deletions; auto-created per user+agent; access control: own messages only, admins all). The authenticated Chat tab's `/task` writer (`chat_persistence_service.py::persist_chat_session`, extracted from `routers/chat.py` by #1483; shared by the sync + async branches; guarded on a SUCCESS terminal) is **fail-loud** (#1444): a persistence error logs at ERROR with a stack trace (message carries agent + execution_id + exc-type only, and the SQLAlchemy engine sets `hide_parameters=True` in `db/engine.py` so a DB-error traceback can't leak bound values either — no user content in message or trace) and never re-raises past a completed, billed turn — the sync branch surfaces a `chat_persist_failed` marker on the response. A caller-supplied `chat_session_id` is **owner-checked** (`session.user_id == caller`) before appending (closes an IDOR); on mismatch the write falls through to the caller's own session. The in-process path is the only persister — the #1083 fire-and-forget callback path is structurally unreachable by a manual `/task` (`ASYNC_DISPATCH_ELIGIBLE_TRIGGERS` = `{schedule, webhook}`), so callback-path persistence is deferred to the pull-mode epic. Schema:
+**chat_sessions / chat_messages** (persistent chat — survives container restarts/deletions; auto-created per user+agent; access control: own messages only, admins all). The authenticated Chat tab's `/task` writer (`chat_persistence_service.py::persist_chat_session`, extracted from `routers/chat.py` by #1483; shared by the sync + async branches; guarded on a SUCCESS terminal) is **fail-loud** (#1444): a persistence error logs at ERROR with a stack trace (message carries agent + execution_id + exc-type only, and the SQLAlchemy engine sets `hide_parameters=True` in `db/engine.py` so a DB-error traceback can't leak bound values either — no user content in message or trace) and never re-raises past a completed, billed turn — the sync branch surfaces a `chat_persist_failed` marker on the response. A caller-supplied `chat_session_id` is **owner-checked** (`session.user_id == caller`) before appending (closes an IDOR); on mismatch the write falls through to the caller's own session. The in-process path is the only persister — the #1083 fire-and-forget callback path is structurally unreachable by a manual `/task` (`ASYNC_DISPATCH_ELIGIBLE_TRIGGERS` = `{schedule, webhook}`), so callback-path persistence is deferred to the pull-mode epic. Schema: A connector key's turns are kept in a session with `status = 'connector'` (#5227), which `db/chat.py` leaves out of every read that does not ask for it.
 ```sql
 CREATE TABLE chat_sessions (
     id TEXT PRIMARY KEY,                  -- urlsafe token
@@ -787,6 +789,8 @@ CREATE TABLE slack_link_connections (
 );
 ```
 
+**slack_sign_ins** (abilityai/trinity-enterprise#1688 — who redeemed an emailed code in a Slack direct message): `team_id`, `slack_user_id`, `verified_email`, `verified_at`, all TEXT NOT NULL, `PRIMARY KEY (team_id, slack_user_id)`. Only a redeemed code writes it, because its address names an account; a Slack profile address goes nowhere near it. No agent column: agent rename and delete need nothing. Rows go on `logout` and with the workspace row (`delete_slack_workspace`, which no route calls today: disconnecting a public link leaves them, and the 30 days still end them). The awaited address (10 minutes) is in Redis, the code in `email_login_codes` under its own `purpose`. Dual-track: SQLite `slack_sign_ins` + Alembic `0135_slack_sign_ins`; no backfill.
+
 **slack_channel_agents / slack_active_threads** (SLACK-002):
 ```sql
 CREATE TABLE slack_channel_agents (
@@ -901,6 +905,9 @@ CREATE TABLE operator_queue (
     -- trinity-enterprise#1367 (SQLite `operator_queue_raise_history` / Alembic `0127_operator_queue_raise_history`; nullable, no backfill, no index):
     first_raised_at TEXT,               -- on an alert that replaced the agent's own pending alert: the FIRST raise in the chain (ISO-Z). Oldest-first orders and the aging bound read coalesce(first_raised_at, created_at); created_at stays this copy's filing time
     raise_count INTEGER,                -- how many times that condition was raised (>= 2 when set); written with first_raised_at in the replace's transaction, never from the agent's input
+    answered_via TEXT,                  -- abilityai/trinity-enterprise#1631: the door an answer came through, as that door names itself (`ask_service.Actor.via`), written in the answer's own UPDATE; NULL = not answered, or answered before the column. Read back only as the label `answered_through`
+    ended_for TEXT,                     -- whose turn the agent withdrew or replaced its own ask in: user:<id> | schedule:<id> | nobody | NULL (not known). Written in
+                                        -- the same UPDATE as the ending; person view only, as `ended_turn` (trinity-enterprise#1632; Alembic 0134)
     FOREIGN KEY (responded_by_id) REFERENCES users(id)
 );
 CREATE INDEX idx_operator_queue_agent ON operator_queue(agent_name);
@@ -947,6 +954,9 @@ CREATE INDEX idx_sync_state_status
 -- Also adds to agent_git_config:
 --   auto_sync_enabled INTEGER DEFAULT 0
 --   freeze_schedules_if_sync_failing INTEGER DEFAULT 0
+-- trinity-enterprise#1279 adds to agent_git_config:
+--   via_token_provider INTEGER DEFAULT 0  -- created on the repo-token provider's credential (requirements/github.md 11.22 FR-6)
+--   SQLite `git_config_via_token_provider`, Alembic `0131_git_config_via_token_provider`
 ```
 
 **audit_log** (SEC-001 — append-only at the database layer):

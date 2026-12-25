@@ -52,6 +52,10 @@ class WorkspaceAsk(BaseModel):
     # Discuss are refused on a shared ask (`shared_ask`) until they are per
     # person.
     answered_by: Optional[str] = None
+    # abilityai/trinity-enterprise#1631: the channel an answer came through
+    # ("Telegram"), on the viewer's own answer or a co-addressee's. None for
+    # every other door, and for an operator's ending.
+    answered_through: Optional[str] = None
     # trinity#3524: the viewer's OWN answer to an ask they answered (`ended_by
     # = you`) — the decision as `WorkspaceAskAnswered.answer` reads it, and
     # their note when they gave one; both excerpts. None on every other ask:
@@ -138,6 +142,16 @@ class WorkspaceAsk(BaseModel):
     # The same field carries `{"kind": "operators", "reason": …}` on a
     # `WorkspaceAskNotice`; ent#1135's room line reads it in this shape.
     destination: Optional[Dict[str, str]] = None
+    # trinity-enterprise#1437: what THIS viewer's answer will do, for the
+    # agent's owner or an admin signed in with their platform account only —
+    # `{"code": "approver", "option", "source", "reply"}` (the option that runs
+    # the proposal with owner-level access), `{"code": "limited", "reason"}` or
+    # `{"code": "no_wake"}`; None for everyone else and every ended ask.
+    approval_run: Optional[Dict[str, Any]] = None
+    # trinity-enterprise#1749: `{"text", "options"}` — the answers THIS viewer
+    # may not give on a pending platform request and what they read instead
+    # (`ask_service.withheld_answer`); None for everyone else.
+    not_approvable: Optional[Dict[str, Any]] = None
 
 
 class WorkspaceAskNotice(BaseModel):

@@ -125,7 +125,37 @@
       <!-- trinity-enterprise#755: a gated-skill approval has its own card —
            the same one Operations draws (one object, two windows). -->
       <GatedSkillRequest v-if="isGateCard(ask)" :item="ask" class="mt-2" />
-      <QueueProposal v-else-if="ask.proposal" :proposal="ask.proposal" class="mt-2" />
+      <!-- trinity-enterprise#1749: a workflow run's request says the decision in
+           words (title, question); its ids are for machines, so their rows sit
+           behind a closed Details, and the run page is one link away for a
+           person who can open it. -->
+      <template v-else-if="isWorkflowRequest(ask)">
+        <router-link
+          v-if="runLinkOf(ask)"
+          :to="runLinkOf(ask)"
+          :class="INBOX_LINK_CLASS"
+          class="mt-1 text-sm font-medium"
+          :data-testid="`${tid.prefix}-run-${ask.id}`"
+        >Open the run</router-link>
+        <p
+          v-if="!isEnded(ask) && starterNotice(ask)"
+          class="mt-2 rounded-lg bg-status-info-50 dark:bg-status-info-900/20 px-3 py-2 text-sm text-status-info-700 dark:text-status-info-300"
+          :data-testid="`${tid.prefix}-starter-${ask.id}`"
+        >{{ starterNotice(ask) }}</p>
+        <details class="mt-2" :data-testid="`${tid.prefix}-details-${ask.id}`">
+          <summary class="cursor-pointer text-xs">Details</summary>
+          <QueueProposal :proposal="ask.proposal" :uncapped="ask.approval_run?.code === 'approver'" class="mt-1" />
+        </details>
+      </template>
+      <QueueProposal v-else-if="ask.proposal" :proposal="ask.proposal" :uncapped="ask.approval_run?.code === 'approver'" class="mt-2" />
+      <!-- trinity-enterprise#1437: what THIS answer will do — the owner or an
+           admin signed in with their platform account only (the platform sends
+           nothing to anyone else). -->
+      <p
+        v-if="approvalRunNotice(ask)"
+        class="mt-2 rounded-lg bg-status-info-50 dark:bg-status-info-900/20 px-3 py-2 text-sm text-status-info-700 dark:text-status-info-300"
+        :data-testid="`${tid.prefix}-approval-run-${ask.id}`"
+      >{{ approvalRunNotice(ask) }}</p>
       <!-- trinity-enterprise#1234: a steward's kickoff plan is too big for these
            rows; the platform attached its project, where the whole plan is. -->
       <router-link
@@ -248,7 +278,7 @@
                consequence as the button's description; otherwise chips. -->
           <div class="mt-2 flex gap-2" :class="stacked(ask) ? 'flex-col' : 'flex-wrap'">
             <button
-              v-for="(opt, i) in offeredChips(ask)"
+              v-for="(opt, i) in chipsOf(ask)"
               :key="`${i}:${opt}`"
               type="button"
               :disabled="busyId === ask.id"
@@ -265,7 +295,7 @@
               <template v-if="stacked(ask)">
                 <!-- Label first: the 14px label size, then the consequence at
                      meta size in secondary ink (white on the picked arm). -->
-                <span class="block text-sm font-semibold"><AskMarkdown :text="opt" inline /></span>
+                <span class="block text-sm font-semibold"><AskMarkdown :text="optionText(ask, opt)" inline /></span>
                 <span
                   v-if="impactOf(ask)[opt]"
                   :id="impactId(ask, i)"
@@ -273,7 +303,7 @@
                   :class="picks[ask.id] === opt ? 'text-white' : 'text-gray-600 dark:text-gray-300'"
                 >{{ impactOf(ask)[opt] }}</span>
               </template>
-              <AskMarkdown v-else :text="opt" inline />
+              <AskMarkdown v-else :text="optionText(ask, opt)" inline />
             </button>
             <!-- #3242: the platform's off-menu answer, after the agent's options;
                  hidden on an approval decided by its options (a gate). -->
@@ -449,6 +479,10 @@ import { briefImpactFor } from '@/utils/operatorQueue'
 import { isGateCard, gateRejecting } from '@/utils/skillGateCard'
 // #3242: the reserved off-menu approval answer.
 import { SOMETHING_ELSE, SOMETHING_ELSE_LABEL, offeredChips, decidedByOptions } from '@/utils/operatorQueue'
+import { approvalRunNotice, notApprovable, answerableChips } from '@/utils/operatorQueue'
+// trinity-enterprise#1749: a workflow run's approval / stop request.
+import { isWorkflowRequest, workflowOptionWord, workflowRunPath, canOpenWorkflowRun } from '@/utils/workflowRequest'
+import { useAuthStore } from '@/stores/auth'
 import { formatLocalDateTime, formatRelativeTime } from '@/utils/timestamps'
 // trinity-enterprise#610 A2 round 1: the row's urgency rule, for the pane's card header.
 import { priorityBadge, expiresSoonLabel, needsExpiryTick } from './portalAskUrgency'
@@ -596,6 +630,22 @@ const approvalSendable = (ask) =>
   buildQueueResponse({ kind: 'approval', option: approvalOption(ask), note: notes[ask.id] || '' }) !== null
 // E2 seam: an approval whose brief says what an option does stacks its options.
 const impactOf = (ask) => briefImpactFor(ask)
+// trinity-enterprise#1749: a workflow request's options read as words with a
+// capital (the value sent stays the option); other kinds' labels as written.
+const optionText = (ask, opt) => (isWorkflowRequest(ask) ? workflowOptionWord(opt) : opt)
+// "Open the run" only for a reader who can open the run page: a platform
+// account above the Workspace-only rung. The entitlement is the run route's to
+// check (`requiresEntitlement: 'workflow_runs'`); the Workspace never reads the
+// operator feature-flags route, which refuses a Workspace-only reader (#837).
+const authStore = useAuthStore()
+const canOpenRun = computed(() => canOpenWorkflowRun(authStore.user?.role))
+const runLinkOf = (ask) => (canOpenRun.value ? workflowRunPath(ask) : null)
+// trinity-enterprise#1749 follow-up: an answer this person may not give (a
+// workflow run's starter may not approve a step that cannot be undone). The
+// platform works it out for this viewer alone (`not_approvable`); told before
+// pressing anything, and the withheld answer is not offered. Reject stays theirs.
+const starterNotice = (ask) => notApprovable(ask)?.text || null
+const chipsOf = (ask) => answerableChips(ask)
 const stacked = (ask) => Object.keys(impactOf(ask)).length > 0
 const impactId = (ask, i) => `${tid.value.prefix}-impact-${ask.id}-${i}`
 // B3: a quick pick FILLS the answer and focuses it; the person still sends.
