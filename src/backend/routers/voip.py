@@ -1,3 +1,4 @@
+# mcp: voip.ts (call_user → /voip/call); the binding routes → none, human-only (trinity-enterprise#719)
 """
 VoIP telephony router (VOIP-001, #1056 — Phase 1, outbound).
 
@@ -42,6 +43,7 @@ from services import turn_tier_service
 from services.settings_service import settings_service
 from services.voip_service import voip_service, normalize_e164
 from services.platform_audit_service import platform_audit_service, AuditEventType
+from utils.person_label import recorded_email
 
 logger = logging.getLogger(__name__)
 
@@ -223,7 +225,7 @@ async def place_voip_call(
                 "message": "A phone call cannot be placed from this turn.",
             },
         )
-    caller_email = current_user.email or current_user.username
+    caller_email = recorded_email(current_user)
 
     try:
         result = await voip_service.place_outbound_call(

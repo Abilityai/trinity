@@ -510,6 +510,9 @@
                 </svg>
                 Last: {{ formatRelativeTime(schedule.last_run_at) }}
               </span>
+              <!-- trinity-enterprise#1623: a seated creator's schedule. A fact, not a
+                   warning, so it sits with the other facts and takes their colour. -->
+              <span v-if="seatNote(schedule)" class="[overflow-wrap:anywhere]" data-testid="schedule-runs-as-seat">{{ seatNote(schedule) }}</span>
             </div>
 
             <!-- trinity-enterprise#1391: each run's result by email. Never the
@@ -584,9 +587,10 @@
           <div class="flex items-center space-x-2 ml-auto">
             <button
               @click="requestRun(schedule)"
-              :disabled="triggerLoading === schedule.id"
-              class="p-1.5 text-gray-400 hover:text-action-primary-600 rounded transition-colors"
-              :title="warnsOnRunNow(schedule, ownerTier) ? 'Run now (this one run has your access)' : 'Run now'"
+              :disabled="triggerLoading === schedule.id || doesNotRun(schedule)"
+              class="p-1.5 text-gray-400 enabled:hover:text-action-primary-600 rounded transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+              :title="doesNotRun(schedule) ? DOES_NOT_RUN_TITLE : (warnsOnRunNow(schedule, ownerTier) ? 'Run now (this one run has your access)' : 'Run now')"
+              data-testid="schedule-run-now"
             >
               <svg v-if="triggerLoading === schedule.id" class="animate-spin h-4 w-4" fill="none" viewBox="0 0 24 24">
                 <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
@@ -704,7 +708,10 @@
             <div v-else class="space-y-3">
               <!-- URL -->
               <div>
-                <label class="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">Webhook URL</label>
+                <!-- trinity-enterprise#1627: a disable by someone other than the creator stops
+                     the webhook and enabling restores it; the note takes the label's ink. -->
+                <label class="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">Webhook URL<span
+                  v-if="!wh(schedule).status.webhook_enabled" class="block mt-0.5 font-normal" data-testid="schedule-webhook-paused">Off while the schedule is disabled. It comes back on when the schedule is enabled.</span></label>
                 <div class="flex items-center gap-2">
                   <input readonly :value="wh(schedule).revealed ? wh(schedule).status.webhook_url : maskUrl(wh(schedule).status.webhook_url)"
                     class="flex-1 font-mono text-xs px-2 py-1.5 rounded border border-gray-300 dark:border-gray-600 bg-gray-50 dark:bg-gray-800 text-gray-800 dark:text-gray-200" />
@@ -762,6 +769,16 @@
 
               <!-- Destructive actions -->
               <div class="flex items-center gap-2 pt-1">
+                <!-- trinity-enterprise#1623: a schedule its creator switched off whose
+                     webhook is on; the switch would enable it, so this stops the webhook. -->
+                <BaseButton
+                  v-if="canTurnOffWebhook(schedule)"
+                  size="sm"
+                  variant="secondary"
+                  :disabled="wh(schedule).busy"
+                  data-testid="schedule-webhook-turn-off"
+                  @click="turnOffWebhook(schedule)"
+                >Turn off</BaseButton>
                 <button @click="rotateWebhook(schedule)" :disabled="wh(schedule).busy" class="text-xs px-2 py-1 rounded border border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700 dark:text-gray-300">Rotate URL</button>
                 <button @click="revokeWebhook(schedule)" :disabled="wh(schedule).busy" class="text-xs px-2 py-1 rounded border border-status-danger-300 dark:border-status-danger-700 text-status-danger-700 dark:text-status-danger-400 hover:bg-status-danger-50 dark:hover:bg-status-danger-900/20">Revoke</button>
                 <span class="text-[11px] text-gray-500 dark:text-gray-400">Rotating or revoking invalidates the old URL immediately.</span>
@@ -1019,6 +1036,19 @@
       @confirm="submitTakeOver"
       @dismiss-error="takeOverError = ''"
     />
+
+    <!-- The review before a Run now that has the viewer's access, not the
+         schedule's own (`run_now_lifts`). -->
+    <ScheduleRunNowDialog
+      v-model="runNowOpen"
+      :schedule="runNowTarget"
+      :viewer-email="authStore.userEmail"
+      :busy="runNowTarget !== null && triggerLoading === runNowTarget.id"
+      :error="runNowError"
+      :review-again="runNowReviewAgain"
+      @confirm="submitRunNow"
+      @dismiss-error="acknowledgeRunNowNotice"
+    />
   </div>
 </template>
 
@@ -1050,8 +1080,10 @@ import BaseBadge from './base/BaseBadge.vue'
 import BaseButton from './base/BaseButton.vue'
 import RestrictedRunMarker from './RestrictedRunMarker.vue'
 import ScheduleTakeOverDialog from './ScheduleTakeOverDialog.vue'
-import { runTierView, warnsOnRunNow, takeOverRefusalText } from '../utils/scheduleRunTier'
+import ScheduleRunNowDialog from './ScheduleRunNowDialog.vue'
+import { runTierView, seatNote, doesNotRun, DOES_NOT_RUN_TITLE, warnsOnRunNow, takeOverRefusalText, runNowRefusalText } from '../utils/scheduleRunTier'
 import { apiErrorCode } from '../utils/apiError'
+import { track } from '../utils/productAnalytics'
 
 // Platform default model fetched from /api/settings/feature-flags (#831)
 const platformDefaultModel = ref('')
@@ -1277,6 +1309,42 @@ async function revokeWebhook(schedule) {
   }
 }
 
+// trinity-enterprise#1623: the owner stops the webhook of a schedule its creator
+// already switched off. The disable route does it (the URL is kept, the creator
+// is told), so the owner has a stop short of revoking the URL or deleting it.
+function canTurnOffWebhook(schedule) {
+  return createdBySomeoneElse(schedule) && !schedule.enabled && wh(schedule).status?.webhook_enabled === true
+}
+
+function turnOffWebhook(schedule) {
+  confirmDialog.title = 'Turn off this webhook?'
+  confirmDialog.message = creatorLostAccess(schedule)
+    ? `“${schedule.name}” was created by ${creatorWords(schedule)}, who no longer has access to this agent. Its webhook stops and the URL is kept.`
+    : `“${schedule.name}” was created by ${creatorWords(schedule)}. Its webhook stops and the URL is kept. They will be told. Enabling the schedule turns the webhook back on and also starts its timed runs.`
+  confirmDialog.confirmText = 'Turn off'
+  confirmDialog.variant = 'warning'
+  confirmDialog.confirmVariant = 'primary'
+  confirmDialog.onConfirm = () => stopWebhook(schedule)
+  confirmDialog.visible = true
+}
+
+async function stopWebhook(schedule) {
+  const s = webhookState[schedule.id]
+  s.busy = true; s.error = ''
+  try {
+    await axios.post(`/api/agents/${props.agentName}/schedules/${schedule.id}/disable`, {}, {
+      headers: authStore.authHeader
+    })
+    s.status = { ...s.status, webhook_enabled: false }
+    schedule.webhook_enabled = false
+    await loadSchedules()
+  } catch (e) {
+    s.error = apiErrorMessage(e, 'Failed to turn off the webhook')
+  } finally {
+    s.busy = false
+  }
+}
+
 async function enableSignature(schedule) {
   const s = webhookState[schedule.id]
   if (s.status?.auth_enabled && !confirm('Rotate the signing secret? The current secret stops working immediately.')) return
@@ -1485,6 +1553,12 @@ async function saveSchedule() {
   try {
     // Normalize '' → null so DB stores NULL, not empty string (#831)
     const payload = { ...formData.value, model: formData.value.model || null }
+    // trinity-enterprise#1627: an edit sends `enabled` only when the person
+    // changed it, so saving a form opened before the owner disabled the
+    // schedule does not switch it back on.
+    if (editingSchedule.value && payload.enabled === editingSchedule.value.enabled) {
+      delete payload.enabled
+    }
     if (editingSchedule.value) {
       // Update
       await axios.put(
@@ -1499,6 +1573,7 @@ async function saveSchedule() {
         payload,
         { headers: authStore.authHeader }
       )
+      track('schedule_created', { schedule_count: schedules.value.length + 1 })  // trinity-enterprise#1872
     }
     // #1634: refresh BEFORE closing. With the list no longer unmounting during a
     // refetch, closing first leaves the stale row interactive — a click on its
@@ -1560,10 +1635,32 @@ function editSchedule(schedule) {
   }
 }
 
+// trinity-enterprise#1627: the agent's owner tier stopping a schedule another
+// person created. The server says who created it; a read that names nobody
+// says "another person".
+function createdBySomeoneElse(schedule) {
+  return props.ownerTier && schedule.created_by_you === false
+}
+function creatorWords(schedule) {
+  return schedule.created_by || 'another person'
+}
+// trinity-enterprise#1623: a creator who can no longer open the agent is told
+// nothing, and the schedule does not run; only the server's explicit false.
+function creatorLostAccess(schedule) {
+  return schedule.created_by_has_access === false
+}
+
 // Delete schedule
 function deleteSchedule(schedule) {
-  confirmDialog.title = 'Delete Schedule'
-  confirmDialog.message = `Are you sure you want to delete the schedule "${schedule.name}"?`
+  if (createdBySomeoneElse(schedule)) {
+    confirmDialog.title = 'Delete this schedule?'
+    confirmDialog.message = creatorLostAccess(schedule)
+      ? `“${schedule.name}” was created by ${creatorWords(schedule)}, who no longer has access to this agent. It leaves this list. A run already in progress will finish.`
+      : `“${schedule.name}” was created by ${creatorWords(schedule)}. It stops running and leaves this list, and they will be told. A run already in progress will finish.`
+  } else {
+    confirmDialog.title = 'Delete Schedule'
+    confirmDialog.message = `Are you sure you want to delete the schedule "${schedule.name}"?`
+  }
   confirmDialog.confirmText = 'Delete'
   confirmDialog.variant = 'danger'
   confirmDialog.confirmVariant = 'danger'
@@ -1605,15 +1702,40 @@ function reportActionFailure(error, what) {
   actionErrorDetail.value = apiErrorMessage(error, 'Request failed')
 }
 
-// Toggle schedule enabled/disabled
-async function toggleSchedule(schedule) {
+// Toggle schedule enabled/disabled. trinity-enterprise#1627: disabling a
+// schedule another person created asks first; enabling never does.
+function toggleSchedule(schedule) {
+  if (schedule.enabled && createdBySomeoneElse(schedule)) {
+    confirmDialog.title = 'Disable this schedule?'
+    confirmDialog.message = creatorLostAccess(schedule)
+      ? `“${schedule.name}” was created by ${creatorWords(schedule)}, who no longer has access to this agent, so it does not run. To remove it, delete it.`
+      : `“${schedule.name}” was created by ${creatorWords(schedule)}. It stops running, and so does its webhook. They will be told, and they can enable it again. To stop it for good, delete it.`
+    confirmDialog.confirmText = 'Disable'
+    confirmDialog.variant = 'warning'
+    confirmDialog.confirmVariant = 'primary'
+    confirmDialog.onConfirm = () => switchSchedule(schedule)
+    confirmDialog.visible = true
+    return
+  }
+  return switchSchedule(schedule)
+}
+
+async function switchSchedule(schedule) {
   toggleLoading.value.add(schedule.id)
   clearActionError()
   const wanted = schedule.enabled ? 'disable' : 'enable'
   try {
-    await axios.post(`/api/agents/${props.agentName}/schedules/${schedule.id}/${wanted}`, {}, {
-      headers: authStore.authHeader
-    })
+    if (props.ownerTier) {
+      await axios.post(`/api/agents/${props.agentName}/schedules/${schedule.id}/${wanted}`, {}, {
+        headers: authStore.authHeader
+      })
+    } else {
+      // The enable/disable routes are the owner's; the creator switches their
+      // own schedule through the update route (trinity-enterprise#1627).
+      await axios.put(`/api/agents/${props.agentName}/schedules/${schedule.id}`, { enabled: !schedule.enabled }, {
+        headers: authStore.authHeader
+      })
+    }
     await loadSchedules()
   } catch (error) {
     // The row reverts to its server state on reload, so without this the user
@@ -1642,21 +1764,73 @@ async function stopEmailing(schedule) {
   }
 }
 
-// #4281: an owner-tier person's Run now on a shared person's schedule runs
-// once with THEIR access (shell, every tool the owner added), not the access
-// its scheduled runs get. Ask first; every other Run now goes straight through.
+// #4281: an owner-tier person's Run now on a schedule whose runs have another
+// person's access runs once with THEIR access, not the access its scheduled
+// runs get, and only from the version they reviewed. The review shows a COPY
+// of the read taken when it opens, and the request names that copy's version,
+// so a list refresh while it is open cannot change what is sent. Every other
+// Run now goes straight through and names no version.
+const runNowOpen = ref(false)
+const runNowTarget = ref(null)
+const runNowError = ref('')
+// Set from a "changed" refusal until the person says they read the version now
+// shown: the review's run button is disabled meanwhile, so input meant for the
+// version they confirmed cannot start the one that replaced it.
+const runNowReviewAgain = ref(false)
+// Which opening of the review is on screen. An answer that arrives for an
+// earlier opening (the review was opened again, on this or another schedule,
+// while it was on its way) changes nothing; the review that asked is gone.
+let runNowOpening = 0
+
 function requestRun(schedule) {
+  if (doesNotRun(schedule)) return  // trinity-enterprise#1623: refused at dispatch whoever starts it
   if (!warnsOnRunNow(schedule, props.ownerTier)) {
     triggerSchedule(schedule)
     return
   }
-  confirmDialog.title = 'Run this schedule now?'
-  confirmDialog.message = `"${schedule.name}" was created by a person the agent is shared with, so its scheduled runs have no shell and no tools the owner added. You are starting this one, so this one run has your access: shell commands and every tool the owner added. Its scheduled runs keep the restricted access.`
-  confirmDialog.confirmText = 'Run once with my access'
-  confirmDialog.variant = 'warning'
-  confirmDialog.confirmVariant = 'primary'
-  confirmDialog.onConfirm = () => triggerSchedule(schedule)
-  confirmDialog.visible = true
+  runNowOpening += 1
+  runNowTarget.value = snapshotOf(schedule)
+  runNowError.value = ''
+  runNowReviewAgain.value = false
+  runNowOpen.value = true
+}
+
+function acknowledgeRunNowNotice() {
+  runNowError.value = ''
+  runNowReviewAgain.value = false
+}
+
+async function submitRunNow(body) {
+  const target = runNowTarget.value
+  const opening = runNowOpening
+  const stillThisReview = () => opening === runNowOpening
+  runNowError.value = ''
+  const error = await postTrigger(target, body)
+  if (!stillThisReview()) return
+  if (!error) {
+    runNowOpen.value = false
+    return
+  }
+  const code = apiErrorCode(error)
+  if (code === 'schedule_changed_since_review') {
+    runNowReviewAgain.value = true
+    // Show the version that now exists, so the next confirm runs what the
+    // person can see, once they say they have read it.
+    await loadSchedules()
+    if (!stillThisReview()) return
+    const fresh = loadError.value ? null : schedules.value.find((s) => s.id === target.id)
+    if (fresh) {
+      runNowTarget.value = snapshotOf(fresh)
+      runNowError.value = runNowRefusalText(code, apiErrorMessage(error, 'This schedule changed, so nothing was run.'))
+    } else {
+      runNowError.value = loadError.value
+        ? "Nothing was run, and Trinity couldn't load the current version of this schedule. Close this review and open it again once the list has loaded."
+        : 'This schedule no longer exists, so nothing was run.'
+      runNowTarget.value = { ...target, gone: true }
+    }
+    return
+  }
+  runNowError.value = triggerFailureText(target, error)
 }
 
 // #4281 take-over. The dialog shows a COPY of the read the person
@@ -1732,36 +1906,68 @@ async function submitTakeOver(body) {
   }
 }
 
-// Trigger schedule manually
-async function triggerSchedule(schedule) {
+// trinity-enterprise#1623: a Run now the list was too old to switch off. The
+// creator lost access; the refusal's message is the whole reason.
+const CREATOR_LOST_ACCESS = 'schedule_creator_lost_access'
+
+// Start a run of `schedule`; the error when it failed, else null.
+async function postTrigger(schedule, body = {}) {
   triggerLoading.value = schedule.id
-  clearActionError()
   try {
-    await axios.post(`/api/agents/${props.agentName}/schedules/${schedule.id}/trigger`, {}, {
+    await axios.post(`/api/agents/${props.agentName}/schedules/${schedule.id}/trigger`, body, {
       headers: authStore.authHeader
     })
     // Reload executions if expanded
     if (expandedSchedule.value === schedule.id) {
       await loadExecutions(schedule.id)
     }
+    return null
   } catch (error) {
-    // #1968: the backend now answers 409 when the schedule is already running,
-    // instead of reporting a success that started nothing. That is not the
-    // "nothing was changed — try again" case reportActionFailure describes: a
-    // run IS in flight, and retrying only hits the same lock. Say what is
-    // actually true, and reload so the user can see the run in question.
-    if (error?.response?.status === 409) {
-      actionError.value = `"${schedule.name}" is already running — no new run was started.`
-      actionErrorDetail.value = ''
-      if (expandedSchedule.value === schedule.id) {
-        await loadExecutions(schedule.id)
-      }
-    } else {
-      reportActionFailure(error, `run the schedule "${schedule.name}" now`)
+    // #1968: an uncoded 409 is the lock: a run is in flight. Reload so the
+    // user can see the run in question.
+    if (error?.response?.status === 409 && !apiErrorCode(error) && expandedSchedule.value === schedule.id) {
+      await loadExecutions(schedule.id)
     }
+    // trinity-enterprise#1623: the list was older than the creator's access.
+    // Reload it, so the row says the schedule does not run.
+    if (apiErrorCode(error) === CREATOR_LOST_ACCESS) {
+      await loadSchedules()
+    }
+    return error
   } finally {
     triggerLoading.value = null
   }
+}
+
+// Trigger schedule manually
+async function triggerSchedule(schedule) {
+  clearActionError()
+  const error = await postTrigger(schedule)
+  if (!error) return
+  // #1968: an uncoded 409 means the schedule is already running, which is not
+  // the "nothing was changed — try again" case: a run IS in flight, and
+  // retrying only hits the same lock. A coded 409 is a refusal and says its
+  // own reason (reportActionFailure); a creator's lost access says only its own.
+  if (apiErrorCode(error) === CREATOR_LOST_ACCESS) {
+    actionError.value = apiErrorMessage(error, 'Request failed')
+    actionErrorDetail.value = ''
+  } else if (error?.response?.status === 409 && !apiErrorCode(error)) {
+    actionError.value = `"${schedule.name}" is already running — no new run was started.`
+    actionErrorDetail.value = ''
+  } else {
+    reportActionFailure(error, `run the schedule "${schedule.name}" now`)
+  }
+}
+
+// The same answers, said inside the Run now review.
+function triggerFailureText(schedule, error) {
+  const what = `run the schedule "${schedule.name}" now`
+  if (apiErrorCode(error) === CREATOR_LOST_ACCESS) return apiErrorMessage(error, 'Request failed')
+  if (error?.response?.status === 409 && !apiErrorCode(error)) {
+    return `"${schedule.name}" is already running — no new run was started.`
+  }
+  if (apiErrorCode(error)) return `Couldn't ${what}. ${apiErrorMessage(error, 'Request failed')}`
+  return `Couldn't ${what}. Nothing was changed — try again.`
 }
 
 // Toggle execution history

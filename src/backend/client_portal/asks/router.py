@@ -156,6 +156,7 @@ async def provide_credential(
             actor_ip=request.client.host if request.client else None,
             endpoint=request.scope.get("path"),
             request_id=getattr(request.state, "request_id", None),
+            via=principal.credential,
         )
     except AskError as e:
         _raise(e)

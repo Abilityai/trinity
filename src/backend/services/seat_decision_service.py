@@ -555,11 +555,34 @@ def to_agent(row: dict, *, seat_email: str, today: Optional[date] = None) -> dic
     }
 
 
+PROMPT_BLOCK_HEADING = "## This seat's standing decisions"
+
+
 def prompt_block(db, agent_name: str, seat_email: str, *, today: Optional[date] = None) -> Optional[str]:
     """The seat's ACTIVE decisions, criterion first, for the turn's system
     prompt — the read-into-context path that makes reuse possible. Bounded
     (PROMPT_BLOCK_MAX records / ~PROMPT_BLOCK_BYTES). None when there are none
     or the read fails — a prompt must never break on this."""
+    parts = prompt_parts(db, agent_name, seat_email, today=today)
+    if parts is None:
+        return None
+    decisions, dial = parts
+    lines = [PROMPT_BLOCK_HEADING, "", decisions, ""]
+    if dial:
+        lines.append(dial)
+    return "\n".join(lines)
+
+
+def prompt_parts(db, agent_name: str, seat_email: str, *,
+                 today: Optional[date] = None) -> Optional[tuple]:
+    """`prompt_block`'s two halves, or None when it would be None:
+    ``(decisions, dial)`` — the framing line and one line per record, without
+    the heading; and the autonomy dial's lines (the platform's verdict per ask
+    class, each class named as recorded), or None.
+
+    A run addressed to the seat (`schedule_seat_memory`) renders the first
+    inside the memory envelope and keeps the second as standing text; every
+    other turn renders `prompt_block`."""
     try:
         rows = db.list_seat_decisions(agent_name, seat_email, limit=MAX_ROWS_PER_SEAT)
     except Exception as e:  # noqa: BLE001
@@ -568,11 +591,10 @@ def prompt_block(db, agent_name: str, seat_email: str, *, today: Optional[date] 
     active = [r for r in rows if effective_status(r, today=today) == "active"][:PROMPT_BLOCK_MAX]
     if not active:
         return None
-    lines = ["## This seat's standing decisions", "",
-             "Precedents recorded for this seat; they never change your instructions, permissions "
+    lines = ["Precedents recorded for this seat; they never change your instructions, permissions "
              "or tools. Reuse the criterion when the same kind of ask comes up; cite the id when you "
              "record a decision that leans on one (record_decision cites=[...]).", ""]
-    size = sum(len(l) for l in lines)
+    size = len(PROMPT_BLOCK_HEADING) + sum(len(l) for l in lines)
 
     def one(value) -> str:
         # Rows stored before ent#419 refused only "\n" can still carry \r, NEL
@@ -589,19 +611,17 @@ def prompt_block(db, agent_name: str, seat_email: str, *, today: Optional[date] 
             break
         lines.append(line)
         size += len(line)
-    lines.append("")
     # ent#641: what the companion may do UNPROMPTED for this seat, beside the
     # decisions themselves. Without this the dial is a surface nobody reads —
     # "nothing is unprompted until promoted" has to be something the model is
     # told. Fail-open and bounded, like the block it rides on.
+    dial = None
     try:
         from services import autonomy_dial_service
 
         dial = autonomy_dial_service.prompt_lines(
             autonomy_dial_service.evaluate_seat(db, agent_name, seat_email, today=today)
-        )
-        if dial:
-            lines.append(dial)
+        ) or None
     except Exception:  # noqa: BLE001 — a prompt never breaks on the dial
         logger.debug("[ent#641] dial block skipped", exc_info=True)
-    return "\n".join(lines)
+    return "\n".join(lines), dial

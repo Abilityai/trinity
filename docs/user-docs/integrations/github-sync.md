@@ -83,6 +83,8 @@ The pull outcome appears in the agent's sync state: `last_pull_at`, `last_pull_s
 3. Click **Push** to commit and push the pending changes (pull-only in Source mode; pull + push in Working Branch mode) — the button counts them.
 4. Click **Refresh** to re-read the status, and read **Recent Commits** below it.
 
+**Pulling over your own edits.** A manual **Pull** no longer needs a clean workspace. Edits to tracked files are set aside, the update is applied, and the edits are put back; files git does not track are left alone. Where you and the update changed the same lines of a file, your version is kept and the reply names the file (`kept_local_files` in the API response); the update's version stays readable in `origin/<branch>`. A Pull is refused with `409`, and changes nothing, when files still hold an unresolved conflict, and when the update would overwrite files you created: *The update would overwrite files you created: … Move or rename them, then pull again.* Before you pull, the status response lists what the update touches in `incoming_files` (up to 200 paths) and the ones you have also changed in `incoming_overlap`.
+
 The Git tab keeps only the operational half of git. Binding the repository, the GitHub token and the auto-sync switches are configuration and live under **Settings › Storage › Repository**; the tab ends with a link there.
 
 ### What a Push does to `.gitignore`
@@ -95,11 +97,24 @@ Before every push, Trinity rebuilds the agent's `.gitignore` around its own rule
 # <<< Trinity default ignore rules <<<
    (the agent's own rules, in their original order)
 # >>> Trinity protected rules — managed; NOT overridable >>>
-   (credential files and the agent's .trinity/ state)
+   (credential files, stored conversations and the agent's .trinity/ state)
 # <<< Trinity protected rules <<<
 ```
 
-The order is the point. Git is last-match-wins, so the managed defaults sit **above** the agent's own rules and a `!negation` the agent wrote keeps winning — a file the agent chose to keep is never silently untracked by the platform's defaults. The protected floor at the bottom cannot be overridden, so a stray rule can never re-track a credential file or drop the agent's `.trinity/` hooks. The rebuild is idempotent: an unchanged file is left untouched, so the auto-sync loop has nothing to re-commit.
+The order is the point. Git is last-match-wins, so the managed defaults sit **above** the agent's own rules and a `!negation` the agent wrote keeps winning — a file the agent chose to keep is never silently untracked by the platform's defaults. The protected floor at the bottom cannot be overridden, so a stray rule can never re-track a credential file or a conversation, or drop the agent's `.trinity/` hooks. The rebuild is idempotent: an unchanged file is left untouched, so the auto-sync loop has nothing to re-commit.
+
+**Documents people hand the agent stay out of the repository.** The managed defaults ignore `/inbox/*/**` and `/uploads/*/**`: the per-person folders under `inbox/` that hold files dropped in the Workspace, and the per-session folders under `uploads/` that hold chat, public-link and channel attachments. A file the agent writes directly under `inbox/` or `uploads/` still syncs, and a rule of the agent's own such as `!inbox/<folder>/<file>` keeps one document tracked. An agent that existed before these rules gets them at its next start or at the next **Push** from its page; its own auto-sync cycle does not add them.
+
+**Conversations stay out too.** The managed rules also ignore the conversation files the runtimes keep in the agent's home (`.gemini/tmp/`, `.gemini/history/`, `.codex/sessions/`, `.codex/history.jsonl`, `.claude/projects/`, `.claude/history.jsonl`). They are in the protected floor, so a rule of the agent's own cannot bring them back. For Claude Code that covers the `.jsonl` conversation files only: you can still choose to sync the memory notes, see [the agent guide](../../TRINITY_COMPATIBLE_AGENT_GUIDE.md). An agent that existed before these rules gets them at its next start or its next **Push**. If the repository already holds some, the next start of an auto-syncing agent or the next **Push** stops tracking them and Trinity files a notice. The files stay on the agent. Copies pushed earlier stay in the repository's history, where everyone with access to the repository can read them; removing those means rewriting the history yourself.
+
+**A file Trinity stops tracking stays on the agent.** When a pull, a rebase or a reset meets a repository that still holds an old copy, the agent keeps its own version and does not track it again. If the repository added a file of the same name itself, the repository's file is used and the agent's copy is kept under `.trinity/backup/kept-files/`. If a file cannot be protected, the Git operation does not run and the error names the file. This needs an agent on the current base image. On an older base image, documents and conversations that are already in the repository stay there, but new turns and new versions are not added. To remove them from the current files, update the base image, then stop and start the agent.
+
+> **Warning:** Do not delete stored conversations from the repository by hand while an agent is still on an older base image. The next sync can delete the agent's own copies too. Update the base image first, then stop and start the agent: the start takes them out of the repository by itself.
+
+If someone changes or deletes such a file in the repository while the agent is still on the older image, the result depends on the agent's copy:
+
+- **It has new turns or changes that the repository does not have**: the agent's copy stays, syncing stops and a message says so. The message names the file when you push or pull. Delete that one file from the repository, update the agent's base image, then stop and start the agent.
+- **It has nothing new**: the agent's copy follows the repository. It is changed or deleted at the next sync, without a message. Earlier versions stay in the repository's history.
 
 A Push then reports what the sweep changed. The sync response and the `git_sync` MCP result carry `removed_paths` (tracked → untracked by this push), `unignored_paths` (newly un-ignored and committed by this same push), and `shadowed_negations` (a `!rule` of yours that a managed pattern still overrides — the deciding pattern is named); the Git tab's toast and the commit message state the untracked and un-ignored counts and paths. When a push actually changed what is tracked, Trinity also files an operator-queue notice — *Push untracked files that now match .gitignore*, *Push committed files that were previously gitignored*, or *Push changed which files are tracked (.gitignore sweep)* — naming the paths, so an unattended scheduled sync cannot untrack files for weeks without anyone noticing. Find it on the [Operations page](../operations/operating-room.md). A newly un-ignored path that was a secret is already in the remote's history: rotate it and remove the rule.
 
@@ -138,7 +153,7 @@ The ages start counting at the first check after the upgrade that introduced the
 
 ### Pausing schedules when sync is unhealthy
 
-With **freeze schedules if sync failing** on (`PUT /api/agents/{name}/git/freeze-schedules-if-failing`), the scheduler skips the agent's scheduled runs when either:
+With **Pause schedules while sync is failing** on (`PUT /api/agents/{name}/git/freeze-schedules-if-failing`), the scheduler skips the agent's scheduled runs when either:
 
 - its git sync has failed on three consecutive checks, or
 - it is an agent that owns its branch (a working branch, or auto-sync on) and has been ahead of or behind its repository for more than 24 hours.

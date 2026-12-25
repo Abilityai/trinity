@@ -39,7 +39,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from database import db
 from services.assignment_provider import ROLE_ID_RE  # one regex: the seam validates with it too
@@ -142,6 +142,14 @@ class Resolution:
     ``stood_in`` — True only from :func:`resolve_addressee`, when the provider
     answered "nobody fills primary" and the agent's owner was stood in
     (abilityai/trinity-enterprise#1134); never set by :func:`resolve`.
+    ``seated`` — True only when a seat provider named ``people``
+    (abilityai/trinity-enterprise#1629), never for the core's owner default:
+    the ask sink fences a primary approval only when a seat chose its audience.
+    ``vacant`` — True only from :func:`who_is_seated`: seats are kept here and
+    nobody is seated as primary.
+    ``approver_stood_in`` — True only from :func:`resolve_decider`: nobody is
+    seated as primary, the owner cannot stand in, and ``people`` are the
+    seated approvers (abilityai/trinity-enterprise#1630).
     """
 
     role: str
@@ -149,19 +157,27 @@ class Resolution:
     single: Optional[str] = None
     resolved: bool = True
     stood_in: bool = False
+    seated: bool = False
+    vacant: bool = False
+    approver_stood_in: bool = False
 
 
 def owner_email(agent_name: str) -> Optional[str]:
     """The agent owner's email, or None when there is none (the default admin
     often has none). Unreadable ⇒ None: an operator address, never a guess."""
     try:
-        owner = db.get_agent_owner(agent_name)
-        username = (owner or {}).get("owner_username")
-        user = db.get_user_by_username(username) if username else None
-        email = ((user or {}).get("email") or "").strip().lower()
+        return _read_owner_email(agent_name)
     except Exception:  # noqa: BLE001
         logger.warning("[role_addressing] owner lookup failed for %s", agent_name, exc_info=True)
         return None
+
+
+def _read_owner_email(agent_name: str) -> Optional[str]:
+    """`owner_email`, raising when it cannot be read."""
+    owner = db.get_agent_owner(agent_name)
+    username = (owner or {}).get("owner_username")
+    user = db.get_user_by_username(username) if username else None
+    email = ((user or {}).get("email") or "").strip().lower()
     return email if "@" in email else None
 
 
@@ -195,7 +211,8 @@ def resolve(
         raise RoleRefused("invalid_to", str(role), "Unknown role.")
     people = assignment_provider.resolve_role_people(agent_name, role)
     if people:
-        return Resolution(role, people, people[0] if len(people) == 1 else None, True)
+        return Resolution(role, people, people[0] if len(people) == 1 else None, True,
+                          seated=True)
     if role == "primary":
         if people is not None:   # the provider answered: nobody fills primary
             return Resolution(role, [], None, False)
@@ -238,6 +255,208 @@ def resolve_addressee(
     if not owner:
         return r
     return Resolution(role, [owner], owner, True, stood_in=True)
+
+
+# ---------------------------------------------------------------------------
+# Who may DECIDE (ent#1630): an approval is filed only for somebody who can
+# answer it. The one reader an agent's approval, a skill gate and a workflow
+# step share.
+# ---------------------------------------------------------------------------
+
+ReachOf = Callable[[str, List[str]], Dict[str, Optional[bool]]]
+
+
+#: Fixed words: they are answered with a 503, which renders nothing an
+#: exception carried (#4284).
+SEATS_UNREADABLE_TEXT = (
+    "The platform could not read right now who answers for this agent, so this ask was "
+    "not filed. Nothing is wrong with your request. Try again in a few minutes.")
+
+
+def _seats_unreadable(role: str) -> RoleRefused:
+    return RoleRefused("role_unavailable", role, SEATS_UNREADABLE_TEXT, cause=CAUSE_UNCHECKED)
+
+
+def who_is_seated(
+    agent_name: str,
+    *,
+    owner_lookup: Optional[Callable[[str], Optional[str]]] = None,
+) -> Resolution:
+    """Who holds the ``primary`` seat, with no question of whether they can open
+    the agent. Three answers: the seated people (``seated``); nobody
+    (``vacant``, no people); or, where nothing keeps seats, the core default
+    exactly as :func:`resolve` gives it: the owner, else the operators. Raises
+    ``RoleRefused`` (``CAUSE_UNCHECKED``) when the seats could not be read,
+    never the owner in their place.
+
+    A waiting ask is moved by THIS answer: a person who took the seat takes the
+    ask, whether or not they can open the agent yet (#5209), because a refusal
+    would leave it with the person who lost the seat."""
+    from services import assignment_provider
+
+    state, people = assignment_provider.read_role_people(agent_name, "primary")
+    if state == assignment_provider.SEATS_UNREADABLE:
+        raise _seats_unreadable("primary")
+    if people:
+        return Resolution("primary", people, people[0] if len(people) == 1 else None, True,
+                          seated=True)
+    if state == assignment_provider.SEATS_ANSWERED:
+        return Resolution("primary", [], None, False, vacant=True)
+    owner = (owner_lookup or owner_email)(agent_name)
+    return Resolution("primary", [owner], owner, True) if owner \
+        else Resolution("primary", [], None, False)
+
+
+def _owner_gap(agent_name: str) -> str:
+    """Why an owner lookup found no address: ``no_owner`` or ``owner_no_email``.
+    Raises ``RoleRefused`` (``CAUSE_UNCHECKED``) when the ownership or the
+    owner's account cannot be read, or an address is there after all: the lookup
+    failed, and the next person must not decide because of an outage."""
+    reason = operators_reason(agent_name)
+    try:
+        found = _read_owner_email(agent_name) if reason == "owner_no_email" else None
+    except Exception:  # noqa: BLE001 - said as "try again", never as "no email"
+        reason = None
+    if reason is None or found:
+        raise _seats_unreadable("primary")
+    return reason
+
+
+_OWNER_GAP_TEXT = {
+    "no_owner": "it has no owner who could stand in",
+    "owner_no_email": "its owner cannot stand in because the owner has no email",
+    "owner_cannot_open": "its owner cannot stand in because the owner cannot open {agent}",
+    "owner_asked": "its owner asked for this",
+}
+
+
+def stand_in(
+    agent_name: str,
+    *,
+    owner_lookup: Optional[Callable[[str], Optional[str]]] = None,
+    reach: Optional[ReachOf] = None,
+    approver: bool = True,
+    asked: Optional[Callable[[str], bool]] = None,
+) -> Tuple[Optional[Resolution], str]:
+    """Who decides for ``agent_name`` while NOBODY is seated as primary: its
+    owner, when they have an email and can open the agent; else (``approver``)
+    the seated approvers who can. ``(None, gap)`` when neither, ``gap`` naming
+    why the owner could not. ``asked`` names the person who made the request a
+    gate holds: they never decide it here. Raises ``RoleRefused``
+    (``CAUSE_UNCHECKED``) when a step could not be read: it is never passed
+    over."""
+    from services import assignment_provider
+
+    reach = reach or reach_of
+    asked = asked or (lambda email: False)
+    owner = (owner_lookup or owner_email)(agent_name)
+    if not owner:
+        gap = _owner_gap(agent_name)
+    elif asked(owner):
+        gap = "owner_asked"
+    else:
+        can = reach(agent_name, [owner])[owner]
+        if can:
+            return Resolution("primary", [owner], owner, True, stood_in=True), ""
+        if can is None:
+            raise could_not_check(agent_name, "primary")
+        gap = "owner_cannot_open"
+    if not approver:
+        return None, gap
+    state, people = assignment_provider.read_role_people(agent_name, "approver")
+    if state == assignment_provider.SEATS_UNREADABLE:
+        raise _seats_unreadable("primary")
+    people = [p for p in people or [] if not asked(p)]
+    can_open = reach(agent_name, people)
+    able = [p for p in people if can_open[p]]
+    if able:
+        return Resolution("primary", able, able[0] if len(able) == 1 else None, True,
+                          approver_stood_in=True), ""
+    if None in can_open.values():
+        raise could_not_check(agent_name, "primary")
+    return None, gap
+
+
+def resolve_decider(
+    agent_name: str,
+    role: str,
+    *,
+    owner_lookup: Optional[Callable[[str], Optional[str]]] = None,
+    reach: Optional[ReachOf] = None,
+    approver_may_stand_in: bool = True,
+    asked: Optional[Callable[[str], bool]] = None,
+) -> Resolution:
+    """Who may decide an approval addressed to ``role`` on ``agent_name``, or
+    ``RoleRefused`` when nobody can (abilityai/trinity-enterprise#1630). The
+    one reader an agent's approval, a skill gate and a workflow step share.
+
+    ``primary``, where seats are kept:
+
+    1. somebody is seated: the seated people who can open the agent. None can:
+       refused ``role_cannot_open_agent`` ("share it with them"). Never the
+       owner or an approver instead: a seated person is not routed around;
+    2. nobody is seated: the owner, with an email, who can open the agent
+       (``stood_in``);
+    3. else the seated approvers who can open it (``approver_stood_in``);
+    4. else refused ``role_unassigned``.
+
+    Where nothing keeps seats the answer is the core default unchanged: the
+    owner, or the operators (``resolved`` False).
+
+    ``approver_may_stand_in=False`` drops step 3, for a workflow: its step
+    before or after this one may name the approver, and two approval steps must
+    stay two people. ``asked`` is the gate's: the person who made the request
+    never decides it as a stand-in. ``approver`` and ``role:<id>`` keep the
+    rules an ask to them has.
+
+    A seat or an access that could not be read is refused as "try again"
+    (``CAUSE_UNCHECKED``), never passed over for the next step. No refusal
+    names a person, and none sends an approval to the operators."""
+    from services import assignment_provider
+
+    role_id = parse_role_id(role)
+    if role_id is not None:
+        return resolve_role_id_for_ask(agent_name, role_id, approval=True)
+    if role == "approver":
+        state, people = assignment_provider.read_role_people(agent_name, "approver")
+        if state == assignment_provider.SEATS_UNREADABLE:
+            raise _seats_unreadable("approver")
+        if not people:
+            raise RoleRefused(
+                "role_unassigned", "approver",
+                f"Nobody can answer this approval, so it was not filed: {agent_name} has no "
+                "approver. Ask an admin to assign one in the agent's Access tab, then ask "
+                "again. Do not take the action without an answer.")
+        return _reachable_approvers(agent_name, people)
+    if role != "primary":
+        return resolve_addressee(agent_name, role, owner_lookup=owner_lookup)
+    r = who_is_seated(agent_name, owner_lookup=owner_lookup)
+    if r.seated:
+        can_open = (reach or reach_of)(agent_name, r.people)
+        able = [p for p in r.people if can_open[p]]
+        if able:
+            return Resolution("primary", able, able[0] if len(able) == 1 else None, True, seated=True)
+        if None in can_open.values():
+            raise could_not_check(agent_name, "primary")
+        raise RoleRefused(
+            "role_cannot_open_agent", "primary",
+            f"The primary person for {agent_name} cannot open {agent_name}, so nobody would see "
+            "this approval and it was not filed. Ask the agent's owner or an admin to make sure "
+            f"{agent_name} is shared with them and that they can sign in. Do not take the action "
+            "without an answer.")
+    if not r.vacant:
+        return r
+    found, gap = stand_in(agent_name, owner_lookup=owner_lookup, reach=reach,
+                          approver=approver_may_stand_in, asked=asked)
+    if found is not None:
+        return found
+    raise RoleRefused(
+        "role_unassigned", "primary",
+        f"Nobody can answer this approval, so it was not filed. {agent_name} has no primary "
+        f"person, {_OWNER_GAP_TEXT[gap].format(agent=agent_name)}, and no approver can open it. "
+        "Ask an admin to assign a primary person or an approver in the agent's Access tab, then "
+        "ask again. Do not take the action without an answer.",
+        cause=CAUSE_NO_PRIMARY)
 
 
 # ---------------------------------------------------------------------------
@@ -386,6 +605,68 @@ def agent_reach(agent_name: str, email: str) -> Optional[bool]:
         logger.warning("[role_addressing] could not tell whether a person can open %s",
                        agent_name, exc_info=True)
         return None
+
+
+# The kinds whose people DECIDE an ask addressed to them, so that their approval
+# runs as their own turn (trinity-enterprise#1675). A canon role (`role:<id>`)
+# decides through the same kinds: the provider counts only primary and approver
+# seats in a role, never a collaborator or a viewer seated in it.
+DECIDING_ROLES = ("primary", "approver")
+
+
+def _fills_deciding_role(agent_name: str, to_role: Any, email: Optional[str]) -> Optional[bool]:
+    """:func:`fills_deciding_role` with "could not check" kept apart: None when
+    the seat provider raised or :func:`agent_reach` could not tell. Never
+    raises."""
+    from services import assignment_provider
+
+    who = (email or "").strip().lower()
+    if "@" not in who:
+        return False
+    try:
+        if to_role in DECIDING_ROLES:
+            people = assignment_provider.resolve_role_people(agent_name, to_role, strict=True)
+        else:
+            role_id = parse_role_id(to_role)
+            if role_id is None:
+                return False
+            people = assignment_provider.resolve_role_id_people(agent_name, role_id, strict=True)
+        return agent_reach(agent_name, who) if who in (people or []) else False
+    except Exception:  # noqa: BLE001 - the caller reads None as no, or says "try again"
+        logger.warning("[role_addressing] could not tell who decides %s on %s",
+                       to_role, agent_name, exc_info=True)
+        return None
+
+
+def fills_deciding_role(agent_name: str, to_role: Any, email: Optional[str]) -> bool:
+    """Does this person fill, NOW, the deciding role `to_role` names on
+    ``agent_name`` (``primary``, ``approver`` or ``role:<id>``), and can they
+    still reach a decision on it (:func:`agent_reach`)? Only the seat
+    provider's answer counts: no owner default for ``primary``, nobody for
+    ``operator``, ``viewer``, ``project`` or no role. No answer is no; never
+    raises."""
+    return _fills_deciding_role(agent_name, to_role, email) is True
+
+
+def decides_detail(agent_name: str, to_role: Any, email: Optional[str], put_to) -> Optional[bool]:
+    """:func:`decides` with "could not check" kept apart as None, for a door
+    that tells the person to try again instead of "nothing waits for you"
+    (abilityai/trinity-enterprise#1631). Only True decides."""
+    who = (email or "").strip().lower()
+    if "@" not in who or who not in {str(p).strip().lower() for p in (put_to or [])}:
+        return False
+    return _fills_deciding_role(agent_name, to_role, who)
+
+
+def decides(agent_name: str, to_role: Any, email: Optional[str], put_to) -> bool:
+    """May this person decide, NOW, what was put to ``to_role`` on
+    ``agent_name``, so that their approval runs as their own turn
+    (trinity-enterprise#1675)? All three: the card was put to them (``put_to``,
+    the ask's ``resolved_to``: somebody seated only after an open card was
+    answered never decides it), they fill that deciding role now
+    (:func:`fills_deciding_role`) and they can still open the agent. Never
+    raises."""
+    return decides_detail(agent_name, to_role, email, put_to) is True
 
 
 def can_open_agent(agent_name: str, email: str) -> bool:
@@ -600,9 +881,13 @@ def resolve_approver_for_ask(agent_name: str) -> Resolution:
     that they can sign in: it never says which one fails, #4599) — not to
     address someone else, which would hand a separate approval to the owner.
     """
-    r = resolve(agent_name, "approver")
-    reach = reach_of(agent_name, r.people)
-    reachable = [p for p in r.people if reach[p]]
+    return _reachable_approvers(agent_name, resolve(agent_name, "approver").people)
+
+
+def _reachable_approvers(agent_name: str, people: List[str]) -> Resolution:
+    """The seated approvers who can open the agent, or the named refusal."""
+    reach = reach_of(agent_name, people)
+    reachable = [p for p in people if reach[p]]
     if not reachable:
         if None in reach.values():
             raise could_not_check(agent_name, "approver")
@@ -615,7 +900,38 @@ def resolve_approver_for_ask(agent_name: str) -> Resolution:
     return Resolution("approver", reachable, reachable[0] if len(reachable) == 1 else None, True)
 
 
-def resolve_role_id_for_ask(agent_name: str, role_id: str) -> Resolution:
+def _elsewhere(approval: bool) -> str:
+    """Where else an ask to a canon role may go. An approval is never sent to
+    the operators by a refusal (trinity-enterprise#1630): it needs one person
+    who can answer it."""
+    return "address the approval to primary" if approval else "address the ask to primary or operator"
+
+
+def _unassigned_role_id_message(label: str, holder: Optional[str], *, approval: bool = False) -> str:
+    """The `role_unassigned` sentence for an ask to a canon role nobody fills.
+
+    A seat an AGENT holds fills no role: an agent never answers an ask. Saying
+    "nobody fills it" there reads as an empty seat, and seating the agent again
+    changes nothing, so the sentence says who holds the seat and that a person
+    is needed. ``holder`` is `assignment_provider.resolve_role_holder`'s answer:
+    it carries no agent's name, so neither does the sentence.
+    """
+    from services import assignment_provider
+
+    elsewhere = _elsewhere(approval)
+    seat_a_person = ("An ask needs a person to answer it: ask this agent's owner to seat a "
+                     f"person in the role, or {elsewhere}.")
+    if holder == assignment_provider.ROLE_HOLDER_SELF:
+        return (f"This agent holds the {label} seat itself, and no person fills "
+                f"that role for it. {seat_a_person}")
+    if holder == assignment_provider.ROLE_HOLDER_AGENT:
+        return (f"An agent holds the {label} seat, and no person fills that role "
+                f"for this agent. {seat_a_person}")
+    return (f"Nobody fills the {label} role for this agent yet. Ask the agent's owner "
+            f"to seat someone, or {elsewhere}.")
+
+
+def resolve_role_id_for_ask(agent_name: str, role_id: str, *, approval: bool = False) -> Resolution:
     """Resolve canon role ``role_id`` (the parsed, lower-cased id) for an ASK
     raised by ``agent_name`` (trinity-enterprise#1007): the people seated in it
     on this agent's OWN roster who can open the agent. Raises ``RoleRefused``
@@ -625,7 +941,9 @@ def resolve_role_id_for_ask(agent_name: str, role_id: str) -> Resolution:
     * ``role_unavailable`` — no assignments provider answers for the role
       (none registered, no answer, or it failed): address ``primary`` or
       ``operator`` instead.
-    * ``role_unassigned`` — the provider answered: nobody is seated.
+    * ``role_unassigned`` — the provider answered: no person is seated. When an
+      agent holds that seat the sentence says so (an agent never answers an
+      ask), see :func:`_unassigned_role_id_message`.
     * ``role_cannot_open_agent`` — everyone seated is outside the agent
       (:func:`can_open_agent`), so they would never see the ask; or the
       platform could not check (:func:`could_not_check`, #4599).
@@ -633,6 +951,7 @@ def resolve_role_id_for_ask(agent_name: str, role_id: str) -> Resolution:
     No owner or operator fallback: a role id reaches the people it names, or
     nobody. Several reachable people are all recorded; ``single`` only when
     exactly one. The message names the role's label, never a person.
+    ``approval`` only picks the wording (:func:`_elsewhere`).
     """
     from services import assignment_provider
 
@@ -644,15 +963,12 @@ def resolve_role_id_for_ask(agent_name: str, role_id: str) -> Resolution:
             "role_unavailable", role,
             f"The {label} role cannot be addressed on this install right now: the "
             "assignments module that answers canon roles is not installed, has no "
-            "answer for this role, or could not answer. Address the ask to primary "
-            "or operator.",
+            "answer for this role, or could not answer. "
+            f"{_elsewhere(approval).capitalize()}.",
         )
     if not people:
-        raise RoleRefused(
-            "role_unassigned", role,
-            f"Nobody fills the {label} role for this agent yet. Ask the agent's owner "
-            "to seat someone, or address the ask to primary or operator.",
-        )
+        raise RoleRefused("role_unassigned", role, _unassigned_role_id_message(
+            label, assignment_provider.resolve_role_holder(agent_name, role_id), approval=approval))
     reach = reach_of(agent_name, people)
     reachable = [p for p in people if reach[p]]
     if not reachable:

@@ -38,7 +38,7 @@ from .gemini_cli_args import (
 )
 from .headless_executor import _valid_session_id
 from .process_registry import get_process_registry
-from . import turn_scope
+from . import chat_session_marker, turn_scope
 from .runtime_adapter import AgentRuntime, RuntimeCapabilities
 
 logger = logging.getLogger(__name__)
@@ -212,6 +212,10 @@ class _ResumeMissing(HTTPException):
 class GeminiRuntime(AgentRuntime):
     """Gemini CLI implementation of AgentRuntime interface."""
 
+    # trinity-enterprise#1837: `execute` takes `resume_session_id`, the
+    # conversation an isolated turn continues.
+    supports_isolated_resume = True
+
     @classmethod
     def capabilities(cls) -> RuntimeCapabilities:
         # Gemini supports chat continuity (--resume) and MCP, but NOT the
@@ -234,6 +238,11 @@ class GeminiRuntime(AgentRuntime):
                 timeout=5
             )
             return result.returncode == 0
+        except subprocess.TimeoutExpired:
+            # #5155: the CLI started but `--version` is slow (6-11 s on a loaded
+            # host). That is not a missing CLI, so let the turn run.
+            logger.warning("gemini --version took longer than 5 s; assuming Gemini CLI is installed")
+            return True
         except Exception:
             return False
 
@@ -268,7 +277,8 @@ class GeminiRuntime(AgentRuntime):
         stream: bool = False,
         system_prompt: Optional[str] = None,
         execution_id: Optional[str] = None,
-        isolated_session: bool = False,  # trinity-enterprise#752: Claude Code only (D4); ignored
+        isolated_session: bool = False,
+        resume_session_id: Optional[str] = None,
     ) -> Tuple[str, List[ExecutionLogEntry], ExecutionMetadata, List[Dict]]:
         """
         Execute a Gemini chat turn.
@@ -279,6 +289,12 @@ class GeminiRuntime(AgentRuntime):
         successful turn; a model change or ``reset_session()`` starts fresh; a
         resumed session that no longer exists gets one cold retry. The system
         prompt is prepended to the turn input (gemini-cli has no flag for it).
+
+        ``isolated_session`` (trinity-enterprise#1837): a turn outside the
+        chat's own session. It resumes ``resume_session_id`` when the platform
+        names a conversation (a person's own), else it starts fresh, and it
+        never reads or moves the chat's own session id, model, started flag or
+        context figure. The id is read only for an isolated turn.
 
         Returns: (response_text, execution_log, metadata, raw_messages)
             - execution_log: Simplified ExecutionLogEntry objects for activity tracking
@@ -294,6 +310,11 @@ class GeminiRuntime(AgentRuntime):
 
         # Minted here so a cold retry keeps the same id (#817 tag, #2433 registry).
         execution_id = execution_id or str(uuid.uuid4())
+        if isolated_session:
+            return await self._execute_isolated_turn(
+                prompt, model, system_prompt, execution_id,
+                _valid_session_id(resume_session_id),
+            )
         generation = agent_state.chat_session_generation
         resume = (
             _valid_session_id(agent_state.chat_session_id) if continue_session else None
@@ -328,6 +349,7 @@ class GeminiRuntime(AgentRuntime):
             )
             agent_state.chat_session_id = None
             agent_state.chat_session_model = None
+            chat_session_marker.clear()
             result = await self._execute_chat_once(
                 prompt, model, system_prompt, execution_id, None
             )
@@ -338,7 +360,42 @@ class GeminiRuntime(AgentRuntime):
         if sid and agent_state.chat_session_generation == generation:
             agent_state.chat_session_id = sid
             agent_state.chat_session_model = model
+            # trinity-enterprise#1845: tell the sweep this one is in use.
+            chat_session_marker.write(sid, model)
         return result
+
+    async def _execute_isolated_turn(
+        self,
+        prompt: str,
+        model: Optional[str],
+        system_prompt: Optional[str],
+        execution_id: str,
+        resume: Optional[str],
+    ) -> Tuple[str, List[ExecutionLogEntry], ExecutionMetadata, List[Dict]]:
+        """A turn outside the chat's own session (trinity-enterprise#1837):
+        ``resume`` or fresh, one cold retry when ``resume`` is gone, and
+        nothing of the chat's own session read, captured or cleared."""
+        try:
+            return await self._execute_chat_once(
+                prompt, model, system_prompt, execution_id, resume, own_session=False
+            )
+        except _ResumeMissing:
+            # As on the chat's own path: pending BEFORE the cancel check.
+            registry = get_process_registry()
+            registry.register_pending(execution_id, metadata={"type": "chat"})
+            if registry.was_terminated(execution_id):
+                registry.discard_pending(execution_id)
+                raise HTTPException(
+                    status_code=500,
+                    detail="Gemini execution was cancelled",
+                )
+            logger.warning(
+                f"event=chat_resume_fallback runtime=gemini session={resume} "
+                f"reason=session_missing isolated=true"
+            )
+            return await self._execute_chat_once(
+                prompt, model, system_prompt, execution_id, None, own_session=False
+            )
 
     async def _execute_chat_once(
         self,
@@ -347,6 +404,7 @@ class GeminiRuntime(AgentRuntime):
         system_prompt: Optional[str],
         execution_id: str,
         resume: Optional[str],
+        own_session: bool = True,
     ) -> Tuple[str, List[ExecutionLogEntry], ExecutionMetadata, List[Dict]]:
         """One Gemini CLI chat subprocess. Raises ``_ResumeMissing`` when
         ``resume`` names a session the CLI cannot find."""
@@ -628,10 +686,12 @@ class GeminiRuntime(AgentRuntime):
                     response_text = "(No response from model)"
                     logger.warning("Gemini returned empty response with no tool calls")
 
-            # Update context usage
-            if metadata.input_tokens > agent_state.session_context_tokens:
-                agent_state.session_context_tokens = metadata.input_tokens
-            agent_state.session_context_window = metadata.context_window
+            # Update context usage: of the chat's own session, which an
+            # isolated turn (trinity-enterprise#1837) never ran in.
+            if own_session:
+                if metadata.input_tokens > agent_state.session_context_tokens:
+                    agent_state.session_context_tokens = metadata.input_tokens
+                agent_state.session_context_window = metadata.context_window
 
             logger.info(f"Gemini response: cost=${metadata.cost_usd}, duration={metadata.duration_ms}ms, tools={metadata.tool_count}, context={metadata.input_tokens}/{metadata.context_window}, raw_messages={len(raw_messages)}")
 

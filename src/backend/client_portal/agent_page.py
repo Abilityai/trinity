@@ -519,8 +519,59 @@ def _rating_tally(agent_name: str) -> dict:
     return {**tally, "unavailable": False}
 
 
+def works_in_full(agent_name: str, email: Optional[str], *, is_platform: bool,
+                  is_person: bool, user_id: Optional[int] = None) -> Optional[bool]:
+    """Whether this agent works in full for the signed-in person reading the
+    page because of their seat (trinity-enterprise#1621): True, False (the
+    owner's switch is off), or None — anyone else, and any read that fails.
+
+    The turn-tier rating itself answers (`seat_reach_view`), so the page and
+    the turn cannot disagree. A platform sign-in is the account the route
+    already holds (`user_id`), never looked up again. A Workspace session holds
+    only an email, so it is found by that, as its turn is
+    (`turn_tier_service._workspace_person`); an email with no account is a
+    client. A system key is not a person. None renders nothing,
+    so a fault shows no claim rather than a wrong one."""
+    if not is_person:
+        return None
+    from services import turn_tier_service
+    if is_platform:
+        return turn_tier_service.seat_reach_view(db, agent_name, user_id)
+    if not isinstance(email, str) or not email.strip():
+        return None
+    try:
+        user = db.get_user_by_email(email.strip().lower())
+    except Exception as e:  # noqa: BLE001
+        logger.warning("agent page: seat view read failed for %s: %s", agent_name, e)
+        return None
+    account = user.get("id") if isinstance(user, dict) else None
+    return turn_tier_service.seat_reach_view(db, agent_name, account)
+
+
+async def turn_runs(agent_name: str, reach: Optional[bool]) -> Optional[bool]:
+    """Beside `works_in_full: False`: does this agent take the person's messages
+    (True), or refuse them before the CLI starts (False)? None for any other
+    `reach`, and when it cannot be read (trinity-enterprise#1621).
+
+    False there means their turn is rated `(share, person)`, so this asks the
+    rule the runtime is told (`shell_allowed`), then whether this agent starts a
+    turn without the shell. Read apart from `build_page`: it asks Docker and, on
+    Claude Code, the agent, and only for the few readers it is for."""
+    if reach is not False:
+        return None
+    from services import managed_hooks_check_service, turn_tier_service as tts
+    try:
+        if tts.shell_allowed(db, agent_name, tts.SHARE, tts.PERSON):
+            return True
+    except Exception as e:  # noqa: BLE001
+        logger.warning("agent page: turn check failed for %s: %s", agent_name, e)
+        return None
+    return await managed_hooks_check_service.restricted_turn_runs(agent_name)
+
+
 def build_page(email: str, agent_name: str, card: Optional[dict],
-               window: str = DEFAULT_WINDOW, *, is_platform: bool = False) -> dict:
+               window: str = DEFAULT_WINDOW, *, is_platform: bool = False,
+               is_person: bool = False, user_id: Optional[int] = None) -> dict:
     """Assemble the page. `card` is the caller's roster entry (identity + what
     it can do), already resolved and access-checked by the caller.
 
@@ -567,6 +618,9 @@ def build_page(email: str, agent_name: str, card: Optional[dict],
         # screen with them.
         "ratings": _rating_tally(agent_name),
         "recent_work": _recent_work(agent_name, is_platform=is_platform, viewer_email=email),
+        # trinity-enterprise#1621: the reader's own seat reach, for "Your access".
+        "works_in_full": works_in_full(agent_name, email, is_platform=is_platform, is_person=is_person,
+                                       user_id=user_id),
     }
 
 

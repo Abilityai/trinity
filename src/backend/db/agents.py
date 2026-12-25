@@ -12,6 +12,7 @@ to focused mixin classes in db/agent_settings/:
 - GitPATMixin: Per-agent GitHub PAT management (#347)
 """
 
+import json
 from datetime import datetime
 from typing import Optional, List, Dict
 
@@ -154,6 +155,12 @@ class AgentOperations(
                 # ent#329 ``DEFAULT 0`` baked into the column, so an OMITTED
                 # column would stamp every new agent as an explicit OFF.
                 operator_resume_enabled=None,
+                # abilityai/trinity-enterprise#1624: channel and public-link
+                # visitors may not run commands on a new agent until its owner
+                # says so. A missing value reads off too; it is written so an
+                # older backend (after a rollback) and a reader of the stored
+                # guardrails both see the same answer.
+                guardrails_config=json.dumps({"visitor_shell": False}),
             )
             if is_ephemeral:
                 values.update(
@@ -222,11 +229,10 @@ class AgentOperations(
 
         - ``agent_name``: NULL ``volume_base_name`` means "same as agent_name"
           (every agent that was never renamed, so no backfill is needed), AND
-          a renamed agent still creates *new* volumes under its CURRENT name —
-          `get_public_volume_name` / `get_shared_volume_name` are called with
-          the live name, so enabling file-sharing after a rename produces
-          `agent-{new}-public`. A renamed agent therefore legitimately owns
-          volumes under two bases, and the public volume is unmounted whenever
+          an agent renamed before #1669 was given *new* public and shared
+          volumes under its CURRENT name (`agent-{new}-public`), and keeps
+          using them. A renamed agent may therefore legitimately own volumes
+          under two bases, and the public volume is unmounted whenever
           file-sharing is off — matching only the pin would mark that live
           agent's shared files an orphan and delete them.
         - ``volume_base_name``: the pre-rename base its workspace kept.
@@ -274,6 +280,7 @@ class AgentOperations(
             func.coalesce(agent_ownership.c.is_system, 0).label("is_system"),
             func.coalesce(agent_ownership.c.is_ephemeral, 0).label("is_ephemeral"),
             agent_ownership.c.volume_base_name,
+            agent_ownership.c.created_at,
         ).select_from(
             agent_ownership.outerjoin(users, agent_ownership.c.owner_id == users.c.id)
         )
@@ -383,6 +390,16 @@ class AgentOperations(
             if row is None:
                 return None
             return row.volume_base_name or row.agent_name
+
+    def get_volume_base_pin(self, agent_name: str) -> Optional[str]:
+        """The stored pin alone: None for an agent that was never renamed. Set,
+        and equal to the name, for one renamed and renamed back (#1669), which
+        ``get_volume_base_name`` cannot tell apart."""
+        with get_engine().connect() as conn:
+            return conn.execute(
+                select(agent_ownership.c.volume_base_name)
+                .where(agent_ownership.c.agent_name == agent_name)
+            ).scalar() or None
 
     def set_volume_base_name(self, agent_name: str, volume_base: str) -> bool:
         """Pin ``agent_name``'s volume identity, but only if not already pinned
@@ -1007,6 +1024,40 @@ class AgentOperations(
                 .values(default_model=value)
             )
             return result.rowcount > 0
+
+    # #5118: the runtime its container was created with. The container is the
+    # only other place that holds it, and a soft delete removes the container.
+
+    def get_recorded_runtime(self, agent_name: str) -> Optional[tuple]:
+        """``(runtime, model)`` on record for a live agent, or None. The model
+        is ``""`` when the container was given none."""
+        stmt = select(agent_ownership.c.runtime, agent_ownership.c.runtime_model).where(
+            agent_ownership.c.agent_name == agent_name,
+            agent_ownership.c.deleted_at.is_(None),
+        )
+        with get_engine().connect() as conn:
+            row = conn.execute(stmt).mappings().first()
+        return (row["runtime"], row["runtime_model"] or "") if row and row["runtime"] else None
+
+    def set_recorded_runtime(self, agent_name: str, runtime: str, model: str,
+                             *, only_if_blank: bool = False) -> bool:
+        """Record both values together. ``only_if_blank`` leaves a row that has
+        a runtime alone. True when this call wrote the row."""
+        stmt = update(agent_ownership).where(agent_ownership.c.agent_name == agent_name)
+        if only_if_blank:
+            stmt = stmt.where(agent_ownership.c.runtime.is_(None))
+        with get_engine().begin() as conn:
+            return conn.execute(
+                stmt.values(runtime=runtime, runtime_model=model or None)).rowcount > 0
+
+    def list_agents_without_recorded_runtime(self) -> list:
+        """Names of live agents whose runtime is not on record."""
+        stmt = select(agent_ownership.c.agent_name).where(
+            agent_ownership.c.runtime.is_(None),
+            agent_ownership.c.deleted_at.is_(None),
+        )
+        with get_engine().connect() as conn:
+            return [r[0] for r in conn.execute(stmt).all()]
 
     # =========================================================================
     # Public/Channel System Prompt (#1205)

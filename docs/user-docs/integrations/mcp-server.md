@@ -1,6 +1,6 @@
 # MCP Server
 
-Trinity's MCP server exposes 199 tools across 42 modules for agent orchestration via the Model Context Protocol, enabling programmatic control from Claude Code, other MCP clients, or agent-to-agent communication. 194 of them are the operator tool set; three consumption-only tools are visible only to connector keys, and two sign-in tools are registered only when inline email auth is enabled. A few operator tools are enterprise-gated and return `"disabled"` (or a `not available` result) where not entitled.
+Trinity's MCP server exposes 228 tools across 44 modules for agent orchestration via the Model Context Protocol, enabling programmatic control from Claude Code, other MCP clients, or agent-to-agent communication. 222 of them are the operator tool set; four consumption-only tools are visible only to connector keys, and two sign-in tools are registered only when inline email auth is enabled. A few operator tools are enterprise-gated and return `"disabled"` (or a `not available` result) where not entitled.
 
 > 📺 **Watch:** [From Zero to Deployed AI Agent — MCP setup](https://youtu.be/-TSZyekDS6o) *(Apr 2026)* · [all videos](../videos.md)
 
@@ -22,7 +22,21 @@ Trinity's MCP server exposes 199 tools across 42 modules for agent orchestration
 3. Copy the generated key (prefixed `trinity_mcp_*`).
 4. Use the key as a Bearer token in the `Authorization` header.
 
+#### Signing in with your Trinity account
+
+Where your instance offers it, an app such as Claude, Claude Code, VS Code or Cursor can connect with no key. Add the address the agent's owner gave you, which ends in `/mcp`. The app opens a Trinity page in the browser; sign in there and allow the app.
+
+You then have four tools: list an agent's skills, run a skill, ask, and read the result of a long run. They work on the agents you can already use in Trinity whose connector is on. With one such agent you do not have to name it; with several, say which one.
+
+You get these tools on an agent you own, on one shared with your email address, and on every agent if you are an administrator. Being seated on an agent without a share gives none, as in the web app.
+
+As an owner, open the agent's **Settings → Integrations → MCP Connector**, turn **Connector on** and copy the address under **Share this address**. Nobody gains access by having the address: the agent has to be shared with them. **Off** stops everybody, signed in or with a connector key.
+
+Sign-in needs external MCP access to be on and an `https` address. If the panel shows no **Share this address**, your instance does not offer sign-in; use a key.
+
 #### Signing in with an email code instead of a key
+
+Where the sign-in above is offered, it replaces this one at the same address.
 
 If your admin has enabled inline authentication, you can connect with **no API key at all** and sign in from inside your MCP client:
 
@@ -31,6 +45,8 @@ If your admin has enabled inline authentication, you can connect with **no API k
 3. Call `verify_login(code)`.
 
 You can then use the exposed skills of every agent shared with that email. This mirrors the `/login` flow that Telegram and WhatsApp already use.
+
+Your conversations through a keyless connection are treated as your account's: if you own the agent or are an admin, the agent works for you as it does in your own chats; if the agent is shared with you, you are a shared person — the agent runs no commands for you, sets up no schedules or reminders, and a Gemini, Codex or OpenCode agent refuses your message. (Before, every keyless caller was a visitor, and shared callers could have playbooks run commands while the agent's visitor switch was on.)
 
 Two things to know: the login binds a **session**, not a key — nothing is written to disk and you are never handed a `trinity_mcp_*` token. And MCP sessions are per-connection, so restarting your client means logging in again.
 
@@ -71,7 +87,7 @@ The URL Trinity advertises — in the MCP Keys page's connection snippet and in 
 - **Precedence:** a value saved in Settings wins, on or off. With nothing saved, `MCP_EXTERNAL_ACCESS=true` in the environment turns it on. Otherwise it is off. The page says which of the three is in effect, and **Clear** removes the saved value so the environment or the default decides again.
 - **Upgrades:** an install that already had users when it upgraded keeps external MCP access on — the upgrade saves that value for it once. Only new installs start off.
 
-**Who counts as outside.** The MCP server looks at where each connection comes from. Loopback inside its container and agents on the agent network are inside. Everything else is outside — the bundled web frontend's `/mcp`, a Cloudflare Tunnel, a reverse proxy on the host (Caddy included), and any client using the published port, even from the Trinity host itself. The only ways in from outside are the frontend's `/mcp` and the published `:8080` port, and the switch covers both. Docker daemons with IPv6 enabled are not supported by this check: their peers read as outside.
+**Who counts as outside.** The MCP server looks at where each connection comes from. Loopback inside its container and agents on the agent network are inside. Everything else is outside — the bundled web frontend's `/mcp`, a Cloudflare Tunnel, a reverse proxy on the host (Caddy included), and any client using the published port, even from the Trinity host itself. An HTTP request that came through Cloudflare also counts as outside, whatever address it reaches the MCP server from: the server recognises it by the headers Cloudflare adds (`CF-Connecting-IP`, `Cf-Ray`, `CDN-Loop`). So a tunnel route that points at the MCP server under the wrong name is refused while the switch is off, not served, and the MCP server's log says so, once per address for the first 8 addresses after each start (`docker logs trinity-mcp-server 2>&1 | grep 'Cloudflare header'`). Any route that carries no Cloudflare headers, such as a raw TCP route through a tunnel, is not recognised: give the MCP server an HTTP route only. The only ways in from outside are the frontend's `/mcp` and the published `:8080` port, and the switch covers both. Docker daemons with IPv6 enabled are not supported by this check: their peers read as outside.
 
 **What a refused client sees.** Every request on the MCP port — `/mcp` in any spelling, the legacy `/sse` + `/messages` transport, any other path — is answered with a JSON-RPC error rather than a dropped connection, except `DELETE /mcp` (so a client can still close its session) and the `/health` probe:
 
@@ -88,7 +104,7 @@ The JSON-RPC error code is `-32003` for both. Only `GET` or `HEAD /health` (the 
 
 | Module | Tools | Description |
 |--------|-------|-------------|
-| `agents.ts` | 26 | Agent lifecycle (including `list_deleted_agents` and `recover_agent`, which bring back a deleted agent the instance still holds: an administrator's, hidden from agent sessions), credentials, SSH, local deploy, GitHub sync, per-agent PAT (`get_agent_github_pat_status`, `set_agent_github_pat`), runtime-data export/import, compatibility report, `get_agent_info` (an agent's template metadata and capabilities) and `list_templates` (the template IDs `create_agent` accepts). `get_agent_run_limits` reads an agent's run limits (turns for a task, turns for a chat, time limit), where each came from, and whether its runtime enforces turn limits (Gemini and Codex do not); `set_agent_run_limits` changes only the limits you name, never below the platform default of 200 turns (a lower value is raised to 200 and the answer says so), and applies on the agent's next restart: a person's, shown only to your own user-scoped key. `create_agent` can fork a template into a repository you own (`import_intent: "fork"` with a `fork_to_own` block) — never a token argument. The fork spends your saved personal GitHub token only from a signed-in session, so over MCP it is refused `FORK_PAT_REQUIRED` for every key; create the fork in the web UI. `list_agents`, `get_agent` and `get_agent_info` return each agent's `kind` (`agent` or `deployment`, `null` when unknown) `rename_agent`, `initialize_github_sync`, `set_agent_github_pat`, `inject_credentials` and `export_credentials` are a person's: shown only to your own user-scoped key. `import_credentials` takes a signed-in session and is shown to no key; `get_credential_encryption_key` is shown to user-scoped and system-scoped keys, and the backend admits an administrator only |
+| `agents.ts` | 27 | Agent lifecycle (including `list_deleted_agents` and `recover_agent`, which bring back a deleted agent the instance still holds: an administrator's, hidden from agent sessions), the runtimes a new agent can be created on (`list_runtimes`), credentials, SSH, local deploy, GitHub sync, per-agent PAT (`get_agent_github_pat_status`, `set_agent_github_pat`), runtime-data export/import, compatibility report, `get_agent_info` (an agent's template metadata and capabilities) and `list_templates` (the template IDs `create_agent` accepts). `get_agent_run_limits` reads an agent's run limits (turns for a task, turns for a chat, time limit), where each came from, and whether its runtime enforces turn limits (Gemini and Codex do not); `set_agent_run_limits` changes only the limits you name, never below the platform default of 200 turns (a lower value is raised to 200 and the answer says so), and applies on the agent's next restart: a person's, shown only to your own user-scoped key. `create_agent` can fork a template into a repository you own (`import_intent: "fork"` with a `fork_to_own` block) — never a token argument. The fork spends your saved personal GitHub token only from a signed-in session, so over MCP it is refused `FORK_PAT_REQUIRED` for every key; create the fork in the web UI. `list_agents`, `get_agent` and `get_agent_info` return each agent's `kind` (`agent` or `deployment`, `null` when unknown) `rename_agent`, `initialize_github_sync`, `set_agent_github_pat`, `inject_credentials` and `export_credentials` are a person's: shown only to your own user-scoped key. `import_credentials` takes a signed-in session and is shown to no key; `get_credential_encryption_key` is shown to user-scoped and system-scoped keys, and the backend admits an administrator only |
 | `chat.ts` | 4 | `chat_with_agent`, `get_chat_history`, `get_agent_logs`, `fan_out` — chat and parallel dispatch, all gateway-timeout safe |
 | `executions.ts` | 6 | `list_recent_executions`, `get_execution_result`, `get_fan_out_result`, `get_agent_activity_summary`, `search_executions`, `cancel_execution` — execution queries, polling for async tasks and fan-out batches, activity monitoring; `cancel_execution` ends one run (a queued one is withdrawn) and reads it back, while the agent keeps running — an agent key ends runs only on itself or an agent it spawned; `search_executions` needs a matching entitlement and is never offered to agent keys |
 | `schedules.ts` | 10 | Schedule CRUD (including retries, post-run validation and Workspace delivery) and execution history; every schedule answer says whether it will fire (`will_fire`, `held_by`, `will_fire_reason`). `get_agent_autonomy` / `set_agent_autonomy` read and set the agent's autonomy switch, the master gate for its schedules (setting it is for the owner or an admin, as a person) |
@@ -117,6 +133,7 @@ The JSON-RPC error code is `-32003` for both. Only `GET` or `HEAD /health` (the 
 | `canvas.ts` | 5 | `set_canvas`, `patch_canvas`, `get_canvas`, `list_canvases`, `clear_canvas` — the agent's durable render surface in the Workspace (see [Agent Canvas](../agents/agent-canvas.md)) |
 | `git.ts` | 6 | Deterministic git operations — status, sync, log, pull, sync-state, and the destructive reset-to-main recovery |
 | `pipelines.ts` | 2 | Read-only introspection of an agent's self-published pipelines |
+| `declared_workflows.ts` | 25 | A workflow is an ordered run through named stations that a person declares once; each station is one agent running one playbook, with typed inputs and typed outputs. Platform-run workflows a person declares, where an edition module provides them (otherwise `not available`): `list_declared_workflows`, `get_declared_workflow`, `list_workflow_runs`, `get_workflow_run`, `get_workflow_catalog`, `get_workflow_form`, `check_workflow` (the create-and-change form's reads, person-only), `list_workflow_waiting` (what waits on a person, oldest first with its age; your own user key, or an agent key for workflows it is a station of), `get_workflow_measures` (a workflow's typical time, slowest 1 in 10, right first time, per-step time, wait and AI cost over 1 to 365 days, optionally one version); `declare_workflow`, `save_workflow_version`, `approve_workflow_station`, `reject_workflow_station`, `withdraw_workflow_station`, `start_workflow_run`, `pause_workflow`, `resume_workflow`, `archive_workflow`, `restore_workflow` (archive, never delete: the schedule stops and runs and history stay; a restore comes back paused), `cancel_workflow_run`, `retry_workflow_step`, `approve_workflow_step`, `reject_workflow_step` (an approval step, by a person seated in its role), `set_workflow_limits` (open runs, runs waiting on an approval, starts per hour or day) (a person's: shown only to your own user-scoped key; `pause_workflow` takes `live_steps`: `finish`, the default, or `end_now`); `record_workflow_step_output` (the step's own agent key, inside the step's turn). Who can start a run: the workflow's owner, its stop owner and admins, and the agents a person names on it as ones that may start it; such an agent sees `start_workflow_run` with its own key and starts a run only in its owner's own turn (refused by name otherwise: `agent_not_a_starter`, `agent_turn_not_owner`, `chain_too_deep`, and `workflow_archived` on an archived workflow), and the run records the agent as its starter. A run step is never re-sent by the platform |
 | `reports.ts` | 3 | `report`, `list_reports`, `get_report` — publish a structured report and read reports back (see [Agent Reports](../operations/agent-reports.md)) |
 | `a2a.ts` | 7 | A2A management plane — per-agent exposure and card and the inbound allow-list (entitlement-gated), plus the outbound endpoint registry `register_a2a_endpoint` / `list_a2a_endpoints` / `remove_a2a_endpoint` (every edition; admin, human-only); `register_a2a_endpoint` takes `auth_scheme` (`bearer`, the default, or `aauth`). See [A2A Protocol](a2a-protocol.md) |
 | `aauth.ts` | 2 | `request_person_token`, `call_aauth_resource` — prototype AAuth legs (person-token binding, allow-listed resource calls); always registered, agent-scoped key only, answer `aauth_disabled: true` while the AAuth or prototype switch is off. See [A2A Protocol](a2a-protocol.md#prototypes-acting-for-the-owner-and-calling-aauth-resources) |
@@ -128,7 +145,8 @@ The JSON-RPC error code is `-32003` for both. Only `GET` or `HEAD /health` (the 
 | `permissions.ts` | 2 | `get_agent_permissions`, `get_agent_capability_grants` — read an agent's permission edges (the agents it may call) and its self-change permissions; read-only, granting stays in the UI. An agent key reads edges for itself, an agent it has an edge to, or one it spawned, and grants only for itself or an agent it spawned |
 | `member_progress.ts` | 1 | `set_member_progress` — the member's assistant agent reports a step of the member's setup progress card; agent-scoped key, for itself only |
 | `assistant.ts` | 1 | `ask_trinity_assistant` — ask the instance's built-in assistant, as its owner, to explain, build or change something; small changes run at once, big ones need the owner's daily code, and it can send Trinity's makers a bug, an idea or feedback (see [Your agent and the assistant](#your-agent-and-the-assistant)). Advertised to user-scoped keys only, and answered only for the owner's own key while the instance is private |
-| `connector.ts` | 3 | `list_playbooks`, `run_playbook`, `ask` — the consumption-only set a **connector key** sees; operator tools stay hidden from connector keys |
+| `tool-finder.ts` | 2 | `find_tools`, `call_tool` — the finder an **OpenCode agent's own key** is given beside a core set of tools: search the tools it does not see by what they do, read a tool's full definition, and call it by name. A call through `call_tool` passes the same checks as a direct call. Advertised to no other key (see [OpenCode agents: core tools and the finder](#opencode-agents-core-tools-and-the-finder)) |
+| `connector.ts` | 4 | `list_playbooks`, `run_playbook`, `ask`, `get_result` — the consumption-only set a **connector key** sees; operator tools stay hidden from connector keys. A run that outlasts the call answers a receipt with a `run_id`; `get_result` reads its result where the instance serves that read |
 | `auth.ts` | 2 | `request_login`, `verify_login` — registered only when inline email auth is on, advertised only to keyless sessions |
 
 ### Dedicated Agent Tools (Expose via MCP)
@@ -139,6 +157,8 @@ An owner can publish an agent as its own first-class MCP tool. Under the agent's
 - The tool behaves exactly like `chat_with_agent` with the agent name pre-filled, including idempotency and timeout handling.
 - Exposure publishes the *tool*, not access: callers still need ownership or a share to actually chat with the agent.
 - While exposure is on, the same panel shows **Connect an external client**: **Copy connection config** mints (or reuses) a connector-scoped key for this agent and copies a ready-to-paste `.mcp.json`. An existing key is never shown again — **Regenerate & copy** embeds a fresh one.
+- **Whoever holds the connection key is a visitor.** The key is one shared secret, so Trinity cannot tell who is using it and never treats its holder as you, even when you minted it. A conversation through the key gets answers. It runs commands only while the agent's **Channel and public visitors may run commands** switch is on (off for new agents), it never sets up schedules, loops, reminders, events or event subscriptions, and it never opens the files only the owner may open. A Gemini, Codex or OpenCode agent answers it only while that switch is on. To work with the agent with your own access, connect as yourself: with your own MCP API key, or by signing in from your MCP client. See [Agent Guardrails](../agents/agent-guardrails.md#visitors-and-the-shell).
+- Each `ask` through a connector key starts a fresh conversation. To keep one conversation across several steps, connect as yourself.
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
@@ -207,6 +227,13 @@ When the caller is an agent serving a Slack, Telegram or Workspace conversation,
 
 `requested` means a report was attached, not a guarantee that a note lands — a conversation can refuse such notes. See [Agent Network](../collaboration/agent-network.md) for the delegation pattern.
 
+**Connector tools.** `run_playbook` and `ask` answer the agent's reply with the run's identity: `run_id`, `agent`, `status`, `response`, `started_at`, `completed_at`, `message`. These are the fields `get_result` answers. They return a receipt with a `run_id` when a run outlasts the call, and `get_result(run_id)` reads the result where the instance serves that read. Calling the same tool again with the same arguments never starts a second run while the first is open: it returns the same receipt while the run is going, and that run's answer once it has finished. Both are marked `idempotent_replay: true`.
+
+A run stays open this way for up to 24 hours after its receipt, until you read its result to the end or are handed its answer. So a playbook you call every day with identical arguments can be answered with yesterday's run if yesterday's receipt was never followed up. To run it again, do one of these:
+
+- read the earlier run to its end with `get_result`, then call again;
+- call again after the answer marked `idempotent_replay`: that answer closes the earlier run, and the next call starts a new one.
+
 ### Your agent and the assistant
 
 On a private self-serve instance, your own agent can ask the instance's assistant to build and change things with `ask_trinity_assistant`, using your own key.
@@ -266,6 +293,10 @@ On a private self-serve instance, your own agent can ask the instance's assistan
 | `get_agent_permissions` | Read the agents an agent may call. Strict: when Docker can't be read you get an error, not an empty list. Only edges you can see are listed (`observed_within`), so a missing edge is not proof it was removed. `get_agent_capability_grants` reads the agent's five self-change permissions. An agent key reads only its own grants or those of agents it spawned, and any other target is refused. A refusal is an error, never "no grants". |
 | `report` | Publish a structured report (table, KPI set, markdown, timeline); `to` addresses it to a role's person. Read them back with `list_reports` / `get_report`. See [Agent Reports](../operations/agent-reports.md). |
 
+### OpenCode agents: core tools and the finder
+
+An OpenCode agent's own key is shown a core set of tools plus `find_tools` and `call_tool` (see [Agent runtimes](../agents/agent-runtimes.md#opencode-agents)). Every other key, an outside client's included, sees the same list as before and never these two.
+
 ## For Agents
 
 ### API Endpoints
@@ -297,6 +328,7 @@ Both answer outside clients only while [External MCP access](#external-mcp-acces
 - MCP clients must be manually reconnected after a backend restart.
 - A client connected with an API key keeps its MCP session when the MCP server itself restarts or is redeployed: its next call picks the session up again, provided the key is still active and the session is less than 30 days old. Each revival is written to the audit log. This does not cover a keyless email-code session (log in again), a call that was in flight at the moment of the restart, or the legacy `/sse` transport; a revived session sees an agent's dedicated `chat_with_<agent>` tools again within about 20 seconds. The session ids are signed with `INTERNAL_API_SECRET`, so changing that secret costs every connected client one reconnect.
 - Outside clients are refused with `external_mcp_access_off` until an admin turns on External MCP access; a fresh install starts with it off.
+- A connector `run_playbook` or `ask` repeated with identical arguments within 24 hours of a receipt can be answered with the earlier run, marked `idempotent_replay: true`. See [Receipts](#receipts) for how to run it again.
 - `chat_with_agent` and `fan_out` sync modes cap at `MCP_CHAT_TIMEOUT_MS` (default 25s). Longer calls switch to poll-mode via the returned `execution_id` (or `fan_out_id`); a receipt is issued only when the running work can be attributed to your call unambiguously.
 - A `model` passed to `chat_with_agent` (it applies with `parallel=true`) must look like a model id — a short alias such as `sonnet` or a full id such as `claude-sonnet-4-6`. Anything else is refused with `422` before the task starts. See [Chat API](../api-reference/chat-api.md#model-override).
 - Fan-out is self-only: an agent fans out to itself, not to another agent.

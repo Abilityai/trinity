@@ -52,6 +52,8 @@ Docker > Network > Business
 STOPPED: exited (not OOM) under a restarting policy, or created — the owner stopped it (#4891)
 CRITICAL: Container not found / exited without a restarting policy / dead / OOM killed
 UNHEALTHY: Network unreachable / /health 5xx response / Runtime not available
+         / identity clone failed (#1439) / OpenCode start check stalled, failed or refused
+         (`runtime_start_check`, trinity-enterprise#1387)
 DEGRADED: High CPU/Memory / High latency / High context usage / Stuck executions
          (credential_status == "missing" no longer triggers DEGRADED — removed in SUB-002)
 HEALTHY: All checks passing
@@ -646,7 +648,7 @@ async def _send_degradation_alert(self, ...):
 ```
 
 **Specific Alert Types** (lines 272-410):
-- `alert_container_stopped()` - OOM kill, crash, unexpected stop
+- `alert_container_stopped()` - OOM kill, crash, unexpected stop. Not for an owner's stop (`_is_deliberate_stop`, #5111)
 - `alert_high_restart_count()` - Container restarting frequently
 - `alert_resource_critical()` - High CPU/memory usage
 - ~~`alert_subscription_credentials_missing()`~~ - **Removed** (SUB-002): credential file monitoring no longer needed

@@ -60,7 +60,11 @@ async function main() {
               host,
             },
           }),
-        { secret: process.env.INTERNAL_API_SECRET || "", host, port, externalAccess }
+        {
+          secret: process.env.INTERNAL_API_SECRET || "", host, port, externalAccess,
+          // A server that asks for no key asks for no sign-in either.
+          signIn: requireApiKey ? externalAccess : undefined,
+        }
       );
       // A reaped inner session is forgotten, so its key's next request revives it.
       server.on("disconnect", (event: any) => front.innerClosed(event?.session?.sessionId));

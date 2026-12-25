@@ -158,10 +158,67 @@ export function driftNote(row) {
   return { tone: 'muted', text: why ? `Role file unknown: ${why}` : 'Role file not checked yet' }
 }
 
-/** The backend's own words for a failed write, never a generic line first. */
+/**
+ * The backend's own words for a failed write, never a generic line first. A
+ * coded refusal (`{ code, message }`, trinity-enterprise#1626) is read by its
+ * message.
+ */
 export function writeError(err, fallback) {
   const detail = err?.response?.data?.detail
   if (typeof detail === 'string' && detail.trim()) return detail.trim()
   if (Array.isArray(detail) && detail[0]?.msg) return detail[0].msg
+  if (detail && typeof detail.message === 'string' && detail.message.trim()) return detail.message.trim()
   return fallback
+}
+
+/** The kinds that make the agent work in full for the person (ent#1622). */
+export const REACH_KINDS = ['primary', 'approver', 'collaborator']
+
+/**
+ * What removing a seat does, for the confirm (trinity-enterprise#1626). The
+ * line about commands is said only when it is true for that person:
+ * `keepsReach` is set for the owner, an admin, or someone who holds another
+ * such seat here. `notShared`: a seat without a share gives nothing and there
+ * is no share to stay, so neither the commands line nor "stays shared" is said.
+ *
+ * @returns {{ title: string, message: string }}
+ */
+export function removeConfirm(row, { keepsReach = false, notShared = false } = {}) {
+  const kind = row?.kind
+  const lines = []
+  if (kind === 'primary') {
+    lines.push("Until someone else is primary, this agent's asks and approvals go to its owner, who can't approve a gated skill they asked for themselves.")
+  }
+  if (kind === 'approver') lines.push('Approvals already waiting for them stay with them, and they can still answer them.')
+  if (REACH_KINDS.includes(kind) && !keepsReach && !notShared) {
+    lines.push('From their next message the agent stops running commands for them.')
+  }
+  if (kind === 'viewer') lines.push('They no longer get what this agent sends to its viewers.')
+  if (!notShared) lines.push('The agent stays shared with them.')
+  return {
+    title: `Remove ${row?.display_name} as ${(KIND_LABELS[kind] || kind || '').toLowerCase()}?`,
+    message: lines.join(' '),
+  }
+}
+
+/**
+ * trinity-enterprise#1630: who answers this agent's approvals, said before
+ * anything is refused. `answer` is the skill-gate map's `primary` row
+ * (`reachable`, `stood_in`, `unreachable`), or null when it was not read.
+ * Returns the warning's text, or '' when a seated primary answers them.
+ */
+export function answerNote(hasPrimary, answer) {
+  if (hasPrimary) {
+    return answer?.reachable === false && answer.unreachable === 'not_shared'
+      ? "Nobody can answer this agent's approvals: its primary can't open it. Share the agent with them, and check that they can sign in."
+      : ''
+  }
+  if (answer?.reachable === false) {
+    return "Nobody can answer this agent's approvals: it has no primary, its owner can't stand in, and no approver can open it. "
+      + 'They are refused until you add a primary or an approver.'
+  }
+  if (answer?.stood_in === 'approver') {
+    return "This agent has no primary, and its owner can't stand in. Its approvals go to its approvers."
+  }
+  return "This agent has no primary. Its asks and approvals go to the owner, who can't approve a gated skill they asked for themselves."
 }

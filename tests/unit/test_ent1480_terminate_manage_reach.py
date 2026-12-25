@@ -50,6 +50,8 @@ def ended(monkeypatch):
     monkeypatch.setattr(dep, "_has_edge", lambda a, t: (a, t) == (CALLER, PEER))
     monkeypatch.setattr(dep, "_spawned_by_caller", lambda a, t, **k: (a, t) == (CALLER, CHILD))
     monkeypatch.setattr(dep.db, "can_user_share_agent", lambda u, a: u in ("owner", "admin"))
+    # trinity-enterprise#1844: every agent here is the key owner's by record.
+    monkeypatch.setattr(dep.db, "get_agent_owner", lambda name: {"owner_username": "owner", "is_system": False})
     monkeypatch.setattr(chat.db, "get_execution",
                         lambda eid: SimpleNamespace(id=eid, agent_name=PEER, source_user_id=1))
     return calls

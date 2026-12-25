@@ -21,12 +21,15 @@ here:
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
+import re
 from collections import Counter
 from typing import Any, Dict, List, Optional, Tuple, TYPE_CHECKING
 
 from ..utils.credential_sanitizer import sanitize_dict, sanitize_text
+from . import execution_env
 
 if TYPE_CHECKING:
     from ..models import ExecutionMetadata
@@ -119,6 +122,165 @@ def _model_rejection_detail(message: str) -> Dict[str, str]:
     return {
         "message": f"Model unsupported: {message[:400]}",
         "error_code": MODEL_UNSUPPORTED_ERROR_CODE,
+    }
+
+
+# --------------------------------------------------------------------------- #
+# trinity-enterprise#1597: a managed model source's refusal
+# --------------------------------------------------------------------------- #
+# Claude Code prints only the source's message, never its JSON body (measured on
+# 2.1.322): `API Error: Request rejected (429) · <message>`, `Failed to
+# authenticate. API Error: 403 <message>`, `API Error: 400 <message>`,
+# `API Error: 503 <message> This is a server-side issue…`. The source ends each
+# refusal message with one space and its code in square brackets. The set of
+# codes comes from the container baseline the platform wrote — this image knows
+# no code names — and the check runs only when the baseline marks the source.
+# A refusal is answered 400 `model_source_refused`, BEFORE the rate-limit, auth,
+# diagnose and zero-token branches, in both executors: none of those read it
+# right, and the backend answers a 503 or 429 by walking subscriptions.
+
+MODEL_SOURCE_REFUSED_ERROR_CODE = "model_source_refused"
+MODEL_SOURCE_CODES_ENV = "TRINITY_MODEL_SOURCE_CODES"
+_MODEL_SOURCE_CODE_RE = re.compile(r"[a-z0-9_]{1,64}")
+_MODEL_SOURCE_BRACKET_RE = re.compile(r" \[([a-z0-9_]{1,64})\](?=\s|$)")
+_MODEL_SOURCE_END_RE = re.compile(r" \[([a-z0-9_]{1,64})\]$")
+_MODEL_SOURCE_STATUS_RE = re.compile(r"API Error: (?:Request rejected \((\d{3})\)|(\d{3})\b)")
+_MODEL_SOURCE_PREFIX_RE = re.compile(
+    r"^.*?API Error:\s*(?:Request rejected \(\d{3}\)\s*·?\s*|\d{3}\s+)?")
+_MODEL_SOURCE_LINE_MAX = 64 * 1024
+_MODEL_SOURCE_KEY_REFUSED = "The model source did not accept the key this agent holds."
+# Addendum 08:20Z (b): a run that ENDS on a connection error, or on a 5xx whose
+# printed message carries no listed bracket, is the source being unreachable.
+# Claude Code's own ten retries have already run by then (no early stop here).
+MODEL_SOURCE_UNREACHABLE_CODE = "unreachable"
+_MODEL_SOURCE_UNREACHABLE = "The model service could not be reached. Try again in a minute."
+_MODEL_SOURCE_CONNECTION_RE = re.compile(
+    r"Connection error|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|Unable to connect")
+
+
+def model_source_codes() -> frozenset:
+    """The source's refusal codes, from the container baseline; empty when the
+    container is not on a managed model source."""
+    if not execution_env.model_source_managed():
+        return frozenset()
+    raw = execution_env.INITIAL_ENV.get(MODEL_SOURCE_CODES_ENV, "")
+    return frozenset(
+        code for code in (part.strip() for part in raw.split(","))
+        if _MODEL_SOURCE_CODE_RE.fullmatch(code)
+    )
+
+
+def model_source_refusal(
+    metadata: Optional["ExecutionMetadata"], text: str = ""
+) -> Optional[Dict[str, Any]]:
+    """``{source_status, source_code, message}`` when Claude Code printed a
+    refusal of the managed model source, else None. Reads the stream parser's
+    error first, then ``text`` (stderr). The bracket is never in ``message``."""
+    # ent#1597: the marker alone decides; an empty code list only means no
+    # bracket names a code, and the unreachable branch below still runs.
+    if not execution_env.model_source_managed():
+        return None
+    codes = model_source_codes()
+    sources = [metadata.error_message or "" if metadata is not None else "", text or ""]
+    for source in sources:
+        for line in source.splitlines():
+            if "API Error:" not in line:
+                continue
+            line = line[:_MODEL_SOURCE_LINE_MAX]
+            hits = [m for m in _MODEL_SOURCE_BRACKET_RE.finditer(line) if m.group(1) in codes]
+            if not hits:
+                continue
+            hit = hits[-1]
+            status = _MODEL_SOURCE_STATUS_RE.search(line)
+            message = _MODEL_SOURCE_PREFIX_RE.sub("", line[:hit.start()], count=1).strip()
+            return {
+                "source_status": int(status.group(1) or status.group(2)) if status else None,
+                "source_code": hit.group(1),
+                "message": sanitize_text(message)[:400],
+            }
+    # No listed bracket anywhere: a 5xx or a refused connection is unreachable.
+    for source in sources:
+        for line in source.splitlines():
+            if "API Error" not in line:
+                continue
+            line = line[:_MODEL_SOURCE_LINE_MAX]
+            status = _MODEL_SOURCE_STATUS_RE.search(line)
+            code = int(status.group(1) or status.group(2)) if status else None
+            if (code is not None and 500 <= code <= 599) or (
+                code is None and _MODEL_SOURCE_CONNECTION_RE.search(line)
+            ):
+                return {
+                    "source_status": code,
+                    "source_code": MODEL_SOURCE_UNREACHABLE_CODE,
+                    "message": _MODEL_SOURCE_UNREACHABLE,
+                }
+    return None
+
+
+def model_source_error_refusal(data: Any) -> Optional[Dict[str, Any]]:
+    """The same triple from the ``error.data`` of an OpenCode ``error`` event
+    (trinity-enterprise#1350), or None. The source's sentence ends in its code:
+    read in ``message``, else in the provider's own JSON (``responseBody``).
+    Only a listed code counts; anything else is classified as before."""
+    codes = model_source_codes()
+    if not codes or not isinstance(data, dict):
+        return None
+    texts = [data.get("message")]
+    try:
+        body = json.loads(data.get("responseBody") or "")
+        inner = body.get("error") if isinstance(body, dict) else None
+        texts.append(inner.get("message") if isinstance(inner, dict) else None)
+    except (TypeError, ValueError, RecursionError):
+        pass
+    for text in texts:
+        if not isinstance(text, str):
+            continue
+        text = text[:_MODEL_SOURCE_LINE_MAX].strip()
+        hit = _MODEL_SOURCE_END_RE.search(text)
+        if hit and hit.group(1) in codes:
+            status = data.get("statusCode")
+            return {
+                "source_status": status if type(status) is int else None,
+                "source_code": hit.group(1),
+                "message": sanitize_text(text[:hit.start()].strip())[:400],
+            }
+    return None
+
+
+def model_source_retry_refusal(event: Any) -> Optional[Dict[str, Any]]:
+    """A refusal from Claude Code's ``api_retry`` stream event. A 401 is retried
+    for about three minutes and prints nothing until then, so on the managed
+    source the run stops on the first retry of class ``authentication_failed``.
+    """
+    if not (
+        isinstance(event, dict)
+        and event.get("type") == "system"
+        and event.get("subtype") == "api_retry"
+        and event.get("error") == "authentication_failed"
+        and execution_env.model_source_managed()
+    ):
+        return None
+    status = event.get("error_status")
+    return {
+        "source_status": status if isinstance(status, int) else 401,
+        "source_code": None,
+        "message": _MODEL_SOURCE_KEY_REFUSED,
+    }
+
+
+def model_source_refusal_detail(refusal: Dict[str, Any]) -> Dict[str, Any]:
+    """Structured 400 body, the #3012 shape: ``error_code`` lets the callback,
+    the pull worker and the backend label it without a status-code guess."""
+    # "(<status>, <code>)" is the one contract the callback and pull paths
+    # carry (they keep only the message); the backend parses it back.
+    status = refusal.get("source_status")
+    code = refusal.get("source_code")
+    head = f"Model source refused the call ({status if isinstance(status, int) else '-'}, {code or '-'})"
+    return {
+        "message": f"{head}: {refusal.get('message') or ''}"[:500],
+        "error_code": MODEL_SOURCE_REFUSED_ERROR_CODE,
+        "source_status": refusal.get("source_status"),
+        "source_code": refusal.get("source_code"),
     }
 
 
@@ -225,6 +387,14 @@ def _diagnose_exit_failure(return_code: int, metadata: Optional["ExecutionMetada
         return stream_error
 
     # Check for missing credentials
+    if execution_env.model_source_managed():
+        # trinity-enterprise#1597 (E1): no API key and no OAuth token is the
+        # normal state on a managed model source; never call it unauthenticated.
+        return (
+            f"The model service ended the call without an answer (exit code {return_code}). "
+            f"Check the agent container logs."
+        )
+
     has_api_key = bool(os.environ.get("ANTHROPIC_API_KEY"))
     has_oauth_token = bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"))
 

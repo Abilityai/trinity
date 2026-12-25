@@ -216,7 +216,7 @@
                   <span class="font-medium text-gray-700 dark:text-gray-300">{{ row.executionStats.taskCount }}</span>
                   <span>tasks</span>
                   <span class="text-gray-300 dark:text-gray-500">·</span>
-                  <span :class="getSuccessRateClass(row.executionStats.successRate)" class="font-medium">{{ Math.round(row.executionStats.successRate || 0) }}%</span>
+                  <span :class="getSuccessRateClass(row.executionStats.successRate)" class="font-medium">{{ rateLabel(row.executionStats.successRate) }}</span>
                   <template v-if="row.executionStats.totalCost > 0">
                     <span class="text-gray-300 dark:text-gray-500">·</span>
                     <span class="font-medium">{{ formatCostCompact(row.executionStats.totalCost) }}</span>
@@ -239,6 +239,12 @@
               class="ml-1.5 flex-shrink-0 self-stretch"
             />
           </div>
+          <!-- Room at the end of the scroll, as much as the page asks (the
+               Dashboard's getting-started card floats over the bottom-left on
+               a phone: the last rows scroll out from under it). Under the row
+               labels; the lanes beside them are as tall as this column.
+               Nothing asked: 0 px. -->
+          <div class="h-[var(--pane-end-room,0px)] md:hidden" aria-hidden="true" data-testid="pane-end-room"></div>
         </div>
 
         <!-- Timeline grid area -->
@@ -406,6 +412,7 @@ import { parseUTC, getTimestampMs, formatLocalTime } from '@/utils/timestamps'
 import AutonomyToggle from './AutonomyToggle.vue'
 import CapacityMeter from './CapacityMeter.vue'
 import AgentAvatar from './AgentAvatar.vue'
+import { ratePercent, rateLabel } from '../utils/successRate'
 
 const router = useRouter()
 const agentsStore = useAgentsStore()
@@ -886,7 +893,9 @@ const communicationArrows = computed(() => {
       : targetY + barHalf + arrowPadding
 
     const active = chronoIndex < props.currentEventIndex
-    const hasError = event.status === 'error' || event.error || event.hasError
+    // A failed call is red from its state: the live event carries no error
+    // text, which arrives with the re-read (trinity-enterprise#1856).
+    const hasError = event.status === 'error' || event.status === 'failed' || event.error || event.hasError
 
     return {
       x,
@@ -988,14 +997,15 @@ function getActivityStateColor(row) {
   return 'text-gray-500 dark:text-gray-400'
 }
 
+// #5127: a rate is null while no run in its window has finished; the week's
+// rate then stands in, and with neither the row shows no bar.
 function getRowSuccessPercent(row) {
-  if (row.executionStats && row.executionStats.taskCount > 0) {
-    return Math.round(row.executionStats.successRate || 0)
-  }
-  if (row.executionStats && (row.executionStats.taskCount7d || 0) > 0) {
-    return Math.round(row.executionStats.successRate7d || 0)
-  }
-  return 0
+  const stats = row.executionStats
+  if (!stats) return 0
+  const today = stats.taskCount > 0 ? ratePercent(stats.successRate) : null
+  if (today !== null) return today
+  const week = (stats.taskCount7d || 0) > 0 ? ratePercent(stats.successRate7d) : null
+  return week ?? 0
 }
 
 function getSuccessBarClass(percent) {
@@ -1005,6 +1015,7 @@ function getSuccessBarClass(percent) {
 }
 
 function getSuccessRateClass(rate) {
+  if (ratePercent(rate) === null) return ''  // no rate: the row's own ink, no verdict colour
   if (rate >= 80) return 'text-status-success-700 dark:text-status-success-400'
   if (rate >= 50) return 'text-status-warning-700 dark:text-status-warning-400'
   return 'text-status-danger-600 dark:text-status-danger-400'

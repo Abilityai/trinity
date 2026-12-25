@@ -190,7 +190,10 @@ def test_an_unreadable_github_template_sets_neither(db_backend, monkeypatch):  #
     crud = _crud()
     config, _ = _github_create(crud, monkeypatch, {}, reason="HTTP 503")
 
-    assert (config.runtime, config.runtime_model) == (_config().runtime, _config().runtime_model)
+    # Neither is the template's: the runtime is the instance default, which the
+    # check resolves before anything is reserved (trinity-enterprise#1383).
+    assert (config.runtime, config.runtime_model) == ("claude-code", None)
+    assert config._runtime_from_template is False
     assert _container_env(crud, monkeypatch, _validated(crud, config)) == ("claude-code", "")
 
 
@@ -318,26 +321,32 @@ _TEMPLATES = [
 ]
 
 
+def _recovered(template):
+    """What a rebuild gives an agent whose runtime is not on record."""
+    from services.agent_runtime_record import runtime_for_rebuild
+
+    found = runtime_for_rebuild(
+        "a1", template, db_ops=SimpleNamespace(get_recorded_runtime=lambda name: None))
+    return found.runtime, found.model
+
+
 @pytest.mark.parametrize("template", _TEMPLATES)
 def test_create_and_recovery_give_the_same_container(db_backend, monkeypatch, tmp_path, template):  # noqa: F811
     """Recovery rebuilds the container from the template on the volume. It must
-    come back as it was created, from `github:` and from `local:` alike."""
-    from services.agent_service.lifecycle import recovered_runtime
-
+    come back as it was created, from `github:` and from `local:` alike. With
+    nothing on record (#5118), as here, the template is what says."""
     crud = _crud()
     from_github, _ = _github_create(crud, monkeypatch, template)
     from_local, _ = _local_create(crud, monkeypatch, tmp_path, template)
-    recovered = recovered_runtime(template)
+    recovered = _recovered(template)
 
     assert _container_env(crud, monkeypatch, _validated(crud, from_github)) == recovered
     assert _container_env(crud, monkeypatch, _validated(crud, from_local)) == recovered
 
 
 def test_recovery_of_an_unreadable_template_is_the_default():
-    from services.agent_service.lifecycle import recovered_runtime
-
-    assert recovered_runtime({}) == ("claude-code", "")
-    assert recovered_runtime(None) == ("claude-code", "")
+    assert _recovered({}) == ("claude-code", "")
+    assert _recovered(None) == ("claude-code", "")
 
 
 # ---------------------------------------------------------------------------

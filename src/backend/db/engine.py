@@ -48,10 +48,6 @@ def is_sqlite(url: str | None = None) -> bool:
 
 SQLITE_GUIDE = "docs/migrations/SQLITE_TO_POSTGRES.md"
 _MIGRATE_COMMAND = "docker compose <your -f files> run --rm backend python -m db.sqlite_to_postgres"
-_STAY_ON_SQLITE = (
-    "To stay on SQLite for this release only, set both DATABASE_URL= (empty) and "
-    "TRINITY_ALLOW_SQLITE=1 in .env."
-)
 
 
 def postgres_required() -> bool:
@@ -76,13 +72,13 @@ def sqlite_file_has_data() -> bool:
 
 def refuse_sqlite_backend() -> None:
     """Refuse SQLite inside an image, before anything touches the file (#4175)."""
-    if not postgres_required() or os.getenv("TRINITY_ALLOW_SQLITE") == "1":
+    if not postgres_required():
         return
     if sqlite_file_has_data():
         raise RuntimeError(
             f"Refusing to start: this install has a SQLite database at {sqlite_db_path()}, and "
             f"SQLite reached end-of-support on 2026-09-01. Move it to PostgreSQL: {_MIGRATE_COMMAND} "
-            f"(see {SQLITE_GUIDE}). {_STAY_ON_SQLITE}"
+            f"(see {SQLITE_GUIDE})."
         )
     raise RuntimeError(
         "Refusing to start: DATABASE_URL is empty, which selects SQLite, and SQLite reached "
@@ -101,7 +97,7 @@ def refuse_empty_postgres_beside_sqlite() -> None:
     raise RuntimeError(
         f"Refusing to start: PostgreSQL has no users and this install has a SQLite database at "
         f"{sqlite_db_path()}. Copy it across: {_MIGRATE_COMMAND} (see {SQLITE_GUIDE}). To start "
-        f"fresh instead, move that file aside. {_STAY_ON_SQLITE}"
+        f"fresh instead, move that file aside."
     )
 
 

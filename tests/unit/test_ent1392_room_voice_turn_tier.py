@@ -507,7 +507,8 @@ class TestACallCarriesThePersonOfTheTurnThatPlacedIt:
         assert (captured["turn_user_id"], captured["turn_user_email"]) == (OWNER_ID, OWNER_EMAIL)
 
     def test_an_agent_key_in_a_visitors_turn_places_the_call_for_nobody(self, monkeypatch):
-        """No higher than the turn that placed it: a visitor's turn is a visitor's call."""
+        """No higher than the turn that placed it: a visitor's turn places the call
+        for nobody, and a call's row that names nobody is a shared person's."""
         visitor = _turn_row(email="typed@example.com", trigger="public")
         world = World(executions={"run-1": visitor})
         assert tts.acting_turn(world, _agent_key())[:2] == ("share", "visitor")
@@ -516,12 +517,11 @@ class TestACallCarriesThePersonOfTheTurnThatPlacedIt:
 
         assert (captured["turn_user_id"], captured["turn_user_email"]) == (None, None)
         row = _call_tool_row(monkeypatch, captured)
-        assert tts.turn_actor(world, AGENT, execution=row)[:2] == ("share", "visitor")
+        assert tts.turn_actor(world, AGENT, execution=row)[:2] == ("share", "person")
 
     def test_a_turn_for_a_person_with_no_account_cannot_place_a_call(self, monkeypatch):
-        """Such a turn has no shell, and nothing a call's row can carry says
-        "a person with no account": with no user id it would read as a visitor,
-        whom `visitor_shell` gives the shell. So the call is refused."""
+        """Such a turn has no shell, and nothing a call's row can carry names
+        a person with no account, so the call is refused."""
         from fastapi import HTTPException
 
         nameless = _turn_row(email="nobody@example.com", trigger="room", channel="room")

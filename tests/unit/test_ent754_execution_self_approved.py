@@ -62,6 +62,12 @@ def world(db_backend, monkeypatch):
     # test_ent875_exec_control_routes.py.)
     import dependencies
     monkeypatch.setattr(dependencies.db, "can_user_share_agent", lambda u, a: True)
+    # trinity-enterprise#1844: the same for the agent key below. It keeps the
+    # full view only on an agent its owner is the recorded owner of and that it
+    # may call, so the world records both.
+    monkeypatch.setattr(dependencies.db, "get_agent_owner",
+                        lambda name: {"owner_username": APPROVER["username"], "is_system": False})
+    monkeypatch.setattr(dependencies.db, "is_agent_permitted", lambda source, target: True)
 
     mine = seed_execution("__manual__", AGENT, exec_id="exec-self", triggered_by="manual",
                           started_at="2026-10-08T10:00:00.000000Z")

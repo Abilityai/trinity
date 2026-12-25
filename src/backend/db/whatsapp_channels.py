@@ -273,6 +273,25 @@ class WhatsAppChannelOperations:
             row = conn.execute(stmt).mappings().first()
         return row["verified_email"] if row and row["verified_email"] else None
 
+    def get_verified_link(self, binding_id: int, wa_user_phone: str) -> Optional[dict]:
+        """The chat link's verified address and when it was proven, read
+        together (abilityai/trinity-enterprise#1625), or None when there is no
+        verified address."""
+        stmt = select(
+            whatsapp_chat_links.c.verified_email,
+            whatsapp_chat_links.c.verified_at,
+        ).where(
+            and_(
+                whatsapp_chat_links.c.binding_id == binding_id,
+                whatsapp_chat_links.c.wa_user_phone == wa_user_phone,
+            )
+        )
+        with get_engine().connect() as conn:
+            row = conn.execute(stmt).mappings().first()
+        if not row or not row["verified_email"]:
+            return None
+        return {"verified_email": row["verified_email"], "verified_at": row["verified_at"]}
+
     def list_verified_links_for_user(self, user_id: str) -> List[dict]:
         """Every agent this channel user has verified an email on
         (trinity-enterprise#737): ``agent_name`` + ``verified_email``. A bot is

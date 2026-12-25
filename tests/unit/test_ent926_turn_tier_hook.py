@@ -12,8 +12,10 @@ from __future__ import annotations
 import http.server
 import importlib.util
 import json
+import os
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -44,12 +46,26 @@ def hook():
         yield _load("_turn_tier_guard", _HOOKS / "turn-tier-guard.py")
 
 
-def run(hook, monkeypatch, tool, tool_input, *, run_id="exec-1", tier="share", shell=None, kind=None):
+@pytest.fixture(autouse=True)
+def _no_restart_wait(hook, tmp_path, monkeypatch):
+    """trinity#5173: a backend that does not answer is asked again for up to a
+    minute, and an owner's answer leaves a note under /logs. Here the waits are
+    short, they count from each test's own start, and notes go to the test's
+    temp dir (test_5173_guard_backend_restart.py drives the waits and notes)."""
+    guard = hook
+    monkeypatch.setattr(guard, "NOTE_DIR", str(tmp_path / "turn-tier"))
+    monkeypatch.setattr(guard, "WAIT_SECONDS", 0.3)
+    monkeypatch.setattr(guard, "WAIT_WITH_NOTE_SECONDS", 0.1)
+    monkeypatch.setattr(guard, "RETRY_PAUSE_SECONDS", 0.05)
+    monkeypatch.setattr(guard, "STARTED_AT", time.monotonic())
+
+
+def run(hook, monkeypatch, tool, tool_input, *, run_id="exec-1", tier="share", shell=None, kind=None, cwd=None):
     """Returns (exit code, asked) where asked says whether the platform was asked.
     `shell` is the platform's shell answer; by default only the owner's turn has it."""
     shell = (tier == "owner") if shell is None else shell
     asked = []
-    monkeypatch.setattr(hook, "read_stdin_json", lambda: {"tool_name": tool, "tool_input": tool_input})
+    monkeypatch.setattr(hook, "read_stdin_json", lambda: {"tool_name": tool, "tool_input": tool_input, "cwd": cwd})
     monkeypatch.setattr(hook, "read_environ", lambda pid: (
         {"TRINITY_EXECUTION_ID": run_id} if run_id else {}) if pid != 1 else
         {"AGENT_NAME": "agent-a", "TRINITY_MCP_API_KEY": "k"})
@@ -92,6 +108,8 @@ def test_the_owners_turn_may_edit_them(hook, monkeypatch, path):
     "/home/developer/.claude/projects/-home-developer/9f2c.jsonl",
     "/home/developer/.claude/history.jsonl",
     "/home/developer/.codex/sessions/2026/10/16/rollout.jsonl",
+    "/home/developer/.codex/history.jsonl",
+    "/home/developer/.gemini/tmp/developer/tool-outputs/session-1/shell_1.txt",
     "/home/developer/.netrc", "/home/developer/.env"])
 @pytest.mark.parametrize("tool", ["Read", "NotebookRead"])
 def test_a_shared_persons_turn_cannot_read_transcripts_or_credentials(hook, monkeypatch, tool, path):
@@ -189,6 +207,49 @@ def test_a_search_of_a_folder_with_a_link_out_is_refused(hook, monkeypatch, tmp_
     assert code == 2 and asked
 
 
+@pytest.mark.parametrize("edge", [" ", "\t", "\u00a0", "\ufeff"], ids=["one", "two", "three", "four"])
+@pytest.mark.parametrize("tool", ["Grep", "Glob"])
+def test_a_search_root_is_judged_as_the_cli_reads_it(hook, monkeypatch, tmp_path, tool, edge):
+    home = _tmp_home(hook, monkeypatch, tmp_path)
+    for path in (f"{edge}{home}", f"{home}{edge}", edge):       # blank: no path at all
+        call = {"pattern": "x", "path": path}
+        assert run(hook, monkeypatch, tool, call)[0] == 2, ascii(path)
+        assert run(hook, monkeypatch, tool, call, tier="owner")[0] == 0, ascii(path)
+    code, asked = run(hook, monkeypatch, tool, {"pattern": "x", "path": f"{edge}{home}/workspace"})
+    assert (code, asked) == (0, [])
+
+
+_TRIMMED = [0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0xA0, 0x1680, *range(0x2000, 0x200B),
+            0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF]
+
+
+@pytest.mark.parametrize("code", _TRIMMED, ids=lambda code: "character")
+def test_every_character_the_cli_trims_is_trimmed_from_a_search_root(hook, monkeypatch, tmp_path, code):
+    home = _tmp_home(hook, monkeypatch, tmp_path)
+    edge = f"\ufeff{chr(code)}\ufeff"           # Python's own strip() stops at the outer two
+    for path in (f"{edge}{home}", f"{home}{edge}", edge):
+        assert run(hook, monkeypatch, "Grep", {"pattern": "x", "path": path})[0] == 2, ascii(path)
+
+
+def test_a_relative_search_root_is_judged_where_the_session_works(hook, monkeypatch, tmp_path):
+    home = _tmp_home(hook, monkeypatch, tmp_path)
+    (home / "workspace" / "src" / ".env").write_text("SECRET=1")
+    (home / "workspace" / "docs").mkdir()
+    cwd = str(home / "workspace")
+    assert run(hook, monkeypatch, "Grep", {"pattern": "x", "path": "src"}, cwd=cwd)[0] == 2
+    assert run(hook, monkeypatch, "Grep", {"pattern": "x", "path": ".."}, cwd=cwd)[0] == 2
+    assert run(hook, monkeypatch, "Grep", {"pattern": "x", "path": "docs"}, cwd=cwd) == (0, [])
+    assert run(hook, monkeypatch, "Grep", {"pattern": "x", "path": "docs", "glob": "../.env"}, cwd=cwd)[0] == 2
+
+
+def test_a_path_is_judged_in_its_composed_form_too(hook):
+    """Compared as text: a Mac's file system treats both forms as one."""
+    composed = os.path.realpath("/home/developer/caf\u00e9")
+    assert composed in hook.spellings("/home/developer/cafe\u0301")
+    long = "/home/developer/" + "x" * hook.PATH_MAX + "/cafe"
+    assert not any("\u00e9" in path for path in hook.spellings(long + "\u0301"))
+
+
 def test_a_search_too_large_to_check_is_refused_not_waved_through(hook, monkeypatch, tmp_path):
     home = _tmp_home(hook, monkeypatch, tmp_path)
     monkeypatch.setattr(hook, "SEARCH_WALK_MAX_ENTRIES", 1)
@@ -257,7 +318,7 @@ def test_the_owners_turn_keeps_the_shell(hook, monkeypatch):
         0, [("agent-a", "exec-1")])
 
 
-@pytest.mark.parametrize("kind", ["member", "delegated"])
+@pytest.mark.parametrize("kind", ["member", "delegated", "seat"])
 def test_an_owner_by_rule_turn_keeps_the_shell_and_the_owner_paths(hook, monkeypatch, kind):
     """ent#1148: the platform answers `owner` + shell for a member's turn or a
     delegated turn; the hook treats it as the owner's."""
@@ -422,6 +483,15 @@ def test_a_channel_visitor_keeps_the_shell_while_the_owner_allows_it(hook, monke
     # shell; its kind is outside the hook's two names and reads as None, never as a deny.
     (b'{"tier": "owner", "kind": "member", "shell": true}', ("owner", True, None, None)),
     (b'{"tier": "owner", "kind": "delegated", "shell": true}', ("owner", True, None, None)),
+    # trinity-enterprise#1318: a seated person's turn is read like the owner's;
+    # held back by the owner's switch, the answer says why. The reason never widens.
+    (b'{"tier": "owner", "kind": "seat", "shell": true}', ("owner", True, None, None)),
+    (b'{"tier": "share", "kind": "person", "shell": false, "reason": "seat_reach_off"}',
+     ("share", False, "seat_reach_off", None)),
+    (b'{"tier": "owner", "kind": "seat", "shell": true, "reason": "seat_reach_off"}',
+     ("owner", True, None, None)),
+    (b'{"tier": "share", "kind": "person", "shell": false, "reason": "something_else"}',
+     ("share", False, "person", None)),
     (b'{"tier": "admin", "shell": true}', ("unreachable", False, None, None)),
 ])
 def test_the_shell_answer_is_read_as_a_strict_true(hook, platform, body, expected):
@@ -431,7 +501,8 @@ def test_the_shell_answer_is_read_as_a_strict_true(hook, platform, body, expecte
 
 
 @pytest.mark.parametrize("kind,expected", [("visitor", "channel or a public link"),
-                                           ("person", "shared with")])
+                                           ("person", "shared with"),
+                                           ("seat_reach_off", "seated on this agent")])
 def test_the_shell_refusal_names_who_the_turn_is_for(hook, monkeypatch, capsys, kind, expected):
     """Found live 2026-10-19: a public-link visitor was told the turn was for
     'a person the agent is shared with'."""
@@ -479,6 +550,23 @@ def test_an_mcp_tool_outside_a_platform_turn_asks_nobody(hook, monkeypatch):
 def test_the_mcp_refusal_names_the_owners_servers(hook, monkeypatch, capsys):
     code, _ = run(hook, monkeypatch, "mcp__filesystem__read_file", {}, tier="share", kind="person")
     assert code == 2 and "MCP" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("tool,code", [("Bash", "shell_seat_reach_off"),
+                                       ("mcp__filesystem__read_file", "mcp_seat_reach_off")])
+def test_a_seated_person_the_owner_held_back_is_told_so_with_its_own_code(
+        hook, monkeypatch, capsys, tool, code):
+    """trinity-enterprise#1318: seat-neutral words, and a code of its own on the
+    deny record, so widening who is seated renames nothing in the image."""
+    denied = []
+    real_deny = hook.deny
+    monkeypatch.setattr(hook, "deny", lambda reason, **fields: (denied.append(fields), real_deny(reason, **fields)))
+    exit_code, _ = run(hook, monkeypatch, tool, {"command": "ls"}, tier="share", shell=False,
+                       kind="seat_reach_off")
+    text = capsys.readouterr().err
+    assert exit_code == 2 and "seated on this agent" in text and "Guardrails" in text
+    assert "shared with" not in text and "primary" not in text
+    assert denied[0]["code"] == code and denied[0]["turn_kind"] == "seat_reach_off"
 
 
 

@@ -1101,6 +1101,7 @@ import {
 // ent#557: the tab title's unread half. The router owns the label; this pushes
 // the count. See `utils/tabTitle.js` for why neither writes `document.title`.
 import { setUnreadCount, clearUnreadCount } from '@/utils/tabTitle'
+import { track } from '@/utils/productAnalytics'
 import {
   VOICE_QUERY_KEY,
   voiceAutoStart,
@@ -1356,7 +1357,7 @@ const voicePanelVersion = ref(0)
 // Stay drops it. Every navigation entry routes through this one guard so a new
 // exit cannot forget to.
 const leaveCall = ref({ open: false, run: null })
-const leaveCallText = computed(() => leaveCallCopy(voiceCall.value.agentName || ''))
+const leaveCallText = computed(() => leaveCallCopy(voiceCall.value.agentName || '', { direct: voiceCall.value.direct === true }))
 function guardLeaveCall(run) {
   if (!voiceCall.value.active) return false
   leaveCall.value = { open: true, run }
@@ -1365,7 +1366,10 @@ function guardLeaveCall(run) {
 async function onLeaveCallConfirm() {
   const run = leaveCall.value.run
   leaveCall.value = { open: false, run: null }
-  await conversationRef.value?.endVoiceCall?.()
+  // #5089: the person is leaving, so words the call was still collecting are
+  // dropped, as on the other two leave paths (#4456). Flushing them here sent
+  // half a sentence after the person had gone, into the agent's Main chat.
+  await conversationRef.value?.endVoiceCall?.({ flush: false })
   // The conversation's watcher clears this on the next flush; clear it now so
   // the action below sees the call as over rather than re-arming the dialog.
   voiceCall.value = { active: false, agentName: null, voiceSessionId: null }
@@ -1396,7 +1400,7 @@ function stripVoiceQuery() {
 }
 function onVoiceCall(sig) {
   voiceCall.value = sig?.active
-    ? { active: true, agentName: sig.agentName || null, voiceSessionId: sig.voiceSessionId || null }
+    ? { active: true, agentName: sig.agentName || null, voiceSessionId: sig.voiceSessionId || null, direct: sig.direct === true }
     : { active: false, agentName: null, voiceSessionId: null }
   if (!sig?.active) voicePanelVersion.value = 0
 }
@@ -3073,6 +3077,11 @@ function setReplyTarget(reply) {
 watch(() => route.params.sessionId, (sid) => {
   if (replyTarget.value && sid !== replyTarget.value.sessionId) replyTarget.value = null
 })
+// trinity-enterprise#1872: a topic (a chat or a room) opened by its URL. Sent only on an
+// operator's own Workspace; the facade refuses a client's session.
+watch([() => route.params.sessionId, () => route.params.roomId], ([sid, rid], [oldSid, oldRid] = []) => {
+  if ((sid && sid !== oldSid) || (rid && rid !== oldRid)) track('workspace_topic_opened')
+}, { immediate: true })
 // ent#738: …and the URL does not always name the chat. On a landing with no
 // session id the conversation resolves the chat itself, so New chat or another
 // agent changes the conversation (`convKey`) without the route watcher above

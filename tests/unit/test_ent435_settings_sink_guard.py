@@ -56,6 +56,10 @@ _UNGATED_WRITERS = {
         "on the guard would be circular. It also runs on the raw sqlite3 cursor, "
         "below the SQLAlchemy sink entirely."
     ),
+    "db/migration_helpers.py": (
+        "run_mcp_external_access_backfill writes the one fixed, non-credential "
+        "key `mcp_external_access` (ent#1101); it cannot be handed a key."
+    ),
     "migrations/versions/0041_secret_settings_encryption.py": (
         "the PostgreSQL half of the same sweep, same reasoning."
     ),

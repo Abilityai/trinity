@@ -38,6 +38,7 @@ from .heartbeat import schedule_heartbeat
 from .guardrail_events import schedule_guardrail_forwarder
 from .services.result_callback import schedule_pending_result_resend
 from .services.orphan_sweeper import schedule_orphan_sweeper
+from .services.opencode_start_check import schedule_start_check
 from .utils.thread_diagnostics import (
     enable as _enable_thread_diagnostics,
     schedule_loop_watchdog as _schedule_loop_watchdog,
@@ -126,6 +127,13 @@ schedule_pending_result_resend(app)
 # scenario where Trinity-side CB termination skips drain_reader_threads
 # and subsequent tasks fast-fail before reaching the agent.
 schedule_orphan_sweeper(app)
+
+# trinity-enterprise#1387: on OpenCode, one turn against a stand-in model on
+# 127.0.0.1 after the server is up and the orphan sweep's boot grace has
+# passed, so a container that cannot run a turn reads
+# unhealthy with the reason (`/health` `runtime_start_check`) instead of
+# looking healthy until a turn fails. No model provider is called.
+schedule_start_check(app)
 
 # #2455 (09-02 occurrence): the wedge is not a teardown artifact — the event
 # loop stopped completing requests ~10 min BEFORE claude finished and ~3h

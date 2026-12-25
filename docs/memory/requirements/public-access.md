@@ -96,7 +96,7 @@
   - Multi-agent workspace: bind different agents to different Slack channels
   - @mention routing in channels + DM default agent
   - Thread tracking: bot auto-responds to thread replies without requiring @mention
-  - **Thread-scoped session context + per-speaker attribution + sender-filtered memory (#903)**: channel chat sessions key on `team:channel:thread` (not `team:sender:channel`), so two concurrent threads in a channel stay isolated, a fresh top-level @mention starts with clean history, and a multi-participant thread shares one context. `sender_id` is dropped from the key; per-speaker attribution and per-user memory move onto each message row via two nullable `public_chat_messages` columns — `sender_label` (history replays as `Alice:`/`Bob:`, role fallback when null) and `sender_email` (the MEM-001 summarizer filters on the current user's own turns so a shared thread never feeds one user's turns into another user's durable memory). DMs keep `team:sender:channel` (one continuous per-user convo). Concurrent `get_or_create_session` on a brand-new thread key is race-guarded (savepoint + `IntegrityError` re-SELECT). No migration of pre-existing channel-keyed rows (one-time "forget", expected).
+  - **Thread-scoped session context + per-speaker attribution + sender-filtered memory (#903)**: channel chat sessions key on `team:channel:thread` (not `team:sender:channel`), so two concurrent threads in a channel stay isolated, a fresh top-level @mention starts with clean history, and a multi-participant thread shares one context. `sender_id` is dropped from the key; per-speaker attribution and per-user memory move onto each message row via two nullable `public_chat_messages` columns — `sender_label` (history replays as `Alice:`/`Bob:`, role fallback when null) and `sender_email` (the MEM-001 summarizer filters on the current user's own turns so a shared thread never feeds one user's turns into another user's durable memory). A Slack channel turn is not one-to-one (`message_router._is_one_to_one`): it reads and writes nobody's person memory and leaves `source_channel_client` empty. DMs keep `team:sender:channel` (one continuous per-user convo). Concurrent `get_or_create_session` on a brand-new thread key is race-guarded (savepoint + `IntegrityError` re-SELECT). No migration of pre-existing channel-keyed rows (one-time "forget", expected).
   - Configurable rate limits, execution timeout, and allowed tools via `settings_service`
   - Periodic pruning of rate-limit buckets to prevent memory leaks
   - **Settings UI**: Socket Mode connect/disconnect, app token management, connection status badge
@@ -158,7 +158,7 @@
   - Albums arrive as one turn (ent#934): items sharing a `media_group_id` are buffered in Redis (cross-worker) and merged — every file in `message_id` order, the caption from whichever item had it, one media-context line; flush 1.5 s after the last item or at 10 items; trigger rules decided once on the merged message; a mention in a caption counts as a mention. A restart inside the window delivers albums under 60 s old and drops older ones with a WARN
   - Webhook mode (production) — returns 200 immediately, processes async
   - Webhook reconciliation on backend startup (re-registers all active bots)
-  - Bot commands: `/start`, `/help`, `/reset` (clear conversation)
+  - Bot commands: `/start`, `/help`, `/reset` (clear conversation), `/login`, `/logout`, `/whoami`, and `/approvals`, `/answer` (§15.1c-1)
   - Message splitting at 4096 char limit (paragraph boundaries)
   - Telegram API 429 retry with `retry_after` backoff
   - No new Python dependencies (httpx only)
@@ -185,6 +185,18 @@
 - **Future Phases**:
   - Phase 2: Voice transcription (Whisper API), notification forwarding
   - Phase 3: Inline keyboards for approve/reject, deep links with start parameters
+
+### 15.1c-1 Answering an Approval from a Private Telegram Chat (abilityai/trinity-enterprise#1631)
+- **Status**: ✅ Complete (2026-12-23)
+- **Requirement ID**: TGRAM-APPROVE
+- **Description**: A person who holds the deciding seat on an agent answers the agent's own approval from their private chat with the agent's bot.
+- **Rule**: the answer is recorded only when all of these hold at the moment of the answer: a private chat; an address proved with `/login` less than 30 days ago that matches a live account with access to the agent; a pending approval the agent itself raised, on this bot's agent, put to that person; the person fills the role that decides it now (`primary`, `approver` or `role:<id>`; for an approval to `primary` that the seated approvers stand in on, `approver`); the code belongs to this sender and to the approval's exact text. The door trusts the person who holds the bot's credentials as it trusts the agent's owner, so it answers only an agent's own approvals and never a gate.
+- **Commands**: `/approvals` sends up to five approvals, oldest first, one message each: title, question, proposed action, numbered options, deadline and a code. `/answer <code> <number> [note]` records one. Both are handled by the platform and never reach the agent; what a person writes to the agent in words is never an answer. The platform prompt tells the agent not to act on such words while the approval waits; that is guidance to the model, not a hold. An approval that a message cannot show whole and exactly has no code and says to open it in the Workspace. The agent's words stand in quotes, each part of the proposed action under its own numbered label. A command sent as a file's caption is refused, and an untagged one in a group is dropped: neither reaches the agent.
+- **Record**: the person (account and email) and the door (`operator_queue.answered_via`, written for every door). People read "via Telegram" on the card in Operations and in the Workspace; a machine key does not read it. The person also gets an email with the title and the chosen option; a failed send never undoes the answer.
+- **Refusals**: each names what to do next and writes nothing. A check the platform could not make says "try again", never "nothing waits". At most 20 commands per sender in 10 minutes, wrong codes included.
+- **Without seats in use nobody decides here**: an owner who only stands in for an unfilled seat answers in the Workspace.
+- **Stated limits**: Telegram private chats only (not Slack, WhatsApp or groups); the 30-day verification; no message in Telegram when an approval starts to wait; the result of the approved action is not posted to the chat; questions, credential asks and gate decisions are answered in the Workspace.
+- **Flow**: `docs/memory/feature-flows/telegram-integration.md` → Answering an Approval
 
 ### 15.1e Telegram Group Chat Support (TGRAM-GROUP)
 - **Status**: ✅ Complete (2026-04-11)
@@ -552,16 +564,16 @@
   settle held by the #1084 effect guard returns `status:"success_unsettled"` +
   `payment:{settled:false, settle_in_progress:true}` — the concurrently-running settle (holding the same
   local `agent_request_id` guard claim) completes it once; the guard, not a provider token, is what
-  prevents a double-burn (`agent_request_id` is a Nevermined observability id, not an exactly-once token —
-  residual at-least-once retry tracked by #1408). A `failed` execution no longer echoes the response body
+  prevents a same-id double-burn (`agent_request_id` is a Nevermined observability id, not an exactly-once
+  token). Across ids, a settle that may have landed is never retried or re-driven (#1408, `security.md` §20.12). A `failed` execution no longer echoes the response body
   (a `cancelled` turn still does, #679).
 - **Idempotency (Invariant #18, #1018)**: the boundary accepts an optional `Idempotency-Key` header
   but always keys on `sha256(payment-signature ∥ message)` (the native client-retry unit) — a client
   re-POST replays the completed work and re-attempts settle rather than re-running the LLM (double cost).
   In-flight duplicate → 409; a completed **settled** snapshot replays verbatim (`X-Idempotent-Replay: true`);
-  a completed **unsettled** snapshot re-drives `settle_payment_once` (deduped only against a *concurrent*
-  same-id settle via the `payment:{agent_request_id}` guard — not provider-idempotent; #1408) and
-  converges the stored snapshot to settled. A divergent
+  a completed **unsettled** snapshot re-drives `settle_payment_once` only when its recorded
+  `settle_outcome` allows it (#1408: never after `unknown`, never after a v3 refusal), guarded on the
+  trigger key, and converges the stored snapshot to settled. A divergent
   client header never forks execution; an underivable key (missing token/body) disables dedup (fail-open,
   never a constant collision).
 

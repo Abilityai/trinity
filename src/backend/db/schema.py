@@ -95,6 +95,8 @@ TABLES = {
             voice_name TEXT,
             public_channel_model TEXT,
             default_model TEXT,
+            runtime TEXT,
+            runtime_model TEXT,
             public_channel_system_prompt TEXT,
             guardrails_config TEXT,
             file_sharing_enabled INTEGER DEFAULT 0,
@@ -324,6 +326,14 @@ TABLES = {
             -- operator_ending, skill_gate) is rated as that turn; a delegated
             -- callee row records the caller's turn. NULL = none.
             continues_execution_id TEXT,
+            -- #1512: the record of a script playbook run (JSON object:
+            -- playbook, script, exit code, commit, ...). NULL = a model run.
+            script_run TEXT,
+            -- abilityai/trinity-enterprise#1625: the account a channel DM, a public-link
+            -- session or a keyless MCP caller verified and matched at
+            -- dispatch, written only by those doors. The row is rated as that
+            -- account; NULL = no match (a visitor, as before).
+            source_matched_user_id INTEGER,
             FOREIGN KEY (schedule_id) REFERENCES agent_schedules(id)
         )
     """,
@@ -1350,6 +1360,7 @@ TABLES = {
             -- FK clause: _PG_TABLE_SUBS strips the clause only when it follows
             -- the comma directly, so a comment there breaks PostgreSQL.
             pull_sync_enabled INTEGER DEFAULT 0,
+            via_token_provider INTEGER DEFAULT 0,
             FOREIGN KEY (agent_name) REFERENCES agent_ownership(agent_name)
         )
     """,
@@ -1647,6 +1658,19 @@ TABLES = {
             expires_at TEXT NOT NULL,
             state TEXT DEFAULT 'awaiting_email',
             FOREIGN KEY (link_id) REFERENCES agent_public_links(id) ON DELETE CASCADE
+        )
+    """,
+
+    # A Slack user who confirmed an emailed code in a direct message
+    # (abilityai/trinity-enterprise#1688). Only these identify an account; an
+    # address from the Slack profile is never written here.
+    "slack_sign_ins": """
+        CREATE TABLE IF NOT EXISTS slack_sign_ins (
+            team_id TEXT NOT NULL,
+            slack_user_id TEXT NOT NULL,
+            verified_email TEXT NOT NULL,
+            verified_at TEXT NOT NULL,
+            PRIMARY KEY (team_id, slack_user_id)
         )
     """,
 
@@ -1948,6 +1972,11 @@ TABLES = {
             -- agent's own pending alert) carries the first raise's date and a count
             first_raised_at TEXT,
             raise_count INTEGER,
+            -- abilityai/trinity-enterprise#1631: the door an answer came through
+            answered_via TEXT,
+            -- abilityai/trinity-enterprise#1632: whose turn the agent ended its own ask in:
+            -- 'user:<id>' | 'schedule:<id>' | 'nobody' | NULL (not known, or not the agent's ending)
+            ended_for TEXT,
             FOREIGN KEY (responded_by_id) REFERENCES users(id)
         )
     """,

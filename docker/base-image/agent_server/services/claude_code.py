@@ -46,6 +46,9 @@ from .error_classifier import (
     _model_rejection_detail,
     _model_rejection_message,
     _stream_error_reason,
+    model_source_refusal,
+    model_source_refusal_detail,
+    model_source_retry_refusal,
 )
 from . import chat_session_marker
 from . import jsonl_recovery as _jsonl_recovery
@@ -95,6 +98,10 @@ class ClaudeCodeRuntime(AgentRuntime):
     # #4156: a turn serving someone other than the owner spawns with the shared
     # auto-memory off (`execution_env.auto_memory_env_layer`).
     supports_auto_memory_switch = True
+
+    # trinity-enterprise#1837: `execute` takes `resume_session_id`, the
+    # conversation an isolated turn continues.
+    supports_isolated_resume = True
 
     @classmethod
     def capabilities(cls) -> RuntimeCapabilities:
@@ -161,6 +168,7 @@ class ClaudeCodeRuntime(AgentRuntime):
         isolated_session: bool = False,
         auth_override=None,
         disable_auto_memory: bool = False,
+        resume_session_id: Optional[str] = None,
     ) -> Tuple[str, List[ExecutionLogEntry], ExecutionMetadata, List[Dict]]:
         """Execute Claude Code with the given prompt.
 
@@ -176,7 +184,8 @@ class ClaudeCodeRuntime(AgentRuntime):
         return await execute_claude_code(prompt, stream, model, system_prompt=system_prompt,
                                          execution_id=execution_id, isolated_session=isolated_session,
                                          auth_override=auth_override,
-                                         disable_auto_memory=disable_auto_memory)
+                                         disable_auto_memory=disable_auto_memory,
+                                         resume_session_id=resume_session_id)
 
     async def execute_headless(
         self,
@@ -237,7 +246,8 @@ async def _execute_claude_code_once(
         stream: Whether to stream (unused currently)
         model: Model override (already resolved into agent_state.current_model)
         system_prompt: Platform instructions appended via --append-system-prompt
-        resume_session_id: the chat's own session id, or None for a cold start
+        resume_session_id: the session to resume (the chat's own, or the one
+            an isolated turn was given), or None for a cold start
         attempt_state: filled with this attempt's ``execution_log`` so the
             caller can tell whether a failed attempt ran a tool
         cli_model: the model for THIS turn when it must not come from the
@@ -294,7 +304,7 @@ async def _execute_claude_code_once(
         # a scheduled run's near-full context, paid for by an auto-compaction.
         if resume_session_id:
             cmd.extend(["--resume", resume_session_id])
-            logger.info(f"Resuming the chat's own session {resume_session_id}")
+            logger.info(f"Resuming chat session {resume_session_id}")
         else:
             logger.info("Starting new conversation session")
 
@@ -314,6 +324,8 @@ async def _execute_claude_code_once(
         # Mutable single-element box so the reader thread and the main thread
         # share the same state without locking.
         parse_fail_state: Dict[str, object] = {"count": 0, "first_sample": None}
+        # trinity-enterprise#1597: a refusal the stdout reader stopped the run on.
+        source_refusal: Dict[str, object] = {}
         metadata = ExecutionMetadata()
         # #1521: seed the fallback context window from the model catalog BEFORE
         # the stream runs. The stream parser overwrites this from the runtime's
@@ -467,6 +479,14 @@ async def _execute_claude_code_once(
                                 logger.warning(
                                     f"publish_log_entry failed (continuing): {pub_err}"
                                 )
+                            # trinity-enterprise#1597: stop on the first 401
+                            # retry on a managed model source.
+                            retry_refusal = model_source_retry_refusal(raw_msg)
+                            if retry_refusal is not None:
+                                logger.warning("[Chat] Model source refused the key; stopping the run")
+                                source_refusal["refusal"] = retry_refusal
+                                _terminate_process_group(process, graceful_timeout=2, pgid=process_pgid, execution_tag=execution_id)
+                                break
                         sanitized_line = sanitize_subprocess_line(line)
                         process_stream_line(sanitized_line, execution_log, metadata, tool_start_times, response_parts,
                                             execution_id=execution_id)
@@ -595,6 +615,17 @@ async def _execute_claude_code_once(
                             f"post_tokens={ev.post_tokens} "
                             f"duration_ms={ev.duration_ms}"
                         )
+
+            # trinity-enterprise#1597: a managed model source's refusal outranks
+            # every branch below. Mirrors headless_executor._finalize_headless_result.
+            if source_refusal or return_code != 0 or metadata.error_type:
+                refusal = source_refusal.get("refusal") or model_source_refusal(metadata, stderr_output)
+                if refusal is not None:
+                    logger.error(
+                        f"[Chat] Model source refused the call: "
+                        f"status={refusal.get('source_status')} code={refusal.get('source_code')}"
+                    )
+                    raise HTTPException(status_code=400, detail=model_source_refusal_detail(refusal))
 
             # Check for rate limit detected during stream parsing (takes priority)
             if metadata.error_type == "rate_limit":
@@ -807,7 +838,7 @@ def _cold_retry_reason(
     return "resume_jsonl_missing"
 
 
-async def execute_claude_code(prompt: str, stream: bool = False, model: Optional[str] = None, system_prompt: Optional[str] = None, execution_id: Optional[str] = None, isolated_session: bool = False, auth_override=None, disable_auto_memory: bool = False) -> tuple[str, List[ExecutionLogEntry], ExecutionMetadata, List[Dict]]:
+async def execute_claude_code(prompt: str, stream: bool = False, model: Optional[str] = None, system_prompt: Optional[str] = None, execution_id: Optional[str] = None, isolated_session: bool = False, auth_override=None, disable_auto_memory: bool = False, resume_session_id: Optional[str] = None) -> tuple[str, List[ExecutionLogEntry], ExecutionMetadata, List[Dict]]:
     """
     Execute one chat turn, resuming only the chat's OWN session (#2958).
 
@@ -816,9 +847,12 @@ async def execute_claude_code(prompt: str, stream: bool = False, model: Optional
     A resume whose JSONL is gone (reaped, deleted) gets ONE cold retry. A reset
     (``DELETE /api/chat/history``) during the turn discards the capture.
 
-    ``isolated_session`` (trinity-enterprise#752): a self-approved turn of a
-    gated skill runs in a fresh session that is NOT kept as the chat's own —
-    the next caller resumes the shared session as it was, without the skill.
+    ``isolated_session`` (trinity-enterprise#752, #1837): the turn runs outside
+    the chat's own session and is NOT kept as it. The platform sets it for a
+    self-approved turn of a gated skill and for every turn that does not serve
+    the owner, so the next own turn resumes the chat's session as it was.
+    ``resume_session_id`` names the conversation such a turn continues (a
+    person's own, kept by the platform); it is read only for an isolated turn.
 
     Returns: (response_text, execution_log, metadata, raw_messages)
     """
@@ -829,14 +863,10 @@ async def execute_claude_code(prompt: str, stream: bool = False, model: Optional
         )
 
     if isolated_session:
-        # No --resume, no capture, no shared-model or session-counter change,
-        # and no cold retry (there is no resume to fall back from). The turn's
-        # model is its own: the request's, else the chat's current one.
-        turn_model = model or agent_state.current_model or DEFAULT_CLAUDE_MODEL
-        return await _execute_claude_code_once(
-            prompt, stream, model, system_prompt, execution_id or str(uuid.uuid4()), None, {},
-            cli_model=turn_model, auth_override=auth_override,
-            disable_auto_memory=disable_auto_memory,
+        return await _execute_isolated_turn(
+            prompt, stream, model, system_prompt, execution_id or str(uuid.uuid4()),
+            _valid_session_id(resume_session_id),
+            auth_override=auth_override, disable_auto_memory=disable_auto_memory,
         )
 
     # Safety-net fallback: backend always resolves model before calling the agent
@@ -900,6 +930,55 @@ async def execute_claude_code(prompt: str, stream: bool = False, model: Optional
 
     _capture_chat_session(result[2], effective_model, generation)
     return result
+
+
+async def _execute_isolated_turn(
+    prompt: str,
+    stream: bool,
+    model: Optional[str],
+    system_prompt: Optional[str],
+    execution_id: str,
+    resume: Optional[str],
+    *,
+    auth_override=None,
+    disable_auto_memory: bool = False,
+) -> tuple[str, List[ExecutionLogEntry], ExecutionMetadata, List[Dict]]:
+    """A turn outside the chat's own session (trinity-enterprise#752, #1837).
+
+    It continues ``resume`` when the platform names a conversation (a person's
+    own), else it starts fresh. Either way: no capture, no marker, no
+    shared-model or session-counter change. The chat's own session id is never
+    read here and never moved, also when ``resume`` is gone: that gets ONE cold
+    retry, as the chat's own does, and the id that paid for it is the turn's.
+    The turn's model is its own: the request's, else the chat's current one.
+    """
+    turn_model = model or agent_state.current_model or DEFAULT_CLAUDE_MODEL
+    attempt_state: Dict = {}
+    try:
+        return await _execute_claude_code_once(
+            prompt, stream, model, system_prompt, execution_id, resume, attempt_state,
+            cli_model=turn_model, auth_override=auth_override,
+            disable_auto_memory=disable_auto_memory,
+        )
+    except HTTPException as exc:
+        reason = _cold_retry_reason(resume, exc, attempt_state, execution_id)
+        if reason is None:
+            raise
+        # As on the chat's own path: pending BEFORE the cancel check.
+        registry = get_process_registry()
+        registry.register_pending(execution_id, metadata={"type": "chat"})
+        if registry.was_terminated(execution_id):
+            registry.discard_pending(execution_id)
+            raise
+        logger.warning(
+            f"event=chat_resume_fallback agent={agent_state.agent_name} "
+            f"session={resume} reason={reason} isolated=true"
+        )
+        return await _execute_claude_code_once(
+            prompt, stream, model, system_prompt, execution_id, None, {},
+            cli_model=turn_model, auth_override=auth_override,
+            disable_auto_memory=disable_auto_memory,
+        )
 
 
 def _capture_chat_session(
