@@ -59,7 +59,7 @@ OWNER = (T.OWNER, None, None)
 def _person(role, tag):
     name = f"p1857-{tag}-{uuid.uuid4().hex[:8]}@example.com"
     db.create_user(UserCreate(username=name, email=name, role=role, password="x"))
-    return SimpleNamespace(username=name, id=db.get_user_by_username(name)["id"],
+    return SimpleNamespace(username=name, email=name, id=db.get_user_by_username(name)["id"],
                            token=create_access_token({"sub": name}))
 
 
@@ -503,6 +503,163 @@ def test_other_room_posts_name_the_person_they_did(post, w):
     assert _rate(post(w.own.name, w.hub.token)) == OWNER
     assert _rate(post(w.target.name, w.admin.token)) == OWNER
     assert _rate(post(w.target.name, w.peer.token)) == _shared(w.other)
+
+
+@pytest.fixture
+def room(client, monkeypatch):
+    """A room with these agents and the real chain: `post_message`, the wake, the
+    reply posted back and the next wake. Only the room's tables and the runner are
+    stand-ins. Returns the row of every turn, in order."""
+    import services.task_execution_service as TES
+    from shared_sessions.router import WorkspacePrincipal
+    replies, rows, messages, seated = {}, [], [], []
+
+    async def execute_task(**kwargs):
+        agent = kwargs["agent_name"]
+        rows.append(_row(agent, kwargs["triggered_by"], **{k: kwargs.get(k) for k in (
+            "source_user_id", "source_user_email", "source_channel", "source_agent_name",
+            "source_mcp_key_id")}))
+        said = replies.get(agent, [])
+        return SimpleNamespace(status="success", response=said.pop(0) if said else "done", error=None,
+                               execution_id=None, session_id=None)
+
+    def append(message_id, room_id, kind, identity, content, *_a, **_k):
+        messages.append({"seq": len(messages) + 1, "sender_kind": kind, "sender_identity": identity,
+                         "content": content, "kind": "message"})
+        return len(messages)
+
+    open_room = {"id": "room-1", "name": "Room", "status": "open", "topic": None}
+    monkeypatch.setattr(TES, "get_task_execution_service", lambda: SimpleNamespace(execute_task=execute_task))
+    monkeypatch.setattr(rooms.db, "get_room", lambda *a, **k: dict(open_room))
+    monkeypatch.setattr(rooms.db, "get_participant",
+                        lambda *a, **k: {"last_read_seq": 0, "cached_session_id": "s1"})
+    monkeypatch.setattr(rooms.db, "get_messages", lambda *a, **k: list(messages))
+    monkeypatch.setattr(rooms.db, "gate_held_seqs", lambda *a, **k: set())
+    monkeypatch.setattr(rooms.db, "list_participants", lambda _room: [
+        {"kind": "agent", "identity": a, "role": "member", "left_at": None} for a in seated])
+    monkeypatch.setattr(rooms.db, "append_message", append)
+    monkeypatch.setattr(rooms.db, "advance_read_cursor", lambda *a, **k: None)
+    monkeypatch.setattr(rooms, "_require_membership", lambda *a, **k: dict(open_room))
+    monkeypatch.setattr(rooms, "_can_still_reach", lambda *a, **k: True)
+    monkeypatch.setattr(rooms, "_apply_wake_cap", lambda _r, _k, _i, targets: targets)
+    monkeypatch.setattr(rooms, "_budget_exceeded_reason", lambda _room: None)
+    monkeypatch.setattr(rooms, "_with_seated_mentions", lambda _u, _c, _p, _s, tagger, tagged: (tagger, tagged))
+    monkeypatch.setattr(rooms, "_deliver_tags", lambda *a, **k: [])
+    for name in ("_enforce_budgets", "_join_mentioned_newcomers", "_mark_agent_working",
+                 "_clear_agent_working", "_broadcast", "_post_system"):
+        monkeypatch.setattr(rooms, name, lambda *a, **k: None)
+
+    def _run(speaker, first, said, *, engine=False):
+        """`speaker` names `first`; `said` maps an agent to the agents its replies name."""
+        rows.clear(), messages.clear(), replies.clear()
+        seated[:] = sorted({first, *said, *(n for names in said.values() for n in names)})
+        replies.update({a: [f"@{n} please look" for n in names] for a, names in said.items()})
+        if isinstance(speaker, str):
+            speaker = _principal(client, speaker)
+        if engine:
+            asyncio.run(rooms.post_message(speaker, "room-1", f"@{first} go",
+                                           _sender_override=("agent", "someone-else")))
+        else:
+            asyncio.run(rooms.post_message(speaker, "room-1", f"@{first} go"))
+        return list(rows)
+
+    def _again(said):
+        """The same room, ready for another act; returns the live row list."""
+        rows.clear()
+        replies.update({a: [f"@{n} please look" for n in names] for a, names in said.items()})
+        return rows
+
+    _run.again = _again
+    _run.workspace = lambda person: WorkspacePrincipal(email=person.email, is_platform=True)
+    return _run
+
+
+def _names_nobody(row):
+    return (row.source_user_id, row.source_user_email) == (None, None) and _rate(row) == (T.SHARE, T.PERSON, None)
+
+
+def test_an_agents_reply_in_an_admins_room_wakes_the_next_for_nobody(room, w):
+    first, second = room(w.admin.token, w.hub.name, {w.hub.name: [w.target.name]})
+    assert (first.agent_name, _rate(first)) == (w.hub.name, OWNER)
+    assert second.agent_name == w.target.name and _names_nobody(second)
+
+
+def test_an_admins_own_post_that_names_the_agent_is_theirs(room, w):
+    (row,) = room(w.admin.token, w.target.name, {})
+    assert row.source_user_id == w.admin.id and _rate(row) == OWNER
+
+
+def test_every_later_reply_of_the_chain_is_asked_again(room, w):
+    """The admin names the target (theirs); its reply names another agent of the
+    same owner, whose reply names the target. Neither of those is the admin's."""
+    first, second, third = room(w.admin.token, w.target.name, {
+        w.target.name: [w.target2.name], w.target2.name: [w.target.name]})
+    assert _rate(first) == OWNER
+    assert _names_nobody(second) and _names_nobody(third)
+
+
+def test_an_agents_reply_to_an_agent_the_admin_owns_stays_theirs(room, w):
+    _, own, = room(w.admin.token, w.hub.name, {w.hub.name: [w.own.name]})
+    assert own.source_user_id == w.admin.id and _rate(own) == OWNER
+
+
+def test_an_agents_reply_for_a_person_who_is_no_admin_names_them(room, w):
+    _, row = room(w.other.token, w.peer.name, {w.peer.name: [w.target.name]})
+    assert row.source_user_id == w.other.id and _rate(row) == _shared(w.other)
+
+
+def test_an_agents_reply_for_an_admin_in_the_workspace_names_nobody(room, w):
+    """The row carries an email and no id; the rating reads it as the account."""
+    first, second = room(room.workspace(w.admin), w.hub.name, {w.hub.name: [w.target.name]})
+    assert first.source_user_email == w.admin.email and _rate(first) == OWNER
+    assert _names_nobody(second)
+
+
+def test_an_agents_reply_for_others_in_the_workspace_keeps_their_email(room, w):
+    _, row = room(room.workspace(w.other), w.peer.name, {w.peer.name: [w.target.name]})
+    assert row.source_user_email == w.other.email and _rate(row) == _shared(w.other)
+    _, own = room(room.workspace(w.admin), w.hub.name, {w.hub.name: [w.own.name]})
+    assert own.source_user_email == w.admin.email and _rate(own) == OWNER
+
+
+def test_a_reply_of_a_turn_the_engine_started_does_not_lend_the_answerers_role(room, w):
+    """An admin seated in the room ended the agent's ask: the engine's turn
+    carries their email, and the reply it posts names the next agent."""
+    waker = rooms.Waker(kind="ask", identity=w.hub.name, email=w.admin.email)
+    (row,) = room(waker, w.target.name, {}, engine=True)
+    assert _names_nobody(row)
+
+
+def test_a_seated_admins_room_chain_does_not_become_the_full_view(room, w):
+    """The same answer as for a post with the agent's key: the row would be rated
+    by the role, wider than the seat."""
+    _seat(w.admin, w.target.name)
+    _, row = room(w.admin.token, w.hub.name, {w.hub.name: [w.target.name]})
+    assert _names_nobody(row)
+
+
+def test_an_admins_continue_is_their_own_act(room, client, w, monkeypatch):
+    """A person presses Continue and wakes the named agents themselves; what
+    those agents' replies then name is asked again."""
+    room(w.admin.token, w.target.name, {w.target.name: [w.target2.name]})   # the room and its agents
+    rows = room.again({w.target.name: [w.target2.name]})
+    for name, answer in {"_is_room_person": True, "_present_next": [w.target.name]}.items():
+        monkeypatch.setattr(rooms, name, lambda *a, _answer=answer, **k: _answer)
+    monkeypatch.setattr(rooms.db, "latest_pause", lambda _room: {"seq": 1})
+    monkeypatch.setattr(rooms.db, "offer_stands", lambda *a: True)
+    monkeypatch.setattr(rooms.db, "append_continue_receipt", lambda *a: 9)
+    asyncio.run(rooms.continue_chain(_principal(client, w.admin.token), "room-1", 1))
+    first, second = rows
+    assert first.source_user_id == w.admin.id and _rate(first) == OWNER
+    assert _names_nobody(second)
+
+
+def test_an_account_that_cannot_be_read_names_nobody_after_a_reply(room, w, monkeypatch):
+    def _broken(*_a):
+        raise RuntimeError("unreadable")
+    monkeypatch.setattr(T, "admin_role_would_lift", _broken, raising=False)
+    _, row = room(w.admin.token, w.hub.name, {w.hub.name: [w.target.name]})
+    assert _names_nobody(row)
 
 
 def _place_call(monkeypatch, principal, agent):

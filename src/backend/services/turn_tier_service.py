@@ -2000,22 +2000,29 @@ def turn_origin_is_unnamed_person(db, principal) -> bool:
     )
 
 
+def admin_role_would_lift(db, person, agent_name: str) -> bool:
+    """Would a row that names `person` and cannot say an agent sent it rate a
+    turn on `agent_name` by an admin's role alone
+    (abilityai/trinity-enterprise#1857)? True also for an admin seated there,
+    whose seat is narrower than the role (`held_to_person`). False for anyone
+    who is not an admin, and on an agent the admin is the recorded owner of."""
+    if not _is_admin(db, person):
+        return False
+    tier, kind, _ = _person_tier(db, person, agent_name, by_agent=True)
+    return held_to_person(tier, kind)
+
+
 def turn_origin_drops_admin_role(db, principal, agent_name: str) -> bool:
     """Would naming the person of this agent key's turn give a turn on
     `agent_name` an admin's role that the key does not carry
     (abilityai/trinity-enterprise#1857)?
 
     For a producer whose row cannot say an agent sent it (a room turn, a phone
-    call's tool turn): named there, the admin would be rated by the role. True
-    also for an admin seated on `agent_name`, whose seat is narrower than the
-    role (`held_to_person`). False for a person's own request."""
+    call's tool turn); see `admin_role_would_lift`. False for a person's own
+    request."""
     if not getattr(principal, "agent_name", None):
         return False
-    person = turn_origin_user_id(db, principal)
-    if not _is_admin(db, person):
-        return False
-    tier, kind, _ = _person_tier(db, person, agent_name, by_agent=True)
-    return held_to_person(tier, kind)
+    return admin_role_would_lift(db, turn_origin_user_id(db, principal), agent_name)
 
 
 def turn_origin_execution_id(db, principal) -> Optional[str]:

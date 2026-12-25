@@ -311,8 +311,8 @@ def _caller(current_user) -> tuple[str, str]:
     return "user", _user_identity(current_user)
 
 
-def _turn_person(current_user, client_email: Optional[str],
-                 agent_name: str) -> tuple[Optional[int], Optional[str]]:
+def _turn_person(current_user, client_email: Optional[str], agent_name: str, *,
+                 named_by_agent: bool = False) -> tuple[Optional[int], Optional[str]]:
     """`(source_user_id, source_user_email)` for `agent_name`'s room turn: the person
     the turn-tier rule rates it for (trinity-enterprise#1392).
 
@@ -335,19 +335,28 @@ def _turn_person(current_user, client_email: Optional[str],
       the role (abilityai/trinity-enterprise#1857).
 
     The agent's reply is posted under the same principal, so the next agent it
-    wakes is rated for the same person. Any failure names nobody."""
-    if isinstance(current_user, Waker) or getattr(current_user, "is_portal", False):
-        return None, client_email
+    wakes is rated for the same person, with one exception. ``named_by_agent``:
+    the message that woke `agent_name` is an agent's reply, not this person's
+    own words, so an admin whose role alone would lift the turn is not named
+    either (abilityai/trinity-enterprise#1857). Any failure names nobody."""
     try:
-        if getattr(current_user, "agent_name", None):
-            from database import db as core_db
-            from services import turn_tier_service
+        from database import db as core_db
+        from services import turn_tier_service
 
+        if isinstance(current_user, Waker) or getattr(current_user, "is_portal", False):
+            if named_by_agent and client_email:
+                account = core_db.get_user_by_email(client_email.strip().lower()) or {}
+                if turn_tier_service.admin_role_would_lift(core_db, account.get("id"), agent_name):
+                    return None, None
+            return None, client_email
+        if getattr(current_user, "agent_name", None):
             if turn_tier_service.turn_origin_drops_admin_role(core_db, current_user, agent_name):
                 return None, None
             return (turn_tier_service.turn_origin_user_id(core_db, current_user),
                     turn_tier_service.turn_origin_email(core_db, current_user, client_email))
         user_id = getattr(current_user, "id", None)
+        if named_by_agent and turn_tier_service.admin_role_would_lift(core_db, user_id, agent_name):
+            return None, None
         return (int(user_id) if user_id is not None else None), client_email
     except Exception:  # noqa: BLE001 - fail closed: the row names nobody
         logger.warning("room turn: could not resolve the person it is for", exc_info=True)
@@ -1887,12 +1896,15 @@ async def _after_landing(current_user, room_id: str, room: dict, sender_kind: st
         _post_pause_line(room_id, targets)
         return []
 
-    return await _wake_targets(current_user, room_id, targets, _chain_depth)
+    return await _wake_targets(current_user, room_id, targets, _chain_depth,
+                               named_by_agent=is_agent_reply)
 
 
 async def _wake_targets(current_user, room_id: str, targets: list[str],
-                        _chain_depth: int) -> list[str]:
+                        _chain_depth: int, *, named_by_agent: bool = False) -> list[str]:
     """Wake ``targets`` in order, each at ``_chain_depth + 1``; returns them.
+    ``named_by_agent``: an agent's reply named them (see `_turn_person`). A
+    person's Continue is that person's own act, so it leaves it False.
 
     The one loop both a landed message (`_after_landing`) and a person's
     Continue (`continue_chain`, at depth 0 — a fresh count) run, so the shield
@@ -1925,7 +1937,8 @@ async def _wake_targets(current_user, room_id: str, targets: list[str],
         # half that stops data loss; the held request is a latency problem.
         try:
             await asyncio.shield(
-                _wake_agent(current_user, room_id, agent_name, _chain_depth + 1)
+                _wake_agent(current_user, room_id, agent_name, _chain_depth + 1,
+                            named_by_agent=named_by_agent)
             )
         except asyncio.CancelledError:
             # The caller went away. The shielded wake keeps running; stop
@@ -2122,7 +2135,8 @@ _held_wake_locks: contextvars.ContextVar[frozenset] = contextvars.ContextVar(
 async def _wake_agent(current_user, room_id: str, agent_name: str, chain_depth: int,
                       ask_block: Optional[str] = None,
                       ask_request_text: str = "",
-                      turn_lead: Optional[str] = None):
+                      turn_lead: Optional[str] = None,
+                      named_by_agent: bool = False):
     """Serialise wakes of one pull-pilot agent in one room, then run the turn (#3114).
 
     Two posts that both mention an agent wake it twice. Unserialised, both
@@ -2136,7 +2150,8 @@ async def _wake_agent(current_user, room_id: str, agent_name: str, chain_depth: 
     from services.session_turn_service import ResumeLock, ResumeLockBusy
 
     # Pull pilots only. Push agents keep their wake behaviour unchanged.
-    turn = dict(ask_block=ask_block, ask_request_text=ask_request_text, turn_lead=turn_lead)
+    turn = dict(ask_block=ask_block, ask_request_text=ask_request_text, turn_lead=turn_lead,
+                named_by_agent=named_by_agent)
     if not pull_owns_dispatch(agent_name, "room"):
         return await _wake_agent_locked(current_user, room_id, agent_name, chain_depth, **turn)
     key = f"room_wake_lock:{room_id}:{agent_name}"
@@ -2316,7 +2331,8 @@ def _record_gate_hold(room_id: str, agent_name: str, shown: list[dict],
 async def _wake_agent_locked(current_user, room_id: str, agent_name: str,
                              chain_depth: int, ask_block: Optional[str] = None,
                              ask_request_text: str = "",
-                             turn_lead: Optional[str] = None):
+                             turn_lead: Optional[str] = None,
+                             named_by_agent: bool = False):
     """One agent turn: delta -> execute_task -> auto-post the reply.
 
     Every wake is an ORDINARY execution through the standard path, so slots, the
@@ -2412,7 +2428,9 @@ async def _wake_agent_locked(current_user, room_id: str, agent_name: str,
         surface="room", agent_name=agent_name, chat_id=room_id,
         person_email=client_email, internal_audience=not user_facing))
 
-    tier_user_id, tier_email = _turn_person(current_user, client_email, agent_name)
+    # Reads accounts and running turns: off the event loop (#4674).
+    tier_user_id, tier_email = await asyncio.to_thread(
+        _turn_person, current_user, client_email, agent_name, named_by_agent=named_by_agent)
 
     gated_posts: list[dict] = []
 
