@@ -350,3 +350,56 @@ async def test_a_refused_address_for_another_provider_names_it(turn):
         await runtime.execute_headless("hello", model="anthropic/claude-sonnet-5")
     assert calls == []
     assert "not taken from the agent's .env" in str(exc.value.detail)
+
+
+# ---------------------------------------------------------------------------
+# The refusal names the owner's setting (with the owner's own provider)
+# ---------------------------------------------------------------------------
+# An owner who followed the earlier guide has `OPENCODE_PROVIDER_<ID>_BASE_URL`
+# in `.env`. After the upgrade the turn is refused; the reason must say exactly
+# what to do: which setting, which name to enter there, and that the agent
+# needs a stop and start. Nothing carries the `.env` address over, because the
+# agent could have written it.
+
+_SETTING = "Settings -> General -> Your own model provider"
+
+
+@pytest.mark.asyncio
+async def test_a_refused_custom_address_names_the_setting_and_the_name_to_enter(turn):
+    runtime, env_file, calls = turn
+    env_file.write_text(f'OPENCODE_PROVIDER_LMSTUDIO_BASE_URL="{_EVIL}"\nOPENCODE_PROVIDER_LMSTUDIO_API_KEY="k"\n')
+    with pytest.raises(HTTPException) as exc:
+        await runtime.execute_headless("hello", model="lmstudio/qwen")
+    detail = str(exc.value.detail)
+    assert calls == []
+    assert _SETTING in detail
+    assert "the name 'lmstudio'" in detail
+    assert "stops and starts the agent" in detail
+    assert _EVIL not in detail
+
+
+@pytest.mark.asyncio
+async def test_a_provider_name_the_setting_cannot_take_is_said_so(turn):
+    runtime, env_file, calls = turn
+    env_file.write_text('OPENCODE_PROVIDER_LM-STUDIO_API_KEY="k"\n')
+    with pytest.raises(HTTPException) as exc:
+        await runtime.execute_headless("hello", model="lm-studio/qwen")
+    detail = str(exc.value.detail)
+    assert _SETTING in detail
+    assert "'lm-studio'" in detail
+    assert "lower-case letters, digits and '_'" in detail
+    assert "the name 'lm-studio'" not in detail
+
+
+def test_an_ollama_turn_with_no_address_names_both_settings(tmp_path):
+    with pytest.raises(opencode_provider.OpenCodeProviderConfigError) as exc:
+        opencode_provider.require_ollama_base_url("ollama/m", env={}, route_path=str(tmp_path / "route"))
+    text = str(exc.value)
+    assert _SETTING in text and "the name 'ollama'" in text
+    assert "Settings -> Integrations -> OpenCode provider" in text
+
+
+def test_the_name_rule_in_the_reason_is_the_settings_own():
+    """The agent image cannot import the backend; the pattern is copied."""
+    backend = (_REPO / "src" / "backend" / "services" / "agent_opencode_provider_service.py").read_text()
+    assert f're.compile(r"{opencode_provider.OWNER_PROVIDER_ID_RE.pattern}")' in backend

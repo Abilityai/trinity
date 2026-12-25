@@ -1161,6 +1161,7 @@ async def test_a_provider_block_refusal_points_at_the_env_provider_settings(spaw
     assert "OPENCODE_PROVIDER_<ID>_API_KEY" in detail
     # an address is not one of the settings the agent's files may hold
     assert "its address is not taken from the agent's files" in detail
+    assert "Settings -> General -> Your own model provider" in detail
     assert "declare a provider with OPENCODE_PROVIDER_<ID>_* in the agent's .env" not in detail
 
 

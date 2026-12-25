@@ -303,6 +303,10 @@ Then rotate the platform GitHub token. Backups, log archives, and container logs
 
 Each agent's SSH port (2222–2262) is now published on `127.0.0.1` by default, not on every interface. The backend applies the binding when it creates or recreates an agent, so agents created before the upgrade keep the old all-interfaces binding until they are recreated. The SSH grant response says, for each agent, which host to use. To reach agents directly over a VPN instead, set `AGENT_SSH_BIND_ADDRESS` (and `SSH_HOST`) to that interface's IP before recreating them. See [Hardening](hardening.md) and the [`.env` reference](single-server.md#env-reference).
 
+## OpenCode agents with a provider address in `.env` (one time, after upgrading)
+
+An OpenCode agent no longer takes a provider's address from its own `.env` (`OPENCODE_PROVIDER_<ID>_BASE_URL`, `OPENCODE_PROVIDER_<ID>_NPM`, `OPENCODE_OLLAMA_BASE_URL`), because the agent can write that file. Nothing moves an existing line into the new per-agent setting, for the same reason. Until the owner sets it, a turn on such a provider is refused with a reason that names the provider and the setting; an Ollama agent falls back to the platform's Ollama address. For each affected agent, its owner checks the address in the agent's `.env`, enters the provider name and that address under the agent's **Settings → General → Your own model provider**, stops and starts the agent, and removes the address line from `.env`. Steps and the naming rule: [Agent Runtimes → OpenCode agents](../../agents/agent-runtimes.md#opencode-agents).
+
 ---
 
 ## Rollback

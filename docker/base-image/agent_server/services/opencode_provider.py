@@ -138,10 +138,31 @@ PROVIDER_ENV_FIELDS = ("BASE_URL", "API_KEY", "MODELS", "NPM")
 #: present.
 ADDRESS_NOT_FROM_ENV = (
     "A provider's address and driver are not taken from the agent's .env: "
-    "the agent can write that file. The agent's owner sets the agent's own "
-    "provider under the agent's Settings -> General -> Your own model provider; "
-    "the agent uses it after its next stop and start."
+    "the agent can write that file."
 )
+
+#: Where the owner sets the agent's own provider (trinity-enterprise#1385), and
+#: the provider names that setting takes: a copy of
+#: ``agent_opencode_provider_service.PROVIDER_ID_RE`` in the backend, which this
+#: image cannot import (a test compares the two).
+OWNER_PROVIDER_SETTING = "Settings -> General -> Your own model provider"
+OWNER_PROVIDER_ID_RE = re.compile(r"[a-z0-9][a-z0-9_]{0,39}")
+
+
+def owner_provider_step(provider_id: str) -> str:
+    """What the owner does to give ``provider_id`` an address: nothing in the
+    agent's ``.env`` is carried over, because the agent could have written it."""
+    if OWNER_PROVIDER_ID_RE.fullmatch(provider_id):
+        name = f"the name {provider_id!r}"
+    else:
+        name = (
+            f"a name of lower-case letters, digits and '_' (that setting does not "
+            f"take {provider_id!r}; change the model id's prefix to match)"
+        )
+    return (
+        f"The agent's owner enters {name} and the endpoint's address under the "
+        f"agent's {OWNER_PROVIDER_SETTING}, then stops and starts the agent."
+    )
 
 #: Platform-tier Ollama base URL, injected by the backend from the
 #: ``opencode_default_provider_base_url`` setting. A distinct name (not the
@@ -503,7 +524,8 @@ def _unresolvable_base_url_reason(route_path: str) -> str:
         f"OpenCode provider 'ollama' has no base URL: "
         f"{provider_env_name(OLLAMA_PROVIDER_ID, 'BASE_URL')}, {ENV_BASE_URL} "
         f"and {ENV_PLATFORM_BASE_URL} are unset and no default gateway could "
-        f"be read from {route_path}. {ADDRESS_NOT_FROM_ENV} An admin sets the "
+        f"be read from {route_path}. {ADDRESS_NOT_FROM_ENV} "
+        f"{owner_provider_step(OLLAMA_PROVIDER_ID)} Or an admin sets the platform's "
         "Ollama address (e.g. 'http://10.0.0.5:11434') under Settings -> "
         "Integrations -> OpenCode provider; the agent gets it when it is restarted."
     )
@@ -569,7 +591,7 @@ def _build_env_provider(
             f"({', '.join(provider_env_name(provider_id, f) for f in sorted(fields))}) "
             f"but {provider_env_name(provider_id, 'BASE_URL')} is unset. A "
             "custom provider needs the URL of its OpenAI-compatible endpoint. "
-            f"{ADDRESS_NOT_FROM_ENV}"
+            f"{ADDRESS_NOT_FROM_ENV} {owner_provider_step(provider_id)}"
         )
     elif fields.get("NPM"):
         _checked_npm(fields["NPM"], source=provider_env_name(provider_id, "NPM"))
