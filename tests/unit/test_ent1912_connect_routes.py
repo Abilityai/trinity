@@ -9,6 +9,7 @@ temp SQLite database.
 
 from __future__ import annotations
 
+import importlib
 import logging
 import secrets
 import sys
@@ -16,25 +17,50 @@ import time
 
 import fakeredis
 import jwt
+import module_split_guard
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
+import dependencies
+from config import ALGORITHM, SECRET_KEY
+from models import User
+from services import mcp_connect_service as svc
+from services import rate_limiter, settings_service
+
 pytestmark = pytest.mark.unit
 
-# A neighbour file collected earlier in the same process may have left a
-# file-less stand-in for the audit service in sys.modules (CI shuffles file
-# order); this router writes real audit event types, so it needs the real one.
-_audit_mod = sys.modules.get("services.platform_audit_service")
-if _audit_mod is not None and not getattr(_audit_mod, "__file__", None):
-    del sys.modules["services.platform_audit_service"]
+_AUDIT = "services.platform_audit_service"
+route = None  # bound by ``_router`` below, with the real audit service in force
 
-import dependencies  # noqa: E402
-from config import ALGORITHM, SECRET_KEY  # noqa: E402
-from models import User  # noqa: E402
-from routers import mcp_connect as route  # noqa: E402
-from services import mcp_connect_service as svc  # noqa: E402
-from services import rate_limiter, settings_service  # noqa: E402
+
+@pytest.fixture(autouse=True)
+def _router(monkeypatch):
+    """Import the router while the real audit service is the one in sys.modules.
+
+    A neighbour file collected earlier in the same process may have left a
+    file-less stand-in for the audit service in sys.modules (CI shuffles file
+    order); this router writes real audit event types, so it needs the real one.
+    The eviction goes through the guard, so teardown puts the neighbour's
+    stand-in back.
+
+    The unit conftest pops ``dependencies`` around every test, so the router
+    is evicted too (through the guard) and re-imported beside the fresh
+    ``dependencies`` the tests patch and override: both see one copy.
+    """
+    global route, dependencies, rate_limiter, settings_service, svc, User
+    stand_in = sys.modules.get(_AUDIT)
+    if stand_in is not None and not getattr(stand_in, "__file__", None):
+        module_split_guard.evict(monkeypatch, _AUDIT)
+    module_split_guard.evict(monkeypatch, "routers.mcp_connect")
+    dependencies = importlib.import_module("dependencies")
+    route = importlib.import_module("routers.mcp_connect")
+    rate_limiter = route.rate_limiter
+    settings_service = route.settings_service
+    svc = route.connect
+    User = route.User
+    return route
+
 
 TAG = svc.instance_tag("install-under-test")
 FOREIGN_TAG = svc.instance_tag("elsewhere")

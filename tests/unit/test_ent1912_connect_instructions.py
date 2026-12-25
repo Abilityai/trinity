@@ -6,26 +6,43 @@ The app is built from ``routers.mcp_connect`` alone (never ``import main``).
 
 from __future__ import annotations
 
+import importlib
 import ast
 import inspect
 import sys
 import textwrap
 
+import module_split_guard
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from services import mcp_connect_service as svc
+
 pytestmark = pytest.mark.unit
 
-# A neighbour file collected earlier in the same process may have left a
-# file-less stand-in for the audit service in sys.modules (CI shuffles file
-# order); the router binds it at import, so make sure it binds the real one.
-_audit_mod = sys.modules.get("services.platform_audit_service")
-if _audit_mod is not None and not getattr(_audit_mod, "__file__", None):
-    del sys.modules["services.platform_audit_service"]
+_AUDIT = "services.platform_audit_service"
+route = None  # bound by ``_router`` below, with the real audit service in force
 
-from routers import mcp_connect as route  # noqa: E402
-from services import mcp_connect_service as svc  # noqa: E402
+
+@pytest.fixture(autouse=True)
+def _router(monkeypatch):
+    """Import the router while the real audit service is the one in sys.modules.
+
+    A neighbour file collected earlier in the same process may have left a
+    file-less stand-in for the audit service in sys.modules (CI shuffles file
+    order); the router binds it at import, so make sure it binds the real one.
+    The eviction goes through the guard, so teardown puts the neighbour's
+    stand-in back.
+    """
+    global route
+    if "routers.mcp_connect" not in sys.modules:
+        stand_in = sys.modules.get(_AUDIT)
+        if stand_in is not None and not getattr(stand_in, "__file__", None):
+            module_split_guard.evict(monkeypatch, _AUDIT)
+    route = importlib.import_module("routers.mcp_connect")
+    return route
+
 
 INSTRUCTIONS = "/api/mcp/connect/instructions"
 
