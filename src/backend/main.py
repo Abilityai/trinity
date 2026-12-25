@@ -59,6 +59,7 @@ from routers.credentials import router as credentials_router
 from routers.templates import router as templates_router
 from routers.sharing import router as sharing_router, set_websocket_manager as set_sharing_ws_manager
 from routers.mcp_keys import router as mcp_keys_router
+from routers.mcp_connect import router as mcp_connect_router  # ent#1912
 from routers.chat import router as chat_router
 from services.chat_persistence_service import set_websocket_manager as set_chat_persistence_ws_manager
 from services.chat_execution_service import set_websocket_manager as set_chat_execution_ws_manager
@@ -1550,6 +1551,7 @@ app.include_router(credentials_router)
 app.include_router(templates_router)
 app.include_router(sharing_router)
 app.include_router(mcp_keys_router)
+app.include_router(mcp_connect_router)  # ent#1912: one-time connect codes
 app.include_router(chat_router)
 app.include_router(sessions_router)  # SESSION_TAB_2026-04 Phase 2 — gated on is_session_tab_enabled()
 app.include_router(fan_out_router)

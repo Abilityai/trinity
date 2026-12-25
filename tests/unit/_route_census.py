@@ -1221,6 +1221,11 @@ OWN_AUTH: Dict[str, Tuple[str, str]] = {
     "routers/setup.py::get_setup_status": ("GET /api/setup/status", "unauthenticated by design (first-run status)"),
     "routers/setup.py::set_admin_password": ("POST /api/setup/admin-password", "unauthenticated by design until setup completes, then refused"),
     "routers/setup.py::get_registration_terms": ("GET /api/setup/registration-terms", "unauthenticated by design: open only until setup completes and only with a registration-terms provider registered; reads nothing from the caller (trinity-enterprise#1329)"),
+    # ent#1912: a coding agent trades a one-time connect code for one `user` key. The code is the
+    # credential: issued only to a signed-in session (require_interactive), 100 random bits, hashed,
+    # single use, 10 minutes, re-checked against sign-out, suspension and role; scope fixed server-side.
+    "routers/mcp_connect.py::exchange_connect_code": ("POST /api/mcp/connect", "unauthenticated by design: the one-time connect code in the body is the credential, issued only to a signed-in session (ent#1912)"),
+    "routers/mcp_connect.py::connect_instructions": ("GET /api/mcp/connect/instructions", "unauthenticated by design: static connect procedure for a coding agent, apart from the instance URL; carries no secret (ent#1912)"),
     "routers/webhooks.py::trigger_webhook": ("POST /api/webhooks/{webhook_token}", "the webhook token in the path is the credential"),
     "routers/paid.py::get_paid_agent_info": ("GET /api/paid/{agent_name}/info", "public paid-agent listing (x402)"),
     "routers/paid.py::paid_chat": ("POST /api/paid/{agent_name}/chat", "x402 payment is the credential"),

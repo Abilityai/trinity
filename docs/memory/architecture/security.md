@@ -94,6 +94,18 @@ A sign-in token is a third kind of bearer beside the JWT and the MCP key, and th
 - **Pages from the backend.** `/oauth/*` and `/.well-known/oauth-*` are proxied by nginx without the server block's headers; the pages send their own (no script, no framing, `no-referrer`). The middleware in `main.py` gives `Referrer-Policy` and `Cross-Origin-Opener-Policy` as defaults and keeps `X-Frame-Options: DENY` fixed.
 - **Reading a document at an address a stranger names** goes through `services/public_document.py`: public HTTPS on 443, every resolved address checked and the connection pinned to it, no redirect, a size and a time limit, its own few threads for the name lookups (a name server that never answers cannot fill the shared ones), and never the administrator's trusted-network list that outbound A2A may use (§5b).
 
+### 2c. Connect my computer — an unauthenticated grant exchange (ent#1912)
+
+`POST /api/mcp/connect` takes no sign-in and hands out a person's key, so it is treated as a security sink (`routers/mcp_connect.py`, `services/mcp_connect_service.py`; rules: requirements `mcp.md` §7.10).
+
+- **The decision is made in a signed-in session.** Only `POST /api/mcp/connect-codes` (`require_interactive`, the gate of `POST /api/mcp/keys`, #2996) creates a code. An agent, connector or other key cannot, and there is no MCP tool. A JWT session exists only after any second factor, so a code is no way round it.
+- **The code is the credential.** 100 random bits, stored only as a SHA-256 in Redis, ten minutes, single use decided inside one Lua script (two concurrent exchanges: one key, the other `connect_code_used`). Redis unreachable fails closed (503); Redis lost costs a re-press.
+- **Nothing is spent on a refusal before the consume** (IP budget, shape, instance tag, computer name, the External MCP access switch). After it, the person is re-checked: suspended, demoted to Workspace-only, signed out of the issuing session or "signed out everywhere" each refuse.
+- **It cannot mint more than the session could.** One `user`-scope key for the issuer; scope, owner and count are fixed server-side, never read from the body (`tests/unit/test_ent1912_connect_instructions.py` walks the handler's AST).
+- **Never logged:** the code, its full hash, the key or the body. Audit rows carry an 8-hex `code_ref`; malformed, unknown and foreign codes are not audited (append-only table under an unauthenticated flood).
+- **Classified public by name** in the route census (`tests/unit/_route_census.py` → `OWN_AUTH`), with the instructions route beside it.
+- **Residual risk, accepted:** pasting the line into an untrusted agent gives that agent a key, the same as pasting a key.
+
 ### 3. MCP Server → Backend (Key Passthrough)
 
 The FastMCP `authenticate` callback validates the user's key via the backend and returns the `McpAuthContext`; MCP tools then call the backend API with the user's own key — the backend's `get_current_user()` accepts JWT OR MCP API key. In production (`MCP_REQUIRE_API_KEY=true`) the MCP server holds NO admin credentials.
