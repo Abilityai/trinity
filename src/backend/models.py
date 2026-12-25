@@ -7046,3 +7046,15 @@ class AccessCandidate(BaseModel):
 class AgentInviteResult(BaseModel):
     email: str
     sent: bool = True
+
+
+class McpConnectExchangeRequest(BaseModel):
+    """ent#1912 — a coding agent trades a one-time connect code for a key.
+
+    Both fields are typed loosely on purpose: the handler validates them and
+    refuses by name, so a bad value never reaches FastAPI's 422, whose body
+    echoes the input back. Any other field (a ``scope``, an owner) is ignored:
+    what the exchange mints is fixed by the server.
+    """
+    code: Any = None
+    computer_name: Any = None
