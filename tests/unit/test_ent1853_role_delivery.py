@@ -27,12 +27,15 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_4536_wake_window as T  # noqa: E402
 from test_4536_wake_window import world  # noqa: E402,F401
-from test_4538_wake_opt_out import calls  # noqa: E402,F401
+from test_4538_wake_opt_out import approved_run, calls, gate_skill_on  # noqa: E402,F401
 from db_harness import db_backend, count as _count, run as _run  # noqa: E402,F401
+
+from sqlalchemy import text  # noqa: E402
 
 import dependencies  # noqa: E402
 import services.chat_execution_service as _CE  # noqa: E402
 from database import db  # noqa: E402
+from db.engine import get_engine  # noqa: E402
 from db_models import UserCreate  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -127,8 +130,6 @@ class _World:
     # -- what happened --------------------------------------------------------
     @staticmethod
     def runs(agent=HOLDER):
-        from db.engine import get_engine
-        from sqlalchemy import text
         with get_engine().connect() as conn:
             return [dict(r._mapping) for r in conn.execute(text(
                 "SELECT * FROM schedule_executions WHERE agent_name=:a"), {"a": agent})]
@@ -533,6 +534,28 @@ def test_a_gated_skill_waits_for_approval(w, kind):
         request_id="g1", agent_name=HOLDER, skills=["pay"], approver_role="primary", expires_at=None)))
     r = w.send(kind, w.key(w.turn()))
     assert r.json()["delivery"] == "waiting_for_approval" and HOLDER not in r.text
+
+
+@both
+def test_a_delivery_stays_one_way_when_its_approved_run_ends(w, world, kind):  # noqa: F811
+    """Held by the real gate, approved, ended: the gate's own notice is all the
+    sender gets, never a caller wake beside it."""
+    gate_skill_on(w.mp, HOLDER)
+    held = "Please run /pay-invoice for INV-8"
+    r = w.send(kind, w.key(w.turn()),
+               **({"payload": {"markdown": held}} if kind == "report" else {"text": held}))
+    assert r.json()["delivery"] == "waiting_for_approval", r.text
+    assert w.runs() == []
+    with get_engine().connect() as conn:
+        (request,) = conn.execute(text(
+            "SELECT request_id FROM skill_gate_requests WHERE agent_name=:a"), {"a": HOLDER}).scalars()
+    asyncio.run(approved_run(request, "zq1853-approved"))
+    (run,) = w.runs()
+    assert T._WAKE._call_terms(HOLDER, run["id"]) == {"declined": True, "wait_until": None}
+    T._end(run["id"])
+    assert asyncio.run(T._WAKE.maybe_wake_caller(run["id"])) is None
+    assert world.wakes == []
+    assert [a["status"] for a in world.audits] == ["skipped_declined"]
 
 
 # ---------------------------------------------------------------------------
