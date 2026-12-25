@@ -465,7 +465,9 @@ def _standing_person(caller: str, row) -> Optional[int]:
 
     Rated with the real ``turn_actor`` over the row the wake will be — the
     delegator, that person, no source agent — so the delegation rule cannot
-    lift it and the member provider counts. Anything that cannot be read
+    lift it and the member provider counts — plus the callee row's key: an
+    admin whose agent sent it is not lifted by their role
+    (abilityai/trinity-enterprise#1857). Anything that cannot be read
     carries nobody: the wake is still owed, and this never guesses upward.
     """
     person = getattr(row, "source_user_id", None)
@@ -476,7 +478,9 @@ def _standing_person(caller: str, row) -> Optional[int]:
         from services import turn_tier_service
 
         tier, kind, _ = turn_tier_service.turn_actor(
-            db, caller, execution={"agent_name": caller, "source_user_id": person}
+            db, caller, execution={
+                "agent_name": caller, "source_user_id": person,
+                "source_mcp_key_id": getattr(row, "source_mcp_key_id", None)}
         )
     except Exception:  # noqa: BLE001 — never raise on the billed terminal path
         logger.debug("ent#1216: standing unreadable for %s", caller)

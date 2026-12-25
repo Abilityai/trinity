@@ -311,8 +311,9 @@ def _caller(current_user) -> tuple[str, str]:
     return "user", _user_identity(current_user)
 
 
-def _turn_person(current_user, client_email: Optional[str]) -> tuple[Optional[int], Optional[str]]:
-    """`(source_user_id, source_user_email)` for a room turn's row: the person
+def _turn_person(current_user, client_email: Optional[str],
+                 agent_name: str) -> tuple[Optional[int], Optional[str]]:
+    """`(source_user_id, source_user_email)` for `agent_name`'s room turn: the person
     the turn-tier rule rates it for (trinity-enterprise#1392).
 
     A room turn used to carry an email and no user id, which the rule read as
@@ -328,7 +329,10 @@ def _turn_person(current_user, client_email: Optional[str]) -> tuple[Optional[in
     - An agent posting with its own key: the person of the turn it is acting
       in (`turn_origin_user_id`), as for every other turn an agent's key
       dispatches. Its key resolves to the agent's OWNER, so the owner's id or
-      email here would lift a shared person's turn to owner tier.
+      email here would lift a shared person's turn to owner tier. An admin
+      whose role that key does not carry on `agent_name` is not named, by id or
+      by email: the row cannot say an agent sent it, so it would be rated by
+      the role (abilityai/trinity-enterprise#1857).
 
     The agent's reply is posted under the same principal, so the next agent it
     wakes is rated for the same person. Any failure names nobody."""
@@ -339,6 +343,8 @@ def _turn_person(current_user, client_email: Optional[str]) -> tuple[Optional[in
             from database import db as core_db
             from services import turn_tier_service
 
+            if turn_tier_service.turn_origin_drops_admin_role(core_db, current_user, agent_name):
+                return None, None
             return (turn_tier_service.turn_origin_user_id(core_db, current_user),
                     turn_tier_service.turn_origin_email(core_db, current_user, client_email))
         user_id = getattr(current_user, "id", None)
@@ -2406,7 +2412,7 @@ async def _wake_agent_locked(current_user, room_id: str, agent_name: str,
         surface="room", agent_name=agent_name, chat_id=room_id,
         person_email=client_email, internal_audience=not user_facing))
 
-    tier_user_id, tier_email = _turn_person(current_user, client_email)
+    tier_user_id, tier_email = _turn_person(current_user, client_email, agent_name)
 
     gated_posts: list[dict] = []
 

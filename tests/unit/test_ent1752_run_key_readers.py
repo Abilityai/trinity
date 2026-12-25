@@ -54,6 +54,7 @@ DECIDES = {
     "src/backend/services/skill_gate_service.py::enforce",
     "src/backend/services/skill_gate_service.py::requester_for_dispatch",
     "src/backend/services/skill_gate_service.py::requester_from_principal",
+    "src/backend/services/turn_tier_service.py::_sent_with_an_agents_key",
     "src/backend/services/turn_tier_service.py::persons_conversation_turn",
 }
 
@@ -85,8 +86,12 @@ COPIES = {
     "src/backend/models.py::FleetExecutionSummary.<body>",
     "src/backend/models.py::InternalAuditRequest.<body>",
     "src/backend/models.py::User.<body>",
+    "src/backend/routers/agent_brain_orb.py::_dispatch_process_transcript",
+    "src/backend/routers/agent_brain_orb.py::post_brain_orb_action",
     "src/backend/routers/audit_log.py::list_audit_log",
     "src/backend/routers/schedules.py::<body>",   # STARTED_BY_FIELDS: names it to blank it on a share holder's list
+    "src/backend/services/brain_orb_postprocess.py::dispatch_postprocess",
+    "src/backend/services/caller_wake_service.py::_standing_person",
     "src/backend/services/chat_execution_service.py::_dispatch_sync_immediate",
     "src/backend/services/chat_execution_service.py::build_chat_payload",
     "src/backend/services/chat_execution_service.py::create_task_execution_and_activities",
@@ -105,6 +110,7 @@ COPIES = {
     "src/backend/services/reminder_service.py::create_reminder",
     "src/backend/services/skill_gate_service.py::Requester.<body>",
     "src/backend/services/skill_gate_service.py::_dispatch_approved",
+    "src/backend/services/skill_gate_service.py::_replay_actor",
     "src/backend/services/skill_gate_service.py::<body>",
     "src/backend/services/task_execution_service.py::<body>",
     "src/backend/services/task_execution_service.py::TaskExecutionService._compose_effective_system_prompt",

@@ -114,11 +114,18 @@ Two more answers are `owner` with a kind, so the person stays on record
              person P who cannot open this agent at all runs at this agent's
              own tier: the callee does the hub's work, and P only ever drove the
              caller's prompt. Bounded by a clamp: only when the calling agent's
-             owner is owner or admin of this agent, so a share holder on A never
-             gets more on B than A's owner has there. P who CAN open this agent
+             owner is this agent's recorded owner (an admin's role does not
+             count, below), so a share holder on A never gets more on B than
+             A's owner has there. P who CAN open this agent
              keeps P's own tier here. A self-call (caller == this agent) is
              never delegation: it rates P's own tier here. Every lookup fails
              closed to `share`.
+
+An admin's role is the admin's own (abilityai/trinity-enterprise#1857). A row
+sent with an AGENT's key carries the key owner's id, so an admin's agent used to
+get the owner tier on every agent it called. On such a row an admin counts as
+anyone else: owner tier only on an agent they are the recorded owner of. The key
+on the row decides (`_sent_with_an_agents_key`), not the caller's name.
 
 A third `owner` answer keeps the person on record (trinity-enterprise#1318):
 
@@ -174,6 +181,7 @@ from typing import Callable, Dict, Iterable, NamedTuple, Optional, Tuple
 from config import CHAT_LINK_MATCH_MAX_AGE_DAYS, PORTAL_SOURCE_CHANNEL, ROOM_SOURCE_CHANNEL
 from utils.helpers import parse_iso_timestamp
 from utils.person_label import recorded_email
+from utils.sign_in_token import is_sign_in_grant
 
 logger = logging.getLogger(__name__)
 
@@ -274,14 +282,26 @@ DOOR_TRIGGERS = frozenset({"slack", "telegram", "whatsapp", "public", "mcp"})
 SKILL_RUN_TRIGGER = "skill_run"
 VISITOR_TRIGGERS = DOOR_TRIGGERS | frozenset({"paid", "a2a", SKILL_RUN_TRIGGER})
 
+# The key scopes that are not an agent's (`_sent_with_an_agents_key`): a
+# person's own key, and the system agent's, which acts on the whole fleet.
+_NOT_AN_AGENTS_KEY = frozenset({"user", "system"})
 
-def _user_tier(db, user_id, agent_name: str) -> str:
+
+def _user_tier(db, user_id, agent_name: str, *, by_agent: bool = False) -> str:
+    """Owner tier for the agent's owner and for an admin. `by_agent`: an agent
+    acts with this person's id, not the person. Then only the agent's RECORDED
+    owner counts: an admin's role is theirs, not their agents'
+    (abilityai/trinity-enterprise#1857). `can_user_share_agent` answers True
+    for an admin too, so it cannot be asked here."""
     try:
         user = db.get_user_by_id(int(user_id))
     except (TypeError, ValueError):
         user = None
     if not user:
         return SHARE
+    if by_agent:
+        owner = _int_or_none(_field(db.get_agent_owner(agent_name) or {}, "owner_id"))
+        return OWNER if owner is not None and owner == _int_or_none(user_id) else SHARE
     if user.get("role") == "admin":
         return OWNER
     if db.can_user_share_agent(user.get("username") or "", agent_name):
@@ -637,15 +657,41 @@ def door_match_detail(db, agent_name: str, email: Optional[str], *,
     return None, NO_ACCESS
 
 
-def _person_tier(db, user_id, agent_name: str) -> Tuple[str, Optional[str], Optional[int]]:
+def _sent_with_an_agents_key(db, execution) -> bool:
+    """Was this row sent with an agent's key (abilityai/trinity-enterprise#1857)?
+
+    The key decides, never `source_agent_name`: the caller can leave that name
+    out, and an event delivery or a person's reminder carries one no agent's
+    key sent. A revoked key still says whose it was. A key that is gone, cannot
+    be read or has a scope not known here counts as an agent's: the answer only
+    takes an admin's role away. A sign-in grant is a person's."""
+    key_id = _field(execution, "source_mcp_key_id")
+    if not key_id or is_sign_in_grant(key_id):
+        return False
+    try:
+        return db.get_mcp_key_scope(key_id) not in _NOT_AN_AGENTS_KEY
+    except Exception:  # noqa: BLE001 - fail closed
+        logger.warning("[ent#1857] could not read whose key started a turn", exc_info=True)
+        return True
+
+
+def _is_admin(db, user_id) -> bool:
+    uid = _int_or_none(user_id)
+    user = db.get_user_by_id(uid) if uid is not None else None
+    return bool(user) and user.get("role") == "admin"
+
+
+def _person_tier(db, user_id, agent_name: str, *,
+                 by_agent: bool = False) -> Tuple[str, Optional[str], Optional[int]]:
     """(tier, kind, person) for a person's turn: the owner or an admin first
     (`(owner, None, None)`, as before), then the registered provider's member,
     then a seated person while the owner leaves `primary_reach` on
     (trinity-enterprise#1318), else a shared person. Every turn and every hop
     is rated here, so a seated person's direct turn, their Workspace turn, a run
     of their schedule and a call another agent makes during their turn all get
-    the same answer."""
-    if _user_tier(db, user_id, agent_name) == OWNER:
+    the same answer. `by_agent` (see `_user_tier`) leaves the admin role out; a
+    member's and a seated person's answer is the same either way."""
+    if _user_tier(db, user_id, agent_name, by_agent=by_agent) == OWNER:
         return OWNER, None, None
     person = _int_or_none(user_id)
     if person is not None and _provider_rates_owner(db, person, agent_name):
@@ -658,7 +704,11 @@ def _person_tier(db, user_id, agent_name: str) -> Tuple[str, Optional[str], Opti
 def _delegation_runs_as_owner(db, agent_name: str, execution, person: Optional[int]) -> bool:
     """Rule A with its clamp: a row another agent dispatched for `person`, who
     cannot open `agent_name` at all, runs at this agent's own tier — when the
-    calling agent's owner is owner or admin here. Every lookup fails closed.
+    calling agent's owner is this agent's recorded owner. An admin's role does
+    not count, on either side (abilityai/trinity-enterprise#1857): not for the
+    calling agent's owner, and not for `person`, whom the role would let open
+    every agent, so an admin's chain would end below anyone else's. Every
+    lookup fails closed.
     A self-call (the caller IS this agent) is never delegation: the person
     keeps their own tier here, so a self fan-out never rates above share."""
     caller = _field(execution, "source_agent_name")
@@ -674,7 +724,11 @@ def _delegation_runs_as_owner(db, agent_name: str, execution, person: Optional[i
     if not username:
         return False
     try:
-        opens = db.can_user_access_agent(username, agent_name)
+        # An admin gets here only on a row an agent's key sent, and not as this
+        # agent's owner: what is left is a share.
+        opens = (db.is_agent_shared_with_user(agent_name, username)
+                 if _field(user, "role") == "admin"
+                 else db.can_user_access_agent(username, agent_name))
     except Exception:  # noqa: BLE001 - fail closed: an unreadable answer keeps the person's tier
         return False
     if opens is not False:
@@ -685,7 +739,7 @@ def _delegation_runs_as_owner(db, agent_name: str, execution, person: Optional[i
         return False
     if caller_owner is None:
         return False
-    return _user_tier(db, caller_owner, agent_name) == OWNER
+    return _user_tier(db, caller_owner, agent_name, by_agent=True) == OWNER
 
 
 def _int_or_none(value) -> Optional[int]:
@@ -1618,7 +1672,11 @@ def _rate(db, agent_name: str, execution, hops: int) -> Tuple[str, Optional[str]
         # Nobody on the row and no visitor's door: who drove it cannot be told,
         # so it is held as a shared person with nobody behind it.
         return SHARE, PERSON, None
-    tier, kind, person = _person_tier(db, user_id, agent_name)
+    # The role is an admin's own; a turn their agent sent does not carry it
+    # (abilityai/trinity-enterprise#1857). Asked for an admin only: for anyone
+    # else the answer changes nothing.
+    by_agent = _is_admin(db, user_id) and _sent_with_an_agents_key(db, execution)
+    tier, kind, person = _person_tier(db, user_id, agent_name, by_agent=by_agent)
     if tier == SHARE and _delegation_runs_as_owner(db, agent_name, execution, person):
         return OWNER, DELEGATED, person
     return tier, kind, person
@@ -1940,6 +1998,24 @@ def turn_origin_is_unnamed_person(db, principal) -> bool:
         and acting[1] == PERSON
         and not acting[2]
     )
+
+
+def turn_origin_drops_admin_role(db, principal, agent_name: str) -> bool:
+    """Would naming the person of this agent key's turn give a turn on
+    `agent_name` an admin's role that the key does not carry
+    (abilityai/trinity-enterprise#1857)?
+
+    For a producer whose row cannot say an agent sent it (a room turn, a phone
+    call's tool turn): named there, the admin would be rated by the role. True
+    also for an admin seated on `agent_name`, whose seat is narrower than the
+    role (`held_to_person`). False for a person's own request."""
+    if not getattr(principal, "agent_name", None):
+        return False
+    person = turn_origin_user_id(db, principal)
+    if not _is_admin(db, person):
+        return False
+    tier, kind, _ = _person_tier(db, person, agent_name, by_agent=True)
+    return held_to_person(tier, kind)
 
 
 def turn_origin_execution_id(db, principal) -> Optional[str]:

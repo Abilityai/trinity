@@ -216,7 +216,10 @@ async def place_voip_call(
     # to the agent's owner whichever turn it is acting in, so the call carries
     # the person of that turn, as every other route an agent's key dispatches
     # through does. The caller itself stays the accountable party below.
-    if turn_tier_service.turn_origin_is_unnamed_person(db, current_user):
+    # abilityai/trinity-enterprise#1857: nor for an admin whose agent handed
+    # this turn over. The call's own turns would be rated by the admin's role.
+    if (turn_tier_service.turn_origin_is_unnamed_person(db, current_user)
+            or turn_tier_service.turn_origin_drops_admin_role(db, current_user, agent_name)):
         idempotency_service.fail(idem)  # nothing dialed
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
