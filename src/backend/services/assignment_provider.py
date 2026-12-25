@@ -57,16 +57,12 @@ produces the *wrong* answer without raising.
 from __future__ import annotations
 
 import logging
-import re
 from typing import Any, Dict, List, Mapping, Optional, Protocol, Tuple
+
+from utils.role_id import ROLE_ID_RE
 
 logger = logging.getLogger(__name__)
 
-#: A canon role id as a gate may name it (trinity-enterprise#848): the
-#: enterprise write-time `ROLE_ID_PATTERN` without its anchors — always matched
-#: with ``fullmatch`` (``re.match`` + ``$`` accepts a trailing newline). The
-#: MCP `set_skill_gate.approver` regex is this literal, case-insensitive.
-ROLE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 #: The most role ids one roster answer may carry (canon's own `MAX_ROLES`).
 MAX_APPROVER_ROLES = 100
 
@@ -154,6 +150,18 @@ class AssignmentProvider(Protocol):
     # through ``getattr`` by :func:`resolve_role_holder`; a provider that
     # predates it leaves the refusal worded as before.
     # def role_holder_for(self, agent_name: str, role_id: str) -> Optional[dict]: ...
+
+    # OPTIONAL (trinity-enterprise#1853): the AGENT that holds canon role
+    # ``role_id``, so a report or a message to the role can be delivered to it.
+    # ``{"agent": name}``, ``{"agent": agent_name}`` when the asking agent holds
+    # it itself, or ``{"agent": None}`` when none does; ``None`` for no answer.
+    # Unlike ``role_holder_for`` this NAMES the agent, whoever owns it: it is for
+    # the backend only, which checks that the sender may call it and never puts
+    # the name into a response. A delivery target, never a decider: it must not
+    # be added to the people of a role. Read through ``getattr`` by
+    # :func:`resolve_role_holder_agent`; a provider that predates it reads as "no
+    # agent holds the seat".
+    # def role_holder_agent_for(self, agent_name: str, role_id: str) -> Optional[dict]: ...
 
     # OPTIONAL (trinity-enterprise#1030): seat ``agent_name`` in canon role
     # ``role_id`` — the first WRITE on this seam, how a system manifest's
@@ -420,6 +428,31 @@ def resolve_role_holder(agent_name: str, role_id: str) -> Optional[str]:
         return None
     holder = answer.get("holder") if isinstance(answer, Mapping) else None
     return holder if holder in (ROLE_HOLDER_SELF, ROLE_HOLDER_AGENT) else None
+
+
+def resolve_role_holder_agent(agent_name: str, role_id: str) -> Optional[str]:
+    """The agent that holds canon role ``role_id``, for delivery only
+    (trinity-enterprise#1853), or ``None``: no holder, and every degraded case.
+
+    BACKEND ONLY. The answer is not limited to agents ``agent_name`` may know
+    about, so the caller checks permission before anything depends on it and
+    never returns the name (`role_delivery_service.find_holder`). It is not a
+    person and decides nothing (see the Protocol note).
+    """
+    provider = _provider
+    fn = getattr(provider, "role_holder_agent_for", None) if provider is not None else None
+    if fn is None:
+        return None
+    try:
+        answer = fn(agent_name, role_id)
+    except Exception:  # noqa: BLE001 — a provider bug reads as "nobody holds it"
+        logger.warning(
+            "[assignment_provider] provider.role_holder_agent_for failed for %s/%s",
+            agent_name, role_id, exc_info=True,
+        )
+        return None
+    holder = answer.get("agent") if isinstance(answer, Mapping) else None
+    return holder if isinstance(holder, str) and holder else None
 
 
 def resolve_approver_roles(agent_name: str) -> Optional[List[Dict[str, Optional[str]]]]:
