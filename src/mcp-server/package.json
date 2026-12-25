@@ -20,14 +20,14 @@
   "author": "",
   "license": "Apache-2.0",
   "dependencies": {
-    "fastmcp": "^4.23.8",
+    "fastmcp": "^4.30.39",
     "yaml": "^2.9.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.26.0",
-    "@types/node": "^26.6.6",
-    "tsx": "^4.23.15",
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
     "typescript": "^5.7.2"
   },
   "overrides": {
