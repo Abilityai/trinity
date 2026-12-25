@@ -9,12 +9,12 @@
 # so it never downgrades a newer version a template installed for its own
 # code. It uses this file only as constraints for packages that are MISSING,
 # so a fresh agent volume gets these exact versions.
-fastapi==0.141.1
-starlette==1.7.0
-uvicorn==0.54.0
-httpx==0.28.1
-pydantic==2.13.5
-python-multipart==0.0.32
-pyyaml==6.0.3
+fastapi==0.168.4
+starlette==1.11.2
+uvicorn==0.58.0
+httpx==0.29.0
+pydantic==2.14.4
+python-multipart==0.0.37
+pyyaml==6.0.5
 rich==15.0.0
 cryptography==50.0.1
