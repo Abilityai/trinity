@@ -266,6 +266,79 @@ def test_a_replayed_failure_answers_a_connector_key_the_same_way(world):
                               "message": "The run failed or did not finish in this call."}
 
 
+#: An OpenCode agent refuses every conversation that comes through a connector
+#: key (a key's turn is a visitor's, and OpenCode refuses every visitor whatever
+#: the visitor switch says, trinity-enterprise#1382). "Contact its owner" is no
+#: use to the owner holding their own key, so the refusal says what is true and
+#: what to do instead.
+KEY_NOT_TAKEN = ("This agent doesn't take conversations through a connector key. "
+                 "If it is yours, or you are an admin, connect with your own account instead "
+                 "of the key: sign in from this app, or use your own MCP API key.")
+NOT_TAKING = ("This agent isn't taking conversations from connected apps right now. "
+              "Please contact its owner.")
+
+
+def _signed_in():
+    """A person signed in from an app, as `mcp_sign_in_gate.resolve_principal` makes one."""
+    from utils.sign_in_token import grant_ref
+    return _principal(mcp_scope="oauth", mcp_key_id=grant_ref("1382" * 8), mcp_key_name="claude.ai")
+
+
+def _refuse(world, monkeypatch, runtime):
+    from services.chat_signals import ChatDispatchError
+    monkeypatch.setattr(world.router, "get_agent_runtime", lambda name: runtime)
+    world.state["raises"] = ChatDispatchError(
+        403, "the agent's own words", headers={world.router.ERROR_CODE_HEADER: "turn_refused"})
+
+
+def _replay_refusal(world, monkeypatch, runtime):
+    from services import chat_execution_service
+    from services.chat_signals import ChatAdmissionReplay
+    monkeypatch.setattr(world.router, "get_agent_runtime", lambda name: runtime)
+    world.state["admission"] = ChatAdmissionReplay(execution_id=RUN, in_flight=False, snapshot={
+        chat_execution_service._STORED_ERROR_KEY: {
+            "status_code": 403, "detail": "the agent's own words", "error_code": "turn_refused"}})
+
+
+@pytest.mark.parametrize("arrange", [_refuse, _replay_refusal], ids=["fresh", "replay"])
+def test_a_connector_key_refused_on_opencode_is_told_to_connect_as_itself(world, monkeypatch, arrange):
+    arrange(world, monkeypatch, "opencode")
+    with pytest.raises(HTTPException) as e:
+        _chat(world, CONNECTOR)
+    assert e.value.status_code == 403
+    assert e.value.detail == {"error": "turn_refused", "message": KEY_NOT_TAKEN}
+
+
+@pytest.mark.parametrize("arrange", [_refuse, _replay_refusal], ids=["fresh", "replay"])
+@pytest.mark.parametrize("runtime", ["claude-code", "gemini-cli", "codex"])
+def test_a_connector_key_refused_elsewhere_keeps_its_sentence(world, monkeypatch, arrange, runtime):
+    """On those runtimes the owner's visitor switch decides, so "contact its owner" holds."""
+    arrange(world, monkeypatch, runtime)
+    with pytest.raises(HTTPException) as e:
+        _chat(world, CONNECTOR)
+    assert e.value.detail == {"error": "turn_refused", "message": NOT_TAKING}
+
+
+def test_a_person_signed_in_from_an_app_is_not_told_about_keys(world, monkeypatch):
+    """A signed-in person refused on OpenCode is a share, not a key: the key
+    sentence would send them to the way in they are already using."""
+    _refuse(world, monkeypatch, "opencode")
+    with pytest.raises(HTTPException) as e:
+        _chat(world, _signed_in())
+    assert e.value.detail == {"error": "turn_refused", "message": NOT_TAKING}
+
+
+def test_another_failure_of_a_key_on_opencode_keeps_the_failure_sentence(world, monkeypatch):
+    from services.chat_signals import ChatDispatchError
+    monkeypatch.setattr(world.router, "get_agent_runtime", lambda name: "opencode")
+    world.state["raises"] = ChatDispatchError(
+        504, {"error": "timeout"}, headers={world.router.ERROR_CODE_HEADER: "timeout"})
+    with pytest.raises(HTTPException) as e:
+        _chat(world, CONNECTOR)
+    assert e.value.detail == {"error": "timeout",
+                              "message": "The run failed or did not finish in this call."}
+
+
 # ---------------------------------------------------------------------------
 # The request
 # ---------------------------------------------------------------------------

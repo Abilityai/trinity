@@ -250,6 +250,17 @@ _TURN_REFUSED_MESSAGE = (
     "This agent isn't taking conversations from connected apps right now. "
     "Please contact its owner."
 )
+#: The runtimes that refuse every conversation through a connector key: a key's
+#: turn is a visitor's, and an OpenCode agent refuses every visitor's turn
+#: whatever the visitor switch says (trinity-enterprise#1382). There "contact its
+#: owner" is no use, least of all to the owner holding their own key, so a
+#: refusal of a key there names the way in that works.
+KEY_REFUSING_RUNTIMES = frozenset({"opencode"})
+_KEY_NOT_TAKEN_MESSAGE = (
+    "This agent doesn't take conversations through a connector key. "
+    "If it is yours, or you are an admin, connect with your own account instead "
+    "of the key: sign in from this app, or use your own MCP API key."
+)
 
 
 def is_connector_principal(current_user) -> bool:
@@ -261,6 +272,15 @@ def is_connector_principal(current_user) -> bool:
     that is not a non-empty string is not a connector key."""
     bound = getattr(current_user, "connector_agent", None)
     return (isinstance(bound, str) and bool(bound)) or is_sign_in_principal(current_user)
+
+
+def key_refused_on_runtime(current_user, runtime: Optional[str]) -> bool:
+    """A connector key (not a person signed in from an app, whose turn is rated
+    as that person) calling an agent whose runtime refuses every key's turn.
+    Decided by who is calling and what the agent runs, never by a refusal's
+    text."""
+    bound = getattr(current_user, "connector_agent", None)
+    return isinstance(bound, str) and bool(bound) and runtime in KEY_REFUSING_RUNTIMES
 
 
 def refuse_key_while_off(current_user, agent_name: str) -> None:
@@ -363,7 +383,7 @@ def chat_answer(agent_name: str, body, *, run_id: Optional[str] = None) -> dict:
     ).model_dump()
 
 
-def chat_error_detail(detail, code: Optional[str] = None) -> dict:
+def chat_error_detail(detail, code: Optional[str] = None, *, key_refused: bool = False) -> dict:
     """What a failed turn answers a connector key: its code and one sentence,
     which says so when the agent refused the turn (#5227).
 
@@ -371,9 +391,14 @@ def chat_error_detail(detail, code: Optional[str] = None) -> dict:
     touched. ``detail`` is read for the retry hint alone; its text is the
     agent's, and is not passed on. Two more codes have a sentence of the
     platform's own (``chat_isolation``, trinity-enterprise#1849): the caller must
-    read what to do, or they retry a turn that cannot run."""
-    message = _TURN_REFUSED_MESSAGE if code == _TURN_REFUSED_CODE else (
-        chat_isolation.REFUSAL_MESSAGES.get(code, _ERROR_MESSAGE))
+    read what to do, or they retry a turn that cannot run.
+
+    ``key_refused`` (``key_refused_on_runtime``): a connector key on a runtime
+    that refuses every key's turn; its refusal names the way in that works."""
+    if code == _TURN_REFUSED_CODE:
+        message = _KEY_NOT_TAKEN_MESSAGE if key_refused else _TURN_REFUSED_MESSAGE
+    else:
+        message = chat_isolation.REFUSAL_MESSAGES.get(code, _ERROR_MESSAGE)
     out = {"error": code or _ERROR_CODE, "message": message}
     if isinstance(detail, dict):
         for key in ("retry_after", "retry_after_seconds"):

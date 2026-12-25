@@ -27,7 +27,7 @@
         <p :class="HELP_CLASS">Off: nobody can use this agent through its connector{{ canSignIn ? ', signed in or with a connector key' : '' }}.</p>
       </div>
 
-      <ShareAddress :sign-in="status.sign_in" :external-access="status.external_access" />
+      <ShareAddress :sign-in="status.sign_in" :external-access="status.external_access" :runtime="runtime" />
 
       <!-- Exposed-playbooks picker: a standalone component (trinity-enterprise#55)
            shared by the client-sharing channels. Shown while the connector is
@@ -172,7 +172,7 @@ import ExposedToolsPanel from './ExposedToolsPanel.vue'
 import BaseToggle from './base/BaseToggle.vue'
 import ShareAddress from './connector/ShareAddress.vue'
 import { HELP_CLASS } from './base/fieldClasses'
-import { connectorKeyRefused, connectorKeyRefusedNote, KEY_REFUSED_REASON, REFUSED_CALLOUT } from '../utils/connectorKeyRuntime'
+import { connectorKeyRefused, connectorKeyRefusedNote, KEY_REFUSED_REASON, REFUSED_CALLOUT, shareRefusedOn } from '../utils/connectorRuntime'
 
 const props = defineProps({
   agentName: { type: String, required: true },
@@ -254,9 +254,11 @@ const revokeKey = async () => {
 const revokedMessage = () => {
   const { enabled, sign_in, external_access } = status.value
   if (!enabled) return 'Connector key revoked.'
-  return external_access?.enabled && sign_in?.addresses?.length
-    ? 'Connector key revoked. The connector is still on: people this agent is shared with can sign in.'
-    : 'Connector key revoked. The connector is still on.'
+  if (!(external_access?.enabled && sign_in?.addresses?.length)) return 'Connector key revoked. The connector is still on.'
+  // On Gemini CLI, Codex and OpenCode a share alone is refused.
+  return shareRefusedOn(props.runtime)
+    ? 'Connector key revoked. The connector is still on: you and admins can sign in.'
+    : 'Connector key revoked. The connector is still on: people this agent is shared with can sign in.'
 }
 
 const setEnabled = async (enabled) => {

@@ -231,7 +231,7 @@ import api from '../api'
 import { copyToClipboard } from '../utils/clipboard'
 import ExposedToolsPanel from './ExposedToolsPanel.vue'
 import { HELP_CLASS } from './base/fieldClasses'
-import { connectorKeyRefused, connectorKeyRefusedNote, KEY_REFUSED_REASON, REFUSED_CALLOUT } from '../utils/connectorKeyRuntime'
+import { connectorKeyRefused, connectorKeyRefusedNote, KEY_REFUSED_REASON, REFUSED_CALLOUT } from '../utils/connectorRuntime'
 
 const props = defineProps({
   agentName: { type: String, required: true },

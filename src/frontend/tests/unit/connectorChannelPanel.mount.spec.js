@@ -125,6 +125,18 @@ describe('ConnectorChannelPanel', () => {
       expect(said).toContain('Connector key revoked. The connector is still on.')
       expect(said).not.toContain('can sign in')
     })
+    it.each([['opencode'], ['gemini-cli'], ['codex']])('on %s names only the owner and admins', async (runtime) => {
+      const w = await open({ has_key: true, enabled: true, key_prefix: 'k' }, { runtime })
+      vi.spyOn(api, 'delete').mockImplementation(async () => { server.has_key = false; return { data: {} } })
+      await button(w, 'Revoke').trigger('click')
+      await flushPromises()
+      expect(w.text()).toContain('Connector key revoked. The connector is still on: you and admins can sign in.')
+      expect(w.text()).not.toContain('people this agent is shared with can sign in')
+    })
+    it('passes the runtime to the address it shares', async () => {
+      const w = await open({}, { runtime: 'codex' })
+      expect(w.get('[data-testid="share-address"]').text()).toContain('a share alone is not enough')
+    })
     it('and nothing more when it is off', async () => {
       const said = await revoke({ enabled: false })
       expect(said).toContain('Connector key revoked.')
