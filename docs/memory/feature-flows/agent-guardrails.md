@@ -326,6 +326,25 @@ A guardrails key that decides nothing in the container's config: it is read live
 
 The image only changes wording: reach itself is the backend's answer (`tier: owner`, `shell: true`), which every image already follows.
 
+## Files and tools only the owner may use (`denied_access`, trinity-enterprise#1636)
+
+A guardrails key with its own writer and its own copy in the container, as the allowed commands below, with one difference: a stored list always binds. Who is held, every door and the limits are in `architecture/security.md` §5h; this section is the setting's path.
+
+| Step | Where | What |
+|------|-------|------|
+| Render | `components/agent-settings/DeniedAccessSection.vue`, mounted by `GuardrailsPane.vue` | Where the owner can edit it: skeleton, `LoadFailed`, the empty copy after a read that succeeded with none, else the entries with where each stands, and the stated limit. Elsewhere only while a list is stored: how many entries (`denied_access` in `GET /tool-access`) and Remove. Never on the system agent. |
+| Read | `agentsStore.getDeniedAccess` → `denied_access_settings.get_view` | Owner tier, never the agent's own key. On a running agent a root exec (`report`) answers the revision held and which paths exist. `holds_turns` is false on a runtime that cannot hold one turn; `stopped_schedules` then names the enabled schedules that stop. |
+| Save | `agentsStore.setDeniedAccess` → `denied_access_settings.save` | The whole list. A signed-in session, the owner or an admin, validation by the vendored module (422 `{code, message, field, index}`), `seq` + 1 by compare-and-set (409 `denied_access_changed`), then the container. A list that did not reach it stays stored: `applied: false`, `restart_required: true`. |
+| Clear | `agentsStore.clearDeniedAccess` → `DELETE /api/agents/{name}/denied-access` → `denied_access_settings.clear` | A core route, always there; also for a stored value nobody can read. |
+| Keep | `tool_access_profiles.merge_guardrails_put`, `routers/agent_config._validate_guardrails_payload` | `PUT /guardrails` refuses a body naming the key and keeps the stored value; no guardrails read shows it. |
+| Recreate | `agent_service/helpers.check_guardrails_env_matches` → `denied_access_service.container_holds` | Kept when it was created with this list, or when the save wrote it into this very container (`applied_to`). |
+| Boot | `hooks/write-runtime-config.py::seed_denied_access` | Writes `/opt/trinity/denied-access.json` when it is absent and a list is configured. |
+| Say so | `turn_tier_service.turn_tier_answer` | `bound`, and `denied_rev` while there is a list. |
+| Start | `agent_server/services/turn_scope.py::turn_start` | Deny rules for a held turn on Claude Code; a refusal on the other runtimes, on another revision, or with the hooks skipped. |
+| Hold | `hooks/turn-tier-guard.py::hold_to_the_owners_list` | Refuses the call (`denied_access`, `denied_access_out_of_date`), a read of the list itself included. Tools the hook is not registered for are held by the start alone. |
+| Files, shares, git, playbooks, schedules | `agent_service/files.py`, `agent_server/routers/files.py`, `agent_shared_files_service.py`, `routers/git.py`, `routers/agents.py` (sync health), `script_playbook_service.py`, `routers/schedules.py` | The side doors of §5h. |
+| Show the person | `client_portal/agent_page.py::owner_keeps` → `PortalAgentReach.vue` | One sentence, never the entries. |
+
 ## Commands the owner allows for every turn (`allowed_commands`, trinity-enterprise#1637)
 
 A guardrails key with its own writer and its own copy in the container. The rule and its limits are in `architecture/security.md` §5g; this section is the setting's path. The Settings section and its two routes exist only where the owner can allow commands; everything that enforces the list is in this repository.
@@ -581,6 +600,7 @@ Not a baseline key and never read inside the container: the backend reads it per
 | `/opt/trinity/guardrails-baseline.json` | root `0444` | base image build | merge script, hooks (fallback), CLI loader |
 | `/opt/trinity/guardrails-runtime.json` | root `0444` | `write-runtime-config.py` at boot | hooks (primary), CLI loader (primary) |
 | `/opt/trinity/command-allow-list.json` | root `0444` | the backend's root exec on a save; `write-runtime-config.py` at boot when absent (trinity-enterprise#1637) | `turn-tier-guard.py`, `agent_server/routers/files.py` |
+| `/opt/trinity/denied-access.json` | root `0444` | the backend's root exec on a save; `write-runtime-config.py` at boot when absent (trinity-enterprise#1636) | `turn-tier-guard.py`, `turn_scope.py` |
 | `/logs/guardrails.jsonl` | agent | hooks at runtime | observability / Vector |
 
 ---
@@ -688,6 +708,7 @@ See [read-only-mode.md](read-only-mode.md).
 | `tests/unit/test_ent1494_skill_shell_smoke.py` | The build-time skill-shell smoke's verdict on transcripts in the CLI's layout (a placeholder per line, no marker, no line output, the control must see a line run) and its Dockerfile step (abilityai/trinity-enterprise#1494) |
 | `tests/unit/test_ent1916_*.py` | File mentions: the message rule, who may use them for every trigger, both doors with a retry and both re-issues, no other door, the real argv of both spawns, the build smoke's verdict (abilityai/trinity-enterprise#1916) |
 | `tests/unit/test_ent1318_seat_reach.py` | The seat rule and its switch: rating (direct, Workspace, a schedule run, every hop; asked with person and agent only; the member rule first), the switch (absent on, off with its reason, unreadable = no reach and no reason), a seat without access or of a suspended person, the turn-tier answer through the route, a seat removed or the switch turned off mid-turn, the fence on every owner-tier and standing-work row of the census by header and by ledger, `assert_agent_owner` and the Files tier, reads narrowed with the by-id reach, `RunTierLookups` parity for a seated creator, a key's run-now refused, approvals and a link-less wake unchanged, the guardrails key (boolean, live, kept on an omitting save, changed from a session only) |
+| `tests/unit/test_ent1636_*.py` | What the owner keeps for themselves: the rules and their three copies, who is held, the start of a turn, the hook, the boot step, the Files doors, the side doors (a published file, every git answer, playbooks, schedules), the save and the clear (trinity-enterprise#1636) |
 | `tests/unit/test_ent1637_command_allow_list.py`, `test_ent1637_bash_differential.py`, `test_ent1637_allow_list_parity.py` | The vendored policy: entry validation by named code (Bun, Deno, tsx, ts-node, vite-node, jiti, esno, esmo, R and Java in every spelling, also through a link and as a script Node runs from `node_modules`; an owner's own script outside it judged by where it leads, not by its name), the line reader's table (`&` read as a chain in each of the three copies), every rule (`X+=`, a second environment, links, `/proc`), entry states, locked folders (`package.json` above them too); every accepted line of ~2,000 generated ones run by real bash through Claude Code's wrapper; three byte-identical copies. `test_ent1637_image_python_path.py`: a real interpreter started with the Dockerfile's `PYTHONPATH` runs a script from another folder without importing anything from the start folder, and `startup.sh`'s own block, run under bash with the value an older image left on the container, hands the same clean value to what it starts |
 | `tests/unit/test_ent1637_guard_hook.py`, `test_ent1637_boot_seed.py`, `test_ent1637_path_policy_locks.py` | The hook on a temp home (runs anywhere): one allowed command in every limited turn, the revision check, each fix text, a plain call only, the folder lock and the hard-link refusal for file tools, the shell-snapshot folder; the boot step; the policy's `owner_dirs` / `lock_hidden` with every existing verdict unchanged |
 | `tests/unit/test_ent1579_run_folder_scan.py`, `test_ent1579_run_slots.py`, `test_ent1579_run_folder_inputs.py`, `test_ent1579_run_folder_bounds.py`, `test_ent1579_loaded_config_paths.py`, `test_ent1579_run_folders_hook.py`, `test_ent1579_run_folders_files.py`; frontend `filesPanelRunHold.spec.js` | The files the agent runs: how a text names a script and what each holds, folders named only in part (each pattern, what it holds and what it leaves open), the program configuration and imports read, the two list forms of `runs:`, the cases that hold the whole home and the reason told; the policy's `run_dirs`; every place a run's script stands, with words the shell fills in wholly or in part; text that is not a command line; the scan's word and time bounds against the hook's timeout; the hook on a temp home (a shared turn's file tools, the owner's turn, no lookup outside a run folder); the agent server's refusals, folder deletes and list; the backend's marks, audit row and image probe; the Files tab's note |
@@ -738,6 +759,8 @@ See [read-only-mode.md](read-only-mode.md).
 | File hook | `docker/base-image/hooks/file-guardrail.py` | 1-89 |
 | Output scanner | `docker/base-image/hooks/output-scanner.py` | 1-539 |
 | Runtime merge | `docker/base-image/hooks/write-runtime-config.py` | 1-83 |
+| Kept for the owner: rules (×3) | `src/backend/services/denied_access.py`, `docker/base-image/hooks/denied_access.py`, `docker/base-image/agent_server/denied_access.py` (trinity-enterprise#1636) | — |
+| Kept for the owner: read, save, Settings | `src/backend/services/denied_access_service.py`, `denied_access_settings.py`, `src/frontend/src/components/agent-settings/DeniedAccessSection.vue` | — |
 | Allowed commands: policy (×3) | `src/backend/services/command_allow_list.py`, `docker/base-image/hooks/command_allow_list.py`, `docker/base-image/agent_server/command_allow_list.py` | — |
 | Allowed commands: save | `src/backend/services/command_allow_list_service.py` | — |
 | Allowed commands: Settings | `src/frontend/src/components/agent-settings/AllowedCommandsSection.vue` | — |

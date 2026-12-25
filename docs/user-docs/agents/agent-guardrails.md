@@ -189,9 +189,32 @@ When two people use the agent at the same time, a seated person's turn can still
 
 The **Seated people get the agent in full** switch, below the visitor switch, turns this off for one agent (on by default). One switch covers all three kinds. Off, each of them gets what anyone else the agent is shared with gets: answers, with no commands but those you allow under [Commands for everyone](#commands-for-everyone). On a Gemini CLI, Codex or OpenCode agent, and [while Claude Code is not running the hooks](#when-claude-code-is-not-running-the-hooks), their messages are refused, whatever commands you allow. On Gemini CLI, Codex and OpenCode the refusal says the owner turned this off. It saves on change and applies to the next message, with no restart. On a Gemini CLI, Codex or OpenCode agent a turn already running finishes first. Changing it takes a signed-in owner or admin: a key cannot change it, and a save that leaves it out keeps what is stored. If Trinity cannot read the agent's guardrail settings, it treats this switch as **off** for that message too (`seat_reach_unreadable` in the backend log). Turning it off gives you one alert per seated person whose schedules now run with a shared person's access; turning it on again clears it. When a seat ends, the alert comes at that schedule's next run. The switch appears only where people can be seated on agents.
 
-A seated person reads what their seat gives them on the agent's **Info** tab in the Workspace, under **Your access**: that the agent works in full for them and can set up a schedule for them there, or that you turned this off and whether the agent still takes their messages. It can be one page load behind a change to the switch. Anyone else, the owner included, sees nothing there.
+A seated person reads what their seat gives them on the agent's **Info** tab in the Workspace, under **Your access**: that the agent works in full for them and can set up a schedule for them there, or that you turned this off and whether the agent still takes their messages. It can be one page load behind a change to the switch. Anyone else, the owner included, sees nothing there, unless you [keep files or tools for yourself](#files-and-tools-kept-for-the-owner): then everyone held to that list reads that you do.
 
 **On means you trust these people with what the agent can reach.** The shell reaches everything the agent can: its own files, which it can also edit (its instructions and playbooks, which later turns follow, and its `.env`), and the agent's own key. That key reaches this agent, the agents it may call or created, and what its permissions to change itself allow; it does not reach admin functions, and sharing and key management always take a person. A Trinity user key in an agent's environment gives every seated person with reach that key's role on the whole instance; keep only the agent's own key there. Turn the switch off for an agent whose secrets these people should not see. Turning the switch off later, or removing the seat, takes nothing back: a key or a secret a turn already read stays read, so in that case replace the agent's secrets.
+
+## Files and Tools Kept for the Owner
+
+A person with a seat can use everything the agent has. Where the owner can set it, **Settings › Guardrails › Kept for the owner** names the files, folders and tools that only the owner and admins can use through the agent. Everyone else is held to the list: people with a seat, people the agent is shared with, Workspace clients, visitors, and the schedules those people created.
+
+**Keep a file or tool** asks what it is and its name:
+
+- **File or folder**: a path inside the agent, for example `data/payroll` or `notes.txt`. A folder covers everything in it, now and later. Patterns are not supported. The agent's instruction files, `.claude`, its published pipelines and `shared-out` cannot be listed.
+- **Tool**: a tool name such as `WebFetch`, one MCP tool, or a whole MCP server such as `mcp__crm`.
+
+Up to 20 of each. Only the owner or an admin sees or changes the list, from a signed-in session: a key cannot. Each change is recorded in the audit log.
+
+**What happens in a conversation that is held to the list.** The listed tools are not offered. A listed file is refused to the agent's file tools, to a search above it, to a command that names it and to a tool call that names it, and the agent says that the request needs the owner. Mentioning a file with an at sign does not open it while the list has entries, and the agent's saved conversations are closed. In the **Files** tab the listed files are not shown, and the **Git** view does not name them: the text of a sync error or a pull is then for you and admins only.
+
+On a running agent a change applies to the next message, with no restart. Each row says where it stands: **Active**, **Applies when the agent starts**, **Not applied in chats yet** (restart the agent; until then other people's messages are refused), or **Not in the agent now** for a path that does not exist yet. Until an agent on an older image restarts on the new one, the list holds in the **Files** tab only, not in conversations; Settings shows **Not applied in chats yet** and offers the restart.
+
+**On Gemini CLI, Codex and OpenCode** the agent cannot hold one conversation to a list, so while the list has entries only you and admins can use it. Settings asks before the first entry and names the schedules that stop.
+
+**A person sees that you kept something, never what**: the agent's **Info** tab in the Workspace says so under **Your access**.
+
+**The limit.** This blocks commands that name a listed path or tool; a determined shell user can get around it. The list does not reach back: a conversation that read a file before you listed it still holds that text, and the agent can answer from it. Give the agent read-only vendor keys, and no Trinity user key other than the agent's own. Listing `.env` closes the file, but its values are also in the environment of every command the agent runs. A conversation that can run commands can also find out which names are on the list.
+
+A stored list keeps working if the setting is no longer offered on your instance. Settings then shows that a list is active, and **Remove the list**.
 
 ## Commands for Everyone
 
@@ -365,6 +388,7 @@ The agent can acknowledge the denial and try an alternative approach.
 | `/api/ops/guardrail-stats` | GET | Guardrail event counts across the agents you own, or the whole fleet for an admin |
 | `/api/agents/{name}/tool-access` | GET | The agent's tool access profile, whether it is applied, and the five cards with each one's coverage line for the agent's runtime (owner tier) |
 | `/api/agents/{name}/tool-access` | PUT | Select a profile — body `{profile, custom?: {read_only, disallowed_tools}}`, `profile` one of `full`, `workspace_only`, `read_only_report`, `strict_read_only`, `custom`. The owner or an admin, or another agent holding **Manage other agents** (never the agent on itself). A change that races another answers `409` |
+| `/api/agents/{name}/denied-access` | DELETE | Remove the files and tools [kept for the owner](#files-and-tools-kept-for-the-owner). The owner or an admin, signed in |
 | `/api/agents/{name}/read-only` | PUT | The read-only shortcut (on selects Strict read-only, off returns to the previous profile) |
 
 No MCP tool reads or changes a tool access profile.
