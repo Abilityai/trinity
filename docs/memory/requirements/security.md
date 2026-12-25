@@ -1132,6 +1132,15 @@ Effect classes, for gating under pull re-delivery (`docs/planning/TARGET_ARCHITE
 - **Limits, stated**: Claude Code's bundled skills and built-in commands (`/commit`, `/pr`, `/security-review`) still run their fixed git commands at load with no hook; managed skills are exempt (Trinity ships none). `PreSkillShellCommand` (Claude Code 2.1.332+) is the later second layer for the built-ins; it is not on the pinned CLI.
 - **Tests**: `tests/unit/test_ent1492_skill_shell_off.py`; the image build runs `hooks/skill-shell-smoke.py`, which fails unless a skill's and a command's shell lines become the notice (`tests/unit/test_ent1494_skill_shell_smoke.py`, abilityai/trinity-enterprise#1494).
 
+#### 28.2.4 File mentions work only in an owner-tier person's own words (abilityai/trinity-enterprise#1916)
+- **Status**: ✅ Implemented (2026-12-25). The message rule applies to every runtime and image; the CLI switch is Claude Code only and needs the agent recreated on a current base image.
+- **The gap**: Claude Code puts a file a message mentions into the prompt before the model runs, with no tool call, so 28.2's hooks never covered it.
+- **Requirement**: a file mention in a message is opened only in a turn that rates owner and whose text an owner-tier person wrote themselves (their own conversation, or their schedule's own text). In every other turn it reaches the agent as plain text. A turn whose person cannot be read, and a trigger nobody listed, count as "every other". The turn still runs.
+- **In a Workspace chat only what the person typed counts as their words**: the lines the platform puts before it, and a voice call's text, are plain on every turn.
+- **The person's text is never changed where the platform stores it**: only the copy sent to the agent is, once, also across a connect retry and a re-issue. Email addresses and `@name` in a message still read normally.
+- **Implementation**: `turn_tier_service.file_mentions_allowed` (the decision), `services/file_mentions.py` (the message, push and pull), `turn_scope.file_mentions_allowed` + `_runtime_config.turn_settings_args` (the CLI's switch, per spawn). Rule by rule: `architecture/security.md` §5g.
+- **Tests**: `tests/unit/test_ent1916_mention_text.py`, `test_ent1916_who_may_mention.py`, `test_ent1916_push_doors.py`, `test_ent1916_pull_door.py`, `test_ent1916_no_other_door.py`, `test_ent1916_spawn_switch.py`, `test_ent1916_workspace_lines.py`, `test_ent1916_smoke.py`; the image build runs `hooks/file-mentions-smoke.py`.
+
 ### 28.3 CLI Budget & Scope Controls (GUARD-003)
 - **Status**: 🚧 Partially Implemented — `--max-turns` + `--disallowedTools` shipped in #140; chat-mode wall-clock timeout tracked in #313
 - **Requirement ID**: GUARD-003
