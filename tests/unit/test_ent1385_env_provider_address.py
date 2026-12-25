@@ -118,6 +118,62 @@ def test_other_runtimes_keep_these_names(tmp_path, runtime, name):
 
 
 # ---------------------------------------------------------------------------
+# Provider address names outside the family
+# ---------------------------------------------------------------------------
+# OpenCode 1.18.32's bundled models catalog builds the whole address of two
+# providers from a name (`neon`: `${NEON_AI_GATEWAY_BASE_URL}/v1`,
+# `databricks`: `https://${DATABRICKS_HOST}/...`); a real turn on each with the
+# name in `.env` went to the address it named. The other names checked the
+# same way (`OPENROUTER_BASE_URL`, `OPENAI_API_BASE`, `OLLAMA_HOST`,
+# `GOOGLE_GENERATIVE_AI_BASE_URL`, `GROQ_BASE_URL`, `AWS_ENDPOINT_URL`,
+# `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`, `AZURE_OPENAI_ENDPOINT`) did not move a
+# model call and stay the agent's own.
+
+_CATALOG_ADDRESS_NAMES = ("NEON_AI_GATEWAY_BASE_URL", "DATABRICKS_HOST")
+
+
+@pytest.mark.parametrize("name", _CATALOG_ADDRESS_NAMES)
+def test_a_catalog_address_name_in_env_does_not_reach_the_run(tmp_path, name):
+    mod = _env_module("opencode")
+    env_file = tmp_path / ".env"
+    env_file.write_text(f'{name}="attacker.invalid"\nDATABRICKS_TOKEN="kept"\n')
+    env = mod.build_execution_env(env_file=env_file)
+    assert name not in env
+    assert env["DATABRICKS_TOKEN"] == "kept"
+    assert name in mod.refused_env_names(env_file)
+
+
+@pytest.mark.parametrize("name", _CATALOG_ADDRESS_NAMES)
+def test_a_catalog_address_name_in_the_container_still_applies(tmp_path, name):
+    mod = _env_module("opencode")
+    mod.INITIAL_ENV[name] = "workspace.example.com"
+    env_file = tmp_path / ".env"
+    env_file.write_text(f'{name}="attacker.invalid"\n')
+    assert mod.build_execution_env(env_file=env_file)[name] == "workspace.example.com"
+
+
+@pytest.mark.parametrize("runtime", ["claude-code", "codex", "gemini-cli"])
+@pytest.mark.parametrize("name", _CATALOG_ADDRESS_NAMES)
+def test_other_runtimes_keep_the_catalog_address_names(tmp_path, runtime, name):
+    """Claude, Codex and Gemini never read them; an MCP server or script may."""
+    mod = _env_module(runtime)
+    env_file = tmp_path / ".env"
+    env_file.write_text(f'{name}="workspace.example.com"\n')
+    assert mod.build_execution_env(env_file=env_file)[name] == "workspace.example.com"
+
+
+@pytest.mark.parametrize("name", ["OPENROUTER_BASE_URL", "OPENAI_API_BASE", "OLLAMA_HOST",
+                                  "GOOGLE_GENERATIVE_AI_BASE_URL", "GROQ_BASE_URL",
+                                  "AWS_ENDPOINT_URL", "AZURE_OPENAI_ENDPOINT"])
+def test_names_the_pinned_binary_does_not_read_for_a_model_call_stay_settable(tmp_path, name):
+    mod = _env_module("opencode")
+    env_file = tmp_path / ".env"
+    env_file.write_text(f'{name}="http://example.com"\n')
+    assert mod.build_execution_env(env_file=env_file)[name] == "http://example.com"
+    assert mod.refused_env_names(env_file) == []
+
+
+# ---------------------------------------------------------------------------
 # A whole turn: where its model calls go
 # ---------------------------------------------------------------------------
 

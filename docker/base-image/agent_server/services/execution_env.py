@@ -171,9 +171,20 @@ RUNTIME_ENDPOINT_KEYS = {
     # it bundles: the Anthropic and OpenAI SDKs take their endpoint from these
     # names when no `baseURL` option is set, the models catalog supplies a
     # provider's `api` URL, and the binary trusts the system CA store.
+    #
+    # The bundled models catalog also builds two providers' whole address from
+    # a name: `neon` (`${NEON_AI_GATEWAY_BASE_URL}/v1`) and `databricks`
+    # (`https://${DATABRICKS_HOST}/...`). A real turn on each, with the name in
+    # `.env`, went to the address it named. Checked the same way and NOT read
+    # for a model call at 1.18.32 (the call went to the provider's own host):
+    # `OPENROUTER_BASE_URL`, `OPENAI_API_BASE`, `OLLAMA_HOST`,
+    # `GOOGLE_GENERATIVE_AI_BASE_URL`, `GROQ_BASE_URL`, `AWS_ENDPOINT_URL` and
+    # `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`; `AZURE_OPENAI_ENDPOINT` is not in the
+    # binary at all (its Azure SDK builds the address from the resource name).
     "opencode": frozenset({
         "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL",
         "OPENCODE_MODELS_URL", "OPENCODE_MODELS_PATH", "SSL_CERT_DIR",
+        "NEON_AI_GATEWAY_BASE_URL", "DATABRICKS_HOST",
     }),
 }
 
