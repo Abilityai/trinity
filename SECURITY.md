@@ -23,8 +23,10 @@ We will respond within 48 hours and work with you on a fix.
 Thank you to the people who reported security issues to us responsibly:
 
 - kta1kri
+- Santosh Kumar Puppala ([@Santoshkumarpuppala](https://github.com/Santoshkumarpuppala))
 - Atto-t
 - feruap
+- aicensus
 
 ## Security Design
 
