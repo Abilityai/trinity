@@ -7,6 +7,7 @@
           Manage API keys for accessing the Trinity MCP server
         </p>
       </div>
+      <div class="flex items-center gap-2">
       <button
         @click="showCreateModal = true"
         class="inline-flex items-center px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-action-primary-600 hover:bg-action-primary-700"
@@ -16,7 +17,12 @@
         </svg>
         Create API Key
       </button>
+      <!-- ent#1912: one quiet secondary action, after the primary so the pane's
+           first control is unchanged; everything it says is inside the dialog. -->
+      <BaseButton variant="secondary" size="sm" data-testid="connect-computer-button" @click="showConnect = true">Connect my computer</BaseButton>
+      </div>
     </div>
+    <ConnectComputerDialog v-model="showConnect" @closed="fetchApiKeys" />
 
     <!-- trinity-enterprise#1101 — External MCP access: whether clients outside
          this server may reach /mcp at all. Agents are never affected (they
@@ -535,6 +541,7 @@ import BaseInput from '../base/BaseInput.vue'
 import BaseToggle from '../base/BaseToggle.vue'
 import BaseBadge from '../base/BaseBadge.vue'
 import BaseTextarea from '../base/BaseTextarea.vue'
+import ConnectComputerDialog from './ConnectComputerDialog.vue'
 // MCP Keys settings tab — extracted from views/ApiKeys.vue (#302).
 // Lives at /settings?tab=mcp-keys; the old /api-keys route now redirects
 // here. Visible to ALL authenticated users (non-admin too); other tabs
@@ -585,6 +592,7 @@ const confirmDialog = reactive({
 // detection); this page no longer guesses a `:8080` URL of its own, which could
 // only disagree with it.
 const externalAccess = ref(null)
+const showConnect = ref(false)  // ent#1912
 const externalAccessBusy = ref(false)
 const externalAccessError = ref('')
 const externalAccessLoadError = ref('')
