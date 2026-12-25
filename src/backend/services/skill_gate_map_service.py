@@ -185,13 +185,20 @@ def approver_status(agent_name: str, principal) -> List[Dict[str, Any]]:
         entries.append((value, role["title"] or role_addressing.role_label(value), role["id"]))
     out = []
     for kind, label, role_id in entries:
+        seat = None
         try:
-            people = skill_gate_service.approver_people(agent_name, kind)
+            people, seat = skill_gate_service.approver_audience(agent_name, kind)
         except Exception:  # noqa: BLE001 — a read never fails on one kind's lookup
             logger.warning("[skill_gate_map] approver lookup failed for %s/%s", agent_name, kind,
                            exc_info=True)
             people = []
-        out.append({"kind": kind, "reachable": bool(people), "viewer_fills": bool(me) and me in people,
+        out.append({"kind": kind, "reachable": bool(people),
+                    # Whoever stands in for an empty primary seat never approves
+                    # their own request, so it is not "you approve this".
+                    "viewer_fills": bool(me) and me in people and seat is None,
+                    # abilityai/trinity-enterprise#1630: `owner` | `approver` stands
+                    # in while nobody holds the primary seat, or None.
+                    "stood_in": seat,
                     "label": label, "role_id": role_id,
                     # trinity-enterprise#881: why nobody can approve, or None.
                     "unreachable": None if people
@@ -506,15 +513,54 @@ async def _audit(ctx: GateContext, action: str, agent_name: str, details: Dict[s
 # Set / clear (the gate routes and MCP tools)
 # ---------------------------------------------------------------------------
 
+def _refuse_unreachable(agent_name: str, key: str, fields: Mapping[str, Any]) -> None:
+    """A person setting a NEW gate, or giving one another approver, is told now
+    when nobody could approve it (abilityai/trinity-enterprise#1630), rather
+    than each requester later. A gate already stored keeps its approver through
+    any other edit, and so does an install where nothing keeps seats: there the
+    answer stays a warning on the saved gate."""
+    from services import assignment_provider
+
+    live = next((r for r in db.list_agent_skill_gates(agent_name)
+                 if r["skill_name"] == key and r["origin"] != ORIGIN_CLEARED), None)
+    approver = fields.get("approver", live["approver"] if live else "primary")
+    if live is not None and live["approver"] == approver:
+        return
+    refusal = skill_gate_service.approver_refusal(agent_name, approver)
+    if refusal is None:
+        return
+    state, _ = assignment_provider.read_role_people(agent_name, "primary")
+    if state == assignment_provider.SEATS_NO_MODULE:
+        return
+    if getattr(refusal, "unchecked", False) or state == assignment_provider.SEATS_UNREADABLE:
+        raise SkillGateMapRefused(
+            503, "gate_unavailable",
+            f"Could not check who can approve on {agent_name}; the gate was not saved. "
+            "Try again in a few minutes.")
+    not_shared = refusal.code == "approver_cannot_open_agent"
+    raise SkillGateMapRefused(
+        422, "approver_not_shared" if not_shared else "approver_unassigned",
+        f"The gate was not saved: nobody could approve it. "
+        + (f"The {role_addressing.role_label(approver)} can't open {agent_name}: share {agent_name} "
+           "with them, or choose another approver." if not_shared else
+           "Assign a person to this role in the agent's Access tab, or choose another approver."))
+
+
 async def set_gate(agent_name: str, skill_name: str, *, changes: Mapping[str, Any],
-                   ctx: GateContext) -> Dict[str, Any]:
+                   ctx: GateContext, keep_unreachable: bool = False) -> Dict[str, Any]:
     """Gate `skill_name` on `agent_name`, or change its gate. `changes` holds
     only the fields the caller sent: on an update an omitted field keeps its
     stored value; an explicit null deadline resets to the default. Any
     well-formed name may be gated — one the agent does not have gates nothing
-    until a skill answers to it (decision 6)."""
+    until a skill answers to it (decision 6).
+
+    A gate nobody could approve is refused (`_refuse_unreachable`).
+    `keep_unreachable` is the manifest's: a deploy keeps the gate, which holds
+    the skill either way, and reports it."""
     key, fields = validate_gate_changes(agent_name, skill_name, changes)
     _refuse_ghost(agent_name)
+    if not keep_unreachable:
+        await asyncio.to_thread(_refuse_unreachable, agent_name, key, fields)
     set_by, set_by_agent = _who(ctx)
 
     def mutate():

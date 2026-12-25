@@ -701,6 +701,66 @@ turn and every other runtime) — without that field an affected host is recorde
 as a plain success and looks merely slow-but-fine in the execution ledger. The
 empty-stdout-is-failure rule is deliberately **not** loosened to compensate.
 
+**FR-8g — one sample at container start of whether a turn runs
+(trinity-enterprise#1387).** A container whose OpenCode could not run a turn
+used to read healthy until a turn failed. After an OpenCode agent's server
+starts, it runs one turn through the runtime's task entry point
+(`execute_headless`, with no execution id, so it is no platform turn: the
+agent's workspace, its OpenCode state folder, its settings, MCP servers,
+guardrails and read-only mode, platform instructions through the sealed
+descriptor and an Execution Context block, the pinned binary), with the model
+calls sent to a stand-in the check serves on `127.0.0.1` inside the container
+for the length of the check, behind a key chosen for it. On an agent with its
+own provider the turn runs on a stand-in provider; on an agent on a managed
+model source (the platform's gateway models) it runs where every turn of that
+agent runs, on the managed provider at the agent's own level, with the stand-in
+in place of the source. No model provider or source is called and nothing is
+spent. The turn passes only when the
+random word the stand-in chose comes back. The turn may stay silent exactly as
+long as a real turn on this agent may (`OPENCODE_STALL_TIMEOUT_SEC`, 300 s by
+default, never more than the agent's turn timeout), so a container whose turns
+are slow to start but within that window reads `ok`; a healthy turn takes
+2-4 s on the pinned binary. The turn starts once the boot grace of the periodic
+orphan sweep has passed (`TRINITY_ORPHAN_SWEEP_STARTUP_DELAY`, 90 s): a turn's
+cleanup sweeps the container for processes no turn owns, and `startup.sh` may
+still be running boot steps when the server comes up. `/health` reports
+`runtime_start_check` on OpenCode only: `checking` (from the start until a
+result exists), `not_run` (no check ran: the binary is missing, which
+`runtime_available` already reports), `ok`, `stalled` (no output within that
+window, or the turn did not end within the check's time), `failed` (OpenCode
+ran and the turn did not complete), `refused` (the turn was refused before
+OpenCode started: the agent's own OpenCode or provider settings, or
+instructions that could not be sealed). The backend marks the last three
+**unhealthy**, each with one fixed reason: "Runtime start check: a test turn
+produced no output", "... a test turn did not complete", "... every turn is
+refused before it starts". The result holds until the container starts again;
+the log line `[OpenCode] start check: …` follows OpenCode's own output.
+
+What one sample shows, and what it does not. It shows that, at that moment,
+the local part of OpenCode's silent window (config load, state folder and
+session database, workspace walk, MCP connections, provider package load,
+instructions) completed with this binary, settings, workspace and state folder.
+It is one sample, taken on the state folder `startup.sh` has just cleared, so
+the first real turn is no longer the cold one. A stall that comes and goes is
+caught only as often as it happens: on the FR-8a host (13 stalls in 15 runs) one
+sample reads `stalled` about 87 % of the time; on a host that stalls one turn in
+ten, about 10 %. A pass does not rule out an intermittent stall, and a reading
+does not change when the state changes later (a state folder that fills after
+the start). Not exercised by the check's turn: the agent's own provider or managed
+source (for a provider, its package; for both, the address, key, network path
+and the time to first token), session resume, the owner-tier turn scope (the
+check is no platform turn, so there is no person to ask about), the stall
+retries (the check's time leaves no room for one), the chat
+lock and its single worker, any tool call (so no MCP tool, shell or guardrail
+hook runs), image attachments and a `/name` command turn. Measured on the
+pinned 1.18.32 binary in agent containers: `ok` in 2.2 s and a real turn
+completed; a container whose OpenCode blocks before its first step read
+`stalled` once the window passed, and a real turn there ended as a 504 with no
+output; a container whose OpenCode starts late, after about 100 s, read `ok`;
+a state folder with no free space read `failed` (`database or disk is full`);
+an agent whose `.env` declares a provider with no address read `refused`.
+Tests: `tests/unit/test_ent1387_opencode_start_check.py`.
+
 **Two follow-ups from step 1, closed here.**
 
 *The `--` separator is real and is now used.* `opencode run`'s `message` is a
@@ -877,7 +937,8 @@ than duplicated into it:
 
 - `plugins_reinstall` ran on **every** runtime although every subprocess it
   runs is `claude plugin ...`. Now gated on `is_claude_runtime()` with a named
-  `skipped_runtime` status.
+  `skipped_runtime` status. OpenCode was added back by RT-OPENCODE-PLUGINS
+  below; Codex and Gemini still skip.
 - The `CLAUDE.md -> AGENTS.md` mirror was a one-shot `cp`, so it froze at first
   boot and every later CLAUDE.md edit was invisible. Now a relative symlink,
   shared by Codex and OpenCode (both read AGENTS.md), with an explicit
@@ -886,3 +947,86 @@ than duplicated into it:
   zero-dependency `agent_server/runtime_names.py` leaf, importable both as a
   package member and standalone, because the boot hooks run as `python3 -m`.
 
+### RT-OPENCODE-PLUGINS — template and platform plugins on OpenCode (abilityai/trinity-enterprise#1389)
+
+**Status:** implemented for skills the model picks; running a plugin skill by
+name is not built yet.
+
+An OpenCode agent gets the plugins its template declares, and the platform
+plugin, the way a Claude Code agent does. Plugins used to be skipped on
+OpenCode without a word: the state file recorded `skipped_runtime`. The
+Compatibility check I-006 (Trinity plugin present) is a Claude Code-only check;
+it was not evaluated on OpenCode agents before this change and is not after it.
+
+- **FR-1 — Install.** `plugins_reinstall` runs its reconcile on OpenCode too,
+  with the same `claude plugin` installer, which the universal image ships for
+  every runtime. Codex and Gemini still record `skipped_runtime`. On every
+  runtime but OpenCode the plugin step only removes copies an earlier OpenCode
+  start left; it touches nothing when there are none and never waits for
+  the lock (FR-3), so those starts run the same subprocesses and write the
+  same state file as before.
+- **FR-2 — Skills for OpenCode's own `skill` tool.** After the reconcile, each
+  installed plugin that is declared (or is the platform plugin) has its
+  `skills/<skill>/` folder copied to
+  `~/.agents/skills/.trinity-plugins/<plugin>/<skill>/`, a folder OpenCode
+  scans. The skill is named `<plugin>:<skill>`, its front matter is rewritten
+  as YAML holding only `name` and `description` (Claude's rule applies when
+  there is no description: the body's first paragraph), and
+  `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_SKILL_DIR}` in `SKILL.md` are filled
+  in; `${CLAUDE_PLUGIN_DATA}` and `$ARGUMENTS` are left as written. `<`, `>`
+  and `&` in the description are written as `&lt;`, `&gt;` and `&amp;`,
+  because OpenCode places the description into its system prompt's skill list
+  as is. The model lists and loads these skills itself.
+- **FR-3 — Never committed, never half-written, rebuilt at start.** The
+  copied folder holds a `.gitignore` of `*`, so auto-sync never commits it. It
+  is built beside `~/.agents/skills`, outside every folder OpenCode scans, and
+  swapped in whole (`renameat2` exchange; two renames where the file system
+  cannot exchange, during which the folder is briefly absent). A single lookup
+  sees the previous copies or the new ones, never part of either; a turn whose
+  scan of the skill folders straddles a swap that changes the skill set can be
+  refused once by Trinity's turn check for OpenCode, and the next turn passes.
+  A failed copy keeps the previous copies. Two runs at once take turns on an
+  exclusive lock on `~/.agents` itself (no lock file is left behind), so
+  neither can sweep the other's half-built tree. A start waits for that lock
+  at most 15 seconds in all: the plugin step runs after the agent server has
+  started, and the server's orphan sweep stops processes it does not know from
+  90 seconds after that. Past the wait, or when the file system cannot lock
+  the folder, the previous copies are kept and the reason is recorded under
+  `opencode.withheld.render` and logged. The folder is rebuilt at every start
+  that runs the plugin step, so a plugin that goes away takes its skills with it,
+  and is removed on any other runtime. A start skips the plugin step when
+  platform plugins are switched off (`TRINITY_PLATFORM_PLUGINS=0`) and the
+  agent declares no plugins; the copies from an earlier start then stay as they
+  were until a start that runs it.
+- **FR-4 — Nothing dropped silently.** `plugins-state.json` gains an
+  `opencode` section: `rendered_skills`, and `withheld` naming, with a reason,
+  each plugin's commands, subagents, hooks, MCP servers, LSP servers and output
+  styles, any skill left out, and that a plugin skill cannot be run by typing
+  its name yet. The keys I-006 reads are unchanged.
+- **FR-5 — Author-controlled content.** Plugin folders are read only through
+  paths inside `~/.claude/plugins` (both known layouts of Claude Code's install
+  record, `installed_plugins.json` versions 1 and 2, are read), never through
+  a symbolic link; links are never copied. A hard link inside a plugin is an
+  ordinary file to these checks, so its content is copied into the agent's own
+  ignored folder. A plugin reference whose plugin or marketplace name is not a
+  plain name (`..`, `/`, a leading `.` or `-`) is refused before anything is
+  read, and each plugin and skill folder the copy creates is checked again,
+  once resolved, to sit directly inside the folder being built. Front matter goes through the hardened YAML
+  loader; a skill that only a person may run (`disable-model-invocation:
+  true`, the YAML boolean) is left out; skill, file, depth and size bounds
+  apply, and the copy creates at most 20,000 files and folders in all, its
+  `.gitignore` and plugin folders included (Trinity's turn check for OpenCode
+  refuses a turn past 1,000,000 entries under `~/.agents/skills`). Each
+  description is cut to 2,048 characters after escaping, and a skill is left
+  out once all listed descriptions together would pass 65,536 characters,
+  because OpenCode lists every description in every turn's system prompt. The
+  platform plugin is copied first, so a declared plugin can neither use up
+  these shared bounds nor take its name. Nothing is written through a linked
+  `~/.agents` or `~/.agents/skills`.
+
+**Known limits.** Typing `/<plugin>:<skill>` on OpenCode answers "Unknown
+command" until the OpenCode runtime maps the rendered skills to commands.
+Plugin commands, subagents, hooks, MCP and LSP servers, and output styles are
+not used on OpenCode. A plugin skill's scripts do not get `CLAUDE_PLUGIN_ROOT`
+in their environment. Skills in folders named by a plugin's `plugin.json` are
+not copied. Tests: `tests/unit/test_ent1389_opencode_plugins.py`.

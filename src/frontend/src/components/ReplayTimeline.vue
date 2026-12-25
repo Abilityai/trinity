@@ -893,7 +893,9 @@ const communicationArrows = computed(() => {
       : targetY + barHalf + arrowPadding
 
     const active = chronoIndex < props.currentEventIndex
-    const hasError = event.status === 'error' || event.error || event.hasError
+    // A failed call is red from its state: the live event carries no error
+    // text, which arrives with the re-read (trinity-enterprise#1856).
+    const hasError = event.status === 'error' || event.status === 'failed' || event.error || event.hasError
 
     return {
       x,

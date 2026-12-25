@@ -35,6 +35,14 @@ vi.mock('axios', () => {
   return { default: Object.assign(inst, { create: () => inst }) }
 })
 
+// trinity-enterprise#1872: a Direct start fires the store's lazy analytics
+// track. The real facade loads `api.js`, whose `axios.create()` is — in the
+// mock above — this same object, and `api.js` replaces that instance's `get`
+// with its dedup wrapper; whenever the lazy import settled first, the
+// `axios.get` mock the roster tests drive was gone. Analytics is not this
+// spec's subject, so the facade is stubbed and `api.js` never loads.
+vi.mock('@/utils/productAnalytics', () => ({ track: vi.fn(async () => false) }))
+
 import axios from 'axios'
 import { useClientPortalStore } from '@/stores/clientPortal'
 

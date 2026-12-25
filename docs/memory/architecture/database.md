@@ -789,6 +789,8 @@ CREATE TABLE slack_link_connections (
 );
 ```
 
+**slack_sign_ins** (abilityai/trinity-enterprise#1688 — who redeemed an emailed code in a Slack direct message): `team_id`, `slack_user_id`, `verified_email`, `verified_at`, all TEXT NOT NULL, `PRIMARY KEY (team_id, slack_user_id)`. Only a redeemed code writes it, because its address names an account; a Slack profile address goes nowhere near it. No agent column: agent rename and delete need nothing. Rows go on `logout` and with the workspace row (`delete_slack_workspace`, which no route calls today: disconnecting a public link leaves them, and the 30 days still end them). The awaited address (10 minutes) is in Redis, the code in `email_login_codes` under its own `purpose`. Dual-track: SQLite `slack_sign_ins` + Alembic `0135_slack_sign_ins`; no backfill.
+
 **slack_channel_agents / slack_active_threads** (SLACK-002):
 ```sql
 CREATE TABLE slack_channel_agents (
@@ -903,6 +905,9 @@ CREATE TABLE operator_queue (
     -- trinity-enterprise#1367 (SQLite `operator_queue_raise_history` / Alembic `0127_operator_queue_raise_history`; nullable, no backfill, no index):
     first_raised_at TEXT,               -- on an alert that replaced the agent's own pending alert: the FIRST raise in the chain (ISO-Z). Oldest-first orders and the aging bound read coalesce(first_raised_at, created_at); created_at stays this copy's filing time
     raise_count INTEGER,                -- how many times that condition was raised (>= 2 when set); written with first_raised_at in the replace's transaction, never from the agent's input
+    answered_via TEXT,                  -- abilityai/trinity-enterprise#1631: the door an answer came through, as that door names itself (`ask_service.Actor.via`), written in the answer's own UPDATE; NULL = not answered, or answered before the column. Read back only as the label `answered_through`
+    ended_for TEXT,                     -- whose turn the agent withdrew or replaced its own ask in: user:<id> | schedule:<id> | nobody | NULL (not known). Written in
+                                        -- the same UPDATE as the ending; person view only, as `ended_turn` (trinity-enterprise#1632; Alembic 0134)
     FOREIGN KEY (responded_by_id) REFERENCES users(id)
 );
 CREATE INDEX idx_operator_queue_agent ON operator_queue(agent_name);

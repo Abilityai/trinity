@@ -67,6 +67,9 @@ def _pinned(monkeypatch):
     for name, module in _REAL_MODULES.items():
         monkeypatch.setitem(sys.modules, name, module)
     msp.clear_provider()
+    # "No provider" here is the install without the edition: with the edition
+    # present it is refused instead (test_ent1893_model_source_kept.py).
+    monkeypatch.setattr(msp, "_edition_present", lambda: False)
     yield
     msp.clear_provider()
 

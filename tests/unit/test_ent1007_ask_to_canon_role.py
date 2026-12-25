@@ -277,7 +277,8 @@ class TestEveryFailureArmIsNamed:
         assert (e.status_code, e.code) == (422, "role_unavailable")
         assert e.extra.get("role") == f"role:{ROLE}"
         assert "assignments" in e.message
-        assert "primary" in e.message and "operator" in e.message
+        # An approval is never pointed at the operators (trinity-enterprise#1630).
+        assert "primary" in e.message and "operator" not in e.message
         assert _rows(real_db, agent) == []
 
     def test_a_provider_with_no_answer_for_the_role_is_role_unavailable(self, real_db, agent, people):
@@ -312,7 +313,8 @@ class TestEveryFailureArmIsNamed:
         e = _refused(agent)
         assert (e.status_code, e.code) == (422, "role_unavailable")
         assert "is not installed, has no answer for this role, or could not answer" in e.message
-        assert "primary" in e.message and "operator" in e.message
+        # An approval is never pointed at the operators (trinity-enterprise#1630).
+        assert "primary" in e.message and "operator" not in e.message
         assert "@" not in e.message and "alice" not in e.message.lower()
         assert _rows(real_db, agent) == []
 
@@ -326,13 +328,13 @@ class TestEveryFailureArmIsNamed:
 
     @pytest.mark.parametrize("holder, sentence", [
         (None, f"Nobody fills the {LABEL} role for this agent yet. Ask the agent's owner "
-               "to seat someone, or address the ask to primary or operator."),
+               "to seat someone, or address the approval to primary."),
         ("self", f"This agent holds the {LABEL} seat itself, and no person fills that role "
                  "for it. An ask needs a person to answer it: ask this agent's owner to seat "
-                 "a person in the role, or address the ask to primary or operator."),
+                 "a person in the role, or address the approval to primary."),
         ("agent", f"An agent holds the {LABEL} seat, and no person fills that role for this "
                   "agent. An ask needs a person to answer it: ask this agent's owner to seat "
-                  "a person in the role, or address the ask to primary or operator."),
+                  "a person in the role, or address the approval to primary."),
     ])
     def test_a_seat_only_an_agent_holds_is_refused_in_words_that_say_so(
             self, real_db, agent, holder, sentence):

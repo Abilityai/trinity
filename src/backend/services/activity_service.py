@@ -123,8 +123,9 @@ class ActivityService:
             activity_id=activity_id,
             activity_type=activity_type.value,
             activity_state="started",
-            action=self._get_action_description(activity_type, details),
-            details=details
+            details=details,
+            related_execution_id=related_execution_id,
+            triggered_by=triggered_by,
         )
 
         # Notify subscribers
@@ -179,9 +180,9 @@ class ActivityService:
                 activity_id=activity_id,
                 activity_type=activity["activity_type"],
                 activity_state=status,
-                action=f"Completed: {activity['activity_type']}",
                 details=details,
-                error=error
+                related_execution_id=activity.get("related_execution_id"),
+                triggered_by=activity.get("triggered_by"),
             )
 
             # Notify subscribers
@@ -423,34 +424,44 @@ class ActivityService:
         activity_id: str,
         activity_type: str,
         activity_state: str,
-        action: str,
         details: Optional[Dict] = None,
-        error: Optional[str] = None
+        related_execution_id: Optional[str] = None,
+        triggered_by: Optional[str] = None,
     ):
-        """Broadcast activity event via WebSocket."""
+        """Broadcast the activity as a trigger (trinity-enterprise#1856).
+
+        Both streams deliver this to every connection that may see the agent,
+        whoever started the turn. ``thin_event`` keeps the identifiers and five
+        ``details`` keys and makes the ``action`` label from the type and the
+        state; the prompt, the answer, the error text and every other field of
+        the run stay on the activity row, which the HTTP routes read by tier.
+
+        ``related_execution_id`` and ``triggered_by`` are the row's own. They go
+        on the start and on the end event, so a listener that sees only one of
+        them still has the id to read the run by, and ``thin_event`` can tell a
+        run whose id must not be sent (one a public link started).
+        """
         if not self.websocket_manager:
             return
 
-        event = {
+        from services.event_bus import thin_event
+
+        sent_details = dict(details or {})
+        if related_execution_id and not sent_details.get("related_execution_id"):
+            sent_details["related_execution_id"] = related_execution_id
+        # Always the row's trigger, never one a producer put in its details: the
+        # cut decides by this word.
+        sent_details["triggered_by"] = triggered_by
+
+        event = thin_event({
             "type": "agent_activity",
             "agent_name": agent_name,
             "activity_id": activity_id,
             "activity_type": activity_type,
             "activity_state": activity_state,
-            "action": action,
             "timestamp": utc_now_iso(),
-            "details": details or {},
-            "error": error
-        }
-
-        # Add context info if present in details
-        if details:
-            if "context_used" in details and "context_max" in details:
-                event["details"]["context"] = {
-                    "used": details["context_used"],
-                    "max": details["context_max"],
-                    "percentage": round((details["context_used"] / details["context_max"]) * 100, 2)
-                }
+            "details": sent_details,
+        })
 
         # Broadcast to main WebSocket manager (UI)
         # Note: ConnectionManager.broadcast expects a string, so serialize to JSON
@@ -471,38 +482,6 @@ class ActivityService:
             except Exception as e:
                 # Log error but don't fail the activity tracking
                 print(f"Subscriber callback error: {e}")
-
-    def _get_action_description(self, activity_type: ActivityType, details: Optional[Dict] = None) -> str:
-        """Generate human-readable action description."""
-        if activity_type == ActivityType.CHAT_START:
-            if details and "message_preview" in details:
-                preview = details["message_preview"][:50]
-                return f"Processing: {preview}..."
-            return "Processing chat"
-
-        elif activity_type == ActivityType.TOOL_CALL:
-            if details and "tool_name" in details:
-                return f"Using tool: {details['tool_name']}"
-            return "Executing tool"
-
-        elif activity_type == ActivityType.SCHEDULE_START:
-            if details and "schedule_name" in details:
-                return f"Running: {details['schedule_name']}"
-            return "Running scheduled task"
-
-        elif activity_type == ActivityType.AGENT_COLLABORATION:
-            if details and "target_agent" in details:
-                return f"Collaborating with: {details['target_agent']}"
-            return "Agent collaboration"
-
-        elif activity_type == ActivityType.CHAT_END:
-            return "Chat completed"
-
-        elif activity_type == ActivityType.SCHEDULE_END:
-            return "Schedule completed"
-
-        else:
-            return f"Activity: {activity_type.value}"
 
 
 # Global activity service instance

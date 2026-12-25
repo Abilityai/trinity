@@ -478,6 +478,24 @@ class ScheduleExecutionsMixin:
             )
             return result.rowcount > 0
 
+    def list_execution_session_ids(self, agent_name: str) -> List[str]:
+        """Every session id an execution of this agent names. "Continue as Chat"
+        and a paid client can continue these on Codex, so the conversation sweep
+        keeps their files (trinity-enterprise#1845). The dispatch sentinels are
+        in the list too; the reader takes strict ids only."""
+        stmt = (
+            select(schedule_executions.c.claude_session_id)
+            .where(
+                and_(
+                    schedule_executions.c.agent_name == agent_name,
+                    schedule_executions.c.claude_session_id.isnot(None),
+                )
+            )
+            .distinct()
+        )
+        with get_engine().connect() as conn:
+            return [row["claude_session_id"] for row in conn.execute(stmt).mappings()]
+
     def resume_session_belongs_to_user(
         self, agent_name: str, claude_session_id: str, user_id: int
     ) -> bool:

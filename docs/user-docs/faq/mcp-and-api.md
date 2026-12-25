@@ -143,7 +143,9 @@ Not if you connected with an API key. The MCP server signs each keyed session, s
 
 ## Can I connect an MCP client to Trinity without creating an API key first?
 
-If your admin has enabled inline authentication, yes: connect with a keyless connector config, call `request_login(email)` to get a 6-digit code by email, then `verify_login(code)`. You can then use the exposed skills of every agent shared with that email. The login binds a **session**, not a key — nothing is written to disk, and because MCP sessions are per-connection, restarting your client means logging in again. Inline auth is off by default (`MCP_INLINE_AUTH_ENABLED`). See [MCP Server](../integrations/mcp-server.md).
+Where your instance offers sign-in at its MCP address, yes: add the address in the app, sign in with your Trinity account in the browser and allow the app. See [MCP Server](../integrations/mcp-server.md#signing-in-with-your-trinity-account).
+
+Otherwise, if your admin has enabled inline authentication: connect with a keyless connector config, call `request_login(email)` to get a 6-digit code by email, then `verify_login(code)`. You can then use the exposed skills of every agent shared with that email. The login binds a **session**, not a key — nothing is written to disk, and because MCP sessions are per-connection, restarting your client means logging in again. Inline auth is off by default (`MCP_INLINE_AUTH_ENABLED`). See [MCP Server](../integrations/mcp-server.md).
 
 ## What is the MCP key panel on an agent's Settings tab for?
 

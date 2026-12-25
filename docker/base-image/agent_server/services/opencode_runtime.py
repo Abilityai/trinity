@@ -143,6 +143,7 @@ from .opencode_provider import (
     ENV_SOURCE_API_KEY,
     ENV_SOURCE_MODEL,
     MANAGED_PROVIDER_ID,
+    OPENAI_COMPATIBLE_NPM,
     ManagedSource,
     OpenCodeProviderConfigError,
     apply_provider_config,
@@ -1987,10 +1988,15 @@ class OpenCodeRuntime(AgentRuntime):
         concurrent_reader: bool = False,
         max_turns: Optional[int] = None,
         images: Optional[List[Dict]] = None,
+        stand_in: Optional[Tuple[str, str]] = None,
     ) -> Tuple[str, List[ExecutionLogEntry], ExecutionMetadata, List[Dict], Optional[str]]:
         execution_id = execution_id or str(uuid.uuid4())
         source = current_managed_source()
         if source is not None:
+            if stand_in is not None:
+                # trinity-enterprise#1387: the start check's turn, at the agent's
+                # own level, asks the check's stand-in in place of the source.
+                source = source._replace(base_url=stand_in[0], headers={})
             model = managed_turn_model(source, model)
         else:
             model = validate_provider_model(model)
@@ -2004,6 +2010,9 @@ class OpenCodeRuntime(AgentRuntime):
         # guards and the provider block read the same layers the child gets —
         # container baseline (platform settings) < `.env`. XDG_CONFIG_HOME is set once the turn dir exists.
         env = build_execution_env({
+            # trinity-enterprise#1387: the start check's stand-in, declared as the
+            # provider its model names, after `.env`.
+            **(_stand_in_provider_env(model, stand_in) if stand_in and source is None else {}),
             EXECUTION_TAG_NAME: execution_id,
             # Per-turn config carries this turn's `instructions:`; the other
             # three stay on the shared root so the model cache and the session
@@ -2019,6 +2028,8 @@ class OpenCodeRuntime(AgentRuntime):
             "OPENCODE_MODELS_PATH": os.devnull,
             "OPENCODE_DISABLE_MODELS_FETCH": "1",
         })
+        if stand_in is not None and source is not None:
+            env[ENV_SOURCE_API_KEY] = stand_in[1]  # the check's key, never the source's
         # trinity-enterprise#1385: read once per attempt, so the per-turn file,
         # the env and the top layer cannot disagree if it is toggled mid-turn.
         read_only = _is_read_only()
@@ -2869,6 +2880,7 @@ class OpenCodeRuntime(AgentRuntime):
         resume_session_id: Optional[str] = None,
         persist_session: bool = False,
         images: Optional[List[Dict]] = None,
+        stand_in: Optional[Tuple[str, str]] = None,
     ) -> Tuple[str, List[ExecutionLogEntry], ExecutionMetadata, Optional[str]]:
         # A caller-less model falls back to the agent's configured
         # runtime_model (AGENT_RUNTIME_MODEL), then the runtime default — the
@@ -2921,6 +2933,7 @@ class OpenCodeRuntime(AgentRuntime):
                 concurrent_reader=True,
                 max_turns=max_turns,
                 images=images,
+                stand_in=stand_in,
             )
         except OpenCodeModelShapeError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
@@ -2951,6 +2964,18 @@ class OpenCodeRuntime(AgentRuntime):
             raise HTTPException(status_code=500, detail=f"Task execution error: {type(exc).__name__}") from exc
 
         return response, log, metadata, session_id
+
+
+def _stand_in_provider_env(model: Optional[str], stand_in: Tuple[str, str]) -> Dict[str, str]:
+    """trinity-enterprise#1387: the provider ``model`` names, served by the start
+    check's stand-in (``(base URL, key)``) on an OpenAI-compatible endpoint."""
+    provider_id, _, model_id = (model or "").partition("/")
+    return {
+        provider_env_name(provider_id, "BASE_URL"): stand_in[0],
+        provider_env_name(provider_id, "API_KEY"): stand_in[1],
+        provider_env_name(provider_id, "NPM"): OPENAI_COMPATIBLE_NPM,
+        provider_env_name(provider_id, "MODELS"): model_id,
+    }
 
 
 def _empty_turn_detail(

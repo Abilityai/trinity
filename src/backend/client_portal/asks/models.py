@@ -52,6 +52,10 @@ class WorkspaceAsk(BaseModel):
     # Discuss are refused on a shared ask (`shared_ask`) until they are per
     # person.
     answered_by: Optional[str] = None
+    # abilityai/trinity-enterprise#1631: the channel an answer came through
+    # ("Telegram"), on the viewer's own answer or a co-addressee's. None for
+    # every other door, and for an operator's ending.
+    answered_through: Optional[str] = None
     # trinity#3524: the viewer's OWN answer to an ask they answered (`ended_by
     # = you`) — the decision as `WorkspaceAskAnswered.answer` reads it, and
     # their note when they gave one; both excerpts. None on every other ask:
