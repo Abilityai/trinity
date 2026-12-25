@@ -36,6 +36,7 @@ On the Agent Detail page, a runtime badge shows which runtime the agent is using
 | Workspace session resume | Yes | No (headless turns never resume) | No (history replayed as text) | Yes |
 | MCP support | Yes | Yes | Yes | Yes (tools named `trinity_<tool>`) |
 | Cost reporting | Reported by the CLI | Estimated from tokens | Estimated from tokens | Reported by the CLI |
+| Template and platform [plugins](#plugins-on-opencode) | Yes | No | No | Skills only, picked by the model |
 | CLI version | Pinned in the base image | Pinned in the base image | Pinned in the base image | Pinned in the base image |
 
 Safety controls are not the same on every runtime. Platform controls (which credentials the agent holds, which agents and platform calls its key may reach) apply to every runtime, and so does credential redaction of stored results: the backend scrubs execution output whichever CLI produced it. The in-container controls differ:
@@ -82,7 +83,15 @@ Trinity pins `gemini-cli` in the base image, and the image build checks that the
 
 Gemini CLI sends Google usage statistics by default. Trinity turns them off: it writes `privacy.usageStatisticsEnabled: false` to the agent's `~/.gemini/settings.json` at startup and again before every turn, keeping the rest of the file. An agent's own setting cannot turn them back on. The settings file holds the agent's Trinity MCP key, so it is never committed by Git sync, like `.mcp.json`.
 
-Trinity also turns off the Gemini CLI's own session cleanup, the same way (`general.sessionRetention.enabled: false`). That cleanup deleted a conversation that had been continued once as soon as a turn of another conversation started, so people lost their conversations on an agent several people use. With it off, the Gemini CLI no longer removes old conversation files or saved tool outputs from the agent's home; before, it removed them after 30 days.
+Trinity also turns off the Gemini CLI's own session cleanup, the same way (`general.sessionRetention.enabled: false`). That cleanup deleted a conversation that had been continued once as soon as a turn of another conversation started, so people lost their conversations on an agent several people use. Trinity removes old conversations itself instead, about every 6 hours, on Gemini CLI and Codex agents that run the current base image:
+
+- A conversation somebody can still continue is never removed: the agent's own, each person's, the ones in the Workspace and in rooms, and on Codex those of the runs in the execution history.
+- Any other stored conversation, a finished task for example, goes with its saved tool outputs once nobody has used it for 24 hours. That includes one you started yourself with `gemini` in the terminal of a Gemini CLI agent.
+- On Codex, a paid client that returns with a conversation older than the execution history gets an error and has to start a new one. Codex also keeps the title and first message of a removed conversation in its own index.
+- Only the files of the agent's own runtime are removed. Files left from before a runtime switch stay.
+- OpenCode agents are not covered; OpenCode starts with an empty store each time the agent starts.
+
+Git sync leaves conversations out of the agent's repository. An agent that existed before these rules gets them at its next start or its next **Push**. If the repository already holds some, that start (on an auto-syncing agent) or **Push** stops tracking them; on an older base image they stay in the repository, but new turns are not added. Do not delete them from the repository by hand while the agent is on that older image: the next sync can delete the agent's own copies too. Update the base image first, then stop and start the agent. Copies pushed earlier stay in the repository's history. The managed `.gitignore` rules cover what the runtimes store in the agent's home: `.gemini/tmp/` and `.gemini/history/` for Gemini CLI, `.codex/sessions/` and `.codex/history.jsonl` for Codex, `.claude/projects/` and `.claude/history.jsonl` for Claude Code. The Gemini CLI keeps its private project memory under `.gemini/tmp/`, so that memory no longer syncs either; it stays in the agent's home. `GEMINI.md`, `.gemini/commands/`, `.gemini/skills/` and other files you write still sync.
 
 A chat turn resumes only the conversation it belongs to, never the newest session on disk, so a scheduled or headless run never leaks into the chat: the agent's own chat session for a turn that serves the owner, and for another person their own conversation (see [Chat API → Whose conversation a turn continues](../api-reference/chat-api.md#whose-conversation-a-turn-continues)). Changing the model or resetting the chat history starts the agent's own session fresh. If a saved conversation is gone, the turn retries once from a fresh one.
 
@@ -90,6 +99,15 @@ A chat turn resumes only the conversation it belongs to, never the newest sessio
 
 - **Claude Code chat:** a turn that ends with an error is recorded as **failed**, even when it produced some text first. The one exception is when the session transcript on disk proves the turn finished. The answer is then kept and marked as recovered.
 - **Codex:** a failure counts as a rate limit only when the error says so ("rate limit", "quota", "too many requests") or reports an HTTP `429` status. A bare `429` inside a timestamp, port or process id is not misread as a rate limit.
+- **OpenCode, when the agent starts:** each time an OpenCode agent's container starts, it runs one short test turn about a minute and a half later, with its own workspace, settings, MCP servers and guardrails (the test turn calls no tool). The test turn's model is a stand-in inside the container, so it calls no model provider and costs nothing; on an agent that runs on the models the platform provides, the test turn runs on that same model setup with the stand-in in its place. It is one sample at start: a pass does not rule out a problem that comes and goes or that appears later, and the test does not reach the agent's own model provider. When the test turn does not complete, the agent's health is **unhealthy** with one of these reasons:
+
+  | Reason | Meaning |
+  |---|---|
+  | Runtime start check: a test turn produced no output | OpenCode wrote nothing for as long as a real turn on this agent may stay silent before it is given up (`OPENCODE_STALL_TIMEOUT_SEC`, 5 minutes by default). |
+  | Runtime start check: a test turn did not complete | OpenCode ran and stopped with an error. The agent's log has OpenCode's own message just above the `[OpenCode] start check` line (for example, no space left for OpenCode's state). |
+  | Runtime start check: every turn is refused before it starts | The agent's own OpenCode settings or provider settings refuse every turn. A turn's error names the setting to change. |
+
+  Anyone who can see the agent sees **Unhealthy** on its Overview, and can read the reason with `GET /api/monitoring/agents/{name}` (MCP `get_agent_health`). Admins also see it on the Health tab of the Operations page (admin only) and in the health status-change alert. A health check reads it, so with [monitoring](../operations/monitoring.md) off it appears when a check runs (**Check All**, or a row's health check button, on the Health tab). The agent's own `/health` reports it as `runtime_start_check`. Fix the cause, then restart the agent: the test runs again at each start. The test does not use the agent's own model provider, so a missing or wrong provider key is not caught here; a turn on that provider names it.
 
 ### OpenCode agents
 
@@ -144,6 +162,21 @@ For Ollama, when the agent has no provider of its own named `ollama`, the base U
 OpenCode resumes its own chat session from turn to turn and in the Session tab, reports cost from the provider, reads its instructions from `AGENTS.md` like Codex, and calls Trinity's MCP tools as `trinity_<tool>`; Trinity adjusts the platform prompt for that spelling.
 
 **Trinity tools on OpenCode.** An OpenCode agent sees the Trinity tools it uses most (the ones its platform prompt names, such as `chat_with_agent`, `ask_operator`, `report` and `set_reminder`) plus two more: `find_tools`, which searches the other Trinity tools by what they do and returns their full definitions, and `call_tool`, which runs one by name. This keeps every request small: the full list was most of an OpenCode agent's first request. A tool run through `call_tool` follows the same rules as a direct call, and a tool the agent is not allowed (its Tool access profile or disallowed tools) is refused through `call_tool` too and never shown by `find_tools`. Its platform prompt tells it that a Trinity tool named to it (in a project wake message, for example) but not in its list is run through `call_tool`. Activity and execution logs name the tool that ran, not `call_tool`. To show OpenCode agents every tool instead, an admin turns off **Give OpenCode agents a core set of Trinity tools** under Settings → Access (the `opencode_core_tool_list` setting); it applies within a few seconds, and an agent's turn already running keeps the short list until it ends. Claude Code, Codex and Gemini agents always see every tool.
+
+### Plugins on OpenCode
+
+An OpenCode agent gets the plugins its template declares in `template.yaml` `plugins:`, and Trinity's own plugin (`trinity@abilityai`), installed at each start the same way as on Claude Code. OpenCode cannot load a Claude Code plugin itself, so Trinity copies each plugin's skills to `~/.agents/skills/.trinity-plugins/<plugin>/<skill>/`, where OpenCode finds them. The model sees each one as `<plugin>:<skill>` (for example `trinity:onboard`) with its description and loads it with OpenCode's `skill` tool when the task calls for it. The copies are rebuilt at every start that runs the plugin step, are never committed by auto-sync, and go away when the plugin does. A start skips the plugin step when Trinity's own plugin is switched off (`TRINITY_PLATFORM_PLUGINS=0`) and the template declares none; copies from an earlier start then stay until a start that runs it. Trinity's own plugin is copied first, so the limits below always leave it room.
+
+What does not carry over, recorded with a reason under `opencode` in `~/.trinity/plugins-state.json`:
+
+- Typing `/<plugin>:<skill>` answers "Unknown command". Ask for the task in words instead, and the model picks the skill. Running a plugin skill by name is planned.
+- A plugin's commands, subagents, hooks, MCP servers, LSP servers and output styles are not used.
+- A skill marked `disable-model-invocation: true` is left out, because only a person may run it and that needs running it by name.
+- A plugin skill's scripts do not get `CLAUDE_PLUGIN_ROOT` in their environment; the path is written into the skill's text instead. `${CLAUDE_PLUGIN_DATA}` and `$ARGUMENTS` stay as written.
+- A turn that starts while the copies are being replaced can be refused once; the next turn passes.
+- At most 20,000 files and folders are copied in all. Each skill's description is shortened to 2,048 characters, and a skill is left out once all the listed descriptions together would pass 65,536 characters, because OpenCode puts every description into the model's instructions on every turn.
+- If another process keeps the agent's `~/.agents` folder locked for more than 15 seconds at start, or the volume's file system cannot lock it, the previous copies are kept for that start and the reason is recorded.
+- Codex and Gemini CLI agents get no plugins.
 
 ### Headless runs on Claude Code
 

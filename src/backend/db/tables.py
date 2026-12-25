@@ -1402,6 +1402,15 @@ slack_pending_verifications = Table(
     Column("state", Text),
 )
 
+slack_sign_ins = Table(
+    "slack_sign_ins",
+    metadata,
+    Column("team_id", Text, primary_key=True),
+    Column("slack_user_id", Text, primary_key=True),
+    Column("verified_email", Text, nullable=False),
+    Column("verified_at", Text, nullable=False),
+)
+
 slack_workspaces = Table(
     "slack_workspaces",
     metadata,
@@ -1682,6 +1691,10 @@ operator_queue = Table(
     # answering door names itself (`ask_service.Actor.via`). NULL: not answered,
     # or answered before the column. Read back only as a label.
     Column("answered_via", Text),
+    # abilityai/trinity-enterprise#1632: whose turn the agent ended its own ask in
+    # (withdraw or replace), written in the same UPDATE as the ending:
+    # "user:<id>" | "schedule:<id>" | "nobody" | NULL (not known). Person view only.
+    Column("ended_for", Text),
     Index(
         "uq_operator_queue_pending_subject",
         "agent_name", "subject",

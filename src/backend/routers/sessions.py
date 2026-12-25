@@ -67,6 +67,7 @@ from services.upload_service import (
     WEB_MAX_TOTAL_IMAGE_SIZE,
 )
 from utils.helpers import utc_now_iso
+from utils.person_label import recorded_email
 
 logger = logging.getLogger(__name__)
 
@@ -302,11 +303,14 @@ async def send_session_message(
     # covers both call sites.
     # Abilityai/lilu#652: runtime-aware — an OpenCode agent takes `provider/model`.
     try:
+        _runtime = get_agent_runtime(name)
         body.model = model_source_provider.validate_dispatch(
-            name, body.model, get_agent_runtime(name),
+            name, body.model, _runtime,
             # trinity-enterprise#1350: only a person at the owner tier may name a dearer level.
             owner_tier=lambda: dependencies.agent_viewer_tier(current_user, name) == dependencies.VIEWER_OWNER,
         )
+        # abilityai/trinity-enterprise#1893: the container still carries the source.
+        await model_source_provider.check_turn(name, _runtime)
     except InvalidModelError as e:
         raise HTTPException(status_code=422, detail=str(e))
 
@@ -421,7 +425,7 @@ async def send_session_message(
             lock_ttl=lock_ttl,
             on_resume_failure=_on_resume_failure,
             source_user_id=turn_tier_service.turn_origin_user_id(db, current_user),
-            source_user_email=turn_tier_service.turn_origin_email(db, current_user, user_email),
+            source_user_email=turn_tier_service.turn_origin_email(db, current_user, recorded_email(current_user)),
             # #4818: the key the request came through, as `/chat` and `/task`
             # record it, so a session turn an agent's key started is not read
             # as the person's own (`turn_tier_service.persons_conversation_turn`).

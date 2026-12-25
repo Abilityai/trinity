@@ -1662,6 +1662,19 @@ TABLES = {
         )
     """,
 
+    # A Slack user who confirmed an emailed code in a direct message
+    # (abilityai/trinity-enterprise#1688). Only these identify an account; an
+    # address from the Slack profile is never written here.
+    "slack_sign_ins": """
+        CREATE TABLE IF NOT EXISTS slack_sign_ins (
+            team_id TEXT NOT NULL,
+            slack_user_id TEXT NOT NULL,
+            verified_email TEXT NOT NULL,
+            verified_at TEXT NOT NULL,
+            PRIMARY KEY (team_id, slack_user_id)
+        )
+    """,
+
     # -------------------------------------------------------------------------
     # Multi-Agent Slack Tables (SLACK-002)
     # -------------------------------------------------------------------------
@@ -1962,6 +1975,9 @@ TABLES = {
             raise_count INTEGER,
             -- abilityai/trinity-enterprise#1631: the door an answer came through
             answered_via TEXT,
+            -- abilityai/trinity-enterprise#1632: whose turn the agent ended its own ask in:
+            -- 'user:<id>' | 'schedule:<id>' | 'nobody' | NULL (not known, or not the agent's ending)
+            ended_for TEXT,
             FOREIGN KEY (responded_by_id) REFERENCES users(id)
         )
     """,

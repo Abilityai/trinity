@@ -58,7 +58,7 @@ import { installLogRedaction } from "./log-redaction.js";
 import { configureSignInProof, withSignInProof } from "./sign-in-proof.js";
 import { BACKEND_SILENT } from "./sign-in-token.js";
 import type { McpAuthContext } from "./types.js";
-import { EXECUTION_ID_HEADER, parseExecutionIdHeader } from "./tools/execution_id.js";
+import { EXECUTION_ID_HEADER, noteMalformedExecutionIdHeader, parseExecutionIdHeader } from "./tools/execution_id.js";
 import {
   CORE_LIST,
   CORE_TOOLS,
@@ -198,6 +198,12 @@ export const makeOperatorOnly =
 /** Connector-tier gate (ent#46): end-user consumption keys bound to one agent. */
 export const connectorOnly = (auth: any): boolean => auth?.scope === "connector";
 
+/**
+ * The connector group's callers with a credential: a connector key, and a person
+ * signed in from an app (trinity-enterprise#1753). Neither sees any other tool.
+ */
+export const connectorOrSignedIn = (auth: any): boolean => connectorOnly(auth) || auth?.scope === "oauth";
+
 /** #848 pre-login sentinel sessions. */
 export const anonymousOnly = (auth: any): boolean => auth?.scope === "anonymous";
 
@@ -224,7 +230,7 @@ export const anonymousOnly = (auth: any): boolean => auth?.scope === "anonymous"
  * reverts to pre-login — another reason not to key visibility on that state.
  */
 export const connectorOrAnonymous = (auth: any): boolean =>
-  connectorOnly(auth) || anonymousOnly(auth);
+  connectorOrSignedIn(auth) || anonymousOnly(auth);
 
 // ---------------------------------------------------------------------------
 // Anonymous session store (#2035) — the identity #848 writes has to survive
@@ -407,6 +413,12 @@ export function readHeader(value: string | string[] | undefined): string | undef
   return value;
 }
 
+/** What a client says about itself, cut to one harmless word for a log line:
+ *  no line break, and no address of a person. */
+export function oneWord(value: unknown): string {
+  return (typeof value === "string" && /^[\w.+/-]{1,60}/.exec(value)?.[0]) || "unknown";
+}
+
 /** The longest an unanswered credential check may hold a request. */
 const VALIDATE_TIMEOUT_MS = 5_000;
 
@@ -537,11 +549,29 @@ export async function createServer(config: ServerConfig = {}) {
   // documented cost of "session, not a minted key").
   const anonymousSessions = createAnonymousSessionStore();
 
+  // Which protocol revision a client settled on, and what it calls itself: the
+  // first thing to know when one app cannot connect (trinity-enterprise#1753).
+  // The library keeps no copy of the revision; the client repeats it on every
+  // request after `initialize` (from 2025-06-18 on), so it is read there, once
+  // per session. No session id in the line: it opens a keyless session.
+  const opened = new Set<string>();
+  const noteOpened = (sessionId: string | undefined, revision: string | undefined): void => {
+    if (!sessionId || opened.has(sessionId)) return;
+    if (opened.size >= MAX_ANON_SESSIONS) opened.delete(opened.values().next().value as string);
+    opened.add(sessionId);
+    const client = server.sessions.find((s) => s.sessionId === sessionId)?.server.getClientVersion();
+    console.log(
+      `MCP session opened: protocol=${oneWord(revision)} client=${oneWord(client?.name)} version=${oneWord(client?.version)}`
+    );
+  };
+
   // Create FastMCP server with authentication if required
   // Note: FastMCP authenticate must return Record<string, unknown> | undefined, not boolean
   const server = new FastMCP({
     name,
     version,
+    // Nothing here reads a client's roots, so none is asked for them.
+    roots: { enabled: false },
     authenticate: requireApiKey
       ? async (request) => {
           // Extract API key from Authorization header (http.IncomingMessage uses lowercase headers object)
@@ -587,6 +617,7 @@ export async function createServer(config: ServerConfig = {}) {
           }
 
           if (result !== "refused") {
+            noteOpened(readHeader(request.headers["mcp-session-id"]), readHeader(request.headers["mcp-protocol-version"]));
             const scope = result.scope || "user";
             const scopeLabel = scope === "system" ? "SYSTEM (full access)" : scope;
             console.log(
@@ -610,6 +641,8 @@ export async function createServer(config: ServerConfig = {}) {
               // #2392: per-request — fastmcp re-authenticates every POST.
               executionId: parseExecutionIdHeader(readHeader(request.headers[EXECUTION_ID_HEADER])),
             };
+            // #5459: an ignored header is logged once, never its value.
+            noteMalformedExecutionIdHeader(readHeader(request.headers[EXECUTION_ID_HEADER]), result.agent_name);
             // abilityai/trinity-enterprise#1859: the backend decides who gets the
             // core list; only an agent key ever does.
             if (scope === "agent" && result.tool_list === CORE_LIST) {
@@ -774,10 +807,10 @@ export async function createServer(config: ServerConfig = {}) {
   // session only (an OpenCode agent's key with the instance switch on).
   const finderGroup = createFinderTools(toolRegistry);
   addAllTools(finderGroup, (auth: any) => operatorOnly(auth) && isCoreSession(auth));
-  // Connector tools (ent#46): connector keys, plus #848 anonymous sessions
+  // Connector tools (ent#46): connector keys and signed-in people, plus #848 anonymous sessions
   // (which they refuse to serve until verify_login binds an email).
   const connectorGroup = createConnectorTools(client, requireApiKey);
-  addAllTools(connectorGroup, inlineAuthEnabled ? connectorOrAnonymous : connectorOnly);
+  addAllTools(connectorGroup, inlineAuthEnabled ? connectorOrAnonymous : connectorOrSignedIn);
 
   // #848 inline-auth tools: registered only when the feature is on, and
   // visible only to anonymous sessions (a key-bearing session has no use for

@@ -11,6 +11,7 @@ Key features:
 - Channel resolution by verified email
 """
 
+import asyncio
 import hashlib
 import logging
 import uuid
@@ -166,6 +167,20 @@ def _slack_workspaces() -> list:
     if not workspaces:
         raise RecipientNotFoundError("No Slack workspaces connected", reason="slack_not_connected")
     return workspaces
+
+
+def _requester_bots(agent_name: str, user_id: str, chat_id: Optional[str]) -> list:
+    """The bot tokens a Slack requester may have written to, best first: the
+    agent's own dedicated bot, then the workspace that has the channel, then
+    the others. A dedicated bot needs no connected workspace."""
+    from adapters import per_agent_bot
+
+    _refuse_blocked(agent_name, "slack", user_id)
+    workspaces = sorted(
+        db.get_all_slack_workspaces() or [],
+        key=lambda w: not (chat_id and db.get_slack_channel_agent(w.get("team_id"), chat_id)))
+    tokens = [per_agent_bot.get_token(agent_name), *(w.get("bot_token") for w in workspaces)]
+    return list(dict.fromkeys(t for t in tokens if t))
 
 
 def reachable_channels(agent_name: str, recipient_email: str) -> set:
@@ -577,6 +592,8 @@ class ProactiveMessageService:
         recipient_email: str,
         channel: Literal["telegram", "slack", "whatsapp"],
         text: str,
+        requester_id: Optional[str] = None,
+        requester_chat_id: Optional[str] = None,
     ) -> DeliveryResult:
         """Notify a user that their channel access request was just approved.
 
@@ -589,14 +606,23 @@ class ProactiveMessageService:
         Channel resolution is explicit — the caller passes the originating
         channel from `access_requests.channel`. Web is handled upstream via
         the existing `agent_shared` WebSocket event and never reaches here.
+
+        `requester_id` / `requester_chat_id` are who asked and where, as the
+        channel saw them. Slack writes to that user, and looks an address up
+        only without one (abilityai/trinity-enterprise#1688). The other channels
+        keep a chat link per verified address and go by that.
         """
         recipient_email = recipient_email.lower()
         message_preview = text[:100] if text else ""
 
         try:
-            result = await self._deliver_via_channel(
-                agent_name, recipient_email, text, channel, reply_to_thread=False
-            )
+            if channel == "slack" and requester_id:
+                result = await self._deliver_slack_requester(
+                    agent_name, requester_id, requester_chat_id, text)
+            else:
+                result = await self._deliver_via_channel(
+                    agent_name, recipient_email, text, channel, reply_to_thread=False
+                )
         except RecipientNotFoundError as e:
             await self.audit_send(
                 agent_name, recipient_email, channel, False,
@@ -838,6 +864,32 @@ class ProactiveMessageService:
             f"User '{recipient_email}' not found in any connected Slack workspace",
             reason="slack_user_not_found",
         )
+
+    async def _deliver_slack_requester(
+        self, agent_name: str, user_id: str, chat_id: Optional[str], text: str,
+    ) -> DeliveryResult:
+        """Write to the Slack user who asked, from the bot they asked
+        (abilityai/trinity-enterprise#1688).
+
+        The address of a request need not be on any Slack profile. A user id
+        means something in its own workspace only, and a direct message channel
+        belongs to one bot: the bot whose chat with this user IS the recorded
+        one is the bot they wrote to, and no other bot answers for it. A request
+        made in a channel is answered in a direct message, from the first bot
+        that can open one.
+        """
+        from services.slack_service import slack_service
+
+        asked_in_dm = bool(chat_id) and chat_id.startswith("D")
+        for bot_token in await asyncio.to_thread(_requester_bots, agent_name, user_id, chat_id):
+            opened = await slack_service.open_dm_channel(bot_token, user_id)
+            if not opened or (asked_in_dm and opened != chat_id):
+                continue
+            success, error = await slack_service.send_message(
+                bot_token=bot_token, channel=opened, text=text, username=agent_name)
+            return DeliveryResult(success=success, channel="slack", error=error)
+        raise RecipientNotFoundError(
+            "No connected Slack bot has a chat with the person who asked", reason="slack_user_not_found")
 
     async def _deliver_whatsapp(
         self,

@@ -293,7 +293,7 @@ async def delete_mcp_api_key_endpoint(
 
 
 @router.post("/validate")
-async def validate_mcp_api_key_http_endpoint(request: Request):
+async def validate_mcp_api_key_http_endpoint(request: Request, agents: bool = False):
     """
     Validate an MCP API key (called by the MCP server).
     Accepts the API key in the Authorization header as 'Bearer <key>'.
@@ -309,6 +309,7 @@ async def validate_mcp_api_key_http_endpoint(request: Request):
 
     A person's sign-in token (trinity-enterprise#1752) is answered the same way,
     with scope 'oauth' and the grant as `key_id`; 503 when it cannot be checked.
+    `?agents=1` adds the agents that person may use now; it does nothing for a key.
     """
     auth_header = request.headers.get("Authorization")
     if not auth_header or not auth_header.startswith("Bearer "):
@@ -320,7 +321,7 @@ async def validate_mcp_api_key_http_endpoint(request: Request):
     api_key = auth_header[7:]  # Remove "Bearer " prefix
 
     if looks_like_sign_in_token(api_key):
-        return mcp_sign_in_gate.validate(request, api_key)
+        return mcp_sign_in_gate.validate(request, api_key, agents=agents)
 
     result = db.validate_mcp_api_key(api_key)
 

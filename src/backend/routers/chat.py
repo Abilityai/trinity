@@ -247,6 +247,7 @@ async def chat_with_agent(
     # field, any claim, slot or row.
     connector = connector_service.is_connector_principal(current_user)
     if connector:
+        connector_service.refuse_key_while_off(current_user, name)
         refused = connector_service.refused_chat_fields(request)
         if refused:
             raise HTTPException(
@@ -256,7 +257,12 @@ async def chat_with_agent(
     check_requested_project(request, current_user, name)
     container = get_agent_container(name)
     if not container:
-        raise HTTPException(status_code=404, detail="Agent not found")
+        # No container either way: a stopped agent whose container is gone, or one
+        # between remove and create.
+        raise HTTPException(status_code=404, detail="Agent not found",
+                            headers={ERROR_CODE_HEADER: (
+                                agent_run_state.STARTING_CODE if agent_run_state.is_starting(name)
+                                else agent_run_state.NOT_RUNNING_CODE)})
 
     if container.status != "running":
         # #4891: the one refusal every work-starting path answers — stopped,
@@ -264,7 +270,8 @@ async def chat_with_agent(
         _refusal = agent_run_state.run_state(name, container)
         raise HTTPException(status_code=503,
                             detail=_refusal.detail or agent_run_state.not_running_detail(name, container.status),
-                            headers=_refusal.headers or None)
+                            headers={**(_refusal.headers or {}),
+                                     ERROR_CODE_HEADER: agent_run_state.refusal_code(_refusal)})
 
     # #2796: shape-check the caller-supplied model BEFORE the admission gate —
     # `admit_chat_request` begins the idempotency claim, and a request refused
@@ -273,10 +280,13 @@ async def chat_with_agent(
     # and the dispatch payload cannot disagree about the value.
     # Abilityai/lilu#652: runtime-aware — an OpenCode agent takes `provider/model`.
     try:
+        _runtime = get_agent_runtime(name)
         request.model = model_source_provider.validate_dispatch(
-            name, request.model, get_agent_runtime(name),
+            name, request.model, _runtime,
             owner_tier=lambda: _owner_tier_person(current_user, name),
         )
+        # abilityai/trinity-enterprise#1893: the container still carries the source.
+        await model_source_provider.check_turn(name, _runtime)
     except InvalidModelError as e:
         raise HTTPException(status_code=422, detail=str(e))
 
@@ -537,10 +547,13 @@ async def execute_parallel_task(
     # the timeout below.
     # Abilityai/lilu#652: runtime-aware — an OpenCode agent takes `provider/model`.
     try:
+        _runtime = get_agent_runtime(name)
         request.model = model_source_provider.validate_dispatch(
-            name, request.model, get_agent_runtime(name),
+            name, request.model, _runtime,
             owner_tier=lambda: _owner_tier_person(current_user, name),
         )
+        # abilityai/trinity-enterprise#1893: the container still carries the source.
+        await model_source_provider.check_turn(name, _runtime)
     except InvalidModelError as e:
         raise HTTPException(status_code=422, detail=str(e))
 

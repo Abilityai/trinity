@@ -5850,6 +5850,40 @@ def _migrate_operator_queue_answered_via(cursor, conn):
     conn.commit()
 
 
+def _migrate_operator_queue_ended_for(cursor, conn):
+    """abilityai/trinity-enterprise#1632 — whose turn an agent ended its ask in.
+
+    One nullable column on `operator_queue`, written when the agent withdraws or
+    replaces its own pending ask. No default and no backfill: NULL means "not
+    known", which is what a row from before the column is.
+
+    PostgreSQL twin: Alembic `0134_operator_queue_ended_for`.
+    """
+    _safe_add_column(
+        cursor, "operator_queue", "ended_for",
+        "ALTER TABLE operator_queue ADD COLUMN ended_for TEXT",
+    )
+    conn.commit()
+
+
+def _migrate_slack_sign_ins(cursor, conn):
+    """Who confirmed an emailed code in a Slack direct message
+    (abilityai/trinity-enterprise#1688). A new table; no row is copied from
+    `slack_user_verifications`, whose codes had no attempt limit. Mirrored by
+    Alembic revision 0135_slack_sign_ins.
+    """
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS slack_sign_ins (
+            team_id TEXT NOT NULL,
+            slack_user_id TEXT NOT NULL,
+            verified_email TEXT NOT NULL,
+            verified_at TEXT NOT NULL,
+            PRIMARY KEY (team_id, slack_user_id)
+        )
+    """)
+    conn.commit()
+
+
 def _migrate_agent_ownership_opencode_provider(cursor, conn):
     """trinity-enterprise#1385 — the owner's own OpenCode model provider.
 
@@ -5857,7 +5891,7 @@ def _migrate_agent_ownership_opencode_provider(cursor, conn):
     ``{id, base_url}``, NULL = none. No backfill: before this an owner's
     provider could only live in the agent-writable ``.env``, which is exactly
     what this column replaces. No key is stored. Mirrored by Alembic revision
-    0134_agent_ownership_opencode_provider.
+    0136_agent_ownership_opencode_provider.
     """
     _safe_add_column(
         cursor,
@@ -6510,5 +6544,7 @@ MIGRATIONS = [
     ("git_config_via_token_provider", _migrate_git_config_via_token_provider),
     ("agent_ownership_runtime", _migrate_agent_ownership_runtime),
     ("operator_queue_answered_via", _migrate_operator_queue_answered_via),
+    ("operator_queue_ended_for", _migrate_operator_queue_ended_for),
+    ("slack_sign_ins", _migrate_slack_sign_ins),
     ("agent_ownership_opencode_provider", _migrate_agent_ownership_opencode_provider),
 ]

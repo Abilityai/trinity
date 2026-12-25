@@ -170,6 +170,13 @@ describe('gate line — everyone sees it, it names a kind, never a person', () =
     expect(fromGate.own[0].gateLine.text).toMatch(/: not shared with them$/)
   })
 
+  it.each([['owner', "the agent's owner"], ['approver', 'an approver']])(
+    'trinity-enterprise#1630: names who stands in for an empty primary seat (%s)', (stood_in, who) => {
+      const r = cards({ agentList: [live('pay')], gates: [gate('pay')],
+        approvers: [{ kind: 'primary', reachable: true, viewer_fills: false, stood_in }] })
+      expect(r.own[0].gateLine).toEqual({ tone: 'locked', text: `Needs approval from ${who}: no primary yet` })
+    })
+
   it('a kind nobody fills is a warning, not a lock', () => {
     const r = cards({ agentList: [live('pay')], gates: [gate('pay')],
       approvers: [{ kind: 'primary', reachable: false, viewer_fills: false }] })

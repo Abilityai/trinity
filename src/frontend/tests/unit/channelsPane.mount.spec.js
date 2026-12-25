@@ -341,6 +341,14 @@ describe('Settings › Integrations', () => {
     return w
   }
 
+  it('keeps nothing of one agent on the connector panel of another', async () => {
+    const w = integrations(false)
+    await testid(w, 'integrations-connector').find('button').trigger('click')
+    const first = body().find('[data-testid="connector-panel"]').element
+    await w.setProps({ agentName: 'borealis' })
+    expect(body().find('[data-testid="connector-panel"]').element).not.toBe(first)
+  })
+
   it('holds the MCP connector, in a dialog', async () => {
     const w = integrations(false)
     expect(body().find('[data-testid="connector-panel"]').exists()).toBe(false)
