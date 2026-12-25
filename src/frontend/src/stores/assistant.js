@@ -24,7 +24,7 @@ import { pressWorkflows } from '../utils/assistantWorkflows'
 import { workflowsLabel } from '../utils/assistantCards'
 import { useOnboardingStore } from './onboarding'
 import { buildContext, buildFleet, describePage } from '../utils/assistantContext'
-import { acceptCards, agentWords, buildOutcome, cardAgents, CARD_ACTIONS, cardButton, cardLabel, cardNote, CLAUDE_KINDS, claudeCard, claudeReadBack, claudeSwitchFor, credentialLine, outcomeLine, readBackOutcome, runCard, stalledOutcome, switchingWords, switchProgress, builtBeforeReload, USE_CLAUDE_TIMEOUT_MS, useClaude, validBuild, webLink, withBrain } from '../utils/assistantCards'
+import { acceptCards, agentWords, buildOutcome, builtAgain, cardAgents, CARD_ACTIONS, cardButton, cardLabel, cardNote, CLAUDE_KINDS, claudeCard, claudeReadBack, claudeSwitchFor, credentialLine, outcomeLine, readBackOutcome, runCard, stalledOutcome, switchingWords, switchProgress, builtBeforeReload, USE_CLAUDE_TIMEOUT_MS, useClaude, validBuild, webLink, withBrain } from '../utils/assistantCards'
 import { useAgentsStore } from './agents'
 import { useNetworkStore } from './network'
 import { useAuthStore } from './auth'
@@ -135,9 +135,103 @@ const CHOICE_LOST = 'Trinity may already have your choice. Press it again to get
 const CHOICE_TOO_LATE = 'Too long has passed to press that choice again safely. Ask what happened before choosing again.'
 // A change or feedback card whose press a reload interrupted: it may have run, and nothing can read it back.
 const RELOAD_MAY_HAVE_RUN = 'The page reloaded before this answered, so it may have run. Check before doing it again.'
-const pressTimers = new Map()
 // The end of a lost press's offer: as long as the instance holds the lost step (HOLD_MS), from its start.
 const pressEnds = (press) => (press?.step?.at || press?.at || 0) + HOLD_MS
+// A step sent again keeps its first start: the instance holds it from then.
+const keptStep = (before, step) => ({ path: step.path, body: step.body,
+  at: before?.body?.turn_id && before.body.turn_id === step.body?.turn_id ? before.at : step.at || Date.now() })
+// trinity-enterprise#1528 (a): a change whose press a reload interrupted, and whose read-back cannot be read now.
+const RELOAD_UNREADABLE = "The page reloaded before this answered and couldn't read whether it took, so it may already have run."
+const MADE_BEFORE_RELOAD = 'It was made before the page reloaded.'
+// (b): a card confirmed in another tab of this browser, on the same conversation, is not sent again from this one.
+const OTHER_TAB = 'This was confirmed in another tab, so it may already have run. Check before doing it again.'
+const MADE_IN_OTHER_TAB = 'It was made in another tab.'
+// Check again pressed while the other tab's request has not answered: nothing is read or sent, and it says why.
+const OTHER_TAB_WAITING = "The other tab hasn't had its answer yet. Check again in a moment."
+// (c): a Build whose agent list could not be read when its time ran out.
+const BUILD_UNKNOWN = "Couldn't read this instance's agents when the build should have finished, so the result is unknown. Press Check again, or look on the Agents page."
+// (d): the person's own message whose answer was lost, sent again as itself while the instance holds its step.
+const MESSAGE_LOST = 'Trinity may already have your message. Send it again to get its answer.'
+const MESSAGE_TOO_LATE = 'Too long has passed to send that message again safely. Ask what happened before sending it again.'
+// Thrown instead of posting a step whose offer has ended: nothing is sent.
+const TOO_LATE = Object.freeze({ tooLate: true })
+// Each store keeps its own window timers (two panels in one page must not clear each other's).
+const timerSets = new WeakMap()
+const timersOf = (store) => {
+  let timers = timerSets.get(store)
+  if (!timers) timerSets.set(store, (timers = new Map()))
+  return timers
+}
+// trinity-enterprise#1528 (b): every press is also written to this browser's storage, one key per card,
+// so a second tab on the same conversation finds it, with the step it is waiting on. A card is known
+// across tabs by the turn id of the step whose answer carried it and its place in that reply: message
+// ids are counted per tab.
+const PRESS_KEY = 'trinity-assistant-press:'
+// Which tab wrote a press: an id kept in this tab's sessionStorage, so a reload of the same tab is still
+// that tab and another tab never is. Read once per store, when its panel mounts.
+const TAB_KEY = 'trinity-assistant-tab'
+const tabs = new WeakMap()
+const tabOf = (store) => {
+  if (!tabs.has(store)) {
+    let id = null
+    try {
+      id = sessionStorage.getItem(TAB_KEY)
+      if (!id) sessionStorage.setItem(TAB_KEY, (id = newTurnId()))
+    } catch { /* refused: this page load is its own tab */ }
+    tabs.set(store, id || newTurnId())
+  }
+  return tabs.get(store)
+}
+// A change confirmed in another tab whose request has not answered yet, for as long as that request may run:
+// nothing read back now could say whether it took.
+const runningElsewhere = (record, tab) => Boolean(record) && record.tab !== tab && !record.settled
+  && Date.now() - record.pressedAt < STEP_TIMEOUT_MS
+const cardKey = (m, c) => (m?.turn && Array.isArray(m.cards) ? `${m.turn}:${m.cards.indexOf(c)}` : null)
+function readShared(key) {
+  try {
+    const record = JSON.parse(localStorage.getItem(PRESS_KEY + key) || 'null')
+    return record && typeof record.id === 'string' && typeof record.pressedAt === 'number' ? record : null
+  } catch {
+    return null
+  }
+}
+function writeShared(key, record) {
+  try {
+    localStorage.setItem(PRESS_KEY + key, JSON.stringify(record))
+    for (let i = localStorage.length - 1; i >= 0; i--) {       // a press a day old is let go
+      const k = localStorage.key(i)
+      if (k?.startsWith(PRESS_KEY) && !(Date.now() - readShared(k.slice(PRESS_KEY.length))?.pressedAt < KEEP_MS)) localStorage.removeItem(k)
+    }
+  } catch { /* refused or full: this tab presses as if it were the only one */ }
+}
+function patchShared(keys, id, patch) {
+  for (const key of keys || []) {
+    const record = readShared(key)
+    if (record?.id === id) writeShared(key, { ...record, ...patch })
+  }
+}
+// The record a press goes by: one another tab wrote for any of these cards, or `mine`, written now for
+// each of them. `replace(had)`: a record found that this press may take over. The read and the write
+// run under the browser's lock for the cards when it offers one (a secure context); without it they
+// run unlocked.
+async function claim(keys, mine, replace = () => false) {
+  const run = () => {
+    for (const key of keys) {
+      const had = readShared(key)
+      if (had && !replace(had)) return had
+    }
+    for (const key of keys) writeShared(key, mine)
+    return mine
+  }
+  if (!keys.length) return mine
+  const locks = typeof navigator === 'undefined' ? null : navigator.locks
+  if (typeof locks?.request === 'function') {
+    try {
+      return await locks.request(PRESS_KEY + keys[0], run)
+    } catch { /* no lock to be had: unlocked */ }
+  }
+  return run()
+}
 
 const words = (error, fallback) => {
   const d = detail(error)
@@ -171,6 +265,9 @@ async function postStep(path, body, onRunning, since = Date.now(), endBy = Infin
   const until = Math.min(since + FOLLOW_LIMIT_MS, endBy)
   let lost = 0
   for (;;) {
+    // trinity-enterprise#1528: checked right before every post, after whatever ran first (a wait, or the
+    // fleet and brain reads): a repeat posted after the offer could reach an instance that no longer holds it.
+    if (Date.now() >= endBy) throw TOO_LATE
     try {
       return await api.post(`${BASE}${path}`, body, { timeout: STEP_TIMEOUT_MS })
     } catch (error) {
@@ -190,12 +287,13 @@ async function postStep(path, body, onRunning, since = Date.now(), endBy = Infin
 // Only a request that got no answer at all is about the connection.
 const TIMED_OUT = new Set([408, 504, 522, 524])
 const STEP_MINUTES = Math.floor(STEP_TIMEOUT_MS / 60000)
-function turnWords(error) {
+function turnWords(error, { offered = false } = {}) {
   // trinity-enterprise#1463: postTurn only lets a `turn_running` through once it has stopped
   // waiting, so the 409's own words ("the answer will show here") would be untrue by now.
+  // ent#1528: never beside a Send again, which sends a message as itself, not as a new one.
   if (stillRunning(error)) {
     return 'Trinity is still working on that message, and this panel stopped waiting for it. '
-      + 'Wait a minute, then ask what it did. Sending it again counts as a new message.'
+      + (offered ? 'Wait a minute, then ask what it did.' : 'Wait a minute, then ask what it did. Sending it again counts as a new message.')
   }
   const d = detail(error)
   const own = typeof d === 'string' ? d : d?.message
@@ -210,6 +308,16 @@ function turnWords(error) {
   }
   if (!error?.isAxiosError) return 'Something went wrong in this page while handling the answer. Reload the page and try again; the conversation is kept.'
   return "Couldn't reach the assistant. Check your connection and try again."
+}
+
+// trinity-enterprise#1528: why the person's own message lost its answer, said beside Send again. Only the
+// cause: advice to try again or to ask first would send a new turn, where Send again repeats this one.
+function lostCause(error) {
+  const status = error?.response?.status
+  if (status && TIMED_OUT.has(status)) return `Trinity took too long to answer (error ${status}), so the answer was lost on the way.`
+  if (status) return `Trinity answered with an error (error ${status}) instead of a reply.`
+  if (['ECONNABORTED', 'ETIMEDOUT'].includes(error?.code)) return `The assistant didn't answer within ${STEP_MINUTES} minutes, so this panel stopped waiting.`
+  return 'The connection dropped before the answer arrived.'
 }
 
 // The conversation is kept in this browser so a reload does not lose it, or the
@@ -788,6 +896,8 @@ export const useAssistantStore = defineStore('assistant', {
       const press = this.pressing ? { press: this.pressing } : {}
       this.pendingStep = { path, body, at, steps: this.steps.slice(-MAX_STEPS), saying: this.saying, ...press }
       this.lastStep = { path, body, at, ...press }
+      // ent#1528: another tab pressing the same card goes on from the step this press waits on.
+      if (this.pressing) this.shareStep(this.pressing, { path, body, at })
       this.keep()
       try {
         return await postStep(path, body, () => { this.activity = STILL_WORKING }, at, endBy)
@@ -845,6 +955,7 @@ export const useAssistantStore = defineStore('assistant', {
       const reply = {
         id: newId(),
         role: 'assistant',
+        turn: this.lastStep?.body?.turn_id || null,      // ent#1528: what its cards are known by in every tab
         content: data.text || (cards.length ? '' : 'Done.'),
         cards: cards.map((card) => ({
           id: newId(), card, label: cardLabel(card, after, { firstSession }), note: cardNote(card, { firstSession, fleet: after, brain: this.brainIn(after), chief: this.chiefIn(after) }),
@@ -877,14 +988,17 @@ export const useAssistantStore = defineStore('assistant', {
       this.lastStep = null
       try {
         const { data } = await this._step(step.path, step.body, since, endBy)
+        if (this.pressing) this.pressSettled(this.pressing)
         const fleet = await this.refreshFleet()
         const firstSession = inFirstSession(this.status, fleet, useFirstRunStore().seededAgents || [])
         await this._land(data, route, { firstSession })
       } catch (error) {
+        if (error === TOO_LATE) return this.pressing && this.closePress(this.pressing)
         if (turnedOff(error)) return this.turnOff()
-        this.sendError = turnWords(error)
+        this.sendError = turnWords(error, { offered: this.messages.some((m) => m.lost) })
         // ent#1415: a press whose step was lost again may be pressed again, as that step.
-        if (this.pressing && answerLost(error)) this.pressLost(this.pressing, this.lastStep)
+        if (this.pressing && answerLost(error)) this.pressLost(this.pressing, this.lastStep, error)
+        else if (this.pressing) this.pressSettled(this.pressing)
       } finally {
         this.pressing = null
         this.sending = false
@@ -897,9 +1011,14 @@ export const useAssistantStore = defineStore('assistant', {
     /**
      * One turn. `shown` false sends a line the page wrote (a card's outcome):
      * it shows as a short note, not as something the person said, and it is
-     * not counted against their messages.
+     * not counted against their messages. `press` (ent#1528): a choice press
+     * another tab may share, whose first step goes under the press's own id
+     * and with the message recorded for it. The person's own message is
+     * recorded too (ent#1528), so a lost answer can be asked for again under
+     * its step's id. Returns 'lost' when no answer came back and the turn may
+     * have arrived.
      */
-    async send(text, route, { shown = true, counted = shown, again = false } = {}) {
+    async send(text, route, { shown = true, counted = shown, again = false, press = null } = {}) {
       const message = String(text || '').trim()
       if (!message || this.sending || offOf(this)) return
       // ent#1463: what the person sends replaces what is held. The pending retry is cancelled and
@@ -911,18 +1030,28 @@ export const useAssistantStore = defineStore('assistant', {
       }
       this.sendError = ''
       this.limit = null
+      // ent#1528: the person moved on, so an earlier message whose answer was lost is not offered again.
+      if (shown) this.closeLostMessages()
       // "yes, build it" said in words, with one design waiting: that is them pressing its button.
       const waitingBuild = shown && SAID_YES.test(message.trim()) ? this.openBuilds() : []
       if (waitingBuild.length === 1) {
         this.messages.push({ id: newId(), role: 'user', content: message })
         return this.answerCard(waitingBuild[0].messageId, waitingBuild[0].cardId, true, route)
       }
-      // Answers already clicked on questions they then chose to write about go along.
-      const clicked = shown ? this.messages.flatMap((m) => (m.cards || [])
-        .filter((c) => c.card.action === 'choice' && c.state === 'picked').map((c) => `${c.card.question} ${c.picked}`)) : []
+      // Answers already clicked on questions they then chose to write about go along
+      // (a press carries them in its recorded message).
+      const clicked = shown && !press ? this.clickedAnswers() : []
       if (shown) this.closeChoices()
       const sentId = newId()
-      this.messages.push({ id: sentId, role: shown ? 'user' : 'note', content: message })
+      // ent#1528: the person's own message is recorded before it is sent, so a lost answer can be asked
+      // for again under its step's id. A note and a press are not: a press is recorded on its cards.
+      const record = shown && !press ? { id: newTurnId(), at: Date.now(), step: null, closed: false } : null
+      this.messages.push({ id: sentId, role: shown ? 'user' : 'note', content: message, ...(record ? { record, lost: false } : {}) })
+      if (record) {
+        this.pressing = record.id
+        this.lastStep = null
+      }
+      let offered = false
       const said = this.opening
       this.opening = ''
       this.sending = true
@@ -943,9 +1072,9 @@ export const useAssistantStore = defineStore('assistant', {
         const enterprise = useEnterpriseStore()
         if (!enterprise.featureFlagsLoaded) enterprise.loadFeatureFlags().catch(() => {})
         const { data } = await this._step('/turn', {
-          turn_id: newTurnId(),
-          conversation_id: this.conversationId,
-          message: clicked.length ? `${clicked.join('\n')}\n${message}` : message,
+          turn_id: press?.id || newTurnId(),
+          conversation_id: press ? press.conversationId : this.conversationId,
+          message: press ? press.message : clicked.length ? `${clicked.join('\n')}\n${message}` : message,
           context: { ...buildContext(route, fleet.filter((a) => !this.outOfSight(fleet).has(a.name))), ...(said ? { said } : {}), ...setupSteps(),
             // trinity-enterprise#1355: the assistant leads this session and follows its script for it.
             ...(firstSession ? { first_session: true } : {}), ...(brainState ? { brain: brainState } : {}),
@@ -955,6 +1084,7 @@ export const useAssistantStore = defineStore('assistant', {
         })
         reached = true
         heldTry = 0
+        if (record) this.pressSettled(record.id)
         // trinity-enterprise#1872: what the person sent arrived; a note the page sends on its own is not counted.
         if (shown) {
           track('assistant_message_sent')
@@ -963,6 +1093,7 @@ export const useAssistantStore = defineStore('assistant', {
 
         return await this._land(data, route, { shown, message, firstSession })
       } catch (error) {
+        if (error === TOO_LATE) return 'late'
         const code = error?.response?.status
         if (detail(error)?.code === 'terms_required') {     // the terms changed, or were never agreed to here
           this.waiting = shown ? message : this.waiting
@@ -988,9 +1119,19 @@ export const useAssistantStore = defineStore('assistant', {
           return
         }
         if (code === 404 || code === 403) this.absent = true
-        this.sendError = turnWords(error)
+        this.sendError = turnWords(error, { offered: this.messages.some((m) => m.lost) })
+        // ent#1528: the person's own message is offered again only when its answer never reached the page;
+        // a fault in this page had the answer.
+        if (record && answerLost(error) && error?.isAxiosError && this.lastStep) {
+          this.pressLost(record.id, this.lastStep, error)
+          offered = true
+        }
         if (answerLost(error)) return 'lost'
       } finally {
+        if (record) {
+          if (!offered) this.pressSettled(record.id)
+          this.pressing = null
+        }
         this.sending = false
         this.activity = ''
         this.steps = []
@@ -1518,6 +1659,7 @@ export const useAssistantStore = defineStore('assistant', {
      * stood, and every build or run that was being followed is followed again.
      */
     restore(route) {
+      tabOf(this)      // ent#1528: which tab this is, read before anything this tab presses
       if (this.messages.length || offOf(this)) return      // ent#1320: nothing restored, nothing followed
       let kept = null
       try {
@@ -1526,10 +1668,19 @@ export const useAssistantStore = defineStore('assistant', {
       if (!kept || !Array.isArray(kept.messages) || Date.now() - kept.at > KEEP_MS) return
       const messages = kept.messages.filter((m) => m && typeof m.id === 'string' && typeof m.content === 'string')
       let tooLate = false
+      let messageTooLate = false
       for (const m of messages) {
         nextId = Math.max(nextId, (parseInt(m.id.slice(1), 10) || 0) + 1)
+        // ent#1528: the person's message whose answer was lost may be sent again while the instance holds its step.
+        if (m.lost && (m.record?.closed || !(m.record?.step?.path && m.record.step.body))) m.lost = false
+        else if (m.lost && Date.now() >= pressEnds(m.record)) {
+          Object.assign(m, { lost: false, record: { ...m.record, closed: true } })
+          messageTooLate = true
+        }
         for (const c of m.cards || []) {
           nextId = Math.max(nextId, (parseInt(String(c.id).slice(1), 10) || 0) + 1)
+          if (c.checking) c.checking = false      // ent#1528: a check the reload cut short can be asked again
+          if (c.checkNote) c.checkNote = ''        // ...and what that check said is no longer known
           // ent#1419: a switch the reload interrupted ran on the instance: followed, never offered again.
           if (c.state === 'running' && c.card?.action === 'use-claude') Object.assign(c, { state: 'making', since: c.since || Date.now() })
           // ent#1449: a build the reload interrupted carries on on the instance: read back, never offered again while it may be made.
@@ -1549,7 +1700,12 @@ export const useAssistantStore = defineStore('assistant', {
       this.conversationId = kept.conversationId || null
       this.keptSince = kept.since || null      // judged against Trinity's answer, now or when it comes
       if (tooLate) this.sendError = CHOICE_TOO_LATE
+      if (messageTooLate) this.sendError = MESSAGE_TOO_LATE
       for (const m of this.messages) {
+        if (m.lost) {
+          this.armPress({ id: m.record.id, step: m.record.step })
+          if (!this.sendError) this.sendError = MESSAGE_LOST
+        }
         for (const c of m.cards || []) {
           if (c.state === 'lost' && c.card?.action === 'choice') {
             this.armPress(c.press)
@@ -1629,19 +1785,17 @@ export const useAssistantStore = defineStore('assistant', {
       // The wait runs from the press, not from this page: a reload does not start it again.
       const deadline = (find().since || Date.now()) + BUILD_TIMEOUT_MS
       let made = null
+      let readable = false   // ent#1528: whether the latest read could be read
       let still = null   // { key, at }: the same agents there since `at`
       do {
         const entry = find()
         if (!entry || entry.state !== 'making' || offOf(this)) return
-        let have = null
-        try {
-          const { data } = await api.get('/api/agents')
-          if (Array.isArray(data)) have = new Set(data.map((a) => a?.name))
-        } catch { /* a missed read is not an outcome */ }
+        const have = await this.designOnInstance(entry.card)    // a missed read is not an outcome
         // ent#1320: this reads the agent API, which never answers that the assistant is off: ask after every read.
         if (offOf(this)) return
+        readable = Boolean(have)
         if (have) {
-          made = names.filter((n) => have.has(n))
+          made = have
           if (made.length === names.length) break
           // None there yet is not an outcome: a system build runs minutes before its first agent exists, so
           // it is "Building" until the build's own timeout from the press. Only a set that stopped growing ends early.
@@ -1658,8 +1812,16 @@ export const useAssistantStore = defineStore('assistant', {
       if (!entry || entry.state !== 'making' || offOf(this)) return
       entry.progress = ''
       entry.fraction = null
-      if (!made?.length) {
-        entry.state = 'open'     // nothing of it here, or unreadable: asked again, as before
+      if (!readable) {
+        // ent#1528: the agents could not be read when the build's time ran out: the result is unknown, never "nothing happened".
+        const seen = made?.length ? ` Last seen on this instance: ${made.join(', ')}.` : ''
+        Object.assign(entry, { state: 'unsure', reason: `${BUILD_UNKNOWN}${seen}`, recheck: true })
+        this.keep()
+        return
+      }
+      if (!made.length) {
+        // Read, and none of it here: offered again. A next press reads what is there before it builds (ent#1528).
+        Object.assign(entry, { state: 'open', reoffered: true })
         this.keep()
         return
       }
@@ -1680,14 +1842,80 @@ export const useAssistantStore = defineStore('assistant', {
       const entry = this.messages.find((m) => m.id === messageId)?.cards?.find((c) => c.id === cardId)
       const spec = CARD_ACTIONS[entry?.card?.action]
       if (!entry || !spec?.held) return
-      let held = false
+      let held = null
       try {
         held = await spec.held(api, entry.card)
-      } catch { /* unreadable: asked again, as before */ }
+      } catch { /* ent#1528: unreadable, which is not "it did not take" */ }
       if (entry.state !== 'running' || offOf(this)) return
-      entry.state = held ? 'done' : 'open'
-      if (held) entry.reason = 'It was made before the page reloaded.'
+      if (held === null) Object.assign(entry, { state: 'unsure', reason: RELOAD_UNREADABLE, recheck: true })
+      else {
+        entry.state = held ? 'done' : 'open'
+        if (held) entry.reason = MADE_BEFORE_RELOAD
+      }
       this.keep()
+    },
+
+    /**
+     * ent#1528: the person asked to read again a card whose outcome the page
+     * could not read (a change after a reload or confirmed in another tab, a
+     * Build when its time ran out). Read once: taken is done, not taken is
+     * asked again (Build offered again), still unreadable stays as it is.
+     */
+    async checkAgain(messageId, cardId, route) {
+      const entry = this.messages.find((m) => m.id === messageId)?.cards?.find((c) => c.id === cardId)
+      if (!entry?.recheck || entry.state !== 'unsure' || entry.checking || offOf(this)) return
+      entry.checking = true
+      entry.checkNote = ''
+      let line = ''
+      try {
+        if (entry.card.action === 'build') {
+          const made = await this.designOnInstance(entry.card)
+          if (!made || offOf(this)) return
+          if (!made.length) return Object.assign(entry, { state: 'open', reason: '', recheck: false, reoffered: true })
+          const outcome = builtBeforeReload(entry.card, made)
+          Object.assign(entry, { state: outcome.kind, reason: outcome.reason, recheck: false })
+          line = outcome.line
+          return
+        }
+        // Confirmed in another tab whose request is still running: nothing to read yet, so nothing is read and the card says why.
+        const key = cardKey(this.messages.find((m) => m.id === messageId), entry)
+        const shared = key ? readShared(key) : null
+        if (runningElsewhere(shared, tabOf(this))) {
+          entry.checkNote = OTHER_TAB_WAITING
+          return
+        }
+        let held = null
+        try {
+          held = await CARD_ACTIONS[entry.card.action].held(api, entry.card)
+        } catch { /* still unreadable */ }
+        if (held === null || offOf(this)) return
+        if (held) Object.assign(entry, { state: 'done', reason: entry.elsewhere ? MADE_IN_OTHER_TAB : MADE_BEFORE_RELOAD, recheck: false })
+        else {
+          Object.assign(entry, { state: 'open', reason: '', recheck: false })
+          // That press ended (or ran out of time) without it taking: the next confirm here may run it.
+          if (shared && shared.tab !== tabOf(this)) entry.cleared = shared.id
+        }
+      } finally {
+        entry.checking = false
+        this.keep()
+        if (line) {
+          useAgentsStore().fetchAgents().catch(() => {})
+          this.comeBack(line, route)
+        }
+      }
+    },
+
+    /** ent#1528: which of a design's agents this instance has now; null when its agents cannot be read. */
+    async designOnInstance(card) {
+      const names = (card?.design?.agents || []).map((a) => a.name)
+      try {
+        const { data } = await api.get('/api/agents')
+        if (!Array.isArray(data)) return null
+        const have = new Set(data.map((a) => a?.name))
+        return names.filter((n) => have.has(n))
+      } catch {
+        return null
+      }
     },
 
     /**
@@ -1740,18 +1968,47 @@ export const useAssistantStore = defineStore('assistant', {
       const reply = asked.length === 1 ? option : asked.map((c) => `${c.card.question} ${c.picked}`).join('\n')
       for (const c of asked) c.state = 'done'
       // ent#1415: the press is recorded on its cards before it is sent, so a lost answer, or a reload
-      // that loses it, leaves this press (and nothing else) to be pressed again.
-      const press = { id: newTurnId(), shown: reply, at: Date.now(), step: null }
+      // that loses it, leaves this press (and nothing else) to be pressed again. Its first step goes
+      // under the press's own id, with the message as composed now.
+      const clicked = this.clickedAnswers()
+      const mine = {
+        id: newTurnId(), shown: reply, message: clicked.length ? `${clicked.join('\n')}\n${reply}` : reply,
+        conversationId: this.conversationId, at: Date.now(), step: null,
+      }
+      // ent#1528: another tab on this conversation may have pressed these questions already. Then this is
+      // that press: the step it waits on is asked for again by its id, or, before its first step was
+      // posted, its own first step goes under its id, so the instance holds the two as one.
+      const message = this.messages.find((m) => m.id === messageId)
+      const at = (c) => message.cards.indexOf(c)
+      const keys = asked.map((c) => cardKey(message, c)).filter(Boolean)
+      const record = await claim(keys, { ...mine, pressedAt: mine.at, kind: 'choice', closed: false, picks: Object.fromEntries(asked.map((c) => [at(c), c.picked])) })
+      const press = { ...mine, id: record.id, shown: record.shown || reply, message: record.message || mine.message,
+        conversationId: record.conversationId ?? mine.conversationId, at: record.at || record.pressedAt, step: record.step || null, keys }
+      if (record.id !== mine.id) {
+        for (const c of asked) if (typeof record.picks?.[at(c)] === 'string') c.picked = record.picks[at(c)]
+        if (record.closed || Date.now() >= pressEnds(press)) {
+          for (const c of asked) c.press = { ...press, closed: true }
+          this.sendError = CHOICE_TOO_LATE
+          this.keep()
+          return
+        }
+      }
       for (const c of asked) c.press = { ...press }
       this.keep()
+      if (press.step) {
+        // Adopted with a step posted already: that step, as the first tab sent it.
+        this.messages.push({ id: newId(), role: 'user', content: press.shown })
+        return this.resume({ ...press.step, press: press.id }, route, { since: Date.now(), endBy: pressEnds(press) })
+      }
       this.pressing = press.id
       this.lastStep = null
       let sent
       try {
-        sent = await this.send(reply, route, { counted: false })
+        sent = await this.send(press.shown, route, { counted: false, press })
       } finally {
         this.pressing = null
       }
+      if (sent === 'late') return this.closePress(press.id, { force: true })
       // Answered, or refused in Trinity's own words, it stays as it is: done, never offered again.
       if (sent === 'lost') this.pressLost(press.id, this.lastStep)
     },
@@ -1761,8 +2018,9 @@ export const useAssistantStore = defineStore('assistant', {
       const press = entry.press
       if (!press || entry.picked !== option || this.sending || offOf(this)) return
       if (Date.now() >= pressEnds(press)) return this.closePress(press.id)
-      clearTimeout(pressTimers.get(press.id))
-      pressTimers.delete(press.id)
+      const timers = timersOf(this)
+      clearTimeout(timers.get(press.id))
+      timers.delete(press.id)
       for (const c of this.pressCards(press.id)) c.state = 'done'
       this.cancelHeld()
       this.waiting = ''
@@ -1772,12 +2030,24 @@ export const useAssistantStore = defineStore('assistant', {
       return this.resume({ ...press.step, press: press.id }, route, { since: Date.now(), endBy: pressEnds(press) })
     },
 
-    /** The press's answer was lost: only its own option comes back, and it sends the step that was lost. */
-    pressLost(pressId, step) {
+    /**
+     * The answer of a press (or of the person's own message, ent#1528) was lost: only the press's own
+     * option comes back, or Send again under the message, and either sends the step that was lost.
+     */
+    pressLost(pressId, step, error = null) {
+      const m = this.recordedMessage(pressId)
+      if (m && stillRunning(error)) {
+        // A message still running when the panel stopped following it (sent first or sent again) is not
+        // offered again: the panel says Trinity is still working on it, as for any step (ent#1615).
+        this.pressSettled(pressId)
+        this.sendError = turnWords(error, { offered: this.messages.some((x) => x.lost) })
+        return
+      }
+      if (m) return this.messageLost(m, step, error)
       const cards = this.pressCards(pressId)
       if (!cards.length) return
       const shown = cards[0].press.shown
-      const said = this.messages.findLastIndex((m) => m.role === 'user' && m.content === shown)
+      const said = this.messages.findLastIndex((x) => x.role === 'user' && !x.record && x.content === shown)
       // What the page showed as said goes: pressing it again shows it once.
       if (said >= 0) this.messages.splice(said, 1)
       if (!step?.path || !step?.body) {
@@ -1785,14 +2055,41 @@ export const useAssistantStore = defineStore('assistant', {
         for (const c of cards) Object.assign(c, { state: 'picked', press: null })
         return this.keep()
       }
-      // A step sent again keeps its first start: the instance holds it from then.
-      const before = cards[0].press.step
-      const same = before && step?.body?.turn_id && before.body?.turn_id === step.body.turn_id
-      const kept = { path: step.path, body: step.body, at: same ? before.at : step.at || Date.now() }
+      const kept = keptStep(cards[0].press.step, step)
       for (const c of cards) Object.assign(c, { state: 'lost', press: { ...c.press, step: kept } })
+      patchShared(cards[0].press.keys, pressId, { step: kept })
       this.sendError = CHOICE_LOST
       this.armPress(cards[0].press)
       this.keep()
+    },
+
+    /** ent#1528: the person's own message lost its answer: Send again sends the step that was lost. */
+    messageLost(m, step, error) {
+      if (!step?.path || !step?.body) return
+      Object.assign(m, { lost: true, record: { ...m.record, step: keptStep(m.record.step, step) } })
+      if (error) this.sendError = `${lostCause(error)} ${MESSAGE_LOST}`
+      this.armPress({ id: m.record.id, step: m.record.step })
+      this.keep()
+    },
+
+    /** A press or a message got its answer, or Trinity's own refusal: never offered again. */
+    pressSettled(pressId) {
+      const m = this.recordedMessage(pressId)
+      if (m?.lost) {
+        m.lost = false
+        this.keep()
+      }
+    },
+
+    /** ent#1528: the step a press is waiting on, written where another tab pressing the same card finds it. */
+    shareStep(pressId, step) {
+      const keys = this.pressCards(pressId)[0]?.press?.keys
+      if (keys?.length) patchShared(keys, pressId, { step: keptStep(this.pressCards(pressId)[0].press.step, step) })
+    },
+
+    /** The person's own message recorded under this id, if it is one. */
+    recordedMessage(id) {
+      return this.messages.find((m) => m.record?.id === id) || null
     },
 
     /** The choice cards one press answered, in every message. */
@@ -1800,21 +2097,65 @@ export const useAssistantStore = defineStore('assistant', {
       return this.messages.flatMap((m) => m.cards || []).filter((c) => c.card?.action === 'choice' && c.press?.id === pressId)
     },
 
-    /** Close a lost press when the instance no longer holds its step. */
+    /** Close a lost press or message when the instance no longer holds its step. */
     armPress(press) {
       if (!press?.id) return
-      clearTimeout(pressTimers.get(press.id))
-      pressTimers.set(press.id, setTimeout(() => this.closePress(press.id), Math.max(0, pressEnds(press) - Date.now())))
+      const timers = timersOf(this)
+      clearTimeout(timers.get(press.id))
+      timers.set(press.id, setTimeout(() => this.closePress(press.id), Math.max(0, pressEnds(press) - Date.now())))
     },
 
-    closePress(pressId) {
-      clearTimeout(pressTimers.get(pressId))
-      pressTimers.delete(pressId)
-      const lost = this.pressCards(pressId).filter((c) => c.state === 'lost')
+    /** `force`: its offer ended before it could be posted, so nothing of it was sent. */
+    closePress(pressId, { force = false } = {}) {
+      const timers = timersOf(this)
+      clearTimeout(timers.get(pressId))
+      timers.delete(pressId)
+      const m = this.recordedMessage(pressId)
+      if (m) {
+        if (!m.lost && !force) return
+        Object.assign(m, { lost: false, record: { ...m.record, closed: true } })
+        this.sendError = MESSAGE_TOO_LATE
+        return this.keep()
+      }
+      const cards = this.pressCards(pressId)
+      const lost = force ? cards : cards.filter((c) => c.state === 'lost')
       if (!lost.length) return
       for (const c of lost) Object.assign(c, { state: 'done', press: { ...c.press, closed: true } })
+      patchShared(lost[0].press.keys, pressId, { closed: true })
       this.sendError = CHOICE_TOO_LATE
       this.keep()
+    },
+
+    /** ent#1528: the person pressed Send again under their message whose answer was lost. */
+    resendMessage(messageId, route) {
+      const m = this.messages.find((x) => x.id === messageId)
+      if (!m?.lost || !m.record?.step || this.sending || offOf(this)) return Promise.resolve()
+      if (Date.now() >= pressEnds(m.record)) return Promise.resolve(this.closePress(m.record.id))
+      const timers = timersOf(this)
+      clearTimeout(timers.get(m.record.id))
+      timers.delete(m.record.id)
+      this.cancelHeld()
+      this.waiting = ''
+      this.sendError = ''
+      this.limit = null
+      return this.resume({ ...m.record.step, press: m.record.id }, route, { since: Date.now(), endBy: pressEnds(m.record) })
+    },
+
+    /** The person sent something new: an earlier lost message is not offered again. */
+    closeLostMessages() {
+      const timers = timersOf(this)
+      for (const m of this.messages) {
+        if (!m.lost) continue
+        clearTimeout(timers.get(m.record?.id))
+        timers.delete(m.record?.id)
+        Object.assign(m, { lost: false, record: { ...m.record, closed: true } })
+      }
+    },
+
+    /** Answers clicked on questions still waiting for the rest of their set. */
+    clickedAnswers() {
+      return this.messages.flatMap((m) => (m.cards || [])
+        .filter((c) => c.card.action === 'choice' && c.state === 'picked').map((c) => `${c.card.question} ${c.picked}`))
     },
 
     /**
@@ -1827,7 +2168,10 @@ export const useAssistantStore = defineStore('assistant', {
           if (c.card.action !== 'choice') continue
           if (c.state === 'open') c.state = 'declined'
           if (c.state === 'picked') c.state = 'done'
-          if (c.state === 'lost') Object.assign(c, { state: 'done', press: { ...c.press, closed: true } })   // ent#1415: they moved on
+          if (c.state === 'lost') {     // ent#1415: they moved on
+            Object.assign(c, { state: 'done', press: { ...c.press, closed: true } })
+            patchShared(c.press.keys, c.press.id, { closed: true })
+          }
         }
       }
     },
@@ -1869,11 +2213,21 @@ export const useAssistantStore = defineStore('assistant', {
         return
       }
       entry.state = 'running'
+      // ent#1528: a card already confirmed in another tab on this conversation is not sent again from this one.
+      const elsewhere = await this.claimCard(messageId, entry)
+      if (elsewhere && entry.card.action !== 'build') {
+        Object.assign(entry, { state: 'unsure', reason: OTHER_TAB, elsewhere: true, recheck: Boolean(CARD_ACTIONS[entry.card.action]?.held) })
+        this.keep()
+        return
+      }
       let outcome
       if (entry.card.action === 'build') {
         entry.since = Date.now()   // ent#1449: a reload reads it back for as long as the build may run
         this.keep()
-        outcome = await this.build(entry.card)
+        // ent#1528: pressed before (offered again at its deadline, or in another tab): what the instance has
+        // decides. A press the other tab's build refused is not one: it builds, and gets the same refusal.
+        const again = entry.reoffered || (elsewhere && elsewhere.outcome !== 'refused')
+        outcome = again ? await this.buildAgain(entry.card) : await this.build(entry.card)
         if (outcome.building) {
           // ent#1415: the design is being built already (an earlier press, or the owner's agent): followed, never refused.
           Object.assign(entry, { state: 'making', since: Date.now(), progress: 'Building', fraction: null })
@@ -1914,7 +2268,48 @@ export const useAssistantStore = defineStore('assistant', {
       useAgentsStore().fetchAgents().catch(() => {})
       entry.state = outcome.kind
       entry.reason = outcome.reason
+      // ent#1528: this press has its answer: another tab may now read the card back.
+      if (entry.claim) patchShared([cardKey(this.messages.find((m) => m.id === messageId), entry)].filter(Boolean), entry.claim, { settled: true, outcome: outcome.kind })
       await this.send(toldAbout(entry, outcome.line), route, { shown: false })
+    },
+
+    /**
+     * ent#1528: whether another tab of this browser confirmed this card first: that tab's record, or
+     * false. A press is this card's own only when this tab wrote it and the card holds it (before a
+     * reload too). Another tab's press stops this confirm until a Check again here has found, once
+     * that press answered or ran out of time, that it did not take: then this tab's own press replaces
+     * it, inside the same lock, and runs.
+     */
+    async claimCard(messageId, entry) {
+      const action = entry.card.action
+      if (!['build', 'tool', 'feedback'].includes(action) && !CARD_ACTIONS[action]) return false
+      const key = cardKey(this.messages.find((m) => m.id === messageId), entry)
+      if (!key) return false
+      const tab = tabOf(this)
+      const mine = { kind: action, id: newTurnId(), pressedAt: Date.now(), tab, settled: false }
+      const cleared = entry.cleared
+      const record = await claim([key], mine, (had) => Boolean(cleared) && had.id === cleared && !runningElsewhere(had, tab))
+      // A duplicated tab carries this tab's id too (the browser copies sessionStorage), so the card must
+      // also hold the claim: only a press this card made here, before a reload, is its own.
+      if (record.id === mine.id || (record.tab === tab && record.id === entry.claim)) {
+        Object.assign(entry, { claim: record.id, cleared: '' })
+        return false
+      }
+      return record
+    },
+
+    /**
+     * ent#1528: a Build pressed again. Every agent already there: built, and no build request (the
+     * builder would only answer "already exists"). Otherwise it builds, and an outcome that is not
+     * done is read back from the agents the instance has, keeping the problems the build reported.
+     */
+    async buildAgain(card) {
+      const before = await this.designOnInstance(card)
+      if (before && before.length === card.design.agents.length) return builtAgain(card, before, { already: true })
+      const outcome = await this.build(card)
+      if (outcome.building || outcome.kind === 'done') return outcome
+      const after = await this.designOnInstance(card)
+      return after?.length ? builtAgain(card, after, { report: outcome.report }) : outcome
     },
 
     /**
@@ -2018,7 +2413,7 @@ export const useAssistantStore = defineStore('assistant', {
       try {
         const { data } = await api.post(`${BASE}/designs/${encodeURIComponent(card.design_id)}/build`, {},
           { timeout: BUILD_TIMEOUT_MS })
-        return buildOutcome(card, data)
+        return { ...buildOutcome(card, data), report: data }
       } catch (error) {
         const code = error?.response?.status
         if (code === 409 && detail(error)?.code === 'build_running') return { building: true }
