@@ -12515,6 +12515,18 @@
       "description": "Mounted Schedules tab: disabling or deleting a schedule another person created asks first and names its creator (\"another person\" when the read names nobody); enabling and the owner's own schedules do not ask; a share holder switches their own schedule through the update route; the Edit form sends enabled only when it changed; the webhook panel says the webhook is off while the schedule is."
     },
     {
+      "file": "unit/test_ent1706_action_sha_pins.py",
+      "feature": "abilityai/trinity-enterprise#1706",
+      "added": "2026-12-19",
+      "categories": [
+        "ci",
+        "unit",
+        "infrastructure",
+        "security"
+      ],
+      "description": "Every remote action in .github/workflows/ (.yml and .yaml) and in composite-action manifests under .github/actions/ is pinned to a full 40-character commit SHA with a `# vX.Y.Z` comment naming the release, first-party (actions/*, github/*) and third-party alike; a tag can be moved, a commit SHA cannot. Local `./` refs are exempt, a docker:// image needs an @sha256 digest, two older third-party pins whose comment names a branch or bare major are listed with their reason (stale entries fail). The line scan must find exactly the `uses:` references the YAML parse finds in each file, so a flow mapping or folded scalar cannot slip past. Mutations prove a bare major, an exact tag, a branch, a short SHA, a SHA with no or a loose comment, a quoted ref, a reusable-workflow call and an undigested docker image are each rejected. Also: Dependabot's github-actions entry exists and lists every composite-action directory (directory `/` reads only .github/workflows/), so the pins are kept current. Stdlib + PyYAML, no network."
+    },
+    {
       "file": "unit/test_nightly_base_once_per_seed.py",
       "feature": "backend-unit-nightly",
       "added": "2026-12-19",
