@@ -459,6 +459,19 @@ def _standing_depth(caller: str, callee_depth: Any) -> int:
     return max(from_callee, running, 0)
 
 
+def _is_event_delivery(db, row) -> bool:
+    """True when the row has the shape of an event delivery: a named agent, no
+    key, and the platform admin the loopback signs in as
+    (``event_dispatch_service._get_internal_token``). The ledger keeps no other
+    mark of it. That admin carries the event; they did not start the run."""
+    from utils import admin_identity
+
+    if not getattr(row, "source_agent_name", None) or getattr(row, "source_mcp_key_id", None):
+        return False
+    carrier = db.get_user_by_username(admin_identity.admin_username())
+    return carrier is not None and carrier["id"] == row.source_user_id
+
+
 def _standing_person(caller: str, row) -> Optional[int]:
     """The person the wake carries (ent#1216): the callee row's, and only when
     that person is owner tier on ``caller``; None for everyone else.
@@ -467,8 +480,10 @@ def _standing_person(caller: str, row) -> Optional[int]:
     delegator, that person, no source agent — so the delegation rule cannot
     lift it and the member provider counts — plus the callee row's key: an
     admin whose agent sent it is not lifted by their role
-    (abilityai/trinity-enterprise#1857). Anything that cannot be read
-    carries nobody: the wake is still owed, and this never guesses upward.
+    (abilityai/trinity-enterprise#1857). An event delivery names the platform
+    admin only as its carrier, so its wake carries nobody, whoever emitted the
+    event. Anything that cannot be read carries nobody: the wake is still owed,
+    and this never guesses upward.
     """
     person = getattr(row, "source_user_id", None)
     if person is None:
@@ -477,6 +492,8 @@ def _standing_person(caller: str, row) -> Optional[int]:
         from database import db
         from services import turn_tier_service
 
+        if _is_event_delivery(db, row):
+            return None
         tier, kind, _ = turn_tier_service.turn_actor(
             db, caller, execution={
                 "agent_name": caller, "source_user_id": person,
@@ -1250,10 +1267,10 @@ async def maybe_wake_caller(
         return None
 
     # The row read, the subscription read, the claim, the live-wake read, the
-    # pending-ask read and the standing depth run off the event loop (#4674):
-    # this hook runs for every terminal, and a 300-row sweep runs it 300 times.
-    # Still on the loop: the policy read, the idempotency releases and the
-    # ent#1216 standing read, which the ratchet does not count.
+    # pending-ask read, the standing depth and the ent#1216 standing person run
+    # off the event loop (#4674): this hook runs for every terminal, and a
+    # 300-row sweep runs it 300 times. Still on the loop: the policy read and
+    # the idempotency releases, which the ratchet does not count.
     try:
         row = await asyncio.to_thread(_read_row, execution_id)
     except Exception as e:  # noqa: BLE001 — fail-open on the billed terminal path
@@ -1413,7 +1430,7 @@ async def _claimed_wake(row, caller, callee, execution_id, verdict, idem, claime
         standing = "origin"
         attribution = {"continues_execution_id": origin}
     else:
-        person = _standing_person(caller, row)
+        person = await asyncio.to_thread(_standing_person, caller, row)
         standing = "owner" if person is not None else "none"
         attribution = {"source_user_id": person} if person is not None else {}
 

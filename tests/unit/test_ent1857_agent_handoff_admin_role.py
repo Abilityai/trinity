@@ -390,6 +390,35 @@ def test_a_wake_for_an_admins_own_run_still_carries_them(w):
     assert caller_wake_service._standing_person(w.target.name, callee) == w.admin.id
 
 
+@pytest.mark.parametrize("admin_owns_emitter", [False, True])
+def test_a_wake_after_an_event_delivery_carries_nobody(client, w, monkeypatch, admin_owns_emitter):
+    """The platform delivers an event as its own admin: a carrier, not the person
+    behind the run. The emitter is woken for nobody, also on an agent they own."""
+    monkeypatch.setattr(admin_identity, "admin_username", lambda: w.admin.username)
+    emitter = w.hub if admin_owns_emitter else w.peer
+    row = _task(client, ED._get_internal_token(emitter.name, 1), w.target.name, source=emitter.name)
+    assert (row.source_user_id, row.source_agent_name) == (w.admin.id, emitter.name)
+    assert row.source_mcp_key_id is None and row.continues_execution_id is None
+    assert caller_wake_service._standing_person(emitter.name, row) is None
+
+
+def test_a_wake_for_the_platform_admins_own_key_still_carries_them(w, monkeypatch):
+    """The key says a person sent it, so it is not an event delivery."""
+    monkeypatch.setattr(admin_identity, "admin_username", lambda: w.admin.username)
+    key = db.create_mcp_api_key(w.admin.username, McpApiKeyCreate(name="mine"))
+    callee = _row(w.target2.name, source_user_id=w.admin.id, source_agent_name=w.hub.name,
+                  source_mcp_key_id=key.id)
+    assert caller_wake_service._standing_person(w.hub.name, callee) == w.admin.id
+
+
+def test_a_wake_for_an_unreadable_platform_admin_carries_nobody(w, monkeypatch):
+    def _broken():
+        raise RuntimeError("unreadable")
+    monkeypatch.setattr(admin_identity, "admin_username", _broken)
+    callee = _row(w.target2.name, source_user_id=w.admin.id, source_agent_name=w.hub.name)
+    assert caller_wake_service._standing_person(w.hub.name, callee) is None
+
+
 def test_an_ask_from_a_handed_off_turn_is_not_the_admins_own(w):
     """The admin's yes starts a run as the admin; it does not lift this turn."""
     turn = _handoff(w)

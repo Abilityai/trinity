@@ -91,6 +91,7 @@ COPIES = {
     "src/backend/routers/audit_log.py::list_audit_log",
     "src/backend/routers/schedules.py::<body>",   # STARTED_BY_FIELDS: names it to blank it on a share holder's list
     "src/backend/services/brain_orb_postprocess.py::dispatch_postprocess",
+    "src/backend/services/caller_wake_service.py::_is_event_delivery",
     "src/backend/services/caller_wake_service.py::_standing_person",
     "src/backend/services/chat_execution_service.py::_dispatch_sync_immediate",
     "src/backend/services/chat_execution_service.py::build_chat_payload",
