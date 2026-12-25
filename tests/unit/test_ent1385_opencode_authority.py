@@ -1157,7 +1157,11 @@ async def test_a_plugins_or_providers_key_is_refused_wherever_it_is(spawn, text,
 async def test_a_provider_block_refusal_points_at_the_env_provider_settings(spawn, text):
     runtime, s, _ = spawn
     _write(s.home / "opencode.json", text)
-    assert "OPENCODE_PROVIDER_<ID>_* in the agent's .env" in await _refused(runtime, s)
+    detail = await _refused(runtime, s)
+    assert "OPENCODE_PROVIDER_<ID>_API_KEY" in detail
+    # an address is not one of the settings the agent's files may hold
+    assert "its address is not taken from the agent's files" in detail
+    assert "declare a provider with OPENCODE_PROVIDER_<ID>_* in the agent's .env" not in detail
 
 
 def test_frontmatter_language_is_gray_matters():
