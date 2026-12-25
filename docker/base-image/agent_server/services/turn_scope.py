@@ -32,12 +32,13 @@ import asyncio
 import logging
 import os
 import re
-from typing import Optional
+from typing import NamedTuple, Optional
 from urllib.parse import quote
 
 import httpx
 from fastapi import HTTPException
 
+from .. import denied_access
 from ..state import agent_state
 
 logger = logging.getLogger(__name__)
@@ -64,6 +65,20 @@ REFUSED_SEAT_REACH_OFF = (
     "This turn is for a person seated on this agent, and the agent's owner has turned off "
     "the agent working in full for them here, so it does not run on {runtime}. The owner can "
     "turn it back on in the agent's Guardrails settings."
+)
+# trinity-enterprise#1636: the owner keeps files or tools for themselves. A turn
+# held to that does not run where nothing can hold it to one path.
+DENIED_ACCESS = "denied_access"
+REFUSED_DENIED_ACCESS = (
+    "The owner of this agent has kept some of its files or tools for themselves, and this agent "
+    "runs on {runtime}, which cannot keep a turn away from them. So only the agent's owner can run "
+    "it here. The owner can clear that list in the agent's Guardrails settings, or switch the agent "
+    "to Claude Code."
+)
+DENIED_LIST_OUT_OF_DATE = (
+    "The list of files and tools the agent's owner keeps for themselves has changed and has not "
+    "reached this agent yet, so this turn did not run. The owner can save the list again or restart "
+    "the agent."
 )
 # The class the backend and the pull sink read off the refusal (ent#926).
 ERROR_CODE = "turn_refused"
@@ -204,7 +219,8 @@ async def _ask(agent: str, run: str):
 async def fetch_turn(agent: str, run: str):
     """(tier, may_run, kind, schedule) for this turn; may_run is False unless the
     platform says True; kind is `person` or `visitor` for a share turn, or
-    `seat_reach_off` for a seated person the owner's switch holds back, else
+    `seat_reach_off` for a seated person the owner's switch holds back, or
+    `denied_access` for a turn this runtime cannot hold to the owner's list, else
     None; schedule is `schedule_detail` for a share turn, else None."""
     tier, answer = await _ask(agent, run)
     if tier not in ("owner", "share"):
@@ -213,26 +229,71 @@ async def fetch_turn(agent: str, run: str):
     # Only on a share answer: the reason chooses words, it never widens.
     if tier == "share" and answer.get("reason") == SEAT_REACH_OFF:
         kind = SEAT_REACH_OFF
+    if answer.get("reason") == DENIED_ACCESS and answer.get("shell") is not True:
+        kind = DENIED_ACCESS
     schedule = schedule_detail(answer) if tier == "share" else None
     return tier, answer.get("shell") is True, kind, schedule
 
 
-async def file_mentions_allowed(execution_id: Optional[str]) -> bool:
-    """Whether Claude Code may open the files this turn's message mentions
-    (abilityai/trinity-enterprise#1916). Only when the platform says True: no
+class Denied(NamedTuple):
+    """What a Claude turn starts without: tools by name, and the permission
+    rules that close the paths."""
+    tools: tuple
+    rules: tuple
+
+
+class TurnStart(NamedTuple):
+    """How a Claude turn starts: may the CLI open the files the message mentions,
+    and what the owner keeps from it (None for nothing)."""
+    file_mentions: bool = False
+    denied: Optional[Denied] = None
+
+
+async def turn_start(execution_id: Optional[str]) -> TurnStart:
+    """What the platform says about how this Claude turn starts, in one question.
+
+    File mentions only when it says True: no
     execution id, no answer, or an older platform's answer means no, and the turn
-    still runs."""
+    still runs.
+
+    The owner's list (trinity-enterprise#1636): a turn held to it starts without
+    the listed tools and with the listed paths closed, and only when this
+    container holds the list the platform names. With no answer, a container that
+    holds one does not start the turn: nobody could say whose it is. No execution
+    id is no platform turn (a terminal, a manual run), as in the hooks."""
     if not execution_id:
-        return False
+        return TurnStart()
     try:
         # httpx limits each phase on its own; this is the whole wait before the spawn.
         tier, answer = await asyncio.wait_for(_ask(_agent_name(), execution_id), HTTP_TIMEOUT_SECONDS)
     except asyncio.TimeoutError:
         tier, answer = "unreachable", {}
-    allowed = answer.get("mentions") is True
-    if not allowed:
+    mentions = answer.get("mentions") is True
+    if not mentions:
         logger.info(f"event=file_mentions_off execution_id={execution_id} tier={tier}")
-    return allowed
+    return TurnStart(mentions, _denied(execution_id, tier, answer))
+
+
+def _denied(execution_id: str, tier: str, answer: dict) -> Optional[Denied]:
+    held = denied_access.load()
+    has_list = bool(held["paths"] or held["tools"])
+    if tier == "unreachable":
+        if not has_list:
+            return None
+        logger.info(f"event=denied_access_not_checked execution_id={execution_id}")
+        raise HTTPException(status_code=502, detail=could_not_check("Claude Code"))
+    if tier != "unknown":
+        rev = answer.get("denied_rev")
+        if answer.get("bound") is False or rev is None:
+            return None         # the owner's own turn, or no list
+        if rev != held["rev"]:
+            logger.info(f"event=denied_access_out_of_date execution_id={execution_id}")
+            raise HTTPException(status_code=403, detail={"message": DENIED_LIST_OUT_OF_DATE,
+                                                         "error_code": ERROR_CODE})
+    if not has_list:
+        return None
+    logger.info(f"event=denied_access_held execution_id={execution_id} tier={tier}")
+    return Denied(tuple(denied_access.tool_names(held["tools"])), tuple(denied_access.read_rules(held["paths"])))
 
 
 async def require_owner_tier(runtime: str, execution_id: Optional[str]) -> None:
@@ -250,7 +311,8 @@ async def require_owner_tier(runtime: str, execution_id: Optional[str]) -> None:
     if schedule:
         text = schedule_refusal(runtime, schedule)
     else:
-        text = {"visitor": REFUSED_VISITOR, SEAT_REACH_OFF: REFUSED_SEAT_REACH_OFF}.get(
+        text = {"visitor": REFUSED_VISITOR, SEAT_REACH_OFF: REFUSED_SEAT_REACH_OFF,
+                DENIED_ACCESS: REFUSED_DENIED_ACCESS}.get(
             kind, REFUSED).format(runtime=runtime)
     # A typed body: the pull sink reads `error_code` off it (#3012), and the
     # backend answers 403, so no caller retries a refusal that cannot change.

@@ -406,6 +406,9 @@ COPY ./hooks/file_path_policy.py /opt/trinity/hooks/file_path_policy.py
 # trinity-enterprise#1637: what one allowed command line must look like, and the
 # command the backend runs as root to put the owner's list in place.
 COPY ./hooks/command_allow_list.py /opt/trinity/hooks/command_allow_list.py
+# trinity-enterprise#1636: the same for the files and tools an owner keeps for
+# themselves.
+COPY ./hooks/denied_access.py /opt/trinity/hooks/denied_access.py
 # trinity-enterprise#752: the gated-skill hook (bootstrap + decision).
 COPY ./hooks/skill-gate.py /opt/trinity/hooks/skill-gate.py
 COPY ./hooks/_skill_gate.py /opt/trinity/hooks/_skill_gate.py

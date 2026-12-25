@@ -67,6 +67,19 @@ lies directly in the home, the home is one: a shared turn then writes only to
 `uploads/` and the temp folder. When the folders cannot be worked out, it
 writes no file, and the refusal says why.
 
+The owner may keep files and tools for themselves (trinity-enterprise#1636).
+The container holds that list in a root-owned file, itself closed to a held
+turn, and every call this hook is registered for is compared with it first
+(`denied_access`): a call that meets nothing goes on as above, with no question
+asked. The tools it is not registered for are held where the turn starts
+(`--disallowedTools`), so a change to those applies from the next message. One that meets an entry is refused unless the
+platform says the turn is the owner's own (`bound` false): a seated person's, a
+member's and a delegated turn are owner tier and are held all the same. The
+platform's answer names the list's revision (`denied_rev`); a shell or MCP call
+under another revision does not run, and an answer that names none (the list
+was emptied) holds nothing. The check cannot see a name a command builds while
+it runs. The log names the tool, never the entry.
+
 A backend restart does not stop the owner's running work (trinity#5173). Each
 answer that gives the turn the owner's tier and the shell leaves a note for
 that run under `/logs/turn-tier`, a folder the shared policy keeps from a
@@ -76,9 +89,9 @@ off), the hook asks again about once a second: 10 seconds when the run has a
 note, else up to a minute, and only once per outage for a turn that already
 waited that minute. Then a note no older than 15 minutes, counted from the
 answer that wrote it, gives the owner's tier; anything else is refused. Only
-the owner's tier carries over, so a stale note never widens a turn: a seat or
-share removed after the turn's last answer keeps that turn's tier for those 15
-minutes at most. No attempt outlives its limit, a blocked name lookup included,
+the owner's tier carries over, with whether the turn is held to the owner's own
+list, so a stale note never widens a turn: a seat or share removed after the
+turn's last answer keeps that turn's tier for those 15 minutes at most. No attempt outlives its limit, a blocked name lookup included,
 and the hook always ends with exit 0 or 2: Claude Code lets the tool run when a
 hook times out or crashes.
 """
@@ -273,6 +286,28 @@ ENTRY_STATES = {
     "writable_outside_home": "the agent's own user can change it",
 }
 ENTRY_STATE_GENERIC = "it cannot be used as it is"
+
+# trinity-enterprise#1636: files and tools the owner keeps for themselves. Must
+# equal `denied_access.LIST_PATH` (unit-tested).
+DENIED_LIST_PATH = "/opt/trinity/denied-access.json"
+# Beside a note that does not say whether its turn is bound: held, whatever the
+# list's revision.
+REV_NOT_KNOWN = "?"
+_ASK_THE_OWNER = " Do not try another way; tell the person that their request needs the agent's owner."
+DENIED_REFUSALS = {
+    "path": "Here only the agent's owner may use this file." + _ASK_THE_OWNER,
+    "tool": "Here only the agent's owner may use this tool." + _ASK_THE_OWNER,
+    "command": "This command uses a file or a tool that only the agent's owner may use here." + _ASK_THE_OWNER,
+    "argument": "This call names a file that only the agent's owner may use here." + _ASK_THE_OWNER,
+    "search": ("This search would read files that only the agent's owner may use here. Search a narrower "
+               "folder." + _ASK_THE_OWNER),
+    "not_checked": ("This could not be checked in time against what only the agent's owner may use here, so "
+                    "it was not done. Use a narrower path or a shorter command." + _ASK_THE_OWNER),
+}
+DENIED_LIST_OUT_OF_DATE = (
+    "What only the agent's owner may use here is being updated on this agent, so this was not done. "
+    "Answer without it, and say the owner may need to save that list again or restart the agent."
+)
 
 SEARCH_OWNER_ONLY = (
     "This turn is for a person the agent is shared with, and that search would read "
@@ -534,8 +569,12 @@ def deny_for_schedule(detail: dict, surface: str, tail: str = "", **fields) -> N
 
 class Turn(tuple):
     """(tier, shell, kind, schedule), and beside them the revision of the
-    owner's allowed-commands list when the platform's answer names one."""
+    owner's allowed-commands list when the platform's answer names one, whether
+    the turn is held to what the owner keeps for themselves, and that list's
+    revision (trinity-enterprise#1636)."""
     commands_rev = None
+    bound = True
+    denied_rev = None
 
 
 UNREACHABLE = ("unreachable", False, None, None)
@@ -568,17 +607,25 @@ def ask_turn(container_env: dict, agent: str, run: str):
             break
         time.sleep(pause)
     if outcome == ANSWERED and turn[0] == "owner" and turn[1] is True:
-        _write_note(agent, run, {"owner_at": asked_at})
+        _write_note(agent, run, {"owner_at": asked_at, "bound": turn.bound, "denied_rev": turn.denied_rev})
         return turn
     if outcome != NO_ANSWER:
         _drop_note(agent, run)  # the last answer wins: no longer the owner's
         return turn
     # Nothing answered for the whole wait. The note is read again: a parallel
     # call of this turn may have heard from the backend meanwhile.
-    owner_at = _note_times(_read_note(agent, run)).get("owner_at")
+    note = _read_note(agent, run)
+    owner_at = _note_times(note).get("owner_at")
     if owner_at is not None:
         log_event("turn_tier_reused", age_seconds=round(time.time() - owner_at))
-        return Turn(("owner", True, None, None))
+        turn = Turn(("owner", True, None, None))
+        turn.bound = note.get("bound") is not False
+        if turn.bound:
+            rev = note.get("denied_rev", REV_NOT_KNOWN)
+            turn.denied_rev = rev if rev is None or isinstance(rev, str) else REV_NOT_KNOWN
+            if "bound" not in note:
+                turn.denied_rev = REV_NOT_KNOWN
+        return turn
     if not noted:
         _write_note(agent, run, {"waited_at": time.time()})  # the full wait, once per outage
     return UNREACHABLE
@@ -668,6 +715,10 @@ def _read_answer(body: bytes):
     rev = answer.get("commands_rev")
     if tier == "share" and isinstance(rev, str) and REV_SHAPE.fullmatch(rev):
         turn.commands_rev = rev
+    turn.bound = not (tier == "owner" and answer.get("bound") is False)
+    denied_rev = answer.get("denied_rev")
+    if turn.bound and denied_rev is not None:
+        turn.denied_rev = denied_rev if isinstance(denied_rev, str) else ""   # no copy has it
     return ANSWERED, turn
 
 
@@ -934,14 +985,100 @@ def allowed_command(tool: str, tool_input: dict, cwd, rev, **fields) -> str:
     return ALLOWED_COMMANDS_FOLLOW.format(listed=listed)
 
 
-def guard_shell(tool: str, tool_input: dict = None, *, cwd=None, verb: str = "exec") -> None:
+def owner_keeps(rules, held: dict, tool: str, tool_input: dict, data: dict):
+    """How this call meets the list of what only the owner may use (a key of
+    DENIED_REFUSALS), or None."""
+    paths, listed = held["paths"], held["tools"]
+    if rules.tool_listed(listed, tool):
+        return "tool"
+    if tool in MCP_RESOURCE_TOOLS:
+        server = tool_input.get("server")
+        if isinstance(server, str) and server:
+            if rules.tool_listed(listed, f"{MCP_PREFIX}{server}__any"):
+                return "tool"
+        elif any(name.startswith(MCP_PREFIX) for name in listed):
+            return "tool"                    # a listing across every server
+    cwd = data.get("cwd")
+    transcript = data.get("transcript_path")
+    own = transcript[:-len(".jsonl")] if isinstance(transcript, str) and transcript.endswith(".jsonl") else ""
+    if tool in SHELL_TOOLS:
+        command = tool_input.get("command")
+        if (rules.shell_names(command, paths, cwd=cwd, home=HOME, own_session=own)
+                or rules.shell_names_tool(command, listed)):
+            return "command"
+        return None
+    if tool.startswith(MCP_PREFIX) or tool in MCP_RESOURCE_TOOLS:
+        # The platform's own tools are held by the backend's routes.
+        if is_platform_mcp_tool(tool) or tool_input.get("server") == PLATFORM_MCP_SERVER:
+            return None
+        return "argument" if rules.value_names(tool_input, paths, home=HOME, own_session=own) else None
+    places = rules.roots(paths, HOME) + (DENIED_LIST_PATH,)   # nor the list itself
+    if tool in SEARCH_TOOLS:
+        raw = tool_input.get("path")
+        raw = raw if isinstance(raw, str) and raw.strip(CLI_TRIM) else ""
+        name_filter = tool_input.get("pattern" if tool == "Glob" else "glob")
+        if isinstance(name_filter, str) and _escapes_root(name_filter):
+            return "search"
+        for root in spellings(raw, cwd) if raw else dict.fromkeys((HOME, cwd if isinstance(cwd, str) else HOME)):
+            if (rules.held(places, root, above=True) or rules.history(root, HOME, own, above=True)
+                    or rules.second_name(places, root) or rules.tree_reaches(places, root)):
+                return "search"
+        return None
+    for _verb, raw in targets(tool, tool_input):
+        for path in spellings(raw, cwd):
+            if rules.held(places, path) or rules.history(path, HOME, own) or rules.second_name(places, path):
+                return "path"
+    return None
+
+
+def hold_to_the_owners_list(tool: str, tool_input: dict, data: dict):
+    """Refuse a call that meets what the owner keeps for themselves, unless the
+    turn is the owner's own (trinity-enterprise#1636). Answers `(turn, rev)`:
+    the platform's answer when it was asked for, so nobody asks twice, and the
+    revision of the list this container holds."""
+    import denied_access as rules
+    held = rules.load(DENIED_LIST_PATH)
+    if held["error"] == "unreadable":
+        log_event("config_load_error", path=DENIED_LIST_PATH, error="unreadable")
+    if not held["paths"] and not held["tools"]:
+        return None, held["rev"]
+    met = within_deadline(lambda: owner_keeps(rules, held, tool, tool_input, data), lambda: "not_checked")
+    if met is None:
+        return None, held["rev"]
+    agent, run, container = turn_context()
+    if not run:
+        return None, held["rev"]   # no platform turn: a terminal or manual shell
+    turn = ask_turn(container, agent, run)
+    tier = turn[0]
+    bound, rev = getattr(turn, "bound", True), getattr(turn, "denied_rev", None)
+    if tier == "unreachable":
+        deny({"path": COULD_NOT_CHECK, "search": COULD_NOT_CHECK, "command": COULD_NOT_CHECK_COMMAND}.get(
+            met, COULD_NOT_CHECK_TOOL), tool=tool, tier=tier, code="tier_unreachable")
+    if tier in ("owner", "share") and (not bound or rev is None):
+        return turn, held["rev"]   # the owner's own, or a platform that holds no list
+    if tier in ("owner", "share") and rev not in (held["rev"], REV_NOT_KNOWN):
+        refuse_out_of_date(tool, tier)
+    deny(DENIED_REFUSALS[met], tool=tool, tier=tier, rule=met, code="denied_access")
+
+
+def refuse_out_of_date(tool: str, tier: str) -> None:
+    deny(DENIED_LIST_OUT_OF_DATE, tool=tool, tier=tier, code="denied_access_out_of_date")
+
+
+def guard_shell(tool: str, tool_input: dict = None, *, cwd=None, verb: str = "exec", turn=None,
+                denied_rev=None) -> None:
     """The shell (and anything as strong): allow only a turn the platform says
-    may use it, or one command the owner allows for every turn."""
+    may use it, or one command the owner allows for every turn. `turn` is the
+    platform's answer when it was already asked for, `denied_rev` the revision
+    of the owner's own list this container holds."""
     agent, run, container = turn_context()
     if not run:
         allow()  # no platform turn: a terminal or manual shell
-    turn = ask_turn(container, agent, run)
+    turn = turn or ask_turn(container, agent, run)
     tier, shell, kind, schedule = turn
+    wanted = getattr(turn, "denied_rev", None)
+    if shell and wanted not in (None, denied_rev, REV_NOT_KNOWN):
+        refuse_out_of_date(tool, tier)   # this container does not hold the list yet
     if shell:
         allow()
     if tier == "unreachable":
@@ -983,22 +1120,23 @@ def main() -> None:
     data = read_stdin_json()
     tool = data.get("tool_name", "")
     tool_input = data.get("tool_input") or {}
+    turn, denied_rev = hold_to_the_owners_list(tool, tool_input, data)
     if tool in SHELL_TOOLS:
-        guard_shell(tool, tool_input, cwd=data.get("cwd"))
+        guard_shell(tool, tool_input, cwd=data.get("cwd"), turn=turn, denied_rev=denied_rev)
     if tool.startswith(MCP_PREFIX):
         # The platform's server is fenced per route by the backend, which reads
         # this turn from the request header. Any other server is the owner's,
         # and a filesystem or exec server is the shell by another name.
         if is_platform_mcp_tool(tool):
             allow()
-        guard_shell(tool, verb="mcp")
+        guard_shell(tool, verb="mcp", turn=turn, denied_rev=denied_rev)
     if tool in MCP_RESOURCE_TOOLS:
         # Only the platform's own server is fenced elsewhere (per route, by the
         # backend); a resource read or a listing across every server is the
         # owner's server like any other `mcp__*` call.
         if (tool_input.get("server") or "") == PLATFORM_MCP_SERVER:
             allow()
-        guard_shell(tool, verb="mcp")
+        guard_shell(tool, verb="mcp", turn=turn, denied_rev=denied_rev)
     pairs = targets(tool, tool_input)
     if not pairs and tool not in SEARCH_TOOLS:
         allow()
@@ -1078,7 +1216,7 @@ def main() -> None:
     agent, run, container = turn_context()
     if not run:
         allow()  # no platform turn: a terminal or manual shell
-    tier, _, kind, schedule = ask_turn(container, agent, run)
+    tier, _, kind, schedule = turn or ask_turn(container, agent, run)
     verb, path, code = refused[0]
     if tier == "owner":
         log_event("turn_tier_owner", tool=tool, verb=verb, path=path)

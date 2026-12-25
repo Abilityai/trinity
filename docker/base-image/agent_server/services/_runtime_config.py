@@ -42,13 +42,21 @@ SKILL_SHELL_OFF_ARGS = ("--settings", json.dumps({"disableSkillShellExecution": 
 FILE_MENTIONS_OFF_ENV = {"CLAUDE_CODE_DISABLE_FILE_MENTIONS": "1"}
 
 
-def turn_settings_args(file_mentions: bool = False) -> tuple:
-    """The one `--settings` argument of a Claude turn: skill shell lines off, and
-    file mentions off unless this turn may use them (a strict True)."""
-    if file_mentions is True:
+def turn_settings_args(file_mentions: bool = False, deny_rules=()) -> tuple:
+    """The one `--settings` argument of a Claude turn: skill shell lines off, file
+    mentions off unless this turn may use them (a strict True), and the
+    permission rules that close the files the owner keeps for themselves
+    (trinity-enterprise#1636). Here and not in `--disallowedTools`, whose value
+    is split at spaces and commas."""
+    if file_mentions is True and not deny_rules:
         return SKILL_SHELL_OFF_ARGS
     flag, value = SKILL_SHELL_OFF_ARGS
-    return flag, json.dumps({**json.loads(value), "env": FILE_MENTIONS_OFF_ENV})
+    settings = json.loads(value)
+    if file_mentions is not True:
+        settings["env"] = FILE_MENTIONS_OFF_ENV
+    if deny_rules:
+        settings["permissions"] = {"deny": list(deny_rules)}
+    return flag, json.dumps(settings)
 
 # trinity-enterprise#1512: what a task stopped by the agent's own turn limit
 # tells a person, in plain words, with the one step that helps. Said by every
@@ -254,8 +262,8 @@ PLATFORM_KEPT_TOOLS = (
 AUDIT_CLI_VERSION = "2.1.235"
 
 
-def merged_disallowed_tools(guardrails: dict, extra=()) -> list:
-    """GUARD-003's disallow list ∪ ``PLATFORM_DENIED_TOOLS`` ∪ ``extra``, order-stable.
+def merged_disallowed_tools(guardrails: dict, extra=(), denied=()) -> list:
+    """GUARD-003's disallow list ∪ ``PLATFORM_DENIED_TOOLS`` ∪ ``extra`` ∪ ``denied``, order-stable.
 
     The single builder for every Claude spawn's ``--disallowedTools`` value, so
     an operator's guardrails edit can neither drop the platform denials nor
@@ -266,7 +274,8 @@ def merged_disallowed_tools(guardrails: dict, extra=()) -> list:
     the deny list only ever removes capability. ``extra`` is the spawn site's
     own addition (trinity-enterprise#1176: the skill tools while a gated
     agent's skill-gate hook is skipped), passed in so this module stays
-    loadable standalone.
+    loadable standalone. ``denied`` is what the agent's owner keeps from this
+    turn (trinity-enterprise#1636).
     """
     merged: list = []
     seen = set()
@@ -275,7 +284,9 @@ def merged_disallowed_tools(guardrails: dict, extra=()) -> list:
         configured = ()
     if not isinstance(extra, (list, tuple)):
         extra = ()
-    for name in (*configured, *PLATFORM_DENIED_TOOLS, *extra):
+    if not isinstance(denied, (list, tuple)):
+        denied = ()
+    for name in (*configured, *PLATFORM_DENIED_TOOLS, *extra, *denied):
         if not isinstance(name, str):
             continue
         cleaned = name.strip()
