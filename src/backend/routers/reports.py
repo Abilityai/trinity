@@ -1,3 +1,4 @@
+# mcp: reports.ts (report → POST /api/agents/{name}/reports, list_reports, get_report); the stats, export, row-paging and delete routes serve the UI, not exposed
 """
 Agent reports API (#918).
 
