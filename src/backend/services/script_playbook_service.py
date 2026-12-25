@@ -327,7 +327,7 @@ async def check_gate(agent_name: str, call: ScriptCall, *, execution_id: Optiona
             if caller is not None:
                 refused, unsure = peer_skill_policy.check_load(
                     agent_name, caller, names=names, invoked=call.name, resolved=True,
-                    assigned=assigned)
+                    assigned=assigned, triggered_by=row.triggered_by)
                 if refused or unsure:
                     raise ScriptPlaybookRefusal(
                         "skill_not_granted", f"{caller} holds no grant for {call.name}")
