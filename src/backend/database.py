@@ -1944,6 +1944,9 @@ class DatabaseManager:
     def get_agent_name_for_agent_key(self, key_id: str):
         return self._mcp_key_ops.get_agent_name_for_agent_key(key_id)
 
+    def get_mcp_key_scope(self, key_id: str):
+        return self._mcp_key_ops.get_mcp_key_scope(key_id)
+
     def delete_agent_mcp_api_key(self, agent_name: str):
         return self._mcp_key_ops.delete_agent_mcp_api_key(agent_name)
 

@@ -371,9 +371,10 @@ A delegated turn is rated on the callee, not inherited from the caller. The call
 
 | Person P on the callee | Calling agent's owner on the callee | Callee turn |
 |---|---|---|
-| owner / admin | any | `owner` (as before) |
+| the recorded owner | any | `owner` (as before) |
+| an admin who does not own it | any | rated as anyone else, by the rows below: the role is not their agents' (trinity-enterprise#1857) |
 | can open it (shared) | any | `share` / `person` — P's own tier |
-| cannot open it | owner or admin | `owner` / `delegated` / P — shell, Gemini/Codex, standing work |
+| cannot open it | the recorded owner | `owner` / `delegated` / P — shell, Gemini/Codex, standing work |
 | cannot open it | anything less | `share` / `person` |
 | any lookup unreadable | — | `share` (fail closed) |
 | nobody (the caller acted for a visitor or a person with no account) | — | `share` / `person`, nobody behind it — no shell, whatever `visitor_shell` says |

@@ -13208,6 +13208,19 @@
       "description": "abilityai/trinity-enterprise#1844: an agent's key narrowed by the tier rule reads back, by id, a run its own agent dispatched with that same key (row names the agent AND carries the key's id). Through the real /task and fan-out writers in a member's and a delegated turn: detail, log, stream and the fan-out batch open, the batch only for legs carrying both; the lists do not change. Stays closed: another agent's dispatch, a dispatch with no source agent, a row naming the agent with another key or none, a reused agent name, a replaced key and a rename (the stated limits), any read while a shared person's turn runs, and a turn header naming another person's finished turn. Decided before the row; only the by-id readers call it."
     },
     {
+      "file": "unit/test_ent1857_agent_handoff_admin_role.py",
+      "feature": "abilityai/trinity-enterprise#1857",
+      "added": "2026-12-25",
+      "categories": [
+        "backend",
+        "unit",
+        "security",
+        "auth",
+        "database"
+      ],
+      "description": "abilityai/trinity-enterprise#1857 on a real database, real keys and the real routes: an admin's role does not travel with their agents. A turn an admin's agent hands to another owner's agent (task with and without X-Source-Agent, second hop, fan-out, loop, A2A) rates a shared person, as another creator's agent does; a person who comes through an admin's agent does too; the next agent of the same owner works for an admin's chain as for anyone's. The called agent's key then reads only that person's runs and no chat history. The key's scope decides, revoked keys included; a deleted or unreadable key counts as an agent's. Unchanged: an admin person by session, user key or sign-in, an agent the admin owns, the system agent, an event delivery, a person's reminder. A linkless wake, a held request's prediction, a room post and a phone call do not give the role back, for a seated admin either. A wake after an event delivery carries nobody. An agent's reply in a room that wakes the next agent does not lend an admin's role, through the real chain of posts, for a Workspace admin and an engine turn too; the admin's own post and Continue do. A scan fails any call that names a person without the key and is not listed with its reason."
+    },
+    {
       "file": "unit/test_5383_opencode_concurrent_runs.py",
       "feature": "abilityai/trinity#5383",
       "added": "2026-12-22",

@@ -2187,6 +2187,7 @@ def _replay_actor(record: Mapping[str, Any], frozen: Mapping[str, Any]):
         source_channel=frozen.get("source_channel"),
         source_user_email=frozen.get("source_user_email"),
         source_agent_name=frozen.get("source_agent_name"),
+        source_mcp_key_id=frozen.get("source_mcp_key_id"),
         continues_execution_id=frozen.get("continues_execution_id"),
         source_matched_user_id=frozen.get("source_matched_user_id"))
 
