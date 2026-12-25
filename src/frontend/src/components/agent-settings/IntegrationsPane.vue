@@ -14,7 +14,7 @@
         <p class="mt-0.5 mb-3 text-[12.5px] text-gray-600 dark:text-gray-400">
           Publish this agent as its own MCP tool. Callers still need ownership or a share to chat with it.
         </p>
-        <McpExposedPanel :agent-name="agentName" :notify="notify" embedded />
+        <McpExposedPanel :agent-name="agentName" :runtime="runtime" :notify="notify" embedded />
       </div>
       <div class="px-4 py-3">
         <p class="text-sm font-medium text-gray-900 dark:text-gray-100">Trinity access key</p>
@@ -37,7 +37,7 @@
       </SettingRow>
       <ChannelConfigDialog v-if="connectorOpen" title="MCP connector" @close="connectorOpen = false">
         <!-- keyed: a key shown once, a notice and a switch belong to one agent -->
-        <ConnectorChannelPanel :key="agentName" :agent-name="agentName" />
+        <ConnectorChannelPanel :key="agentName" :agent-name="agentName" :runtime="runtime" />
       </ChannelConfigDialog>
     </SettingsSection>
 
@@ -68,6 +68,9 @@ const props = defineProps({
   visibleTabIds: { type: Array, default: () => [] },
   notify: { type: Function, default: null },
   isSystem: { type: Boolean, default: false },
+  // The agent's runtime: on OpenCode a connector key never runs a turn, and
+  // both connector panels say so.
+  runtime: { type: String, default: '' },
 })
 defineEmits(['navigate-tab'])
 

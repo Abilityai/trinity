@@ -61,7 +61,15 @@
         scoped API key already embedded — no separate key steps. The key reaches
         only this agent and is revocable below.
       </p>
-      <p :class="[HELP_CLASS, 'mb-3']" data-testid="connector-key-visitor-note">
+      <!-- An OpenCode agent refuses every conversation that comes through a
+           key, so it is said before one is made, and none is made. -->
+      <p
+        v-if="keyRefused"
+        :id="refusedNoteId"
+        data-testid="connector-key-runtime-note"
+        :class="[REFUSED_CALLOUT, 'mb-3']"
+      >{{ refusedNote }}</p>
+      <p v-else :class="[HELP_CLASS, 'mb-3']" data-testid="connector-key-visitor-note">
         Whoever uses this key is a visitor: answers, and commands only while
         <strong>Channel and public visitors may run commands</strong> is on in Guardrails.
         It never acts as you. To use your own access, connect as yourself.
@@ -98,8 +106,9 @@
           <button
             type="button"
             @click="mintAndCopy"
-            :disabled="connectorBusy || externalAccessOff"
-            :title="externalAccessOff ? EXTERNAL_ACCESS_OFF_REASON : undefined"
+            :disabled="copyHeld"
+            :title="copyHeldReason"
+            :aria-describedby="keyRefused ? refusedNoteId : undefined"
             class="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold rounded-md text-white disabled:opacity-50 transition-all duration-300"
             :class="copied === 'config'
               ? 'bg-status-success-600 hover:bg-status-success-600 ring-2 ring-status-success-400 ring-offset-2 ring-offset-white dark:ring-offset-gray-900 shadow-lg shadow-status-success-500/40 copied-btn-flash'
@@ -137,8 +146,9 @@
                 <button
                   type="button"
                   @click="copyExistingConfig"
-                  :disabled="connectorBusy || externalAccessOff"
-                  :title="externalAccessOff ? EXTERNAL_ACCESS_OFF_REASON : undefined"
+                  :disabled="copyHeld"
+                  :title="copyHeldReason"
+                  :aria-describedby="keyRefused ? refusedNoteId : undefined"
                   class="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-semibold rounded-md disabled:opacity-50 transition-all duration-300"
                   :class="copied === 'existing'
                     ? 'bg-status-success-600 text-white ring-2 ring-status-success-400 shadow-md shadow-status-success-500/40 copied-btn-flash'
@@ -150,8 +160,9 @@
                 <button
                   type="button"
                   @click="mintAndCopy"
-                  :disabled="connectorBusy || externalAccessOff"
-                  :title="externalAccessOff ? EXTERNAL_ACCESS_OFF_REASON : undefined"
+                  :disabled="copyHeld"
+                  :title="copyHeldReason"
+                  :aria-describedby="keyRefused ? refusedNoteId : undefined"
                   class="px-3 py-1.5 text-sm font-medium rounded-md text-white bg-action-primary-600 hover:bg-action-primary-700 disabled:opacity-50"
                 >{{ connectorBusy ? 'Working…' : 'Regenerate & copy' }}</button>
                 <button
@@ -214,12 +225,13 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, useId } from 'vue'
 import { useAgentsStore } from '../stores/agents'
 import api from '../api'
 import { copyToClipboard } from '../utils/clipboard'
 import ExposedToolsPanel from './ExposedToolsPanel.vue'
 import { HELP_CLASS } from './base/fieldClasses'
+import { connectorKeyRefused, connectorKeyRefusedNote, KEY_REFUSED_REASON, REFUSED_CALLOUT } from '../utils/connectorKeyRuntime'
 
 const props = defineProps({
   agentName: { type: String, required: true },
@@ -229,6 +241,9 @@ const props = defineProps({
   // trinity-enterprise#887: inside an agent Settings pane the row supplies
   // the title and description, so the panel drops its own.
   embedded: { type: Boolean, default: false },
+  // The agent's runtime. On OpenCode a connector key never runs a turn, so the
+  // copy actions are held with the reason. Empty when the caller does not know it.
+  runtime: { type: String, default: '' },
 })
 
 const agentsStore = useAgentsStore()
@@ -253,6 +268,18 @@ const freshSnippets = ref([])
 const externalAccessOff = computed(() => connector.value.external_access?.enabled === false)
 const EXTERNAL_ACCESS_OFF_REASON =
   'External MCP access is off — an outside client would be refused (external_mcp_access_off).'
+
+// On OpenCode a connector key never runs a turn: the copy actions, which make
+// or hand out a key, are held and the note says why. Revoke stays.
+const keyRefused = computed(() => connectorKeyRefused(props.runtime))
+const canSignIn = computed(() => !!connector.value.sign_in || !!connector.value.inline_auth_available)
+const refusedNote = computed(() => connectorKeyRefusedNote({ canSignIn: canSignIn.value }))
+const refusedNoteId = `mcp-exposed-key-runtime-note-${useId()}`
+const copyHeld = computed(() => connectorBusy.value || externalAccessOff.value || keyRefused.value)
+const copyHeldReason = computed(() => {
+  if (keyRefused.value) return KEY_REFUSED_REASON
+  return externalAccessOff.value ? EXTERNAL_ACCESS_OFF_REASON : undefined
+})
 
 // Transient "Copied!" affordance — holds the id of the last-copied target
 // ('config' | 'existing' | a snippet client) for ~1.6s, then clears. One shared

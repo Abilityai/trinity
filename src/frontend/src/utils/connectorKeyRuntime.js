@@ -1,0 +1,52 @@
+/**
+ * Whether a connector key can work on an agent, from its runtime.
+ *
+ * Whoever uses a connector key is a visitor, the owner who made it included,
+ * and an OpenCode agent refuses every visitor's conversation before it starts
+ * (`turn_scope.require_owner_tier`, reason `visitor_cannot_run_on_runtime`),
+ * whatever the visitor switch says. So on OpenCode a connector key never runs a
+ * turn, and the panels that make one say so instead of offering it. The owner
+ * and admins still reach the agent from an outside app as themselves.
+ *
+ * Read from the agent's `runtime`; an absent or unreadable value is not
+ * OpenCode, so nothing is held back on a payload that does not say.
+ */
+
+/** The runtime on which a connector key is refused. */
+export const KEY_REFUSING_RUNTIME = 'opencode'
+
+/**
+ * @param {string|null|undefined} runtime the agent's runtime id
+ * @returns {boolean} true when a connector key cannot run on this agent
+ */
+export function connectorKeyRefused(runtime) {
+  return typeof runtime === 'string' && runtime.trim().toLowerCase() === KEY_REFUSING_RUNTIME
+}
+
+/** The reason a held key control carries on hover. */
+export const KEY_REFUSED_REASON =
+  'Connector keys do not work on this agent: it runs on OpenCode.'
+
+/**
+ * The two sentences a connector panel shows on an OpenCode agent.
+ *
+ * @param {{ canSignIn?: boolean }} opts canSignIn: this instance lets a person
+ *   sign in from an outside app (a sign-in address, or the email sign-in in the
+ *   chat). Without it, the way in as yourself is your own MCP API key.
+ * @returns {string}
+ */
+export function connectorKeyRefusedNote({ canSignIn = false } = {}) {
+  const refused =
+    'Connector keys do not work on this agent: it runs on OpenCode, which refuses every ' +
+    'conversation that comes through a key, yours included.'
+  const instead = canSignIn
+    ? 'You or an admin can still use it from an outside app by signing in there with your own account.'
+    : 'You or an admin can still use it from an outside app with your own MCP API key, made under Settings › MCP Keys.'
+  return `${refused} ${instead}`
+}
+
+/** The callout the note sits in: the warning recipe the exposed panel's
+ *  external-access notice already uses, so both read as one kind of notice. */
+export const REFUSED_CALLOUT =
+  'p-3 rounded-lg border border-status-warning-200 dark:border-status-warning-800 ' +
+  'bg-status-warning-50 dark:bg-status-warning-900/30 text-xs text-status-warning-800 dark:text-status-warning-300'

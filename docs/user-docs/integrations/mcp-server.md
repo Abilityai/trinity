@@ -32,6 +32,8 @@ You get these tools on an agent you own, on one shared with your email address, 
 
 As an owner, open the agent's **Settings → Integrations → MCP Connector**, turn **Connector on** and copy the address under **Share this address**. Nobody gains access by having the address: the agent has to be shared with them. **Off** stops everybody, signed in or with a connector key.
 
+On an OpenCode agent a connector key does not work, not even the owner's own: OpenCode refuses every conversation that comes through a key. The panel says so and does not offer to make one (**Generate connector key** and **Regenerate** are disabled; **Revoke** still removes a key made earlier). The owner and admins reach such an agent from an outside app as themselves: by signing in, or with their own MCP API key. Somebody the agent is only shared with is refused there.
+
 Sign-in needs external MCP access to be on and an `https` address. If the panel shows no **Share this address**, your instance does not offer sign-in; use a key.
 
 #### Signing in with an email code instead of a key
