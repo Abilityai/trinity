@@ -30,7 +30,6 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, PlainTextResponse
 
-from config import ALGORITHM, SECRET_KEY
 from database import McpApiKeyCreate, db
 from dependencies import (
     WORKSPACE_ONLY_DETAIL,
@@ -161,9 +160,15 @@ def _connect_line(instance_url: str, code: str) -> str:
 
 
 def _session_marks(token: str) -> tuple[Optional[str], Optional[int]]:
-    """The issuing session's ``jti`` and issue time in ms, for the re-check."""
+    """The issuing session's ``jti`` and issue time in ms, for the re-check.
+
+    ``require_interactive`` has already verified this bearer in the same
+    request, so only two claims are copied out of it and the read is
+    deliberately unverified (the ``routers/users.py`` precedent): this router
+    never reads the platform signing secret.
+    """
     try:
-        claims = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        claims = jwt.decode(token, options={"verify_signature": False})
     except Exception:
         return None, None
     iat_ms = claims.get("iat_ms")
@@ -198,13 +203,15 @@ async def issue_connect_code(
 ):
     """Issue a one-time connect code for the signed-in person (ent#1912)."""
     try:
-        enabled = _switch_state()
+        enabled = await run_in_threadpool(_switch_state)
     except Exception:
         raise _refuse(503, "external_mcp_access_unverified")
     if not enabled:
-        raise _refuse(403, "external_mcp_access_off", message=_switch_off_message())
+        raise _refuse(403, "external_mcp_access_off", message=await run_in_threadpool(_switch_off_message))
 
-    budget = rate_limiter.check(f"mcpconnect:issue:{current_user.id}", ISSUE_LIMIT, WINDOW_SECONDS)
+    budget = await run_in_threadpool(
+        rate_limiter.check, f"mcpconnect:issue:{current_user.id}", ISSUE_LIMIT, WINDOW_SECONDS
+    )
     if not budget.allowed:
         raise _rate_limited(budget)
 
@@ -263,6 +270,22 @@ async def _refused_after_match(request, reason, status, *, actor=None, code_ref=
     return _refuse(status, reason, message=message)
 
 
+def _recheck_person(payload: dict) -> tuple[Optional[dict], bool]:
+    """The issuer's user row, and whether the issuing session has ended.
+
+    Synchronous on purpose: the route runs it in the threadpool."""
+    username = payload.get("username")
+    if not (isinstance(username, str) and username):
+        return None, False
+    row = db.get_user_by_username(username)
+    if not row:
+        return None, False
+    revoked = is_token_revoked(payload.get("jti")) or session_predates_user_revoke(
+        {"sub": username, "jti": payload.get("jti"), "iat_ms": payload.get("iat_ms")}
+    )
+    return row, bool(revoked)
+
+
 @router.get("/connect/instructions")
 async def connect_instructions(request: Request):
     """The connect procedure for a coding agent (ent#1912). Public, no secret."""
@@ -283,7 +306,9 @@ async def exchange_connect_code(body: McpConnectExchangeRequest, request: Reques
     ip = _client_ip(request)
 
     # 1. Per-IP budget.
-    budget = rate_limiter.check(f"mcpconnect:exchange_ip:{ip}", EXCHANGE_IP_LIMIT, WINDOW_SECONDS)
+    budget = await run_in_threadpool(
+        rate_limiter.check, f"mcpconnect:exchange_ip:{ip}", EXCHANGE_IP_LIMIT, WINDOW_SECONDS
+    )
     if not budget.allowed:
         raise _rate_limited(budget)
 
@@ -306,7 +331,7 @@ async def exchange_connect_code(body: McpConnectExchangeRequest, request: Reques
     #    Unauthenticated, so the refusal is the generic sentence: who or which
     #    feature turned it off is said only on the signed-in issue route.
     try:
-        enabled = _switch_state()
+        enabled = await run_in_threadpool(_switch_state)
     except Exception:
         raise _refuse(503, "external_mcp_access_unverified")
     if not enabled:
@@ -327,8 +352,8 @@ async def exchange_connect_code(body: McpConnectExchangeRequest, request: Reques
     payload = result.payload or {}
     username = payload.get("username")
 
-    # 6. Re-check the person.
-    row = db.get_user_by_username(username) if isinstance(username, str) and username else None
+    # 6. Re-check the person (database and revocation store: off the event loop).
+    row, revoked = await run_in_threadpool(_recheck_person, payload)
     actor = None
     if row:
         actor = User(
@@ -346,17 +371,17 @@ async def exchange_connect_code(body: McpConnectExchangeRequest, request: Reques
             request, "workspace_only", 403, actor=actor, code_ref=result.code_ref,
             message=WORKSPACE_ONLY_DETAIL["message"],
         )
-    if is_token_revoked(payload.get("jti")) or session_predates_user_revoke(
-        {"sub": username, "jti": payload.get("jti"), "iat_ms": payload.get("iat_ms")}
-    ):
+    if revoked:
         raise await _refused_after_match(
             request, "connect_code_revoked", 403, actor=actor, code_ref=result.code_ref
         )
 
     # 7. Mint exactly one `user` key for the issuer. Scope is never read from the body.
     try:
-        minted = db.create_mcp_api_key(
-            username, McpApiKeyCreate(name=computer_name, description=KEY_DESCRIPTION)
+        minted = await run_in_threadpool(
+            db.create_mcp_api_key,
+            username,
+            McpApiKeyCreate(name=computer_name, description=KEY_DESCRIPTION),
         )
     except Exception:
         logger.warning("connect exchange: key mint failed")

@@ -25,7 +25,7 @@ def r(monkeypatch):
     server = fakeredis.FakeServer()
     client = fakeredis.FakeRedis(server=server, decode_responses=True)
     monkeypatch.setattr(svc, "_redis", lambda: client)
-    monkeypatch.setattr(svc, "instance_tag", lambda seed=None: TAG)
+    monkeypatch.setattr(svc, "instance_tag", lambda seed=None, mint=False: TAG)
     return client
 
 
@@ -194,7 +194,7 @@ def test_redis_error_fails_closed_without_detail(monkeypatch):
             return run
 
     monkeypatch.setattr(svc, "_redis", lambda: Broken())
-    monkeypatch.setattr(svc, "instance_tag", lambda seed=None: TAG)
+    monkeypatch.setattr(svc, "instance_tag", lambda seed=None, mint=False: TAG)
     with pytest.raises(svc.ConnectUnavailable) as exc:
         _issue()
     assert "pw" not in str(exc.value) and exc.value.__cause__ is None
@@ -210,3 +210,40 @@ def test_plaintext_code_never_stored(r):
         assert body not in value and secret_part not in value
     payload = json.loads(r.get(f"mcpconnect:live:{svc.code_hash(body)}"))
     assert set(payload) == {"user_id", "username", "jti", "iat_ms", "issued_at", "expires_at"}
+
+
+# --- the installation id: issuing may create it, trading a code never does ---
+
+
+def test_issuing_creates_the_installation_id_and_parsing_only_reads_it(monkeypatch):
+    """#2669: the unauthenticated exchange must not mint durable identity."""
+    import services.operator_intake_service as intake
+
+    stored = {"id": None}
+    calls = []
+
+    def mint():
+        calls.append("mint")
+        stored["id"] = stored["id"] or "install-minted"
+        return stored["id"]
+
+    def read():
+        calls.append("read")
+        return stored["id"]
+
+    monkeypatch.setattr(intake, "get_or_create_installation_id", mint)
+    monkeypatch.setattr(intake, "get_installation_id", read)
+
+    # Trading a code on an instance that never issued one: read only, no mint.
+    code = svc.generate_code(svc.instance_tag("install-minted"))
+    with pytest.raises(svc.CodeOtherInstance):
+        svc.parse_code(code)
+    assert calls == ["read"] and stored["id"] is None
+
+    # Issuing creates it; a later trade then reads the same id and matches.
+    calls.clear()
+    tag = svc.instance_tag(mint=True)
+    assert calls == ["mint"] and tag == svc.instance_tag("install-minted")
+    calls.clear()
+    assert svc.parse_code(svc.generate_code(tag)).startswith(tag)
+    assert calls == ["read"]

@@ -180,11 +180,26 @@ def _encode_bits(value: int, chars: int) -> str:
     return "".join(reversed(out))
 
 
-def _installation_seed() -> str:
-    try:
-        from services.operator_intake_service import get_or_create_installation_id
+def _minted_installation_id() -> str:
+    """The installation id, created if this instance has none yet.
 
-        seed = get_or_create_installation_id() or ""
+    Only the signed-in issue path comes here: a code's tag must name an id that
+    still exists when the code is traded, so issuing is where it must exist."""
+    from services.operator_intake_service import get_or_create_installation_id
+
+    return get_or_create_installation_id() or ""
+
+
+def _installation_seed(*, mint: bool = False) -> str:
+    """The tag seed. Only issuing may create the installation id; the
+    unauthenticated exchange reads it and never creates it (#2669)."""
+    try:
+        if mint:
+            seed = _minted_installation_id()
+        else:
+            from services.operator_intake_service import get_installation_id
+
+            seed = get_installation_id() or ""
     except Exception:
         seed = ""
     if seed:
@@ -196,9 +211,12 @@ def _installation_seed() -> str:
     return os.getenv("FRONTEND_URL", "").strip() or socket.gethostname()
 
 
-def instance_tag(seed: Optional[str] = None) -> str:
-    """The first 20 bits of ``sha256(installation_id)``, Crockford-encoded."""
-    digest = hashlib.sha256((seed if seed is not None else _installation_seed()).encode()).digest()
+def instance_tag(seed: Optional[str] = None, *, mint: bool = False) -> str:
+    """The first 20 bits of ``sha256(installation_id)``, Crockford-encoded.
+    ``mint=True`` (issuing only) creates the installation id if it is missing."""
+    digest = hashlib.sha256(
+        (seed if seed is not None else _installation_seed(mint=mint)).encode()
+    ).digest()
     bits20 = int.from_bytes(digest[:3], "big") >> 4
     return _encode_bits(bits20, _TAG_LEN)
 
@@ -260,7 +278,7 @@ def issue_code(
     r = _client()
     issued = (now or (lambda: datetime.now(timezone.utc)))()
     expires = issued + timedelta(seconds=CODE_TTL_SECONDS)
-    code = generate_code(instance_tag())
+    code = generate_code(instance_tag(mint=True))
     h = code_hash(code)
     payload = json.dumps(
         {

@@ -136,7 +136,7 @@ def _set_role(sqlite_db, username, **values):
 def redis_client(monkeypatch):
     client = fakeredis.FakeRedis(server=fakeredis.FakeServer(), decode_responses=True)
     monkeypatch.setattr(svc, "_redis", lambda: client)
-    monkeypatch.setattr(svc, "instance_tag", lambda seed=None: TAG)
+    monkeypatch.setattr(svc, "instance_tag", lambda seed=None, mint=False: TAG)
     monkeypatch.setattr(dependencies, "get_breaker_redis", lambda: client)
     monkeypatch.setattr(rate_limiter, "_get_redis", lambda: None)
     rate_limiter.clear_inprocess()
