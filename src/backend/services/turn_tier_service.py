@@ -1075,6 +1075,9 @@ def turn_tier_answer(db, agent_name: str, execution_id: Optional[str]) -> Option
         return None
     answer: Dict = {"tier": tier, "kind": kind, "shell": shell_allowed(db, agent_name, tier, kind)}
     answer.update(turn_schedule_detail(db, agent_name, execution, tier))
+    # abilityai/trinity-enterprise#1916: the agent server leaves Claude Code's
+    # file mentions on only for a strict True. An older image ignores the field.
+    answer["mentions"] = file_mentions_allowed(db, agent_name, execution, tier)
     # trinity-enterprise#1318: a seated person held back only by the owner's
     # switch. Added only then, so the hook and the runtime gate can say so; an
     # older image ignores the field, and a schedule's cause is said first.
@@ -1431,6 +1434,54 @@ def persons_conversation_turn(execution) -> bool:
     if sid is not None and not (isinstance(sid, str) and sid in _NO_SCHEDULE_IDS):
         return False
     return True
+
+
+# The triggers of a schedule's run whose text can be the schedule's own. A webhook
+# run is not here: its message carries what the caller sent.
+_SCHEDULE_TEXT_TRIGGERS = frozenset({"schedule", "manual", SCHEDULE_RETRY_TRIGGER})
+
+
+def _sends_the_schedules_text(run, schedule) -> bool:
+    """Whether a run's message is exactly its schedule's. No tier reads the
+    message, so it is not one of the `LEDGER_COLUMNS`; both callers hold the
+    whole row."""
+    text = _field(run, "message")
+    return isinstance(text, str) and text == _field(schedule, "message")
+
+
+def file_mentions_allowed(db, agent_name: str, execution, tier: Optional[str] = None) -> bool:
+    """Whether Claude Code may open the files `execution`'s message mentions
+    (abilityai/trinity-enterprise#1916).
+
+    The CLI opens them before the model runs and with no tool call, so nobody
+    decides and no hook looks. That is fine only for text an owner-tier person
+    wrote themselves:
+
+      - their own conversation with the agent (`persons_conversation_turn`);
+      - a run of an owner-tier person's schedule that sends exactly the
+        schedule's text. A retry of a webhook run, and a run whose text the
+        agent's pre-check replaced, do not.
+
+    Owner tier alone is not enough: a room, a loop, an event, a wake or a
+    delegated turn carries other people's words at owner tier. An allowlist, so
+    a trigger added later has none. Fails closed on any lookup. `tier` is the
+    turn's rating when the caller already has it."""
+    if execution is None:
+        return False
+    try:
+        if (tier or turn_actor(db, agent_name, execution=execution)[0]) != OWNER:
+            return False
+        if persons_conversation_turn(execution):
+            return turn_person(db, agent_name, execution) is not None
+        if (_field(execution, "triggered_by") or "").lower() not in _SCHEDULE_TEXT_TRIGGERS:
+            return False
+        _, schedule = _schedule_of(db, agent_name, execution)
+        if schedule is None or _schedule_tier(db, agent_name, schedule)[0] != OWNER:
+            return False
+        return _sends_the_schedules_text(execution, schedule)
+    except Exception as e:  # noqa: BLE001 - fail closed: no mentions, the turn still runs
+        logger.warning("[turn_tier] file-mention rule failed for %s: %s", agent_name, type(e).__name__)
+        return False
 
 
 def continuation_origin(db, agent_name: str, execution_id: Optional[str]) -> Optional[str]:
