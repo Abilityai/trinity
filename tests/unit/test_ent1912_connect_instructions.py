@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import sys
 import textwrap
 
 import pytest
@@ -15,6 +16,13 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 pytestmark = pytest.mark.unit
+
+# A neighbour file collected earlier in the same process may have left a
+# file-less stand-in for the audit service in sys.modules (CI shuffles file
+# order); the router binds it at import, so make sure it binds the real one.
+_audit_mod = sys.modules.get("services.platform_audit_service")
+if _audit_mod is not None and not getattr(_audit_mod, "__file__", None):
+    del sys.modules["services.platform_audit_service"]
 
 from routers import mcp_connect as route  # noqa: E402
 from services import mcp_connect_service as svc  # noqa: E402
@@ -37,13 +45,33 @@ class TestInstructionsRoute:
         assert resp.headers["content-type"].startswith("text/markdown")
         text = resp.text
         assert "{{INSTANCE_URL}}" not in text
-        assert "POST http://testserver/api/mcp/connect" in text
-        assert 'INSTANCE = "http://testserver"' in text
+        assert resp.headers["cache-control"] == "no-store"
 
-    def test_configured_frontend_url_wins(self, client, monkeypatch):
+    def test_unconfigured_address_is_a_placeholder_not_the_host(self, client):
+        resp = client.get(INSTRUCTIONS, headers={"Host": "evil.example.net"})
+        text = resp.text
+        assert "evil.example.net" not in text
+        assert "testserver" not in text
+        assert f"POST {route.INSTANCE_URL_UNSET}/api/mcp/connect" in text
+        assert f'INSTANCE = "{route.INSTANCE_URL_UNSET}"' in text
+        assert resp.headers["cache-control"] == "no-store"
+
+    def test_configured_address_wins_over_a_foreign_host(self, client, monkeypatch):
         monkeypatch.setenv("FRONTEND_URL", "https://trinity.example.com/")
-        text = client.get(INSTRUCTIONS).text
+        resp = client.get(
+            INSTRUCTIONS,
+            headers={"Host": "evil.example.net", "X-Forwarded-Host": "evil2.example.net"},
+        )
+        text = resp.text
         assert "POST https://trinity.example.com/api/mcp/connect" in text
+        assert 'INSTANCE = "https://trinity.example.com"' in text
+        assert "evil" not in text
+        assert resp.headers["cache-control"] == "no-store"
+
+    def test_same_configured_address_as_the_issue_route(self, monkeypatch):
+        monkeypatch.setenv("FRONTEND_URL", "https://trinity.example.com/")
+        assert route._configured_instance_url() == "https://trinity.example.com"
+        assert route._instance_url(None) == "https://trinity.example.com"
 
     def test_every_contract_step_is_present(self, client):
         text = client.get(INSTRUCTIONS).text

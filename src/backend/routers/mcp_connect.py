@@ -12,7 +12,8 @@ Three routes:
   read from the body. Everything that can refuse is checked before the code is
   spent; the person is re-checked (suspension, role, sign-out) after.
 * ``GET /api/mcp/connect/instructions`` — **unauthenticated**, static markdown:
-  the procedure the coding agent follows. It carries no secret.
+  the procedure the coding agent follows. It carries no secret, and the address
+  in it is the instance's configured one, never the request's ``Host``.
 
 Neither the code, its full hash, nor the minted key reaches a log line, an
 audit row or an exception text.
@@ -21,7 +22,6 @@ audit row or an exception text.
 from __future__ import annotations
 
 import logging
-import os
 import re
 from typing import Any, Optional
 
@@ -41,9 +41,9 @@ from dependencies import (
     session_predates_user_revoke,
 )
 from models import McpConnectExchangeRequest, User
-from routers.settings.mcp_url import resolve_mcp_url
 from services import mcp_connect_service as connect
 from services import rate_limiter, settings_service
+from services.instance_address import configured_base_url
 from services.platform_audit_service import AuditEventType, platform_audit_service
 from utils.public_url import public_base_url
 
@@ -128,8 +128,28 @@ def _switch_off_message() -> str:
     return base
 
 
+# What the instructions say when the instance has no configured address: the
+# agent already holds the address, in the line the person pasted.
+INSTANCE_URL_UNSET = "THE-TRINITY-ADDRESS-FROM-YOUR-CONNECT-LINE"
+
+
+def _configured_instance_url() -> str:
+    """The instance's own configured address (``FRONTEND_URL``), or ""."""
+    return configured_base_url()
+
+
 def _instance_url(request: Request) -> str:
-    return os.getenv("FRONTEND_URL", "").strip().rstrip("/") or public_base_url(request)
+    """For the signed-in issue route: the configured address, else the origin
+    the person's own browser used."""
+    return _configured_instance_url() or public_base_url(request)
+
+
+def resolve_mcp_url(request: Request) -> str:
+    """The advertised MCP URL. Imported at call time: ``routers.settings`` is a
+    wide package, and this router needs one function from it."""
+    from routers.settings.mcp_url import resolve_mcp_url as resolve
+
+    return resolve(request)
 
 
 def _connect_line(instance_url: str, code: str) -> str:
@@ -247,8 +267,9 @@ async def _refused_after_match(request, reason, status, *, actor=None, code_ref=
 async def connect_instructions(request: Request):
     """The connect procedure for a coding agent (ent#1912). Public, no secret."""
     return PlainTextResponse(
-        connect.instructions_markdown(_instance_url(request)),
+        connect.instructions_markdown(_configured_instance_url() or INSTANCE_URL_UNSET),
         media_type="text/markdown; charset=utf-8",
+        headers=_NO_STORE,
     )
 
 
@@ -282,12 +303,14 @@ async def exchange_connect_code(body: McpConnectExchangeRequest, request: Reques
         raise _refuse(422, "computer_name_invalid")
 
     # 4. The outside-access switch: a key that cannot be used off-box is not minted.
+    #    Unauthenticated, so the refusal is the generic sentence: who or which
+    #    feature turned it off is said only on the signed-in issue route.
     try:
         enabled = _switch_state()
     except Exception:
         raise _refuse(503, "external_mcp_access_unverified")
     if not enabled:
-        raise _refuse(403, "external_mcp_access_off", message=_switch_off_message())
+        raise _refuse(403, "external_mcp_access_off")
 
     # 5. The atomic consume. From here the code is spent.
     try:

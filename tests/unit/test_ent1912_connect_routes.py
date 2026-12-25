@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import secrets
+import sys
 import time
 
 import fakeredis
@@ -20,6 +21,13 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 pytestmark = pytest.mark.unit
+
+# A neighbour file collected earlier in the same process may have left a
+# file-less stand-in for the audit service in sys.modules (CI shuffles file
+# order); this router writes real audit event types, so it needs the real one.
+_audit_mod = sys.modules.get("services.platform_audit_service")
+if _audit_mod is not None and not getattr(_audit_mod, "__file__", None):
+    del sys.modules["services.platform_audit_service"]
 
 import dependencies  # noqa: E402
 from config import ALGORITHM, SECRET_KEY  # noqa: E402
@@ -363,6 +371,25 @@ class TestExchange:
         assert _keys(sqlite_db) == []
         switch["on"] = True
         assert _exchange(client, code).status_code == 200
+
+    def test_switch_off_exchange_says_nothing_of_who_set_it(
+        self, client, sqlite_db, switch, monkeypatch
+    ):
+        """Unauthenticated: one generic sentence. The signed-in issue route
+        names the feature that set the switch; the exchange never does."""
+        monkeypatch.setattr(settings_service, "parse_mcp_external_access_mark", lambda raw: {"by": "x"})
+        monkeypatch.setattr(
+            settings_service, "mcp_external_access_mark_feature", lambda mark, *names: "Feature Zed"
+        )
+        code = _issue(client)["code"]
+        switch["on"] = False
+        issued = client.post(ISSUE, json={}, headers=_session())
+        assert "Feature Zed" in issued.json()["detail"]["message"]  # the signed-in route names it
+        resp = _exchange(client, code)
+        assert resp.status_code == 403 and _code(resp) == "external_mcp_access_off"
+        message = resp.json()["detail"]["message"]
+        assert message == route._MESSAGES["external_mcp_access_off"]
+        assert "Feature Zed" not in resp.text and "set by" not in resp.text
 
     def test_switch_unreadable_is_503(self, client, sqlite_db, switch):
         code = _issue(client)["code"]

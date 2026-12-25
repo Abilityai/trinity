@@ -2,6 +2,9 @@
 
 Trinity instance: {{INSTANCE_URL}}
 
+If the address above reads `THE-TRINITY-ADDRESS-FROM-YOUR-CONNECT-LINE`, use the
+address from the line you were given everywhere below.
+
 You were given a one-time connect code by the person you work for. These steps
 trade it, once, for an access key to this Trinity's tools and save that key in
 your own settings. The code works once, within 10 minutes of being issued.

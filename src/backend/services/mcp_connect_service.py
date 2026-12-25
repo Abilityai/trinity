@@ -115,6 +115,9 @@ class ConsumeResult:
 
 # KEYS: live_new, seen_new, user_ptr
 # ARGV: payload, h_new, ttl, tombstone_ttl, prefix
+# The previous code's keys are built from ARGV (prefix .. 'live:' .. old), so the
+# script touches keys it does not declare: fine on the single-node Redis Trinity
+# ships, not Redis Cluster safe.
 _ISSUE_LUA = """
 local old = redis.call('GET', KEYS[3])
 local replaced = false

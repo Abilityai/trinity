@@ -101,22 +101,56 @@ def test_issue_sets_ttl_and_consume_is_single_use(r):
     assert second.payload is None
 
 
-def test_concurrent_consumes_yield_exactly_one_payload(r):
+class _PauseAfterLiveRead:
+    """A client that holds every caller right after it reads a live code.
+
+    Two threads meet at the barrier only if each issued a plain ``GET`` on the
+    live key, i.e. only if the consume reads in one round trip and deletes in
+    another. Then both have read the payload before either deletes it, so a
+    get-then-delete consume hands out two payloads every time. The atomic
+    script issues no such ``GET``, the barrier never engages, and exactly one
+    caller can win. Everything else (``register_script``, ``evalsha``) passes
+    through to the real client.
+    """
+
+    def __init__(self, client, parties):
+        self._client = client
+        self.barrier = threading.Barrier(parties, timeout=2)
+        self.live_reads = 0
+
+    def get(self, name):
+        value = self._client.get(name)
+        if str(name).startswith("mcpconnect:live:"):
+            self.live_reads += 1
+            try:
+                self.barrier.wait()
+            except threading.BrokenBarrierError:
+                pass
+        return value
+
+    def __getattr__(self, name):
+        return getattr(self._client, name)
+
+
+def test_two_racing_consumes_get_exactly_one_payload(r, monkeypatch):
+    """Single use under a forced race: deterministic, no timing luck."""
     issued = _issue()
+    proxy = _PauseAfterLiveRead(r, parties=2)
+    monkeypatch.setattr(svc, "_redis", lambda: proxy)
     results = []
-    barrier = threading.Barrier(8)
 
     def worker():
-        barrier.wait()
         results.append(svc.consume_code(issued.code).outcome)
 
-    threads = [threading.Thread(target=worker) for _ in range(8)]
+    threads = [threading.Thread(target=worker) for _ in range(2)]
     for t in threads:
         t.start()
     for t in threads:
-        t.join()
-    assert results.count(svc.ConsumeOutcome.OK) == 1
-    assert results.count(svc.ConsumeOutcome.USED) == 7
+        t.join(timeout=10)
+    assert sorted(o.value for o in results) == sorted(
+        [svc.ConsumeOutcome.OK.value, svc.ConsumeOutcome.USED.value]
+    )
+    assert proxy.live_reads == 0, "the consume read the live code outside the script"
 
 
 def test_new_issue_replaces_previous_code(r):
