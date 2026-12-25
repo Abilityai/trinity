@@ -11926,6 +11926,112 @@
       "description": "abilityai/trinity-enterprise#1637: the agent image's PYTHONPATH holds no entry that means the folder a program is started in. A real interpreter is started with the Dockerfile's value and runs a script from another folder without importing anything from the start folder; with the old value it does import from there; the image build's own check refuses an empty or relative entry, and the build runs that check. startup.sh's own block, run under bash with the value an older image left on a recreated container, drops only the empty entries, exports the result before anything is started, and a real interpreter started after it imports nothing from the start folder."
     },
     {
+      "file": "unit/test_ent1636_denied_access.py",
+      "feature": "abilityai/trinity-enterprise#1636",
+      "added": "2026-12-25",
+      "categories": [
+        "agent",
+        "backend",
+        "unit",
+        "security",
+        "guardrails"
+      ],
+      "description": "What an entry may be, and when a path, a shell command or a tool names one."
+    },
+    {
+      "file": "unit/test_ent1636_parity.py",
+      "feature": "abilityai/trinity-enterprise#1636",
+      "added": "2026-12-25",
+      "categories": [
+        "agent",
+        "backend",
+        "unit",
+        "parity"
+      ],
+      "description": "The three copies of the rules are byte-identical."
+    },
+    {
+      "file": "unit/test_ent1636_turn_answer.py",
+      "feature": "abilityai/trinity-enterprise#1636",
+      "added": "2026-12-25",
+      "categories": [
+        "backend",
+        "unit",
+        "security"
+      ],
+      "description": "Which turns are held to the owner's list, and what the turn answer says about it."
+    },
+    {
+      "file": "unit/test_ent1636_guard_hook.py",
+      "feature": "abilityai/trinity-enterprise#1636",
+      "added": "2026-12-25",
+      "categories": [
+        "agent",
+        "unit",
+        "security",
+        "guardrails"
+      ],
+      "description": "The guard refuses a held turn what the owner keeps, and a list that is out of date."
+    },
+    {
+      "file": "unit/test_ent1636_boot_seed.py",
+      "feature": "abilityai/trinity-enterprise#1636",
+      "added": "2026-12-25",
+      "categories": [
+        "agent",
+        "unit",
+        "security"
+      ],
+      "description": "A container start puts the stored list where the guard reads it."
+    },
+    {
+      "file": "unit/test_ent1636_spawn.py",
+      "feature": "abilityai/trinity-enterprise#1636",
+      "added": "2026-12-25",
+      "categories": [
+        "agent",
+        "unit",
+        "security"
+      ],
+      "description": "A held turn starts with the deny rules, and does not start where nothing can hold it."
+    },
+    {
+      "file": "unit/test_ent1636_files_tier.py",
+      "feature": "abilityai/trinity-enterprise#1636",
+      "added": "2026-12-25",
+      "categories": [
+        "agent",
+        "backend",
+        "unit",
+        "security",
+        "files"
+      ],
+      "description": "The Files doors refuse and leave out what the owner keeps."
+    },
+    {
+      "file": "unit/test_ent1636_side_doors.py",
+      "feature": "abilityai/trinity-enterprise#1636",
+      "added": "2026-12-25",
+      "categories": [
+        "agent",
+        "backend",
+        "unit",
+        "security"
+      ],
+      "description": "Shared files, git status, script playbooks and schedules follow the owner's list."
+    },
+    {
+      "file": "unit/test_ent1636_settings.py",
+      "feature": "abilityai/trinity-enterprise#1636",
+      "added": "2026-12-25",
+      "categories": [
+        "backend",
+        "unit",
+        "security"
+      ],
+      "description": "Saving and clearing the list: who may, what is stored, the container, the audit row."
+    },
+    {
       "file": "unit/test_5111_owner_stop_alerts.py",
       "feature": "abilityai/trinity#5111",
       "added": "2026-12-16",

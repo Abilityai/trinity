@@ -301,6 +301,7 @@ async def get_all_sync_health(
     unchanged. One shared query (`db.list_sync_health_rows`) replaces the
     per-table reads (still no N+1, #73).
     """
+    from routers import git as git_routes
     from services.sync_health_view import sync_view
 
     accessible = {a["name"] for a in get_accessible_agents(current_user)}
@@ -313,6 +314,9 @@ async def get_all_sync_health(
         config = (bound or {}).get("config")
         view = sync_view(row, config)
         row = row or {}
+        # trinity-enterprise#1636: git's own words can name a file the owner keeps.
+        if row.get("last_error_summary") and git_routes._kept_paths(current_user, name):
+            row = git_routes.without_git_text(row)
         entries.append({
             "agent_name": name,
             "auto_sync_enabled": bool((config or {}).get("auto_sync_enabled")),

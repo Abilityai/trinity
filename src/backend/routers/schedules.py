@@ -454,7 +454,11 @@ async def _refuse_if_it_could_never_run(name: str, schedule, view: _ScheduleView
     except Exception as exc:  # noqa: BLE001 - the read fields show it as not computed
         logger.warning("[#4281] could not rate a schedule on %s before enabling it: %s", name, exc)
         return
-    if rated.tier == turn_tier_service.OWNER:
+    # trinity-enterprise#1636: a creator who is not the owner is held to what the
+    # owner keeps for themselves, which those runtimes cannot do either.
+    kept = rated.tier == turn_tier_service.OWNER and await asyncio.to_thread(
+        turn_tier_service.held_to_a_list, db, name, rated.tier, rated.kind)
+    if rated.tier == turn_tier_service.OWNER and not kept:
         return
     from services.docker_utils import agent_runtime_async
     from services.agent_service.helpers import CLAUDE_RUNTIME_NAMES
@@ -469,6 +473,10 @@ async def _refuse_if_it_could_never_run(name: str, schedule, view: _ScheduleView
         detail={
             "code": _CANNOT_RUN_ON_RUNTIME,
             "message": (
+                f"The agent's owner keeps some of its files or tools for themselves, and this agent runs "
+                f"on {runtime}, which cannot keep this schedule's runs away from them, so they would never "
+                f"start. {way_out}"
+            ) if kept else (
                 f"This schedule's runs would have the access of a person the agent is shared with, "
                 f"and this agent runs on {runtime}, which cannot hold a run to that access, so they "
                 f"would never start. {way_out}"

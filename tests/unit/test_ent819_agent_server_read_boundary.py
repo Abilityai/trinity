@@ -157,7 +157,7 @@ def test_the_handlers_serve_what_they_opened(home, monkeypatch, route):
     mod, base, client = home
     real = mod._open_for_read
 
-    def _open_then_swap(path, base_=None):
+    def _open_then_swap(path, base_=None, denied=()):
         opened = real(path, base_)
         os.unlink(base / "notes.md")
         (base / "notes.md").symlink_to(base / ".env")
@@ -176,7 +176,7 @@ def test_the_handlers_serve_the_size_they_opened(home, monkeypatch, route):
     mod, base, client = home
     real = mod._open_for_read
 
-    def _open_then_grow(path, base_=None):
+    def _open_then_grow(path, base_=None, denied=()):
         opened = real(path, base_)
         with open(base / "notes.md", "ab") as grow:
             grow.write(b"appended after the open\n" * 4096)

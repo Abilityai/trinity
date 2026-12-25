@@ -104,13 +104,50 @@ async def _audit_git(
     )
 
 
+def _kept_paths(current_user: User, agent_name: str) -> tuple:
+    """The paths the owner keeps from this caller; none for the owner or an admin."""
+    from services import denied_access_service
+    from services.agent_service.files import _passes_owner_tier
+    if _passes_owner_tier(current_user, agent_name):
+        return ()
+    return denied_access_service.agent_list(db, agent_name).paths
+
+
+def _leave_out(status: Dict, kept: tuple) -> None:
+    """Take the kept paths out of a git answer, in place. `sync_status` stays
+    as the agent said it: it names no file."""
+    from services import denied_access
+    if isinstance(status.get("changes"), list):
+        status["changes"] = [
+            change for change in status["changes"]
+            if not isinstance(change, dict) or not any(
+                denied_access.named(kept, str(change[key])) for key in ("path", "orig_path") if change.get(key))]
+        status["changes_count"] = len(status["changes"])
+    for key in ("incoming_files", "incoming_overlap", "kept_local_files"):
+        if isinstance(status.get(key), list):
+            status[key] = [path for path in status[key] if not denied_access.named(kept, str(path))]
+    if isinstance(status.get("sync_state"), dict):
+        status["sync_state"] = without_git_text(status["sync_state"])
+
+
+_FOR_THE_OWNER = "Only the agent's owner sees the details."
+
+
+def without_git_text(state: Dict) -> Dict:
+    """A sync state without git's own words, which can name any file."""
+    return {key: _FOR_THE_OWNER if value and key in ("last_error_summary", "last_pull_error") else value
+            for key, value in state.items()}
+
+
 @router.get("/{agent_name}/git/status")
 async def get_git_status(
     agent_name: AuthorizedAgentByName,
-    request: Request
+    request: Request,
+    current_user: User = Depends(get_current_user),
 ):
     """
-    Get git status for an agent.
+    Get git status for an agent. Below the owner, without the files the owner
+    keeps for themselves (trinity-enterprise#1636).
 
     Returns:
     - git_enabled: Whether git sync is enabled
@@ -144,6 +181,10 @@ async def get_git_status(
             "git_enabled": False,
             "message": "Git sync not enabled for this agent"
         }
+
+    kept = await asyncio.to_thread(_kept_paths, current_user, agent_name)
+    if kept:
+        _leave_out(status, kept)
 
     # Merge with database info
     if git_config:
@@ -397,6 +438,12 @@ async def pull_from_github(
         raise HTTPException(status_code=404, detail="Agent not found")
 
     result = await git_service.pull_from_github(agent_name, strategy=body.strategy)
+    # trinity-enterprise#1636: git's own words can name a file the owner keeps.
+    kept = await asyncio.to_thread(_kept_paths, current_user, agent_name)
+    if kept:
+        _leave_out(result, kept)
+        result.pop("output", None)
+        result["message"] = "Pulled." if result.get("success") else f"The pull failed. {_FOR_THE_OWNER}"
 
     if not result.get("success"):
         # Return 409 for conflicts, 400 for other failures
@@ -1431,7 +1478,7 @@ async def set_freeze_schedules_config(
 
 
 @router.get("/{agent_name}/git/sync-state")
-async def get_agent_sync_state(agent_name: AuthorizedAgentByName):
+async def get_agent_sync_state(agent_name: AuthorizedAgentByName, current_user: User = Depends(get_current_user)):
     """Return the persisted sync-state row for this agent (#389).
 
     trinity-enterprise#706: plus the backend's verdict (`state`, `reason`,
@@ -1449,4 +1496,6 @@ async def get_agent_sync_state(agent_name: AuthorizedAgentByName):
             "consecutive_failures": 0,
             **view,
         }
+    if await asyncio.to_thread(_kept_paths, current_user, agent_name):
+        row = without_git_text(row)
     return {**row, **view}
