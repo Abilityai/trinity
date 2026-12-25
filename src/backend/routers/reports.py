@@ -18,6 +18,7 @@ require an agent-scoped caller's bound ``agent_name`` to equal the path agent
 agent's system-scoped key is not admitted here). User-scoped callers fall back to
 the access check.
 """
+import asyncio
 import json
 import logging
 import os
@@ -39,13 +40,15 @@ from models import (
     FleetReportStats,
     Report,
     ReportCreate,
+    ReportCreated,
     ReportSummary,
     REPORT_PAYLOAD_MAX_BYTES,
     REPORT_ROWS_PAGE_DEFAULT,
     REPORT_ROWS_PAGE_MAX,
     User,
 )
-from services import rate_limiter, report_export, report_service
+from services import rate_limiter, report_export, report_service, role_addressing, role_delivery_service
+from services.idempotency_service import EffectInProgressError, EffectUnguardedError
 from services.agent_service.helpers import accessible_agent_names, narrow_to_agent, narrow_to_names
 
 logger = logging.getLogger(__name__)
@@ -132,8 +135,6 @@ def _report_audience(name: str, data: ReportCreate, current_user: User):
     one report's single audience, so that is refused by name rather than
     delivered to one of them. `audience_email` still works, deprecated.
     """
-    from services import role_addressing
-
     if data.to and data.audience_email:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -164,7 +165,55 @@ def _report_audience(name: str, data: ReportCreate, current_user: User):
     return r.single, True
 
 
-@router.post("/agents/{name}/reports", response_model=Report, status_code=201)
+def _created(report: dict, current_user: User, **delivery) -> ReportCreated:
+    """The publish answer: what the row says, minus the person for an agent."""
+    # The create dict now carries two fields the response model does not declare.
+    # Pydantic v2 ignores unknown keys by default, so this filter is a belt, not
+    # the mechanism.
+    #
+    # Review finding: the comment used to say it "keeps the audience out of the
+    # response shape", which stopped being true the moment `ReportSummary` gained
+    # `addressed_to` — `Report` extends it, so the field IS in `model_fields`, and
+    # the filter was instead silently dropping it because `db.create_report`
+    # returns the column under its DB name (`addressed_to_email`). So the same
+    # model meant two different things depending on the route: populated on
+    # `GET /reports/{id}` (via `_mapping_to_report`), always null here. Two
+    # intentions contradicting each other, with the MCP tool papering over it by
+    # echoing back the caller's own argument.
+    #
+    # Mapped explicitly, so the response says what the row says.
+    projected = {k: v for k, v in report.items() if k in Report.model_fields}
+    if "addressed_to" not in projected and "addressed_to_email" in report:
+        projected["addressed_to"] = report["addressed_to_email"]
+    # Same redaction as the read routes: an agent-key caller must never read
+    # back the person a role resolved to (ent#606 — "the agent never sees the
+    # person"). A JWT human still sees the audience.
+    return ReportCreated(**_hide_audience(projected, current_user), **delivery)
+
+
+async def _report_to_holder(data: ReportCreate, holder, row: dict, current_user: User) -> ReportCreated:
+    """Store the report and start one turn on the agent that holds the role's
+    seat (trinity-enterprise#1853). A refusal comes before the row; a turn that
+    cannot start after it is told in ``delivery``."""
+    async def store() -> dict:
+        report = await report_service.create_report(**row)
+        return {k: v for k, v in report.items() if k != "payload"}
+
+    def content() -> tuple:
+        text = role_delivery_service.report_content(
+            title=data.title, report_type=data.report_type, period_start=data.period_start,
+            period_end=data.period_end, payload=data.payload)
+        return text, {"report_type": data.report_type, "title": data.title,
+                      "period": [data.period_start, data.period_end],
+                      "payload": role_delivery_service.payload_digest(data.payload)}
+
+    receipt = await role_delivery_service.deliver(
+        current_user, holder, kind="report", store=store, content=content)
+    return _created({**receipt.stored, "payload": data.payload}, current_user,
+                    delivery=receipt.delivery, delivery_reason=receipt.reason)
+
+
+@router.post("/agents/{name}/reports", response_model=ReportCreated, status_code=201)
 async def create_report(
     data: ReportCreate,
     name: AuthorizedAgent,
@@ -245,7 +294,22 @@ async def create_report(
     # The publish therefore gates on the SAME predicate the reader uses. Import
     # is local: `client_portal` is a sibling package and a module-level import
     # here would couple the reports router to it at load time.
-    audience, by_role = _report_audience(name, data, current_user)
+    #
+    # trinity-enterprise#1853: `role:<id>` reaches the person seated in it, or,
+    # when nobody is, the agent that holds the seat.
+    holder = None
+    role_id = None if data.audience_email else role_addressing.parse_role_id(data.to)
+    if role_id:
+        try:
+            person, holder = await role_delivery_service.resolve(current_user, name, role_id, kind="report")
+        except role_delivery_service.RoleDeliveryRefused as e:
+            raise HTTPException(status_code=e.status_code, detail=e.detail)
+        # The owner reads reports on the operator surface, as for `primary`.
+        audience, by_role = person, True
+        if person and person == await asyncio.to_thread(role_addressing.owner_email, name):
+            audience = None
+    else:
+        audience, by_role = _report_audience(name, data, current_user)
     if audience:
         try:
             from client_portal.service import agent_on_roster
@@ -265,7 +329,7 @@ async def create_report(
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail={"code": "role_unreachable", "role": data.to,
-                        "message": f"The person in the {data.to} role is not a client of "
+                        "message": f"The person in the {role_addressing.role_label(data.to)} role is not a client of "
                                    "this agent yet — share the agent with them first."},
             )
         if not reachable:
@@ -291,7 +355,7 @@ async def create_report(
             data.execution_id, name, audience,
             agent_publish=current_user.agent_name == name)
 
-    report = await report_service.create_report(
+    row = dict(
         agent_name=name,
         user_id=current_user.id,
         report_type=data.report_type,
@@ -304,32 +368,21 @@ async def create_report(
         addressed_to_email=audience,
         portal_session_id=portal_session_id,
     )
+    if holder is not None:
+        try:
+            return await _report_to_holder(data, holder, row, current_user)
+        except role_delivery_service.RoleDeliveryRefused as e:
+            raise HTTPException(status_code=e.status_code, detail=e.detail)
+        except EffectInProgressError as e:
+            raise HTTPException(status_code=409, detail=str(e))
+        except EffectUnguardedError as e:
+            raise HTTPException(status_code=422, detail={"reason": "effect_unguarded", "message": str(e)})
+    report = await report_service.create_report(**row)
     # Only now that the row exists: touching first let a failed insert list an
     # empty Main in the sidebar (ent#610 review).
     if portal_session_id:
         report_service.touch_report_session(portal_session_id)
-    # The create dict now carries two fields the response model does not declare.
-    # Pydantic v2 ignores unknown keys by default, so this filter is a belt, not
-    # the mechanism.
-    #
-    # Review finding: the comment used to say it "keeps the audience out of the
-    # response shape", which stopped being true the moment `ReportSummary` gained
-    # `addressed_to` — `Report` extends it, so the field IS in `model_fields`, and
-    # the filter was instead silently dropping it because `db.create_report`
-    # returns the column under its DB name (`addressed_to_email`). So the same
-    # model meant two different things depending on the route: populated on
-    # `GET /reports/{id}` (via `_mapping_to_report`), always null here. Two
-    # intentions contradicting each other, with the MCP tool papering over it by
-    # echoing back the caller's own argument.
-    #
-    # Mapped explicitly, so the response says what the row says.
-    projected = {k: v for k, v in report.items() if k in Report.model_fields}
-    if "addressed_to" not in projected and "addressed_to_email" in report:
-        projected["addressed_to"] = report["addressed_to_email"]
-    # Same redaction as the read routes: an agent-key caller must never read
-    # back the person a role resolved to (ent#606 — "the agent never sees the
-    # person"). A JWT human still sees the audience.
-    return Report(**_hide_audience(projected, current_user))
+    return _created(report, current_user)
 
 
 @router.get("/agents/{name}/reports", response_model=List[ReportSummary])

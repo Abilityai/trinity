@@ -20,7 +20,7 @@ from database import db
 from dependencies import get_current_user, AuthorizedAgentByName, assert_agent_owner, require_person
 from services.tool_access_guard import assert_tool_allowed
 from db_models import User
-from services import role_addressing
+from services import role_addressing, role_delivery_service
 from services.idempotency_service import EffectInProgressError, EffectUnguardedError
 from services.proactive_message_service import (
     proactive_message_service,
@@ -59,7 +59,23 @@ async def send_proactive_message(
 
     # trinity-enterprise#341: refused when this agent's tool access removes send_message.
     assert_tool_allowed(current_user, "send_message", as_agent=agent_name)
-    recipient = _recipient(agent_name, request, current_user)
+    role_id = role_addressing.parse_role_id(request.to)
+    if role_id:
+        # trinity-enterprise#1853: the person seated in the role, or, when nobody
+        # is, one turn on the agent that holds the seat.
+        try:
+            recipient, holder = await role_delivery_service.resolve(
+                current_user, agent_name, role_id, kind="message")
+            if holder is not None:
+                return await _message_to_holder(request, holder, current_user)
+        except role_delivery_service.RoleDeliveryRefused as e:
+            raise HTTPException(status_code=e.status_code, detail=e.detail)
+        except EffectInProgressError as e:
+            raise HTTPException(status_code=409, detail=str(e))
+        except EffectUnguardedError as e:
+            raise HTTPException(status_code=422, detail={"reason": "effect_unguarded", "message": str(e)})
+    else:
+        recipient = _recipient(agent_name, request, current_user)
     # ent#1221: only the agent's own key writes into a person's Workspace.
     caller_agent = getattr(current_user, "agent_name", None)
     try:
@@ -130,6 +146,19 @@ async def send_proactive_message(
         raise HTTPException(status_code=500, detail="Internal error sending message")
 
 
+async def _message_to_holder(request: SendMessageRequest, holder, current_user: User) -> SendMessageResponse:
+    receipt = await role_delivery_service.deliver(
+        current_user, holder, kind="message", content=lambda: (request.text, {}),
+        dedup_label=request.dedup_label, idempotency_key=request.idempotency_key,
+        idempotency_ttl=request.idempotency_ttl)
+    told = {"delivery": receipt.delivery, "delivery_reason": receipt.reason, "error": receipt.error,
+            "sent": receipt.sent, "suppressed_by": receipt.suppressed_by,
+            "first_sent_at": receipt.first_sent_at, "first_execution_id": receipt.first_execution_id}
+    return SendMessageResponse(
+        success=receipt.delivery != role_delivery_service.NOT_DELIVERED, channel="role",
+        **{k: v for k, v in told.items() if v is not None})
+
+
 def _role_only(request: SendMessageRequest, code: str, message: str):
     """A role-addressed delivery failure, described by the role alone (ent#606).
 
@@ -139,7 +168,7 @@ def _role_only(request: SendMessageRequest, code: str, message: str):
     """
     if not request.to:
         return None
-    return {"code": code, "role": request.to, "message": message.format(role=request.to)}
+    return {"code": code, "role": request.to, "message": message.format(role=role_addressing.role_label(request.to))}
 
 
 def _recipient(agent_name: str, request: SendMessageRequest, current_user: User = None) -> str:
