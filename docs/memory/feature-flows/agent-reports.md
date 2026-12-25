@@ -174,7 +174,7 @@ deliver()      frame() (platform words, then the content between the event-paylo
 
 - **The holder's name comes from the provider seam** (`assignment_provider.resolve_role_holder_agent`, optional `role_holder_agent_for`) and goes into no response. The dispatch's own errors name their target, so each becomes a reason word: `chain_limit`, `busy`, `approval_refused`, `not_allowed`, `failed`. A sender that may call the holder can see the call in its own activity list, as for `chat_with_agent`.
 - **`x_source_agent` is load-bearing.** Without it the holder's row reads `manual`, an owner-tier trigger, and a public-link visitor's turn, which names nobody, would run as the owner's.
-- **Repeats:** the same report (payload hash included) in one turn returns the first receipt; a failed delivery releases the claim, so sending it again stores the report again and tries again.
+- **Repeats:** the same report (payload hash included) in one turn returns the first receipt; after `not_delivered` the report is already stored and the claim is released, so sending it again stores a second report and tries again.
 - **Not one way when the skill gate holds it:** the gate's own notices (`skill_gate_service._notify`, `_notify_completion`) still give the sender a turn when a person decides and when the approved run ends, naming the agent, as for `/task` with `wake: false`.
 - **Record:** one `proactive_message` / `role_delivery` audit row with the role, the holder, the outcome and the run id, never the content.
 - **Tests:** `tests/unit/test_ent1853_role_delivery.py`, `src/mcp-server/src/tools/{reports,messages}.test.ts`.
