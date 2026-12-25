@@ -32,6 +32,7 @@ jobs:
   publish:
     name: Build and publish to npm
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
