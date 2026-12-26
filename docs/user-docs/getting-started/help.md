@@ -76,15 +76,18 @@ Use the floating **Help widget** to file a report without leaving Trinity. The w
 
 ### Where reports go
 
-- **Bug** and **Feature** reports are filed as public, labelled GitHub issues in [`abilityai/trinity`](https://github.com/abilityai/trinity/issues). The success screen links to the created issue.
+- Every report is emailed to the Trinity team.
+- **Bug** and **Feature** reports are held for a person on the team to read first. One that is a real report is then filed as a labelled GitHub issue in [`abilityai/trinity`](https://github.com/abilityai/trinity/issues), which is public, so write it as if anyone can read it. The success screen says **Sent to the Trinity team** and shows no link while the report is held; if a report was published at once, the success screen links to the issue.
 - **Feedback** is private -- it is emailed to the Trinity team only and never made public.
-- Every report also emails the team. A contact email you provide rides only the private team email (as the reply-to) and is never written into the public issue.
+- A contact email you provide rides only the private team email (as the reply-to) and is never written into a public issue.
+- The title is sent as one plain line: line breaks, links, images and heading marks are removed, and the review screen shows the title as it will be sent.
+- Reports are limited per instance per day. Over the limit a report is refused and the widget says so, naming the limit when the intake gives it; try again later.
 
 ### What's captured
 
 Each report includes a small diagnostics bundle to speed up triage: app version and git commit, the current page, browser user agent, viewport, OS, and the last few console errors or warnings. Tokens, credentials, emails, and private IP addresses are automatically scrubbed -- both before you review and again on the server -- so secrets aren't exposed in a public issue. You see the already-scrubbed payload on the review screen.
 
-Your self-hosted instance never stores a GitHub token; reports post to an Ability.ai-operated intake endpoint that files the issue on your behalf. Operators can disable the report tabs or repoint the intake URL at build time.
+Your self-hosted instance never stores a GitHub token; reports post to an Ability.ai-operated intake endpoint that delivers them to the team. Operators can disable the report tabs or repoint the intake URL at build time.
 
 ## Other Resources
 

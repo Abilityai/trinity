@@ -13322,6 +13322,51 @@
         "privacy"
       ],
       "description": "The public tree names no analytics vendor host and holds no project key: every tracked file is scanned for a host of the vendor and for something shaped like one of its project keys, and the served Content-Security-Policy, the nginx files that render it, the compose files and .env.example do not name the vendor at all. A tree guard whose consumer is CI itself; the patterns are proven to bite on planted examples, and the vendor's name is spelled in pieces so the file passes its own scan."
+    },
+    {
+      "file": "../src/frontend/tests/unit/helpWidgetReportPath1729.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1729",
+      "added": "2026-12-23",
+      "categories": [
+        "frontend",
+        "unit",
+        "security"
+      ],
+      "description": "Mounts the Help widget over a fake intake. A title with a heading mark, a markdown link, an image and a tag is shown on the review screen and sent as one plain line keeping only the words; a title that is only markup is refused on the form. A Bug or Feature answer with no issue link reads Sent to the Trinity team and says a person reads it before anything is made public, with no GitHub link; a repeat reads Already received; an answer with an issue link still shows it; Feedback is unchanged. A 429 that carries whole positive limit and window_hours names them; one without them, or with values that are not whole and positive, says no more reports can be sent right now and does not blame this instance."
+    },
+    {
+      "file": "../src/frontend/tests/unit/scrubPlainTitle1729.spec.js",
+      "feature": "abilityai/trinity-enterprise#1729",
+      "added": "2026-12-23",
+      "categories": [
+        "frontend",
+        "unit",
+        "security"
+      ],
+      "description": "utils/scrub.js plainTitle, the one-plain-line rule for a report title that the intake applies too: CR, LF, tab, Unicode line and paragraph separators and other control characters become a space; leading heading marks (repeated too) are dropped while a heading after a line break stays plain text; inline links, images, a link around an image and reference links keep only their text; angle brackets are dropped; only-markup leaves an empty string; non-strings give ''; the scrubber's redaction marker survives."
+    },
+    {
+      "file": "../src/frontend/tests/unit/inAppReportNotice1729.spec.js",
+      "feature": "abilityai/trinity-enterprise#1729",
+      "added": "2026-12-23",
+      "categories": [
+        "frontend",
+        "unit",
+        "security",
+        "infrastructure"
+      ],
+      "description": "Runs scripts/ci/in-app-report-notice.js with a fake GitHub client. An in-app issue with no priority gets status-incubating; one with a priority, one already held and a non-widget issue are left alone, and a non-widget issue is not counted. Two in-app issues in a day tell no one; the third within 24 hours from the same author is assigned to the maintainer, and the issue that brought the count to three is the one assigned even when the list lags; a window already told is not told again; older issues, other authors, pull requests and unlabelled issues do not count, closed ones do; with the maintainer variable unset or not a login, or an assignment GitHub did not apply, the run fails; the issue title and body are never written anywhere."
+    },
+    {
+      "file": "unit/test_ent1729_in_app_report_workflow.py",
+      "feature": "abilityai/trinity-enterprise#1729",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "security",
+        "infrastructure"
+      ],
+      "description": "Static guards on .github/workflows/in-app-report-notice.yml: runs only on issues opened and only for source:in-app issues; the token reads contents and writes issues and no job widens it; every action is pinned to a full commit SHA; no run step and no secret; nothing from the event reaches a script or env, whose only value is the IN_APP_REPORT_NOTIFY variable; the checkout keeps no credentials and fetches only the script; the script step loads the tested module, and the module's code never reads an issue's title or body."
     }
   ]
 }
