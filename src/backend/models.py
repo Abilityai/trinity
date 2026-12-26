@@ -5054,12 +5054,17 @@ class ScheduleResponse(BaseModel):
     email_results_error_at: Optional[str] = None
     # abilityai/trinity-enterprise#1401: whether THIS caller may try to turn
     # result mail on for themselves here: a person at the owner tier, with an
-    # address, on an instance that can deliver (`schedule_result_email.can_start`,
+    # address, on an instance that can deliver (`schedule_result_email.may_start`,
     # the rule the email-me route refuses by). An affordance, never authorization,
     # and not a promise: the send can still be refused, and the route checks
     # everything again. Never an address. Defaults False, like the other
     # `can_*` fields: a response built without it offers nothing.
     can_email_results: bool = False
+    # #4969: emailed, on an instance that cannot deliver right now (the console
+    # provider and no available relay), so no mail goes until a provider is set
+    # up; the setting is kept. Instance-level, the same for every viewer, and
+    # never an address. False when the check could not answer: it claims nothing.
+    email_results_undeliverable: bool = False
     # ent#875: whether THIS caller may mint, rotate, revoke or read the schedule's
     # webhook (its creator, the agent owner, an admin). Computed server-side by
     # both checks the webhook routes enforce — the principal rule (a person, or an
