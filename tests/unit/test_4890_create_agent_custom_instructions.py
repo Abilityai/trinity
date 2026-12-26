@@ -326,7 +326,7 @@ def grants(monkeypatch):
     monkeypatch.setattr(db, "agent_has_capability", lambda agent, cap: cap in held.get(agent, set()))
     monkeypatch.setattr(db, "get_agent_owner", lambda agent: {"owner_username": "owner"})
     monkeypatch.setattr(turn_tier_service, "acting_turn", lambda db_, principal: None)
-    monkeypatch.setattr(turn_tier_service, "running_turn_restricts", lambda db_, agent: False)
+    monkeypatch.setattr(turn_tier_service, "running_turn_restricts", lambda db_, agent, **kw: False)
     monkeypatch.setattr(turn_tier_service, "running_share_people", lambda db_, agent: set())
     audit = importlib.import_module("services.platform_audit_service")
     monkeypatch.setattr(audit.platform_audit_service, "log", AsyncMock(return_value="evt"))
@@ -375,7 +375,7 @@ def test_a_key_in_a_shared_persons_turn_cannot_set_instructions(grants, monkeypa
 
     from services import turn_tier_service
 
-    monkeypatch.setattr(turn_tier_service, "running_turn_restricts", lambda db_, agent: True)
+    monkeypatch.setattr(turn_tier_service, "running_turn_restricts", lambda db_, agent, **kw: True)
     with pytest.raises(HTTPException) as exc:
         asyncio.run(_gate()(_request(), _key(), _config(custom_instructions=TEXT)))
     assert exc.value.status_code == 403
