@@ -982,7 +982,10 @@ fi
 # placeholder withholds that one server with a reason on stdout instead of
 # blanking it. Never fails startup.
 if [ -f "/home/developer/.mcp.json.template" ]; then
-    (cd /app && python3 -m agent_server.mcp_template) || \
+    # #5417: keep this exact invocation — the orphan-sweep allowlist
+    # (_PLATFORM_TREE_PATTERNS) protects it and its children by cmdline;
+    # `exec` leaves no unprotected subshell in between.
+    (cd /app && exec python3 -m agent_server.mcp_template) || \
         echo "Warning: .mcp.json.template rendering failed (continuing startup)"
 fi
 
@@ -1019,7 +1022,10 @@ if [ "$_trinity_platform_default_on" = "1" ] || \
    [ -f "/home/developer/.trinity/plugins.yaml" ] || \
    grep -qE '^plugins:' /home/developer/template.yaml 2>/dev/null; then
     echo "Restoring declared Claude Code plugins..."
-    (cd /app && python3 -m agent_server.plugins_reinstall) || \
+    # #5417: keep this exact invocation — the orphan-sweep allowlist
+    # (_PLATFORM_TREE_PATTERNS) protects it and its children by cmdline;
+    # `exec` leaves no unprotected subshell in between.
+    (cd /app && exec python3 -m agent_server.plugins_reinstall) || \
         echo "Warning: plugin re-install failed (continuing startup)"
 fi
 
