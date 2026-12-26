@@ -23,6 +23,7 @@ Now:
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import io
 import json
@@ -439,6 +440,42 @@ async def test_a_provider_name_the_setting_cannot_take_is_said_so(turn):
     assert "'lm-studio'" in detail
     assert "lower-case letters, digits and '_'" in detail
     assert "the name 'lm-studio'" not in detail
+    # a line left under the old name would keep every turn refused
+    assert "the OPENCODE_PROVIDER_LM-STUDIO_* names" in detail
+
+
+@pytest.mark.asyncio
+async def test_a_second_provider_is_not_sent_round_in_a_circle(turn, monkeypatch):
+    """The setting holds one provider. With one set and lines for another left
+    in `.env`, entering the other would only move the refusal to the first, so
+    the reason also says how to keep the one that is set."""
+    runtime, env_file, calls = turn
+    monkeypatch.setitem(execution_env.INITIAL_ENV, "OPENCODE_PROVIDER_LMSTUDIO_BASE_URL", _OWNER)
+    env_file.write_text('OPENCODE_PROVIDER_VLLM_API_KEY="k"\n')
+    with pytest.raises(HTTPException) as exc:
+        await runtime.execute_headless("hello", model="lmstudio/qwen")
+    detail = str(exc.value.detail)
+    assert calls == []
+    assert "holds one provider" in detail
+    assert "remove the OPENCODE_PROVIDER_VLLM_* lines" in detail
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["BASE_URL", "API_KEY"])
+@pytest.mark.parametrize("provider_id", ["anthropic", "openai", "opencode", "managed"])
+async def test_a_name_the_setting_refuses_is_not_offered(turn, provider_id, field):
+    """Trinity sets these up itself and the setting refuses them, so the reason
+    must not tell the owner to enter one."""
+    runtime, env_file, calls = turn
+    env_file.write_text(f'OPENCODE_PROVIDER_{provider_id.upper()}_{field}="x"\n')
+    with pytest.raises(HTTPException) as exc:
+        await runtime.execute_headless("hello", model=f"{provider_id}/m")
+    detail = str(exc.value.detail)
+    assert calls == []
+    assert f"the name {provider_id!r}" not in detail
+    assert f"does not take {provider_id!r}" in detail
+    assert f"Remove the OPENCODE_PROVIDER_{provider_id.upper()}_* lines" in detail
+    assert _SETTING in detail
 
 
 def test_an_ollama_turn_with_no_address_names_both_settings(tmp_path):
@@ -453,3 +490,11 @@ def test_the_name_rule_in_the_reason_is_the_settings_own():
     """The agent image cannot import the backend; the pattern is copied."""
     backend = (_REPO / "src" / "backend" / "services" / "agent_opencode_provider_service.py").read_text()
     assert f're.compile(r"{opencode_provider.OWNER_PROVIDER_ID_RE.pattern}")' in backend
+
+
+def test_the_refused_names_in_the_reason_are_the_settings_own():
+    """Copied for the same reason; compared as the value the backend assigns."""
+    source = (_REPO / "src" / "backend" / "services" / "agent_opencode_provider_service.py").read_text()
+    [value] = [node.value for node in ast.parse(source).body if isinstance(node, ast.Assign)
+               and getattr(node.targets[0], "id", None) == "RESERVED_PROVIDER_IDS"]
+    assert opencode_provider.OWNER_PROVIDER_RESERVED_IDS == ast.literal_eval(value.args[0])
