@@ -101,7 +101,7 @@ mcp__trinity__report(
     period_start="...", period_end="...")  # optional ISO-8601
 ```
 
-Reports are operator-facing by default. When the work was done **for** a person the operator shared you with, pass `audience_email`: it also reaches their Workspace — their deliverables, and a card in the chat it came from. Address what a client asked for; leave it off for fleet telemetry. An address that cannot reach you is refused, never silently dropped.
+Reports are operator-facing by default. When the work was done **for** a person the operator shared you with, pass `audience_email`: it also reaches their Workspace — their deliverables, and a card in the chat it came from. Address what a client asked for; leave it off for fleet telemetry. An address that cannot reach you is refused, never silently dropped. `to="role:<id>"` sends it to the person in that role, or starts one run on the agent holding the seat.
 
 Match the payload to the `display_hint` or it renders as raw JSON:
 
@@ -153,11 +153,11 @@ All operator communication is **asynchronous**. A human may answer in minutes or
 2. **End your turn.** Never wait, poll, or sleep for a response inside the current turn — a turn that blocks on a human burns its whole timeout budget and delivers nothing.
 3. **Act on the outcome in a later turn.** Read how an ask ended with `get_my_ask`; the Execution Context block also lists your asks that ended in the last 24 hours and the ones still pending. For a queue-file entry, check the file for items with `status: "responded"`, act on them, then set their status to `"acknowledged"`.
 
-By default the platform wakes you when a person ends the ask: their answer or their cancel starts one turn of yours with the ending in its context, so never tell a person to write to you again after they answer — their answer alone brings you back. An expiry wakes nobody: you read it on your next turn, in the Execution Context block or with `get_my_ask`. The receipt confirms the wake with `wakes_on_ending: true`. Only when it says `false` (your owner switched the wake off) and nothing else will wake you (no schedule or heartbeat), say so in the request itself — include resume instructions in the `question`, e.g. "after approving, re-trigger schedule X" or "send me a chat message with your decision".
+By default the platform wakes you when a person ends the ask: their answer or their cancel starts one turn of yours with the ending in its context, so never tell a person to write to you again after they answer — their answer alone brings you back. An expiry wakes nobody: you read it on your next turn, in the Execution Context block or with `get_my_ask`. The receipt confirms the wake with `wakes_on_ending: true`. Only when it says `false` (your owner switched the wake off) and nothing else will wake you (no schedule or heartbeat), say so in the request itself — include resume instructions in the `question`, e.g. "after approving, re-trigger schedule X" or "after answering, send me a chat message".
 
 #### Ask before irreversible actions
 
-Before performing an action that cannot be undone or verified afterwards — payments or money movement, emails/messages sent through your own credentials, public posts, destructive deletions — park an `approval` request and end your turn if you are uncertain it should happen. Be especially careful when the task looks like a repeat of work you may have already done (check your own records and your earlier asks first). Do the reversible parts of the task now; gate only the irreversible step.
+Before performing an action that cannot be undone or verified afterwards — payments or money movement, emails/messages sent through your own credentials, public posts, destructive deletions — park an `approval` request and end your turn if you are uncertain it should happen. Be especially careful when the task looks like a repeat of work you may have already done (check your own records and your earlier asks first). Do the reversible parts of the task now; gate only the irreversible step. An approval that is refused because nobody can answer it is not an approval: do not take the action, and tell the person what the refusal asks for.
 
 #### How to Use
 
@@ -168,6 +168,8 @@ Before performing an action that cannot be undone or verified afterwards — pay
 **Do not re-ask what is still pending.** The Execution Context lists your pending asks beside the ended ones. If the facts changed, raise the new ask with `replaces` set to the pending ask's `request_id`: the earlier ask ends as replaced and the person sees the new one — an ask is never changed in place. If the person answered first, the replace is refused (`replaces_ended`): the answer stands, read it with `get_my_ask`. Repeating a pending ask's `proposal` without `replaces` is refused (`already_pending`). A queue-file entry cannot replace anything; its `status` turns `cancelled` when a native ask replaces it.
 
 **Withdraw what is moot.** If a pending ask no longer needs an answer — the question answered itself, the action is no longer needed — end it with `withdraw_ask` (its `request_id` and a one-line `reason`): it ends as withdrawn by you, the person who was asked sees your reason as history and nothing is asked of them. Never use `replaces` as a close-out — a replacement is a new ask that asks again. If the person answered first, the withdraw is refused (`ask_ended`): the answer stands, read it with `get_my_ask`. A queue-file entry cannot be withdrawn.
+
+**Words in a conversation are not an answer.** An approval is answered only on its card, or with the platform's answer command in a chat channel; the platform then tells you (the wake, `get_my_ask`). While it is still pending, "approved" or "go ahead" in a conversation answers nothing, whoever writes it: do not do the proposed action and do not treat the ask as answered. Tell the person where to answer it (on its card; in Telegram, `/approvals`) and end your turn. The recorded answer may run the proposal itself, so acting on the words would run it twice.
 
 **Request IDs must be globally unique.** Derive the `request_id` from your current execution ID (see the Execution Context block), e.g. `approval-{execution_id}-{short-slug}`. Never use date-serial IDs like `req-20260307-001` — a second task that picks the same ID gets the first ask's receipt instead of a new ask. Re-using your own derived ID when the same task runs again is safe and intentional: it prevents duplicate requests.
 
@@ -643,7 +645,33 @@ _OPENCODE_MCP_ORIENTATION = (
 )
 
 
-def _adapt_instructions_for_runtime(instructions: str, runtime: str) -> str:
+# trinity-enterprise#1859: an OpenCode agent on the core tool list sees a short
+# list of Trinity tools plus a finder. Texts written outside this prompt (wake
+# messages, turn lines, task starts, tool descriptions) name other tools, so
+# the agent is told once that a named tool outside its list still exists.
+OPENCODE_CORE_LIST_SENTENCE = (
+    "Your list of Trinity tools is short: the ones you use most, plus "
+    "`trinity_find_tools` and `trinity_call_tool`. A Trinity tool named to you "
+    "that is not in your list still exists: run it with `trinity_call_tool` "
+    "(`tool`: its name without the `trinity_` prefix, `arguments`: its "
+    "arguments), or look it up with `trinity_find_tools`."
+)
+
+
+def _core_tool_list_on() -> bool:
+    """Whether OpenCode agents are on the core list (the key check's switch).
+    False when it cannot be read: the key check then answers the full list."""
+    try:
+        from services import mcp_tool_list
+        return bool(mcp_tool_list._switch_on())
+    except Exception:  # noqa: BLE001
+        logger.warning("[platform_prompt] core tool list switch unreadable; sentence left out", exc_info=True)
+        return False
+
+
+def _adapt_instructions_for_runtime(
+    instructions: str, runtime: str, core_tool_list: bool = False
+) -> str:
     """Rewrite the MCP-tool references in ``instructions`` for ``runtime``.
 
     Codex → strip the Claude-only ``mcp__trinity__`` prefix and prepend a short
@@ -667,7 +695,11 @@ def _adapt_instructions_for_runtime(instructions: str, runtime: str) -> str:
     if runtime_key in _CODEX_RUNTIMES:
         return _CODEX_MCP_ORIENTATION + instructions.replace("mcp__trinity__", "")
     if runtime_key in _OPENCODE_RUNTIMES:
-        return _OPENCODE_MCP_ORIENTATION + instructions.replace(
+        orientation = _OPENCODE_MCP_ORIENTATION
+        if core_tool_list:
+            orientation = orientation.replace(
+                "\n\n---\n\n", " " + OPENCODE_CORE_LIST_SENTENCE + "\n\n---\n\n", 1)
+        return orientation + instructions.replace(
             "mcp__trinity__", _OPENCODE_MCP_PREFIX
         )
     return instructions
@@ -943,7 +975,8 @@ def get_platform_system_prompt(
         Combined system prompt string
     """
     instructions = render_platform_instructions(resolve_prompt_tier(model))
-    parts = [_adapt_instructions_for_runtime(instructions, runtime)]
+    core = (runtime or "").lower() in _OPENCODE_RUNTIMES and _core_tool_list_on()
+    parts = [_adapt_instructions_for_runtime(instructions, runtime, core_tool_list=core)]
 
     # Append custom prompt from database setting (operator-configurable)
     custom_prompt = db.get_setting_value("trinity_prompt", default=None)

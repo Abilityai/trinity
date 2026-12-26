@@ -111,11 +111,10 @@ New request body fields:
   "agent_name": "my-agent",
   "activity_type": "self_task",
   "activity_state": "started",
-  "action": "Background task: Research competitor...",
+  "action": "Background task",
   "details": {
     "execution_id": "exec-123",
-    "chat_session_id": "session-abc",
-    "inject_result": true
+    "triggered_by": "self_task"
   }
 }
 ```
@@ -129,13 +128,12 @@ New request body fields:
   "activity_state": "completed",
   "details": {
     "execution_id": "exec-123",
-    "cost_usd": 0.05,
-    "execution_time_ms": 45000,
-    "response_preview": "Found 3 competitors...",
-    "result_injected": true
+    "triggered_by": "self_task"
   }
 }
 ```
+
+The event is a trigger (trinity-enterprise#1856): identifiers, a label made from the type and the state, and at most five `details` keys (`execution_id`, `related_execution_id`, `source_agent`, `target_agent`, `triggered_by`). The start and the end event both carry the activity row's `related_execution_id` and `triggered_by`. A run a public link started carries no execution id: an open link's own routes answer for the link plus that id. The prompt, the answer, the error, the cost and the context size stay on the activity row; read them over HTTP by `details.execution_id`.
 
 ## Security
 

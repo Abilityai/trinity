@@ -1,0 +1,109 @@
+name: opencode-real-binary
+
+# abilityai/trinity-enterprise#1387: run the OpenCode tests that need the real
+# binary. In the unit suite they are skipped, because the runner has no
+# `opencode` on PATH. Here the job installs the version the base image pins
+# (ARG OPENCODE_VERSION in docker/base-image/Dockerfile) the way the Dockerfile
+# does, and fails when any of those tests is skipped, so a missing binary can
+# never pass as green. The container-start check's turn runs here too, on an
+# agent with its own provider and on one on a managed model source, with the
+# image's provider seed in place as in an agent container.
+
+on:
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - 'docker/base-image/**'
+      - 'tests/unit/test_lilu257_opencode_runtime.py'
+      - 'tests/unit/test_ent1387_opencode_real_binary.py'
+      - 'tests/unit/test_ent1387_opencode_start_check.py'
+      - 'tests/unit/test_ent1389_opencode_plugins.py'
+      - '.github/workflows/opencode-real-binary.yml'
+  push:
+    branches: [dev, main]
+    paths:
+      - 'docker/base-image/**'
+      - 'tests/unit/test_lilu257_opencode_runtime.py'
+      - 'tests/unit/test_ent1387_opencode_real_binary.py'
+      - 'tests/unit/test_ent1387_opencode_start_check.py'
+      - 'tests/unit/test_ent1389_opencode_plugins.py'
+      - '.github/workflows/opencode-real-binary.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: opencode-real-binary-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  real-binary:
+    name: pytest (real opencode binary)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: tests/requirements-test.txt
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      - name: Install the pinned opencode binary
+        # Same two packages as the Dockerfile: the wrapper and the glibc x64
+        # platform package. npm alone would pick the musl one and install no
+        # binary, so the version check below is what proves it is there.
+        run: |
+          version="$(sed -n 's/^ARG OPENCODE_VERSION=//p' docker/base-image/Dockerfile)"
+          test -n "$version" || { echo "::error::ARG OPENCODE_VERSION not found in docker/base-image/Dockerfile"; exit 1; }
+          npm install -g --no-ignore-scripts "opencode-ai@${version}" "opencode-linux-x64@${version}"
+          bin="$(npm root -g)/opencode-linux-x64/bin/opencode"
+          installed="$("$bin" --version | tail -n1)"
+          echo "opencode --version: ${installed}"
+          [ "$installed" = "$version" ] || { echo "::error::opencode reports '${installed}', expected ${version}"; exit 1; }
+          echo "OPENCODE_BIN=$bin" >> "$GITHUB_ENV"
+
+      - name: Install the image's OpenCode provider seed
+        # At the path the image uses, from the same lockfile: without it every
+        # turn installs OpenCode's plugin from the registry.
+        run: |
+          sudo mkdir -p /opt/trinity/opencode
+          sudo chown "$USER" /opt/trinity/opencode
+          cp docker/base-image/opencode-providers/package.json docker/base-image/opencode-providers/package-lock.json /opt/trinity/opencode/
+          npm ci --prefix /opt/trinity/opencode --omit=dev --no-audit --no-fund --ignore-scripts
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r tests/requirements-test.txt
+
+      - name: Run the real-binary tests
+        env:
+          TRINITY_REQUIRE_OPENCODE_BIN: '1'
+        run: |
+          python -m pytest tests/unit/test_lilu257_opencode_runtime.py tests/unit/test_ent1387_opencode_real_binary.py \
+            tests/unit/test_ent1387_opencode_start_check.py::test_ent1387_opencode_start_check_real_binary \
+            tests/unit/test_ent1389_opencode_plugins.py \
+            -k "real_binary or ent1387" \
+            -rs --timeout=300 --junitxml=junit-opencode.xml
+
+      - name: Fail if any real-binary test was skipped or none ran
+        if: always()
+        run: |
+          python - <<'EOF'
+          import sys, xml.etree.ElementTree as ET
+          suite = ET.parse("junit-opencode.xml").getroot()
+          suite = suite if suite.tag == "testsuite" else suite.find("testsuite")
+          tests, skipped = int(suite.get("tests", 0)), int(suite.get("skipped", 0))
+          print(f"real-binary tests: {tests} ran, {skipped} skipped")
+          if tests == 0 or skipped:
+              sys.exit("::error::the real-binary tests must all run; a skip means the binary was not found")
+          EOF

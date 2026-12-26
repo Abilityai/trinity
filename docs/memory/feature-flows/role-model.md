@@ -145,7 +145,7 @@ For sites where the agent name is *derived from a resolved resource* or the gate
 | `assert_admin` | `_reject_connector_principal` + `role != "admin"` | inline admin + 4 router-local `require_admin` dupes |
 | `assert_agent_access` | `_enforce_connector_scope` + `can_user_access_agent` | inline `can_user_access_agent` → 403 |
 | `assert_agent_owner` | `_enforce_connector_scope(owner_op=True)` + `can_user_share_agent` (owner-or-admin; **NOT** delete-auth — no `is_system` guard) | inline `can_user_share_agent` → 403 |
-| `assert_owns_or_admin` | `id != owner AND role != "admin"` | strict-self-or-admin session gates (voice/chat) |
+| `assert_owns_or_admin` | `id != owner AND not is_fleet_admin` (the admin role on anything but an agent's key, trinity-enterprise#1844) | strict-self-or-admin session gates (voice/chat) |
 | `assert_owns` | `id != owner` (**no admin**) | strict-self session gate. No router calls it since trinity-enterprise#1436: the public-link session detail answers a compound 404 instead |
 
 Rule of thumb: agent name *in the path* → the uniform-404 path-dependency; *derived / composite* → the imperative helper (403). Guarded by `tests/unit/test_1310_auth_wiring.py`; behavioral proof in `tests/unit/test_1310_auth_consolidation.py`.

@@ -446,6 +446,8 @@ def _model_surface(runtime: str) -> dict:
             "validate": lambda m: None if (m and not m.startswith("-"))
             else f"Invalid Codex model: {m!r}. Expected an OpenAI model id.",
         }
+    if runtime == "opencode" and execution_env.model_source_managed():
+        return _managed_opencode_surface()
     if runtime == "opencode":
         return {
             "available_models": _opencode_available_models(),
@@ -458,12 +460,40 @@ def _model_surface(runtime: str) -> dict:
         }
     return {
         "available_models": _CLAUDE_ALIASES,
-        "note": "Claude model aliases (Anthropic API): each resolves to the current generation of its family — today sonnet (Sonnet 5.5), opus (Opus 5.5), haiku (Haiku 5.5), fable (Fable 5.2). Add [1m] suffix for the 1M extended-context beta (e.g. sonnet[1m]).",
+        "note": "Claude model aliases (Anthropic API): each resolves to the current generation of its family — today sonnet (Sonnet 5.6), opus (Opus 5.6), haiku (Haiku 5.5), fable (Fable 5.2). Add [1m] suffix for the 1M extended-context beta (e.g. sonnet[1m]).",
         "validate": lambda m: None if (
             m in ["sonnet", "opus", "haiku", "fable",
                   "sonnet[1m]", "opus[1m]", "haiku[1m]", "fable[1m]"]
             or m.startswith("claude-")
         ) else f"Invalid Claude model: {m}. Use aliases (sonnet, opus, haiku, fable) or full model names.",
+    }
+
+
+def _managed_opencode_surface() -> dict:
+    """The levels of a managed model source (trinity-enterprise#1350)."""
+    from ..services.opencode_provider import OpenCodeProviderConfigError
+    from ..services.opencode_runtime import (
+        OpenCodeModelShapeError,
+        current_managed_source,
+        managed_turn_model,
+    )
+
+    def refused(model: str):
+        try:
+            managed_turn_model(current_managed_source(), model)
+        except (OpenCodeModelShapeError, OpenCodeProviderConfigError) as exc:
+            return str(exc)
+        return None
+
+    try:
+        levels = list(current_managed_source().models)
+    except OpenCodeProviderConfigError as exc:
+        logger.warning("[OpenCode] available_models: %s", exc)
+        levels = []
+    return {
+        "available_models": levels,
+        "note": "This agent runs on a managed model source. Listed: the levels it offers.",
+        "validate": refused,
     }
 
 

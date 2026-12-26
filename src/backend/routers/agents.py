@@ -47,6 +47,7 @@ from services.docker_service import (
 from services.docker_utils import (
     container_stop, container_remove,
 )
+from services import agent_runtime_record
 from services import heartbeat_service
 from services import wake_policy
 from services import idempotency_service
@@ -861,6 +862,10 @@ async def delete_agent_endpoint(agent_name: str, request: Request, current_user:
         # tears down all the child rows and on-disk artifacts in one shot.
 
         if container:
+            # #5118: the container is about to go, and it may be the only place
+            # that says which runtime this agent runs on.
+            await asyncio.to_thread(
+                agent_runtime_record.record_from_container, agent_name, container, db_ops=db)
             try:
                 await container_stop(container)
                 await container_remove(container)
@@ -1007,7 +1012,7 @@ async def start_agent_endpoint(agent_name: AuthorizedAgentByName, request: Reque
             await filtered_manager.broadcast_filtered(event)
 
         return {
-            "message": f"Agent {agent_name} started",
+            "message": result.get("message") or f"Agent {agent_name} started",
             "credentials_injection": credentials_status,
             "credentials_result": credentials_result,
             # #2991: skill delivery, mirroring the credentials pair. Dropping it
@@ -1027,6 +1032,9 @@ async def start_agent_endpoint(agent_name: AuthorizedAgentByName, request: Reque
             # whitelist, NOT start_agent_internal's return value, so a field
             # added there does not reach the API unless it is also added here.
             "recreate_deferred": result.get("recreate_deferred"),
+            # #5118: True when this start rebuilt a lost container and nothing
+            # said which runtime it had; `message` says so in words.
+            "runtime_assumed": result.get("runtime_assumed") is True,
         }
     except HTTPException:
         raise
@@ -1918,7 +1926,8 @@ async def agent_execution_turn_tier(agent_name: str, execution_id: str, request:
     res = db.validate_mcp_api_key(auth_header[7:], track_usage=False)
     if not heartbeat_service.authorize_heartbeat(res, agent_name):
         raise HTTPException(status_code=403, detail="Turn tier requires the agent's own MCP key")
-    answer = turn_tier_service.turn_tier_answer(db, agent_name, execution_id)
+    # Every Claude turn asks once (abilityai/trinity-enterprise#1916): off the loop.
+    answer = await asyncio.to_thread(turn_tier_service.turn_tier_answer, db, agent_name, execution_id)
     if answer is None:
         raise HTTPException(status_code=404, detail="Execution not found")
     return answer

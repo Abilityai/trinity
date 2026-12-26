@@ -12,6 +12,12 @@ and at agent-server startup (the in-memory id is gone after a restart, so a
 leftover marker would only pin a JSONL nothing will ever resume).
 
 The file holds ``{"session_id": <uuid>, "model": <str|null>}`` and nothing else.
+
+Gemini CLI and Codex publish their own conversation the same way
+(trinity-enterprise#1845), with one difference: "no conversation" is written
+down, as ``"session_id": null``. An image from before this published nothing on
+these runtimes, so for them the sweep reads a MISSING marker as "unknown" and
+removes nothing. Hence a write that fails removes the old marker too.
 """
 
 import json
@@ -20,6 +26,8 @@ import os
 import tempfile
 from pathlib import Path
 from typing import Optional
+
+from ..runtime_names import CODEX_RUNTIMES, GEMINI_RUNTIMES, normalize_runtime
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +40,8 @@ DEFAULT_MARKER_PATH = "/home/developer/.trinity/chat-session.json"
 # path, so a divergent path here would silently drop the chat JSONL from the
 # keep set.
 _ENV_OVERRIDE = "TRINITY_CHAT_SESSION_FILE"
+
+_STATES_NONE = GEMINI_RUNTIMES | CODEX_RUNTIMES
 
 
 def marker_path() -> Path:
@@ -56,7 +66,15 @@ def write(session_id: Optional[str], model: Optional[str]) -> bool:
         logger.warning(
             "event=chat_session_marker_write_failed reason=invalid_session_id"
         )
+        _forget_after_failed_write()
         return False
+    if _store(session_id, model):
+        return True
+    _forget_after_failed_write()
+    return False
+
+
+def _store(session_id: Optional[str], model: Optional[str]) -> bool:
     path = marker_path()
     tmp_name: Optional[str] = None
     try:
@@ -83,8 +101,21 @@ def write(session_id: Optional[str], model: Optional[str]) -> bool:
                 pass
 
 
+def _forget_after_failed_write() -> None:
+    """Gemini CLI and Codex: an old id left standing would tell the sweep that
+    the conversation running now is nobody's."""
+    if normalize_runtime() in _STATES_NONE:
+        _unlink()
+
+
 def clear() -> None:
-    """Remove the marker. Never raises."""
+    """The agent has no conversation of its own. Never raises."""
+    if normalize_runtime() in _STATES_NONE and _store(None, None):
+        return
+    _unlink()
+
+
+def _unlink() -> None:
     try:
         marker_path().unlink(missing_ok=True)
     except OSError as exc:

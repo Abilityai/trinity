@@ -251,7 +251,7 @@ def test_every_name_in_a_program_s_own_namespace_is_reserved(name, runtime):
 #: image fails `test_the_inventory_is_read_from_the_versions_the_image_pins`
 #: until the inventory is read again from the new version.
 _INVENTORY_VERSIONS = {
-    "claude-code": "2.1.322", "gemini-cli": "0.62.0", "codex": "0.147.0", "opencode": "1.18.32",
+    "claude-code": "2.1.355", "gemini-cli": "0.62.0", "codex": "0.147.0", "opencode": "1.18.32",
 }
 
 #: Secret-shaped names the programs the image installs read to choose their
@@ -418,6 +418,7 @@ _IMAGE = _REPO / "docker" / "base-image"
 _IMAGE_NAMES_THAT_ARE_NOT_ITS_OWN_CREDENTIAL = {
     "API_KEY": "a field of the OpenCode provider grammar, read as OPENCODE_PROVIDER_<ID>_API_KEY",
     "ENV_OPENROUTER_API_KEY": "a Python constant whose value is the name OPENROUTER_API_KEY",
+    "ENV_SOURCE_API_KEY": "a Python constant whose value is the reserved name TRINITY_MODEL_SOURCE_API_KEY",
     "MODEL_SOURCE_TOKEN_KEY": "a Python constant whose value is the name ANTHROPIC_AUTH_TOKEN",
     "CONFIG_KEY": "a Python constant naming a JSON key",
     "RUN_KEY": "a Python constant naming the `runs` key of template.yaml",

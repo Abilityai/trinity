@@ -92,6 +92,7 @@ import stat
 import sys
 import threading
 import time
+import unicodedata
 
 sys.path.insert(0, "/opt/trinity/hooks")
 from lib import allow, deny, log_event, read_stdin_json, run_hook  # noqa: E402
@@ -329,6 +330,13 @@ def resolve(raw: str) -> str:
     return os.path.realpath(expanded)
 
 
+PATH_MAX = 4096
+# What the CLI trims from a path. It also composes it (NFC).
+CLI_TRIM = (
+    "\t\n\x0b\x0c\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009"
+    "\u200a\u2028\u2029\u202f\u205f\u3000\ufeff")
+
+
 def spellings(raw: str, cwd=None) -> list:
     """Every path `raw` may come to mean, resolved.
 
@@ -338,7 +346,10 @@ def spellings(raw: str, cwd=None) -> list:
     reading refuses the call, so the guard never depends on which of them the
     CLI hands a hook."""
     found = []
-    for form in dict.fromkeys((raw, raw.strip())):
+    trimmed = raw.strip(CLI_TRIM)
+    if len(trimmed) <= PATH_MAX:          # a longer path names no file, and is slow to compose
+        trimmed = unicodedata.normalize("NFC", trimmed)
+    for form in dict.fromkeys((raw, raw.strip(), trimmed)):
         if not form:
             continue
         readings = [resolve(form)]
@@ -407,27 +418,27 @@ def _tree_holds_owner_only(policy, root: str) -> bool:
     return False
 
 
-def search_refusal(policy, tool: str, tool_input: dict):
+def search_refusal(policy, tool: str, tool_input: dict, cwd=None):
     """(verb, path, code) when a Grep/Glob would reach owner-tier files for a
     shared person, else None (PR #3778 review: judging the `path` argument
     alone let a search with no path, which runs in the home, or one rooted at
     the home read every transcript and `.env`; Grep includes dotfiles).
 
+    The root is judged in every reading `spellings` gives it, as a path is.
     Refused, unless the turn is the owner's: no path; a root that is the home,
     above it, or above any fixed owner-only location; a glob filter that can
     leave the root; a root whose tree holds an owner-only file."""
     raw = tool_input.get("path") or ""
-    if not raw:
+    if not raw.strip(CLI_TRIM):
         return ("search", HOME, SEARCH_OWNER_TIER)
-    root = resolve(raw)
-    if any(root == a or a.startswith(root.rstrip("/") + "/") for a in _owner_only_anchors(policy)):
-        return ("search", root, SEARCH_OWNER_TIER)
     # Glob's `pattern` and Grep's `glob` name files (Grep's `pattern` is the text).
     name_filter = tool_input.get("pattern" if tool == "Glob" else "glob")
-    if isinstance(name_filter, str) and _escapes_root(name_filter):
-        return ("search", root, SEARCH_OWNER_TIER)
-    if os.path.isdir(root) and _tree_holds_owner_only(policy, root):
-        return ("search", root, SEARCH_OWNER_TIER)
+    escapes = isinstance(name_filter, str) and _escapes_root(name_filter)
+    anchors = _owner_only_anchors(policy)
+    for root in spellings(raw, cwd):
+        if (escapes or any(root == a or a.startswith(root.rstrip("/") + "/") for a in anchors)
+                or os.path.isdir(root) and _tree_holds_owner_only(policy, root)):
+            return ("search", root, SEARCH_OWNER_TIER)
     return None
 
 
@@ -1058,7 +1069,7 @@ def main() -> None:
     refused = within_deadline(decide, held_whole)
     runs, run_cause, acl, scripts = local["runs"], local["run_cause"], local["acl"], local["scripts"]
     if tool in SEARCH_TOOLS and not refused:
-        searched = search_refusal(policy, tool, tool_input)
+        searched = search_refusal(policy, tool, tool_input, data.get("cwd"))
         if searched:
             refused.append(searched)
     if not refused:

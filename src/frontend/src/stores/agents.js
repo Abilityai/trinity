@@ -4,6 +4,7 @@ import { useAuthStore } from './auth'
 import { agentDisplayName } from '../utils/agentName'
 import { dedupe } from '../utils/inflight'
 import api from '../api'
+import { track } from '../utils/productAnalytics'
 
 // ent#260 composition contract: with the Agents page retired, the Dashboard's
 // List panel (AgentListPanel.vue) runs on networkStore as its data spine and
@@ -222,6 +223,8 @@ export const useAgentsStore = defineStore('agents', {
         })
         // Don't push here - WebSocket 'agent_created' event handles adding to list
         // This prevents duplicate entries from race conditions
+        // trinity-enterprise#1872: counted on success; the list has not been told yet, hence + 1.
+        track('agent_created', { source: config?.template ? 'template' : 'blank', agent_count: this.agents.length + 1 })
         return response.data
       } catch (error) {
         this.error = error.response?.data?.detail || error.message
@@ -256,7 +259,13 @@ export const useAgentsStore = defineStore('agents', {
         })
         const agent = this.agents.find(a => a.name === name)
         if (agent) agent.status = 'running'
-        return { success: true, message: response.data?.message || `Agent ${name} started` }
+        if (agent) agent.runtime_assumed = response.data?.runtime_assumed === true
+        // #5118: `runtime_assumed` says the start had to guess the runtime.
+        return {
+          success: true,
+          message: response.data?.message || `Agent ${name} started`,
+          runtime_assumed: response.data?.runtime_assumed === true,
+        }
       } catch (error) {
         const message = error.response?.data?.detail || error.message || 'Failed to start agent'
         console.error('Start agent error:', message)

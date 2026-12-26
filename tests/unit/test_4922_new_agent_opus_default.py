@@ -35,7 +35,7 @@ pytestmark = pytest.mark.unit
 
 OPUS = "claude-opus-5-5"
 PLATFORM = ss.PLATFORM_DEFAULT_MODEL_VALUE
-CURRENT_CLI = "2.1.322"
+CURRENT_CLI = "2.1.355"
 
 
 @pytest.fixture()

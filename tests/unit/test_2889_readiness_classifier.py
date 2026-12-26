@@ -640,3 +640,12 @@ def test_every_require_agent_answer_test_is_marked_requires_model():
 
 def test_requires_model_marker_is_registered():
     assert '"requires_model:' in (REPO / "pyproject.toml").read_text()
+
+
+@pytest.mark.parametrize("code", ["agent_not_running", "agent_starting"])
+def test_an_agent_that_is_not_up_by_name_is_still_a_race(code):
+    """abilityai/trinity-enterprise#1753 names what the body alone used to say."""
+    from services import agent_run_state
+    assert code in (agent_run_state.NOT_RUNNING_CODE, agent_run_state.STARTING_CODE)
+    verdict = R.classify_unavailable(_resp(body=_detail("Agent is not running"), headers={"X-Trinity-Error-Code": code}))
+    assert (verdict.readiness, verdict.code) == (True, code)

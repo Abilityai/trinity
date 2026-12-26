@@ -28,17 +28,18 @@ from services.docker_utils import (
     agent_volume_labels
 )
 from services.agent_service.helpers import validate_base_image
+from services.agent_service import folder_volumes  # #1669
 from services.agent_runtime_state import clear_agent_breakers
 from services.agent_ssh_binding import agent_ssh_port_binding, raise_for_ssh_bind_failure
 from services.settings_service import apply_opencode_provider_env, get_anthropic_api_key, get_github_pat, get_agent_full_capabilities, get_agent_default_resources
 from services import agent_run_state  # #4891
+from services import agent_runtime_record  # #5118
 from services import model_source_provider  # trinity-enterprise#1597
 from services import skill_packaging
 from services.skill_service import skill_service
-from .helpers import check_shared_folder_mounts_match, consumed_shared_folders, check_api_key_env_matches, check_github_pat_env_matches, check_resource_limits_match, check_full_capabilities_match, check_guardrails_env_matches, check_agent_auth_token_env_matches, check_agent_name_env_matches, check_pull_mode_env_matches, check_agent_mcp_key_matches, check_base_image_matches, is_claude_runtime, is_system_agent_name
+from .helpers import check_shared_folder_mounts_match, consumed_shared_folders, check_api_key_env_matches, check_github_pat_env_matches, check_resource_limits_match, check_full_capabilities_match, check_guardrails_env_matches, check_agent_auth_token_env_matches, check_agent_name_env_matches, check_opencode_provider_env_matches, check_pull_mode_env_matches, check_agent_mcp_key_matches, check_base_image_matches, is_claude_runtime, is_system_agent_name
 from services.agent_auth import derive_agent_token
 from utils.helpers import utc_now_iso
-from utils.template_runtime import template_runtime
 from .file_sharing import check_public_folder_mount_matches
 from .read_only import inject_read_only_hooks, remove_read_only_hooks
 
@@ -432,6 +433,7 @@ async def start_agent_internal(
         HTTPException: If agent not found or start fails
     """
     container = get_agent_container(agent_name)
+    runtime_assumed = False
     if not container and only_if_running:
         raise AgentNotRunning(agent_name)
     if not container:
@@ -446,6 +448,9 @@ async def start_agent_internal(
         if not allow_key_mint:
             _refuse_key_mint("container_missing")
         container = await recreate_missing_container(agent_name)
+        # #5118: read now, off the container this call rebuilt: a later start of
+        # the same container has nothing new to say.
+        runtime_assumed = agent_runtime_record.was_assumed(container)
 
     # Check if container needs recreation for shared folders, API key, resource limits, or capabilities
     await container_reload(container)
@@ -489,6 +494,20 @@ async def start_agent_internal(
     # execution of an agent that has been running under its old name for weeks.
     if not needs_recreation and not was_already_running:
         needs_recreation = not check_agent_name_env_matches(container, agent_name)
+
+    # trinity-enterprise#1388: an OpenCode agent's platform key and default
+    # provider address follow the settings on a COLD start. They are saved for
+    # the whole fleet, so, as with the base image below, a start of a running
+    # agent never recreates it for them. Ephemeral agents are left out for the
+    # same reason as there: they have no volume, so a recreate would destroy
+    # their workspace.
+    if not needs_recreation and not was_already_running:
+        if not check_opencode_provider_env_matches(container):
+            try:
+                _eph_provider = await asyncio.to_thread(db.get_agent_ephemeral_info, agent_name)
+            except Exception:
+                _eph_provider = None
+            needs_recreation = not (isinstance(_eph_provider, dict) and _eph_provider.get("is_ephemeral"))
 
     # #1809: a rebuilt base image is picked up on COLD start only. Evaluated
     # lazily — the Docker round-trip runs only when no other predicate already
@@ -587,6 +606,17 @@ async def start_agent_internal(
             from services import agent_mcp_key_service
             rebaked = await agent_mcp_key_service.rebake_system_agent_key(container)
         elif not mcp_key_match:
+            # abilityai/trinity-enterprise#1893: the recreate below refuses when
+            # the model source is not loaded here; ask first, so a refused
+            # recreate leaves no freshly minted key behind.
+            _env = _container_env_dict(container)
+            # Off the loop: the check reads the subscription row (#4674).
+            await asyncio.to_thread(
+                require_model_source_loaded,
+                agent_name, _env,
+                _env.get('AGENT_RUNTIME')
+                or ((container.attrs.get("Config") or {}).get("Labels") or {}).get('trinity.agent-runtime')
+                or 'claude-code')
             from services import agent_mcp_key_service
             mcp_env_overrides = await agent_mcp_key_service.heal_agent_mcp_key_env(agent_name)
 
@@ -695,11 +725,11 @@ async def start_agent_internal(
         if db.get_git_auto_sync_enabled(agent_name):
             from services import git_service
             # abilityai/trinity-enterprise#1373: the one exception to "start =
-            # prevent only" — also untrack committed uploaded documents (two
-            # patterns, nothing else), or a never-Pushed auto-sync agent keeps
-            # re-committing them. Creation does not pass this.
+            # prevent only" — also untrack committed uploaded documents and
+            # stored conversations (#1845), nothing else, or a never-Pushed
+            # auto-sync agent keeps re-committing them. Creation does not pass this.
             git_service.spawn_gitignore_merge_after_clone(
-                agent_name, untrack_dropped_documents=True
+                agent_name, untrack_personal_files=True
             )
     except Exception as e:
         logger.warning(
@@ -783,8 +813,17 @@ async def start_agent_internal(
             e,
         )
 
+    message = f"Agent {agent_name} started"
+    if runtime_assumed:
+        notice = agent_runtime_record.assumed_notice(agent_name)
+        message = f"{message}. {notice}"
+        # Logged here, not by a caller: a start nobody waits on (the automatic
+        # subscription switch, a fleet restart, the system agent) says it too.
+        logger.warning("[#5118] %s", notice)
+
     return {
-        "message": f"Agent {agent_name} started",
+        "message": message,
+        "runtime_assumed": runtime_assumed,
         "credentials_injection": credentials_status,
         "credentials_result": credentials_result,
         "skills_injection": skills_status,
@@ -1501,6 +1540,7 @@ async def recreate_container_with_updated_config(
             env_vars=env_vars,
             labels=labels,
             base_volumes=volumes,
+            old_mounts=old_mounts,
             ssh_port=ssh_port,
             cpu=cpu,
             memory=memory,
@@ -1578,6 +1618,7 @@ async def _provision_folders_and_run_agent_container(
     cpu,
     memory,
     full_capabilities: bool,
+    old_mounts: Optional[list] = None,
 ):
     """Shared tail for every container (re)build: add DB-driven shared/public
     folder mounts onto ``base_volumes`` then run the container with the full
@@ -1598,6 +1639,9 @@ async def _provision_folders_and_run_agent_container(
     unconditionally, like every other property below, which serves #1816's
     intent (``trinity-system`` must not lose ``unless-stopped`` on recreate) as
     a fleet-wide guarantee rather than a carry-forward.
+
+    ``old_mounts`` (#1669): the mounts of the container this one replaces. They
+    say which volumes a renamed agent's shared and public folders are in.
     """
     volumes = dict(base_volumes)
 
@@ -1605,14 +1649,19 @@ async def _provision_folders_and_run_agent_container(
     shared_config = db.get_shared_folder_config(agent_name)
     if shared_config:
         if shared_config.expose_enabled:
-            shared_volume_name = db.get_shared_volume_name(agent_name)
+            shared_volume_name = await folder_volumes.folder_volume(
+                agent_name, folder_volumes.SHARED, db_ops=db, mounts=old_mounts)
+            await folder_volumes.note_left_behind(
+                agent_name, folder_volumes.SHARED, shared_volume_name, db_ops=db)
             volume_created = False
             try:
                 await volume_get(shared_volume_name)
             except docker.errors.NotFound:
                 await volume_create(
                     name=shared_volume_name,
-                    labels=agent_volume_labels(agent_name, 'agent-shared'),
+                    labels=agent_volume_labels(
+                        folder_volumes.volume_base_of(shared_volume_name, folder_volumes.SHARED),
+                        'agent-shared'),
                 )
                 volume_created = True
 
@@ -1633,7 +1682,8 @@ async def _provision_folders_and_run_agent_container(
         if shared_config.consume_enabled:
             # §9.3 FR-1: the mode follows the consumer owner's authority on the source.
             for source_agent, mode in consumed_shared_folders(agent_name):
-                source_volume = db.get_shared_volume_name(source_agent)
+                source_volume = await folder_volumes.folder_volume(
+                    source_agent, folder_volumes.SHARED, db_ops=db)
                 mount_path = db.get_shared_mount_path(source_agent)
                 try:
                     await volume_get(source_volume)
@@ -1644,14 +1694,19 @@ async def _provision_folders_and_run_agent_container(
     # Add public folder mount based on current file_sharing_enabled flag
     # (FILES-001 Step 2). Mirrors the shared-folders expose pattern.
     if db.get_file_sharing_enabled(agent_name):
-        public_volume_name = db.get_public_volume_name(agent_name)
+        public_volume_name = await folder_volumes.folder_volume(
+            agent_name, folder_volumes.PUBLIC, db_ops=db, mounts=old_mounts)
+        await folder_volumes.note_left_behind(
+            agent_name, folder_volumes.PUBLIC, public_volume_name, db_ops=db)
         public_volume_created = False
         try:
             await volume_get(public_volume_name)
         except docker.errors.NotFound:
             await volume_create(
                 name=public_volume_name,
-                labels=agent_volume_labels(agent_name, 'agent-public'),
+                labels=agent_volume_labels(
+                    folder_volumes.volume_base_of(public_volume_name, folder_volumes.PUBLIC),
+                    'agent-public'),
             )
             public_volume_created = True
 
@@ -1778,15 +1833,6 @@ def _reconstruct_template_id(agent_name: str, tmpl: dict) -> str:
     return f"local:{name}" if name else ""
 
 
-def recovered_runtime(template_data) -> tuple:
-    """`(AGENT_RUNTIME, AGENT_RUNTIME_MODEL)` for a container rebuilt from the
-    template on its volume (#4723). Read through the same `template_runtime`
-    agent creation uses, so a recreated agent comes back on the runtime and
-    model it was created with."""
-    declared_type, declared_model = template_runtime(template_data)
-    return (declared_type or "claude-code").lower(), declared_model or ""
-
-
 async def _read_template_yaml_from_volume(agent_name: str) -> dict:
     """Read the agent's `template.yaml` off its persisted workspace volume
     without a running container (#1559).
@@ -1882,7 +1928,10 @@ async def recreate_missing_container(agent_name: str):
 
     tmpl = await _read_template_yaml_from_volume(agent_name)
     # #2104: template.yaml `type:` is parsed but ignored — the taxonomy is retired.
-    runtime, runtime_model = recovered_runtime(tmpl)
+    # #5118: the recorded runtime first; the template only knows what it declares,
+    # not what the create request named.
+    runtime, runtime_model, runtime_assumed = agent_runtime_record.runtime_for_rebuild(
+        agent_name, tmpl, db_ops=db)
     # #1811: the original template id (`local:scout`, `github:Org/repo@main`)
     # lived ONLY in the destroyed container's TEMPLATE_NAME env and
     # `trinity.template` label — the workspace `template.yaml` carries `name:`
@@ -1936,6 +1985,13 @@ async def recreate_missing_container(agent_name: str):
         # names to auto-configure the agent server itself, refuses grpc, and the server
         # exits on boot. Claude Code does not read this flag, so its metrics still flow.
         env_vars["OTEL_SDK_DISABLED"] = "true"
+
+    # abilityai/trinity-enterprise#1893: the auth env below refuses when the
+    # model source is not loaded here; ask before the old keys are deactivated
+    # and a new one minted, so a refused rebuild changes no key.
+    # Off the loop: the check reads the subscription row (#4674).
+    await asyncio.to_thread(
+        require_model_source_loaded, agent_name, env_vars, runtime, rebuilding=True)
 
     # Mint a fresh agent-scoped MCP key (the old key's plaintext is unrecoverable
     # — only the hash is stored). Same wiring as create: enables collab +
@@ -1999,6 +2055,8 @@ async def recreate_missing_container(agent_name: str):
         "trinity.agent-runtime": runtime,
         "trinity.full-capabilities": str(full_capabilities).lower(),
     }
+    if runtime_assumed:
+        labels[agent_runtime_record.RUNTIME_ASSUMED_LABEL] = "true"
 
     # #1664/#1665: resolve the workspace volume through the ownership row, NOT
     # f"agent-{agent_name}-workspace". Rename keeps the agent's volumes under
@@ -2029,6 +2087,29 @@ async def recreate_missing_container(agent_name: str):
     )
 
 
+def _container_env_dict(container) -> dict:
+    pairs = ((getattr(container, "attrs", None) or {}).get("Config") or {}).get("Env") or []
+    return dict(p.split("=", 1) for p in pairs if "=" in p)
+
+
+def require_model_source_loaded(
+    agent_name: str, env_vars: dict, runtime: Optional[str], *, rebuilding: bool = False,
+) -> None:
+    """Raise now the refusal :func:`apply_claude_auth_env` would raise later for
+    a model source that is not loaded in this process
+    (abilityai/trinity-enterprise#1893), so a caller asks before it mints a key
+    or changes anything. Reads only ``env_vars``; never modifies it."""
+    if model_source_provider.is_registered():
+        return
+    if is_claude_runtime(runtime):
+        if db.get_agent_subscription_id(agent_name) is not None:
+            return  # the subscription branch never consults the source
+        model_source_provider.require_provider(agent_name, runtime, dict(env_vars))
+        return
+    model_source_provider.require_provider(
+        agent_name, runtime, dict(env_vars), rebuilding=rebuilding)
+
+
 def apply_claude_auth_env(
     agent_name: str, env_vars: dict, runtime: Optional[str], *,
     non_claude_drops_api_key: bool = False,
@@ -2042,19 +2123,32 @@ def apply_claude_auth_env(
     platform key, then nothing. Claude Code prefers ANTHROPIC_API_KEY over
     CLAUDE_CODE_OAUTH_TOKEN, so each branch removes the other.
 
-    Non-Claude runtimes never receive a Claude token (#1187 decision 7) and
-    never consult the provider. The recreate keeps their own ANTHROPIC_API_KEY;
+    Non-Claude runtimes never receive a Claude token (#1187 decision 7); one
+    the seam carries (OpenCode) is put on the source when its provider says so. The recreate keeps their own ANTHROPIC_API_KEY;
     the rebuild from nothing drops it (``non_claude_drops_api_key``) — the two
     callers have always differed there.
     """
     if not is_claude_runtime(runtime):
         # A held key row decides on any runtime (ruling 5): the provider is
         # asked and its refusal stops the recreate, never a silent fall back
-        # to the agent's own key.
-        if model_source_provider.is_managed(agent_name, runtime):
-            model_source_provider.agent_env(agent_name, runtime)
+        # to the agent's own key. A runtime the seam carries (OpenCode,
+        # trinity-enterprise#1350) is put on the source; None otherwise.
+        managed = model_source_provider.agent_env(agent_name, runtime)
+        if managed is not None:
+            model_source_provider.apply_env(env_vars, managed)
+            return
+        # abilityai/trinity-enterprise#1893: a process that never registered
+        # the provider must not read its absence as a leave.
+        model_source_provider.require_provider(
+            agent_name, runtime, env_vars, rebuilding=non_claude_drops_api_key)
+        left_source = model_source_provider.has_leftover(env_vars)
         model_source_provider.clear_env(env_vars)
         env_vars.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+        if left_source and db.get_use_platform_api_key(agent_name):
+            # The source blanked the key this container was created with: a
+            # leave writes it back as the create does, which is what the start's
+            # matcher expects (trinity-enterprise#1350).
+            env_vars["ANTHROPIC_API_KEY"] = get_anthropic_api_key()
         if non_claude_drops_api_key:
             env_vars.pop("ANTHROPIC_API_KEY", None)
         return
@@ -2070,6 +2164,7 @@ def apply_claude_auth_env(
     if managed is not None:
         model_source_provider.apply_env(env_vars, managed)
         return
+    model_source_provider.require_provider(agent_name, runtime, env_vars)  # trinity-enterprise#1893
     model_source_provider.clear_env(env_vars)
     if db.get_use_platform_api_key(agent_name):
         env_vars["ANTHROPIC_API_KEY"] = get_anthropic_api_key()
@@ -2088,6 +2183,11 @@ def _apply_persisted_auth_env(
     key, per-agent GitHub PAT, guardrails, stall-limit, derived agent token)."""
     apply_claude_auth_env(agent_name, env_vars, runtime, non_claude_drops_api_key=True)
     apply_opencode_provider_env(env_vars, runtime)  # Abilityai/lilu#653
+    # #5118: create gives a Gemini agent the platform key, and there is no old
+    # container here to take it from. Lazy: harnesses that load this module
+    # beside a stand-in settings module must not need the name.
+    from services.settings_service import apply_gemini_api_key_env
+    apply_gemini_api_key_env(env_vars, runtime)
 
     # Per-agent GitHub PAT (opt-in), plus GITHUB_REPO / GIT_SYNC from git config.
     # ent#123: gate on the REPO, not the PAT (see `_apply_git_env_from_db`).

@@ -1,7 +1,7 @@
 """Git sync operations for GitHub-native agents.
 
-#1028: this was one 2,322-line module. It is now a package of seven
-responsibility modules — conflicts, gitignore, remotes, token_scrub, trinity_files, sync,
+#1028: this was one 2,322-line module. It is now a package of
+responsibility modules — conflicts, gitignore, personal_files, remotes, token_scrub, trinity_files, sync,
 provisioning — with the full public surface re-exported here, so
 `from services.git_service import sync_to_github` and
 `git_service.sync_to_github` are unchanged.
@@ -47,6 +47,11 @@ from .gitignore import (  # noqa: F401
     _GITIGNORE_FLOOR_END,
     _TRINITY_AUTHORED_PATHS,
     _detect_git_dir,
+)
+from .personal_files import (  # noqa: F401
+    KEPT_FILE_REFUSED,
+    explain_kept_file_refusal,
+    is_kept_file_refusal,
 )
 from .provisioning import (  # noqa: F401
     GitInitResult,

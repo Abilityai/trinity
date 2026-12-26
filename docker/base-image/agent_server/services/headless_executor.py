@@ -42,7 +42,7 @@ from ._runtime_config import (
     TURN_LIMIT_REMEDY,
     _load_guardrails,
     merged_disallowed_tools,
-    SKILL_SHELL_OFF_ARGS,
+    turn_settings_args,
 )
 from .execution_env import build_execution_env, auth_override_env_layers, auto_memory_env_layer
 from . import managed_hooks
@@ -776,6 +776,7 @@ def _setup_headless_command(
     images: Optional[List[Dict]],
     auth_override=None,
     disable_auto_memory: bool = False,
+    file_mentions: bool = False,
 ) -> HeadlessRunContext:
     """Build the claude CLI command and initialise the run context.
 
@@ -794,7 +795,8 @@ def _setup_headless_command(
     # Build command - NO --continue flag (stateless) unless resuming
     cmd = ["claude", "--print", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions"]
     # ent#1492: skill shell lines off even when the managed files are skipped.
-    cmd.extend(SKILL_SHELL_OFF_ARGS)
+    # ent#1916: and file mentions off, unless this turn may use them.
+    cmd.extend(turn_settings_args(file_mentions))
 
     # Add --resume if resuming a previous session (EXEC-023)
     # #678: track the JSONL filename UUID so recovery can fall back to it
@@ -1817,6 +1819,7 @@ async def execute_headless_task(
     images: Optional[List[Dict]] = None,
     auth_override=None,
     disable_auto_memory: bool = False,
+    file_mentions: bool = False,
 ) -> tuple[str, List[ExecutionLogEntry], ExecutionMetadata, str]:
     """
     Execute Claude Code in headless mode for parallel task execution.
@@ -1871,6 +1874,7 @@ async def execute_headless_task(
             images=images,
             auth_override=auth_override,
             disable_auto_memory=disable_auto_memory,
+            file_mentions=file_mentions,
         )
 
         registry = get_process_registry()

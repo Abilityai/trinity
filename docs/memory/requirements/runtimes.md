@@ -25,10 +25,10 @@
 ### 14.3a Choosing a Runtime for a New Agent (abilityai/trinity-enterprise#1383)
 - **Status**: ✅ Implemented (backend, MCP, Settings panels and the create-dialog picker). An agent's page showing its runtime and model is abilityai/trinity-enterprise#1386
 - **Description**: A runtime can be chosen without a template that declares one, and an admin can set the runtime new agents get by default.
-- **Precedence**: the template's own `runtime:` block → the runtime the create request names (`runtime`, `runtime_model` on `POST /api/agents`, MCP `create_agent`, a system manifest member) → the instance default (`default_agent_runtime`, admin-set) → `claude-code`. A request that names none carries none, so the server can tell "nobody chose" from "chose Claude Code".
+- **Precedence**: the template's own `runtime:` block → the runtime the create request names (`runtime`, `runtime_model` on `POST /api/agents`, MCP `create_agent`, a system manifest member) → the instance default (`default_agent_runtime`, admin-set) → a default a registered module derives at read time and never stores (`runtime_catalog.register_default_runtime_provider`, ent#1350; none registered in the open-source build) → `claude-code`. A request that names none carries none, so the server can tell "nobody chose" from "chose Claude Code".
 - **Instance default**: `GET`/`PUT /api/settings/agent-defaults/runtime` (admin, audited). Out of the box it is `claude-code`, so an existing instance does not change behaviour. A stored value the build does not know reads as `claude-code`. A template that declares no runtime gets the instance default.
-- **What each runtime needs**: `GET /api/agents/runtimes` (any signed-in caller; MCP `list_runtimes`) lists every runtime with what it needs, whether this instance has it, the reason and where to fix it when it does not, and which one is the default. It returns no key.
-- **Refusal instead of a silent fallback**: an OpenCode agent chosen by the request or by the instance default is refused at create with `400` `{code: "runtime_not_configured", runtime, message, fix}` when the platform holds no key for the provider of the model it would run (`openrouter/…` → the OpenRouter key; `anthropic/…` → the Anthropic API key). The model is the one requested, else `platform_default_model_opencode`, else the image default. Nothing is created, and the agent is never created on another runtime. Not refused: `ollama/…` (there is always an address to try), any other provider (its key lives in the agent's own credentials), and a template that declares OpenCode itself (it brings its own credentials). The other runtimes are created as before and name what is missing on their first turn.
+- **What each runtime needs**: `GET /api/agents/runtimes` (any signed-in caller; MCP `list_runtimes`) lists every runtime with what it needs, whether this instance has it, the reason and where to fix it when it does not, and which one is the default. It returns no key. Where a registered model source would pay for a plain OpenCode create (`would_manage`, the question the create asks), OpenCode reads available with nothing to add and no `model` (ent#1350); `effective_model` of the provider settings is null then too.
+- **Refusal instead of a silent fallback**: an OpenCode agent chosen by the request or by the instance default is refused at create with `400` `{code: "runtime_not_configured", runtime, message, fix}` when the platform holds no key for the provider of the model it would run (`openrouter/…` → the OpenRouter key; `anthropic/…` → the Anthropic API key). The model is the one requested, else `platform_default_model_opencode`, else the image default. Nothing is created, and the agent is never created on another runtime. Not refused: `ollama/…` (there is always an address to try), any other provider (its key lives in the agent's own credentials), and a template that declares OpenCode itself (it brings its own credentials). Nor a create a registered model source will pay for (`model_source_provider.would_manage`, ent#1350): that source is its provider. The other runtimes are created as before and name what is missing on their first turn.
 - **OpenCode provider settings**: `GET /api/settings/opencode-provider` adds `default_model`, `effective_model`, `ready`, `reason`, `fix`; `PUT /api/settings/opencode-provider/default-model` sets or clears the model (shape-checked as `provider/model`); `POST /api/settings/api-keys/openrouter/test` checks a pasted key, or the stored one when none is pasted, against the provider's key endpoint. All admin-only. A key is never returned.
 - **Manifest export**: a member's `runtime` and `runtime_model` are written when a redeploy without them would not get the same agent: on any runtime but Claude Code, and on every member when this instance's default is not Claude Code. Otherwise neither is written. A runtime this build does not know is named in the `# unobserved:` header. A member whose runtime or model cannot be read, one with no container included, is named in `# unobserved:`.
 - **UI**: Settings → Integrations → OpenCode provider (key written and checked, never shown back; default model; Ollama address; a Ready / Not ready badge with the reason and the fix). Settings → Agents → Default runtime for new agents. The create dialog's Runtime row is a select ("Instance default (…)" plus each runtime) that says what the chosen runtime needs and, when the instance lacks it, whether the create will be refused, before the agent exists. A runtime is sent only when the person picked one.
@@ -39,17 +39,20 @@
 - **Description**: The one required first-run step finishes on a Claude credential, an OpenRouter key, or a local / OpenAI-compatible endpoint that needs no key. Claude is offered first and its path is unchanged.
 - **One request**: `PUT /api/settings/model-source` (admin, audited) takes `{source: "openrouter", api_key, model}` or `{source: "local", base_url, model}`. It asks the source first and saves only if the source answered and has the model. The default model is stored as `openrouter/<id>` or `ollama/<id>`. When Claude is not connected, the instance default runtime becomes `opencode`; when it is, the default is left alone.
 - **Refusal**: `400` `{code: "model_source_refused", field, message}`, shown under the field it is about. Nothing is saved. A loopback address is refused, because an agent container cannot reach the host that way. The endpoint's own response body is never repeated.
-- **When the step counts as done**: `model_source` on `GET /api/settings/feature-flags` is `claude`, `openrouter`, `local` or null. A source other than Claude counts only while new agents would run on it (the instance default runtime is `opencode`). The "agents stay idle" warning shows only when it is null.
-- **What the person is told**: the agent step names the runtime and model the first agent will run on. The seeded agents run on Claude Code, so without Claude the step says they stay idle and does not offer to open one.
+- **When the step counts as done**: `model_source` on `GET /api/settings/feature-flags` is `claude`, `openrouter`, `local`, `included` or null. A source other than Claude counts only while new agents would run on it (the instance default runtime is `opencode`). `included` (trinity-enterprise#1350): the managed model source would pay for a plain create on that default, asked through the predicate the create asks. The "agents stay idle" warning shows only when it is null.
+- **What the person is told**: the agent step names the runtime and model the first agent will run on. The seeded agents run on Claude Code, so without Claude the step says they stay idle and does not offer to open one. When agents already run on OpenCode, the saved line says how many take the saved model as their default and that a restart brings them the key or address. That restart delivers: a cold start recreates an OpenCode container whose `OPENROUTER_API_KEY` or `OPENCODE_DEFAULT_PROVIDER_BASE_URL` differs from the settings (`check_opencode_provider_env_matches`); a start of a running agent never does.
 - **Tests**: `tests/unit/test_ent1388_model_source.py`; `src/frontend/tests/unit/firstRunModelSource1388.mount.spec.js`
 
 ### 14.4 OpenCode Runtime (#2981)
 - **Status**: ✅ Implemented (base image with the pinned CLI not yet published)
 - **Description**: `opencode run --format json --auto`, CLI pinned to v1.18.32; one runtime reaches OpenRouter, a local Ollama, or any OpenAI-compatible endpoint by the `provider/` prefix of the model id. Detail: [RT-OPENCODE](#rt-opencode--opencode-as-a-fourth-runtime-abilityaililu257-steps-01) below, flow [opencode-runtime.md](../feature-flows/opencode-runtime.md)
 - **Model sources**: `OPENCODE_PROVIDER_<ID>_{BASE_URL,API_KEY,MODELS,NPM,IMAGES}` in the agent `.env`; platform settings `openrouter_api_key` (encrypted, injected as `OPENROUTER_API_KEY` into `runtime == opencode` agents only), `opencode_default_provider_base_url` (Ollama fallback), `platform_default_model_opencode` (the model a turn with none runs on — never the Claude fleet default). An `openrouter/…` turn with no key anywhere is refused with a named 400 before the subprocess starts
+- **A managed model source (trinity-enterprise#1350)**: an OpenCode agent a registered provider pays for runs on one provider built from the container baseline, takes its level as a bare model name, and reaches no other payer whatever its `.env` or workspace holds. The source's key is in no config and no stored output; its coded refusals are shown as its own sentence and never read as a bad credential; a source value the image cannot read refuses the turn. An agent on no source is unchanged. Detail: flow [opencode-runtime.md](../feature-flows/opencode-runtime.md#an-agent-on-a-managed-model-source-trinity-enterprise1350)
 - **Env-delivered controls (B1)**: the per-turn config is OpenCode's lowest-precedence layer, so a workspace `opencode.json` could override it. The share kill switch (`OPENCODE_DISABLE_SHARE=1`, every spawn) and the read-only deny set (`OPENCODE_PERMISSION`, read-only mode only) are therefore delivered through env, which OpenCode applies after every config file. Guardrail `disallowed_tools` reach the turn through the top layer below
 - **Turn authority (trinity-enterprise#1385)**: an agent's own files (its `.env`, a workspace `opencode.json` or `.opencode/`, its skill files, OpenCode's state under `.tmp/opencode/`) cannot add plugins or custom tools, turn sharing on, or allow a denied tool again through OpenCode's settings, and cannot change which providers a turn uses or where its model calls go, except a per-agent provider address in `.env`, which still applies. Every turn takes `OPENCODE_CONFIG_CONTENT` (sharing, providers, the built-in model catalog, the running command, and a per-turn primary agent carrying the turn's denies); a workspace source no later layer can take back refuses the turn with a named 400 before OpenCode starts. No turn takes OpenCode's workspace snapshots (trinity-enterprise#1387, FR-8d), and no turn asks OpenCode for a session title (FR-8e). On a turn that denies a tool, OpenCode's own program starts are held only where checked (no package from git, no git transport while the shell is denied, the image's ripgrep); that list is not complete. Not held on any turn: a workspace MCP server, a process that outlives a turn, telemetry endpoints set in `.env`. That is about the agent's own turns: below the owner tier, `opencode.json`, `opencode.jsonc` and `.opencode/` are files that run code, so a share holder or a key does not change them through the Files routes or a shared turn's file tools (trinity-enterprise#1579). Cost: a model id newer than the pinned release fails before any model call. User guide: `docs/user-docs/agents/agent-runtimes.md`
 - **Guardrail signals (trinity-enterprise#1382)**: read-only is decided by the root-owned `/opt/trinity/read-only-config.json` while it exists and the agent-owned `~/.trinity/read-only-config.json` only while it is missing (the `read-only-guard.py` and Codex order), so an agent cannot leave read-only mode by rewriting its own copy. A denied MCP tool in Claude form maps to OpenCode's id: `mcp__<server>__<tool>` → `<server>_<tool>`, `mcp__<server>` or `mcp__<server>__*` → `<server>_*`, each half with characters outside `[a-zA-Z0-9_-]` turned into `_`; a name with `__` inside it denies every split; a server-wide deny (`<server>_*`) also hides a server whose name starts with `<server>_`, over-denial only, because OpenCode's own names cannot tell the two apart; a name with no OpenCode spelling stays logged by name
+- **Core tools and a finder (trinity-enterprise#1859)**: an OpenCode agent's own MCP key is shown a core set of Trinity tools (every tool the platform prompt names) plus `find_tools` (search, full definitions) and `call_tool` (run a tool by name), instead of every tool; every other key sees what it saw before. One admin ops switch, `opencode_core_tool_list`, default on. A call through `call_tool` runs the tool's own path (its listing rule, schema, permission gate, audit row under its own name, backend route) and is refused for a tool the agent is denied by name (its guardrails, the model source's denied tools, or the turn's own list sent as a header), which OpenCode's `trinity_<tool>` permissions cannot see through `call_tool`. The finder never lists a tool the key would be refused. Any error shows the full list. While the switch is on, the OpenCode platform prompt says that a Trinity tool named to the agent but not in its list is run with `call_tool`, because platform texts outside the prompt name such tools. The key check's answer is kept 5 seconds per agent. Flow: [opencode-runtime.md](../feature-flows/opencode-runtime.md#core-tools-and-the-finder-trinity-enterprise1859)
+- **Refused `.env` names are shown to the owner (trinity-enterprise#1385)**: every name an OpenCode agent's run environment leaves out of `.env` is listed by name, never value, on the owner-only, human-only `GET /api/agents/{name}/credentials/env-drift` (`refused_for_spawn`, `last_refused_at`), and stays listed after the agent removes the line, until the agent server restarts. A name that is not a plain variable name is shown escaped and cut at 128 characters. Bounded: names refused by exact name always, family names up to 32, then `refused_names_truncated`. Other runtimes keep no list and their report rows are unchanged; on every runtime, the log lines the run environment writes for a refused `.env` name now show a name that is not a plain variable name in the same escaped, cut form. On a managed model source (trinity-enterprise#1350) the names only the platform sets there (the provider names, `OPENCODE_PROVIDER_*`, the source's own names) are listed too, within the same bound. Still open in the same issue: on an agent with no managed source, the per-agent provider address (`OPENCODE_PROVIDER_<ID>_BASE_URL` / `_NPM`, `OPENCODE_OLLAMA_BASE_URL`) is still taken from `.env`, and an owner's own address has no home the agent cannot write.
 - **Prompt on stdin (B2)**: the message is written to stdin and stdin closed, never an argv element (the #3838 class), so a >128 KiB message cannot fail `Popen` with `E2BIG`; a failed handoff ends and unregisters the child
 
 ---
@@ -666,6 +669,22 @@ last. What it costs: OpenCode sessions keep OpenCode's default title
 a new chat session, a headless turn and a playbook call each make exactly one
 model call (three title calls before the change).
 
+**FR-8f — no turn installs OpenCode's plugin package (trinity-enterprise#1387).**
+As a turn starts, OpenCode installs `@opencode-ai/plugin` with npm, in the
+background, in every config directory it reads: the turn's own and
+`~/.opencode`. When that install finishes while the model is still answering,
+the turn stops emitting events and runs until the turn timeout (pinned
+1.18.32), so whether a turn hangs depends on the model's and the network's
+speed. OpenCode skips the install when `node_modules` exists and the lockfile's
+root names the plugin and every package `package.json` declares. The image's
+provider seed, copied into each turn's own directory, therefore carries the
+plugin at the OpenCode pin, and the runtime gives an existing `~/.opencode` a
+`node_modules` folder and those lockfile names before each turn. Packages an
+agent's `~/.opencode/package.json` declares are for that reason no longer
+installed by OpenCode; plugin and tool files there are refused anyway. This
+silent mid-turn hang is not shown to be the `message=init` stall in FR-8a. Test:
+`test_real_binary_a_turn_asks_the_npm_registry_for_nothing`.
+
 **FR-8b — bounded retries, and a retried turn says so.** The retry count is
 `OPENCODE_STALL_RETRIES`, **default 2** (3 attempts), clamped to 0–5; a junk
 value falls back to the default and a negative one means "stop retrying". One
@@ -681,6 +700,66 @@ turn that recovered reports **`metadata.stall_retries`** (0 on every healthy
 turn and every other runtime) — without that field an affected host is recorded
 as a plain success and looks merely slow-but-fine in the execution ledger. The
 empty-stdout-is-failure rule is deliberately **not** loosened to compensate.
+
+**FR-8g — one sample at container start of whether a turn runs
+(trinity-enterprise#1387).** A container whose OpenCode could not run a turn
+used to read healthy until a turn failed. After an OpenCode agent's server
+starts, it runs one turn through the runtime's task entry point
+(`execute_headless`, with no execution id, so it is no platform turn: the
+agent's workspace, its OpenCode state folder, its settings, MCP servers,
+guardrails and read-only mode, platform instructions through the sealed
+descriptor and an Execution Context block, the pinned binary), with the model
+calls sent to a stand-in the check serves on `127.0.0.1` inside the container
+for the length of the check, behind a key chosen for it. On an agent with its
+own provider the turn runs on a stand-in provider; on an agent on a managed
+model source (the platform's gateway models) it runs where every turn of that
+agent runs, on the managed provider at the agent's own level, with the stand-in
+in place of the source. No model provider or source is called and nothing is
+spent. The turn passes only when the
+random word the stand-in chose comes back. The turn may stay silent exactly as
+long as a real turn on this agent may (`OPENCODE_STALL_TIMEOUT_SEC`, 300 s by
+default, never more than the agent's turn timeout), so a container whose turns
+are slow to start but within that window reads `ok`; a healthy turn takes
+2-4 s on the pinned binary. The turn starts once the boot grace of the periodic
+orphan sweep has passed (`TRINITY_ORPHAN_SWEEP_STARTUP_DELAY`, 90 s): a turn's
+cleanup sweeps the container for processes no turn owns, and `startup.sh` may
+still be running boot steps when the server comes up. `/health` reports
+`runtime_start_check` on OpenCode only: `checking` (from the start until a
+result exists), `not_run` (no check ran: the binary is missing, which
+`runtime_available` already reports), `ok`, `stalled` (no output within that
+window, or the turn did not end within the check's time), `failed` (OpenCode
+ran and the turn did not complete), `refused` (the turn was refused before
+OpenCode started: the agent's own OpenCode or provider settings, or
+instructions that could not be sealed). The backend marks the last three
+**unhealthy**, each with one fixed reason: "Runtime start check: a test turn
+produced no output", "... a test turn did not complete", "... every turn is
+refused before it starts". The result holds until the container starts again;
+the log line `[OpenCode] start check: …` follows OpenCode's own output.
+
+What one sample shows, and what it does not. It shows that, at that moment,
+the local part of OpenCode's silent window (config load, state folder and
+session database, workspace walk, MCP connections, provider package load,
+instructions) completed with this binary, settings, workspace and state folder.
+It is one sample, taken on the state folder `startup.sh` has just cleared, so
+the first real turn is no longer the cold one. A stall that comes and goes is
+caught only as often as it happens: on the FR-8a host (13 stalls in 15 runs) one
+sample reads `stalled` about 87 % of the time; on a host that stalls one turn in
+ten, about 10 %. A pass does not rule out an intermittent stall, and a reading
+does not change when the state changes later (a state folder that fills after
+the start). Not exercised by the check's turn: the agent's own provider or managed
+source (for a provider, its package; for both, the address, key, network path
+and the time to first token), session resume, the owner-tier turn scope (the
+check is no platform turn, so there is no person to ask about), the stall
+retries (the check's time leaves no room for one), the chat
+lock and its single worker, any tool call (so no MCP tool, shell or guardrail
+hook runs), image attachments and a `/name` command turn. Measured on the
+pinned 1.18.32 binary in agent containers: `ok` in 2.2 s and a real turn
+completed; a container whose OpenCode blocks before its first step read
+`stalled` once the window passed, and a real turn there ended as a 504 with no
+output; a container whose OpenCode starts late, after about 100 s, read `ok`;
+a state folder with no free space read `failed` (`database or disk is full`);
+an agent whose `.env` declares a provider with no address read `refused`.
+Tests: `tests/unit/test_ent1387_opencode_start_check.py`.
 
 **Two follow-ups from step 1, closed here.**
 
@@ -764,7 +843,8 @@ than duplicated into it:
 
 - `plugins_reinstall` ran on **every** runtime although every subprocess it
   runs is `claude plugin ...`. Now gated on `is_claude_runtime()` with a named
-  `skipped_runtime` status.
+  `skipped_runtime` status. OpenCode was added back by RT-OPENCODE-PLUGINS
+  below; Codex and Gemini still skip.
 - The `CLAUDE.md -> AGENTS.md` mirror was a one-shot `cp`, so it froze at first
   boot and every later CLAUDE.md edit was invisible. Now a relative symlink,
   shared by Codex and OpenCode (both read AGENTS.md), with an explicit
@@ -773,3 +853,86 @@ than duplicated into it:
   zero-dependency `agent_server/runtime_names.py` leaf, importable both as a
   package member and standalone, because the boot hooks run as `python3 -m`.
 
+### RT-OPENCODE-PLUGINS — template and platform plugins on OpenCode (abilityai/trinity-enterprise#1389)
+
+**Status:** implemented for skills the model picks; running a plugin skill by
+name is not built yet.
+
+An OpenCode agent gets the plugins its template declares, and the platform
+plugin, the way a Claude Code agent does. Plugins used to be skipped on
+OpenCode without a word: the state file recorded `skipped_runtime`. The
+Compatibility check I-006 (Trinity plugin present) is a Claude Code-only check;
+it was not evaluated on OpenCode agents before this change and is not after it.
+
+- **FR-1 — Install.** `plugins_reinstall` runs its reconcile on OpenCode too,
+  with the same `claude plugin` installer, which the universal image ships for
+  every runtime. Codex and Gemini still record `skipped_runtime`. On every
+  runtime but OpenCode the plugin step only removes copies an earlier OpenCode
+  start left; it touches nothing when there are none and never waits for
+  the lock (FR-3), so those starts run the same subprocesses and write the
+  same state file as before.
+- **FR-2 — Skills for OpenCode's own `skill` tool.** After the reconcile, each
+  installed plugin that is declared (or is the platform plugin) has its
+  `skills/<skill>/` folder copied to
+  `~/.agents/skills/.trinity-plugins/<plugin>/<skill>/`, a folder OpenCode
+  scans. The skill is named `<plugin>:<skill>`, its front matter is rewritten
+  as YAML holding only `name` and `description` (Claude's rule applies when
+  there is no description: the body's first paragraph), and
+  `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_SKILL_DIR}` in `SKILL.md` are filled
+  in; `${CLAUDE_PLUGIN_DATA}` and `$ARGUMENTS` are left as written. `<`, `>`
+  and `&` in the description are written as `&lt;`, `&gt;` and `&amp;`,
+  because OpenCode places the description into its system prompt's skill list
+  as is. The model lists and loads these skills itself.
+- **FR-3 — Never committed, never half-written, rebuilt at start.** The
+  copied folder holds a `.gitignore` of `*`, so auto-sync never commits it. It
+  is built beside `~/.agents/skills`, outside every folder OpenCode scans, and
+  swapped in whole (`renameat2` exchange; two renames where the file system
+  cannot exchange, during which the folder is briefly absent). A single lookup
+  sees the previous copies or the new ones, never part of either; a turn whose
+  scan of the skill folders straddles a swap that changes the skill set can be
+  refused once by Trinity's turn check for OpenCode, and the next turn passes.
+  A failed copy keeps the previous copies. Two runs at once take turns on an
+  exclusive lock on `~/.agents` itself (no lock file is left behind), so
+  neither can sweep the other's half-built tree. A start waits for that lock
+  at most 15 seconds in all: the plugin step runs after the agent server has
+  started, and the server's orphan sweep stops processes it does not know from
+  90 seconds after that. Past the wait, or when the file system cannot lock
+  the folder, the previous copies are kept and the reason is recorded under
+  `opencode.withheld.render` and logged. The folder is rebuilt at every start
+  that runs the plugin step, so a plugin that goes away takes its skills with it,
+  and is removed on any other runtime. A start skips the plugin step when
+  platform plugins are switched off (`TRINITY_PLATFORM_PLUGINS=0`) and the
+  agent declares no plugins; the copies from an earlier start then stay as they
+  were until a start that runs it.
+- **FR-4 — Nothing dropped silently.** `plugins-state.json` gains an
+  `opencode` section: `rendered_skills`, and `withheld` naming, with a reason,
+  each plugin's commands, subagents, hooks, MCP servers, LSP servers and output
+  styles, any skill left out, and that a plugin skill cannot be run by typing
+  its name yet. The keys I-006 reads are unchanged.
+- **FR-5 — Author-controlled content.** Plugin folders are read only through
+  paths inside `~/.claude/plugins` (both known layouts of Claude Code's install
+  record, `installed_plugins.json` versions 1 and 2, are read), never through
+  a symbolic link; links are never copied. A hard link inside a plugin is an
+  ordinary file to these checks, so its content is copied into the agent's own
+  ignored folder. A plugin reference whose plugin or marketplace name is not a
+  plain name (`..`, `/`, a leading `.` or `-`) is refused before anything is
+  read, and each plugin and skill folder the copy creates is checked again,
+  once resolved, to sit directly inside the folder being built. Front matter goes through the hardened YAML
+  loader; a skill that only a person may run (`disable-model-invocation:
+  true`, the YAML boolean) is left out; skill, file, depth and size bounds
+  apply, and the copy creates at most 20,000 files and folders in all, its
+  `.gitignore` and plugin folders included (Trinity's turn check for OpenCode
+  refuses a turn past 1,000,000 entries under `~/.agents/skills`). Each
+  description is cut to 2,048 characters after escaping, and a skill is left
+  out once all listed descriptions together would pass 65,536 characters,
+  because OpenCode lists every description in every turn's system prompt. The
+  platform plugin is copied first, so a declared plugin can neither use up
+  these shared bounds nor take its name. Nothing is written through a linked
+  `~/.agents` or `~/.agents/skills`.
+
+**Known limits.** Typing `/<plugin>:<skill>` on OpenCode answers "Unknown
+command" until the OpenCode runtime maps the rendered skills to commands.
+Plugin commands, subagents, hooks, MCP and LSP servers, and output styles are
+not used on OpenCode. A plugin skill's scripts do not get `CLAUDE_PLUGIN_ROOT`
+in their environment. Skills in folders named by a plugin's `plugin.json` are
+not copied. Tests: `tests/unit/test_ent1389_opencode_plugins.py`.

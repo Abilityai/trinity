@@ -8,24 +8,30 @@ provider registered it is inert, and every caller behaves exactly as before.
 Which runtimes may use the source is the provider's rule, not this module's:
 ``prepare_create`` asks the provider for any runtime, so its refusal reaches a
 create on any runtime. The container env is built and checked here for the
-Claude Code runtimes only; a provider that offers another runtime needs that
-runtime's env path here as well.
+runtimes this module has an env path for: Claude Code and OpenCode
+(trinity-enterprise#1350). The provider still decides which of them it offers;
+an env path here only means the seam can carry the runtime.
 
-Protocol (all sync and DB-only: nothing here may touch the network, because
-``agent_env`` runs on the agent start path):
+Protocol (all sync and DB-only: no provider hook may touch the network,
+because ``agent_env`` runs on the agent start path). This module itself reads
+Docker in one place only, :func:`check_turn`: one read of a running
+container's env per turn, for an agent on the source, off the event loop's
+thread (abilityai/trinity-enterprise#1893):
 
     provider.agent_env(agent_name, runtime) -> Optional[dict[str, str]]
-        The container env that points this agent's Claude Code at the source,
-        or None when the agent is not on it. ``ANTHROPIC_API_KEY`` and
-        ``CLAUDE_CODE_OAUTH_TOKEN`` are owned by the seam, not the provider.
+        The container env that points this agent's runtime at the source,
+        or None when the agent is not on it. The other payers' names
+        (``_BLANKED`` / ``_DROPPED``) are owned by the seam, not the provider.
 
     provider.is_managed(agent_name) -> bool
 
-    provider.resolve_model(agent_name, requested, *, stored) -> Optional[str]
+    provider.resolve_model(agent_name, requested, *, stored, owner_tier) -> Optional[str]
         The model a turn of a managed agent runs on, or None when the agent is
         not on the source. ``stored`` is True for a value read from a saved pin
         (a schedule, loop, reminder or the agent's default) and False for a
-        value named on an interactive request. Raises
+        value named on an interactive request. ``owner_tier`` says whether the
+        person naming it is the agent's owner or an admin: a value dearer than
+        the agent's own is theirs alone to name for one turn. Raises
         ``model_catalog.InvalidModelError`` with a sentence for a person when
         the source refuses the value.
 
@@ -50,6 +56,11 @@ Protocol (all sync and DB-only: nothing here may touch the network, because
         an exception carrying ``status_code``, ``code`` and ``message`` to
         refuse the create before any container exists.
 
+    provider.would_manage(agent_name, runtime, request) -> bool
+        Sync and DB-only: would a create of this agent start it on the
+        source? The same predicate as ``prepare_create``; asked before the
+        create checks a runtime's own provider, which the source replaces.
+
     provider.abandon_create(agent_name) -> None
         A create the provider prepared failed: undo it (DB only).
 
@@ -67,9 +78,12 @@ never swallowed. The system agent never consults the provider.
 """
 from __future__ import annotations
 
+import asyncio
+import contextvars
+import importlib.util
 import logging
 import re
-from typing import Dict, Optional, Protocol
+from typing import Callable, Dict, Optional, Protocol
 
 logger = logging.getLogger(__name__)
 
@@ -80,12 +94,23 @@ MARKER_VALUE = "managed"
 # cleaned without asking a provider (which may no longer be registered).
 NAMES_ENV = "TRINITY_MODEL_SOURCE_ENV"
 
-# Owned by the seam: on the source there is no Anthropic key and no OAuth token.
-_SEAM_OWNED = frozenset({"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", MARKER_ENV, NAMES_ENV})
+# Owned by the seam, per runtime (trinity-enterprise#1350): on the source the
+# other payers' keys are written empty (``_BLANKED``) and the other payers'
+# names that are not keys are removed (``_DROPPED``). One payer, fail closed.
+_BLANKED = {
+    "claude-code": ("ANTHROPIC_API_KEY",),
+    "opencode": ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"),
+}
+# Removed for any runtime: no runtime writes another's name, so a pop is a no-op there.
+_DROPPED = ("CLAUDE_CODE_OAUTH_TOKEN", "OPENCODE_DEFAULT_PROVIDER_BASE_URL")
+_SEAM_OWNED = frozenset(
+    {MARKER_ENV, NAMES_ENV, *_DROPPED, *(n for names in _BLANKED.values() for n in names)})
 
 # Kept equal to `agent_service.helpers.CLAUDE_RUNTIME_NAMES` by a parity test;
 # not imported, so this module stays a leaf.
 _CLAUDE_RUNTIMES = frozenset({"claude-code", "claude"})
+# The runtimes this module builds a source env for (an env path, not an offer).
+_ENV_RUNTIMES = _CLAUDE_RUNTIMES | {"opencode"}
 _SYSTEM_AGENT = "trinity-system"
 
 
@@ -115,7 +140,7 @@ class ModelSourceProvider(Protocol):
     def is_managed(self, agent_name: str) -> bool: ...
 
     def resolve_model(
-        self, agent_name: str, requested: Optional[str], *, stored: bool
+        self, agent_name: str, requested: Optional[str], *, stored: bool, owner_tier: bool
     ) -> Optional[str]: ...
 
     def on_other_choice(self, agent_name: str) -> None: ...
@@ -152,10 +177,15 @@ def is_registered() -> bool:
     return _provider is not None
 
 
+def _family(runtime: Optional[str]) -> str:
+    value = (runtime or "claude-code").strip().lower() or "claude-code"
+    return "claude-code" if value in _CLAUDE_RUNTIMES else value
+
+
 def _eligible(agent_name: str, runtime: Optional[str]) -> bool:
     return (
         _provider is not None
-        and (runtime or "claude-code").lower() in _CLAUDE_RUNTIMES
+        and _family(runtime) in _ENV_RUNTIMES
         and agent_name != _SYSTEM_AGENT
     )
 
@@ -190,7 +220,8 @@ def agent_env(agent_name: str, runtime: Optional[str]) -> Optional[Dict[str, str
         raise ModelSourceUnavailable(
             f"The model source cannot start agent {agent_name} on its runtime")
     own = {str(k): str(v) for k, v in env.items() if k not in _SEAM_OWNED}
-    own["ANTHROPIC_API_KEY"] = ""
+    for name in _BLANKED[_family(runtime)]:
+        own[name] = ""
     own[MARKER_ENV] = MARKER_VALUE
     own[NAMES_ENV] = ",".join(sorted(k for k in own if k not in _SEAM_OWNED))
     return own
@@ -206,7 +237,7 @@ def is_managed(agent_name: str, runtime: Optional[str] = None) -> bool:
 
 def denied_tools(agent_name: str, runtime: Optional[str]) -> list:
     """The tools the source denies this agent, or [] (no provider, a provider
-    without the hook, an agent not on the source, a non-Claude runtime or the
+    without the hook, an agent not on the source, a runtime with no env path or the
     system agent). Raises :class:`ModelSourceUnavailable` when the provider fails."""
     if not _eligible(agent_name, runtime):
         return []
@@ -238,35 +269,108 @@ def container_guardrails(agent_name: str, runtime: Optional[str], stored):
     return cfg
 
 
+NOT_LOADED_CODE = "model_source_not_loaded"
+# True whichever program asked: a script run beside the backend, or the
+# backend itself when its startup failed to load the edition.
+NOT_LOADED_SENTENCE = (
+    "This agent was not rebuilt. The program that tried to rebuild it has not "
+    "loaded the agent's model source, and rebuilding without it would cut the "
+    "agent off from its models. Restart the agent from Trinity. If Trinity "
+    "itself shows this message, restart Trinity's backend first.")
+
+
+def _edition_present() -> bool:
+    """Is the private edition package importable in this process? Its
+    registration registers a provider, so present-and-unregistered means the
+    process never ran the app's startup (a standalone script)."""
+    try:
+        return importlib.util.find_spec("enterprise.backend") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def require_provider(agent_name: str, runtime: Optional[str], env_vars: Dict[str, str], *,
+                     rebuilding: bool = False) -> None:
+    """Refuse to build a container env that would drop the source only
+    because no provider is registered (abilityai/trinity-enterprise#1893).
+
+    "No provider" reads as "left the source" when the edition is absent. When
+    the edition IS present, no provider means this process never ran the
+    app's startup, so the answer is unknown, not "left". Raises
+    :class:`ModelSourceUnavailable` before anything is stopped when the env
+    still carries the source (a recreate), or, for a rebuild from nothing with
+    no old env to read, on a runtime other than Claude Code that the seam
+    carries. A no-op with a provider registered, without the edition, and for
+    the system agent."""
+    if _provider is not None or agent_name == _SYSTEM_AGENT or not _edition_present():
+        return
+    family = _family(runtime)
+    if has_leftover(env_vars) or (
+            rebuilding and family in _ENV_RUNTIMES and family not in _CLAUDE_RUNTIMES):
+        logger.error("[model_source_provider] refused a container env for %s: "
+                     "no provider registered in this process", agent_name)
+        raise ModelSourceUnavailable(
+            NOT_LOADED_SENTENCE,
+            code=NOT_LOADED_CODE)
+
+
 def has_leftover(env: Dict[str, str]) -> bool:
     """Does a container env still carry what the seam wrote for the source?"""
     return MARKER_ENV in env or NAMES_ENV in env
 
 
 def clear_env(env_vars: Dict[str, str]) -> None:
-    """Remove what the seam wrote for the source. A no-op when it wrote nothing."""
+    """Remove what the seam wrote for the source. A no-op when it wrote nothing.
+    The empty payer keys it wrote go too (trinity-enterprise#1350); a payer key
+    with a value is never removed here."""
+    leftover = has_leftover(env_vars)
     names = env_vars.pop(NAMES_ENV, None)
     env_vars.pop(MARKER_ENV, None)
     for name in (names or "").split(","):
         if name and name not in _SEAM_OWNED:
             env_vars.pop(name, None)
+    if leftover:
+        for name in {n for names in _BLANKED.values() for n in names}:
+            if env_vars.get(name) == "":
+                env_vars.pop(name)
 
 
 def apply_env(env_vars: Dict[str, str], managed: Dict[str, str]) -> None:
     """Point a container env at the source: drop what an earlier application
     left, drop the OAuth token, then write ``managed`` (from :func:`agent_env`)."""
     clear_env(env_vars)
-    env_vars.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+    for name in _DROPPED:
+        env_vars.pop(name, None)
     env_vars.update(managed)
 
 
 def env_matches(env: Dict[str, str], managed: Dict[str, str]) -> bool:
     """Does a running container's env already carry exactly ``managed``?"""
-    if env.get("CLAUDE_CODE_OAUTH_TOKEN"):
+    if any(env.get(name) for name in _DROPPED):
         return False
     # ``managed`` carries NAMES_ENV, so a name an earlier application wrote and
     # this one no longer writes is drift too.
     return all(env.get(k) == v for k, v in managed.items())
+
+
+def would_manage(agent_name: str, runtime: Optional[str], request) -> bool:
+    """Would a create of this agent start it on the source (trinity-enterprise#1350)?
+    Sync and DB-only; the provider's own predicate, the one its
+    ``prepare_create`` decides by. False with no provider, a provider without
+    the hook, the system agent, a runtime the seam has no env path for, or a
+    provider that fails (the create then goes on as today, and its own
+    ``prepare_create`` call states any refusal)."""
+    if not _eligible(agent_name, runtime):
+        return False
+    hook = getattr(_provider, "would_manage", None)
+    if hook is None:
+        return False
+    try:
+        return bool(hook(agent_name, runtime or "claude-code", request))
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[model_source_provider] would_manage failed for %s: %s",
+                       agent_name, type(e).__name__)
+        return False
 
 
 async def prepare_create(agent_name: str, runtime: Optional[str], request) -> bool:
@@ -334,14 +438,135 @@ def _shown(value: str) -> str:
     return value if len(value) <= 64 else value[:64] + "…"
 
 
-def _resolve(agent_name: str, requested: Optional[str], *, stored: bool) -> Optional[str]:
+# abilityai/trinity-enterprise#1893: an agent on the source whose running
+# container lost the source's names. Said to the owner; names no model and no
+# provider prefix.
+SOURCE_NOT_IN_CONTAINER = (
+    "This agent lost its connection to the included models after an update. "
+    "Restart the agent to fix it.")
+
+
+def _read_container_env(agent_name: str) -> Optional[Dict[str, str]]:
+    """The running container's env, or None when it cannot be read (no
+    container, Docker unreadable). Never raises."""
+    try:
+        from services.docker_service import get_agent_container
+
+        container = get_agent_container(agent_name)
+        if container is None:
+            return None
+        pairs = (container.attrs.get("Config") or {}).get("Env") or []
+        return dict(p.split("=", 1) for p in pairs if "=" in p)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[model_source_provider] container env unreadable for %s: %s",
+                       agent_name, type(e).__name__)
+        return None
+
+
+# Injected so tests (and the module's leaf status) never need Docker.
+container_env_reader: Callable[[str], Optional[Dict[str, str]]] = _read_container_env
+
+
+def _source_not_in_container_error():
+    from services.model_catalog import InvalidModelError
+
+    class _Refusal(InvalidModelError):
+        """``str()`` is the owner's sentence (a chat route's 422 detail);
+        ``row_text`` is the tagged text a refused run stores, so the provider's
+        words for an unknown code never replace it."""
+        code = "source_not_in_container"
+        row_text = f"{REFUSED_TAG} {SOURCE_NOT_IN_CONTAINER}"
+
+    return _Refusal(SOURCE_NOT_IN_CONTAINER)
+
+
+def _restart_carries_source(agent_name: str, runtime: Optional[str]) -> bool:
+    """Would a restart build this agent a container on the source? Only then
+    can "Restart the agent" fix a container that lacks it. A runtime the seam
+    has no env path for never carries it; a Claude Code agent with a
+    subscription is built on the subscription (it comes first). Fails closed
+    (False: the turn goes on as before this check existed)."""
+    family = _family(runtime)
+    if family not in _ENV_RUNTIMES:
+        return False
+    if family not in _CLAUDE_RUNTIMES:
+        return True
+    try:
+        from database import db
+
+        return db.get_agent_subscription_id(agent_name) is None
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[model_source_provider] subscription unreadable for %s: %s",
+                       agent_name, type(e).__name__)
+        return False
+
+
+# Injected so tests decide it without a database.
+restart_carries_source: Callable[[str, Optional[str]], bool] = _restart_carries_source
+
+# Agents a route already checked in this request's context, so the run it
+# dispatches (same context) does not read the container again. Consumed by the
+# run's check: a long-lived loop that dispatches many runs never inherits one.
+_turn_checked: contextvars.ContextVar[frozenset] = contextvars.ContextVar(
+    "model_source_turn_checked", default=frozenset())
+
+
+async def check_turn(agent_name: str, runtime: Optional[str], *, dispatching: bool = False) -> None:
+    """Refuse a turn of an agent on the source whose running container does
+    not carry the source: its runtime would get a bare level as its model
+    (abilityai/trinity-enterprise#1893).
+
+    No read for an agent off the source or one a restart would not put back on
+    it. At most one read per turn: a route's check (``dispatching=False``)
+    marks the agent in its context, and the run it dispatches
+    (``dispatching=True``) takes the mark instead of reading again. The read
+    runs in a worker thread, never on the event loop. A container that cannot
+    be read lets the turn go on (today's error).
+    """
+    if not is_managed(agent_name, runtime):
+        return
+    checked = _turn_checked.get()
+    if agent_name in checked:
+        if dispatching:
+            _turn_checked.set(checked - {agent_name})
+        return
+    if not restart_carries_source(agent_name, runtime):
+        return
+    env = await asyncio.to_thread(container_env_reader, agent_name)
+    if env is not None and env.get(MARKER_ENV) != MARKER_VALUE:
+        logger.warning("[model_source_provider] %s is on the source but its container "
+                       "does not carry it", agent_name)
+        _tell_provider_source_lost(agent_name)
+        raise _source_not_in_container_error()
+    if not dispatching:
+        _turn_checked.set(checked | {agent_name})
+
+
+def _tell_provider_source_lost(agent_name: str) -> None:
+    """Tell the provider a turn was refused because the container lost the
+    source, so it can put it back (optional hook). Never raises: the refusal
+    stands whatever the provider does."""
+    hook = getattr(_provider, "source_not_in_container", None) if _provider is not None else None
+    if hook is None:
+        return
+    try:
+        hook(agent_name)
+    except Exception as e:  # noqa: BLE001
+        logger.error("[model_source_provider] source_not_in_container failed for %s: %s",
+                     agent_name, type(e).__name__)
+
+
+def _resolve(agent_name: str, requested: Optional[str], *, stored: bool,
+             owner_tier: bool = False) -> Optional[str]:
     """The provider's answer for an agent on the source. ``InvalidModelError``
     passes through; any other failure is logged and refused in a sentence: a
-    held key row decides (ruling 5, 2026-12-17), never today's path."""
+    held key row decides (ruling 5, 2026-12-17), never today's path. Reads no
+    container: a turn's container check is :func:`check_turn`, so a settings
+    read of the agent's model never touches Docker."""
     from services.model_catalog import InvalidModelError
 
     try:
-        return _provider.resolve_model(agent_name, requested, stored=stored)
+        model = _provider.resolve_model(agent_name, requested, stored=stored, owner_tier=owner_tier)
     except InvalidModelError:
         raise
     except Exception as e:  # noqa: BLE001
@@ -349,9 +574,22 @@ def _resolve(agent_name: str, requested: Optional[str], *, stored: bool) -> Opti
                        agent_name, type(e).__name__)
         raise InvalidModelError(
             "The model source could not be read for this agent. Try again later.") from None
+    return model
 
 
-def validate_dispatch(agent_name: str, raw: Optional[str], runtime: Optional[str]) -> Optional[str]:
+def _is_owner_tier(owner_tier: Optional[Callable[[], bool]]) -> bool:
+    """Fails closed: a caller not named, or a tier that cannot be read, is not
+    the owner's."""
+    try:
+        return owner_tier is not None and owner_tier() is True
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[model_source_provider] the caller's tier could not be read: %s",
+                       type(e).__name__)
+        return False
+
+
+def validate_dispatch(agent_name: str, raw: Optional[str], runtime: Optional[str], *,
+                      owner_tier: Optional[Callable[[], bool]] = None) -> Optional[str]:
     """The dispatch gate for a model named on an interactive request.
 
     With no provider, or for an agent not on the source, this is exactly
@@ -359,13 +597,20 @@ def validate_dispatch(agent_name: str, raw: Optional[str], runtime: Optional[str
     provider answers every value, blank included (ruling 5, 2026-12-17): a
     level, or ``InvalidModelError`` with its sentence — a failing provider
     refuses too.
+
+    ``owner_tier`` answers whether the caller is the agent's owner or an admin
+    as a person. The provider refuses anyone else a level dearer than the
+    agent's own. Asked only for an agent on the source and a named value, so
+    every other turn does no extra read.
     """
     from services.model_catalog import validate_dispatch_model
 
     if not is_managed(agent_name, runtime):
         return validate_dispatch_model(raw, runtime=runtime)
     model = (raw or "").strip() or None
-    return _resolve(agent_name, _shown(model) if model else None, stored=False)
+    if not model:
+        return _resolve(agent_name, None, stored=False)
+    return _resolve(agent_name, _shown(model), stored=False, owner_tier=_is_owner_tier(owner_tier))
 
 
 def stored_pin_model(agent_name: str, runtime: Optional[str], model: Optional[str]) -> Optional[str]:
