@@ -79,6 +79,7 @@ export function gateRejecting(item, option) {
 const OUTCOMES = Object.freeze({
   dispatching: { label: 'Approved', text: 'The run is starting.', variant: 'info', ran: true },
   dispatched: { label: 'Approved', text: 'The run is in progress.', variant: 'info', ran: true },
+  queued: { label: 'Approved', text: 'The run is queued and will run when a slot frees.', variant: 'info', ran: true },
   succeeded: { label: 'Ran', text: 'The run finished successfully.', variant: 'success', ran: true },
   failed: { label: 'Ran', text: 'The run did not succeed.', variant: 'danger', ran: true },
   denied: { label: 'Rejected', text: 'Nothing was run.', variant: 'neutral' },

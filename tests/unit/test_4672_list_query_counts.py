@@ -170,7 +170,7 @@ class TestRosterCanvasManagers:
 # Rank 2 — the operator queue's gate approval cards
 # ===========================================================================
 
-def _gate_row(real_db, agent, source_agent, approvers):
+def _gate_row(real_db, agent, source_agent, approvers, queued=False):
     from utils.helpers import utc_now_iso
     rid = f"gate-{_uid()}"
     out = real_db.create_native_operator_queue_item(
@@ -185,6 +185,12 @@ def _gate_row(real_db, agent, source_agent, approvers):
         request_id=rid, agent_name=agent, skills=["deploy"], request_text="ship it",
         requester_kind="agent", requester_key=f"agent:{source_agent}", source_agent=source_agent,
         requester_execution_id=f"exec-{_uid()}", fingerprints={}, dispatch={})
+    if queued:
+        from models import TaskExecutionStatus
+        run = real_db.create_task_execution(agent, "ship it")
+        real_db.update_execution_status(execution_id=run.id, status=TaskExecutionStatus.QUEUED)
+        assert real_db.claim_gate_request_for_dispatch(rid, run.id)
+        assert real_db.transition_gate_request(rid, "dispatched")
     return out["row"]["id"]
 
 
@@ -229,6 +235,28 @@ class TestOperatorQueueGateCards:
     def _project(items, who):
         from routers.operator_queue import _for_principal
         return _for_principal(items, who)
+
+    def test_flat_for_approved_runs_still_queued(self, real_db):
+        """#5053: a dispatched card reads its run's status, in one batch."""
+        fleet = _Fleet(real_db)
+        fleet.add(shared=2, private=1)
+
+        def seed():
+            for agent in fleet.shared:
+                _gate_row(real_db, agent, fleet.private[0], [fleet.viewer.email],
+                          queued=True)
+
+        seed()
+        small_items = self._items(real_db, fleet)
+        with count_queries() as small:
+            self._project(small_items, fleet.viewer)
+        fleet.add(shared=5)
+        seed()
+        large_items = self._items(real_db, fleet)
+        with count_queries() as large:
+            rows = self._project(large_items, fleet.viewer)
+        assert large.count == small.count, f"small: {small.report()}; large: {large.report()}"
+        assert [r["gate"]["state"] for r in rows] == ["queued"] * len(large_items)
 
     def test_the_cards_are_the_unbatched_cards(self, real_db):
         from services import skill_gate_service
