@@ -7,8 +7,9 @@ account, so its role decides what the turn may use: the owner or an admin has
 everything, a seated person has the agent in full, a shared person keeps the
 shared limits (no shell). Such a turn never carries the channel list
 (`channel_allowed_tools`). Only a visitor, a sender with no account behind the
-message, gets it: every Slack sender today, an unmatched Telegram or WhatsApp
-sender, and every group message.
+message, gets it: a direct-message sender who has not signed in with a code
+(on Slack too, abilityai/trinity-enterprise#1688), and every message in a group
+or a Slack channel.
 
 Every test drives the real router (`_handle_message_inner`) with the real
 adapters' identity code, through the #1625 harness: the dispatch records the
@@ -70,6 +71,11 @@ def _answer(world, eid):
     return turn_tier_service.turn_tier_answer(world.db, AGENT, eid)
 
 
+def _slack_channel():
+    """The same Slack sender in a channel: shared, so nobody is matched."""
+    return _message("U0FAKE1", channel_id="C0FAKE1", metadata={"team_id": h.TEAM, "is_dm": False})
+
+
 def _seat(world, who):
     """`who` is seated on the agent with reach: both private answers say so,
     and they can open the agent, as a seat lets them."""
@@ -101,6 +107,16 @@ def test_owner_on_whatsapp_after_login_has_no_list(world, channel):
                                                 metadata={"agent_name": AGENT}))
     assert _sent(channel) is None
     assert _rated(world, eid) == OWNER_TIER
+
+
+@pytest.mark.parametrize("who", [OWNER, ADMIN])
+def test_owner_or_admin_on_slack_after_sign_in_has_no_list_and_full_reach(world, channel, monkeypatch, who):
+    """abilityai/trinity-enterprise#1688: the redeemed code matches the account."""
+    world.db.set_slack_sign_in(h.TEAM, "U0FAKE1", _EMAIL[who])
+    eid = _turn(channel, _slack(monkeypatch, _slack_user(_EMAIL[STRANGER])), _slack_dm())
+    assert _sent(channel) is None
+    assert _rated(world, eid) == OWNER_TIER
+    assert _answer(world, eid)["shell"] is True
 
 
 def test_seated_person_has_no_list_and_the_seat_reach_applies(world, channel):
@@ -143,9 +159,16 @@ def test_a_stranger_with_a_login_but_no_access_gets_the_list(world, channel):
 
 
 @pytest.mark.parametrize("who", [OWNER, ADMIN, MATE])
-def test_any_slack_sender_gets_the_list_even_the_owner(world, channel, monkeypatch, who):
+def test_a_slack_sender_known_by_the_profile_address_only_gets_the_list(world, channel, monkeypatch, who):
     adapter = _slack(monkeypatch, _slack_user(_EMAIL[who]))
     eid = _turn(channel, adapter, _slack_dm())
+    assert _sent(channel) == DEFAULT_LIST
+    assert _rated(world, eid) == VISITOR
+
+
+def test_a_slack_channel_message_gets_the_list_even_from_a_signed_in_owner(world, channel, monkeypatch):
+    world.db.set_slack_sign_in(h.TEAM, "U0FAKE1", _EMAIL[OWNER])
+    eid = _turn(channel, _slack(monkeypatch, _slack_user(_EMAIL[OWNER])), _slack_channel())
     assert _sent(channel) == DEFAULT_LIST
     assert _rated(world, eid) == VISITOR
 
@@ -176,6 +199,8 @@ def _cases(world, monkeypatch):
                                                 channel_id="whatsapp:+15559999999",
                                                 metadata={"agent_name": AGENT}))
     yield "slack-owner", (_slack(monkeypatch, _slack_user(_EMAIL[OWNER])), _slack_dm())
+    yield "slack-owner-signed-in", (_slack(monkeypatch, _slack_user(_EMAIL[OWNER])), _slack_dm())
+    yield "slack-channel-signed-in", (_slack(monkeypatch, _slack_user(_EMAIL[OWNER])), _slack_channel())
 
 
 def test_the_list_is_attached_exactly_when_the_rating_says_visitor(world, channel, monkeypatch):
@@ -194,4 +219,7 @@ def test_the_list_is_attached_exactly_when_the_rating_says_visitor(world, channe
         assert (_sent(channel) is not None) is visitor, name
         assert (call.get("source_matched_user_id") is None) is visitor, name
         seen.add(visitor)
+        if name == "slack-owner":
+            # The same sender after signing in (#1688), then in a channel.
+            world.db.set_slack_sign_in(h.TEAM, "U0FAKE1", _EMAIL[OWNER])
     assert seen == {True, False}
