@@ -193,7 +193,7 @@ def test_the_image_build_runs_the_smoke_as_root_after_what_it_tests():
     assert users[-1] == "USER root", "the control moves the root-owned drop-in aside"
     after = [
         f"COPY ./hooks/managed-settings.d/55-skill-shell.json {_DROP_IN}",
-        "COPY --chown=developer:developer ./agent_server /app/agent_server",
+        "COPY --chown=root:root ./agent_server /app/agent_server",
         "RUN /usr/local/bin/python3 -I -S /opt/trinity/hooks/guard002-smoke.py",
     ]
     for need in after:
