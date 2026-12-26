@@ -952,7 +952,7 @@
             </div>
             <div>
               <p class="text-xs text-gray-500 dark:text-gray-400">Cost</p>
-              <p class="text-sm font-medium font-mono dark:text-white">{{ formatCost(selectedExecution.cost) }}</p>
+              <p data-testid="schedule-run-cost" class="text-sm font-medium font-mono dark:text-white">{{ formatRunCost(selectedExecution.cost, selectedExecution.status) }}</p>
             </div>
             <div>
               <p class="text-xs text-gray-500 dark:text-gray-400">Context Used</p>
@@ -1084,7 +1084,7 @@
 <script setup>
 import SkeletonLoader from './SkeletonLoader.vue'
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
-import { formatCost } from '../composables/useFormatters'
+import { formatCost, formatRunCost } from '../composables/useFormatters'
 import axios from 'axios'
 import { parseUTC } from '@/utils/timestamps'
 import ConfirmDialog from './ConfirmDialog.vue'
