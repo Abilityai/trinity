@@ -1159,6 +1159,8 @@ Returns git configuration including source mode settings:
 }
 ```
 
+**Below the owner tier, while the owner keeps files for themselves (trinity-enterprise#1636):** `git/status` and `git/pull` leave those paths out of every list, `output` is dropped, and git's own words (`message` of a pull, `last_error_summary` and `last_pull_error` in the status, `git/sync-state` and `GET /api/agents/sync-health`) are replaced by one sentence, because they can name any file. `architecture/security.md` §5h.
+
 ### POST /api/agents/{name}/git/pull
 
 Pull latest changes from source branch:

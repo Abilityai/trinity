@@ -956,9 +956,14 @@ def check_guardrails_env_matches(container, agent_name: str) -> bool:
         from services import command_allow_list_service as allow_list
         if not allow_list.container_holds(stored_config, running, container):
             return False
-        desired.pop(allow_list.acl.CONFIG_KEY, None)
+        # trinity-enterprise#1636: the same for what the owner keeps for themselves.
+        from services import denied_access_service as kept
+        if not kept.container_holds(stored_config, running, container):
+            return False
+        own = {allow_list.acl.CONFIG_KEY, kept.rules.CONFIG_KEY}
+        desired = {k: v for k, v in desired.items() if k not in own}
         if isinstance(running, dict):
-            running = {k: v for k, v in running.items() if k not in live and k != allow_list.acl.CONFIG_KEY}
+            running = {k: v for k, v in running.items() if k not in live and k not in own}
         return running == desired
     except (_json.JSONDecodeError, ValueError):
         return False

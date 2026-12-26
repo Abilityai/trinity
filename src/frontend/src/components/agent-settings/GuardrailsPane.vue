@@ -87,6 +87,15 @@
       :notify="notify"
     />
 
+    <!-- trinity-enterprise#1636: what the owner keeps for themselves. A stored
+         list always binds, so without the setting it is still shown, to remove. -->
+    <DeniedAccessSection
+      v-if="!isSystem"
+      :agent-name="agentName"
+      :offered="deniedAccessEntitled"
+      :notify="notify"
+    />
+
     <SettingsSection
       v-if="!isSystem"
       title="Unprompted work"
@@ -162,6 +171,7 @@ import BaseBadge from '../base/BaseBadge.vue'
 import GuardrailsPanel from '../GuardrailsPanel.vue'
 import ToolAccessSection from './ToolAccessSection.vue'
 import AllowedCommandsSection from './AllowedCommandsSection.vue'
+import DeniedAccessSection from './DeniedAccessSection.vue'
 import SelfChangePermissionsPanel from '../settings/SelfChangePermissionsPanel.vue'
 import CrossModelValidationPanel from '../CrossModelValidationPanel.vue'
 import ReliabilityPanel from '../ReliabilityPanel.vue'
@@ -187,6 +197,7 @@ const restartStore = useAgentRestartStore()
 
 const crossModelEntitled = computed(() => enterprise.isEntitled('cross_model_validation'))
 const allowedCommandsEntitled = computed(() => enterprise.isEntitled('allowed_commands'))
+const deniedAccessEntitled = computed(() => enterprise.isEntitled('denied_access'))
 
 // ---- guardrail rules summary ------------------------------------------------
 const rulesOpen = ref(false)

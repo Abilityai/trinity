@@ -29,6 +29,7 @@ def _db(*, execution=None, user=None, can_share=False):
     db.get_execution.return_value = execution
     db.get_user_by_id.return_value = user
     db.can_user_share_agent.return_value = can_share
+    db.get_guardrails_config.return_value = None
     return db
 
 
@@ -126,7 +127,7 @@ NO_SCHEDULE = {"cause": None, "schedule": None, "creator": None, "remedy": None}
 def test_the_route_answers_the_agents_own_key():
     # A shared person: share tier, no shell. The answer names no person, and a
     # turn that is not a schedule's carries no schedule cause (#4281).
-    assert _call() == {"tier": "share", "kind": "person", "shell": False, "mentions": False, **NO_SCHEDULE}
+    assert _call() == {"tier": "share", "kind": "person", "shell": False, "mentions": False, "bound": True, **NO_SCHEDULE}
 
 
 def test_the_route_names_why_a_schedule_backed_turn_is_shared():
@@ -135,7 +136,7 @@ def test_the_route_names_why_a_schedule_backed_turn_is_shared():
                                             "name": ""}, can_share=False)
     db.get_schedule.return_value.name = "Morning brief"
     db.get_agent_owner.return_value = {"owner_username": "owner"}
-    assert _call(tier_db=db) == {"tier": "share", "kind": "person", "shell": False, "mentions": False,
+    assert _call(tier_db=db) == {"tier": "share", "kind": "person", "shell": False, "mentions": False, "bound": True,
                                  "cause": "creator_not_owner_tier", "schedule": "Morning brief",
                                  "creator": "mate", "remedy": "take_over"}
 
@@ -146,7 +147,7 @@ def test_an_owner_rated_schedule_turn_carries_no_cause():
     from routers import agents
     with patch.object(agents, "db", db):
         answer = asyncio.run(agents.agent_execution_turn_tier(AGENT, "e1", _Request("Bearer trinity_mcp_k")))
-    assert answer == {"tier": "owner", "kind": None, "shell": True, "mentions": False, **NO_SCHEDULE}
+    assert answer == {"tier": "owner", "kind": None, "shell": True, "mentions": False, "bound": False, **NO_SCHEDULE}
 
 
 def test_the_route_needs_a_bearer_token():
@@ -175,7 +176,7 @@ def test_the_route_gives_an_owner_by_rule_turn_the_shell(kind):
     is full owner tier; the kind is echoed, the person is not."""
     from services import turn_tier_service
     with patch.object(turn_tier_service, "turn_actor", return_value=("owner", kind, 9)):
-        assert _call() == {"tier": "owner", "kind": kind, "shell": True, "mentions": False, **NO_SCHEDULE}
+        assert _call() == {"tier": "owner", "kind": kind, "shell": True, "mentions": False, "bound": True, **NO_SCHEDULE}
 
 
 # ---- ent#926 2026-10-19: a schedule rates as its creator; visitors vs persons ----------
@@ -244,10 +245,10 @@ def test_the_route_answers_no_shell_for_a_turn_whose_schedule_cannot_be_read(how
     """What the hook and the Gemini/Codex runtimes act on. The switch is on and
     reaches this code: a channel turn on the same db does get the shell."""
     db = _unreadable_schedule_db(how, "webhook")
-    assert _call(tier_db=db) == {"tier": "share", "kind": "person", "shell": False, "mentions": False,
+    assert _call(tier_db=db) == {"tier": "share", "kind": "person", "shell": False, "mentions": False, "bound": True,
                                  **NO_SCHEDULE, "cause": "schedule_unreadable"}
     db.get_execution.return_value = _exec(user_id=None, triggered_by="slack")
-    assert _call(tier_db=db) == {"tier": "share", "kind": "visitor", "shell": True, "mentions": False, **NO_SCHEDULE}
+    assert _call(tier_db=db) == {"tier": "share", "kind": "visitor", "shell": True, "mentions": False, "bound": True, **NO_SCHEDULE}
 
 
 def test_a_schedule_with_no_recorded_creator_is_the_owners():
@@ -302,7 +303,7 @@ def test_an_unreadable_setting_turns_the_shell_off():
 def test_the_route_tells_a_visitor_its_shell_answer():
     db = _db(execution=_exec(user_id=None, triggered_by="telegram"))
     db.get_guardrails_config.return_value = {"visitor_shell": False}
-    assert _call(tier_db=db) == {"tier": "share", "kind": "visitor", "shell": False, "mentions": False, **NO_SCHEDULE}
+    assert _call(tier_db=db) == {"tier": "share", "kind": "visitor", "shell": False, "mentions": False, "bound": True, **NO_SCHEDULE}
 
 
 # ---- a refused turn is a 403, never a retryable 503 (found live 2026-10-19) -------------

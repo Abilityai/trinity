@@ -200,7 +200,7 @@ def _schedule_run(sid, agent=AGENT):
 ])
 def test_a_schedule_backed_shared_turn_names_its_cause(sid, agent, cause, creator, remedy):
     answer = _answer(World(executions={"e1": _schedule_run(sid, agent)}), agent)
-    assert answer == {"tier": "share", "kind": "person", "shell": False, "mentions": False, "cause": cause,
+    assert answer == {"tier": "share", "kind": "person", "shell": False, "mentions": False, "bound": True, "cause": cause,
                       "schedule": None if cause == "schedule_unreadable" else f"brief {sid}",
                       "creator": creator, "remedy": remedy}
 

@@ -21,6 +21,8 @@ OVERRIDABLE_NUMBERS = {"max_turns_chat", "max_turns_task", "execution_timeout_se
 OVERRIDABLE_STRING_LISTS = {"extra_bash_deny", "extra_path_deny", "disallowed_tools"}
 # trinity-enterprise#1637: must equal `command_allow_list.LIST_PATH` (unit-tested).
 ALLOW_LIST_PATH = "/opt/trinity/command-allow-list.json"
+# trinity-enterprise#1636: must equal `denied_access.LIST_PATH` (unit-tested).
+DENIED_LIST_PATH = "/opt/trinity/denied-access.json"
 HOOKS_DIR = "/opt/trinity/hooks"
 MAX_STRING_LEN = 256
 MAX_LIST_LEN = 50
@@ -85,6 +87,23 @@ def seed_allowed_commands(override) -> None:
         print(f"guardrails: allowed commands not written: {e}", file=sys.stderr)
 
 
+def seed_denied_access(override) -> None:
+    """Put the files and tools the owner keeps for themselves in place, the same
+    way and for the same reason (trinity-enterprise#1636). A value of the wrong
+    shape leaves no file: the platform then names a revision this container does
+    not hold, and a turn that is not the owner's does not start."""
+    if os.path.exists(DENIED_LIST_PATH):
+        return
+    try:
+        sys.path.insert(0, HOOKS_DIR)
+        import denied_access as rules
+        held = override.get(rules.CONFIG_KEY)
+        if held is not None and not rules.write(held, DENIED_LIST_PATH)["written"]:
+            print("guardrails: the owner's own files and tools were not written", file=sys.stderr)
+    except Exception as e:  # noqa: BLE001 - no file: a bound turn does not start
+        print(f"guardrails: the owner's own files and tools were not written: {e}", file=sys.stderr)
+
+
 def main() -> int:
     raw = os.environ.get("AGENT_GUARDRAILS", "").strip()
     override = {}
@@ -98,6 +117,7 @@ def main() -> int:
     # below: without this file the listed folders are not locked in the agent.
     if isinstance(override, dict):
         seed_allowed_commands(override)
+        seed_denied_access(override)
 
     try:
         with open(BASELINE_PATH) as f:

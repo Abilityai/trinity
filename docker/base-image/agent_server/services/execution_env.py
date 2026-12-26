@@ -773,6 +773,9 @@ def build_execution_env(
     key over the token, and a mapping cannot express an absence.
     """
     env: Dict[str, str] = dict(INITIAL_ENV)
+    # Read at boot only (`write-runtime-config.py`); it holds what the owner
+    # keeps for themselves (trinity-enterprise#1636), so no turn carries it.
+    env.pop("AGENT_GUARDRAILS", None)
     managed = model_source_managed()
 
     file_env = parse_env_file(env_file)

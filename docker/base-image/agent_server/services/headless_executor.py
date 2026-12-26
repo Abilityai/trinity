@@ -777,6 +777,7 @@ def _setup_headless_command(
     auth_override=None,
     disable_auto_memory: bool = False,
     file_mentions: bool = False,
+    denied=None,
 ) -> HeadlessRunContext:
     """Build the claude CLI command and initialise the run context.
 
@@ -796,7 +797,8 @@ def _setup_headless_command(
     cmd = ["claude", "--print", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions"]
     # ent#1492: skill shell lines off even when the managed files are skipped.
     # ent#1916: and file mentions off, unless this turn may use them.
-    cmd.extend(turn_settings_args(file_mentions))
+    # ent#1636: and the files the owner keeps from this turn closed.
+    cmd.extend(turn_settings_args(file_mentions, denied.rules if denied else ()))
 
     # Add --resume if resuming a previous session (EXEC-023)
     # #678: track the JSONL filename UUID so recovery can fall back to it
@@ -859,12 +861,15 @@ def _setup_headless_command(
 
     # GUARD-003 guardrails deny-list, unioned with the platform denials (#2454) and,
     # on a gated agent whose skill-gate hook is skipped, the skill tools
-    # (trinity-enterprise#1176).
+    # (trinity-enterprise#1176), and with the tools the owner keeps from this turn
+    # (trinity-enterprise#1636).
     guardrails = _load_guardrails()
-    disallowed_tools = merged_disallowed_tools(guardrails, extra=managed_hooks.gated_fallback_denials())
+    disallowed_tools = merged_disallowed_tools(
+        guardrails, extra=managed_hooks.gated_fallback_denials(), denied=denied.tools if denied else ())
     if disallowed_tools:
         cmd.extend(["--disallowedTools", ",".join(disallowed_tools)])
-        logger.info(f"[Headless Task] Disallowed tools: {disallowed_tools}")
+        # Without what the owner keeps: a log line is not theirs alone.
+        logger.info(f"[Headless Task] Disallowed tools: {[t for t in disallowed_tools if not denied or t not in denied.tools]}")
 
     # #562: when images are present, use stream-json stdin format so images
     # are delivered as proper vision content blocks, not base64 text strings.
@@ -1820,6 +1825,7 @@ async def execute_headless_task(
     auth_override=None,
     disable_auto_memory: bool = False,
     file_mentions: bool = False,
+    denied=None,
 ) -> tuple[str, List[ExecutionLogEntry], ExecutionMetadata, str]:
     """
     Execute Claude Code in headless mode for parallel task execution.
@@ -1874,7 +1880,7 @@ async def execute_headless_task(
             images=images,
             auth_override=auth_override,
             disable_auto_memory=disable_auto_memory,
-            file_mentions=file_mentions,
+            file_mentions=file_mentions, denied=denied,
         )
 
         registry = get_process_registry()

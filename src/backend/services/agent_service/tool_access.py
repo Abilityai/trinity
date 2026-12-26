@@ -16,6 +16,7 @@ The read-only layer is applied live to a running agent (the existing root
 `docker exec`); the tool list is baked into `AGENT_GUARDRAILS` and applies on
 the next restart, which `restart_required` reports honestly.
 """
+import asyncio
 import json
 import logging
 
@@ -99,7 +100,12 @@ async def get_tool_access_logic(agent_name: str) -> dict:
     """`GET /tool-access` (the route gates owner tier)."""
     container = _container_or_404(agent_name)
     row = _row_or_404(agent_name)
-    return _view(agent_name, container, row["guardrails"], row["read_only"])
+    from services import denied_access_service
+    kept = await asyncio.to_thread(denied_access_service.agent_list, db, agent_name)
+    return {**_view(agent_name, container, row["guardrails"], row["read_only"]),
+            # trinity-enterprise#1636: what the owner keeps for themselves, so a
+            # list is seen (and can be removed) where its setting is not offered.
+            "denied_access": {"active": kept.active, "entries": len(kept.paths) + len(kept.tools)}}
 
 
 def tool_access_profile_for(agent_name: str) -> str:

@@ -359,6 +359,25 @@
 - **Tests**: `tests/unit/test_ent1637_command_allow_list.py`, `test_ent1637_bash_differential.py`, `test_ent1637_allow_list_parity.py`, `test_ent1637_path_policy_locks.py`, `test_ent1637_set.py`, `test_ent1637_files_tier.py`, `test_ent1637_boot_seed.py`, `test_ent1637_guard_hook.py`; frontend `allowedCommandsSection.mount.spec.js`
 - **Architecture**: `architecture/security.md` §5g, §5c; `feature-flows/agent-guardrails.md`
 
+#### 2.12.3 Files and tools only the owner may use (trinity-enterprise#1636)
+- **Status**: ✅ Implemented (2026-12-25)
+- **Why**: a person with a seat, a member of the agent's group and another agent acting for someone work with the agent in full (§2.12). An owner may still keep some of the agent's files and tools for themselves.
+- **What the list holds**: up to 20 paths and up to 20 tools per agent. A path is one file or one folder below the agent's home, and a folder covers everything in it, now and later. No patterns. A tool is a Claude Code tool by name, a whole MCP server (`mcp__<server>`) or one MCP tool (`mcp__<server>__<tool>`). Refused when saving, each with a named code: the home itself, anything outside it, instruction files and `.claude`, the published pipeline folders, `shared-out`, and a built-in tool name nobody knows.
+- **Whom it binds**: every turn except the owner's own (and an admin's, who can change the list). A turn the platform cannot rate is bound. One rule answers it, `turn_tier_service.deny_list_binds`; what the shell rule of §2.12 says does not change.
+- **What a bound turn cannot do**:
+  - Claude Code: the listed tools are not offered and the CLI refuses to read the listed paths, both given at the start of the turn; the guard hook refuses a file tool, a search, a shell command or an MCP call that names a listed path. A search that starts above a listed path is refused. The runtime's saved conversations are closed to the turn while a list exists, its own session apart.
+  - Files a message mentions are not opened in a bound turn while a list exists.
+  - Codex, Gemini CLI, OpenCode: nothing there can hold one path, so a bound turn does not start while a list exists.
+  - A script playbook does not run, and the turn sets up no work that would later run as the owner.
+- **The Files tab and API**: below the owner tier a listed path is not in the tree and cannot be opened, downloaded, written, created or deleted, nor can a folder above it be deleted. `share_file` does not publish one from a bound turn, and git status, a pull and the sync state do not name it.
+- **Who sets the list**: the agent's owner or an admin, from a signed-in session. No key reads or changes it. `PUT /guardrails` refuses a body that names it and keeps what is stored, and `GET /guardrails` does not show it. Every change writes one audit row.
+- **A stored list always binds**, whatever part of the platform offers the setting. The owner can clear it with `DELETE /api/agents/{name}/denied-access`, which is always there.
+- **The agent's copy**: a root-owned file, written on save and at boot. A bound turn whose copy is not the stored list does not start, and says the owner can save again or restart the agent.
+- **What a person sees**: that the owner keeps some files and tools for themselves, never which.
+- **Stated limit**: "This blocks commands that name a listed path or tool; a determined shell user can get around it. Give the agent read-only vendor keys, and no Trinity user key other than the agent's own." The values in `.env` are also in the turn's environment, so listing `.env` closes the file, not the values. A turn with the shell can find the names on the list. What the agent itself publishes from its files (its dashboard, its playbook list, its objectives and role cards, a voice brief) and commit messages are not filtered.
+- **Tests**: `tests/unit/test_ent1636_*.py`, `src/frontend/tests/unit/deniedAccessSection.mount.spec.js`, `portalSeatReach1621.mount.spec.js`
+- **Architecture**: `architecture/security.md` §5h; `feature-flows/agent-guardrails.md`
+
 ### 2.13 Agent-Key Self-Gate (INV-8, trinity-enterprise#840)
 - **Status**: ✅ Implemented (2026-10-23)
 - **GitHub Issues**: trinity-enterprise#840 (triggered by trinity-enterprise#839, the seat-decisions route that shipped without the gate)

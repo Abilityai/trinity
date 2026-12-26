@@ -209,6 +209,11 @@
   "path": "/api/agents/{agent_name}/timeout",
   "tier": "owner"
  },
+ "agent_config.py::clear_agent_denied_access": {
+  "method": "DELETE",
+  "path": "/api/agents/{agent_name}/denied-access",
+  "tier": "owner"
+ },
  "agent_config.py::set_agent_tool_access": {
   "method": "PUT",
   "path": "/api/agents/{agent_name}/tool-access",

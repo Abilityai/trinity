@@ -361,6 +361,11 @@ def check_shell(agent_name: str, *, execution_id: Optional[str]) -> None:
         raise ScriptPlaybookRefusal("script_no_shell", "tier_unknown")
     if answer.get("shell") is not True:
         raise ScriptPlaybookRefusal("script_no_shell", f"tier {answer.get('tier')}")
+    # trinity-enterprise#1636: no hook can hold a script to one path, so a turn
+    # held to the owner's list runs none while there is one.
+    if answer.get("denied_rev") is not None:
+        raise ScriptPlaybookRefusal("script_refused_tool_profile",
+                                    "the owner keeps files or tools of this agent for themselves")
 
 
 def check_tool_access(agent_name: str) -> None:

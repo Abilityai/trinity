@@ -14,6 +14,8 @@ from models import User
 from database import db
 from dependencies import agent_may_reach
 from services import command_allow_list as _allow_list
+from services import denied_access as _denied
+from services import denied_access_service
 from services import file_path_policy as _policy
 from services.docker_service import execute_command_in_container, get_agent_container
 from services.docker_utils import container_reload
@@ -419,6 +421,72 @@ def _command_locks(agent_name: str, tier: str) -> dict:
     return command_allow_list_service.file_locks(db.get_guardrails_config(agent_name))
 
 
+# trinity-enterprise#1636: files the agent's owner keeps for themselves. Apart
+# from the tier table, whose classes are the same on every agent.
+_DENIED_RULE = "denied_access"
+_DENIED_MESSAGE = "Only the agent's owner or an admin may open this here."
+
+
+async def _refuse_denied_path(path, current_user, request, agent_name, action, *, above=False) -> tuple:
+    """403 when the owner keeps `path` (with `above`, also a folder that holds
+    a kept path) and the caller is below the owner tier, audited. Returns the
+    kept paths for the agent server, which knows where links lead; none for
+    the owner tier. A list that cannot be read keeps everything."""
+    if _passes_owner_tier(current_user, agent_name):
+        return ()
+    paths = (await asyncio.to_thread(denied_access_service.agent_list, db, agent_name)).paths
+    if _denied.named(paths, _normalize_user_path(path), above=above):
+        await _audit_denied(action, request, current_user, agent_name, path)
+        raise HTTPException(status_code=403, detail=_denied_detail(path))
+    return paths
+
+
+def _denied_detail(path) -> dict:
+    return {"code": _DENIED_RULE, "message": _DENIED_MESSAGE, "path": _normalize_user_path(path)}
+
+
+async def _audit_denied(action, request, current_user, agent_name, path) -> None:
+    logger.warning("File access refused, kept by the owner: agent=%s action=%s user=%s",
+                   agent_name, action, current_user.username)
+    await _audit_mutation(f"{action}_refused", request, current_user, agent_name, path, 403,
+                          _caller_tier(current_user, agent_name), code=_DENIED_RULE, rule=_DENIED_RULE)
+
+
+def _denied_headers(paths) -> dict:
+    """The request arguments that hand the kept paths to the agent server."""
+    return {"headers": {_denied.HEADER: _denied.to_header(paths)}} if paths else {}
+
+
+async def _raise_if_denied(response, request, current_user, agent_name, path, action) -> None:
+    """The agent server's refusal for a path that leads to a kept one, told
+    and audited like the backend's own."""
+    if response.status_code != 403:
+        return
+    try:
+        detail = response.json().get("detail")
+    except (ValueError, AttributeError):
+        return
+    if isinstance(detail, dict) and detail.get("code") == _DENIED_RULE:
+        await _audit_denied(action, request, current_user, agent_name, path)
+        raise HTTPException(status_code=403, detail=_denied_detail(path))
+
+
+def _without_denied(nodes: list, paths: tuple) -> tuple:
+    """(the nodes the owner does not keep, how many files they hold). The agent
+    server leaves them out already; an image from before the rule does not."""
+    left, total = [], 0
+    for node in nodes:
+        if _denied.named(paths, node.get("path") or ""):
+            continue
+        if node.get("type") == "directory":
+            node["children"], node["file_count"] = _without_denied(node.get("children") or [], paths)
+            total += node["file_count"]
+        elif node.get("type") != "link":
+            total += 1
+        left.append(node)
+    return left, total
+
+
 def _tier_refusal_detail(code: str, path: str, rule: str = "") -> dict:
     if rule in _LOCK_MESSAGES:
         return {"code": code, "message": _LOCK_MESSAGES[rule], "path": _normalize_user_path(path)}
@@ -771,6 +839,7 @@ async def list_agent_files_logic(
     # gets no hidden files and cannot list a hidden or credential directory.
     _refuse_invalid_path(path)
     tier = await _enforce_tier(_policy.LIST, path, current_user, request, agent_name, "file_list")
+    denied = await _refuse_denied_path(path, current_user, request, agent_name, "file_list")
     hidden_withheld = tier == _policy.SHARE
     if hidden_withheld:
         show_hidden = False
@@ -791,18 +860,22 @@ async def list_agent_files_logic(
             "/api/files",
             # ent#820: send the path the checks above approved, not the raw input
             params={"path": _normalize_user_path(path), "show_hidden": str(show_hidden).lower()},
+            **_denied_headers(denied),
             max_retries=3,
             retry_delay=1.0,
             timeout=30.0
         )
         if response.status_code == 200:
             data = response.json()
+            if denied:
+                data["tree"], data["total_files"] = _without_denied(data.get("tree") or [], denied)
             locks = await asyncio.to_thread(_command_locks, agent_name, tier)
             _project_tree(data.get("tree") or [], tier, locks, _listed_run_folders(data, tier))
             data["tier"] = tier
             data["hidden_withheld"] = hidden_withheld
             return data
         else:
+            await _raise_if_denied(response, request, current_user, agent_name, path, "file_list")
             raise _agent_failure(response, "Failed to list files")
     except httpx.ConnectError:
         # Agent server not ready - return 503 so tests can skip
@@ -839,6 +912,7 @@ async def download_agent_file_logic(
     # ent#819: a NUL byte names no file; credential paths take the owner tier.
     _refuse_invalid_path(path)
     await _enforce_owner_tier_read(path, current_user, request, agent_name)
+    denied = await _refuse_denied_path(path, current_user, request, agent_name, "file_read")
 
     container = get_agent_container(agent_name)
     if not container:
@@ -859,6 +933,7 @@ async def download_agent_file_logic(
             "/api/files/download",
             # ent#819: send the path the checks above approved, not the raw input
             params={"path": _normalize_user_path(path)},
+            **_denied_headers(denied),
             max_retries=3,
             retry_delay=1.0,
             timeout=60.0
@@ -867,6 +942,7 @@ async def download_agent_file_logic(
             await _refuse_hardlinked_read(response, request, current_user, agent_name, path)
             return PlainTextResponse(content=response.text)
         else:
+            await _raise_if_denied(response, request, current_user, agent_name, path, "file_read")
             await _raise_if_link_refusal(response, request, current_user, agent_name, path)
             raise _agent_failure(response, "Failed to download file")
     except httpx.ConnectError:
@@ -917,6 +993,7 @@ async def delete_agent_file_logic(
         )
     # ent#820: instructions, skills and files that run code take the owner tier.
     tier = await _enforce_tier(_policy.DELETE, path, current_user, request, agent_name, "file_delete")
+    denied = await _refuse_denied_path(path, current_user, request, agent_name, "file_delete", above=True)
 
     container = get_agent_container(agent_name)
     if not container:
@@ -938,6 +1015,7 @@ async def delete_agent_file_logic(
             # trinity-enterprise#1637: and the caller's tier, for the folders
             # only the agent server can see a link leading into.
             params={"path": _normalize_user_path(path), "tier": tier},
+            **_denied_headers(denied),
             max_retries=3,
             retry_delay=1.0,
             timeout=30.0
@@ -948,6 +1026,7 @@ async def delete_agent_file_logic(
                                   unverified_image=not verified)
             return result
         else:
+            await _raise_if_denied(response, request, current_user, agent_name, path, "file_delete")
             await _audit_agent_refusal("file_delete", response, request, current_user, agent_name, path, tier)
             raise _agent_failure(response, "Failed to delete", agent_detail=True)
     except httpx.ConnectError:
@@ -985,6 +1064,7 @@ async def preview_agent_file_logic(
     # ent#819: a NUL byte names no file; credential paths take the owner tier.
     _refuse_invalid_path(path)
     await _enforce_owner_tier_read(path, current_user, request, agent_name)
+    denied = await _refuse_denied_path(path, current_user, request, agent_name, "file_read")
 
     container = get_agent_container(agent_name)
     if not container:
@@ -1005,11 +1085,13 @@ async def preview_agent_file_logic(
             "/api/files/preview",
             # ent#819: send the path the checks above approved, not the raw input
             params={"path": _normalize_user_path(path)},
+            **_denied_headers(denied),
             max_retries=3,
             retry_delay=1.0,
             timeout=30.0
         )
         if response.status_code != 200:
+            await _raise_if_denied(response, request, current_user, agent_name, path, "file_read")
             await _raise_if_link_refusal(response, request, current_user, agent_name, path)
             raise _agent_failure(response, "Failed to preview", agent_detail=True)
 
@@ -1081,6 +1163,7 @@ async def update_agent_file_logic(
         )
     # ent#820: instructions, skills and files that run code take the owner tier.
     tier = await _enforce_tier(_policy.WRITE, path, current_user, request, agent_name, "file_write")
+    denied = await _refuse_denied_path(path, current_user, request, agent_name, "file_write")
 
     container = get_agent_container(agent_name)
     if not container:
@@ -1100,6 +1183,7 @@ async def update_agent_file_logic(
             "/api/files",
             # ent#792: send the path the checks above approved, not the raw input
             params={"path": _normalize_user_path(path), "tier": tier},
+            **_denied_headers(denied),
             json={"content": content},
             max_retries=3,
             retry_delay=1.0,
@@ -1111,6 +1195,7 @@ async def update_agent_file_logic(
                                   unverified_image=not verified)
             return result
         else:
+            await _raise_if_denied(response, request, current_user, agent_name, path, "file_write")
             await _audit_agent_refusal("file_write", response, request, current_user, agent_name, path, tier)
             raise _agent_failure(response, "Failed to update", agent_detail=True)
     except httpx.ConnectError:
@@ -1169,6 +1254,7 @@ async def create_agent_folder_logic(
         )
     # ent#820: a folder is a write; the same tier as PUT.
     tier = await _enforce_tier(_policy.WRITE, path, current_user, request, agent_name, "file_mkdir")
+    denied = await _refuse_denied_path(path, current_user, request, agent_name, "file_mkdir")
 
     container = get_agent_container(agent_name)
     if not container:
@@ -1188,6 +1274,7 @@ async def create_agent_folder_logic(
             "/api/files/mkdir",
             # ent#792: send the path the checks above approved, not the raw input
             params={"path": _normalize_user_path(path), "tier": tier},
+            **_denied_headers(denied),
             max_retries=3,
             retry_delay=1.0,
             timeout=30.0
@@ -1198,6 +1285,7 @@ async def create_agent_folder_logic(
                                   unverified_image=not verified)
             return result
         else:
+            await _raise_if_denied(response, request, current_user, agent_name, path, "file_mkdir")
             await _audit_agent_refusal("file_mkdir", response, request, current_user, agent_name, path, tier)
             raise _agent_failure(response, "Failed to create folder", agent_detail=True)
     except httpx.ConnectError:

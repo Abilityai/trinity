@@ -3592,7 +3592,7 @@ OWNER_TIER_TURN_REFUSED_RUNNING_TURN = (
 
 def _restricts(standing_work: bool):
     from services import turn_tier_service
-    return (turn_tier_service.restricts_standing_work if standing_work
+    return (turn_tier_service.may_not_leave_standing_work if standing_work
             else turn_tier_service.restricts_owner_tier)
 
 
@@ -3605,7 +3605,8 @@ def restricted_agent_turn(principal, *, standing_work: bool = False) -> bool:
     trinity-enterprise#1318). With `standing_work`, the line for work that later
     runs as the owner: any turn that is not the owner's, a visitor's whatever
     the switch says (abilityai/trinity-enterprise#1624), and a seated person's
-    (`turn_tier_service.restricts_standing_work`).
+    (`turn_tier_service.may_not_leave_standing_work`, which adds every turn held
+    to the owner's list of files and tools, trinity-enterprise#1636).
 
     The turn header can only narrow: a call that omits it (a shell `curl` with
     the agent's key) or names an owner turn is still restricted while any

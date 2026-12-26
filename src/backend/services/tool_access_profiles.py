@@ -65,6 +65,8 @@ SINK_TOOLS = SEND_TOOLS + (REPORT_TOOL,)
 MAX_LIST_LEN = 50
 # `command_allow_list.CONFIG_KEY` (a unit test holds them equal).
 ALLOWED_COMMANDS_KEY = "allowed_commands"
+# `denied_access.CONFIG_KEY` (a unit test holds them equal).
+DENIED_ACCESS_KEY = "denied_access"
 MAX_STRING_LEN = 256
 
 
@@ -175,9 +177,10 @@ def public_guardrails_view(cfg) -> dict:
     stored profile's id only. Custom's remembered list and `before_strict` are
     owner-tier, read through `GET /tool-access`."""
     cfg = dict(cfg) if isinstance(cfg, dict) else {}
-    # trinity-enterprise#1637: the allowed commands are owner tier, read where
-    # they are set.
+    # trinity-enterprise#1637, #1636: the allowed commands, and what the owner
+    # keeps for themselves, are owner tier, read where they are set.
     cfg.pop(ALLOWED_COMMANDS_KEY, None)
+    cfg.pop(DENIED_ACCESS_KEY, None)
     stored = _stored_tool_access(cfg)
     if stored is not None:
         cfg["tool_access"] = {"profile": stored["profile"]}
@@ -392,9 +395,12 @@ def merge_guardrails_put(stored, cleaned: dict) -> dict:
     # trinity-enterprise#1637: the commands the owner allows for every turn
     # have one writer (`command_allow_list_service.set_entries`). This route
     # refuses a body that names them and keeps what is stored.
-    cleaned.pop(ALLOWED_COMMANDS_KEY, None)
-    if ALLOWED_COMMANDS_KEY in stored:
-        cleaned[ALLOWED_COMMANDS_KEY] = stored[ALLOWED_COMMANDS_KEY]
+    # trinity-enterprise#1636: the same for what the owner keeps for themselves
+    # (`denied_access_settings`).
+    for key in (ALLOWED_COMMANDS_KEY, DENIED_ACCESS_KEY):
+        cleaned.pop(key, None)
+        if key in stored:
+            cleaned[key] = stored[key]
     if _stored_tool_access(stored) is None:
         cleaned.pop("tool_access", None)
         return cleaned
