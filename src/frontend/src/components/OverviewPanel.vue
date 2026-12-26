@@ -235,7 +235,6 @@ function retry(...keys) {
         :history-loaded="src.history.hasLoaded"
         :history-failed="!!src.history.error && !src.history.hasLoaded"
         :buckets="src.history.data"
-        :day-buckets="src.healthDay.data"
         :sync="src.sync.data"
         :is-admin="isAdmin"
         :now="now"

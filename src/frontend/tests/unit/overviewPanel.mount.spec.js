@@ -704,29 +704,25 @@ describe('the week-long health strip (#4686)', () => {
 })
 
 describe('how many checks the 24h figures come from, while monitoring is off (#4893)', () => {
-  const bucketHours = () => axios.get.mock.calls.filter(([url]) => url.endsWith('/history/buckets')).map(([, c]) => c.params.hours)
   const health = (monitoring_enabled) => ({
     agent_name: NAME, aggregate_status: 'healthy', monitoring_enabled, uptime_percent_24h: 100, avg_latency_24h_ms: 40,
-    last_check_at: new Date(Date.now() - 2 * H).toISOString(),
+    checks_24h: 2, latency_samples_24h: 2, last_check_at: new Date(Date.now() - 2 * H).toISOString(),
   })
-  // The two reads answer with different counts, so the label shows which one it used.
-  const answer = (config) => (config.params.hours === 24
-    ? week({ hours: 24, fill: (i) => (i === 20 ? { checks: 2, reachable: 2, latency_samples: 2, avg_latency_ms: 40 } : null) })
-    : week({ fill: () => UP }))
 
-  it('counts them with a 24-hour read, not from the week', async () => {
-    routes = { ...activeAgent(), '/history/buckets': answer, [`/api/monitoring/agents/${NAME}`]: health(false) }
+  it('the count comes with the health read, not from the week', async () => {
+    routes = { ...activeAgent(), [`/api/monitoring/agents/${NAME}`]: health(false) }
     const wrapper = await mountPanel()
-    expect(bucketHours().sort((a, b) => a - b)).toEqual([24, 168])
     expect(t(wrapper, 'overview-health').text()).toContain('reachable · 2 checks in the last 24h')
-    expect(t(wrapper, 'overview-health-strip').findAll('i')).toHaveLength(28) // the strip is still the week
   })
 
-  it('asks for the week only while monitoring is on', async () => {
-    routes = { ...activeAgent(), '/history/buckets': answer, [`/api/monitoring/agents/${NAME}`]: health(true) }
-    const wrapper = await mountPanel()
-    expect(bucketHours()).toEqual([168])
-    expect(t(wrapper, 'overview-health').text()).toContain('reachable, last 24h')
+  // The panel's half of `e2e/agent-detail-request-dedupe.spec.js`, with its rule:
+  // a route is one endpoint whatever its query, except the operator queue's.
+  it.each([['off', false], ['on', true]])('one mount reads no endpoint twice while monitoring is %s', async (_, enabled) => {
+    routes = { ...activeAgent(), [`/api/monitoring/agents/${NAME}`]: health(enabled) }
+    await mountPanel()
+    const reads = axios.get.mock.calls.map(([url, config]) => (url === '/api/operator-queue' ? url + JSON.stringify(config.params) : url))
+    expect(reads).toContain(`/api/monitoring/agents/${NAME}/history/buckets`)
+    expect(reads.filter((url, i) => reads.indexOf(url) !== i)).toEqual([])
   })
 })
 

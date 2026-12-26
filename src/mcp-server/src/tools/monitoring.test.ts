@@ -197,6 +197,20 @@ describe("#4893 the monitoring tools say when monitoring is off", () => {
     assert.equal(legacy.reading_note, null);
   });
 
+  it("get_agent_health passes the checks behind the 24h figures through, null when absent", async () => {
+    const detail = {
+      agent_name: "alpha", aggregate_status: "healthy", issues: [], recent_alerts: [],
+      uptime_percent_24h: 100, avg_latency_24h_ms: 18, checks_24h: 3, latency_samples_24h: 2,
+    };
+    const run = (body: any) => (tools({ getAgentHealth: async () => body }).getAgentHealth.execute as any)(
+      { agent_name: "alpha" }, {});
+    const out = JSON.parse(await run(detail));
+    assert.deepEqual([out.checks_24h, out.latency_samples_24h], [3, 2]);
+    const { checks_24h: _c, latency_samples_24h: _l, ...older } = detail;
+    const legacy = JSON.parse(await run(older));
+    assert.deepEqual([legacy.checks_24h, legacy.latency_samples_24h], [null, null]);
+  });
+
   it("trigger_health_check passes monitoring_notice through", async () => {
     const result = {
       agent_name: "alpha", aggregate_status: "healthy", last_check_at: "2026-09-27T10:00:00Z",

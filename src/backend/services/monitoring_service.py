@@ -998,8 +998,8 @@ async def perform_health_check(
             print(f"Failed to send monitoring alert: {e}")
 
     # Get historical metrics
-    uptime = db.calculate_uptime_percent(agent_name, hours=24)
-    avg_latency = db.calculate_avg_latency(agent_name, hours=24)
+    window = db.get_health_window_figures(agent_name, hours=24)
+    uptime, avg_latency = window["uptime_percent"], window["avg_latency_ms"]
 
     return AgentHealthDetail(
         agent_name=agent_name,
@@ -1011,7 +1011,9 @@ async def perform_health_check(
         issues=issues,
         recent_alerts=[],  # TODO: Fetch from notifications
         uptime_percent_24h=round(uptime, 2) if uptime is not None else None,
-        avg_latency_24h_ms=round(avg_latency, 2) if avg_latency is not None else None
+        avg_latency_24h_ms=round(avg_latency, 2) if avg_latency is not None else None,
+        checks_24h=window["checks"],
+        latency_samples_24h=window["latency_samples"],
     )
 
 

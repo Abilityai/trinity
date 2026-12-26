@@ -522,8 +522,8 @@ async def get_agent_health(
         )
 
     # Get historical metrics
-    uptime = db.calculate_uptime_percent(agent_name, hours=24)
-    avg_latency = db.calculate_avg_latency(agent_name, hours=24)
+    window = db.get_health_window_figures(agent_name, hours=24)
+    uptime, avg_latency = window["uptime_percent"], window["avg_latency_ms"]
 
     # Parse issues from error_message
     issues = []
@@ -557,6 +557,8 @@ async def get_agent_health(
         recent_alerts=[],  # TODO: Fetch from notifications
         uptime_percent_24h=round(uptime, 2) if uptime is not None else None,
         avg_latency_24h_ms=round(avg_latency, 2) if avg_latency is not None else None,
+        checks_24h=window["checks"],
+        latency_samples_24h=window["latency_samples"],
         circuit_breaker=circuit_breaker,
     )
     detail.metrics = _declared_metrics_block(agent_name)

@@ -165,7 +165,8 @@ export function createMonitoringTools(
         "Get detailed health information for a specific agent. " +
         "Returns multi-layer health check results including Docker container status, " +
         "network reachability, and business logic health (runtime availability, context usage). " +
-        "Also includes recent issues and 24-hour uptime percentage. " +
+        "Also includes recent issues, the 24-hour uptime percentage and average latency, and how many " +
+        "checks each was computed from (checks_24h, latency_samples_24h). " +
         "monitoring_enabled is the saved monitoring setting. While monitoring is on, a stored reading " +
         "older than stale_after_seconds reads aggregate_status unknown, with an issue saying how old it is. " +
         "While it is off, monitoring_notice says so and where an admin turns it on, and the reading keeps " +
@@ -220,6 +221,8 @@ export function createMonitoringTools(
             issues: result.issues,
             uptime_percent_24h: result.uptime_percent_24h,
             avg_latency_24h_ms: result.avg_latency_24h_ms,
+            checks_24h: result.checks_24h ?? null, // #4893
+            latency_samples_24h: result.latency_samples_24h ?? null, // #4893
             // ent#479: informational only — a stale business metric is never
             // in `issues` and never moves `aggregate_status`. Read
             // get_metrics for the values behind these names.

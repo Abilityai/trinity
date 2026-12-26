@@ -3970,6 +3970,8 @@ export class TrinityClient {
     recent_alerts: unknown[];
     uptime_percent_24h?: number;
     avg_latency_24h_ms?: number;
+    checks_24h?: number | null; // #4893: checks behind uptime_percent_24h
+    latency_samples_24h?: number | null; // #4893: checks behind avg_latency_24h_ms
     // ent#479: informational declared-metric freshness. `null` means the store
     // could not be read, NOT that the agent declared nothing.
     metrics?: {

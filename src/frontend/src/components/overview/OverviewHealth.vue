@@ -32,8 +32,6 @@ const props = defineProps({
   historyFailed: { type: Boolean, default: false },
   /** `/history/buckets` payload (dense hourly buckets over the week), or null. */
   buckets: { type: Object, default: null },
-  /** The same payload over the last 24 hours, read only while monitoring is off; or null. */
-  dayBuckets: { type: Object, default: null },
   /** The `/git/sync-state` payload, or null when unread or failed. */
   sync: { type: Object, default: null },
   isAdmin: { type: Boolean, default: false },
@@ -77,15 +75,13 @@ const latency = computed(() => {
 // monitoring is not recording. A current reading with no history yet is not
 // "no health checks".
 // #4893: with monitoring off, the 24h figures come from whatever checks fall in
-// the window, often a single manual one, so the labels say how many. Counted
-// from the 24h bucket read (network checks, stored in step with the aggregate
-// rows the backend's percentage reads), never from the week's buckets: those
-// are whole clock hours, so they cannot be cut at 24 hours. Only when that read
-// landed and the figure exists; otherwise the labels keep today's wording.
+// the window, often a single manual one, so the labels say how many. The health
+// read carries the counts, taken over the same rows as the figures. Without
+// them (an older backend) or without a figure, the labels keep today's wording.
 const windowCounts = computed(() => {
-  if (props.health?.monitoring_enabled !== false || !props.dayBuckets?.checks || uptime.value === '—') return null
-  const timed = (props.dayBuckets.buckets || []).reduce((n, b) => n + (b.latency_samples || 0), 0)
-  return { checks: props.dayBuckets.checks, timed }
+  const h = props.health
+  if (h?.monitoring_enabled !== false || !h.checks_24h || uptime.value === '—') return null
+  return { checks: h.checks_24h, timed: h.latency_samples_24h }
 })
 const uptimeLabel = computed(() => {
   const w = windowCounts.value
@@ -93,8 +89,8 @@ const uptimeLabel = computed(() => {
 })
 const latencyLabel = computed(() => {
   const w = windowCounts.value
-  if (!w || latency.value === '—') return 'avg latency, 24h'
-  return w.timed === w.checks ? 'avg latency over those checks' : `avg latency over ${w.timed} of those checks`
+  if (!w?.timed || latency.value === '—') return 'avg latency, 24h'
+  return w.timed >= w.checks ? 'avg latency over those checks' : `avg latency over ${w.timed} of those checks`
 })
 const unmeasured = computed(() => props.health?.uptime_percent_24h == null && props.health?.avg_latency_24h_ms == null)
 // The "no health checks recorded" paragraph below names the switch already;

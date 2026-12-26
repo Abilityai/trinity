@@ -1267,6 +1267,10 @@ class AgentHealthDetail(BaseModel):
     recent_alerts: List[dict] = []
     uptime_percent_24h: Optional[float] = None
     avg_latency_24h_ms: Optional[float] = None
+    # #4893: how many checks each 24h figure was computed from, over the same
+    # rows. None from a path that computes neither figure.
+    checks_24h: Optional[int] = None
+    latency_samples_24h: Optional[int] = None
     # #526: unified breaker block — {dispatch:{...}, transport:{...}, open: bool,
     # config:{enabled}}. Same shape as GET /api/agents/{name}/circuit-breaker.
     circuit_breaker: Optional[dict] = None

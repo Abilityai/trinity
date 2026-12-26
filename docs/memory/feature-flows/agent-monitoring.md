@@ -258,6 +258,8 @@ class AgentHealthDetail(BaseModel):
     recent_alerts: List[dict] = []
     uptime_percent_24h: Optional[float]
     avg_latency_24h_ms: Optional[float]
+    checks_24h: Optional[int]            # checks behind the uptime (#4893)
+    latency_samples_24h: Optional[int]   # checks behind the latency (#4893)
 
 class FleetHealthStatus(BaseModel):
     enabled: bool = True
@@ -485,7 +487,8 @@ who can turn monitoring on. Every worker's
 supervisor follows the saved setting each cycle, and re-reads it every 60 s
 during a longer wait (see
 [background-services.md](../architecture/background-services.md)). MCP passes
-`monitoring_notice` / `monitoring_enabled` through. Pinned by
+`monitoring_notice` / `monitoring_enabled` through, and `checks_24h` /
+`latency_samples_24h`, the number of checks behind the two 24h figures. Pinned by
 `tests/unit/test_4893_monitoring_off_is_said.py`.
 
 ### Monitoring Service (`src/backend/services/monitoring_service.py`)
@@ -692,8 +695,7 @@ async def _send_degradation_alert(self, ...):
 | `get_agent_reachability_buckets(agent, hours, now=None)` | — | One SQL aggregate per UTC hour (`substr(checked_at, 1, 13)`) over `[now − hours, now]`, dense `hours + 1` buckets: `checks`, `reachable`, `latency_samples`, `avg_latency_ms` (#4686) |
 | `get_all_latest_health_checks(agents, type)` | 139-181 | Latest for multiple agents |
 | `get_health_summary(agents)` | 183-203 | Count by status |
-| `calculate_uptime_percent(agent, hours)` | 205-216 | 24h uptime % — SQL aggregate over every aggregate check in the window (#4686; was the newest 1000 rows) |
-| `calculate_avg_latency(agent, hours)` | 218-229 | 24h avg latency — SQL `AVG` over every network check in the window (#4686) |
+| `get_health_window_figures(agent, hours)` | — | Uptime % over every aggregate check in the window and average latency over every network check that has one (#4686), each with the number of checks it is from (`checks`, `latency_samples`; #4893). One SQL aggregate, one cutoff |
 | `cleanup_old_records(days)` | 231-249 | Delete old records |
 
 **Alert Cooldowns** (lines 255-341):

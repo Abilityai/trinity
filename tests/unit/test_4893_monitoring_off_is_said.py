@@ -276,6 +276,24 @@ def test_the_new_fields_survive_http_serialization(db, mon, monkeypatch):
     assert fleet["agents"][0]["issues"] == [] and agent["issues"] == []
 
 
+def test_the_agent_route_says_how_many_checks_its_24h_figures_are_from(db, mon):
+    """The Overview's "N checks in the last 24h" reads these two counts."""
+    for name, age, latency in (
+        ("out", timedelta(hours=24, minutes=1), 900.0),
+        ("in", timedelta(hours=23, minutes=59), 10.0),
+        ("failed", timedelta(hours=1), None),
+    ):
+        db.create_health_check(name, "network", "healthy", network_metrics={
+            "reachable": latency is not None, "latency_ms": latency})
+        _reading(db, name, "unhealthy" if latency is None else "healthy", age=age)
+    _hrun("UPDATE agent_health_checks SET agent_name = 'agent-a'")
+
+    detail = asyncio.run(mon.get_agent_health("agent-a"))
+
+    assert (detail.checks_24h, detail.latency_samples_24h) == (2, 1)
+    assert (detail.uptime_percent_24h, detail.avg_latency_24h_ms) == (50.0, 10.0)
+
+
 # ── T4: off, a reading keeps its status and leads with its age ─────────────
 
 

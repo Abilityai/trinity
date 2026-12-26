@@ -117,8 +117,8 @@ def _check(module):
 
 def test_measured_zero_uptime_and_latency_are_reported_as_zero(monitoring_service):
     mod, fake_db = monitoring_service
-    fake_db.calculate_uptime_percent.return_value = 0.0
-    fake_db.calculate_avg_latency.return_value = 0.0
+    fake_db.get_health_window_figures.return_value = {
+        "uptime_percent": 0.0, "checks": 3, "avg_latency_ms": 0.0, "latency_samples": 2}
 
     result = _check(mod)
 
@@ -126,12 +126,14 @@ def test_measured_zero_uptime_and_latency_are_reported_as_zero(monitoring_servic
     assert result.uptime_percent_24h is not None
     assert result.avg_latency_24h_ms == 0.0
     assert result.avg_latency_24h_ms is not None
+    # #4893: a first or manual check says how many checks the figures are from.
+    assert (result.checks_24h, result.latency_samples_24h) == (3, 2)
 
 
 def test_no_measurement_still_reads_none(monitoring_service):
     mod, fake_db = monitoring_service
-    fake_db.calculate_uptime_percent.return_value = None
-    fake_db.calculate_avg_latency.return_value = None
+    fake_db.get_health_window_figures.return_value = {
+        "uptime_percent": None, "checks": 0, "avg_latency_ms": None, "latency_samples": 0}
 
     result = _check(mod)
 

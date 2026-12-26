@@ -310,7 +310,9 @@ def test_uptime_counts_every_check_in_the_24h_window(mon):
                           extra=[(1, {"status": "degraded"}), (30, {"status": "unhealthy"})])
     assert recent == 1080
 
-    assert mon.calculate_uptime_percent("u1", 24) == pytest.approx(1081 / 2821 * 100, rel=1e-9)
+    figures = mon.get_health_window_figures("u1", 24)
+    assert figures["uptime_percent"] == pytest.approx(1081 / 2821 * 100, rel=1e-9)
+    assert figures["checks"] == 2821
 
 
 @pytest.mark.requires_postgres
@@ -319,7 +321,9 @@ def test_average_latency_counts_every_check_in_the_24h_window(mon):
     _day_of_rows("l1", "network", reachable=(1, 1), latency_ms=(10.0, 100.0),
                  extra=[(30, {"reachable": 1, "latency_ms": 1000.0})])
 
-    assert mon.calculate_avg_latency("l1", 24) == pytest.approx((1080 * 10.0 + 1740 * 100.0) / 2820, rel=1e-9)
+    figures = mon.get_health_window_figures("l1", 24)
+    assert figures["avg_latency_ms"] == pytest.approx((1080 * 10.0 + 1740 * 100.0) / 2820, rel=1e-9)
+    assert figures["latency_samples"] == 2820
 
 
 @pytest.mark.requires_postgres
@@ -331,7 +335,38 @@ def test_the_24h_figures_keep_measured_zero_apart_from_never_measured(mon):
         {"agent_name": "n", "check_type": "network", "reachable": 0, "latency_ms": None, "checked_at": _iso(now - timedelta(minutes=1))},
     ])
 
-    assert mon.calculate_uptime_percent("z", 24) == 0.0
-    assert mon.calculate_avg_latency("z", 24) == 0.0
-    assert mon.calculate_uptime_percent("nobody", 24) is None
-    assert mon.calculate_avg_latency("n", 24) is None
+    assert mon.get_health_window_figures("z", 24) == {
+        "uptime_percent": 0.0, "checks": 1, "avg_latency_ms": 0.0, "latency_samples": 1}
+    nothing = {"uptime_percent": None, "checks": 0, "avg_latency_ms": None, "latency_samples": 0}
+    assert mon.get_health_window_figures("nobody", 24) == nothing
+    assert mon.get_health_window_figures("n", 24) == nothing
+
+
+@pytest.mark.requires_postgres
+def test_the_counts_are_the_checks_behind_the_24h_figures(mon):
+    """#4893: cut at 24 hours, not at a clock hour, and counted over the same rows as the figures.
+
+    Each check stores an aggregate and a network row (and docker and business
+    rows, which no figure reads). The check 24 h 1 min old is in neither figure
+    and neither count; the failed one has no latency to average.
+    """
+    now = datetime.now(timezone.utc)
+    rows = []
+    for age, status, latency in (
+        (timedelta(hours=24, minutes=1), "unhealthy", 900.0),
+        (timedelta(hours=23, minutes=59), "healthy", 10.0),
+        (timedelta(hours=5), "unhealthy", None),
+        (timedelta(minutes=1), "degraded", 30.0),
+    ):
+        at = _iso(now - age)
+        for check_type in ("docker", "network", "business", "aggregate"):
+            rows.append({"agent_name": "c", "check_type": check_type, "status": status, "checked_at": at,
+                         "reachable": latency is not None, "latency_ms": latency})
+    rows.append({"agent_name": "other", "check_type": "aggregate", "checked_at": _iso(now)})
+    _insert(rows)
+
+    figures = mon.get_health_window_figures("c", 24)
+
+    assert (figures["checks"], figures["latency_samples"]) == (3, 2)
+    assert figures["uptime_percent"] == pytest.approx(200 / 3)
+    assert figures["avg_latency_ms"] == pytest.approx(20.0)
