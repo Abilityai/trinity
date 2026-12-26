@@ -148,6 +148,51 @@ describe('seedWidgetCells — the band above the fleet', () => {
     expect(seedWidgetCells({}, [])).toEqual({})
     expect(seedWidgetCells({}, null)).toEqual({})
   })
+
+  it('seeds the row DIRECTLY above the topmost agent — no empty rows between', () => {
+    const agents = { a: { c: 0, r: 2 }, b: { c: 1, r: 3 } }
+    const seeded = seedWidgetCells(agents, ['widget:one', 'widget:two'])
+    for (const p of Object.values(seeded)) expect(p.r).toBe(1)
+  })
+
+  it('centres the row over the fleet, catalog order left to right, ties left', () => {
+    // Fleet spans columns 0..2 (centre 1). Four tiles: columns -1..2.
+    const agents = { a: { c: 0, r: 0 }, b: { c: 1, r: 0 }, c: { c: 2, r: 0 } }
+    const keys = ['widget:w0', 'widget:w1', 'widget:w2', 'widget:w3']
+    const seeded = seedWidgetCells(agents, keys)
+    expect(keys.map((k) => seeded[k])).toEqual([
+      { c: -1, r: -1 },
+      { c: 0, r: -1 },
+      { c: 1, r: -1 },
+      { c: 2, r: -1 },
+    ])
+    // Three tiles over a three-wide fleet sit exactly over it.
+    const three = seedWidgetCells(agents, keys.slice(0, 3))
+    expect(keys.slice(0, 3).map((k) => three[k].c)).toEqual([0, 1, 2])
+  })
+
+  it('steps around a vetoed cell in the same row before spilling upward', () => {
+    const agents = { a: { c: 0, r: 0 }, b: { c: 1, r: 0 }, c: { c: 2, r: 0 } }
+    const blocked = (c, r) => r === -1 && c === 1
+    const seeded = seedWidgetCells(agents, ['widget:one'], blocked)
+    expect(seeded['widget:one'].r).toBe(-1)
+    expect(seeded['widget:one'].c).not.toBe(1)
+  })
+
+  it('spills into the row above when its own row is full', () => {
+    const layout = { a: { c: 0, r: 0 } }
+    const blocked = (c, r) => r === -1
+    const seeded = seedWidgetCells(layout, ['widget:one'], blocked)
+    expect(seeded['widget:one']).toEqual({ c: 0, r: -2 })
+  })
+
+  it('seeds above an existing tile row, not into it, and ignores tiles when finding the fleet', () => {
+    const layout = { a: { c: 0, r: 0 }, 'widget:old': { c: 0, r: -1 } }
+    const seeded = seedWidgetCells(layout, ['widget:new'])
+    // Row -1 still has free cells beside the old tile, nearest the centre.
+    expect(seeded['widget:new'].r).toBe(-1)
+    expect(Math.abs(seeded['widget:new'].c)).toBe(1)
+  })
 })
 
 describe('normalizeLayout round-trips widget keys', () => {
