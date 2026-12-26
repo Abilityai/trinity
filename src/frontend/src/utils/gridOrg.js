@@ -447,13 +447,27 @@ function blockCols(n) {
 }
 
 /**
+ * Where "Group by dept" puts the agents that belong to no department:
+ * `'first'` (the default) places them at the top-left of the board, ahead of
+ * the department blocks, so stand-alone agents such as the platform's own
+ * system agent stay in view; `'last'` places them after every block.
+ */
+export const UNAFFILIATED_PLACEMENTS = ['first', 'last']
+
+function unaffiliatedLast(options) {
+  return options?.unaffiliated === 'last'
+}
+
+/**
  * One-shot "Group by department" arrange: department blocks on the same
- * lattice (largest first, unassigned agents last). No spacer cells — the
+ * lattice (largest first; unassigned agents first by default, or last with
+ * `{ unaffiliated: 'last' }`). No spacer cells — the
  * lattice gaps absorb each zone's frame chrome (ZONE_CHROME contract), so
  * blocks pack densely and the grid stays uniform. Output is a normal layout
  * map — fully hand-editable afterwards, exactly like Tidy.
  */
-export function arrangeByDept(agents, meta, layout = null) {
+export function arrangeByDept(agents, meta, layout = null, options = {}) {
+  const last = unaffiliatedLast(options)
   const m = meta || orgMeta(agents)
   const groups = new Map()
   for (const a of agents) {
@@ -463,8 +477,8 @@ export function arrangeByDept(agents, meta, layout = null) {
   }
   for (const list of groups.values()) list.sort()
   const order = [...groups.entries()].sort((x, y) => {
-    if (!x[0]) return 1
-    if (!y[0]) return -1
+    if (!x[0]) return last ? 1 : -1
+    if (!y[0]) return last ? -1 : 1
     return y[1].length - x[1].length || x[0].localeCompare(y[0])
   })
   const MAX_COLS = 8
