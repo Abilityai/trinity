@@ -28,9 +28,11 @@ Where your instance offers it, an app such as Claude, Claude Code, VS Code or Cu
 
 You then have four tools: list an agent's skills, run a skill, ask, and read the result of a long run. They work on the agents you can already use in Trinity whose connector is on. With one such agent you do not have to name it; with several, say which one.
 
-You get these tools on an agent you own, on one shared with your email address, and on every agent if you are an administrator. Being seated on an agent without a share gives none, as in the web app.
+You get these tools on an agent you own, on one shared with your email address, and on every agent if you are an administrator. Being seated on an agent without a share gives none, as in the web app. On a Gemini CLI, Codex or OpenCode agent a share alone is not enough: the agent refuses the messages of a person it is only shared with, and **Share this address** says so. Its owner and admins are not refused.
 
 As an owner, open the agent's **Settings → Integrations → MCP Connector**, turn **Connector on** and copy the address under **Share this address**. Nobody gains access by having the address: the agent has to be shared with them. **Off** stops everybody, signed in or with a connector key.
+
+On an OpenCode agent a connector key does not work, not even the owner's own: OpenCode refuses every conversation that comes through a key. The panel says so and does not offer to make one (**Generate connector key** and **Regenerate** are disabled; **Revoke** still removes a key made earlier). The owner and admins reach such an agent from an outside app as themselves: by signing in, or with their own MCP API key. Somebody the agent is only shared with is refused there. Whoever still uses a key on such an agent is told that it does not take conversations through a key, and that its owner or an admin connects with their own account instead.
 
 Sign-in needs external MCP access to be on and an `https` address. If the panel shows no **Share this address**, your instance does not offer sign-in; use a key.
 

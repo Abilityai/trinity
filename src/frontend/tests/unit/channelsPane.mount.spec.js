@@ -359,6 +359,20 @@ describe('Settings › Integrations', () => {
   it('does not offer it on the system agent', () => {
     expect(testid(integrations(true), 'integrations-connector').exists()).toBe(false)
   })
+
+  it("hands the agent's runtime to both connector panels", async () => {
+    const seen = {}
+    const spy = (name) => ({ props: ['runtime'], setup: (p) => { seen[name] = () => p.runtime }, template: '<div />' })
+    const w = mount(IntegrationsPane, {
+      props: { agentName: AGENT, isSystem: false, runtime: 'opencode' },
+      attachTo: document.body,
+      global: { stubs: { ...STUBS, ConnectorChannelPanel: spy('connector'), McpExposedPanel: spy('exposed') } },
+    })
+    mounted.push(w)
+    await testid(w, 'integrations-connector').find('button').trigger('click')
+    expect(seen.connector()).toBe('opencode')
+    expect(seen.exposed()).toBe('opencode')
+  })
 })
 
 describe('the pure rules', () => {

@@ -35,9 +35,9 @@ function connector(overrides = {}) {
 }
 
 let w
-async function render(data) {
+async function render(data, props = {}) {
   apiMock.get.mockResolvedValue({ data })
-  w = mount(McpExposedPanel, { props: { agentName: 'demo' }, attachTo: document.body })
+  w = mount(McpExposedPanel, { props: { agentName: 'demo', ...props }, attachTo: document.body })
   await flushPromises()
   return w
 }
@@ -90,5 +90,38 @@ describe('#5227 the key section says whoever holds the key is a visitor', () => 
     expect(note.text()).toContain('Whoever uses this key is a visitor')
     expect(note.find('strong').text()).toBe('Channel and public visitors may run commands')
     expect(note.text()).toContain('It never acts as you. To use your own access, connect as yourself.')
+  })
+})
+
+// An OpenCode agent refuses every conversation that comes through a connector
+// key, the owner's own included: the block says so and makes no key.
+describe('on an OpenCode agent the copy actions are held, with the reason', () => {
+  const NOTE = 'Connector keys do not work on this agent: it runs on OpenCode, which refuses every conversation that comes through a key, yours included.'
+  const note = () => w.find('[data-testid="connector-key-runtime-note"]')
+
+  it('says so before a key is made, and makes none', async () => {
+    await render(connector({ sign_in: { addresses: ['https://trinity.example.com/mcp'], readable: true, opens_browser: true } }), { runtime: 'opencode' })
+    expect(note().text()).toBe(`${NOTE} You or an admin can still use it from an outside app by signing in there with your own account.`)
+    const copy = findButton('Copy connection config')
+    expect(copy.attributes('disabled')).toBeDefined()
+    expect(copy.attributes('title')).toContain('Connector keys do not work on this agent')
+    await copy.trigger('click')
+    expect(apiMock.post).not.toHaveBeenCalled()
+    expect(w.find('[data-testid="connector-key-visitor-note"]').exists()).toBe(false)
+  })
+
+  it('an existing key: copy and regenerate held, Revoke usable', async () => {
+    await render(connector({ has_key: true, key_prefix: 'trinity_mcp_c' }), { runtime: 'opencode' })
+    expect(note().text()).toBe(`${NOTE} You or an admin can still use it from an outside app with your own MCP API key, made under Settings › MCP Keys.`)
+    expect(findButton('Copy config').attributes('disabled')).toBeDefined()
+    expect(findButton('Regenerate & copy').attributes('disabled')).toBeDefined()
+    expect(findButton('Revoke').attributes('disabled')).toBeUndefined()
+  })
+
+  it.each(['', 'claude-code', 'codex', 'gemini-cli'])('changes nothing on runtime %j', async (runtime) => {
+    await render(connector(), { runtime })
+    expect(note().exists()).toBe(false)
+    expect(findButton('Copy connection config').attributes('disabled')).toBeUndefined()
+    expect(w.find('[data-testid="connector-key-visitor-note"]').exists()).toBe(true)
   })
 })

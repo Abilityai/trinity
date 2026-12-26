@@ -27,11 +27,11 @@ const state = (over = {}) => ({
 
 let server
 const wrappers = []
-async function open(over) {
+async function open(over, props = {}) {
   server = state(over)
   vi.spyOn(api, 'get').mockImplementation(async () => ({ data: { ...server } }))
   const w = mount(ConnectorChannelPanel, {
-    props: { agentName: 'atlas' }, global: { stubs: { ExposedToolsPanel: { template: '<div data-testid="playbooks" />' } } },
+    props: { agentName: 'atlas', ...props }, global: { stubs: { ExposedToolsPanel: { template: '<div data-testid="playbooks" />' } } },
   })
   wrappers.push(w)
   await flushPromises()
@@ -125,6 +125,18 @@ describe('ConnectorChannelPanel', () => {
       expect(said).toContain('Connector key revoked. The connector is still on.')
       expect(said).not.toContain('can sign in')
     })
+    it.each([['opencode'], ['gemini-cli'], ['codex']])('on %s names only the owner and admins', async (runtime) => {
+      const w = await open({ has_key: true, enabled: true, key_prefix: 'k' }, { runtime })
+      vi.spyOn(api, 'delete').mockImplementation(async () => { server.has_key = false; return { data: {} } })
+      await button(w, 'Revoke').trigger('click')
+      await flushPromises()
+      expect(w.text()).toContain('Connector key revoked. The connector is still on: you and admins can sign in.')
+      expect(w.text()).not.toContain('people this agent is shared with can sign in')
+    })
+    it('passes the runtime to the address it shares', async () => {
+      const w = await open({}, { runtime: 'codex' })
+      expect(w.get('[data-testid="share-address"]').text()).toContain('a share alone is not enough')
+    })
     it('and nothing more when it is off', async () => {
       const said = await revoke({ enabled: false })
       expect(said).toContain('Connector key revoked.')
@@ -149,6 +161,56 @@ describe('ConnectorChannelPanel', () => {
     })
     it('is absent when it is off', async () => {
       expect((await open()).text()).not.toContain('sign in by email')
+    })
+  })
+  // An OpenCode agent refuses every conversation that comes through a
+  // connector key, the owner's own included, so the panel says so before a key
+  // is made and does not make one.
+  describe('on an OpenCode agent', () => {
+    const NOTE = 'Connector keys do not work on this agent: it runs on OpenCode, which refuses every conversation that comes through a key, yours included.'
+    const SIGN_IN = 'You or an admin can still use it from an outside app by signing in there with your own account.'
+    const OWN_KEY = 'You or an admin can still use it from an outside app with your own MCP API key, made under Settings › MCP Keys.'
+    const note = (w) => w.find('[data-testid="connector-key-runtime-note"]')
+
+    it('says so before a key is made, and does not make one', async () => {
+      const w = await open({}, { runtime: 'opencode' })
+      expect(note(w).text()).toBe(`${NOTE} ${SIGN_IN}`)
+      const generate = button(w, 'Generate connector key')
+      expect(generate.attributes('disabled')).toBeDefined()
+      expect(generate.attributes('title')).toContain('Connector keys do not work on this agent')
+      expect(generate.attributes('aria-describedby')).toBe(note(w).attributes('id'))
+      const post = vi.spyOn(api, 'post')
+      await generate.trigger('click')
+      expect(post).not.toHaveBeenCalled()
+      expect(has(w, 'connector-key-visitor-note'), 'a key that never runs has no visitor to describe').toBe(false)
+      expect(w.text()).not.toContain('No connector key yet.')
+      expect(w.text()).not.toContain(KEY)
+    })
+
+    it('a key made earlier can be revoked, not regenerated', async () => {
+      const w = await open({ has_key: true, enabled: true, key_prefix: 'trinity_mcp_ab' }, { runtime: 'opencode' })
+      expect(note(w).text()).toContain(NOTE)
+      expect(button(w, 'Regenerate').attributes('disabled')).toBeDefined()
+      expect(button(w, 'Revoke').attributes('disabled')).toBeUndefined()
+    })
+
+    it('names the own MCP API key where nobody can sign in', async () => {
+      const w = await open({ sign_in: null }, { runtime: 'opencode' })
+      expect(note(w).text()).toBe(`${NOTE} ${OWN_KEY}`)
+    })
+
+    it('leaves the connector switch and the address alone', async () => {
+      const w = await open({}, { runtime: 'opencode' })
+      expect(toggle(w).attributes('disabled')).toBeUndefined()
+      expect(has(w, 'share-address')).toBe(true)
+    })
+
+    it.each([[''], ['claude-code'], ['gemini-cli'], ['codex']])('says nothing of it on runtime %j', async (runtime) => {
+      const w = await open({}, { runtime })
+      expect(note(w).exists()).toBe(false)
+      expect(w.text()).not.toContain('OpenCode')
+      expect(button(w, 'Generate connector key').attributes('disabled')).toBeUndefined()
+      expect(has(w, 'connector-key-visitor-note')).toBe(true)
     })
   })
 })
