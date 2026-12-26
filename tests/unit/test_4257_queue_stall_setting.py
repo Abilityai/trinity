@@ -86,21 +86,29 @@ def test_the_documented_range_is_five_to_a_day():
 # ---------------------------------------------------------------------------
 
 
-def test_the_generic_settings_catch_all_refuses_the_key_with_a_pointer():
+def test_the_generic_settings_catch_all_refuses_the_key_with_a_pointer(monkeypatch):
     """Without this an admin can PUT `queue_stall_alert_minutes=0` through the
-    generic route and the named validation is bypassed entirely."""
-    src = (_BACKEND / "routers" / "settings" / "generic.py").read_text()
-    tree = ast.parse(src)
-    guarded = [
-        node for node in ast.walk(tree)
-        if isinstance(node, ast.Compare)
-        and isinstance(node.left, ast.Name) and node.left.id == "key"
-        and any(isinstance(c, ast.Name)
-                and c.id == "QUEUE_STALL_ALERT_MINUTES_KEY"
-                for c in node.comparators)
-    ]
-    assert guarded, "the generic PUT no longer blocks the threshold key"
-    assert "PUT /api/settings/queue-stall-alert-minutes" in src
+    generic route and the named validation is bypassed entirely. Driven
+    through the handler: the refusal lives in a table in settings_service."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+    from models import User
+    from routers.settings import generic
+
+    stored = {}
+    monkeypatch.setattr(generic.db, "set_setting", lambda k, v: stored.__setitem__(k, v))
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(generic.update_setting(
+            key=ss.QUEUE_STALL_ALERT_MINUTES_KEY,
+            body=generic.SystemSettingUpdate(value="0"),
+            request=SimpleNamespace(client=None, scope={"path": "/"}, state=SimpleNamespace()),
+            current_user=User(id=0, username="root", role="admin", email="root@example.com"),
+        ))
+    assert stored == {}, "the generic PUT no longer blocks the threshold key"
+    assert err.value.status_code == 422
+    assert "PUT /api/settings/queue-stall-alert-minutes" in err.value.detail
 
 
 def test_the_dedicated_route_is_admin_gated_and_range_validated():
