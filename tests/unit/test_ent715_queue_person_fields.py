@@ -232,11 +232,13 @@ class TestTheMachineView:
         # trinity-enterprise#1749: and `not_approvable`, the answer THIS person
         # may not give on a pending platform request and why (None on any other
         # row); worked out per reader, never a column, never on the machine view.
+        # trinity-enterprise#1632: and `ended_turn`, whose turn the agent ended its
+        # ask in, in words for THIS reader; the stored `ended_for` never leaves.
         # abilityai/trinity-enterprise#1631: and `answered_through`, the label of the
         # door an answer came through; the raw `answered_via` leaves on no view.
         assert set(row) == MACHINE_ROW_KEYS | WITHHELD | {"decided_by_options", "gate", "agent_ending",
                                                           "addressed", "approval_run", "not_approvable",
-                                                          "answered_through"}
+                                                          "ended_turn", "answered_through"}
         assert row["answered_through"] is None
         assert row["gate"] is None
         assert row["not_approvable"] is None
@@ -885,6 +887,7 @@ _ROW_ACCESSORS = frozenset({
     # compares and rewrites; only the ask service reads them, and nothing but a
     # boolean or a count leaves it.
     "read_operator_queue_address", "list_pending_role_addressed_operator_queue_items",
+    "list_pending_gate_cards",
     "create_person_mention", "list_person_mentions_for", "get_person_mention",
     "mark_person_mention_read", "list_person_mentions_by_prefix",
     # abilityai/trinity-enterprise#1108 AC #4: the agent's own answered asks whose
@@ -1033,6 +1036,9 @@ _ROW_READERS = {
     (_ASKS, "readdress_role"): (
         "internal", "the agent's pending role-addressed rows, read to hand each to `readdress_item`; "
                     "counts leave, the one trigger carries ids"),
+    (_ASKS, "readdress_gate_cards"): (
+        "internal", "the agent's pending gate cards put to another role, read to hand each to "
+                    "`readdress_item`; counts leave, the one trigger carries ids"),
     (_ASKS, "withdraw"): (
         "agent", "the receipt of the agent's own ask; a row it did not raise, or one about a "
                  "person, is the uniform 404 (§2 drives it)"),

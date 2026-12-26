@@ -55,6 +55,7 @@ from services.voice_auth_service import (
     issue_voice_ticket,
     refuse_voice_socket,
 )
+from utils.person_label import recorded_email
 from db.write_params import ChatMessageFields
 
 logger = logging.getLogger(__name__)
@@ -123,7 +124,7 @@ async def voice_start(
             agent_name=name,
             chat_session_id=chat_session_id,
             user_id=current_user.id,
-            user_email=current_user.email or current_user.username,
+            user_email=recorded_email(current_user),
             system_prompt=combined_prompt,
             voice_name=voice_name,
             workspace_mode=request.workspace_mode,

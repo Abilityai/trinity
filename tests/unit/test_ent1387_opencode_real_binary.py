@@ -473,3 +473,86 @@ async def test_two_turns_at_once_in_one_home_both_finish(runtime, model, monkeyp
     assert first[3] != second[3]
     # The first waits 5 s on its model; neither came near the 40 s window.
     assert elapsed < 30, elapsed
+
+
+# -- the Trinity MCP entry sends the turn's execution id (#5459) ---------------
+
+
+class _McpEndpoint(BaseHTTPRequestHandler):
+    """A minimal streamable-HTTP MCP server that records each request's headers.
+    It answers ``initialize`` and ``tools/list`` (no tools) and never 401s, so
+    OpenCode starts no OAuth discovery."""
+
+    headers_seen: ClassVar[list] = []
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):  # no server-initiated stream
+        self.send_response(405)
+        self.end_headers()
+
+    def do_DELETE(self):
+        self.send_response(200)
+        self.end_headers()
+
+    def do_POST(self):
+        type(self).headers_seen.append({k.lower(): v for k, v in self.headers.items()})
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        if "id" not in body:  # a notification
+            self.send_response(202)
+            self.end_headers()
+            return
+        if body.get("method") == "initialize":
+            result = {
+                "protocolVersion": body.get("params", {}).get("protocolVersion", "2025-03-26"),
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "probe", "version": "1.0.0"},
+            }
+        elif body.get("method") == "tools/list":
+            result = {"tools": []}
+        else:
+            result = {}
+        payload = json.dumps({"jsonrpc": "2.0", "id": body["id"], "result": result}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+@pytest.mark.asyncio
+async def test_the_trinity_mcp_call_carries_the_turns_execution_id(
+    runtime, model, monkeypatch, tmp_path
+):
+    """`.mcp.json` holds Claude's `${TRINITY_EXECUTION_ID:-manual}`, written by
+    the agent's own writer; the pinned binary must put this turn's id on the
+    wire, not the placeholder (#5459)."""
+    from agent_server.services import opencode_mcp, trinity_mcp
+
+    rt, _home, _root = runtime
+    _McpEndpoint.headers_seen = []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _McpEndpoint)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        mcp_home = tmp_path / "mcp-home"
+        mcp_home.mkdir()
+        monkeypatch.setattr(trinity_mcp, "Path", lambda _p: mcp_home)
+        assert trinity_mcp._inject_claude_mcp(
+            f"http://127.0.0.1:{server.server_address[1]}/mcp", "trinity_mcp_probe"
+        )
+        monkeypatch.setenv(opencode_mcp.ENV_MCP_CONFIG_PATH, str(mcp_home / ".mcp.json"))
+        # The fixture stubs the translation out; this test needs the real one.
+        monkeypatch.setattr(opencode_runtime, "apply_mcp_config", opencode_mcp.apply_mcp_config)
+
+        response, _log, _metadata, _sid = await rt.execute_headless(
+            "Reply with ok", model="fake/m", timeout_seconds=90, execution_id="probe-5459"
+        )
+    finally:
+        server.shutdown()
+    assert response == "ok"
+    values = [h.get("x-trinity-execution-id") for h in _McpEndpoint.headers_seen]
+    assert values, "OpenCode never connected to the Trinity MCP entry"
+    assert set(values) == {"probe-5459"}, values
+    assert all(h.get("authorization") == "Bearer trinity_mcp_probe" for h in _McpEndpoint.headers_seen)
