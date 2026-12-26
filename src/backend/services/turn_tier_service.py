@@ -2002,6 +2002,30 @@ def paths_kept_from(db, agent_name: str, user_id) -> tuple:
     return paths if deny_list_binds(tier, kind) else ()
 
 
+def paths_kept_from_caller(db, principal, agent_name: str) -> tuple:
+    """`paths_kept_from` for whoever makes a request, for a door that hands out
+    what the agent made of its files (trinity-enterprise#1636). A person is
+    rated as themselves. An agent's key stands for the turns running on ITS
+    agent, whatever turn the call names, and beside them for its owner without
+    an admin's role; a connector key, which proves no one's identity, is a
+    visitor. Whoever cannot be rated is kept from all of them."""
+    paths = _denied_list(db, agent_name).paths
+    if not paths:
+        return ()
+    if is_connector_key(principal):
+        return paths
+    key_agent = getattr(principal, "agent_name", None)
+    try:
+        if key_agent:
+            acting = acting_turn(db, principal)
+            if (acting is not None and deny_list_binds(acting[0], acting[1])) or running_turn_is_bound(db, key_agent):
+                return paths
+        tier, kind, _ = _person_tier(db, getattr(principal, "id", None), agent_name, by_agent=bool(key_agent))
+    except Exception:  # noqa: BLE001 - fail closed
+        return paths
+    return paths if deny_list_binds(tier, kind) else ()
+
+
 def running_turn_is_bound(db, agent_name: str) -> bool:
     """`running_turn_restricts` for the files and tools the owner keeps for
     themselves (trinity-enterprise#1636): is any RUNNING turn on `agent_name`

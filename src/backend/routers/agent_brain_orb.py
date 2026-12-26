@@ -15,6 +15,7 @@ control loop: list scopes (read) and mutate the active set → agent re-export
 (owner-gated). Isolated in its own router (no edits to agent_files.py). The 5-
 segment paths never collide with the ``/api/agents/{name}`` catch-all (Inv #4).
 """
+import asyncio
 import json
 import logging
 
@@ -117,9 +118,22 @@ def _passthrough(response: httpx.Response, *, not_found: str) -> Response:
     return Response(content=response.content, media_type="application/json", headers=_NO_STORE)
 
 
+async def _refuse_while_files_are_kept(current_user, agent_name: str) -> None:
+    """403 for a caller held to the owner's list while it names files
+    (trinity-enterprise#1636). The answer is what the agent's own script makes
+    of its notes, so nothing here can tell which file it came from."""
+    if await asyncio.to_thread(turn_tier_service.paths_kept_from_caller, db, current_user, agent_name):
+        raise HTTPException(status_code=403, detail={
+            "code": "denied_access",
+            "message": "This agent's owner keeps some of its files for themselves, so only the owner "
+                       "or an admin can open or search its notes here."})
+
+
 @router.get("/{agent_name}/brain-orb/data")
-async def get_brain_orb_data(agent_name: AuthorizedAgentByName):
-    """Proxy the agent's visualization data.json to the orb page (read access)."""
+async def get_brain_orb_data(agent_name: AuthorizedAgentByName, current_user: CurrentUser):
+    """Proxy the agent's visualization data.json to the orb page (read access;
+    the owner tier alone while the owner keeps files for themselves)."""
+    await _refuse_while_files_are_kept(current_user, agent_name)
     response = await _agent_request(agent_name, "GET", "/api/brain-orb/data", timeout=30.0)
     return _passthrough(response, not_found="Brain Orb data not found")
 
@@ -207,13 +221,15 @@ async def post_brain_orb_voice_token(agent_name: AuthorizedAgentByName, current_
 
 
 @router.post("/{agent_name}/brain-orb/tool")
-async def post_brain_orb_tool(agent_name: AuthorizedAgentByName, request: Request):
+async def post_brain_orb_tool(agent_name: AuthorizedAgentByName, request: Request, current_user: CurrentUser):
     """Read-only KB-search broker (#58 Phase 3). Proxies to the agent-server, which
     runs the agent's ``~/.trinity/brain-orb/search`` convention hook (scope-aware,
     read-only). Read access (``AuthorizedAgentByName``) — search never writes. 404
     when the agent ships no ``search`` hook. The hook receives the request
     rebuilt by ``brain_orb_query.normalise_tool_request``; 400 when the body is
-    not a search request."""
+    not a search request. The owner tier alone while the owner keeps files for
+    themselves."""
+    await _refuse_while_files_are_kept(current_user, agent_name)
     body = await request.body()
     if len(body) > _MAX_TOOL_BODY:
         raise HTTPException(status_code=413, detail="Request too large")

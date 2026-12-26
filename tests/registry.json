@@ -11973,6 +11973,17 @@
       "description": "A turn held to the owner's list reads the runs of its own person only."
     },
     {
+      "file": "unit/test_ent1636_brain_orb.py",
+      "feature": "abilityai/trinity-enterprise#1636",
+      "added": "2026-12-26",
+      "categories": [
+        "backend",
+        "unit",
+        "security"
+      ],
+      "description": "Brain Orb's graph and search answer the owner tier alone while the owner keeps files."
+    },
+    {
       "file": "unit/test_ent1636_turn_answer.py",
       "feature": "abilityai/trinity-enterprise#1636",
       "added": "2026-12-25",
