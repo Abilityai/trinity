@@ -18,6 +18,16 @@ Email security@ability.ai with:
 
 We will respond within 48 hours and work with you on a fix.
 
+## Acknowledgements
+
+Thank you to the people who reported security issues to us responsibly:
+
+- kta1kri
+- Santosh Kumar Puppala ([@Santoshkumarpuppala](https://github.com/Santoshkumarpuppala))
+- Atto-t
+- feruap
+- aicensus
+
 ## Security Design
 
 Trinity is designed with security-first principles:

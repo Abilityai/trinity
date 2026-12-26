@@ -397,7 +397,7 @@ class ChatSession(BaseModel):
     total_cost: float = 0.0
     total_context_used: int = 0
     total_context_max: int = 200000  # #1521: == model_context.DEFAULT_CONTEXT_WINDOW (safe floor). Leaf model — not imported to avoid a services↔db_models cycle; only the no-metadata default.
-    status: str = "active"  # "active" or "closed"
+    status: str = "active"  # "active", "closed", or "connector" (a connector key's record, #5227)
     subscription_id: Optional[str] = None  # SUB-004: subscription active when session started
 
 
@@ -1232,6 +1232,10 @@ class BusinessHealthCheck(BaseModel):
     # #1439: identity-clone status from /health ("ok"|"failed"). None when the
     # agent image predates #1439 (older images omit the key) — treated as healthy.
     clone_status: Optional[str] = None
+    # trinity-enterprise#1387: OpenCode's container-start check from /health
+    # ("ok"|"checking"|"not_run"|"stalled"|"failed"|"refused"). None on other
+    # runtimes and older images, treated as healthy.
+    runtime_start_check: Optional[str] = None
     # #1020: richer /health signal. None when the agent image predates #1020
     # (older agents omit these keys). `consecutive_failures` is the signal the
     # dispatch circuit breaker (#526) consumes; `last_task_at` powers liveness.

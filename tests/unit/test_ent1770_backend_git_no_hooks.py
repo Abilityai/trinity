@@ -3,8 +3,8 @@ Git the backend runs inside an agent runs no hook (abilityai/trinity-enterprise#
 
 The backend runs git in the agent container on the agent's behalf: enabling
 GitHub sync (init, first commit, push, working branch), binding the agent to a
-repository of the owner's (a push), untracking ignored files on Push and at
-start, untracking injected skills, and reading a script playbook's commit. A
+repository of the owner's (a push), untracking or freezing ignored files on Push
+and at start, untracking injected skills, and reading a script playbook's commit. A
 repository can point `core.hooksPath` into its work tree; none of these runs a
 hook now.
 
@@ -206,14 +206,30 @@ def test_the_push_sweep_untracks_ignored_files_without_a_hook(world):
     assert world.ran() == []
 
 
-def test_the_start_sweep_untracks_dropped_documents_without_a_hook(world):
-    world.repo({"README.md": "x\n", "inbox/a/doc.txt": "y\n", ".gitignore": "/inbox/*/**\n"})
+def _sweep(entry):
+    return {"push": gs.gitignore._build_rm_cached_ignored_command,
+            "start": gs.gitignore_clone._build_untrack_personal_files_command}[entry](_AGENT_HOME)
 
-    done = asyncio.run(world.exec(
-        "agent-a1", gs.gitignore_clone._build_untrack_dropped_documents_command(_AGENT_HOME)))
 
+@pytest.mark.parametrize("entry", ["push", "start"])
+def test_uploaded_documents_are_frozen_then_untracked_without_a_hook(world, monkeypatch, entry):
+    """trinity-enterprise#1845: on an image without the untracked-file guard the
+    sweeps set Git's skip-worktree flag on such a file; on one with it they clear
+    the flag and untrack the file. Each step writes the index."""
+    doc = "inbox/a/doc.txt"
+    world.repo({"README.md": "x\n", doc: "y\n", ".gitignore": "/inbox/*/**\n"})
+
+    monkeypatch.setattr(gs.gitignore, "_SETTINGS_GUARD_PROBE_PATH", str(world.home / "no-such-image"))
+    done = asyncio.run(world.exec("agent-a1", _sweep(entry)))
     assert done["exit_code"] == 0, done
-    assert "inbox/a/doc.txt" not in _git(["ls-files"], world.home, world.env).split()
+    assert f"S {doc}" in _git(["ls-files", "-t"], world.home, world.env).splitlines()
+    assert world.ran() == []
+
+    monkeypatch.setattr(gs.gitignore, "_SETTINGS_GUARD_PROBE_PATH",
+                        str(_ROOT / "docker/base-image/agent_server/routers/git.py"))
+    done = asyncio.run(world.exec("agent-a1", _sweep(entry)))
+    assert done["exit_code"] == 0, done
+    assert doc not in _git(["ls-files"], world.home, world.env).split()
     assert world.ran() == []
 
 

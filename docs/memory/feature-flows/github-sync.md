@@ -470,7 +470,7 @@ Commands that touch no ref and no index (`rev-parse`, `ls-files`,
 | `startup.sh` GitHub block | clone, fetch, checkout, push at container start | a `git` shell function with `-c`, unset after the block |
 | Backend `git_service/provisioning.py` | enabling GitHub sync: init, first commit, push, working branch | `environment=gitignore.GIT_NO_HOOKS_ENV` on the execs |
 | Backend `git_service/remotes.py` | the bind-to-your-repository push | `-c` (the exec's `GIT_CONFIG_*` already carry the credential) |
-| Backend sweeps (`gitignore.py`, `gitignore_clone.py`), `skill_service.py`, `script_playbook_service.py` | `git rm --cached`, `git status` | `-c` |
+| Backend sweeps (`gitignore.py`, `gitignore_clone.py`, `personal_files.py`), `skill_service.py`, `script_playbook_service.py` | `git rm --cached`, `git update-index` (the freeze of people's files), `git status` | `-c` |
 | Backend `gitignore.CONTAINER_ONLY_SETTINGS_GUARD`, `git_credential_helper` scrub script | `git reset`/`git rm` of `.claude/settings.json`; the scrub's `git` wrapper | `-c` |
 
 Git the agent runs in a turn, and git an owner runs in the terminal, is

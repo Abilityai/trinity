@@ -25,6 +25,7 @@ from fastapi.responses import JSONResponse
 from ..models import GitSyncRequest, GitPullRequest
 from ..utils.git_conflict import classify_conflict
 from ..utils.registered_run import GIT_NO_AUTO_MAINTENANCE, GIT_NO_HOOKS, run_registered
+from ..utils.untracked_guard import HoldError, keep_untracked_files, recover_held_files
 from .files import _read_persistent_state
 from .snapshot import build_snapshot, restore_from_tar
 
@@ -1223,7 +1224,8 @@ def _keep_stashed_version(home_dir: Path) -> Optional[List[str]]:
 
 
 def _with_stash(home_dir: Path, branch: str, step,
-                keep_local: Optional[List[str]] = None) -> Optional[str]:
+                keep_local: Optional[List[str]] = None, *,
+                target: str) -> Optional[str]:
     """Run `step()` — something that moves HEAD, or fails and leaves it where it
     was — with uncommitted tracked edits set aside and put back afterwards.
     Returns None, or the error recorded (trinity-enterprise#703).
@@ -1241,7 +1243,20 @@ def _with_stash(home_dir: Path, branch: str, step,
     returned error that they are still in `git stash`. A failed `reset --hard`
     stops here and says so: the tree may still hold conflict markers, which the
     push cycle refuses to commit (`_unmerged_paths`).
+
+    `target` is the ref `step` moves towards: files taken out of Git that it
+    still tracks are held for the whole run (trinity-enterprise#1845).
     """
+    try:
+        with keep_untracked_files(home_dir, target):
+            return _stash_around(home_dir, branch, step, keep_local)
+    except HoldError as exc:
+        return str(exc)
+
+
+def _stash_around(home_dir: Path, branch: str, step,
+                  keep_local: Optional[List[str]]) -> Optional[str]:
+    """The body of `_with_stash`, which holds the untracked files around it."""
     def git(*args, timeout=60):
         return run_registered(["git", *args], cwd=str(home_dir), timeout=timeout)
 
@@ -1365,7 +1380,7 @@ def _integrate_remote(home_dir: Path, branch: str, ahead: int) -> Optional[str]:
                 ff.stderr or ff.stdout or "fast-forward failed")
         return _rebase_onto_remote(home_dir, branch)  # aborts itself on failure
 
-    return _with_stash(home_dir, branch, step)
+    return _with_stash(home_dir, branch, step, target=f"origin/{branch}")
 
 
 def _integrate_source(home_dir: Path, branch: str, source: str) -> Optional[str]:
@@ -1404,7 +1419,7 @@ def _integrate_source(home_dir: Path, branch: str, source: str) -> Optional[str]
                     + _summarize_git_error(abort.stderr or abort.stdout or "abort failed") + ")")
         return err
 
-    return _with_stash(home_dir, branch, step)
+    return _with_stash(home_dir, branch, step, target=f"origin/{source}")
 
 
 def _rebase_in_progress(home_dir: Path) -> bool:
@@ -1467,6 +1482,8 @@ def _run_pull_once(home_dir: Path) -> Dict:
         _reap_stale_git_litter(
             home_dir, repack_budget_seconds=_maintenance_timeout_seconds()
         )
+        # trinity-enterprise#1845: finish what a killed Git operation left held.
+        recover_held_files(home_dir)
         running = _executions_in_flight()
         if running is None or running > 0:
             return _record_pull(home_dir, "skipped", error=(
@@ -1585,6 +1602,8 @@ def _run_auto_sync_once(home_dir: Path) -> Dict:
         _reap_stale_git_litter(
             home_dir, repack_budget_seconds=_maintenance_timeout_seconds()
         )
+        # trinity-enterprise#1845: finish what a killed Git operation left held.
+        recover_held_files(home_dir)
 
         def _fail(err: str, behind: Optional[int] = None) -> Dict:
             _write_sync_state_file(
@@ -1629,7 +1648,13 @@ def _run_auto_sync_once(home_dir: Path) -> Dict:
                 ["git", "status", "--porcelain"],
                 cwd=str(home_dir), timeout=10, check=True,
             )
+            pre_commit = None
             if _has_staged_changes(status.stdout):
+                head = run_registered(
+                    ["git", "rev-parse", "-q", "--verify", "HEAD"],
+                    cwd=str(home_dir), timeout=10,
+                )
+                pre_commit = head.stdout.strip() or None
                 commit_msg = f"Trinity auto-sync: {now}"
                 run_registered(
                     ["git", "commit", "-m", commit_msg],
@@ -1658,7 +1683,20 @@ def _run_auto_sync_once(home_dir: Path) -> Dict:
                         ["git", "rev-parse", f"origin/{branch}"],
                         cwd=str(home_dir), timeout=10, check=True,
                     ).stdout.strip()
-                    rebase_err = _rebase_onto_remote(home_dir, branch)
+                    try:
+                        with keep_untracked_files(home_dir, f"origin/{branch}"):
+                            rebase_err = _rebase_onto_remote(home_dir, branch)
+                    except HoldError as exc:
+                        # trinity-enterprise#1845: take this cycle's commit back,
+                        # so no removal is recorded while a file is unprotected.
+                        # Index and files stay; the next cycle tries again.
+                        moved = _compute_ahead_behind(home_dir, branch)[1] == 0
+                        if pre_commit and not moved:
+                            run_registered(
+                                ["git", "reset", "--soft", pre_commit],
+                                cwd=str(home_dir), timeout=10, check=True,
+                            )
+                        return _fail(str(exc), behind)
                     if rebase_err:
                         return _fail(rebase_err, behind)
                     # Lease on the ref we rebased onto: a push that lands
@@ -1712,6 +1750,10 @@ def _run_git_maintenance_once(home_dir: Path) -> Dict:
         _reap_stale_git_litter(
             home_dir, repack_budget_seconds=_maintenance_timeout_seconds()
         )
+        try:  # trinity-enterprise#1845; repo upkeep goes on without it
+            recover_held_files(home_dir)
+        except HoldError as exc:
+            logger.warning("git maintenance: %s", exc)
         stats = _collect_git_object_stats(home_dir)
         gdb = _git_dir_bytes(home_dir)
         maintenance = _maybe_run_git_maintenance(home_dir, stats)
@@ -2390,6 +2432,9 @@ async def sync_to_github(request: GitSyncRequest):
         raise HTTPException(status_code=400, detail="Git sync not enabled for this agent")
 
     try:
+        # trinity-enterprise#1845: before anything is staged.
+        recover_held_files(home_dir)
+
         # Get current branch
         branch_result = subprocess.run(
             ["git", *GIT_NO_HOOKS, "rev-parse", "--abbrev-ref", "HEAD"],
@@ -2429,61 +2474,62 @@ async def sync_to_github(request: GitSyncRequest):
             commits_behind = int(behind_result.stdout.strip()) if behind_result.returncode == 0 else 0
 
             if commits_behind > 0:
-                # Stash local changes before pull
-                status_check = subprocess.run(
-                    ["git", *GIT_NO_HOOKS, "status", "--porcelain"],
-                    capture_output=True,
-                    text=True,
-                    cwd=str(home_dir),
-                    timeout=10
-                )
-                has_changes = bool(status_check.stdout.strip())
-
-                if has_changes:
-                    stash_result = subprocess.run(
-                        ["git", *GIT_NO_HOOKS, "stash", "push", "-m", "Trinity auto-stash before sync"],
+                with keep_untracked_files(home_dir, f"origin/{pull_branch}"):
+                    # Stash local changes before pull
+                    status_check = subprocess.run(
+                        ["git", *GIT_NO_HOOKS, "status", "--porcelain"],
                         capture_output=True,
                         text=True,
                         cwd=str(home_dir),
-                        timeout=30
+                        timeout=10
                     )
-                    stash_created = stash_result.returncode == 0 and "No local changes" not in stash_result.stdout
-                else:
-                    stash_created = False
+                    has_changes = bool(status_check.stdout.strip())
 
-                # Pull with rebase (from upstream branch, not working branch)
-                pull_result = subprocess.run(
-                    ["git", *GIT_NO_HOOKS, *GIT_NO_AUTO_MAINTENANCE, "pull", "--rebase", "origin", pull_branch],
-                    capture_output=True,
-                    text=True,
-                    cwd=str(home_dir),
-                    timeout=60
-                )
+                    if has_changes:
+                        stash_result = subprocess.run(
+                            ["git", *GIT_NO_HOOKS, "stash", "push", "-m", "Trinity auto-stash before sync"],
+                            capture_output=True,
+                            text=True,
+                            cwd=str(home_dir),
+                            timeout=30
+                        )
+                        stash_created = stash_result.returncode == 0 and "No local changes" not in stash_result.stdout
+                    else:
+                        stash_created = False
 
-                if pull_result.returncode != 0:
-                    subprocess.run(["git", *GIT_NO_HOOKS, *GIT_NO_AUTO_MAINTENANCE, "rebase", "--abort"], cwd=str(home_dir), timeout=10, capture_output=True)
+                    # Pull with rebase (from upstream branch, not working branch)
+                    pull_result = subprocess.run(
+                        ["git", *GIT_NO_HOOKS, *GIT_NO_AUTO_MAINTENANCE, "pull", "--rebase", "origin", pull_branch],
+                        capture_output=True,
+                        text=True,
+                        cwd=str(home_dir),
+                        timeout=60
+                    )
+
+                    if pull_result.returncode != 0:
+                        subprocess.run(["git", *GIT_NO_HOOKS, *GIT_NO_AUTO_MAINTENANCE, "rebase", "--abort"], cwd=str(home_dir), timeout=10, capture_output=True)
+                        if stash_created:
+                            subprocess.run(["git", *GIT_NO_HOOKS, "stash", "pop"], cwd=str(home_dir), timeout=30, capture_output=True)
+                        return _conflict_response(
+                            status_code=409,
+                            detail=f"Pull failed during sync: {pull_result.stderr}",
+                            conflict_type="merge_conflict",
+                            stderr=pull_result.stderr or "",
+                            home_dir=home_dir,
+                            branch=pull_branch,
+                        )
+
+                    # Reapply stash
                     if stash_created:
-                        subprocess.run(["git", *GIT_NO_HOOKS, "stash", "pop"], cwd=str(home_dir), timeout=30, capture_output=True)
-                    return _conflict_response(
-                        status_code=409,
-                        detail=f"Pull failed during sync: {pull_result.stderr}",
-                        conflict_type="merge_conflict",
-                        stderr=pull_result.stderr or "",
-                        home_dir=home_dir,
-                        branch=pull_branch,
-                    )
-
-                # Reapply stash
-                if stash_created:
-                    pop_result = subprocess.run(
-                        ["git", *GIT_NO_HOOKS, "stash", "pop"],
-                        capture_output=True,
-                        text=True,
-                        cwd=str(home_dir),
-                        timeout=30
-                    )
-                    if pop_result.returncode != 0:
-                        logger.warning(f"Failed to reapply stash: {pop_result.stderr}")
+                        pop_result = subprocess.run(
+                            ["git", *GIT_NO_HOOKS, "stash", "pop"],
+                            capture_output=True,
+                            text=True,
+                            cwd=str(home_dir),
+                            timeout=30
+                        )
+                        if pop_result.returncode != 0:
+                            logger.warning(f"Failed to reapply stash: {pop_result.stderr}")
 
         # 1. Stage changes
         if request.paths:
@@ -2667,6 +2713,8 @@ async def sync_to_github(request: GitSyncRequest):
         raise HTTPException(status_code=504, detail="Git operation timed out")
     except HTTPException:
         raise
+    except HoldError as e:  # trinity-enterprise#1845: refused, in the platform's own words
+        raise HTTPException(status_code=423, detail=f"Git sync stopped: {e}") from e
     except Exception as e:
         _log_git_failure("Git sync error", e)
         raise HTTPException(status_code=500, detail=f"Git sync error: {type(e).__name__}") from e
@@ -2801,25 +2849,29 @@ async def pull_from_github(request: GitPullRequest = GitPullRequest()):
 
         # Execute strategy
         if strategy == "force_reset":
-            # Discard all local changes and reset to remote
-            reset_result = subprocess.run(
-                ["git", *GIT_NO_HOOKS, "reset", "--hard", f"origin/{pull_branch}"],
-                capture_output=True,
-                text=True,
-                cwd=str(home_dir),
-                timeout=60
-            )
-            if reset_result.returncode != 0:
-                raise HTTPException(status_code=500, detail=f"Git reset failed: {reset_result.stderr}")
+            with keep_untracked_files(home_dir, f"origin/{pull_branch}",
+                                      reset=True) as stay_ignored:
+                # Discard all local changes and reset to remote
+                reset_result = subprocess.run(
+                    ["git", *GIT_NO_HOOKS, "reset", "--hard", f"origin/{pull_branch}"],
+                    capture_output=True,
+                    text=True,
+                    cwd=str(home_dir),
+                    timeout=60
+                )
+                if reset_result.returncode != 0:
+                    raise HTTPException(status_code=500, detail=f"Git reset failed: {reset_result.stderr}")
 
-            # Clean untracked files too
-            subprocess.run(
-                ["git", *GIT_NO_HOOKS, "clean", "-fd"],
-                capture_output=True,
-                text=True,
-                cwd=str(home_dir),
-                timeout=30
-            )
+                spared = stay_ignored()
+
+                # Clean untracked files too
+                subprocess.run(
+                    ["git", *GIT_NO_HOOKS, "clean", "-fd", *(f"--exclude={rule}" for rule in spared)],
+                    capture_output=True,
+                    text=True,
+                    cwd=str(home_dir),
+                    timeout=30
+                )
 
             return {
                 "success": True,
@@ -2829,67 +2881,68 @@ async def pull_from_github(request: GitPullRequest = GitPullRequest()):
             }
 
         elif strategy == "stash_reapply":
-            stash_created = False
-            stash_message = ""
+            with keep_untracked_files(home_dir, f"origin/{pull_branch}"):
+                stash_created = False
+                stash_message = ""
 
-            # Stash local changes if any
-            if has_local_changes:
-                stash_result = subprocess.run(
-                    ["git", *GIT_NO_HOOKS, "stash", "push", "-m", "Trinity auto-stash before pull"],
+                # Stash local changes if any
+                if has_local_changes:
+                    stash_result = subprocess.run(
+                        ["git", *GIT_NO_HOOKS, "stash", "push", "-m", "Trinity auto-stash before pull"],
+                        capture_output=True,
+                        text=True,
+                        cwd=str(home_dir),
+                        timeout=30
+                    )
+                    if stash_result.returncode != 0:
+                        return _conflict_response(
+                            status_code=409,
+                            detail=f"Failed to stash local changes: {stash_result.stderr}",
+                            conflict_type="stash_failed",
+                            stderr=stash_result.stderr or "",
+                            home_dir=home_dir,
+                            branch=pull_branch,
+                        )
+                    stash_created = "No local changes" not in stash_result.stdout
+
+                # Pull with rebase (from upstream branch, not working branch)
+                pull_result = subprocess.run(
+                    ["git", *GIT_NO_HOOKS, *GIT_NO_AUTO_MAINTENANCE, "pull", "--rebase", "origin", pull_branch],
                     capture_output=True,
                     text=True,
                     cwd=str(home_dir),
-                    timeout=30
+                    timeout=60
                 )
-                if stash_result.returncode != 0:
+
+                if pull_result.returncode != 0:
+                    # Abort rebase if it failed
+                    subprocess.run(["git", *GIT_NO_HOOKS, *GIT_NO_AUTO_MAINTENANCE, "rebase", "--abort"], cwd=str(home_dir), timeout=10, capture_output=True)
+
+                    # Try to restore stash if we created one
+                    if stash_created:
+                        subprocess.run(["git", *GIT_NO_HOOKS, "stash", "pop"], cwd=str(home_dir), timeout=30, capture_output=True)
+
                     return _conflict_response(
                         status_code=409,
-                        detail=f"Failed to stash local changes: {stash_result.stderr}",
-                        conflict_type="stash_failed",
-                        stderr=stash_result.stderr or "",
+                        detail=f"Pull failed with conflicts: {pull_result.stderr}",
+                        conflict_type="merge_conflict",
+                        stderr=pull_result.stderr or "",
                         home_dir=home_dir,
                         branch=pull_branch,
                     )
-                stash_created = "No local changes" not in stash_result.stdout
 
-            # Pull with rebase (from upstream branch, not working branch)
-            pull_result = subprocess.run(
-                ["git", *GIT_NO_HOOKS, *GIT_NO_AUTO_MAINTENANCE, "pull", "--rebase", "origin", pull_branch],
-                capture_output=True,
-                text=True,
-                cwd=str(home_dir),
-                timeout=60
-            )
-
-            if pull_result.returncode != 0:
-                # Abort rebase if it failed
-                subprocess.run(["git", *GIT_NO_HOOKS, *GIT_NO_AUTO_MAINTENANCE, "rebase", "--abort"], cwd=str(home_dir), timeout=10, capture_output=True)
-
-                # Try to restore stash if we created one
+                # Reapply stash if we created one
                 if stash_created:
-                    subprocess.run(["git", *GIT_NO_HOOKS, "stash", "pop"], cwd=str(home_dir), timeout=30, capture_output=True)
-
-                return _conflict_response(
-                    status_code=409,
-                    detail=f"Pull failed with conflicts: {pull_result.stderr}",
-                    conflict_type="merge_conflict",
-                    stderr=pull_result.stderr or "",
-                    home_dir=home_dir,
-                    branch=pull_branch,
-                )
-
-            # Reapply stash if we created one
-            if stash_created:
-                pop_result = subprocess.run(
-                    ["git", *GIT_NO_HOOKS, "stash", "pop"],
-                    capture_output=True,
-                    text=True,
-                    cwd=str(home_dir),
-                    timeout=30
-                )
-                if pop_result.returncode != 0:
-                    # Stash pop failed - likely conflicts with newly pulled changes
-                    stash_message = f" (Warning: Could not reapply local changes: {pop_result.stderr.strip()})"
+                    pop_result = subprocess.run(
+                        ["git", *GIT_NO_HOOKS, "stash", "pop"],
+                        capture_output=True,
+                        text=True,
+                        cwd=str(home_dir),
+                        timeout=30
+                    )
+                    if pop_result.returncode != 0:
+                        # Stash pop failed - likely conflicts with newly pulled changes
+                        stash_message = f" (Warning: Could not reapply local changes: {pop_result.stderr.strip()})"
 
             return {
                 "success": True,
@@ -2964,7 +3017,8 @@ async def pull_from_github(request: GitPullRequest = GitPullRequest()):
                     f"{pull.stdout or ''}\n{pull.stderr or ''}", conflicted, pull_branch)
 
             kept: List[str] = []
-            err = _with_stash(home_dir, current_branch, step, keep_local=kept)
+            err = _with_stash(home_dir, current_branch, step, keep_local=kept,
+                              target=f"origin/{pull_branch}")
             if err:
                 head_now = run_registered(
                     ["git", "rev-parse", "HEAD"], cwd=str(home_dir), timeout=10,
@@ -3007,6 +3061,8 @@ async def pull_from_github(request: GitPullRequest = GitPullRequest()):
         raise HTTPException(status_code=504, detail="Git operation timed out")
     except HTTPException:
         raise
+    except HoldError as e:  # trinity-enterprise#1845: refused, in the platform's own words
+        raise HTTPException(status_code=423, detail=f"Git pull stopped: {e}") from e
     except Exception as e:
         _log_git_failure("Git pull error", e)
         raise HTTPException(status_code=500, detail=f"Git pull error: {type(e).__name__}") from e
@@ -3072,11 +3128,15 @@ def reset_to_main_preserve_state_impl(
     (backup_dir / "snapshot.tar").write_bytes(tar_bytes)
     (backup_dir / "files.txt").write_text("\n".join(files_preserved) + "\n")
 
-    reset_res = _git(["reset", "--hard", "origin/main"], home_dir)
-    if reset_res.returncode != 0:
-        return {"error": "reset_failed", "stderr": reset_res.stderr}
+    try:
+        with keep_untracked_files(home_dir, "origin/main", reset=True):
+            reset_res = _git(["reset", "--hard", "origin/main"], home_dir)
+            if reset_res.returncode != 0:
+                return {"error": "reset_failed", "stderr": reset_res.stderr}
 
-    restored, _skipped = restore_from_tar(home_dir, tar_bytes, patterns)
+            restored, _skipped = restore_from_tar(home_dir, tar_bytes, patterns)
+    except HoldError as exc:
+        return {"error": "reset_failed", "stderr": str(exc)}
 
     _git(["add", "-A"], home_dir)
     # ent#708: this path commits AND force-pushes; a settings file carrying

@@ -101,6 +101,7 @@ import ReportSummary from '@/components/reports/ReportSummary.vue'
 import InlineError from '@/components/InlineError.vue'
 import PortalRating from './PortalRating.vue'
 import { deliverableKindLabel, relativeTime } from './portalUtils'
+import { track } from '@/utils/productAnalytics'
 
 const props = defineProps({
   agentName: { type: String, required: true },
@@ -164,6 +165,7 @@ async function loadPayload(d) {
     })
     payloads[d.id] = full?.payload ?? {}
     if (full?.row_meta) rowMeta[d.id] = full.row_meta
+    track('deliverable_opened')
   } catch (e) {
     errors[d.id] = e?.response?.data?.detail || "Couldn't open this deliverable."
   }

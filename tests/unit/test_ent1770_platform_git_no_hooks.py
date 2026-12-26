@@ -287,6 +287,11 @@ def test_every_git_call_of_the_operator_endpoints_turns_hooks_off(tmp_path, monk
     # What goes through `run_registered` is covered at that seam (tested above).
     monkeypatch.setattr(git_router, "run_registered",
                         lambda argv, **kw: rec(["git", *GIT_NO_HOOKS, *argv[1:]]))
+    # So does all the git of the untracked-file hold (trinity-enterprise#1845),
+    # which refuses this stand-in repository before the calls it wraps.
+    monkeypatch.setattr(git_router, "recover_held_files", lambda home_dir: None)
+    monkeypatch.setattr(git_router, "keep_untracked_files",
+                        lambda *a, **kw: contextlib.nullcontext(lambda: []))
 
     def drive(coro):
         # Only the argv the endpoint built matters, not how the stand-in ends it.

@@ -260,6 +260,13 @@ def _sanitize_label(value: Optional[str]) -> Optional[str]:
     return cleaned or None
 
 
+def _is_one_to_one(message: NormalizedMessage, is_group: bool) -> bool:
+    """Whether only the sender reads this conversation: not a group chat, and
+    not a Slack channel, which says so with ``is_dm`` False and never sets
+    ``is_group`` (the two signals ``_assistant_sender_email`` combines)."""
+    return not is_group and message.metadata.get("is_dm") is not False
+
+
 def _assistant_sender_email(
     message: NormalizedMessage, verified_email: Optional[str]
 ) -> Optional[str]:
@@ -309,11 +316,24 @@ def _matched_account(
     on the message, and a message without one is never matched. A lookup that
     fails raises: the caller refuses the turn.
     """
+    return matched_account_detail(adapter, message, agent_name, is_group, verified_email)[0]
+
+
+def matched_account_detail(
+    adapter: ChannelAdapter,
+    message: NormalizedMessage,
+    agent_name: str,
+    is_group: bool,
+    verified_email: Optional[str],
+) -> Tuple[Optional[int], Optional[str]]:
+    """`_matched_account` with the reason nobody was matched
+    (`turn_tier_service.door_match_detail`), for a platform command that tells
+    the sender what to do next (abilityai/trinity-enterprise#1631)."""
     if not verified_email or is_group or message.metadata.get("is_dm") is False:
-        return None
+        return None, turn_tier_service.NO_ADDRESS
     if adapter.email_identifies_sender(message, verified_email) is not True:
-        return None
-    return turn_tier_service.door_match(
+        return None, turn_tier_service.NO_ADDRESS
+    return turn_tier_service.door_match_detail(
         db, agent_name, verified_email,
         link_verified_at=message.metadata.get(ChannelAdapter.CHAT_LINK_VERIFIED_AT_KEY),
     )
@@ -549,6 +569,11 @@ class ChannelMessageRouter:
         if not await self._enforce_rate_limits(
             adapter, message, agent_name, bot_token, channel, is_group
         ):
+            return
+
+        # 3c. abilityai/trinity-enterprise#1688: a sign-in message is answered
+        # by the adapter and never reaches the agent, running or not.
+        if await adapter.handle_sign_in(message, agent_name, bot_token) is True:
             return
 
         # 4. Agent availability.
@@ -850,10 +875,11 @@ class ChannelMessageRouter:
         # Excluded in group mode because `verified_email` there is the
         # *unlocker's* email (set once per group, not per-speaker), so
         # injecting their memory into replies addressed to other group
-        # members would leak PII across users.
+        # members would leak PII across users. A Slack channel is shared too:
+        # there the address is the speaker's, but the whole thread reads the reply.
         memory_system_prompt: Optional[str] = None
         matched_user_id = _NOT_MATCHED_YET
-        if verified_email and not is_group:
+        if verified_email and _is_one_to_one(message, is_group):
             try:
                 user_memory = db.get_or_create_public_user_memory(
                     agent_name, verified_email
@@ -949,7 +975,8 @@ class ChannelMessageRouter:
                 # shares, so `turn_audience.audience_of` reads THIS column and
                 # nothing else. Inert for completion reports: only the portal leg
                 # compares it (`channel_completion_report`).
-                source_channel_client=verified_email if (verified_email and not is_group) else None,
+                source_channel_client=(
+                    verified_email if (verified_email and _is_one_to_one(message, is_group)) else None),
                 # abilityai/trinity-enterprise#1625: the account the verified sender
                 # matched, in a one-to-one conversation only. The turn is
                 # rated as that account; None stays a visitor.
@@ -1071,8 +1098,8 @@ class ChannelMessageRouter:
 
         # 11a. MEM-001 (#895): mirror the web path — increment per-user count
         # and fire-and-forget the conversation summarizer every 5 messages.
-        # Same gating as the injection above (verified + not group).
-        if verified_email and not is_group:
+        # Same gating as the injection above (verified + one-to-one).
+        if verified_email and _is_one_to_one(message, is_group):
             try:
                 new_count = db.increment_public_user_memory_count(
                     agent_name, verified_email

@@ -182,6 +182,10 @@ Must exclude secrets, instance-specific files, and large content.
 .gemini/settings.json
 .gemini/oauth_creds.json
 .gemini/installation_id
+.gemini/google_accounts.json
+.gemini/gemini-credentials.json
+.gemini/mcp-oauth-tokens.json
+.gemini/a2a-oauth-tokens.json
 credentials.json
 *.pem
 *.key
@@ -239,6 +243,15 @@ __pycache__/
 .claude/debug/
 .claude/sessions/
 .claude/shell-snapshots/
+# Conversations the runtimes keep (abilityai/trinity-enterprise#1845). GEMINI.md
+# and .gemini/commands/ stay committable; .gemini/tmp/ includes the Gemini CLI's
+# private project memory.
+.gemini/tmp/
+.gemini/history/
+.claude/history.jsonl
+.codex/sessions/
+.codex/history.jsonl
+.claude/projects/**/*.jsonl
 .claude/plugins/
 # .claude/settings.json is NOT ignored: it is your project settings and may be
 # committed (ent#708). Trinity keeps it out of a commit only when it carries
@@ -290,7 +303,7 @@ Every sync **rewrites** your `.gitignore` into three parts, in this order:
    ... YOUR rules, in the order you wrote them ...
 
 # >>> Trinity protected rules — managed; NOT overridable (...) >>>
-   ... credentials + platform-authored .trinity/ paths ...
+   ... credentials + stored conversations + platform-authored .trinity/ paths ...
 # <<< Trinity protected rules <<<
 ```
 
@@ -314,6 +327,17 @@ these win no matter what you write:
   `*.pem`, `*.key`, `.ssh/`) — an inert `!.env` or `!.ssh` that suddenly went live
   on an unattended 15-minute auto-sync would push a live secret (or an SSH private
   key) into your own repo, so the platform refuses;
+- the conversations the runtimes store (`.gemini/tmp/`, `.gemini/history/`,
+  `.codex/sessions/`, `.codex/history.jsonl`, `.claude/history.jsonl` and the
+  `.jsonl` files under `.claude/projects/`) — what people wrote to your agent. The
+  rest of `.claude/projects/` is an ordinary default. To sync Claude Code's memory
+  notes, and nothing else in there, write:
+
+  ```gitignore
+  !.claude/projects/
+  .claude/projects/*/*
+  !.claude/projects/*/memory/
+  ```
 - `.trinity/*` and the `!` re-includes for the paths the platform itself authors
   and reads back (`pre-check`, `post-check`, `pre-snapshot`, `setup.sh`,
   `persistent-processes.allow`, `brain-orb/`, `pipelines/`, `plugins.yaml`) — a
@@ -2286,13 +2310,15 @@ All human/operator communication on Trinity is **asynchronous**, mediated by the
 
 **Ask before irreversible actions.** Before an action the platform cannot undo or verify — payments, emails/messages through the agent's own credentials, public posts, destructive deletions — park an `approval` and end the turn when uncertain. Put the exact action in the ask's `proposal`. This matters most under re-delivery: pull-mode coordination (#1081) re-runs a turn whose worker died, so a task you receive may have partially run before. Check your own records and your earlier asks before repeating an irreversible effect; do the reversible parts first and gate only the irreversible step.
 
+**Words in a conversation are not an answer.** An approval is answered only on its card, or with the platform's answer command in a chat channel (in Telegram, `/approvals`). While it is pending, an agent that reads "approved" in a chat must not do the proposed action: the recorded answer may run the proposal itself, so the action would run twice. The platform prompt tells every agent this; it is guidance to the model, not a hold.
+
 **Request IDs must be globally unique.** Derive them from the current execution ID (`approval-{execution_id}-{short-slug}`, execution ID is in the Execution Context block of your system prompt). Asking again with the same ID returns the first ask's receipt instead of making a second ask, which makes a re-park under re-delivery idempotent. The same rule makes date-serial IDs (`req-20260307-001`) dangerous: a second task that picks the same ID gets the first ask's receipt and its own request is never raised.
 
 **Plan for the response's return path.** Only a *future turn* can act on the answer:
 
 - When the receipt says `wakes_on_ending: true` (the owner turned on "Wake this agent when its asks end"), the platform starts a turn when the ask ends.
 - An agent with a schedule or heartbeat picks the outcome up on the next run — nothing extra needed.
-- An agent with **no** future turn (one-shot webhook/chat tasks) and no wake must include resume instructions in the request itself ("after approving, re-trigger schedule X" / "send me a chat message with your decision") — otherwise an approved action never executes.
+- An agent with **no** future turn (one-shot webhook/chat tasks) and no wake must include resume instructions in the request itself ("after approving, re-trigger schedule X" / "after answering, send me a chat message") — otherwise an approved action never executes.
 - Set `expires_at` on gating requests. An expired ask is denied by timeout: do not proceed, and do not re-ask the same action without new information. A re-ask names the expired ask in `supersedes_expired`; repeating an expired `proposal` without that link is refused.
 
 **This is a compliance contract, not a security boundary.** The agent decides whether to ask at all, so a misbehaving or prompt-injected agent can skip parking; with the queue file it can also forge a response in its own file. Only a person can end an ask raised with `ask_operator` (agent- and system-scoped keys are refused), and `get_my_ask` reads the platform's record rather than a file the agent writes. Even so, operators must not treat "the agent asked for approval" as a guarantee; rails that need a hard guarantee belong behind confined Trinity-owned tools, not agent-side judgment. The queue's value here is disciplined recovery plus an audit trail.

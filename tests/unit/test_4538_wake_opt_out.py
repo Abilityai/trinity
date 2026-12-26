@@ -35,10 +35,12 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_4536_wake_window as T  # noqa: E402 — the #4536 harness
 from test_4536_wake_window import world  # noqa: E402,F401
+import _gate_world as W  # noqa: E402 — a gated skill on the callee
 from db_harness import db_backend, count as _hcount, run as _hrun  # noqa: E402,F401
 
 import services.chat_execution_service as _CE  # noqa: E402
 import services.dispatch_admission_service as _DISPATCH  # noqa: E402
+import services.skill_gate_service as _GATE  # noqa: E402
 from database import db  # noqa: E402
 from db_models import UserCreate  # noqa: E402
 from models import ChatMessageRequest, ParallelTaskRequest, User  # noqa: E402
@@ -490,6 +492,78 @@ def test_the_flip_keeps_a_decline_and_ignores_a_call_without_terms(world):
     assert terms["declined"] is True
     assert _WAKE._as_utc(terms["wait_until"]) <= datetime.now(timezone.utc)
     assert _WAKE._call_terms(WORKER, bare) is None
+
+
+# ---------------------------------------------------------------------------
+# a call the skill gate held (trinity-enterprise#1853)
+# ---------------------------------------------------------------------------
+
+def gate_skill_on(monkeypatch, agent: str) -> None:
+    """``/pay-invoice`` on ``agent`` needs an approval."""
+    import services.capacity_manager as _CM
+
+    W.build(monkeypatch)
+    monkeypatch.setattr(_GATE, "list_skill_gates",
+                        lambda name: {"pay-invoice": _GATE.SkillGate()} if name == agent else {})
+    monkeypatch.setattr(W._ROLES, "owner_email", lambda name: "owner@example.com")
+    # An approved run takes its slot from the capacity module itself.
+    monkeypatch.setattr(_CM, "get_capacity_manager", lambda: _DISPATCH.get_capacity_manager())
+
+
+async def approved_run(request_id: str, execution_id: str) -> str:
+    """The real replay of a held request, as an approval starts it."""
+    await _GATE._dispatch_approved(db.get_gate_request(request_id), execution_id)
+    await asyncio.sleep(0)
+    return execution_id
+
+
+async def _held(calls, door: str, **body) -> str:
+    """BOSS's call to WORKER by ``door``; it is held, and nothing runs."""
+    before = _ids_on(WORKER)
+    with pytest.raises(_GATE.SkillApprovalRequired) as info:
+        if door == "task":
+            await _CE.dispatch_parallel_task(
+                request=ParallelTaskRequest(message="/pay-invoice 100 EUR", **body),
+                name=WORKER, current_user=_key_of(calls, BOSS),
+                container=SimpleNamespace(status="running"), x_source_agent=BOSS,
+                x_via_mcp="true", idempotency_key="zq1853-held", x_event_trigger=None,
+                x_internal_secret=None)
+        else:
+            await _DISPATCH.admit_chat_request(
+                name=WORKER, request=ChatMessageRequest(message="/pay-invoice 100 EUR", **body),
+                current_user=_key_of(calls, BOSS), x_source_agent=BOSS, x_via_mcp="true",
+                idempotency_key="zq1853-held")
+    assert _ids_on(WORKER) == before
+    return info.value.request_id
+
+
+@pytest.mark.parametrize("door", ["task", "chat"])
+def test_the_approved_run_of_a_declined_call_starts_no_wake(world, calls, monkeypatch, door):
+    gate_skill_on(monkeypatch, WORKER)
+
+    async def _go():
+        run = await approved_run(await _held(calls, door, wake=False), "zq1853-approved")
+        assert _WAKE._call_terms(WORKER, run) == {"declined": True, "wait_until": None}
+        assert await _ends(run) is None
+
+    asyncio.run(_go())
+    assert _wake_rows() == 0
+    assert _skips(world) == [("skipped_declined", "caller_declined")]
+
+
+@pytest.mark.parametrize("body", [{}, {"wake": True}, {"caller_wait_ms": 86_400_000}])
+def test_the_approved_run_of_a_call_that_did_not_decline_wakes(world, calls, monkeypatch, body):
+    """A wait is not carried: the caller was answered when the call was held,
+    so nobody waits for the approved run, however soon it ends."""
+    gate_skill_on(monkeypatch, WORKER)
+
+    async def _go():
+        run = await approved_run(await _held(calls, "task", **body), "zq1853-approved")
+        assert _WAKE._call_terms(WORKER, run) is None
+        assert await _ends(run)
+
+    asyncio.run(_go())
+    assert _wake_rows() == 1
 
 
 # ---------------------------------------------------------------------------

@@ -208,7 +208,7 @@ async def share_agent_endpoint(
     if manager:
         await manager.broadcast(json.dumps({
             "event": "agent_shared",
-            "data": {"name": agent_name, "shared_with": share_request.email}
+            "data": {"name": agent_name}
         }))
 
     return share
@@ -234,7 +234,7 @@ async def unshare_agent_endpoint(
     if manager:
         await manager.broadcast(json.dumps({
             "event": "agent_unshared",
-            "data": {"name": agent_name, "removed_user": email}
+            "data": {"name": agent_name}
         }))
 
     return {"message": f"Sharing removed for {email}"}
@@ -391,8 +391,10 @@ def delete_agent_ownership(self, agent_name: str) -> bool:
 ### WebSocket Broadcasts
 | Event | Payload |
 |-------|---------|
-| `agent_shared` | `{name, shared_with}` |
-| `agent_unshared` | `{name, removed_user}` |
+| `agent_shared` | `{name}` |
+| `agent_unshared` | `{name}` |
+
+The events name the agent only (trinity-enterprise#1856): every `/ws` client that may see the agent receives them, and who it is shared with is read from `GET /api/agents/{name}/shares`, which only the owner may call.
 
 ### Suggesting people when adding one (trinity-enterprise#450)
 

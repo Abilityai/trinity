@@ -104,10 +104,14 @@ async def dispatch_postprocess(
     transcript_text: Optional[str] = None,
     source_user_id: Optional[int] = None,
     source_user_email: Optional[str] = None,
+    source_mcp_key_id: Optional[str] = None,
 ) -> dict:
     """Dispatch the configured post-session prompt over a transcript as a standard
     platform task. Returns ``{dispatched: True, execution_id}`` or
-    ``{dispatched: False, reason}``. Never raises."""
+    ``{dispatched: False, reason}``. Never raises.
+
+    The row keeps the caller's key: without it a run an agent started for an admin
+    would be rated by the admin's role (trinity-enterprise#1857)."""
     try:
         cfg = await read_postprocess_config(agent_name)
         if not cfg["enabled"] or not cfg["prompt"]:
@@ -134,6 +138,7 @@ async def dispatch_postprocess(
             fields=TaskExecutionFields(
                 source_user_id=source_user_id,
                 source_user_email=source_user_email,
+                source_mcp_key_id=source_mcp_key_id,
             ),
         )
         if not execution:
@@ -149,6 +154,7 @@ async def dispatch_postprocess(
                     triggered_by="voice",
                     source_user_id=source_user_id,
                     source_user_email=source_user_email,
+                    source_mcp_key_id=source_mcp_key_id,
                     execution_id=execution.id,
                 )
             except Exception as e:  # noqa: BLE001 — terminal status is on the row
