@@ -149,7 +149,7 @@ def test_full_recovery_from_complete_turn(tmp_path, patch_projects_dir):
     assert meta.num_turns == 2
     assert meta.context_window == 200000
     assert meta.model_name == "claude-sonnet-4-5"
-    assert meta.input_tokens == 100
+    assert meta.input_tokens == 600  # input + cache_read + cache_creation
     assert meta.output_tokens == 20
     assert meta.cache_read_tokens == 500
     assert meta.recovered_from_jsonl is True
@@ -194,7 +194,7 @@ def test_per_call_usage_wins_over_cumulative_result_usage(tmp_path, patch_projec
     # Cost / duration / num_turns from result record (cumulative is fine here)
     assert meta.cost_usd == pytest.approx(0.05)
     # But tokens MUST come from the assistant message, not result.usage
-    assert meta.input_tokens == 200
+    assert meta.input_tokens == 1000  # input + cache_read + cache_creation
     assert meta.cache_read_tokens == 800
 
 
@@ -226,7 +226,7 @@ def test_recovery_with_no_result_record(tmp_path, patch_projects_dir):
     assert meta.duration_ms is None
     assert meta.num_turns is None
     # But tokens + model are recovered
-    assert meta.input_tokens == 50
+    assert meta.input_tokens == 350  # input + cache_read + cache_creation
     assert meta.cache_read_tokens == 200
     assert meta.model_name == "claude-haiku-4-5"
     assert meta.recovered_from_jsonl is True
@@ -269,7 +269,7 @@ def test_since_iso_filters_prior_turn_pollution(tmp_path, patch_projects_dir):
     )
 
     assert ok is True
-    assert meta.input_tokens == 100
+    assert meta.input_tokens == 600  # input + cache_read + cache_creation
     assert meta.cache_read_tokens == 500
     assert meta.model_name == "claude-sonnet-4-5"
 
