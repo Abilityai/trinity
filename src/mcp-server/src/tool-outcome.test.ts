@@ -24,7 +24,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
 import { isFailureEnvelope, toolFailed, toolUnsure, withOutcome, type ToolCallContext } from "./audit.js";
-import { createServer } from "./server.js";
+import { anonymousOnly, connectorOrAnonymous, connectorOrSignedIn, createServer } from "./server.js";
 
 const OUTCOME = "ai.trinity/outcome";
 const USER_KEY = "trinity_mcp_test_user_key";
@@ -304,12 +304,13 @@ describe("ent#1760 isFailureEnvelope reads the top level only", () => {
  */
 describe("ent#1760 no tool returns a refusal that bypasses the mark", () => {
   const TOOLS = join(dirname(fileURLToPath(import.meta.url)), "tools");
-  // Listed to no person's key, so their answers never reach a change a person confirms:
-  // the keyless sign-in tools (anonymous sessions only) and the connector tools (connector keys
-  // only). Pinned to the registration lines that make it true.
+  // Never listed to a person's own key, the one a confirmed change is made with, so their answers
+  // never reach a card: the keyless sign-in tools (anonymous sessions only) and the connector tools
+  // (connector keys, anonymous sessions, and people signed in from an app). Pinned to the
+  // registration lines that make it true, and to what those gates answer for such a key.
   const NOT_A_PERSONS_TOOL: Record<string, string> = {
     "auth.ts": "addAllTools(authGroup, anonymousOnly)",
-    "connector.ts": "addAllTools(connectorGroup, inlineAuthEnabled ? connectorOrAnonymous : connectorOnly)",
+    "connector.ts": "addAllTools(connectorGroup, inlineAuthEnabled ? connectorOrAnonymous : connectorOrSignedIn)",
   };
   const files: (readonly [string, string])[] = [];
   const walk = (dir: string, prefix: string) => {
@@ -396,6 +397,9 @@ describe("ent#1760 no tool returns a refusal that bypasses the mark", () => {
     for (const [file, registration] of Object.entries(NOT_A_PERSONS_TOOL)) {
       assert.ok(readdirSync(TOOLS).includes(file), file);
       assert.ok(server.includes(registration), `${file}: ${registration}`);
+    }
+    for (const gate of [anonymousOnly, connectorOrAnonymous, connectorOrSignedIn]) {
+      assert.equal(gate({ scope: "user" }), false, gate.name);
     }
   });
 });

@@ -12,7 +12,7 @@ import { resolveExecutionId } from "./execution_id.js";
 import { ROLE_ID_TEACHING, ROLE_RUN_NOTE, roleAddress } from "./role_address.js";
 import { DELEGATION_RULE } from "../delegation_contract.js";
 import { INTENT_KEY_TEACHING, intentKeyParams, intentResultFields } from "./intent_key.js";
-import { toolFailed } from "../audit.js";
+import { toolFailed, toolUnsure } from "../audit.js";
 
 /** What the agent is told after a Workspace delivery (ent#1221). */
 const WORKSPACE_INBOX_NOTE =
@@ -229,7 +229,7 @@ export function createMessageTools(
           }, authContext?.executionId);
 
           if (result.success) {
-            return JSON.stringify({
+            const body = {
               success: true,
               agent_name: agentName,
               // A role is echoed as the role — never the person it resolved to.
@@ -244,7 +244,9 @@ export function createMessageTools(
                       ...(result.delivery === "waiting_for_approval" ? {} : { note: ROLE_RUN_NOTE }) }
                   : {}),
               ...intentResultFields(result as Record<string, unknown>),
-            }, null, 2);
+            };
+            // ent#1760: held for an approval, so nothing has reached the seat's holder yet.
+            return result.delivery === "waiting_for_approval" ? toolUnsure(context, body) : JSON.stringify(body, null, 2);
           } else {
             return JSON.stringify({
               success: false,
