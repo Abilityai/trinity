@@ -844,19 +844,23 @@ def within_deadline(work, fallback):
 
 
 def run_folders() -> tuple:
-    """(folders, cause): the folders the agent runs scripts from, as its files
-    really lie, and why the home itself is among them when it is
-    (trinity-enterprise#1579). When they cannot be worked out every file is
-    held, and the log says why."""
+    """(folders, cause, where): the folders the agent runs scripts from, as
+    its files really lie, why the home itself is among them when it is
+    (trinity-enterprise#1579), and, for a `git_config` cause, the file and the
+    setting the git reading stopped at (trinity-enterprise#1770; None
+    otherwise). When they cannot be worked out every file is held, and the log
+    says why."""
     import command_allow_list as acl
-    error = None
+    error, where = None, None
     try:
-        folders, cause = acl.run_hold(HOME, resolve=True)
+        scan = acl.run_scan(HOME)
+        folders, cause = acl.run_hold(HOME, resolve=True, scan=scan)
+        where = scan.get("git_where") if cause == acl.RUN_GIT_CONFIG else None
     except Exception as e:  # noqa: BLE001 - not known is held, never open
         folders, cause, error = acl.run_every_file(os.path.realpath(HOME)), acl.RUN_UNREADABLE, type(e).__name__
     if cause in acl.RUN_NOT_KNOWN:
         log_event("run_folders_unknown", error=error or cause)
-    return folders, cause
+    return folders, cause, where
 
 
 def run_cause_for(policy, verb: str, path: str, folders: tuple, cause) -> str:
@@ -1013,7 +1017,7 @@ def main() -> None:
     # scripts from, with or without a list. While a list or a `scripts` folder
     # exists, a file with a second name is not written; otherwise, not when
     # that name is held.
-    local = {"runs": {}, "run_cause": None, "acl": None, "scripts": ()}
+    local = {"runs": {}, "run_cause": None, "run_where": None, "acl": None, "scripts": ()}
 
     def decide() -> list:
         locks, lock_dirs, runs, acl, scripts, scripts_exist = {}, (), {}, None, (), False
@@ -1025,7 +1029,7 @@ def main() -> None:
                 locks = {"owner_dirs": lock_dirs, "lock_hidden": True}
             scripts = local["scripts"] = policy.run_folder_targets(HOME, os.path.realpath)
             scripts_exist = any(os.path.lexists(os.path.join(HOME, name)) for name in policy.RUN_FOLDERS)
-            folders, local["run_cause"] = run_folders()
+            folders, local["run_cause"], local["run_where"] = run_folders()
             if folders:
                 runs = local["runs"] = {"run_dirs": folders}
 
@@ -1096,7 +1100,7 @@ def main() -> None:
         held = acl.run_dirs_at(path, runs["run_dirs"]) if runs else ()
         cause = run_cause_for(policy, verb, path, held, run_cause)
         if cause:
-            deny(OWNER_ONLY.rstrip() + " " + acl.run_cause_text(cause), tool=tool, verb=verb, path=path, tier=tier,
+            deny(OWNER_ONLY.rstrip() + " " + acl.run_cause_text(cause, local["run_where"]), tool=tool, verb=verb, path=path, tier=tier,
                  rule=code, cause=cause, code="owner_only_run_folder")
         deny(RUN_FILES_OWNER_ONLY, tool=tool, verb=verb, path=path, tier=tier, rule=code,
              code="owner_only_run_folder")
