@@ -29,7 +29,12 @@ from db_models import (
     AgentEventList,
 )
 from services import dispatch_admission_service, event_dispatch_service
-from services.event_dispatch_service import RESERVED_EVENT_PREFIX
+from services.event_dispatch_service import (
+    ANY_SOURCE_AGENT,
+    RESERVED_EVENT_PREFIXES,
+    SYSTEM_EVENT_TYPES,
+    is_reserved_event_type,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -81,19 +86,40 @@ async def _broadcast_event(event: AgentEvent, subscriptions_triggered: int):
         await _filtered_websocket_manager.broadcast_filtered(ws_event)
 
 
+_RESERVED_NAMES = ", ".join(f"'{p}*'" for p in RESERVED_EVENT_PREFIXES)
+
+
 def _reject_reserved_self_subscription(source_agent: str, subscriber_agent: str, event_type: str):
-    """#1578 loop-safety: block a self-subscription to the reserved ``agent.task.*``
-    namespace (``source == subscriber``) — the trivial self-wake loop. Enforced on
-    BOTH create and update so a benign ``foo.bar`` self-sub can't be PUT into the
-    reserved namespace to dodge the create-time guard. Cross-agent subscriptions
-    to ``agent.task.*`` are fully allowed (that IS the report-back use case)."""
-    if event_type.startswith(RESERVED_EVENT_PREFIX) and source_agent == subscriber_agent:
+    """#1578 loop-safety: block a self-subscription to a reserved namespace
+    (``agent.task.*`` and, since #4962, ``agent.ask.*`` / ``agent.alert.*`` /
+    ``agent.notification.*``; ``source == subscriber``) — the trivial self-wake
+    loop. Enforced on BOTH create and update so a benign ``foo.bar`` self-sub can't
+    be PUT into a reserved namespace to dodge the create-time guard. Cross-agent
+    subscriptions to them are fully allowed (that IS the report-back use case)."""
+    if is_reserved_event_type(event_type) and source_agent == subscriber_agent:
         raise HTTPException(
             status_code=400,
             detail=(
-                f"An agent cannot subscribe to its own '{RESERVED_EVENT_PREFIX}*' events "
-                f"(self-wake loop). Subscribe another agent to these system-emitted "
-                f"completion events instead."
+                f"An agent cannot subscribe to its own system-emitted events "
+                f"({_RESERVED_NAMES}: self-wake loop). Subscribe another agent to them instead."
+            ),
+        )
+
+
+_WILDCARD_TYPES = ", ".join(sorted(SYSTEM_EVENT_TYPES))
+
+
+def _reject_wildcard_on_agent_emitted(source_agent: str, event_type: str):
+    """#4962: the wildcard source names a system-emitted type only. Its source is
+    then always a real agent the backend derived, and delivery checks the
+    subscriber's edge to it per event. On an agent-emitted type it would be a
+    fleet-wide listen on whatever any agent chose to emit — refused."""
+    if source_agent == ANY_SOURCE_AGENT and event_type not in SYSTEM_EVENT_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"source_agent '{ANY_SOURCE_AGENT}' is accepted only for system-emitted "
+                f"event types: {_WILDCARD_TYPES}"
             ),
         )
 
@@ -119,15 +145,16 @@ async def _emit_chain_depth(current_user, matching_subs, endpoint: str):
 
 
 def _reject_reserved_emit(event_type: str):
-    """#1578 loop-safety: the ``agent.task.*`` namespace is reserved for the
-    backend's deterministic completion emitter — an agent emitting into it would
-    spoof a completion. Rejected on both emit routes (400)."""
-    if event_type.startswith(RESERVED_EVENT_PREFIX):
+    """#1578 loop-safety: the reserved namespaces belong to the backend's
+    deterministic emitters (task terminals, and since #4962 asks, platform alerts
+    and notifications) — an agent emitting into one would spoof the platform.
+    Rejected on both emit routes (400)."""
+    if is_reserved_event_type(event_type):
         raise HTTPException(
             status_code=400,
             detail=(
-                f"The '{RESERVED_EVENT_PREFIX}*' namespace is reserved for "
-                f"backend-emitted task-completion events and cannot be emitted by an agent."
+                f"The {_RESERVED_NAMES} namespaces are reserved for backend-emitted "
+                f"events and cannot be emitted by an agent."
             ),
         )
 
@@ -163,7 +190,9 @@ async def create_event_subscription(
     # source_agent can't be used as an existence oracle (#186). Self-subscription
     # is always allowed — the subscribing agent {name} is owner-validated by the
     # OwnedAgent dependency, so it necessarily exists.
-    if name != data.source_agent:
+    # #4962: a wildcard source has no single agent to check an edge to; each
+    # delivery checks the edge to that event's source instead.
+    if name != data.source_agent and data.source_agent != ANY_SOURCE_AGENT:
         source_exists = db.get_agent_owner(data.source_agent) is not None
         is_permitted = db.is_agent_permitted(name, data.source_agent)
         if not (source_exists and is_permitted):
@@ -184,6 +213,8 @@ async def create_event_subscription(
 
     # #1578: block a reserved-namespace self-subscription (self-wake loop).
     _reject_reserved_self_subscription(data.source_agent, name, data.event_type)
+    # #4962: a wildcard source only for a system-emitted type.
+    _reject_wildcard_on_agent_emitted(data.source_agent, data.event_type)
 
     try:
         subscription = db.create_event_subscription(
@@ -296,6 +327,8 @@ async def update_event_subscription(
         _reject_reserved_self_subscription(
             existing.source_agent, existing.subscriber_agent, data.event_type
         )
+        # #4962: the same PUT bypass for the wildcard's type rule.
+        _reject_wildcard_on_agent_emitted(existing.source_agent, data.event_type)
 
     updated = db.update_event_subscription(
         subscription_id,
