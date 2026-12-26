@@ -89,9 +89,11 @@ off), the hook asks again about once a second: 10 seconds when the run has a
 note, else up to a minute, and only once per outage for a turn that already
 waited that minute. Then a note no older than 15 minutes, counted from the
 answer that wrote it, gives the owner's tier; anything else is refused. Only
-the owner's tier carries over, with whether the turn is held to the owner's own
-list, so a stale note never widens a turn: a seat or share removed after the
-turn's last answer keeps that turn's tier for those 15 minutes at most. No attempt outlives its limit, a blocked name lookup included,
+the owner's tier carries over, never freedom from the owner's own list: a turn
+with the shell could write such a note itself, so while nothing answers, a call
+that meets an entry is refused to everyone, the owner included
+(trinity-enterprise#1636). A seat or share removed after the turn's last answer
+keeps that turn's tier for those 15 minutes at most. No attempt outlives its limit, a blocked name lookup included,
 and the hook always ends with exit 0 or 2: Claude Code lets the tool run when a
 hook times out or crashes.
 """
@@ -290,7 +292,7 @@ ENTRY_STATE_GENERIC = "it cannot be used as it is"
 # trinity-enterprise#1636: files and tools the owner keeps for themselves. Must
 # equal `denied_access.LIST_PATH` (unit-tested).
 DENIED_LIST_PATH = "/opt/trinity/denied-access.json"
-# Beside a note that does not say whether its turn is bound: held, whatever the
+# Beside a note that names no revision of the owner's list: held, whatever the
 # list's revision.
 REV_NOT_KNOWN = "?"
 _ASK_THE_OWNER = " Do not try another way; tell the person that their request needs the agent's owner."
@@ -571,8 +573,10 @@ class Turn(tuple):
     """(tier, shell, kind, schedule), and beside them the revision of the
     owner's allowed-commands list when the platform's answer names one, whether
     the turn is held to what the owner keeps for themselves, and that list's
-    revision (trinity-enterprise#1636)."""
+    revision (trinity-enterprise#1636). `reused`: read from the run's note, not
+    answered now."""
     commands_rev = None
+    reused = False
     bound = True
     denied_rev = None
 
@@ -607,7 +611,7 @@ def ask_turn(container_env: dict, agent: str, run: str):
             break
         time.sleep(pause)
     if outcome == ANSWERED and turn[0] == "owner" and turn[1] is True:
-        _write_note(agent, run, {"owner_at": asked_at, "bound": turn.bound, "denied_rev": turn.denied_rev})
+        _write_note(agent, run, {"owner_at": asked_at, "denied_rev": turn.denied_rev})
         return turn
     if outcome != NO_ANSWER:
         _drop_note(agent, run)  # the last answer wins: no longer the owner's
@@ -619,12 +623,9 @@ def ask_turn(container_env: dict, agent: str, run: str):
     if owner_at is not None:
         log_event("turn_tier_reused", age_seconds=round(time.time() - owner_at))
         turn = Turn(("owner", True, None, None))
-        turn.bound = note.get("bound") is not False
-        if turn.bound:
-            rev = note.get("denied_rev", REV_NOT_KNOWN)
-            turn.denied_rev = rev if rev is None or isinstance(rev, str) else REV_NOT_KNOWN
-            if "bound" not in note:
-                turn.denied_rev = REV_NOT_KNOWN
+        turn.reused = True   # held to the owner's list, whoever wrote the note
+        rev = note.get("denied_rev")
+        turn.denied_rev = rev if isinstance(rev, str) else REV_NOT_KNOWN
         return turn
     if not noted:
         _write_note(agent, run, {"waited_at": time.time()})  # the full wait, once per outage
@@ -1051,7 +1052,7 @@ def hold_to_the_owners_list(tool: str, tool_input: dict, data: dict):
     turn = ask_turn(container, agent, run)
     tier = turn[0]
     bound, rev = getattr(turn, "bound", True), getattr(turn, "denied_rev", None)
-    if tier == "unreachable":
+    if tier == "unreachable" or getattr(turn, "reused", False):
         deny({"path": COULD_NOT_CHECK, "search": COULD_NOT_CHECK, "command": COULD_NOT_CHECK_COMMAND}.get(
             met, COULD_NOT_CHECK_TOOL), tool=tool, tier=tier, code="tier_unreachable")
     if tier in ("owner", "share") and (not bound or rev is None):

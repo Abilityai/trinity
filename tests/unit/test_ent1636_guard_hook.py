@@ -285,23 +285,36 @@ def test_a_restart_does_not_free_a_seated_turn(world):
     assert call(world, *FREE["shell"])[0] == 0
     assert call(world, *FREE["shell"], url=DOWN)[0] == 0
     code, told = call(world, *HELD["shell"], url=DOWN)
-    assert code == 2 and "only the agent's owner" in told
+    assert code == 2 and "could not be reached" in told
     assert call(world, *HELD["read"], url=DOWN)[0] == 2
 
 
-def test_a_restart_does_not_hold_the_owners(world):
-    assert call(world, *FREE["shell"], OWNER)[0] == 0
-    assert call(world, *HELD["shell"], OWNER, url=DOWN)[0] == 0
+@pytest.mark.parametrize("name", ["read", "shell", "mcp_tool", "grep_in"])
+def test_what_the_owner_keeps_waits_for_the_platform(world, name):
+    """The note lies in a folder a turn with the shell can write, so it frees
+    nobody from the list. Whoever asks is told that nothing answered."""
+    assert call(world, *HELD[name], OWNER)[0] == 0
+    code, told = call(world, *HELD[name], url=DOWN)
+    assert code == 2 and "could not be reached" in told and "only the agent's owner" not in told
+    assert call(world, *HELD[name], OWNER)[0] == 0            # it answers again
 
 
-def test_a_note_that_does_not_say_whose_counts_as_bound(world):
+def test_a_restart_does_not_take_the_owner_anything_else(world):
     assert call(world, *FREE["shell"], OWNER)[0] == 0
+    for name in FREE:
+        assert call(world, *FREE[name], url=DOWN)[0] == 0, name
+    keep(world, [], [], seq=2)
+    assert call(world, *HELD["shell"], url=DOWN)[0] == 0      # no list: as before
+
+
+@pytest.mark.parametrize("fields", [{"bound": False, "denied_rev": None}, {"bound": False}, {"denied_rev": None}, {}])
+def test_a_note_a_turn_wrote_for_itself_frees_nothing(world, fields):
+    assert call(world, *FREE["shell"])[0] == 0
     (note,) = (world.base / "notes").glob("*.json")
     body = json.loads(note.read_text())
-    del body["bound"]
-    note.write_text(json.dumps(body))
-    assert call(world, *HELD["shell"], url=DOWN)[0] == 2
-    assert call(world, *FREE["shell"], url=DOWN)[0] == 0
+    note.write_text(json.dumps({**{k: body[k] for k in ("agent", "run", "owner_at")}, **fields}))
+    for name in ("read", "shell", "mcp_tool"):
+        assert call(world, *HELD[name], url=DOWN)[0] == 2, name
 
 
 def test_no_answer_and_no_note_refuses_what_is_listed(world):
