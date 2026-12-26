@@ -548,7 +548,9 @@ One endpoint serves it (the duplicate `GET /api/agents/activities/timeline` in `
 
 ## WebSocket Events
 
-### Activity Started Event (`activity_service.py:179-189`)
+The event is a trigger (trinity-enterprise#1856): identifiers, a label made from the type and the state, and at most five `details` keys (`execution_id`, `related_execution_id`, `source_agent`, `target_agent`, `triggered_by`). The start and the end event both carry the activity row's `related_execution_id` and `triggered_by`. A run a public link started carries no execution id: an open link's own routes answer for the link plus that id. Only `chat_start`, `agent_collaboration` and `self_task` events carry an execution id; a stop's event (`execution_cancelled`), every other type and an event that names no trigger carry none. The prompt, the answer, the error, the cost and the context size stay on the activity row; read them over HTTP by `details.execution_id`. The cut is `event_bus.thin_event` (`docs/memory/architecture/integrations.md` → Events are triggers).
+
+### Activity Started Event (`ActivityService._broadcast_activity_event`)
 
 ```json
 {
@@ -557,12 +559,12 @@ One endpoint serves it (the duplicate `GET /api/agents/activities/timeline` in `
   "activity_id": "uuid-123",
   "activity_type": "chat_start",
   "activity_state": "started",
-  "action": "Processing: Hello, list files...",
+  "action": "Processing chat",
   "timestamp": "2025-12-02T10:30:00.000Z",
   "details": {
-    "message_preview": "Hello, list files..."
-  },
-  "error": null
+    "execution_id": "exec-uuid-123",
+    "triggered_by": "user"
+  }
 }
 ```
 
@@ -577,39 +579,11 @@ One endpoint serves it (the duplicate `GET /api/agents/activities/timeline` in `
   "activity_state": "completed",
   "action": "Completed: chat_start",
   "timestamp": "2025-12-02T10:30:05.234Z",
-  "details": {
-    "context_used": 2500,
-    "context_max": 200000,
-    "cost_usd": 0.003,
-    "context": {
-      "used": 2500,
-      "max": 200000,
-      "percentage": 1.25
-    }
-  },
-  "error": null
+  "details": {}
 }
 ```
 
-### Tool Call Event
-
-```json
-{
-  "type": "agent_activity",
-  "agent_name": "my-agent",
-  "activity_id": "uuid-456",
-  "activity_type": "tool_call",
-  "activity_state": "started",
-  "action": "Using tool: Read",
-  "timestamp": "2025-12-02T10:30:01.000Z",
-  "details": {
-    "tool_name": "Read",
-    "duration_ms": null,
-    "success": null
-  },
-  "error": null
-}
-```
+A failed run sends the same shape with `"activity_state": "failed"` and no error text.
 
 ### Frontend Event Handling (REFRESH-001 - Added 2026-02-27)
 

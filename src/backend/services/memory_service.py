@@ -242,7 +242,9 @@ def _person_email(user_id: Any) -> Optional[str]:
     if not user:
         return None
     get = user.get if isinstance(user, dict) else (lambda k: getattr(user, k, None))
-    email = (get("email") or get("username") or "").strip().lower()
+    # A username is not an address, even when it reads as one
+    # (abilityai/trinity-enterprise#1670): it would name another person's scope.
+    email = (get("email") or "").strip().lower()
     return email if memory_subject.looks_like_email(email) else None
 
 
@@ -257,7 +259,7 @@ def _rated_as_the_addressee(execution: Any, scope: str) -> bool:
     if not user:
         return False
     get = user.get if isinstance(user, dict) else (lambda k: getattr(user, k, None))
-    return scope in {(get("email") or "").strip().lower(), (get("username") or "").strip().lower()}
+    return scope == (get("email") or "").strip().lower()
 
 
 def turn_scope(execution: Any, subject: Optional[memory_subject.MemorySubject] = None) -> Optional[str]:

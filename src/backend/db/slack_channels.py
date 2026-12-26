@@ -17,7 +17,7 @@ from typing import Optional, List
 from sqlalchemy import select, delete, update, and_
 
 from .engine import get_engine, make_insert
-from .tables import slack_workspaces, slack_channel_agents, slack_active_threads
+from .tables import slack_workspaces, slack_channel_agents, slack_active_threads, slack_sign_ins
 from utils.helpers import utc_now_iso
 
 logger = logging.getLogger(__name__)
@@ -145,8 +145,9 @@ class SlackChannelOperations:
         return results
 
     def delete_workspace(self, team_id: str) -> bool:
-        """Delete a workspace and all its channel bindings."""
+        """Delete a workspace, its channel bindings and its people's sign-ins."""
         with get_engine().begin() as conn:
+            conn.execute(delete(slack_sign_ins).where(slack_sign_ins.c.team_id == team_id))
             conn.execute(
                 delete(slack_channel_agents).where(
                     slack_channel_agents.c.team_id == team_id

@@ -45,7 +45,7 @@ vi.mock('@/api', () => {
       if (url.endsWith('/subscription/code') || url.endsWith('/subscription/code/resend')) {
         return { email: 'a•••@example.com', expires_in: 900, terms: { version: codeVersion === undefined ? subTerms.version : codeVersion, url: subTerms.url } }
       }
-      if (url.endsWith('/subscription/confirm')) return { plan: 'pro', billing: 'unbilled', checkout_url: null, email: confirmEmail }
+      if (url.endsWith('/subscription/confirm')) return { plan: 'grow', billing: 'unbilled', checkout_url: null, email: confirmEmail }
     }
     if (url === '/api/enterprise/assistant/status') {
       // trinity-enterprise#1663: these fixtures are an instance whose gateway offers
@@ -54,7 +54,7 @@ vi.mock('@/api', () => {
       const src = statusReads.length ? statusReads.shift() : status
       const read = src.omitSubscribing
         ? Object.fromEntries(Object.entries(src).filter(([k]) => k !== 'omitSubscribing' && k !== 'subscribing'))
-        : { subscribing: true, ...src }
+        : { subscribing: true, plan_offered: 'grow', ...src }
       if (read.fails) throw { response: { status: 500, data: { detail: 'The assistant is not answering.' } } }
       return read
     }
@@ -91,7 +91,7 @@ vi.mock('@/api', () => {
       status = { ...status, terms_accepted: 't0', terms: { version: 't1', url: '' } }
       throw { response: { status: 409, data: { detail: { code: 'sign_in_first', message: 'Accept the current terms first.' } } } }
     }
-    if (url === '/api/enterprise/assistant/subscription/start') return { plan: 'pro', billing: 'unbilled', checkout_url: null, email: 'ada@example.com' }
+    if (url === '/api/enterprise/assistant/subscription/start') return { plan: 'grow', billing: 'unbilled', checkout_url: null, email: 'ada@example.com' }
     if (url === '/api/settings/mcp-external-access') {
       if (externalAccess?.fails) throw { response: { status: 500, data: { detail: 'unreadable' } } }
       return externalAccess
@@ -1292,16 +1292,16 @@ describe('assistant panel', () => {
     await flushPromises()
     expect(sent('/api/enterprise/assistant/account/verify')[0].body).toEqual({ email: 'ada@example.com', code: '424242', accept_terms: true, terms_version: 't1' })
 
-    turns = [final('You are on Trinity Pro now.', [], { ...ALLOWANCE, plan: 'pro', messages_left: 600 })]
+    turns = [final('You are on Grow now.', [], { ...ALLOWANCE, plan: 'grow', messages_left: 600 })]
     await wrapper.get('[data-testid="assistant-subscribe"]').trigger('click')
     await flushPromises()
     expect(sent('/api/enterprise/assistant/subscription/start')).toHaveLength(1)
     // What the limit stopped is asked again, so subscribing answers their question and not just itself.
     expect(sent(TURN)[1].body).toMatchObject({ counted: false })
-    expect(sent(TURN)[1].body.message).toBe('Done: Subscribe to Trinity Pro. Now answer what they asked just before, which the limit stopped: "one more thing"')
+    expect(sent(TURN)[1].body.message).toBe('Done: Subscribe to Grow. Now answer what they asked just before, which the limit stopped: "one more thing"')
     expect(wrapper.find('[data-testid="assistant-account"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="assistant-limit"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="assistant-plan"]').text()).toBe('Trinity Pro')
+    expect(wrapper.get('[data-testid="assistant-plan"]').text()).toBe('Grow')
   })
 
   it('says so when the code is wrong and stays on the code step', async () => {
@@ -1360,7 +1360,7 @@ describe('assistant panel', () => {
       await say('one more thing')
       const limit = wrapper.get('[data-testid="assistant-limit"]').text()
       expect(limit).toContain('Your 7-day free trial has ended.')
-      expect(limit).not.toMatch(/subscribe|Trinity Pro/i)
+      expect(limit).not.toMatch(/subscribe|\bpro\b/i)
       expect(wrapper.find('[data-testid="assistant-upgrade"]').exists()).toBe(false)
     })
 
@@ -1372,7 +1372,7 @@ describe('assistant panel', () => {
       await say('one more thing')
       const limit = wrapper.get('[data-testid="assistant-limit"]').text()
       expect(limit).toContain('in about 5 hours')
-      expect(limit).not.toMatch(/subscribe|Trinity Pro/i)
+      expect(limit).not.toMatch(/subscribe|\bpro\b/i)
       expect(wrapper.find('[data-testid="assistant-upgrade"]').exists()).toBe(false)
     })
 
@@ -1381,7 +1381,7 @@ describe('assistant panel', () => {
       turns = [final('Subscribe?', [{ action: 'upgrade' }])]
       await openPanel()
       await say('I want more')
-      expect(wrapper.text()).not.toContain('Subscribe to Trinity Pro')
+      expect(wrapper.text()).not.toContain('Subscribe to a plan')
       expect(button('Continue')).toBeUndefined()
     })
 
@@ -1389,10 +1389,10 @@ describe('assistant panel', () => {
       turns = [final('Subscribe?', [{ action: 'upgrade' }])]
       await openPanel()
       await say('I want more')
-      expect(wrapper.text()).toContain('Subscribe to Trinity Pro')
+      expect(wrapper.text()).toContain('Subscribe to a plan')
       await offerOff()
       await flushPromises()
-      expect(wrapper.text()).not.toContain('Subscribe to Trinity Pro')
+      expect(wrapper.text()).not.toContain('Subscribe to a plan')
       const { useAssistantStore } = await import('@/stores/assistant')
       const store = useAssistantStore()
       const m = store.messages.find((x) => x.cards?.some((c) => c.card.action === 'upgrade'))
@@ -1578,14 +1578,14 @@ describe('assistant panel', () => {
       expect(wrapper.get('[data-testid="assistant-sub-sent"]').text()).toContain('a•••@example.com')
       expect(wrapper.get('[data-testid="assistant-sub-sent"]').text()).toContain('15 minutes')
 
-      turns = [final('You are on Trinity Pro now.', [], { ...ALLOWANCE, plan: 'pro', messages_left: 600 })]
+      turns = [final('You are on Grow now.', [], { ...ALLOWANCE, plan: 'grow', messages_left: 600 })]
       await confirmWith(' 424242 ')
-      expect(sent(`${BYCODE}/confirm`).map((c) => c.body)).toEqual([{ code: '424242', accept: true, version: 's1' }])
+      expect(sent(`${BYCODE}/confirm`).map((c) => c.body)).toEqual([{ code: '424242', accept: true, version: 's1', plan: 'grow' }])
       expect(sent(`${BYCODE}/start`)).toHaveLength(0)
       expect(sent('/api/enterprise/assistant/account/start')).toHaveLength(0)
-      expect(sent(TURN)[1].body.message).toBe('Done: Subscribe to Trinity Pro. Now answer what they asked just before, which the limit stopped: "one more thing"')
+      expect(sent(TURN)[1].body.message).toBe('Done: Subscribe to Grow. Now answer what they asked just before, which the limit stopped: "one more thing"')
       expect(wrapper.find('[data-testid="assistant-account"]').exists()).toBe(false)
-      expect(wrapper.get('[data-testid="assistant-plan"]').text()).toBe('Trinity Pro')
+      expect(wrapper.get('[data-testid="assistant-plan"]').text()).toBe('Grow')
     })
 
     it('says the address is the admin one on record when none is known here', async () => {
@@ -1639,7 +1639,7 @@ describe('assistant panel', () => {
       expect(wrapper.get('[data-testid="assistant-sub-terms-tick"]').element.checked).toBe(false)
       await tickAndSend()
       await confirmWith('424242')
-      expect(sent(`${BYCODE}/confirm`).at(-1).body).toEqual({ code: '424242', accept: true, version: 's9' })
+      expect(sent(`${BYCODE}/confirm`).at(-1).body).toEqual({ code: '424242', accept: true, version: 's9', plan: 'grow' })
     })
 
     it.each([
@@ -1718,7 +1718,7 @@ describe('assistant panel', () => {
       expect(wrapper.get('[data-testid="assistant-sub-terms-tick"]').element.checked).toBe(false)
       await tickAndSend()
       await confirmWith('424242')
-      expect(sent(`${BYCODE}/confirm`).at(-1).body).toEqual({ code: '424242', accept: true, version: 's7' })
+      expect(sent(`${BYCODE}/confirm`).at(-1).body).toEqual({ code: '424242', accept: true, version: 's7', plan: 'grow' })
     })
 
     it('confirms terms that name no version with an empty version', async () => {
@@ -1728,7 +1728,7 @@ describe('assistant panel', () => {
       await tickAndSend()
       expect(wrapper.find('[data-testid="assistant-sub-code"]').exists()).toBe(true)
       await confirmWith('424242')
-      expect(sent(`${BYCODE}/confirm`).map((c) => c.body)).toEqual([{ code: '424242', accept: true, version: '' }])
+      expect(sent(`${BYCODE}/confirm`).map((c) => c.body)).toEqual([{ code: '424242', accept: true, version: '', plan: 'grow' }])
     })
 
     it.each([

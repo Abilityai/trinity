@@ -121,10 +121,12 @@ def world(db_backend, monkeypatch, tmp_path):
     # The write seam, observed: every gate write goes through set_gate.
     real_set_gate = skill_gate_map_service.set_gate
 
-    async def spy_set(agent_name, skill_name, *, changes, ctx):
+    async def spy_set(agent_name, skill_name, *, changes, ctx, **kw):
+        w.kept.append(kw.get("keep_unreachable"))
         w.calls.append(("gate_set", agent_name, skill_name, ctx.trigger, ctx.via))
-        return await real_set_gate(agent_name, skill_name, changes=changes, ctx=ctx)
+        return await real_set_gate(agent_name, skill_name, changes=changes, ctx=ctx, **kw)
 
+    w.kept = []
     monkeypatch.setattr(skill_gate_map_service, "set_gate", spy_set)
 
     # The no-clear pin's live half: nothing in this checkpoint clears a gate.
@@ -519,7 +521,7 @@ class TestExecute:
     def test_the_services_refusal_lands_in_failed_and_the_rest_lands(self, world, monkeypatch):
         world.seed_agent(LEAD)
 
-        async def refusing(agent_name, skill_name, *, changes, ctx):
+        async def refusing(agent_name, skill_name, *, changes, ctx, **_kw):
             raise SkillGateMapRefused(409, "ephemeral_agent", "Skill gates can't be set on a ghost.")
 
         monkeypatch.setattr(skill_gate_map_service, "set_gate", refusing)
@@ -536,6 +538,17 @@ class TestExecute:
         assert res.status == "applied", res.failed
         notes = [c for c in _member(res).changes if c.code == "approver_unassigned"]
         assert len(notes) == 1 and notes[0].action == "report" and notes[0].desired == ["deploy"]
+
+    @pytest.mark.parametrize("through", ["apply", "deploy"])
+    def test_a_gate_the_seats_leave_to_nobody_is_kept_and_reported(self, world, through):
+        """trinity-enterprise#1630: a person saving it is refused; a manifest keeps it."""
+        assignment_provider.register_provider(_Provider([]))
+        if through == "apply":
+            world.seed_agent(LEAD, NOMAIL)
+            assert _apply(world, _manifest({"deploy": {}}), world.user(W.ADMIN), dry_run=False).failed == []
+        else:
+            _deploy(world, _manifest({"deploy": {"approver": "approver"}}), world.user(W.ALICE))
+        assert set(_rows(LEAD)) == {"deploy"} and world.kept == [True]
 
     def test_no_code_path_in_this_checkpoint_clears_a_gate(self):
         """The manifest adds and rewrites, never removes (rule 1): no clear,
@@ -736,7 +749,7 @@ class TestDeployHoldsAnUngatedSkill:
 
 class TestApplyHoldsAnUngatedSkill:
     def _refuse_gates(self, monkeypatch):
-        async def refused(agent_name, skill_name, *, changes, ctx):
+        async def refused(agent_name, skill_name, *, changes, ctx, **_kw):
             raise SkillGateMapRefused("approver_unavailable", "no provider")
         monkeypatch.setattr(skill_gate_map_service, "set_gate", refused)
 

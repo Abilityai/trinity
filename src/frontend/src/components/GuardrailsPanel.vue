@@ -82,8 +82,8 @@
             @update:model-value="setVisitorShell"
           />
           <p :class="HELP_CLASS">
-            On: conversations from channels and public links can use the shell, and a Gemini or
-            Codex agent answers them. The shell reaches everything the agent can, so leave this
+            On: conversations from channels, public links and connector keys can use the shell,
+            and a Gemini or Codex agent answers them. The shell reaches everything the agent can, so leave this
             off unless you trust those visitors with the agent. Off (the default for new
             agents): they get answers without running commands. A visitor's conversation cannot
             set up schedules, loops, reminders, events or event subscriptions, but with the shell

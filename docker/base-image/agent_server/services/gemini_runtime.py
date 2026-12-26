@@ -38,7 +38,7 @@ from .gemini_cli_args import (
 )
 from .headless_executor import _valid_session_id
 from .process_registry import get_process_registry
-from . import turn_scope
+from . import chat_session_marker, turn_scope
 from .runtime_adapter import AgentRuntime, RuntimeCapabilities
 
 logger = logging.getLogger(__name__)
@@ -349,6 +349,7 @@ class GeminiRuntime(AgentRuntime):
             )
             agent_state.chat_session_id = None
             agent_state.chat_session_model = None
+            chat_session_marker.clear()
             result = await self._execute_chat_once(
                 prompt, model, system_prompt, execution_id, None
             )
@@ -359,6 +360,8 @@ class GeminiRuntime(AgentRuntime):
         if sid and agent_state.chat_session_generation == generation:
             agent_state.chat_session_id = sid
             agent_state.chat_session_model = model
+            # trinity-enterprise#1845: tell the sweep this one is in use.
+            chat_session_marker.write(sid, model)
         return result
 
     async def _execute_isolated_turn(
