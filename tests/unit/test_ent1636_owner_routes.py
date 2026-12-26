@@ -160,3 +160,12 @@ def test_share_file_asks_the_list_itself_so_the_list_alone_does_not_close_it(  #
     resp = client.post(f"/api/agents/{world.agent}/shared-files", json={"filename": "a.txt"}, headers={
         "Authorization": f"Bearer {world.key}", "X-Trinity-Execution-Id": eid})
     assert (resp.status_code, bool(reached)) == ((418, True) if passes else (403, False))
+
+
+def test_a_turn_that_ends_during_the_refusal_does_not_blame_a_list_nobody_made(world):  # noqa: F811
+    """The words read the ledger a second time; by then the turn can be over."""
+    principal = dep.get_current_user.__globals__["User"](
+        id=world.ids["owner"], username=world.email["owner"], role="creator", mcp_scope="agent", agent_name=world.agent)
+    assert dep._turn_refusal_detail(principal, "owner_tier") == dep.OWNER_TIER_TURN_REFUSED
+    _keep(world)
+    assert dep._turn_refusal_detail(principal, "owner_tier") == dep.OWNER_TIER_TURN_REFUSED_LIST

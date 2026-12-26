@@ -3674,7 +3674,11 @@ def _turn_refusal_detail(principal, refused: str):
         if _refused_by_another_turn(principal, standing_work=True):
             return {"code": STANDING_WORK_TURN_RUNNING_CODE, "message": STANDING_WORK_REFUSED_RUNNING_TURN}
         return {"code": STANDING_WORK_REFUSED_CODE, "message": STANDING_WORK_REFUSED}
-    if not restricted_agent_turn(principal, asks_the_list=True):
+    # The list is read too: a turn that ended since the refusal leaves nothing
+    # that restricts, and an agent without a list is not told it has one.
+    from services import denied_access_service
+    if (denied_access_service.agent_list(db, principal.agent_name).active
+            and not restricted_agent_turn(principal, asks_the_list=True)):
         return OWNER_TIER_TURN_REFUSED_LIST
     another = _refused_by_another_turn(principal)
     return OWNER_TIER_TURN_REFUSED_RUNNING_TURN if another else OWNER_TIER_TURN_REFUSED
