@@ -5,8 +5,11 @@ Every outbound object an agent produces for a human — an ask, a report, a
 message — carries one field, ``to``, whose value is a **role**, never a person:
 ``primary | approver | viewer | operator``. This module is the ONE resolution
 rule behind all three, so an ask and a report addressed ``to: approver`` cannot
-reach different people. An ask — and only an ask — may also name a canon role
-by id, ``role:<id>`` (:func:`resolve_role_id_for_ask`, trinity-enterprise#1007).
+reach different people. All three may also name a canon role by id,
+``role:<id>``: an ask through :func:`resolve_role_id_for_ask`
+(trinity-enterprise#1007), a report or a message through
+:func:`resolve_role_id_for_result` (trinity-enterprise#1853), where an AGENT that
+holds the seat may receive it too (`role_delivery_service`).
 
 Resolution order:
 
@@ -42,21 +45,21 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from database import db
-from services.assignment_provider import ROLE_ID_RE  # one regex: the seam validates with it too
+from utils.role_id import ROLE_ID_PREFIX, ROLE_ID_RE, parse_role_id  # noqa: F401 — re-exported: the one parser
 
 logger = logging.getLogger(__name__)
 
 ROLES = ("primary", "approver", "viewer", "operator")
 
 #: A canon role, stored and addressed as ``role:<id>`` beside the four kinds
-#: (trinity-enterprise#848). Two readers speak the form: the skill gate, whose
+#: (trinity-enterprise#848). Three readers speak the form: the skill gate, whose
 #: approver may be a role id (:func:`resolve_role_id`), and — since
 #: trinity-enterprise#1007 — the ask sink, where an agent's own ``to`` may name
 #: one (:func:`resolve_role_id_for_ask`: the raising agent's own roster,
-#: reachability applied, every arm refused by name). ``ROLES`` and
-#: :func:`resolve` — what a report or a message may address — still do not
-#: know it, so those two surfaces refuse a role id ``invalid_to``.
-ROLE_ID_PREFIX = "role:"
+#: reachability applied, every arm refused by name), and a report or a message
+#: (:func:`resolve_role_id_for_result`). ``ROLES`` and :func:`resolve` do not
+#: know it, so a voice note refuses a role id ``invalid_to``.
+#: The form itself is `utils/role_id.py`.
 
 #: Addressing TARGETS an ask may name beside the kinds and ``role:<id>``
 #: (abilityai/trinity-enterprise#1134). A target is resolved by the PLATFORM
@@ -66,18 +69,6 @@ ROLE_ID_PREFIX = "role:"
 #: room is linked to. Not a role: :func:`resolve` refuses it ``invalid_to``, so
 #: a report or a message cannot address one.
 ASK_TARGETS = ("project",)
-
-
-def parse_role_id(value: Any) -> Optional[str]:
-    """The lower-cased id in a ``role:<id>`` value, or ``None`` for anything
-    else (a kind, a bare id, a malformed one). Matched with ``fullmatch`` so a
-    trailing newline is not an id; lower-cased because the stored value is the
-    gate's identity (`mixed_approvers` compares the string) and canon ids are
-    written in either case."""
-    if not isinstance(value, str) or not value.startswith(ROLE_ID_PREFIX):
-        return None
-    raw = value[len(ROLE_ID_PREFIX):]
-    return raw.lower() if ROLE_ID_RE.fullmatch(raw) else None
 
 
 def role_label(value: Any) -> str:
@@ -981,6 +972,26 @@ def resolve_role_id_for_ask(agent_name: str, role_id: str, *, approval: bool = F
             f"{agent_name} is shared with them and that they can sign in.",
         )
     return Resolution(role, reachable, reachable[0] if len(reachable) == 1 else None, True)
+
+
+def resolve_role_id_for_result(agent_name: str, role_id: str) -> List[str]:
+    """The people seated in canon role ``role_id`` on ``agent_name``, for a
+    report or a message (trinity-enterprise#1853). ``[]`` when nobody is: the
+    caller then asks whether an agent holds the seat. Raises ``RoleRefused``
+    ``role_unavailable`` when no assignments provider answers. Whether the one
+    person can be reached is the surface's own check, as for `approver`."""
+    from services import assignment_provider
+
+    people = assignment_provider.resolve_role_id_people(agent_name, role_id)
+    if people is None:
+        role = f"{ROLE_ID_PREFIX}{role_id}"
+        raise RoleRefused(
+            "role_unavailable", role,
+            f"The {role_label(role)} role cannot be addressed on this install right now: the "
+            "assignments module that answers canon roles is not installed, has no "
+            "answer for this role, or could not answer. Address it to primary instead.",
+        )
+    return people
 
 
 class RecipientRefused(Exception):

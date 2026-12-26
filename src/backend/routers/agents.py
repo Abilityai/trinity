@@ -1926,7 +1926,8 @@ async def agent_execution_turn_tier(agent_name: str, execution_id: str, request:
     res = db.validate_mcp_api_key(auth_header[7:], track_usage=False)
     if not heartbeat_service.authorize_heartbeat(res, agent_name):
         raise HTTPException(status_code=403, detail="Turn tier requires the agent's own MCP key")
-    answer = turn_tier_service.turn_tier_answer(db, agent_name, execution_id)
+    # Every Claude turn asks once (abilityai/trinity-enterprise#1916): off the loop.
+    answer = await asyncio.to_thread(turn_tier_service.turn_tier_answer, db, agent_name, execution_id)
     if answer is None:
         raise HTTPException(status_code=404, detail="Execution not found")
     return answer
