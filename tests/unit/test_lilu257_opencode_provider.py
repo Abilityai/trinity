@@ -48,6 +48,15 @@ from agent_server.services.opencode_runtime import (  # noqa: E402
     _stall_timeout_seconds,
 )
 
+
+@pytest.fixture(autouse=True)
+def _guard_bridge_intact(monkeypatch):
+    """trinity-enterprise#1382: these fakes run no guard plugin, so the bridge
+    reads intact and each attempt's marker as written (the liveness checks
+    have their own tests in test_ent1382_opencode_guard_liveness.py)."""
+    monkeypatch.setattr(opencode_runtime, "guard_files_state", lambda *a, **k: "ok")
+    monkeypatch.setattr(opencode_runtime, "guard_marker_state", lambda *a, **k: "loaded")
+
 _BASE = {
     "$schema": "https://opencode.ai/config.json",
     "share": "disabled",

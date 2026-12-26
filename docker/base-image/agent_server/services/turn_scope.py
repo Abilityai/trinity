@@ -10,8 +10,10 @@ hooks either, and its per-turn tool policy is the agent's read-only mode and
 guardrails, not a fence for one person (trinity-enterprise#1384). So on those
 runtimes such a turn is refused before the CLI starts, with a reason that names
 what to do. A channel or public-link visitor's turn runs while the owner leaves
-the `visitor_shell` guardrail on (the default); the platform's `shell` answer
-says.
+the `visitor_shell` guardrail on; the platform's `shell` answer says. Not on
+OpenCode (trinity-enterprise#1382): its guard bridge runs the guardrail hooks
+but not the turn-tier fence for the file tools, so a visitor's turn is refused
+there by name (`VISITOR_NOT_FENCED`) whatever the switch says.
 
 This is the one place every turn passes on its way to a non-Claude runtime: the
 backend's push to /api/task, the sync /api/chat, and a turn the pull worker
@@ -67,6 +69,22 @@ REFUSED_SEAT_REACH_OFF = (
 )
 # The class the backend and the pull sink read off the refusal (ent#926).
 ERROR_CODE = "turn_refused"
+
+# abilityai/trinity-enterprise#1382 (owner ruling 2026-12-17): a runtime that
+# runs the guardrail hooks but not the turn-tier fence for the file tools
+# (OpenCode: `hooks/opencode-bridge.py` exempts `turn-tier-guard.py`) refuses a
+# channel or public-link visitor's turn whatever `visitor_shell` says. With the
+# switch on such a turn would hold the shell AND file tools no fence holds to
+# the visitor's paths; with it off, the old text would send the owner to a
+# switch that cannot help here. Named by `reason` on the typed body and in the
+# log; the sentence keeps the "cannot limit what such a turn may do" phrase the
+# backend recognises a refusal by (`public_chat_service._TURN_REFUSED_MARKERS`).
+VISITOR_NOT_FENCED = "visitor_cannot_run_on_runtime"
+REFUSED_VISITOR_NOT_FENCED = (
+    "This conversation comes from a channel or a public link, and this agent runs on {runtime}, "
+    "which cannot limit what such a turn may do, so it did not run, even where the owner lets "
+    "visitors run commands. The owner can switch the agent to Claude Code to take these conversations."
+)
 
 # A run refused because of its schedule (trinity#4281). The same facts as the
 # hook's copy (`hooks/turn-tier-guard.py`), which a test pins. The name and the
@@ -235,11 +253,24 @@ async def file_mentions_allowed(execution_id: Optional[str]) -> bool:
     return allowed
 
 
-async def require_owner_tier(runtime: str, execution_id: Optional[str]) -> None:
-    """Raise unless this turn acts for the agent's owner (or there is no platform turn)."""
+async def require_owner_tier(runtime: str, execution_id: Optional[str], *,
+                             refuse_visitors: bool = False) -> None:
+    """Raise unless this turn acts for the agent's owner (or there is no platform turn).
+
+    ``refuse_visitors``: a channel or public-link visitor's turn is refused even
+    where the platform would give it the shell (trinity-enterprise#1382), on a
+    runtime whose file tools no turn-tier fence holds."""
     if not execution_id:
         return
     tier, may_run, kind, schedule = await fetch_turn(_agent_name(), execution_id)
+    if refuse_visitors and tier == "share" and kind == "visitor":
+        logger.info(f"event=turn_scope_refused runtime={runtime} execution_id={execution_id} tier={tier} "
+                    f"kind={kind} reason={VISITOR_NOT_FENCED}")
+        raise HTTPException(status_code=403, detail={
+            "message": REFUSED_VISITOR_NOT_FENCED.format(runtime=runtime),
+            "error_code": ERROR_CODE,
+            "reason": VISITOR_NOT_FENCED,
+        })
     if may_run:
         return
     cause = schedule["cause"] if schedule else None

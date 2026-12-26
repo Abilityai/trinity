@@ -124,12 +124,25 @@ def test_no_answer_refuses_rather_than_running(runtime, monkeypatch, entry):
 
 
 @pytest.mark.parametrize("entry", ENTRY_POINTS)
-def test_a_visitor_the_owner_limited_is_told_so(runtime, monkeypatch, entry):
-    _platform_says(monkeypatch, "share", False, "visitor")
+@pytest.mark.parametrize("visitor_shell", [True, False], ids=["visitor_shell_on", "visitor_shell_off"])
+def test_a_visitors_turn_is_refused_by_name_whatever_the_switch_says(runtime, monkeypatch, entry,
+                                                                     visitor_shell):
+    """trinity-enterprise#1382 (owner ruling 2026-12-17). The guard bridge runs
+    the guardrail hooks but not the turn-tier fence, so with `visitor_shell` on
+    a visitor's turn would hold file tools nothing holds to the visitor's paths.
+    It is refused before the CLI starts, with its own reason. With the switch
+    off the text must not send the owner to the switch, which cannot help here."""
+    asked = _platform_says(monkeypatch, "share", visitor_shell, "visitor")
     with pytest.raises(HTTPException) as exc:
         _run(runtime, entry, execution_id="exec-1")
     assert exc.value.status_code == 403
-    assert "channel or a public link" in exc.value.detail["message"]
+    detail = exc.value.detail
+    assert detail["error_code"] == turn_scope.ERROR_CODE
+    assert detail["reason"] == turn_scope.VISITOR_NOT_FENCED == "visitor_cannot_run_on_runtime"
+    assert detail["message"] == turn_scope.REFUSED_VISITOR_NOT_FENCED.format(runtime="OpenCode")
+    assert "channel or a public link" in detail["message"] and "Claude Code" in detail["message"]
+    assert "Guardrails settings" not in detail["message"]
+    assert asked == [("agent-a", "exec-1")]
     assert runtime.started == []
 
 
@@ -148,11 +161,11 @@ def test_a_schedule_rated_below_the_owner_is_refused_by_name(runtime, monkeypatc
 
 @pytest.mark.parametrize("entry", ENTRY_POINTS)
 @pytest.mark.parametrize("tier,kind", [("owner", None), ("owner", "member"), ("owner", "delegated"),
-                                       ("owner", "seat"), ("share", "visitor")])
+                                       ("owner", "seat")])
 def test_a_turn_the_platform_allows_reaches_the_cli(runtime, monkeypatch, entry, tier, kind):
-    """The owner's turn, an owner-by-rule turn (a member, a delegated turn, a
-    seated person's, trinity-enterprise#1621), and a channel visitor while the
-    owner leaves `visitor_shell` on."""
+    """The owner's turn and an owner-by-rule turn (a member, a delegated turn, a
+    seated person's, trinity-enterprise#1621). A channel visitor does not, even
+    with `visitor_shell` on (above)."""
     _platform_says(monkeypatch, tier, True, kind)
     # The runtime maps whatever the spawn raises at its boundary; what matters
     # is that the turn got as far as the spawn.

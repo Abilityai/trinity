@@ -244,7 +244,8 @@ _ERROR_MESSAGE = "The run failed or did not finish in this call."
 _ERROR_CODE = "run_failed"
 # #5227: the turn was refused for who it is for (a connector key or a person
 # signed in from an app, while the visitor switch is off on a runtime that
-# cannot limit a turn). A refusal, not a failure: no retry hint, no setting.
+# cannot limit a turn; a connector key's turn on OpenCode whatever the switch
+# says, trinity-enterprise#1382). A refusal, not a failure: no retry hint, no setting.
 _TURN_REFUSED_CODE = "turn_refused"
 _TURN_REFUSED_MESSAGE = (
     "This agent isn't taking conversations from connected apps right now. "

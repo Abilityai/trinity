@@ -348,6 +348,7 @@ class TestReportingStatesParity:
 
 def test_hooked_runtimes_mirror_the_platforms_claude_names():
     """The coverage rule names the Claude runtimes; it must agree with the
-    platform's own classification (`agent_service.helpers`)."""
+    platform's own classification (`agent_service.helpers`), plus OpenCode,
+    whose guard bridge runs the same hooks (trinity-enterprise#1382)."""
     from services.agent_service.helpers import CLAUDE_RUNTIME_NAMES
-    assert svc.HOOKED_RUNTIMES == CLAUDE_RUNTIME_NAMES
+    assert svc.HOOKED_RUNTIMES == CLAUDE_RUNTIME_NAMES | {"opencode"}

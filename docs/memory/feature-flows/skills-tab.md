@@ -160,10 +160,17 @@ Shown where the approval row is (owner or admin, not a ghost, not the system age
 | `hook` | Line |
 |---|---|
 | `ok`, `unknown`, `null` | nothing |
-| `unsupported_runtime` | This agent's runtime can't enforce gates inside the agent; requests that name a gated skill still wait for approval. |
+| `unsupported_runtime` | This agent's runtime can't enforce gates inside the agent; requests that name a gated skill still wait for approval. (Codex and Gemini; OpenCode runs the gate through its guard bridge, trinity-enterprise#1382.) |
 | `predates` | This agent's image predates the in-agent gate check; recreate the agent to enforce gates inside it. |
 | `skipped` (trinity-enterprise#1176) | Gates can't be checked inside this agent: Claude Code on this agent is using cached organization settings, so it skips Trinity's guardrails. Its turns run without skills. A shared person's turn is refused until that is fixed, and so is a visitor's while visitors may not run commands. |
-| `missing` / `not_root_owned` / `writable` | The in-agent gate check isn't intact on this agent (<value>); recreate the agent to restore it. |
+| `missing` / `not_root_owned` / `writable` / `not_loaded` | The in-agent gate check isn't intact on this agent (<value>); recreate the agent to restore it. (`not_loaded`: an OpenCode turn's guard did not load; the existing fallback sentence, no new copy.) |
+
+#### A skill the runtime will refuse to run (trinity-enterprise#1382)
+
+The agent server marks a listed skill `run_refusal: "shell_line"` on OpenCode only, when the skill's text holds a shell line, which OpenCode would run before the model starts with no guardrail check, so a run is refused ([opencode-runtime.md](opencode-runtime.md)). `utils/skillCards.js::runRefusalOf` reads it (an unknown code or none is ignored, so an older image or another runtime shows nothing):
+
+- **Card**: a `warning` badge with a dot, *won't run on OpenCode*, first after the mode chip (`testid` `skill-run-refusal-<name>`); the hover carries the reason and the fix (`RUN_REFUSALS.shell_line.title`). On a Shared card it is read from the live copy, and not shown when the agent's own copy of that name is what runs (its Own card says it). Run stays offered: the refusal at run time is the authority.
+- **Stated total**: *N skills won't run on OpenCode* in warning tone after the counts (`skills-run-refusal-warning`), counted over every card whatever the filter shows; the hover lists the names and the fix. It sits in the total line's reserved `h-5`, which now truncates, so the warning landing moves nothing.
 
 #### Self-approved marker (`ExecutionGateMarker.vue`)
 
