@@ -271,6 +271,10 @@ fi
 # fork-to-own UPSTREAM_URL. GIT_TERMINAL_PROMPT=0 makes any auth challenge
 # (private repo, repo gone private later) a deterministic fail-fast
 # "could not read Username" instead of a hang on a prompt.
+# trinity-enterprise#1770: this block's git runs no hook, wherever the
+# repository's configuration points; `-c` outranks every config file. Only this
+# script's own git: the function is removed after the block.
+git() { command git -c core.hooksPath=/dev/null "$@"; }
 if [ -n "${GITHUB_REPO}" ]; then
     echo "Initializing agent from GitHub repository: ${GITHUB_REPO}"
     cd /home/developer || exit 1
@@ -629,6 +633,7 @@ elif [ -n "${TEMPLATE_NAME}" ] && [ -d "/template" ]; then
         echo "Template initialization complete"
     fi
 fi
+unset -f git
 
 # NOTE: Trinity platform instructions are injected at runtime via --append-system-prompt
 # on every Claude Code invocation (Issue #136). No file-based injection needed.

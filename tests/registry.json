@@ -23,6 +23,40 @@
       "description": "A credential ask may name only a secret, and never a name the platform, the agent's runtime or a program the platform runs for the agent reads to choose its account, identity or endpoint. credential_ask_policy accepts a name ending in _API_KEY, _KEY, _TOKEN, _SECRET, _PASSWORD, _PASSPHRASE, _PAT or _CREDENTIAL (any case) and refuses any other with not_a_credential_name, whose words say the owner sets such a variable directly; the OpenCode runtime's documented non-secret .env settings are the one named exception and lend their endings to no other name; the names the platform injects at creation are reserved, in parity with template_service; every name in the namespace of a runtime CLI or npm, gh's token names and the MCP client's secrets are reserved on every runtime, and a runtime's own model key and the namespaces of the services its built-in tools sign in to (OpenCode's web search: EXA_, PARALLEL_) on that runtime (runtime_family mirrors execution_env, parity-tested), while ordinary third-party secrets stay askable on every runtime. Three scans fail when a source of such names grows one the policy does not reserve: the image's own code, what the backend writes into an agent's environment, and an inventory tied to the versions the image pins. The agent image (execution_env, loaded by file path) refuses GIT_CONFIG_PARAMETERS, SHELLOPTS, PS4, PERL5OPT and PERL5DB from .env, and the backend reserves the same names. credential_name_problem, the owner's own fill rule (the assistant panel's credential card and a system manifest's credentials: list), still takes every name it took before (GITHUB_TOKEN, OPENAI_API_KEY, DATABASE_URL, ...) and refuses the platform-written names and the ones the agent does not read; the ask rule is never looser."
     },
     {
+      "file": "unit/test_ent1770_platform_git_no_hooks.py",
+      "feature": "abilityai/trinity-enterprise#1770",
+      "added": "2026-12-18",
+      "categories": [
+        "agent-server",
+        "git",
+        "unit"
+      ],
+      "description": "The git the agent server runs on the agent's behalf runs no hook, with every client-side hook installed in a work-tree folder that core.hooksPath names and the inherited environment naming it too (GIT_CONFIG_PARAMETERS): a run_registered child, the auto-sync cycle (commit, fetch, rebase over a foreign push, lease push), the scheduled pull, reset-to-main, the Sync button (normal, pull_first, force_push) and the Pull button (clean, stash_reapply, force_reset), all on real repositories; a recorder shows every git argv of the operator endpoints, conflict and stash-restore branches included, carries -c core.hooksPath=/dev/null. startup.sh's GitHub block runs its git with no hook, and the agent server starts with the plain git, so a turn keeps the repository's hooks. A control commit without the option runs the hooks."
+    },
+    {
+      "file": "unit/test_ent1770_git_no_hooks_guard.py",
+      "feature": "abilityai/trinity-enterprise#1770",
+      "added": "2026-12-18",
+      "categories": [
+        "agent-server",
+        "backend",
+        "git",
+        "unit"
+      ],
+      "description": "Source guard over every tree where the platform runs git: every git argv in the base image's Python carries GIT_NO_HOOKS or goes to run_registered; startup.sh runs its git only inside its git shell function's window and never steps around it; every git command the backend builds carries core.hooksPath=/dev/null, is a no-hook form, runs from a function that passes GIT_NO_HOOKS_ENV to every container exec, or runs as the backend's own child process. Each no-hook form is run against a repository with every client-side hook installed and must run none."
+    },
+    {
+      "file": "unit/test_ent1770_backend_git_no_hooks.py",
+      "feature": "abilityai/trinity-enterprise#1770",
+      "added": "2026-12-18",
+      "categories": [
+        "backend",
+        "git",
+        "unit"
+      ],
+      "description": "The git the backend runs inside an agent runs no hook: enabling GitHub sync (init, first commit, push, working branch), the bind-to-your-repository push, the Push and start untrack sweeps (freezing people's files on an image without the untracked-file guard, unfreezing and untracking them on one with it), the injected-skill untrack and a script playbook's commit read. Each command is split as the Docker client splits it and run for real on a local repository whose core.hooksPath names a work-tree folder holding every client-side hook, with the container environment naming that folder too (GIT_CONFIG_PARAMETERS); a control commit shows the hooks are live."
+    },
+    {
       "file": "unit/test_ent1387_opencode_real_binary.py",
       "feature": "abilityai/trinity-enterprise#1387",
       "added": "2026-12-17",
