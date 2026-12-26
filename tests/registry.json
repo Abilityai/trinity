@@ -11178,6 +11178,30 @@
       "description": "trinity#4977: the one who asked for a gated skill gets the outcome. An agent that asked from its room turn is continued in that room as a room turn through the real engine on a room-safe outcome (never the reason, an execution id or a raw error; the turn names no person), its reply lands as its message and the room reads one line per decision and one for the run's ending, naming only who asked, also when the continuation turn fails; declines, a never-seated child and a turn its own gate holds (approved and rejected) behave. A Slack/Telegram request gets one conditional promise and is told each decision in its chat when the chat accepts the agent's posts at the decision, the approved run is reported exactly once, a lifted run's ending is posted once. A run the lease reaper or the stale-slot cleanup failed and whose late result succeeded is told once more as a success, by its terminal, by the sweep (a success older than a day is corrected silently), and in both orderings against the failure notice."
     },
     {
+      "file": "unit/test_ent1401_schedule_email_offer.py",
+      "feature": "trinity-enterprise#1401",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend",
+        "schedules",
+        "email"
+      ],
+      "description": "trinity-enterprise#1401: every schedule read carries can_email_results, true for a person at the owner tier (a JWT or the person's own user key) with an address on an instance that can deliver, false for a shared person, the agent key, an account with no address and an instance that cannot deliver (the real can_deliver on the console provider included), on list, get, create and a response built outside a handler; turning result mail on where nothing can be delivered is a 422 email_unavailable that sends, stores and audits nothing; the read is true exactly when the turn-on is accepted; a schedule already emailed still reads emailed and can always be stopped; a stopped one can be turned on again and that clears why it stopped; a delivery check that raises reads false and is the same email_unavailable refusal, never a 500; neither the read nor the turn-on asks can_deliver on the event loop. Dropping the refusal or the response field turns tests red."
+    },
+    {
+      "file": "../src/frontend/tests/unit/schedulesPanelEmailStart1401.mount.spec.js",
+      "feature": "trinity-enterprise#1401",
+      "added": "2026-12-05",
+      "categories": [
+        "frontend",
+        "unit",
+        "schedules",
+        "email"
+      ],
+      "description": "The Schedules tab, mounted: a schedule that is not emailed offers 'Email each result to me' exactly when the server says can_email_results, naming the viewer's own address before it is pressed; it posts { enabled: true } to the email-me route and the row says it is on only after the list is read again (never by a local flip, even while that read is held); a refusal shows its own sentence and changes nothing; the control is busy while sending and a second press posts nothing; the server's own sentence shows after a switch; a failed re-read keeps the last read; a switch still sending when the agent changes leaves nothing on the next agent; after Stop emailing the start control is back and the switch's sentence is gone; a schedule emailed to someone else keeps Stop only."
+    },
+    {
       "file": "unit/test_ent1436_public_execution_reads.py",
       "feature": "abilityai/trinity-enterprise#1436",
       "added": "2026-12-07",
@@ -13171,6 +13195,17 @@
       "description": "Mounted Schedules tab: a seated person's schedule names whose seat its runs use, with no warning badge, and only when the read names the creator; disabling or deleting a schedule whose creator lost access says so and promises no notice, while one who keeps access keeps the earlier texts; such a schedule shows Does not run with Run now switched off, and a refusal that beats the list shows its message, not already running, in the row and inside the Run now review, and the list then reloads; the take-over dialog says it does not run, or names the seat switch."
     },
     {
+      "file": "../src/frontend/tests/unit/fleetGridDepartments5325.mount.spec.js",
+      "feature": "#5325",
+      "added": "2026-12-18",
+      "categories": [
+        "unit",
+        "frontend",
+        "grid"
+      ],
+      "description": "Mounted FleetGrid, departments: in New dept's adding mode the count is the number of different agents added, and a repeat click, a click on an agent already in the department, a second click before the first save returns or a click on an info tile saves nothing; a zone header's Remove agents takes a clicked member out of the department (other tags kept) with Undo, by click or Enter, moves a member taken from the middle of the zone just below its box (nothing else moves; an edge member stays put) and Undo puts it back in its cell, is a toggle that reads as pressed, saves nothing for a non-member, says the department is gone when its last member leaves, names owner access on a refusal, and ends on Done or Esc; a drag only moves a tile; a zone read from plain tags offers no removal; Group by dept keeps every info tile in its cell and puts no agent on one."
+      },
+      {
       "file": "unit/test_ent1844_agent_key_viewer_tier.py",
       "feature": "abilityai/trinity-enterprise#1844",
       "added": "2026-12-21",
