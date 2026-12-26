@@ -41,9 +41,10 @@ def _build_head(path: Path) -> None:
 
 
 class TestPrepareSnapshot:
-    def test_live_file_is_untouched_and_pending_migration_runs(self, tool, tmp_path: Path) -> None:
+    def test_live_file_is_untouched_and_pending_migration_runs(self, tool, tmp_path: Path, monkeypatch) -> None:
         source = tmp_path / "trinity.db"
         _build_head(source)
+        monkeypatch.setattr(tool, "_module_available", lambda name: False)
         conn = sqlite3.connect(source)
         last = conn.execute("SELECT name FROM schema_migrations ORDER BY rowid DESC LIMIT 1").fetchone()[0]
         conn.execute("DELETE FROM schema_migrations WHERE name = ?", (last,))
@@ -200,10 +201,45 @@ def test_source_without_users_is_named_before_postgres_is_touched(tool, tmp_path
     _build_head(source)
     monkeypatch.setenv("TRINITY_DB_PATH", str(source))
     monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@nothing-listens-here:5432/t")
+    monkeypatch.setattr(tool, "_module_available", lambda name: False)
     with pytest.raises(SystemExit) as exc:
         tool.main()
     assert exc.value.code == tool.EXIT_USAGE
     assert "no users" in capsys.readouterr().err
+
+
+def test_source_without_users_does_not_register_enterprise_providers(
+    tool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Regression guard (#5324): the no-users test must not leak enterprise providers."""
+    from services import turn_tier_service
+
+    real_find_spec = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, package=None: object() if name == "enterprise.backend" else real_find_spec(name, package),
+    )
+
+    def fake_register(app):
+        turn_tier_service.register_person_tier_provider(lambda p, a: "owner")
+        turn_tier_service.register_seat_reach_provider(lambda p, a: None)
+
+    monkeypatch.setitem(
+        sys.modules,
+        "enterprise.backend",
+        SimpleNamespace(register_enterprise=fake_register, _FAILED=[]),
+    )
+    monkeypatch.setattr(turn_tier_service, "_person_tier_provider", None)
+    monkeypatch.setattr(turn_tier_service, "_seat_reach_provider", None)
+    if hasattr(turn_tier_service, "_run_step_provider"):
+        monkeypatch.setattr(turn_tier_service, "_run_step_provider", None)
+
+    test_source_without_users_is_named_before_postgres_is_touched(tool, tmp_path, monkeypatch, capsys)
+
+    assert turn_tier_service._person_tier_provider is None
+    assert turn_tier_service._seat_reach_provider is None
+    assert getattr(turn_tier_service, "_run_step_provider", None) is None
 
 
 def test_env_py_survives_percent_in_password(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
