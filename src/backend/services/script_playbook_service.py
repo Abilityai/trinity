@@ -749,11 +749,14 @@ def _exec_ended(api, exec_id) -> bool:
         return False
 
 
-def _secret_values_for(container_name: str) -> list:
+def _secret_values_for(container_name: str, client=None) -> list:
     """`_agent_secret_values` for a container by name; never raises (an
-    unreachable container adds nothing — the exec then fails on its own)."""
+    unreachable container adds nothing — the exec then fails on its own).
+    #4406: the run passes the one client it also execs with, so a reconnect
+    between the two cannot run the script unredacted."""
     try:
-        client = docker_service.docker_client
+        if client is None:
+            client = docker_service.get_docker_client()
         if client is None:
             return []
         return _agent_secret_values(client.api, client.containers.get(container_name))
@@ -762,9 +765,11 @@ def _secret_values_for(container_name: str) -> list:
 
 
 def _exec_blocking(container_name: str, argv: list, env: dict, cap: int,
-                   secret_values=(), cancel_event: Optional[threading.Event] = None) -> RunOutput:
+                   secret_values=(), cancel_event: Optional[threading.Event] = None,
+                   client=None) -> RunOutput:
     """Run on `_run_pool`: one exec, its streams read demuxed and capped."""
-    client = docker_service.docker_client
+    if client is None:
+        client = docker_service.get_docker_client()
     if client is None:
         raise RuntimeError("Docker client not available")
     container = client.containers.get(container_name)
@@ -895,11 +900,12 @@ def _settled_exit_code(api, exec_id, wait_s: float) -> Optional[int]:
 
 
 def _exec_owned(container_name: str, argv: list, env: dict, cap: int,
-                secret_values=(), cancel_event: Optional[threading.Event] = None) -> RunOutput:
+                secret_values=(), cancel_event: Optional[threading.Event] = None,
+                client=None) -> RunOutput:
     """`_exec_blocking` holding a `_run_workers` permit the caller took;
     the permit is returned when this thread ends."""
     try:
-        return _exec_blocking(container_name, argv, env, cap, secret_values, cancel_event)
+        return _exec_blocking(container_name, argv, env, cap, secret_values, cancel_event, client)
     finally:
         _give_permit(container_name)
 
@@ -1035,7 +1041,13 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
             await audit_started(agent_name, call, execution_id=execution_id, record=record)
             # Review S5: the secret values are read BEFORE the last look at
             # the cancel, so a cancel during that read is seen below.
-            secret_values = await asyncio.to_thread(_secret_values_for, container)
+            # #4406: one client read per run. The secret lookup and the exec
+            # both use it, so a reconnect between them cannot hand the exec a
+            # client the lookup never asked (an unredacted run).
+            client = docker_service.get_docker_client()
+            if client is None:
+                raise RuntimeError("Docker client not available")
+            secret_values = await asyncio.to_thread(_secret_values_for, container, client)
             # Review H1: a cancel that landed during the awaits above stops
             # the run here — no exec. In this worker the flag says so; from
             # another worker the claimed record does.
@@ -1067,7 +1079,7 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
                 entry.phase = "calling"
             try:
                 future = loop.run_in_executor(_ensure_pool(), _exec_owned, container, argv, env, cap,
-                                              secret_values, _cancel_event(execution_id))
+                                              secret_values, _cancel_event(execution_id), client)
                 permit = False  # the worker thread returns it
                 output = await asyncio.wait_for(
                     future,

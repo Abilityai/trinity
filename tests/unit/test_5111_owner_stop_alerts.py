@@ -179,8 +179,8 @@ def world(db_backend, monkeypatch):
     db.register_agent_owner(AGENT, "stop-owner")
     container, client, redis = _Container(AGENT), _Docker(), _Redis()
     client.all[container.name] = container
-    monkeypatch.setattr(mon, "docker_client", client)
-    monkeypatch.setattr(docker_service, "docker_client", client)
+    # #4406: monitoring reads the client through get_docker_client() at use time.
+    monkeypatch.setattr(docker_service, "get_docker_client", lambda: client)
     monkeypatch.setattr(hb, "_get_redis", lambda: redis)
     monkeypatch.setattr(mon, "_is_starting", lambda _name: False)
     monkeypatch.setattr(mon, "_is_circuit_dormant", lambda _name: False)

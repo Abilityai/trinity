@@ -429,7 +429,7 @@ def test_check_docker_health_reads_the_restart_policy():
         stats=MagicMock(side_effect=RuntimeError("stopped")),
     )
     client = SimpleNamespace(containers=SimpleNamespace(get=lambda _n: container))
-    with patch.object(_MS, "docker_client", client), \
+    with patch.object(_MS.docker_service, "get_docker_client", lambda: client), \
             patch.object(_MS, "_is_starting", lambda _n: False):
         check = _MS.check_docker_health("x")
     assert check.restart_policy == "unless-stopped"
@@ -699,7 +699,7 @@ def test_check_docker_health_reads_state_error_and_the_marker():
         stats=MagicMock(side_effect=RuntimeError("stopped")),
     )
     client = SimpleNamespace(containers=SimpleNamespace(get=lambda _n: container))
-    with patch.object(_MS, "docker_client", client), \
+    with patch.object(_MS.docker_service, "get_docker_client", lambda: client), \
             patch.object(_MS, "_is_starting", lambda _n: True):
         check = _MS.check_docker_health("x")
     assert check.state_error == "port is already allocated"
