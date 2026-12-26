@@ -137,7 +137,10 @@ applies on the next turn with no restart. A provider's address and driver
 (`execution_env.RUNTIME_ENV_ALLOW` keeps only the settings that are not an
 address, trinity-enterprise#1385), so only the container env sets them, and a
 provider declared in `.env` with no address the platform takes fails the turn
-with a 400 that says so (`opencode_provider.ADDRESS_NOT_FROM_ENV`).
+with a 400 that says so (`opencode_provider.ADDRESS_NOT_FROM_ENV`). So does a
+turn on a provider whose only line in `.env` is the ignored address
+(`require_provider_address`). `openrouter/…` has its own address: an ignored
+`OPENCODE_PROVIDER_OPENROUTER_BASE_URL` leaves the turn on OpenRouter itself.
 
 **The owner's own provider** (trinity-enterprise#1385):
 `OwnProviderRow.vue` (Settings → General, OpenCode agents, owner or admin) →

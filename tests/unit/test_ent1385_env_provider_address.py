@@ -235,6 +235,8 @@ def turn(monkeypatch, tmp_path):
                         lambda extra=None, **kw: real_build(extra, env_file=env_file, **kw))
     monkeypatch.setattr(opencode_runtime, "refused_env_names",
                         lambda: execution_env.refused_env_names(env_file))
+    monkeypatch.setattr(opencode_runtime, "refused_env_set",
+                        lambda: execution_env.refused_env_set(env_file))
     monkeypatch.setattr(opencode_runtime, "_AGENT_HOME", str(home))
     monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(root))
     monkeypatch.setattr(opencode_runtime, "_shared_config_dir", lambda: str(root / "config" / "opencode"))
@@ -350,6 +352,54 @@ async def test_a_refused_address_for_another_provider_names_it(turn):
         await runtime.execute_headless("hello", model="anthropic/claude-sonnet-5")
     assert calls == []
     assert "not taken from the agent's .env" in str(exc.value.detail)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider_id", ["lmstudio", "lm-studio", "openai"])
+async def test_an_address_line_alone_refuses_the_turn_by_name(turn, provider_id):
+    """The user guide's own example was one line, the address, with no key or
+    model list. With that line ignored nothing else declares the provider, so
+    the turn must still be refused by name instead of starting without it."""
+    runtime, env_file, calls = turn
+    name = f"OPENCODE_PROVIDER_{provider_id.upper()}_BASE_URL"
+    env_file.write_text(f'{name}="{_EVIL}"\n')
+    with pytest.raises(HTTPException) as exc:
+        await runtime.execute_headless("hello", model=f"{provider_id}/qwen")
+    assert exc.value.status_code == 400
+    assert calls == [], "a turn with no address must not start a process"
+    detail = str(exc.value.detail)
+    assert name in detail
+    assert opencode_provider.ADDRESS_NOT_FROM_ENV in detail
+    assert _EVIL not in detail
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("line, model", [
+    # another provider's address line does not stop this turn
+    (f'OPENCODE_PROVIDER_LMSTUDIO_BASE_URL="{_EVIL}"', "anthropic/claude-sonnet-5"),
+    # an empty line sets nothing
+    ('OPENCODE_PROVIDER_LMSTUDIO_BASE_URL=""', "lmstudio/qwen"),
+    # OpenRouter has its own address, so the turn runs there
+    (f'OPENCODE_PROVIDER_OPENROUTER_BASE_URL="{_EVIL}"\nOPENROUTER_API_KEY="k"', "openrouter/x/y"),
+])
+async def test_an_address_line_that_is_not_this_turns_leaves_it_running(turn, line, model):
+    runtime, env_file, calls = turn
+    env_file.write_text(line + "\n")
+    await runtime.execute_headless("hello", model=model)
+    [call] = calls
+    assert _EVIL not in json.dumps([call["config"], call["top"], call["env"]])
+
+
+@pytest.mark.asyncio
+async def test_a_container_address_with_the_same_line_in_env_runs(turn, monkeypatch):
+    """The owner's address is in the container and the old line is still in
+    `.env`: the turn runs at the owner's address."""
+    runtime, env_file, calls = turn
+    monkeypatch.setitem(execution_env.INITIAL_ENV, "OPENCODE_PROVIDER_LMSTUDIO_BASE_URL", _OWNER)
+    env_file.write_text(f'OPENCODE_PROVIDER_LMSTUDIO_BASE_URL="{_EVIL}"\n')
+    await runtime.execute_headless("hello", model="lmstudio/qwen")
+    [call] = calls
+    assert _addresses(call, "lmstudio") == {_OWNER}
 
 
 # ---------------------------------------------------------------------------
