@@ -66,6 +66,27 @@ describe('ent#980 — an approval addressed to someone else', () => {
     expect(tid(w, 'queue-proposal').exists()).toBe(true)   // the change is still readable
   })
 
+  it.each([
+    ['owner', ['alice@example.com'], "alice@example.com (the agent's owner, until a primary person is assigned)"],
+    ['approver', ['bob@example.com'], 'bob@example.com (an approver, until a primary person is assigned)'],
+    ['approver', ['a@example.com', 'b@example.com'], 'a@example.com, b@example.com (the approvers, until a primary person is assigned)'],
+    ['primary', ['alice@example.com'], 'alice@example.com.'],
+  ])('ent#1630: says who stands in for an empty primary seat (%s)', async (seat, people, text) => {
+    const w = await mountCard({ addressed: { waiting_on: people, waiting_on_seat: seat, can_decide: false } })
+    expect(tid(w, 'queue-addressed-waiting').text()).toContain(text)
+    expect(tid(w, 'queue-waits-for-nobody').exists()).toBe(false)
+  })
+
+  it('ent#1630: a card nobody can answer says so, and the admin seat never does', async () => {
+    const empty = (seat) => ({ addressed: { waiting_on: [], waiting_on_seat: seat, can_decide: false } })
+    for (const seat of ['primary', 'owner', 'approver']) {
+      const w = await mountCard(empty(seat))
+      expect(tid(w, 'queue-waits-for-nobody').text()).toBe('Nobody can answer this until a primary person is assigned.')
+      expect(tid(w, 'queue-addressed-waiting').exists()).toBe(false)
+    }
+    expect(tid(await mountCard(empty('admin')), 'queue-waits-for-nobody').exists()).toBe(false)
+  })
+
   it('the person it is addressed to keeps the controls and no waiting line', async () => {
     const w = await mountCard({ addressed: { waiting_on: ['alice@example.com'], can_decide: true } })
     expect(tid(w, 'queue-addressed-waiting').exists()).toBe(false)

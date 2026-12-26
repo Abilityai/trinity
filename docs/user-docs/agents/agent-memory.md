@@ -89,7 +89,7 @@ The platform switch is the `trinity_memory_enabled` setting. See [Backend API Do
 ## Limitations
 
 - **Retrieval memory is off by default** and captures nothing from before it was switched on.
-- **No memory in shared conversations.** Rooms, Telegram and Slack groups, anonymous public-link visitors and voice calls neither read nor write person or retrieval memory.
+- **No memory in shared conversations.** Rooms, Telegram groups, Slack channels, anonymous public-link visitors and voice calls neither read nor write person or retrieval memory. In Slack, the agent uses what it remembers about you only in a direct message.
 - **One live turn at a time for writes.** On a shared agent, `write_user_memory` is refused while another person's turn is live, so a note can be lost. Stagger schedules that brief different people at the same time.
 - **The screen is a pattern check**, not prompt-injection detection: a paraphrase or another language can get past it. The framing in the prompt is the second line of defence.
 - **Subscription-only installs.** With **Subscriptions only**, or with no platform key, agents running Gemini CLI or Codex capture nothing.

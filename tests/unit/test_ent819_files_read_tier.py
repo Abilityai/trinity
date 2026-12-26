@@ -167,7 +167,8 @@ PATTERN_INSTANCES = {
     ".claude/projects/*.jsonl": ".claude/projects/-home-developer/9f2c.jsonl",
     ".claude/history.jsonl": ".claude/history.jsonl",
     ".codex/sessions/*": ".codex/sessions/2026/10/16/rollout.jsonl",
-    ".gemini/tmp/*/chats/*": ".gemini/tmp/h4sh/chats/session-1.json",
+    ".codex/history.jsonl": ".codex/history.jsonl",
+    ".gemini/tmp/*": ".gemini/tmp/h4sh/tool-outputs/session-1/shell_1.txt",
     ".config/gcloud/*": ".config/gcloud/application_default_credentials.json",
     # ent#949: tokens and shell history
     ".npmrc": ".npmrc",

@@ -37,7 +37,7 @@ This default is **on** out of the box (secure-by-default). It applies at agent-c
 | Channel | How Email is Verified |
 |---------|----------------------|
 | **Telegram** | User sends `/login your@email.com`, receives 6-digit code, replies `/login 123456` |
-| **Slack** | Automatic — workspace OAuth provides the email |
+| **Slack** | Automatic: the workspace provides the email. To be treated as your own account, send `login your@email.com` in a direct message and reply with the code |
 | **WhatsApp** | User sends `/login your@email.com`, receives a code, replies to verify |
 | **Web (public links)** | Email verification during public chat session |
 | **Workspace** | A 6-digit code emailed at sign-in — see [Workspace](workspace.md) |

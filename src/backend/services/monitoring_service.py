@@ -516,6 +516,16 @@ async def check_network_health(
         )
 
 
+# trinity-enterprise#1387: `/health` `runtime_start_check` values that mark an
+# agent unhealthy, each with its reason. Any other value (`ok`, `checking`,
+# `not_run`, absent on other runtimes and older images) leaves health alone.
+RUNTIME_START_CHECK_ISSUES = {
+    "stalled": "Runtime start check: a test turn produced no output",
+    "failed": "Runtime start check: a test turn did not complete",
+    "refused": "Runtime start check: every turn is refused before it starts",
+}
+
+
 async def check_business_health(
     agent_name: str,
     timeout: float = 10.0,
@@ -542,6 +552,7 @@ async def check_business_health(
     consecutive_failures = None  # #1020: None when agent image predates the field
     last_task_at = None
     clone_status = None  # #1439: None when agent image predates the field
+    runtime_start_check = None  # trinity-enterprise#1387: OpenCode only
 
     # Check /health endpoint for runtime status
     try:
@@ -559,6 +570,9 @@ async def check_business_health(
                 # #1439: coarse identity-clone status ("ok"|"failed"); absent on
                 # older images → None → treated as healthy by aggregation.
                 clone_status = health_data.get("clone_status")
+                # trinity-enterprise#1387: a word or nothing.
+                start_check = health_data.get("runtime_start_check")
+                runtime_start_check = start_check if isinstance(start_check, str) else None
     except Exception:
         pass  # Will be marked as degraded/unhealthy by aggregation
 
@@ -609,6 +623,8 @@ async def check_business_health(
     elif clone_status == "failed":
         # #1439: identity clone failed — running but no workspace identity.
         status = "unhealthy"
+    elif runtime_start_check in RUNTIME_START_CHECK_ISSUES:
+        status = "unhealthy"  # trinity-enterprise#1387
     elif context_percent and context_percent > 95:
         status = "degraded"
     elif stuck_execution_count > 0:
@@ -625,6 +641,7 @@ async def check_business_health(
         recent_error_rate=recent_error_rate,
         credential_status=None,
         clone_status=clone_status,  # #1439
+        runtime_start_check=runtime_start_check,  # trinity-enterprise#1387
         consecutive_failures=consecutive_failures,  # #1020
         last_task_at=last_task_at,  # #1020
         checked_at=now
@@ -764,6 +781,14 @@ def aggregate_health(
     # extra '; '-joined rows or inject into the operator UI.
     if business.clone_status == "failed":
         issues.append("Agent identity clone failed")
+        return AgentHealthStatus.UNHEALTHY, issues
+
+    # trinity-enterprise#1387: the test turn an OpenCode agent runs when its
+    # container starts did not complete. Fixed text per value, never the
+    # agent's own.
+    start_check_issue = RUNTIME_START_CHECK_ISSUES.get(business.runtime_start_check or "")
+    if start_check_issue:
+        issues.append(start_check_issue)
         return AgentHealthStatus.UNHEALTHY, issues
 
     # Degraded: Performance issues
