@@ -43,7 +43,9 @@ CASES = {
     "anthropic": (dict(_BASE, ANTHROPIC_API_KEY=OTHER_KEY), "", "anthropic/claude-sonnet-5", {}),
     "ollama": (dict(_BASE, OPENCODE_DEFAULT_PROVIDER_BASE_URL="http://ollama.example:11434"), "",
                "ollama/model-y", {}),
-    "own_provider": (dict(_BASE), 'OPENCODE_PROVIDER_MANAGED_BASE_URL="https://own.example/v1"\n'
+    # The address is the container's (an agent's `.env` cannot set one,
+    # trinity-enterprise#1385); the key still comes from `.env`.
+    "own_provider": (dict(_BASE, OPENCODE_PROVIDER_MANAGED_BASE_URL="https://own.example/v1"),
                      f'OPENCODE_PROVIDER_MANAGED_API_KEY="{OTHER_KEY}"\n', "managed/model-z", {}),
     "lookalike": (dict(_BASE, ANTHROPIC_API_KEY=OTHER_KEY, AGENT_RUNTIME_MODEL="anthropic/claude-sonnet-5"),
                   _LOOKALIKE, None, {}),
