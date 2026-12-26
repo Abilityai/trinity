@@ -58,6 +58,10 @@ def _load_gitignore(monkeypatch):
         if key.startswith("services.git_service"):
             monkeypatch.delitem(sys.modules, key, raising=False)
     import services.git_service.gitignore as gs
+    # The container carries this repository's agent server (trinity-enterprise#1845:
+    # without its untracked-file guard, documents are not untracked at all).
+    monkeypatch.setattr(gs, "_SETTINGS_GUARD_PROBE_PATH", str(
+        _project_root / "docker" / "base-image" / "agent_server" / "routers" / "git.py"))
     return gs
 
 
@@ -275,7 +279,7 @@ def test_start_untrack_is_narrow(tmp_path, monkeypatch):
     )
 
     _merge(gs, tmp_path)
-    out = _run_shell(gc._build_untrack_dropped_documents_command(str(tmp_path)), tmp_path)
+    out = _run_shell(gc._build_untrack_personal_files_command(str(tmp_path)), tmp_path)
 
     tracked = set(git("ls-files").stdout.splitlines())
     swept = set(DOCS) - {LEGACY_PERSON_DOC}
@@ -290,7 +294,7 @@ def test_start_untrack_is_narrow(tmp_path, monkeypatch):
     assert set(report.removed) == swept, report
     assert report.removed_count == len(swept)
     # Idempotent: nothing left to report the second time.
-    again = _run_shell(gc._build_untrack_dropped_documents_command(str(tmp_path)), tmp_path)
+    again = _run_shell(gc._build_untrack_personal_files_command(str(tmp_path)), tmp_path)
     assert not gs.gitignore_sweep._parse_gitignore_sweep("", again).changed_tracking
 
 
@@ -324,12 +328,12 @@ def test_start_merge_untracks_and_alerts(monkeypatch):
     ])
     alert = _ready(gc, gs, monkeypatch, exec_mock)
 
-    asyncio.run(gc.merge_gitignore_after_clone("a1", untrack_dropped_documents=True))
+    asyncio.run(gc.merge_gitignore_after_clone("a1", untrack_personal_files=True))
 
     commands = [c.kwargs["command"] for c in exec_mock.await_args_list]
     assert commands == [
         gs._build_gitignore_merge_command("/home/developer"),
-        gc._build_untrack_dropped_documents_command("/home/developer"),
+        gc._build_untrack_personal_files_command("/home/developer"),
     ]
     alert.assert_awaited_once()
     name, sweep = alert.await_args.args
@@ -347,7 +351,7 @@ def test_start_merge_does_not_alert_on_a_failed_untrack(monkeypatch):
         {"exit_code": 1, "output": f"{tag._SWEEP_TAG_REMOVED}{PERSON_DOC}\n"},
     ])
     alert = _ready(gc, gs, monkeypatch, exec_mock)
-    asyncio.run(gc.merge_gitignore_after_clone("a1", untrack_dropped_documents=True))
+    asyncio.run(gc.merge_gitignore_after_clone("a1", untrack_personal_files=True))
     alert.assert_not_awaited()
 
 
@@ -370,11 +374,11 @@ def test_spawn_forwards_the_flag(monkeypatch):
     monkeypatch.setattr(gc, "merge_gitignore_after_clone", merge)
 
     async def go():
-        gc.spawn_gitignore_merge_after_clone("a1", untrack_dropped_documents=True)
+        gc.spawn_gitignore_merge_after_clone("a1", untrack_personal_files=True)
         await asyncio.gather(*list(gc._inflight_gitignore_merge_tasks))
 
     asyncio.run(go())
-    merge.assert_awaited_once_with("a1", untrack_dropped_documents=True)
+    merge.assert_awaited_once_with("a1", untrack_personal_files=True)
 
 
 def _spawn_calls(path: Path, fn_name: str):
@@ -393,7 +397,7 @@ def _spawn_calls(path: Path, fn_name: str):
 
 def _flag(call):
     for kw in call.keywords:
-        if kw.arg == "untrack_dropped_documents":
+        if kw.arg == "untrack_personal_files":
             return getattr(kw.value, "value", None)
     return False
 

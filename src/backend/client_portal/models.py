@@ -980,6 +980,14 @@ class PortalAgentPage(BaseModel):
     # ent#366 — raw up/down counts (never a percentage). `unavailable` keeps an
     # unread tally from rendering as a real zero.
     ratings: dict = Field(default_factory=lambda: {"up": 0, "down": 0, "total": 0, "unavailable": False})
+    # trinity-enterprise#1621 — the reader's own seat reach on this agent: True
+    # (it works in full for them), False (their seat would, and the owner's
+    # switch is off), None (anyone else, or unreadable: nothing is shown).
+    works_in_full: Optional[bool] = None
+    # Beside `works_in_full: False` only: True (the agent takes this person's
+    # messages, without full work), False (it refuses them before the CLI
+    # starts), None (unreadable, or `works_in_full` is not False).
+    turn_runs: Optional[bool] = None
 
 
 class PortalAgentReport(BaseModel):

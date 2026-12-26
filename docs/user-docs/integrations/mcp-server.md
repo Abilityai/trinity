@@ -22,7 +22,21 @@ Trinity's MCP server exposes 228 tools across 44 modules for agent orchestration
 3. Copy the generated key (prefixed `trinity_mcp_*`).
 4. Use the key as a Bearer token in the `Authorization` header.
 
+#### Signing in with your Trinity account
+
+Where your instance offers it, an app such as Claude, Claude Code, VS Code or Cursor can connect with no key. Add the address the agent's owner gave you, which ends in `/mcp`. The app opens a Trinity page in the browser; sign in there and allow the app.
+
+You then have four tools: list an agent's skills, run a skill, ask, and read the result of a long run. They work on the agents you can already use in Trinity whose connector is on. With one such agent you do not have to name it; with several, say which one.
+
+You get these tools on an agent you own, on one shared with your email address, and on every agent if you are an administrator. Being seated on an agent without a share gives none, as in the web app.
+
+As an owner, open the agent's **Settings → Integrations → MCP Connector**, turn **Connector on** and copy the address under **Share this address**. Nobody gains access by having the address: the agent has to be shared with them. **Off** stops everybody, signed in or with a connector key.
+
+Sign-in needs external MCP access to be on and an `https` address. If the panel shows no **Share this address**, your instance does not offer sign-in; use a key.
+
 #### Signing in with an email code instead of a key
+
+Where the sign-in above is offered, it replaces this one at the same address.
 
 If your admin has enabled inline authentication, you can connect with **no API key at all** and sign in from inside your MCP client:
 
@@ -32,7 +46,7 @@ If your admin has enabled inline authentication, you can connect with **no API k
 
 You can then use the exposed skills of every agent shared with that email. This mirrors the `/login` flow that Telegram and WhatsApp already use.
 
-Your conversations through a keyless connection are treated as your account's: if you own the agent or are an admin, the agent works for you as it does in your own chats; if the agent is shared with you, you are a shared person — the agent runs no commands for you, sets up no schedules or reminders, and a Gemini, Codex or OpenCode agent refuses your message. (Before, every keyless caller was a visitor, and shared callers could have playbooks run commands while the agent's visitor switch was on.) Signing in with OAuth is not available yet.
+Your conversations through a keyless connection are treated as your account's: if you own the agent or are an admin, the agent works for you as it does in your own chats; if the agent is shared with you, you are a shared person — the agent runs no commands for you, sets up no schedules or reminders, and a Gemini, Codex or OpenCode agent refuses your message. (Before, every keyless caller was a visitor, and shared callers could have playbooks run commands while the agent's visitor switch was on.)
 
 Two things to know: the login binds a **session**, not a key — nothing is written to disk and you are never handed a `trinity_mcp_*` token. And MCP sessions are per-connection, so restarting your client means logging in again.
 
@@ -106,7 +120,7 @@ The JSON-RPC error code is `-32003` for both. Only `GET` or `HEAD /health` (the 
 | `events.ts` | 4 | Agent event pub/sub |
 | `docs.ts` | 2 | `get_agent_requirements`, `ask_trinity` — agent documentation and grounded Q&A about Trinity |
 | `channels.ts` | 2 | Channel group discovery + proactive group messaging (Telegram and Slack) |
-| `messages.ts` | 1 | `send_message` — proactive message to a person, addressed by role |
+| `messages.ts` | 1 | `send_message` — proactive message to a person, addressed by role; `to: role:<id>` also reaches an agent that holds the role's seat |
 | `voice.ts` | 1 | `send_voice_reply` — speak one reply of the current channel turn as a voice note (see [Voice Replies](../advanced/voice-replies.md)) |
 | `files.ts` | 1 | `share_file` — publish file to a signed download URL |
 | `memory.ts` | 2 | `write_user_memory` — per-user memory blob, isolated server-side; `search_memory` — search the agent's retrieval memory on demand |
@@ -143,6 +157,8 @@ An owner can publish an agent as its own first-class MCP tool. Under the agent's
 - The tool behaves exactly like `chat_with_agent` with the agent name pre-filled, including idempotency and timeout handling.
 - Exposure publishes the *tool*, not access: callers still need ownership or a share to actually chat with the agent.
 - While exposure is on, the same panel shows **Connect an external client**: **Copy connection config** mints (or reuses) a connector-scoped key for this agent and copies a ready-to-paste `.mcp.json`. An existing key is never shown again — **Regenerate & copy** embeds a fresh one.
+- **Whoever holds the connection key is a visitor.** The key is one shared secret, so Trinity cannot tell who is using it and never treats its holder as you, even when you minted it. A conversation through the key gets answers. It runs commands only while the agent's **Channel and public visitors may run commands** switch is on (off for new agents), it never sets up schedules, loops, reminders, events or event subscriptions, and it never opens the files only the owner may open. A Gemini, Codex or OpenCode agent answers it only while that switch is on. To work with the agent with your own access, connect as yourself: with your own MCP API key, or by signing in from your MCP client. See [Agent Guardrails](../agents/agent-guardrails.md#visitors-and-the-shell).
+- Each `ask` through a connector key starts a fresh conversation. To keep one conversation across several steps, connect as yourself.
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|

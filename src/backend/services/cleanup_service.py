@@ -203,7 +203,8 @@ def _write_recovered_chat_reply(agent_name: str, execution_id: str) -> bool:
         row = db.get_execution(execution_id)
         if row is None or row.status != TaskExecutionStatus.SUCCESS:
             return False
-        session = db.get_chat_session(session_id)
+        # #5227: a connector key's turn has its reply in the key's own record.
+        session = db.get_chat_session(session_id, connector_record=True)
         if session is None or session.agent_name != agent_name:
             return False
         from db.write_params import ChatMessageFields
@@ -3170,7 +3171,15 @@ class CleanupService:
         execution_id: str,
         reason: str,
     ) -> None:
-        """Broadcast a watchdog recovery event via WebSocket."""
+        """Broadcast a watchdog recovery event via WebSocket.
+
+        A trigger (trinity-enterprise#1856): every ``/ws`` client that may see
+        the agent gets this event, so it names the agent and the action only.
+        ``reason`` is the run's error text and stays on the execution row, which
+        the HTTP routes read by tier. ``execution_id`` is not sent either: for a
+        run a public link started, the id is what the open link's own routes
+        answer for (see ``event_bus._ID_IS_A_KEY_FOR``).
+        """
         if _ws_manager is None:
             logger.debug("[Watchdog] WebSocket manager not set — recovery event not broadcast")
             return
@@ -3178,9 +3187,7 @@ class CleanupService:
         event = json.dumps({
             "type": "watchdog_recovery",
             "agent_name": agent_name,
-            "execution_id": execution_id,
             "action": action,
-            "reason": reason,
             "timestamp": utc_now_iso(),
         })
         try:

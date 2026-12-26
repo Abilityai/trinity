@@ -85,8 +85,18 @@ _DOCKERFILE = (_BASE / "Dockerfile").read_text()
 _SERVICES = _BASE / "agent_server" / "services"
 KEY = "disableSkillShellExecution"
 
-# The CLI the facts in the docstring were read from and run on.
-_CLI_VERIFIED = "2.1.322"
+# The CLI the facts in the docstring were read from and run on. The runs were
+# repeated on 2.1.355 (#5403) with 2.1.322 beside it, against a stub API: no
+# setting -> markers created; the drop-in alone, the drop-in with `false` in
+# the three settings files, --settings alone with those files, and both
+# together -> no marker and the placeholder shown. With a server-managed
+# payload held (served through a local proxy, so the CLI cached it itself):
+# the drop-in is skipped and markers are created, --settings still shows the
+# placeholder. Same on both releases. The binary was not re-read on 2.1.355,
+# so `policy value first` and `restrictive key` are checked by behaviour only.
+# 2.1.332 added a PreSkillShellCommand hook event; Trinity registers nothing
+# for it yet (a second layer would be its own change).
+_CLI_VERIFIED = "2.1.355"
 
 
 def _instructions() -> list[str]:
@@ -186,18 +196,23 @@ def test_the_spawn_constant_is_the_setting_as_command_line_settings():
     flag, value = _runtime_config.SKILL_SHELL_OFF_ARGS
     assert flag == "--settings"
     assert json.loads(value) == {KEY: True}
+    for file_mentions in (True, False):
+        flag, value = _runtime_config.turn_settings_args(file_mentions)
+        assert flag == "--settings" and json.loads(value)[KEY] is True
 
 
 def test_the_headless_command_carries_it():
     """Executed, not read: the task spawn's real argv."""
     from agent_server.services import headless_executor
 
-    ctx = headless_executor._setup_headless_command(
-        "hi", "sonnet", None, None, 60, None, "exec-1492", None, False, None
-    )
-    at = ctx.cmd.index("--settings")
-    assert json.loads(ctx.cmd[at + 1]) == {KEY: True}
-    assert ctx.cmd.count("--settings") == 1
+    for file_mentions in (True, False):  # ent#1916 adds its own key to the same argument
+        ctx = headless_executor._setup_headless_command(
+            "hi", "sonnet", None, None, 60, None, "exec-1492", None, False, None,
+            file_mentions=file_mentions,
+        )
+        at = ctx.cmd.index("--settings")
+        assert json.loads(ctx.cmd[at + 1])[KEY] is True
+        assert ctx.cmd.count("--settings") == 1
 
 
 @pytest.mark.parametrize(
@@ -209,7 +224,8 @@ def test_the_headless_command_carries_it():
 )
 def test_both_spawn_sites_extend_the_command_with_it(module_name, func):
     """The chat spawn runs a subprocess, so it is read: right after the base
-    argv is built, the command is extended with the constant."""
+    argv is built, the command is extended with the turn's settings argument
+    (`turn_settings_args`, built from SKILL_SHELL_OFF_ARGS; ent#1916)."""
     tree = ast.parse((_SERVICES / f"{module_name}.py").read_text())
     target = next(
         n
@@ -225,10 +241,11 @@ def test_both_spawn_sites_extend_the_command_with_it(module_name, func):
         and isinstance(n.func.value, ast.Name)
         and n.func.value.id == "cmd"
         and n.args
-        and isinstance(n.args[0], ast.Name)
-        and n.args[0].id == "SKILL_SHELL_OFF_ARGS"
+        and isinstance(n.args[0], ast.Call)
+        and isinstance(n.args[0].func, ast.Name)
+        and n.args[0].func.id == "turn_settings_args"
     ]
-    assert len(extends) == 1, f"{func} must pass SKILL_SHELL_OFF_ARGS exactly once"
+    assert len(extends) == 1, f"{func} must pass turn_settings_args(...) exactly once"
 
 
 def test_the_spawn_sites_are_the_only_model_turns():

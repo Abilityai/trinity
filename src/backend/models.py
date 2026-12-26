@@ -14,6 +14,7 @@ from enum import Enum
 
 from utils.helpers import parse_iso_timestamp, to_utc_iso
 from utils.addressee import normalize_addressee_email
+from utils.role_id import parse_role_id
 from db_models import WebFileUpload  # noqa: F401 — re-exported for router imports
 from db_models import SubscriptionCredential
 from db_models import AgentShare
@@ -1092,6 +1093,17 @@ def _validate_audience_email(v: Optional[str]) -> Optional[str]:
     return email
 
 
+def _role_address(v: Optional[str], words: tuple) -> Optional[str]:
+    """One of ``words``, or a canon role id ``role:<id>`` lower-cased
+    (trinity-enterprise#1853)."""
+    if v is None or v in words:
+        return v
+    role_id = parse_role_id(v)
+    if role_id is None:
+        raise ValueError(f"must be one of {', '.join(words)}, or role:<id>")
+    return f"role:{role_id}"
+
+
 class ReportCreate(BaseModel):
     """Request body for an agent publishing a structured report (#918).
 
@@ -1114,12 +1126,18 @@ class ReportCreate(BaseModel):
     # the agent's assignments (`services/role_addressing`), never a person the
     # agent picks. Mutually exclusive with `audience_email`, which stays accepted
     # (deprecated) for two releases. Neither = operator-only, as before.
-    to: Optional[Literal["primary", "approver", "viewer", "operator"]] = None
+    # trinity-enterprise#1853: or a canon role id, ``role:<id>``.
+    to: Optional[str] = Field(None, max_length=128)
     # The turn the agent is publishing from. Used ONLY to resolve which
     # Workspace chat the deliverable card belongs in, server-side — the session
     # is never accepted from the agent, or a report could be posted into a
     # conversation the agent was never part of.
     execution_id: Optional[str] = Field(None, max_length=128)
+
+    @field_validator("to")
+    @classmethod
+    def _check_to(cls, v: Optional[str]) -> Optional[str]:
+        return _role_address(v, ("primary", "approver", "viewer", "operator"))
 
     @field_validator("audience_email")
     @classmethod
@@ -1224,6 +1242,15 @@ class Report(ReportSummary):
     """Detail-response model — full row including the decoded ``payload``."""
     user_id: Optional[int] = None
     payload: Dict
+
+
+class ReportCreated(Report):
+    """The answer to a publish. ``delivery`` is set only for a report an agent
+    receives through its seat (trinity-enterprise#1853): ``started``,
+    ``queued``, ``waiting_for_approval`` or ``not_delivered`` with
+    ``delivery_reason``. The report is stored in every case."""
+    delivery: Optional[str] = None
+    delivery_reason: Optional[str] = None
 
 
 class FleetReportStats(BaseModel):
@@ -2675,6 +2702,16 @@ class McpExternalAccessStatus(BaseModel):
     source: str = "default"
 
 
+class ConnectorSignIn(BaseModel):
+    """Where a person this agent is shared with can sign in from an app
+    (trinity-enterprise#1753). `readable` False: it cannot be said right now.
+    `opens_browser`: a call without a key to the status's own `mcp_url` gets the
+    browser sign-in, so a setup without a key does not work there."""
+    addresses: List[str] = Field(default_factory=list)
+    readable: bool = True
+    opens_browser: bool = False
+
+
 class ConnectorStatus(BaseModel):
     """Response for GET .../connector (owner view)."""
     agent_name: str
@@ -2693,6 +2730,8 @@ class ConnectorStatus(BaseModel):
     # trinity-enterprise#1101: when off, the connection config above does not
     # answer from outside the box — the UI says so instead of offering it.
     external_access: McpExternalAccessStatus = Field(default_factory=McpExternalAccessStatus)
+    # None in a build without a sign-in module: the panel then says nothing about it.
+    sign_in: Optional[ConnectorSignIn] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
 
@@ -4473,12 +4512,14 @@ class SendMessageRequest(IntentKeyFields):
             "Must be in agent_sharing with allow_proactive=1."
         ),
     )
-    to: Optional[Literal["primary", "approver", "viewer"]] = Field(
+    to: Optional[str] = Field(
         default=None,
+        max_length=128,
         description=(
-            "The role to message (ent#606): primary | approver | viewer. The platform "
-            "resolves the person. `operator` is not a message recipient — raise an "
-            "ask of type alert instead."
+            "The role to message (ent#606): primary | approver | viewer, or a canon role "
+            "`role:<id>`. The platform resolves who receives it: the person in the role, or, "
+            "for `role:<id>` with no person, the agent that holds the seat. `operator` is not "
+            "a message recipient — raise an ask of type alert instead."
         ),
     )
     text: str = Field(
@@ -4513,6 +4554,11 @@ class SendMessageRequest(IntentKeyFields):
         ),
     )
 
+    @field_validator("to")
+    @classmethod
+    def _check_to(cls, v: Optional[str]) -> Optional[str]:
+        return _role_address(v, ("primary", "approver", "viewer"))
+
     @model_validator(mode="after")
     def _one_address(self):
         if bool(self.to) == bool(self.recipient_email):
@@ -4539,7 +4585,10 @@ class SendMessageResponse(BaseModel):
     first_execution_id: Optional[str] = None
     # trinity-enterprise#1221: set only for a Workspace delivery —
     # "workspace_inbox" = in their conversation, nothing notifies them.
+    # trinity-enterprise#1853: or, for the agent that holds a role's seat,
+    # started | queued | waiting_for_approval | not_delivered (+ the reason).
     delivery: Optional[str] = None
+    delivery_reason: Optional[str] = None
 
 
 class ProactiveShareUpdate(BaseModel):
@@ -4751,6 +4800,9 @@ class SkillGateApproverStatus(BaseModel):
     # trinity-enterprise#881: why it reaches nobody — `unfilled` (nobody fills
     # it) | `not_shared` (its people can't open the agent) — or null.
     unreachable: Optional[str] = None
+    # trinity-enterprise#1630: who approves while nobody holds the primary seat
+    # (`owner` | `approver`), or null.
+    stood_in: Optional[str] = None
 
 
 class SkillGateMapResponse(BaseModel):
@@ -5619,6 +5671,8 @@ class ChangePasswordResponse(BaseModel):
     api_keys_active: int = 0
     # Sign-ins from apps ended by this change; null when they could not be ended.
     apps_disconnected: Optional[int] = 0
+    # trinity-enterprise#1753: sign-ins from apps that still work; None when unknown.
+    apps_connected: Optional[int] = 0
 
 
 class UpdateMyEmailRequest(BaseModel):

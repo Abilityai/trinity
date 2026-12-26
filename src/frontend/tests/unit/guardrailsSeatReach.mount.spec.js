@@ -86,8 +86,35 @@ describe('the seat reach switch (ent#1318)', () => {
     expect(text).toContain('run commands')
     expect(text).toContain('still cannot use Trinity to change its settings')
     expect(text).toContain('its own files, which it can also edit')
-    expect(text).toContain('set up schedules')
+    expect(text).toContain('or to set up loops and reminders.')
+    expect(text).toContain('It can set up a schedule for them on this agent; the schedule is theirs and ends with the seat.')
+    expect(text).not.toContain('set up schedules')
     expect(text).toContain('you trust these people with what the agent can reach')
+  })
+
+  it('names every runtime the agent works in full on', async () => {
+    const { section } = await open({})
+    expect(section().text().replace(/\s+/g, ' '))
+      .toContain('the tools you added, also on a Gemini, Codex or OpenCode agent and when another agent calls it')
+  })
+
+  it('says what off gives them, on a runtime that refuses their messages too', async () => {
+    const { section } = await open({})
+    const text = section().text().replace(/\s+/g, ' ')
+    expect(text).toContain('Off: they get what anyone else you share the agent with gets: answers, with no commands ' +
+      'but those you allow for everyone. A Gemini, Codex or OpenCode agent refuses their messages.')
+    expect(text).not.toContain('they get answers without running commands')
+  })
+
+  it('says, in its own paragraph and no warning colour, what a user key in the environment gives (trinity-enterprise#1621)', async () => {
+    const { section } = await open({})
+    const KEY = "A Trinity user key in an agent's environment gives every seated person with reach that " +
+      "key's role on the whole instance; keep only the agent's own key there."
+    const paragraphs = section().findAll('p')
+    expect(paragraphs.length).toBe(2)
+    expect(paragraphs[1].text()).toBe(KEY)
+    expect(paragraphs[1].classes()).toEqual(paragraphs[0].classes())
+    expect(paragraphs[1].classes().join(' ')).not.toMatch(/warn|danger|red|amber|yellow|orange/)
   })
 
   it('reads a stored false as off', async () => {

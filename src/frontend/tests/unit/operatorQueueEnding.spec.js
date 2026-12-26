@@ -93,6 +93,22 @@ describe('queueEnding — the one rule', () => {
     expect(queueEndingText(null)).toBe('')
   })
 
+  it.each([
+    [{ kind: 'person', name: 'Ann Lee' }, "Withdrawn by the agent, in Ann Lee's turn"],
+    [{ kind: 'person', name: null }, "Withdrawn by the agent, in a person's turn"],
+    [{ kind: 'schedule', name: 'Weekly' }, 'Withdrawn by the agent, in a run of the schedule "Weekly"'],
+    [{ kind: 'schedule', name: null }, 'Withdrawn by the agent, in a scheduled run'],
+    [{ kind: 'nobody', name: null }, 'Withdrawn by the agent, in a turn with no Trinity account behind it'],
+    [null, 'Withdrawn by the agent'],
+  ])('trinity-enterprise#1632: says whose turn the agent ended it in: %o', (ended_turn, text) => {
+    const ended = { status: 'cancelled', disposition: 'cancelled', disposed_by: 'agent', ended_turn }
+    expect(queueEndingText(queueEnding(row({ ...ended, agent_ending: 'withdrawn' })))).toBe(text)
+    expect(queueEndingText(queueEnding(row({ ...ended, agent_ending: 'replaced' })))).toBe(text.replace('Withdrawn', 'Replaced'))
+    // A person's own cancel never carries it.
+    expect(queueEndingText(queueEnding(row({ status: 'cancelled', disposition: 'cancelled', disposed_by_email: 'op@example.com', ended_turn }))))
+      .toBe('Cancelled by op@example.com')
+  })
+
   it('sorts ended rows by when they ended, a legacy answer by its answer time, else by filing time', () => {
     expect(queueEndingSortTime(row({ status: 'cancelled', disposed_at: ENDED }))).toBe(ENDED)
     expect(queueEndingSortTime(row({ status: 'responded', responded_at: ENDED }))).toBe(ENDED)

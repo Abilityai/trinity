@@ -146,6 +146,9 @@ function gateLineFor({ gate, kinds, recommended, showApproval }) {
       }
       return { tone: 'warn', text: `Needs approval from ${who}: nobody fills it yet` }
     }
+    // trinity-enterprise#1630: who stands in while nobody holds the primary seat.
+    const standIn = { owner: "the agent's owner", approver: 'an approver' }[kind?.stood_in]
+    if (standIn) return { tone: 'locked', text: `Needs approval from ${standIn}: no primary yet` }
     return { tone: 'locked', text: `Needs approval from ${who}` }
   }
   if (recommended && showApproval) return { tone: 'warn', text: 'Author recommends approval: not gated' }

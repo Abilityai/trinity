@@ -52,6 +52,7 @@ import re
 import stat
 import sys
 import threading
+import unicodedata
 from collections import namedtuple
 from typing import Dict, List, Optional, Tuple
 
@@ -59,16 +60,27 @@ from typing import Dict, List, Optional, Tuple
 # fails when the image's pin moves; re-check every item, then move this.
 # Read from the 2.1.281 binary; re-checked on 2.1.322 (#4528) by running each
 # one in the image against a stub API, with 2.1.281 beside it as the control.
-SKILL_GATE_CLI_VERIFIED = "2.1.322"
+# Re-checked the same way on 2.1.355 (#5403), with 2.1.322 beside it. Two facts
+# read differently there and are reworded below: the Skill hook input arrives
+# already normalised, and `claude mcp -p x` is now an option error, not a model
+# session. Not run on either release: the sandbox-wrapper item (Trinity agents
+# run unsandboxed), plugin agents/ directories, the 600 s default timeout (a
+# short configured timeout was run), and the two sign-in halves of the nested
+# claude item that need an OAuth token or a credentials file (the API-key half
+# was run).
+SKILL_GATE_CLI_VERIFIED = "2.1.355"
 CLI_FACTS_TO_REAUDIT = (
     "Hook entries with `args` run in exec form: spawned directly, never through a "
     "shell, never wrapped by CLAUDE_CODE_SHELL_PREFIX.",
     "A matcher of letters, digits, `_`, `|`, `,`, space and `-` is compared as exact tool "
     "names (the plain-name grammar); `Task` is an alias of `Agent`.",
     "A model-invoked skill is the `Skill` tool with input {skill, args}: `skill` trimmed and "
-    "one leading `/` stripped; the per-skill `skill__<name>` tools are compiled off.",
+    "one leading `/` stripped; the per-skill `skill__<name>` tools are compiled off. Since a "
+    "release between 2.1.323 and 2.1.355 the hook receives the name already trimmed and "
+    "stripped (before that, as the model wrote it); the hook normalises it either way.",
     "Exit 2 blocks the tool and shows stderr to the model; exit 1, a crash, a spawn failure "
-    "and a hook timeout (600 s by default) let it run.",
+    "and a hook timeout (600 s by default) let it run (since 2.1.348 `claude -p` then prints "
+    "a warning on stderr that the session continued without the managed hook).",
     "Files in /etc/claude-code/managed-settings.d/ are validated one by one: a rejected file "
     "voids only itself, never managed-settings.json.",
     "Policy (managed) settings env is applied after every other scope, so its LD_* pins win "
@@ -90,8 +102,10 @@ CLI_FACTS_TO_REAUDIT = (
     "A Bash tool child does not inherit CLAUDE_CODE_OAUTH_TOKEN, so a nested claude on an agent "
     "with only that token answers Not logged in; ANTHROPIC_API_KEY reaches the child, and "
     "~/.claude/.credentials.json is read from disk, so either one signs a nested claude in.",
-    "A -p or --print before any `--` skips subcommand parsing, so `claude mcp -p x` is a model "
-    "session; --version and --help still exit first. gated_bash_deny relies on this.",
+    "Through 2.1.322 a -p or --print before any `--` skipped subcommand parsing, so `claude mcp "
+    "-p x` was a model session; on 2.1.355 a subcommand answers `error: unknown option '-p'`. "
+    "--version and --help still exit first. gated_bash_deny still refuses the -p form, which "
+    "is now stricter than this CLI needs.",
     "The Monitor tool (offered since 2.1.310 with telemetry off) runs a shell command of its "
     "own; hooks registered for Bash see that command as a Bash call (since 2.1.314) and can "
     "block it. Headless and chat turns do not offer the tool at all (PLATFORM_DENIED_TOOLS).",
@@ -108,6 +122,11 @@ CLI_FACTS_TO_REAUDIT = (
     "settings; only true counts) replaces them with a placeholder for user, project, plugin and "
     "synced skills and commands, not bundled or built-in ones; the drop-in 55-skill-shell.json "
     "and --settings both carry it (trinity-enterprise#1492, tests/unit/test_ent1492_skill_shell_off.py).",
+    "A subagent type is matched exactly, else by its NFKC, lower-case form without white space, "
+    "dashes and `_` (`_agent_key`); a plugin's by its whole `plugin:name`.",
+    "Front matter is `^---\\s*\\n([\\s\\S]*?)---\\s*\\n?` at the start of the file; a `skills:` value or "
+    "item is split on commas and spaces and trimmed. A skill directory's name wins over another "
+    "skill's front-matter `name`; a project definition wins over a user's.",
 )
 
 MARKER = "/opt/trinity/skill-gates-active"
@@ -133,6 +152,8 @@ MAX_NAMES = 64
 MAX_NAME_LEN = 256
 MAX_EXECUTION_ID_LEN = 128
 MESSAGE_MAX_CHARS = 4000
+MAX_UNREAD_LOGGED = 5
+MAX_LOGGED_PATH = 512
 
 COULD_NOT_CHECK = (
     "Trinity could not be reached to check whether this skill needs approval, so it was not "
@@ -142,12 +163,21 @@ REFUSED_WITHOUT_WORDS = (
     "Trinity refused to load this skill into the run. Do not carry out its steps another way."
 )
 
+# What the CLI trims from a name. `utils/skill_invocation.py` holds the
+# platform's copy; one test compares both.
+_CLI_TRIM = (
+    "\t\n\x0b\x0c\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009"
+    "\u200a\u2028\u2029\u202f\u205f\u3000\ufeff")
+
+_WHITE_SPACE = _CLI_TRIM.replace("\ufeff", "") + "\x85"     # Unicode White_Space
+
 _SKILL_TOOLS = ("Skill",)
 _AGENT_TOOLS = ("Agent", "Task")
 
-Call = namedtuple("Call", "via invoked names resolved subagent")
+# `unread`: the files whose front matter could not be read, for the log.
+Call = namedtuple("Call", "via invoked names resolved subagent unread", defaults=((),))
 Outcome = namedtuple("Outcome", "code message event fields")
-SubagentLookup = namedtuple("SubagentLookup", "found skills resolved")
+SubagentLookup = namedtuple("SubagentLookup", "found skills resolved unread", defaults=((),))
 
 
 # ---------------------------------------------------------------------------
@@ -219,8 +249,9 @@ def _skill_call(tool_input, claude_env: Dict[str, str]) -> Call:
         return Call("skill_tool", None, [], False, None)
     home = _user_home()
     roots = skill_roots(home, _project_dir(), _config_dir(claude_env))
-    names, complete = resolve_skill_names(invoked, roots)
-    return Call("skill_tool", invoked, names, complete and home is not None, None)
+    unread: List[str] = []
+    names, complete = resolve_skill_names(invoked, roots, unread)
+    return Call("skill_tool", invoked, names, complete and home is not None, None, tuple(unread))
 
 
 def _config_dir(claude_env: Dict[str, str]) -> Optional[str]:
@@ -229,13 +260,25 @@ def _config_dir(claude_env: Dict[str, str]) -> Optional[str]:
     return value if value.startswith("/") else None
 
 
+def _cli_trim(text: str) -> str:
+    return text.strip(_CLI_TRIM)
+
+
+def _agent_key(name: str) -> str:
+    """The form the CLI compares subagent names in: NFKC, lower case, without
+    white space, dashes and `_`."""
+    folded = unicodedata.normalize("NFKC", _cli_trim(name)).lower()
+    return "".join(ch for ch in folded if ch not in _WHITE_SPACE and ch != "_"
+                   and unicodedata.category(ch) != "Pd").casefold()
+
+
 def _invoked_name(raw) -> Optional[str]:
     """The CLI trims the name and strips one leading `/`."""
     if not isinstance(raw, str):
         return None
-    name = raw.strip()
+    name = _cli_trim(raw)
     if name.startswith("/"):
-        name = name[1:].strip()
+        name = _cli_trim(name[1:])
     if not name or len(name) > MAX_NAME_LEN:
         return None
     return name
@@ -247,11 +290,11 @@ def _subagent_call(tool_input, claude_env: Dict[str, str]) -> Optional[Call]:
     `subagent_type` means `general-purpose`, which a user or project
     definition of that name overrides."""
     raw = tool_input.get("subagent_type") if isinstance(tool_input, dict) else None
-    if raw is None or (isinstance(raw, str) and not raw.strip()):
+    if raw is None or (isinstance(raw, str) and not _cli_trim(raw)):
         raw = "general-purpose"
     if not isinstance(raw, str):
         return Call("subagent_preload", None, [], False, None)
-    subagent = raw.strip()
+    subagent = _cli_trim(raw)
     if len(subagent) > MAX_NAME_LEN:
         return Call("subagent_preload", None, [], False, None)
     home = _user_home()
@@ -259,45 +302,47 @@ def _subagent_call(tool_input, claude_env: Dict[str, str]) -> Optional[Call]:
         return Call("subagent_preload", None, [], False, subagent)
     config = _config_dir(claude_env)
     lookup = find_subagent(subagent, home, _project_dir(), config)
-    if not lookup.found:
-        return None if lookup.resolved else Call("subagent_preload", None, [], False, subagent)
     if not lookup.skills:
-        return None if lookup.resolved else Call("subagent_preload", None, [], False, subagent)
+        return None if lookup.resolved else Call("subagent_preload", None, [], False, subagent,
+                                                 lookup.unread)
     names: List[str] = []
+    unread: List[str] = list(lookup.unread)
     resolved = lookup.resolved
     roots = skill_roots(home, _project_dir(), config)
     for skill in lookup.skills:
-        found, complete = resolve_skill_names(skill, roots)
+        found, complete = resolve_skill_names(_cli_trim(skill), roots, unread)
         resolved = resolved and complete
         for name in found:
             if name not in names:
                 names.append(name)
-    return Call("subagent_preload", None, names, resolved, subagent)
+    return Call("subagent_preload", None, names, resolved, subagent, tuple(dict.fromkeys(unread)))
 
 
 def _call_names(invoked: str) -> List[str]:
     """The invoked name and its last `:` segment — a plugin skill (`acme:pay`)
     and a nested one (`apps/web:pay`) also answer to the bare last segment."""
     names = [invoked]
-    last = invoked.rsplit(":", 1)[-1].strip()
+    last = _cli_trim(invoked.rsplit(":", 1)[-1])
     if last and last not in names:
         names.append(last)
     return names
 
 
-def resolve_skill_names(invoked: str, roots: List[str]) -> Tuple[List[str], bool]:
+def resolve_skill_names(invoked: str, roots: List[str],
+                        unread: Optional[List[str]] = None) -> Tuple[List[str], bool]:
     """Every name the skill `invoked` answers to: the invoked name, its last
     segment, and every name of each skill directory that answers to either
     (its directory name, #751's front-matter read, a YAML-faithful `name:`).
     Generous on purpose — over-matching only adds refusals. `complete` is
     False when a scan hit a bound or could not read a directory, and when no
     directory answers to the call by its own name while one has a `name:`
-    this cannot read: that one may be the skill the CLI resolves."""
+    this cannot read: that one may be the skill the CLI resolves. Those files
+    are then added to `unread`."""
     names = _call_names(invoked)
     wanted = {n.casefold() for n in names}
     complete = True
     by_directory = False
-    unreadable = False
+    unreadable: List[str] = []
     for root in roots:
         entries, ok = _list_dir(root)
         complete = complete and ok
@@ -305,13 +350,18 @@ def resolve_skill_names(invoked: str, roots: List[str]) -> Tuple[List[str], bool
             aliases, readable = _skill_dir_aliases(root, entry)
             if not aliases:
                 continue
-            unreadable = unreadable or not readable
-            by_directory = by_directory or entry.casefold() in wanted
+            if not readable:
+                unreadable.append(os.path.join(root, entry, "SKILL.md"))
+            by_directory = by_directory or entry == invoked
             if any(a.casefold() in wanted for a in aliases):
                 for alias in aliases:
                     if alias not in names:
                         names.append(alias)
-    return names, complete and (by_directory or not unreadable)
+    if by_directory:
+        unreadable = []
+    if unread is not None:
+        unread.extend(unreadable)
+    return names, complete and not unreadable
 
 
 def skill_roots(home: Optional[str], cwd: Optional[str],
@@ -389,7 +439,8 @@ def _skill_dir_aliases(root: str, entry: str) -> Tuple[List[str], bool]:
         for name in [_fm_name_751(text), *names]:
             if name and name not in aliases:
                 aliases.append(name)
-    return aliases, readable
+    # Trimmed like the call, so both sides of a comparison are read alike.
+    return [a for a in dict.fromkeys(map(_cli_trim, aliases)) if a], readable
 
 
 def _read_text(path: str, limit: int) -> Optional[str]:
@@ -430,17 +481,84 @@ def _fm_name_751(text: str) -> Optional[str]:
     return None
 
 
-def front_matter(text: str) -> Optional[List[str]]:
-    """The lines between the opening and the closing `---`, or None."""
-    if text.startswith("\ufeff"):
-        text = text[1:]
-    lines = text.splitlines()
-    if not lines or lines[0].rstrip() != "---":
+_TOP_LEVEL_KEY = re.compile(r"""(?:(\w[\w \t./-]*)|"([A-Za-z0-9_-]+)"[ \t]*|'([A-Za-z0-9_-]+)'[ \t]*):(?:[ \t]+(.*))?$""",
+                            re.DOTALL)
+_COMMENT = re.compile(r"(^|[ \t])#")
+_NULLS = ("~", "null", "Null", "NULL")
+_NUMBER = re.compile(r"[+-]?(?:[0-9._]+(?:e[+-]?[0-9]+)?|0x[0-9a-f_]+|0o[0-7_]+|0b[01_]+|\.inf|\.nan)", re.IGNORECASE)
+_PLAIN_INTEGER = re.compile(r"0|[1-9][0-9]{0,14}")
+
+# One top-level key: its value on the key's own line, and the lines under it.
+Field = namedtuple("Field", "key value rest")
+
+
+def _lines(text: str) -> List[str]:
+    """YAML's line breaks, and only those: `str.splitlines` has more."""
+    return re.split(r"\r\n|\n|\r", text)
+
+
+def front_matter(text: str) -> Optional[str]:
+    """The front matter as the CLI delimits it (CLI_FACTS_TO_REAUDIT), or None.
+
+    Found by scanning, not with the CLI's expression: a regex that backtracks
+    over a large file holds the interpreter, and `main`'s deadline with it."""
+    text = text.lstrip("\ufeff")
+    if not text.startswith("---"):
         return None
-    for i in range(1, len(lines)):
-        if lines[i].rstrip() in ("---", "..."):
-            return lines[1:i]
-    return None
+    after = text[3:]
+    blank = after[:len(after) - len(after.lstrip(_CLI_TRIM))]
+    if "\n" not in blank:
+        return None
+    start = 3 + blank.rindex("\n") + 1
+    end = text.find("---", start)
+    return text[start:end] if end >= 0 else None
+
+
+def _opens_front_matter(text: str) -> bool:
+    first = _lines(text.lstrip("\ufeff"))[0]
+    return first.startswith("---") and not _cli_trim(first[3:])
+
+
+def top_level_fields(front: str) -> Tuple[List[Field], bool]:
+    """`(the top-level keys, whether every line was read)`.
+
+    A small, listed form of YAML, not a parser: `key: value` with a plain or a
+    simply quoted key, the indented lines under it, a list under a key with no
+    value, blank lines and comments. Any other line at the left edge may hold
+    a key this does not see, so the front matter counts as unreadable."""
+    fields: List[Field] = []
+    readable = True
+    for line in _lines(front):
+        if line[:1] in (" ", "\t") or not line or line.startswith("#"):
+            if fields:
+                fields[-1].rest.append(line)
+            elif line.strip(" \t") and not line.lstrip(" \t").startswith("#"):
+                readable = False          # the whole mapping is indented
+            continue
+        m = _TOP_LEVEL_KEY.match(line)
+        if m:
+            key = (m.group(1) or m.group(2) or m.group(3)).rstrip(" \t")
+            fields.append(Field(key, (m.group(4) or "").strip(" \t"), []))
+        elif fields and (_is_item(line) and _no_value(fields[-1].value)
+                         or line[0] in "]}" and fields[-1].value[:1] in ("[", "{")):
+            fields[-1].rest.append(line)
+        else:
+            readable = False
+    return fields, readable
+
+
+def _is_item(line: str) -> bool:
+    return line == "-" or line.startswith(("- ", "-\t"))
+
+
+def _no_value(value: str) -> bool:
+    return not value or value.startswith("#")
+
+
+def _content(lines: List[str]) -> List[str]:
+    """The lines that are neither blank nor a comment, without their indent."""
+    stripped = (line.strip(" \t") for line in lines)
+    return [line for line in stripped if line and not line.startswith("#")]
 
 
 def yaml_names(text: str) -> List[str]:
@@ -448,83 +566,70 @@ def yaml_names(text: str) -> List[str]:
 
 
 def front_matter_names(text: str) -> Tuple[List[str], bool]:
-    """Every top-level `name:` value in the front matter, read as YAML reads
-    it — plain, quoted, with a ` # comment`, or a `|` / `>` block — and
-    whether every one could be read. Every value: a duplicate key
-    over-matches. A file that opens front matter and does not close it within
-    the bound cannot be read; a file with no front matter has no name."""
-    body = text[1:] if text.startswith("\ufeff") else text
-    lines = front_matter(text)
-    if lines is None:
-        first = body.splitlines()[:1]
-        return [], not (first and first[0].rstrip() == "---")
+    """Every top-level `name:` value in the front matter — plain, quoted, or a
+    one-line `|` / `>` block — and whether the front matter could be read.
+    Every value: a duplicate key over-matches. A file that opens front matter
+    and does not close it within the bound cannot be read; a file with no
+    front matter has no name."""
+    front = front_matter(text)
+    if front is None:
+        return [], not _opens_front_matter(text)
+    fields, readable = top_level_fields(front)
     out: List[str] = []
-    readable = True
-    for i, line in enumerate(lines):
-        m = re.match(r"""^(?:name|"name"|'name')\s*:(.*)$""", line)
-        if not m:
+    for field in fields:
+        if field.key != "name":
             continue
-        raw = m.group(1).strip()
-        if raw[:1] in ("|", ">"):
-            block = []
-            for following in lines[i + 1:]:
-                if not following.strip():
-                    continue
-                if following[:1] not in (" ", "\t"):
-                    break
-                block.append(following.strip())
-            if not block or not re.match(r"^[|>][+-]?[0-9]?\s*(#.*)?$", raw):
-                readable = False
-                continue
-            values = (" ".join(block), "\n".join(block))
-        elif not raw or raw.startswith("#") or raw.split(" #")[0].strip() in ("~", "null", "Null", "NULL"):
-            continue                      # an empty name: the CLI falls back to the directory
-        else:
-            value = _scalar(raw)
-            if value is None:
-                readable = False
-                continue
-            values = (value,)
-        for value in values:
-            if value and value not in out:
-                out.append(value)
+        values = _name_values(field)
+        if values is None:
+            readable = False
+            continue
+        out += [v for v in dict.fromkeys(values) if v and v not in out]
     return out, readable
+
+
+def _name_values(field: Field) -> Optional[List[str]]:
+    value = field.value
+    if value[:1] in ("|", ">"):
+        block = [line.strip(" \t") for line in field.rest if line.strip(" \t")]
+        if len(block) != 1 or not re.match(r"^[|>][+-]?[0-9]?[ \t]*(#.*)?$", value):
+            return None
+        return block
+    if _content(field.rest):
+        return None                       # the value goes on under the key
+    if _no_value(value):
+        return []                         # an empty name: the CLI falls back to the directory
+    if _plain(value) in _NULLS:
+        return []
+    scalar = _scalar(value)
+    if scalar is None:
+        return None
+    # The CLI repairs front matter that is not valid YAML, and a comment can
+    # then become part of the value: such a value answers to both.
+    return [scalar, value] if _COMMENT.search(value) else [scalar]
+
+
+def _plain(value: str) -> str:
+    """A plain value without its comment."""
+    comment = _COMMENT.search(value)
+    return (value[:comment.start()] if comment else value).strip(" \t")
 
 
 def _scalar(raw: str) -> Optional[str]:
     """One YAML scalar on one line, or None for anything that is not one."""
-    v = raw.strip()
+    v = raw.strip(" \t")
     if not v:
         return None
-    if v[0] == '"':
-        out, i = [], 1
-        while i < len(v):
-            if v[i] == "\\" and i + 1 < len(v):
-                out.append(v[i + 1])
-                i += 2
-                continue
-            if v[i] == '"':
-                return "".join(out)
-            out.append(v[i])
-            i += 1
+    if v[0] in "\"'":
+        body = r'"((?:[^"\\]|\\["\\/])*)"' if v[0] == '"' else r"'((?:[^']|'')*)'"
+        m = re.fullmatch(body + r"(?:[ \t]+#.*)?", v, re.DOTALL)
+        if not m:
+            return None                   # not closed, or an escape this does not read
+        return re.sub(r"\\(.)", r"\1", m.group(1)) if v[0] == '"' else m.group(1).replace("''", "'")
+    v = _plain(v)
+    if not v or v[0] in "[]{}|>&*!%@`,?#" or v in _NULLS or _is_item(v):
         return None
-    if v[0] == "'":
-        out, i = [], 1
-        while i < len(v):
-            if v[i] == "'":
-                if i + 1 < len(v) and v[i + 1] == "'":
-                    out.append("'")
-                    i += 2
-                    continue
-                return "".join(out)
-            out.append(v[i])
-            i += 1
-        return None
-    comment = re.search(r"\s#", v)
-    if comment:
-        v = v[:comment.start()].strip()
-    if not v or v[0] in "[]{}|>&*!%@`" or v in ("~", "null", "Null", "NULL"):
-        return None
+    if _NUMBER.fullmatch(v) and not _PLAIN_INTEGER.fullmatch(v):
+        return None                       # the CLI names it by its value, not as written
     return v
 
 
@@ -532,85 +637,61 @@ def parse_skills_field(front: str) -> Optional[List[str]]:
     """The `skills:` of a subagent definition's front matter (its text between
     the `---` lines): a list, [] when absent or empty, None when it cannot be
     read — never [] for something unreadable, which would read as "preloads
-    nothing"."""
-    lines = front.splitlines()
+    nothing". The CLI reads commas and spaces inside an entry as separators,
+    except in parentheses: such an entry is returned whole as well."""
+    fields, readable = top_level_fields(front)
+    if not readable:
+        return None
     skills: List[str] = []
-    for i, line in enumerate(lines):
-        m = re.match(r"""^(?:skills|"skills"|'skills')\s*:(.*)$""", line)
-        if not m:
+    for field in fields:
+        if field.key != "skills":
             continue
-        value = m.group(1).strip()
-        comment = re.search(r"(^|\s)#", value)
-        if comment and not value.startswith(("'", '"')):
-            value = value[:comment.start()].strip()
-        if not value:
-            items = _block_sequence(lines[i + 1:])
-        elif value.startswith("["):
-            items = _flow_sequence(value)
-        elif value in ("~", "null", "Null", "NULL"):
-            items = []
-        elif value[0] in "{|>&*!":
-            items = None
-        else:
-            scalar = _scalar(value)
-            items = None if scalar is None else [s.strip() for s in scalar.split(",") if s.strip()]
+        items = _skill_items(field)
         if items is None:
             return None
         for item in items:
-            if item not in skills:
-                skills.append(item)
+            for name in ([item] if "(" in item else []) + re.split(r"[,\s\ufeff]+", item):
+                if name and name not in skills:
+                    skills.append(name)
     return skills
 
 
-def _block_sequence(lines: List[str]) -> Optional[List[str]]:
-    items: List[str] = []
-    for line in lines:
-        stripped = line.lstrip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        if stripped == "-" or stripped.startswith("- "):
-            item = _scalar(stripped[1:])
-            if item is None:
-                return None
-            items.append(item)
-            continue
-        if len(line) == len(stripped):    # the next top-level key
-            break
-        return None                       # indented, not an item: a nested mapping
-    return items
-
-
-def _flow_sequence(value: str) -> Optional[List[str]]:
-    if not value.endswith("]"):
-        comment = re.search(r"\]\s+#", value)
-        if not comment:
+def _skill_items(field: Field) -> Optional[List[str]]:
+    under = _content(field.rest)
+    if _no_value(field.value):
+        if not all(_is_item(line) for line in under):
+            return None                   # a nested mapping, or a value under the key
+        items = [_scalar(line[1:]) for line in under]
+    elif under:
+        return None                       # a value over several lines
+    elif field.value.startswith("["):
+        m = re.fullmatch(r"\[(.*?)\](?:[ \t]+#.*)?", field.value, re.DOTALL)
+        if not m:
             return None
-        value = value[:comment.start() + 1]
-    body = value[1:-1].strip()
-    if not body:
-        return []
-    items = []
-    for part in body.split(","):
-        item = _scalar(part)
-        if item is None:
-            return None
-        items.append(item)
-    return items
+        body = m.group(1).strip(" \t")
+        if body.endswith(","):
+            body = body[:-1]
+        items = [_scalar(part) for part in body.split(",")] if body else []
+    elif _plain(field.value) in _NULLS:
+        items = []
+    else:
+        items = [_scalar(field.value)]
+    return None if None in items else items
 
 
 def find_subagent(subagent_type: str, home: Optional[str], cwd: Optional[str],
                   config_dir: Optional[str] = None) -> SubagentLookup:
     """The definition(s) answering to `subagent_type`, by front-matter `name`
-    (its identity), or the file name as a generous fallback; a plugin type is
-    looked up by its last segment under the plugins tree. A plugin type that is
-    not found cannot be resolved; any other is a built-in, which preloads
-    nothing — unless some definition's name could not be read, which may be
-    the one the CLI uses."""
-    if not isinstance(subagent_type, str) or not subagent_type.strip():
+    (its identity), or the file name as a generous fallback, compared as the
+    CLI compares them; a plugin type is looked up by its last segment under the
+    plugins tree. A plugin type that is not found cannot be resolved; any other
+    is a built-in, which preloads nothing. A definition that cannot be read may
+    be the one the CLI uses, also beside one that matches: unresolved."""
+    if not isinstance(subagent_type, str) or not _cli_trim(subagent_type):
         return SubagentLookup(False, [], False)
-    wanted = subagent_type.strip()
+    wanted = _agent_key(subagent_type)
     plugin = ":" in wanted
-    last = wanted.rsplit(":", 1)[-1].casefold()
+    last = wanted.rsplit(":", 1)[-1]
     if plugin:
         trees = [os.path.join(base, "plugins")
                  for base in ([os.path.join(home, ".claude")] if home else []) + ([config_dir] if config_dir else [])]
@@ -620,34 +701,29 @@ def find_subagent(subagent_type: str, home: Optional[str], cwd: Optional[str],
         files, complete = _definition_files(agent_roots(home, cwd, config_dir),
                                             max_entries=MAX_DEFINITION_ENTRIES,
                                             max_depth=MAX_DEPTH, only_under_agents=False)
-    matched: List[Optional[List[str]]] = []
-    unknown = False
+    found = False
+    skills: List[str] = []
+    unread: List[str] = []
     for path in files:
         text = _read_text(path, FRONT_MATTER_MAX_BYTES)
         if not text:
             continue
-        names, readable = front_matter_names(text)
         front = front_matter(text)
-        if front is None and readable:
+        if front is None and not _opens_front_matter(text):
             continue                       # no front matter at all: not a definition
-        stem = os.path.basename(path)[:-3].casefold()
-        if last in {n.casefold() for n in names} or stem == last:
-            matched.append(front)          # None: opened and never closed — its skills are unknown
-        elif not readable:
-            unknown = True                 # its name cannot be read: it may be this one
-    if not matched:
-        return SubagentLookup(False, [], complete and not plugin and not unknown)
-    skills: List[str] = []
-    resolved = complete
-    for front in matched:
-        parsed = parse_skills_field("\n".join(front)) if front is not None else None
-        if parsed is None:
-            resolved = False
-            continue
-        for skill in parsed:
-            if skill not in skills:
-                skills.append(skill)
-    return SubagentLookup(True, skills, resolved)
+        names, readable = front_matter_names(text)
+        if any(len(n) > MAX_NAME_LEN for n in names):
+            names, readable = [], False    # folding a very long name is slow, and holds the deadline
+        keys = {_agent_key(n) for n in (*names, os.path.basename(path)[:-3])}
+        if last in keys:
+            found = True
+            parsed = parse_skills_field(front) if front is not None else None
+            readable = readable and parsed is not None
+            skills += [s for s in parsed or [] if s not in skills]
+        if not readable:
+            unread.append(path)
+    resolved = complete and not unread and (found or not plugin)
+    return SubagentLookup(found, skills, resolved, tuple(unread))
 
 
 def _definition_files(roots: List[str], *, max_entries: int, max_depth: int,
@@ -683,8 +759,8 @@ def _definition_files(roots: List[str], *, max_entries: int, max_depth: int,
                 except OSError:
                     continue
                 if stat.S_ISDIR(mode):
-                    if entry.name in (".git", "node_modules"):
-                        continue
+                    if entry.name in (".git", "node_modules") and not in_agents:
+                        continue           # the CLI reads every folder under `agents`
                     if depth + 1 > max_depth:
                         complete = False
                         continue
@@ -743,7 +819,12 @@ def _marker_present() -> bool:
 def _body(call: Call, execution_id: Optional[str], marker: bool) -> dict:
     """The request — within the route's own bounds (a 422 is "no answer")."""
     names = [n for n in call.names if isinstance(n, str) and 0 < len(n) <= MAX_NAME_LEN]
-    resolved = bool(call.resolved) and len(names) == len(call.names) and len(names) <= MAX_NAMES
+    resolved = bool(call.resolved) and len(names) == len(call.names)
+    if call.via == "subagent_preload":
+        # The entries are already split. A name with a separator is a display name, which no
+        # gate or grant can hold, and the platform would split it again.
+        names = [n for n in names if not re.search(r"[,\s]", n)]
+    resolved = resolved and len(names) <= MAX_NAMES
     invoked = call.invoked if call.invoked and len(call.invoked) <= MAX_NAME_LEN else None
     subagent = call.subagent if call.subagent and len(call.subagent) <= MAX_NAME_LEN else None
     return {"via": call.via, "invoked": invoked, "names": names[:MAX_NAMES], "resolved": resolved,
@@ -827,8 +908,11 @@ def _fields(call) -> dict:
     never an exception's text."""
     if not isinstance(call, Call):
         return {}
-    return {"via": call.via, "invoked": call.invoked, "names": list(call.names)[:16],
-            "subagent": call.subagent, "resolved": bool(call.resolved)}
+    fields = {"via": call.via, "invoked": call.invoked, "names": list(call.names)[:16],
+              "subagent": call.subagent, "resolved": bool(call.resolved)}
+    if call.unread:                       # the files an owner has to repair
+        fields["unreadable"] = [path[:MAX_LOGGED_PATH] for path in call.unread[:MAX_UNREAD_LOGGED]]
+    return fields
 
 
 # ---------------------------------------------------------------------------
@@ -887,6 +971,7 @@ def self_test() -> int:
     with tempfile.TemporaryDirectory() as home:
         names, complete = resolve_skill_names("acme:pay-invoice", skill_roots(home, home))
         expect(complete and names == ["acme:pay-invoice", "pay-invoice"], "names resolve")
+        expect(_agent_key("My_Helper") == "myhelper", "a subagent name is folded")
         expect(find_subagent("Explore", home, home) == SubagentLookup(False, [], True),
                "a built-in subagent preloads nothing")
     json.dumps(_body(call, "exec-1", False))
