@@ -3458,8 +3458,9 @@ def acting_turn_user_id(current_user: User) -> Optional[int]:
       * not an agent key                                   -> None;
       * an id that is not one of the key's agent's executions -> `NO_ROWS_USER_ID`;
       * the header names a `share` turn, or a seated person's
-        (`turn_tier_service.held_to_person`, trinity-enterprise#1318) -> that
-        turn's person, provided no other person's such turn is running
+        (trinity-enterprise#1318), or while the owner keeps files or tools a
+        turn held to that list (trinity-enterprise#1636;
+        `turn_tier_service.reads_as_person`) -> that turn's person, provided no other person's such turn is running
         (otherwise `NO_ROWS_USER_ID`);
       * otherwise (no header, `manual`, an `owner`-tier turn): no share turn
         running -> None (the full view); exactly one person's -> that person;
@@ -3516,8 +3517,9 @@ def _acting_turn_narrowing(current_user: User) -> Tuple[Optional[int], Optional[
                              else turn_tier_service.READ_NARROWED_UNVERIFIED)
             if tier == turn_tier_service.UNKNOWN:
                 return NO_ROWS_USER_ID, not_this_turn
-            # A share turn, or a seated person's (trinity-enterprise#1318).
-            if turn_tier_service.held_to_person(tier, kind):
+            # A share turn, a seated person's (trinity-enterprise#1318), or one
+            # held to the owner's list (trinity-enterprise#1636).
+            if turn_tier_service.reads_as_person(db, agent, tier, kind):
                 person = turn_tier_service.turn_person(db, agent, execution)
                 code = (turn_tier_service.READ_NARROWED_TURN_PERSON
                         if getattr(execution, "status", None) == TaskExecutionStatus.RUNNING
@@ -3837,7 +3839,8 @@ def _conversation_person(acting, person, rated) -> Optional[int]:
     (`turn_tier_service.persons_conversation_turn`). Columns
     already read; no lookup."""
     from services import turn_tier_service
-    if acting is None or acting[1] not in (turn_tier_service.PERSON, turn_tier_service.SEAT):
+    if acting is None or acting[1] not in (turn_tier_service.PERSON, turn_tier_service.SEAT,
+                                           turn_tier_service.MEMBER):
         return None
     who = acting[2]
     if not (isinstance(who, int) and not isinstance(who, bool) and who > 0) or who != person:
@@ -3857,8 +3860,9 @@ def acting_turn_reach(
 ) -> Optional[ActingTurnReach]:
     """`ActingTurnReach(the key's agent, the acting turn's id, its link, its
     person)` for an agent key acting in a RUNNING share-tier turn of its own
-    agent, or a seated person's (`turn_tier_service.held_to_person`), else None
-    (#4173, #4818, trinity-enterprise#1318).
+    agent, or another turn whose reads are a person's
+    (`turn_tier_service.reads_as_person`), else None (#4173, #4818,
+    trinity-enterprise#1318, #1636).
 
     While an agent runs a turn for a shared person or a visitor its key reads as
     that person (`viewer_row_scope`), which left the turn unable to read its own
@@ -3955,7 +3959,7 @@ def acting_turn_reach(
         acting = turn_tier_service.acting_turn(db, current_user)
         # A share turn, or a seated person's, whose reads are narrowed the same
         # way (trinity-enterprise#1318). The owner's own turn opens nothing.
-        if acting is None or not turn_tier_service.held_to_person(acting[0], acting[1]):
+        if acting is None or not turn_tier_service.reads_as_person(db, agent, acting[0], acting[1]):
             return None
         rated = None
         if link != run:
@@ -3964,7 +3968,7 @@ def acting_turn_reach(
             # a missing row or another agent's rates `unknown`.
             root = db.get_turn_attribution(link)
             root_tier, root_kind, _ = turn_tier_service.turn_actor(db, agent, execution=root)
-            if not turn_tier_service.held_to_person(root_tier, root_kind):
+            if not turn_tier_service.reads_as_person(db, agent, root_tier, root_kind):
                 return None
             rated = root
         # Gate 1 ruling: the person must match. `running_share_people` holds

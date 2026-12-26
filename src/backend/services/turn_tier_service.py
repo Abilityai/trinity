@@ -497,6 +497,16 @@ def held_to_person(tier: str, kind: Optional[str]) -> bool:
     return tier == SHARE or (tier == OWNER and kind == SEAT)
 
 
+def reads_as_person(db, agent_name: str, tier: str, kind: Optional[str]) -> bool:
+    """`held_to_person`, and while the owner keeps files or tools for themselves
+    every turn held to that (trinity-enterprise#1636): a run's log holds what
+    that run read, so a member's or a delegated turn would read in the owner's
+    logs what the list keeps from it. For the key's reads of runs; waking a
+    caller and an admin's role still read `held_to_person`. As strict: a tier
+    that is neither the owner's nor a share never passes, for this grants too."""
+    return held_to_person(tier, kind) or (tier == OWNER and held_to_a_list(db, agent_name, tier, kind))
+
+
 def _provider_rates_owner(db, user_id: int, agent_name: str) -> bool:
     provider = _person_tier_provider
     if provider is None:
@@ -1812,12 +1822,13 @@ def _rated_rows(db, agent_name: str, rows):
 
 def running_share_people(db, agent_name: str) -> set:
     """The people (user ids; None for a turn with no person) of every RUNNING
-    turn on `agent_name` that is held to a person (`held_to_person`: every
-    share-tier turn, and a seated person's). Read from the ledger, never from a
+    turn on `agent_name` whose reads are a person's (`reads_as_person`: every
+    share-tier turn, a seated person's, and while the owner keeps a list of
+    files or tools every turn held to it). Read from the ledger, never from a
     request, so no header the agent sends can change it."""
     people = set()
     for row, (tier, kind, _) in _rated_rows(db, agent_name, db.get_running_turn_attribution(agent_name)):
-        if held_to_person(tier, kind):
+        if reads_as_person(db, agent_name, tier, kind):
             people.add(turn_person(db, agent_name, row))
     return people
 
