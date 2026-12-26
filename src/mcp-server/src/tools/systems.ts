@@ -339,11 +339,11 @@ export function createSystemTools(
         "Deploy a multi-agent system from a YAML manifest. " +
         "With an agent key, this needs the agent-management permission an instance admin grants (ephemeral helpers excepted); without it the call is refused with `agent_management_not_permitted`. " +
         "The manifest defines the system name, agents, permissions, schedules, and shared folders. " +
-        "Supports dry_run mode for validation without deployment — a dry run resolves each `local:` template, "
+        "Supports dry_run mode for validation without deployment — a dry run resolves each `local:` template and validates schedule cron expressions and timezones, "
         + "so `status: 'invalid'` with a populated `failed[]` means the manifest would not deploy cleanly. " +
         "Agents are created with naming pattern '{system}-{agent}' (e.g., 'content-production-orchestrator'); " +
         "with `naming: bare` the agent key is the full agent name. " +
-        "Supports permission presets: 'full-mesh', 'orchestrator-workers', 'none', or explicit rules. " +
+        "Supports permission presets: 'full-mesh', 'orchestrator-workers' (requires an agent keyed 'orchestrator'), 'none', or explicit rules. " +
         "While the instance limits agent-created agents to a list of template sources, an agent key's manifest with a member outside it is refused as a whole (403 `template_source_not_allowed`, `members[]`), and a dry run lists those members in `failed[]`. " +
         "Deploy is best-effort: check `status` ('deployed' | 'partial' | 'failed') and `failed[]` " +
         "in the response — a partial deploy still creates the remaining agents. " +
