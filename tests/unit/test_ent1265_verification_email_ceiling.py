@@ -312,6 +312,7 @@ def test_slack_email_step_is_unchanged_when_the_ceiling_refuses(provider, monkey
     db.get_slack_workspace_bot_token.return_value = "xoxb-fake"
     db.get_slack_connection_by_team.return_value = {"require_email": True, "link_id": "L1"}
     db.get_slack_user_verification.return_value = None
+    db.get_slack_sign_in.return_value = None
     db.get_slack_pending_verification.return_value = {"state": "awaiting_email"}
     db.count_recent_code_requests.return_value = 0
     sent = []

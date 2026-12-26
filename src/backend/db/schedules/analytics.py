@@ -68,6 +68,9 @@ _TRIGGER_BUCKETS = {
     # trinity-enterprise#1102: the wake of the agent that delegated a run, when
     # it ends. Spend driven by agent-to-agent delegation, not by an operator.
     "caller_wake": "Agent-to-agent",
+    # abilityai/trinity-enterprise#1766: a library skill run on the shared
+    # runner for a calling agent, counted where the `agent` row it replaced was.
+    "skill_run": "Agent-to-agent",
     # trinity-enterprise#1236: the platform waking a project's steward agent —
     # the turn its schedule used to start, so it is counted with schedules.
     "project_steward": "Scheduled",

@@ -189,7 +189,7 @@ def test_the_reaper_keeps_a_live_room_jsonl(monkeypatch):
     from services import session_cleanup_service as cleanup
     from client_portal import db as portal_db
     from shared_sessions import db as rooms_db_mod
-    from database import db as core_db
+    core_db = cleanup.db  # the object the service holds, whatever ran before
 
     session_uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
     room_uuid = "11111111-2222-3333-4444-555555555555"
