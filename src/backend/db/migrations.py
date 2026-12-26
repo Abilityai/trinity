@@ -5884,6 +5884,24 @@ def _migrate_slack_sign_ins(cursor, conn):
     conn.commit()
 
 
+def _migrate_agent_ownership_opencode_provider(cursor, conn):
+    """trinity-enterprise#1385 — the owner's own OpenCode model provider.
+
+    Adds ``opencode_provider TEXT`` (nullable) to ``agent_ownership``: JSON
+    ``{id, base_url}``, NULL = none. No backfill: before this an owner's
+    provider could only live in the agent-writable ``.env``, which is exactly
+    what this column replaces. No key is stored. Mirrored by Alembic revision
+    0136_agent_ownership_opencode_provider.
+    """
+    _safe_add_column(
+        cursor,
+        "agent_ownership",
+        "opencode_provider",
+        "ALTER TABLE agent_ownership ADD COLUMN opencode_provider TEXT",
+    )
+    conn.commit()
+
+
 def _migrate_agent_memory_facts(cursor, conn):
     """trinity-enterprise#1022 (MEM-002) — retrieval memory facts.
 
@@ -6528,4 +6546,5 @@ MIGRATIONS = [
     ("operator_queue_answered_via", _migrate_operator_queue_answered_via),
     ("operator_queue_ended_for", _migrate_operator_queue_ended_for),
     ("slack_sign_ins", _migrate_slack_sign_ins),
+    ("agent_ownership_opencode_provider", _migrate_agent_ownership_opencode_provider),
 ]

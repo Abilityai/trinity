@@ -140,6 +140,8 @@
         </template>
       </SettingRow>
 
+      <OwnProviderRow v-if="agent.runtime === 'opencode' && canEdit" :agent-name="agent.name" :notify="notify" />
+
       <SettingRow label="Funding" hint="A subscription, or the platform API key. The cost figures on Overview follow this choice." testid="general-funding">
         <template #value>
           <span v-if="!authStatus" class="text-[12.5px] text-gray-600 dark:text-gray-400">Couldn't read how this agent is funded.</span>
@@ -352,6 +354,7 @@ import { apiErrorMessage } from '../../utils/apiError'
 import SettingsSection from './SettingsSection.vue'
 import CompatibilityPanel from '../CompatibilityPanel.vue'
 import SettingRow from './SettingRow.vue'
+import OwnProviderRow from './OwnProviderRow.vue'
 import BaseButton from '../base/BaseButton.vue'
 import BaseInput from '../base/BaseInput.vue'
 import BaseSelect from '../base/BaseSelect.vue'

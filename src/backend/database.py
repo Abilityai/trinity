@@ -1285,6 +1285,13 @@ class DatabaseManager:
     def set_display_label(self, agent_name: str, label):
         return self._agent_ops.set_display_label(agent_name, label)
 
+    # trinity-enterprise#1385: the owner's own OpenCode provider ({id, base_url}).
+    def get_agent_opencode_provider(self, agent_name: str):
+        return self._agent_ops.get_agent_opencode_provider(agent_name)
+
+    def set_agent_opencode_provider(self, agent_name: str, provider):
+        return self._agent_ops.set_agent_opencode_provider(agent_name, provider)
+
     def is_volume_base_reserved(self, volume_base: str, exclude_agent=None):
         # #1671: `exclude_agent` = "does anyone ELSE claim this base?" — the
         # rename gate passes the renaming agent so a rename-back isn't refused.

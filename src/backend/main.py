@@ -47,6 +47,7 @@ from routers.auth import router as auth_router
 from routers.terms import router as terms_router  # trinity-enterprise#1107 terms of use
 from routers.agents import router as agents_router, set_websocket_manager as set_agents_ws_manager, set_filtered_websocket_manager as set_agents_filtered_ws_manager
 from routers.agent_config import router as agent_config_router
+from routers.agent_opencode_provider import router as agent_opencode_provider_router
 from routers.agent_data import router as agent_data_router
 from routers.agent_files import router as agent_files_router
 from routers.metric_points import router as metric_points_router
@@ -1535,6 +1536,7 @@ app.include_router(auth_router)
 app.include_router(terms_router)  # trinity-enterprise#1107: /api/terms/*
 app.include_router(agents_router)
 app.include_router(agent_config_router)
+app.include_router(agent_opencode_provider_router)  # trinity-enterprise#1385: the owner's own OpenCode provider
 app.include_router(agent_data_router)  # #1169: data export/import
 app.include_router(agent_files_router)
 # trinity-enterprise#478. Registered beside agent_files_router and ahead of the

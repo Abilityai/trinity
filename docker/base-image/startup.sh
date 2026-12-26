@@ -816,7 +816,9 @@ if [ "$_agent_runtime_lc" = "opencode" ]; then
     # OPENCODE_OLLAMA_BASE_URL + the turn's model, because the agent's .env is
     # re-read at every spawn (#1999): a block baked once at boot would be stale
     # from the operator's first change onward, and nothing inside the container
-    # should ever need hand-editing to point an agent at a different DGX.
+    # should ever need hand-editing to point an agent at a different DGX. The
+    # address itself comes from the container env, never from .env
+    # (trinity-enterprise#1385).
     # A provider block placed in THIS file is ignored; providers are declared
     # through the agent's environment.
     if [ ! -f "${OPENCODE_CONFIG_DIR}/opencode.json" ]; then
