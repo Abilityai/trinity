@@ -220,8 +220,10 @@ def test_the_approved_wake_stays_out_and_the_runs_success_continues_it_in_the_ro
 
     eid = db.get_gate_request(rid)["dispatched_execution_id"]
     _terminal(eid)
-    ending = _turns_of(env)[1]
-    assert _row_of(ending).triggered_by == "room"
+    # The caller wake and the room turn start in no fixed order (the room wake
+    # reads who the turn is for on a worker thread): pick the room turn by its
+    # trigger, as the next test does, not by its place in the list.
+    (ending,) = [t for t in _turns_of(env) if _row_of(t).triggered_by == "room"]
     assert GATE_LEAD in ending["message"] and REPLY in ending["message"]
     assert eid not in ending["message"]
     assert len(_agent_rows(_rows(env, before), REQ)) == 1
