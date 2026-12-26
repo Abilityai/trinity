@@ -34,19 +34,34 @@
         maxlength="500"
         placeholder='e.g. "a wise owl with spectacles" or "a friendly robot with glowing blue eyes"'
         class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-sm focus:ring-2 focus:ring-action-primary-500 focus:border-action-primary-500 resize-none"
-        :disabled="generating"
+        :disabled="busy"
       ></textarea>
       <div class="text-xs text-gray-500 dark:text-gray-400 mt-1 text-right">{{ identityPrompt.length }}/500</div>
 
+      <!-- AVATAR-004: or set the face from an image file (a logo, a photo) -->
+      <input
+        ref="fileInput"
+        type="file"
+        :accept="UPLOAD_ACCEPT"
+        class="sr-only"
+        tabindex="-1"
+        aria-hidden="true"
+        data-testid="avatar-upload-input"
+        @change="onFileChosen"
+      />
+      <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
+        Or upload an image — PNG, JPEG or WebP, up to 2 MB and 4096×4096. It is resized to 512×512.
+      </p>
+
       <!-- Error message -->
-      <p v-if="error" class="text-sm text-status-danger-500 mt-2">{{ error }}</p>
+      <p v-if="error" class="text-sm text-status-danger-500 mt-2" data-testid="avatar-modal-error">{{ error }}</p>
 
       <!-- Actions -->
       <div class="flex items-center justify-between mt-4">
         <button
           v-if="currentAvatarUrl"
           @click="removeAvatar"
-          :disabled="generating || removing"
+          :disabled="busy || removing"
           class="text-sm text-status-danger-500 hover:text-status-danger-600 disabled:text-gray-400 transition-colors"
         >
           {{ removing ? 'Removing...' : 'Remove Avatar' }}
@@ -54,16 +69,22 @@
         <span v-else></span>
 
         <div class="flex items-center gap-2">
-          <button
-            @click="$emit('close')"
-            :disabled="generating"
-            class="px-4 py-2 text-sm text-gray-600 dark:text-gray-300 hover:text-gray-800 dark:hover:text-white transition-colors"
+          <BaseButton
+            variant="secondary"
+            :loading="uploading"
+            loading-label="Uploading…"
+            :disabled="busy"
+            data-testid="avatar-upload-button"
+            @click="pickFile"
           >
+            Upload image
+          </BaseButton>
+          <BaseButton variant="ghost" :disabled="busy" @click="$emit('close')">
             Cancel
-          </button>
+          </BaseButton>
           <button
             @click="generate"
-            :disabled="!identityPrompt.trim() || generating"
+            :disabled="!identityPrompt.trim() || busy"
             class="px-4 py-2 text-sm font-medium text-white bg-action-primary-600 hover:bg-action-primary-700 disabled:bg-action-primary-400 rounded-lg transition-colors flex items-center gap-2"
           >
             <svg v-if="generating" class="animate-spin h-4 w-4" fill="none" viewBox="0 0 24 24">
@@ -79,9 +100,16 @@
 </template>
 
 <script setup>
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import api from '@/api'
 import AgentAvatar from './AgentAvatar.vue'
+import BaseButton from './base/BaseButton.vue'
+
+// AVATAR-004: the server's caps, checked here first so a wrong file is named
+// before it is sent (the server re-checks and re-encodes every upload).
+const UPLOAD_TYPES = ['image/png', 'image/jpeg', 'image/webp']
+const UPLOAD_ACCEPT = UPLOAD_TYPES.join(',')
+const UPLOAD_MAX_BYTES = 2 * 1024 * 1024
 
 const props = defineProps({
   show: { type: Boolean, default: false },
@@ -95,8 +123,11 @@ const emit = defineEmits(['close', 'updated'])
 
 const identityPrompt = ref('')
 const generating = ref(false)
+const uploading = ref(false)
 const removing = ref(false)
 const error = ref('')
+const fileInput = ref(null)
+const busy = computed(() => generating.value || uploading.value)
 
 watch(() => props.show, (val) => {
   if (val) {
@@ -138,6 +169,40 @@ async function generate() {
     error.value = describeAvatarError(err, 'generate')
   } finally {
     generating.value = false
+  }
+}
+
+function pickFile() {
+  error.value = ''
+  fileInput.value?.click()
+}
+
+async function onFileChosen(event) {
+  const input = event.target
+  const chosen = input.files && input.files[0]
+  // Clear the input so choosing the same file again still fires `change`.
+  input.value = ''
+  if (!chosen) return
+  if (!UPLOAD_TYPES.includes(chosen.type)) {
+    error.value = `"${chosen.name}" is not a PNG, JPEG or WebP image. Choose one of those, e.g. logo.png.`
+    return
+  }
+  if (chosen.size > UPLOAD_MAX_BYTES) {
+    error.value = `"${chosen.name}" is larger than 2 MB. Export it smaller (512×512 is plenty) and try again.`
+    return
+  }
+  uploading.value = true
+  error.value = ''
+  try {
+    const form = new FormData()
+    form.append('file', chosen)
+    await api.put(`/api/agents/${props.agentName}/avatar`, form)
+    emit('updated')
+    emit('close')
+  } catch (err) {
+    error.value = describeAvatarError(err, 'upload')
+  } finally {
+    uploading.value = false
   }
 }
 

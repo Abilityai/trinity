@@ -76,7 +76,7 @@
         </template>
       </SettingRow>
 
-      <SettingRow label="Avatar" :hint="hasAvatarPrompt ? 'Generated from the identity prompt; the emotion set follows it.' : 'Generate a portrait from a short identity prompt.'">
+      <SettingRow label="Avatar" :hint="hasAvatarPrompt ? 'Generate from the identity prompt or upload an image; a generated portrait gets an emotion set.' : 'Generate a portrait from a short identity prompt, or upload an image.'">
         <template #value>
           <AgentAvatar :name="agent.name" :avatar-url="agent.avatar_url" size="md" />
         </template>

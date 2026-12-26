@@ -1,8 +1,9 @@
-# mcp: none — avatar generation + image serving for the UI (AVATAR-001)
+# mcp: none — avatar generation, owner upload + image serving for the UI (AVATAR-001, AVATAR-004)
 """
 Avatar generation and serving router (AVATAR-001, AVATAR-002).
 
-REST endpoints for AI-generated agent avatars and emotion variants.
+REST endpoints for AI-generated agent avatars and emotion variants, and the
+owner-uploaded avatar (AVATAR-004).
 """
 
 import asyncio
@@ -11,17 +12,28 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 
 from database import db
-from dependencies import OwnedAgentByName, get_current_user, assert_admin, assert_agent_access
+from dependencies import (
+    OwnedAgentByName,
+    assert_admin,
+    assert_agent_access,
+    get_current_user,
+    require_person,
+)
 from models import AvatarGenerateRequest, User
 from services.agent_auth import agent_httpx_client
 from services.image_generation_prompts import AVATAR_EMOTIONS, AVATAR_EMOTION_PROMPTS
 from services.image_generation_service import get_image_generation_service
 from utils import avatar_paths
-from utils.image_optimize import optimize_avatar
+from utils.image_optimize import (
+    AVATAR_UPLOAD_MAX_BYTES,
+    AvatarImageRejected,
+    optimize_avatar,
+    validate_uploaded_avatar,
+)
 
 router = APIRouter(prefix="/api/agents", tags=["avatars"])
 logger = logging.getLogger(__name__)
@@ -521,6 +533,67 @@ async def generate_avatar(
         "agent_name": agent_name,
         "identity_prompt": identity_prompt,
         "refined_prompt": result.refined_prompt,
+        "updated_at": now,
+    }
+
+
+@router.put("/{agent_name}/avatar", dependencies=[Depends(require_person)])
+async def upload_avatar(
+    agent_name: OwnedAgentByName,
+    file: UploadFile = File(...),
+):
+    """Set the agent's avatar from an uploaded image (AVATAR-004).
+
+    Owner/admin only via OwnedAgentByName (uniform 404, #186), and a PERSON only
+    (`require_person`): an agent- or system-scoped key cannot publish an image
+    on the agent's public avatar route. PNG, JPEG or WebP, at most 2 MB and
+    4096x4096 — the bundled-template caps. Always re-encoded through
+    `optimize_avatar`, never stored as sent.
+
+    Stamped as a KEPT avatar (`set_avatar_identity`, is_default_avatar=0), so
+    Generate Default Avatars leaves it alone. The identity prompt is kept, or
+    seeded when there is none (`get_avatar_identity` drops a row with an empty
+    prompt, #4570). The Gemini reference and emotion variants described the face
+    being replaced, so they go with it.
+    """
+    # Every path first: a refused name is the uniform 404 before any read.
+    avatar_path = _avatar_path(agent_name, ".webp")
+    stale = [_avatar_path(agent_name, ".png"), _avatar_path(agent_name, "_ref.png")]
+    for emotion in AVATAR_EMOTIONS:
+        for ext in (".webp", ".png"):
+            stale.append(_avatar_path(agent_name, f"_emotion_{emotion}{ext}"))
+
+    # One byte past the cap is enough to know it is over; never read the rest.
+    data = await file.read(AVATAR_UPLOAD_MAX_BYTES + 1)
+    try:
+        validate_uploaded_avatar(data)
+    except AvatarImageRejected as e:
+        raise HTTPException(status_code=413 if e.too_large else 400, detail=str(e))
+    try:
+        # Re-encode before touching the store: a failure must leave the
+        # previous avatar in place, never a 0-byte file.
+        encoded = await asyncio.to_thread(optimize_avatar, data)
+    except Exception as e:
+        logger.info(f"[AVATAR-004] Upload for {agent_name} could not be decoded: {e.__class__.__name__}")
+        raise HTTPException(status_code=400, detail="The image could not be decoded")
+
+    avatar_paths.ensure_avatar_store()
+    avatar_path.write_bytes(encoded)
+    for p in stale:
+        if p.exists():
+            p.unlink()
+
+    # Hop to a thread: a blocking db call here would stall the worker (#4674).
+    existing = await asyncio.to_thread(db.get_avatar_identity, agent_name)
+    identity_prompt = (existing or {}).get("identity_prompt") or f"an AI agent named {agent_name}"
+    now = datetime.now(timezone.utc).isoformat()
+    await asyncio.to_thread(db.set_avatar_identity, agent_name, identity_prompt, now)
+
+    logger.info(f"[AVATAR-004] Uploaded avatar for agent {agent_name}: {len(data)} bytes in, {len(encoded)} stored")
+
+    return {
+        "agent_name": agent_name,
+        "identity_prompt": identity_prompt,
         "updated_at": now,
     }
 
