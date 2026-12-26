@@ -124,8 +124,10 @@ watch([showAssistant, cornerUndecided], ([assistant, undecided]) => {
   assistantStore.corner = assistant ? 'assistant' : undecided ? 'undecided' : 'help'
 }, { immediate: true })
 // #3446: a route may name tabs on which the floating launcher would cover one
-// of the page's own controls (the agent Chat composer's Send).
+// of the page's own controls (the agent Chat composer's Send). #5071: or the
+// whole route, when its own controls own that corner (the Brain Orb page).
 const helpLauncherHidden = computed(() =>
+  route.meta.hideHelpLauncher === true ||
   (route.meta.hideHelpLauncherOnTabs || []).includes(route.query.tab)
 )
 const themeStore = useThemeStore()
