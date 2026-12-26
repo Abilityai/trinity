@@ -490,6 +490,32 @@ def require_ollama_base_url(
     raise OpenCodeProviderConfigError(_unresolvable_base_url_reason(route_path))
 
 
+def require_provider_address(
+    model: Optional[str], *, env: Mapping[str, str], refused: Iterable[str]
+) -> None:
+    """Raise if this turn's provider has an address only in the agent's `.env`.
+
+    ``refused`` holds the names `.env` sets that no run takes
+    (``execution_env.refused_env_set``). An address line was enough to declare
+    a provider, so an agent may have that line and nothing else; with it ignored
+    (trinity-enterprise#1385) no declaration is left, and without this check the
+    turn would start with no provider block. A no-op for a provider that has an
+    address in ``env``, for ``ollama`` (:func:`require_ollama_base_url`) and for
+    a provider in :data:`BUILTIN_PROVIDER_IDS`, which has its own address.
+    """
+    provider_id = model_provider(model=model, env=env)
+    if not provider_id or provider_id == OLLAMA_PROVIDER_ID or provider_id in BUILTIN_PROVIDER_IDS:
+        return
+    ignored = provider_env(dict.fromkeys(refused, "set")).get(provider_id, {})
+    if "BASE_URL" not in ignored or "BASE_URL" in provider_env(env).get(provider_id, {}):
+        return
+    raise OpenCodeProviderConfigError(
+        f"OpenCode provider {provider_id!r} has no address: "
+        f"{provider_env_name(provider_id, 'BASE_URL')} in the agent's .env is ignored. "
+        f"{ADDRESS_NOT_FROM_ENV}"
+    )
+
+
 def _unresolvable_base_url_reason(route_path: str) -> str:
     """One reason text for every "no base URL" exit, naming the env var.
 

@@ -124,7 +124,7 @@ from .error_classifier import (
     model_source_refusal_detail,
 )
 from . import execution_env
-from .execution_env import build_execution_env, refused_env_names
+from .execution_env import build_execution_env, refused_env_names, refused_env_set
 from .opencode_authority import (
     AGENT_FALLBACK_MARKER,
     check_sources,
@@ -151,6 +151,7 @@ from .opencode_provider import (
     provider_env_name,
     require_ollama_base_url,
     require_openrouter_key,
+    require_provider_address,
 )
 from .process_registry import get_process_registry
 from . import turn_scope
@@ -1818,6 +1819,8 @@ class OpenCodeRuntime(AgentRuntime):
         if ignored:
             logger.warning("[OpenCode] %s execution_id=%s", ignored, execution_id)
         require_ollama_base_url(model, env=env)
+        if source is None:  # a managed turn has its own address, whatever `.env` holds
+            require_provider_address(model, env=env, refused=refused_env_set())
         # `openrouter/…` with no key anywhere is refused by name here — never
         # left for OpenCode to answer with an opaque ref, and never run on
         # another provider's credentials.

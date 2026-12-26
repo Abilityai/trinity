@@ -138,6 +138,8 @@ def spawn(monkeypatch, tmp_path):
                         lambda extra=None, **kw: real_build(extra, env_file=s.env_file, **kw))
     monkeypatch.setattr(opencode_runtime, "refused_env_names",
                         lambda: execution_env.refused_env_names(s.env_file))
+    monkeypatch.setattr(opencode_runtime, "refused_env_set",
+                        lambda: execution_env.refused_env_set(s.env_file))
     monkeypatch.setattr(opencode_runtime, "_AGENT_HOME", str(s.home))
     monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(s.root))
     monkeypatch.setattr(opencode_runtime, "_shared_config_dir", lambda: str(s.shared))

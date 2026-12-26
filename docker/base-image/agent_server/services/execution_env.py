@@ -289,6 +289,15 @@ def refused_env_names(env_file: Path = ENV_FILE) -> list:
     return names
 
 
+def refused_env_set(env_file: Path = ENV_FILE) -> frozenset:
+    """The names `.env` gives a value that `build_execution_env` ignores, as
+    written. For a check against a known name; `refused_env_names` is the form
+    to show."""
+    return frozenset(
+        key for key, value in parse_env_file(env_file).items() if value.strip() and is_protected_key(key)
+    )
+
+
 # ---------------------------------------------------------------------------
 # What the owner is shown about refused names (trinity-enterprise#1385)
 # ---------------------------------------------------------------------------
