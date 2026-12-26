@@ -46,6 +46,7 @@ from ._runtime_config import (
 )
 from .execution_env import build_execution_env, auth_override_env_layers, auto_memory_env_layer
 from . import managed_hooks
+from . import tool_allowlist
 from .error_classifier import (
     _classify_empty_result,
     _classify_signal_exit,
@@ -851,11 +852,16 @@ def _setup_headless_command(
         cmd.extend(["--model", model])
         logger.info(f"[Headless Task] Using model: {model}")
 
-    # Add allowed tools restriction if specified
-    if allowed_tools:
-        tools_str = ",".join(allowed_tools)
-        cmd.extend(["--allowedTools", tools_str])
-        logger.info(f"[Headless Task] Restricting tools to: {tools_str}")
+    # trinity-enterprise#1396: a run's allow list holds it to those tools.
+    # `--allowedTools` only pre-approves under --dangerously-skip-permissions,
+    # so the list goes in as `--tools` (built-ins) plus a deny hook (MCP).
+    allow = tool_allowlist.parse(allowed_tools)
+    if allow is not None:
+        tool_allowlist.apply_to_claude(cmd, allow)
+        logger.info(
+            f"[Headless Task] Holding the run to its allow list: builtins={list(allow.builtins)} "
+            f"mcp_tools={sorted(allow.mcp_tools)} mcp_servers={sorted(allow.mcp_servers)}"
+        )
 
     # GUARD-003 guardrails deny-list, unioned with the platform denials (#2454) and,
     # on a gated agent whose skill-gate hook is skipped, the skill tools

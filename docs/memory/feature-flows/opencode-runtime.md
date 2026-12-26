@@ -208,7 +208,11 @@ golden captured before the change. The rest: `test_ent1350_agent_*.py`, and
   (`OPENCODE_MODELS_PATH=/dev/null`, no catalog fetch), the running command's
   platform template, and a fresh `trinity-<random>` primary agent that carries
   the turn's denies (guardrail `disallowed_tools` and read-only), so a workspace
-  agent or `permission` block cannot re-open a denied tool. `--agent` names that
+  agent or `permission` block cannot re-open a denied tool. A run that carries
+  an allow list (trinity-enterprise#1396) also gets `"**": "deny"` after the
+  guard's `"*"` gate and an `allow` per listed tool's OpenCode id ahead of
+  those denies (`tool_allowlist.opencode_allow_ids`); the plugin lifts only the
+  gate. `--agent` names that
   agent; if OpenCode falls back to another agent, the turn is stopped as soon as
   OpenCode reports the fallback. Before the spawn, `check_sources` refuses the
   turn, naming the file and the fix, when an agent-writable source holds what no

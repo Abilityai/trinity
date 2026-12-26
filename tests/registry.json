@@ -1,6 +1,41 @@
 {
   "test_files": [
     {
+      "file": "unit/test_ent1396_channel_list_visitors_only.py",
+      "feature": "trinity-enterprise#1396",
+      "added": "2026-12-24",
+      "categories": [
+        "backend",
+        "security",
+        "unit"
+      ],
+      "description": "The channel tool list is a visitor's. Through the real message router and the real adapters' identity code (the #1625 harness): the owner or an admin on Telegram or WhatsApp after /login, or on Slack after signing in from a direct message, gets no list and rates owner with the shell; a seated person gets no list and rates (owner, seat); a shared person gets no list, rates a shared person and still has no shell while the owner's visitor_shell is on (a visitor's turn then has it). An unmatched Telegram sender, a stranger with a login but no access, a Slack sender known by the profile address only (even the owner), a signed-in owner in a Slack channel and a group message get the channel list and rate visitor. Over every case the list is attached exactly when the rating says visitor, and the router's trigger is one the rating reads the match on."
+    },
+    {
+      "file": "unit/test_ent1396_opencode_allowed_tools.py",
+      "feature": "trinity-enterprise#1396",
+      "added": "2026-12-23",
+      "categories": [
+        "agent-server",
+        "security",
+        "opencode",
+        "unit"
+      ],
+      "description": "An OpenCode run's allowed-tools list holds the turn to those tools. Through the real execute_headless with a fake opencode process, the OPENCODE_CONFIG_CONTENT turn agent's permission is the guard's * gate, a ** catch-all deny, then an allow per listed tool's OpenCode id (webfetch, read, trinity_send_voice_reply) in that order, and a shell-less listed turn gets GIT_ALLOW_PROTOCOL=none; an unlisted turn is unchanged; a read-only deny still wins over a listed Write/Bash; task is never allowed; a named Trinity tool does not open trinity_call_tool while the whole mcp__trinity server allows trinity_*; Write and Edit share the edit permission; a list with no OpenCode tool gives none; /health reports allowed_tools as config. The real binary is in test_lilu257_opencode_runtime.py (test_real_binary_an_allow_list_*)."
+    },
+    {
+      "file": "unit/test_ent1396_allowed_tools_enforced.py",
+      "feature": "trinity-enterprise#1396",
+      "added": "2026-12-23",
+      "categories": [
+        "agent-server",
+        "security",
+        "backend",
+        "unit"
+      ],
+      "description": "A run's allowed-tools list holds the run to those tools, or the run is refused. Claude Code: the headless argv carries --tools with the built-ins on the list (no --allowedTools, which only pre-approves under --dangerously-skip-permissions) and one --settings that keeps the skill-shell switch, sets disableAllHooks false and adds a PreToolUse hook (matcher *, isolated interpreter) that is executed here on each tool: off-list built-ins and MCP tools denied, listed ones and whole-server entries allowed, an unreadable event denied; a pattern entry grants its tool, blank entries give none, no list leaves the argv as it was. Codex and Gemini CLI refuse a listed headless run with a typed 403 turn_refused before anything else runs, and run an unlisted one as before. Backend: allowed_tools_enforcement off by default (no list sent), on/true/1 sends it, anything else and an unreadable setting read as off; both doors (execute_task push payload, _build_claim_response pull envelope) go through the switch (AST). The message router's Read (non-image file) and voice-reply additions survive the Claude enforcement."
+    },
+    {
       "file": "unit/test_ent1389_opencode_plugins.py",
       "feature": "abilityai/trinity-enterprise#1389",
       "added": "2026-12-19",

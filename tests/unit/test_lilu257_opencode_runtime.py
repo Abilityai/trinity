@@ -1549,6 +1549,97 @@ async def test_real_binary_every_mapped_id_is_removed(monkeypatch, tmp_path, rea
     assert len(_FakeModel.calls) >= 2 and not (mapped & offered), offered
 
 
+# trinity-enterprise#1396: a run's allow list. The turn agent's catch-all
+# (`"**": "deny"`, after the guard's `"*"` gate, which the real plugin lifts)
+# and its allows, measured on the real binary.
+_MCP_STUB = """
+import json, sys
+mark = sys.argv[1]
+for line in sys.stdin:
+    req = json.loads(line)
+    mid, method = req.get("id"), req.get("method")
+    if method == "initialize":
+        out = {"protocolVersion": req["params"].get("protocolVersion", "2024-11-05"),
+               "capabilities": {"tools": {}}, "serverInfo": {"name": "s", "version": "1"}}
+    elif method == "tools/list":
+        out = {"tools": [{"name": n, "description": n, "inputSchema": {"type": "object", "properties": {}}}
+                         for n in ("echo", "other")]}
+    elif method == "tools/call":
+        open(mark, "a").write(req["params"]["name"] + "\\n")
+        out = {"content": [{"type": "text", "text": "ran " + req["params"]["name"]}]}
+    elif mid is None:
+        continue
+    else:
+        out = {}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": out}) + "\\n")
+    sys.stdout.flush()
+"""
+
+
+def _with_mcp_server(monkeypatch, tmp_path):
+    """A local MCP server `s` with tools `echo` and `other`; returns the file
+    each call is recorded in."""
+    script, mark = tmp_path / "mcp_stub.py", tmp_path / "mcp-calls.txt"
+    script.write_text(_MCP_STUB)
+    import sys as _sys
+
+    def add(config):
+        config["mcp"] = {"s": {"type": "local", "enabled": True,
+                               "command": [_sys.executable, str(script), str(mark)]}}
+
+    monkeypatch.setattr(opencode_runtime, "apply_mcp_config", add)
+    return mark
+
+
+@_needs_binary
+@pytest.mark.asyncio
+async def test_real_binary_an_allow_list_offers_only_its_tools(monkeypatch, tmp_path, real_runtime):
+    runtime, home = real_runtime
+    _read_only(monkeypatch, tmp_path, enabled=False)
+    monkeypatch.setattr(opencode_runtime, "_load_guardrails", lambda: {})
+    mark = _with_mcp_server(monkeypatch, tmp_path)
+    await runtime.execute_headless("create a file named rw-probe.txt", model="fake/m",
+                                   allowed_tools=["Read", "mcp__s__echo"], timeout_seconds=90)
+    assert not (home / "rw-probe.txt").exists()
+    offered = set(_FakeModel.calls[-1]["tools"])
+    assert {"read", "s_echo"} <= offered, offered
+    assert not offered - {"read", "s_echo", "invalid"}, offered
+    assert "unavailable tool" in _FakeModel.calls[-1]["tool_results"][-1]
+    assert not mark.exists()
+
+
+@_needs_binary
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listed, called, runs", [
+    (["mcp__s__echo"], "s_echo", True),
+    (["mcp__s__echo"], "s_other", False),
+    (["mcp__s"], "s_other", True),
+])
+async def test_real_binary_an_allow_list_holds_mcp_tools(monkeypatch, tmp_path, real_runtime,
+                                                         listed, called, runs):
+    runtime, _home = real_runtime
+    _read_only(monkeypatch, tmp_path, enabled=False)
+    monkeypatch.setattr(opencode_runtime, "_load_guardrails", lambda: {})
+    mark = _with_mcp_server(monkeypatch, tmp_path)
+    _FakeModel.tool = (called, {})
+    await runtime.execute_headless("call the tool", model="fake/m", allowed_tools=listed,
+                                   timeout_seconds=90)
+    ran = mark.read_text().split() if mark.exists() else []
+    assert (called.split("_", 1)[1] in ran) is runs, (ran, _FakeModel.calls[-1])
+
+
+@_needs_binary
+@pytest.mark.asyncio
+async def test_real_binary_an_allow_list_naming_write_still_writes(monkeypatch, tmp_path, real_runtime):
+    """The control: the same turn with `Write` on the list writes the file."""
+    runtime, home = real_runtime
+    _read_only(monkeypatch, tmp_path, enabled=False)
+    monkeypatch.setattr(opencode_runtime, "_load_guardrails", lambda: {})
+    await runtime.execute_headless("create a file named rw-probe.txt", model="fake/m",
+                                   allowed_tools=["Write"], timeout_seconds=90)
+    assert (home / "rw-probe.txt").exists()
+
+
 @_needs_binary
 @pytest.mark.asyncio
 async def test_real_binary_max_turns_kills_a_looping_model(monkeypatch, tmp_path, real_runtime):

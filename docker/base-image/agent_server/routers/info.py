@@ -199,7 +199,9 @@ _FIXED_CONTROLS = {
     # its gate; read-only's are also sent in OPENCODE_PERMISSION.
     "read_only": "config",
     "disallowed_tools": "config",  # also the per-turn config's `tools`
-    "allowed_tools": "not_enforced",
+    # A run's allow list: a catch-all deny on the same agent, then its allows
+    # (trinity-enterprise#1396).
+    "allowed_tools": "config",
     "max_turns_chat": "not_enforced",
 }
 
