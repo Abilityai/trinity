@@ -449,6 +449,8 @@ class _FakeSlotService:
 @pytest.fixture
 def fake_db(monkeypatch):
     """Install a fake `database` module under sys.modules."""
+    from services import settings_service  # noqa: F401
+
     fake = _FakeDb()
     module = types.SimpleNamespace(db=fake)
     monkeypatch.setitem(sys.modules, "database", module)
