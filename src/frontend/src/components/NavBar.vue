@@ -430,6 +430,8 @@ import { useAssistantStore } from '../stores/assistant'
 import { useWebSocket } from '../utils/websocket'
 import { useBuildInfo } from '../composables/useBuildInfo'
 import { buildNavLinks, moreLabel } from '../utils/navLinks'
+import { addonNavLinks } from '../utils/addons'
+import { useAddonsStore } from '../stores/addons'
 import { isWorkspaceOnlyRole } from '../utils/workspaceOnly'
 import { computeInlineCount } from '../utils/overflowFit'
 import PrivateAccessMark from './privateAccess/PrivateAccessMark.vue'
@@ -485,12 +487,19 @@ const hasCriticalOpsItem = computed(() =>
 // fit arithmetic is the tab primitive's own (`utils/overflowFit.js`); what lives
 // here is only the DOM half — measure the mirror row, observe the container.
 
+// ADDON-001 — installed add-ons that declare `nav`. `/api/addons` is admin-only,
+// so it is fetched (once per page load) only once the admin role is VERIFIED,
+// and a non-admin's strip never carries an add-on link.
+const addonsStore = useAddonsStore()
+watch(isAdmin, (admin) => { if (admin) addonsStore.fetchAddons() }, { immediate: true })
+
 const navLinks = computed(() =>
   buildNavLinks({
     path: route.value.path,
     hasAnyEnterprise: enterpriseStore.hasAnyEnterprise,
     opsCount: combinedOpsCount.value,
     opsCritical: hasCriticalOpsItem.value,
+    addonLinks: isAdmin.value ? addonNavLinks(addonsStore.navAddons, route.value.path) : [],
   })
 )
 
