@@ -96,6 +96,7 @@ _SAME_TOOL = {"Agent": "Task", "BashOutput": "Bash", "KillShell": "Bash"}
 _TOOL_NAMES = {"Task": ("Task", "Agent"), "Bash": ("Bash", "BashOutput", "KillShell")}
 _MCP_NAME = re.compile(r"mcp__[A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*(?:__[A-Za-z0-9_-]+)?")
 MCP_PREFIX = "mcp__"
+_NOT_IN_A_TOOL_NAME = re.compile(r"[^A-Za-z0-9_-]")   # Claude Code writes `_` for these
 
 _INSTRUCTION_NAMES = frozenset(("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md", "GEMINI.md"))
 _PUBLISHED = (".trinity/pipelines", ".trinity/pipeline-state")
@@ -356,10 +357,13 @@ def history(path: str, home: str = HOME, own_session: str = "", *, above: bool =
 # --- tools --------------------------------------------------------------------
 
 def tool_listed(tools, tool: str) -> bool:
-    """Is `tool` on the list, itself or by its whole MCP server?"""
+    """Is `tool` on the list, itself or by an MCP name above it? A server's own
+    name may hold `__`, so `mcp__a__b` is a tool of `a` or the whole server
+    `a__b`: it covers everything under it."""
     tool = _SAME_TOOL.get(tool, tool)
-    return any(tool == entry or (entry.startswith(MCP_PREFIX) and "__" not in entry[len(MCP_PREFIX):]
-                                 and tool.startswith(entry + "__"))
+    if tool.startswith(MCP_PREFIX):
+        tool = _NOT_IN_A_TOOL_NAME.sub("_", tool)
+    return any(tool == entry or (entry.startswith(MCP_PREFIX) and tool.startswith(entry + "__"))
                for entry in tools)
 
 

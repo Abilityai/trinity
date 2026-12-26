@@ -151,6 +151,17 @@ def test_the_system_agent_has_none(world):
 
 # ---- a save --------------------------------------------------------------------------------------
 
+@pytest.mark.parametrize("raw", ["mcp__a__b", "mcp__a__b__*"])
+def test_a_saved_name_that_holds_two_underscores_covers_what_is_under_it(world, raw):
+    save([], [raw])
+    assert held(world)["tools"] == ["mcp__a__b"]
+    in_container = rules.load(str(world.box.path))["tools"]
+    assert in_container == ["mcp__a__b"]
+    for tool in ("mcp__a__b", "mcp__a__b__pay"):
+        assert rules.tool_listed(in_container, tool)
+    assert not rules.tool_listed(in_container, "mcp__a__c")
+
+
 def test_a_save_is_stored_put_in_the_container_and_audited(world):
     view = save(["ledger", "gone.txt"], ["WebFetch"])
     assert held(world) == {"seq": 1, "paths": ["ledger", "gone.txt"], "tools": ["WebFetch"], "applied_to": "c1"}

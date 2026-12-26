@@ -177,6 +177,17 @@ def test_a_server_covers_its_tools_and_no_other_servers():
     assert not D.tool_listed(["mcp__stripe"], "mcp__stripe_test__refund")
     assert D.tool_listed(["mcp__a__b"], "mcp__a__b") and not D.tool_listed(["mcp__a__b"], "mcp__a__bc")
     assert D.tool_listed(["Task"], "Agent")
+    assert not D.tool_listed(["Task"], "Task__x")
+
+
+@pytest.mark.parametrize("entry, tool", [
+    ("mcp__a__b", "mcp__a__b__pay"),              # a server whose own name holds `__`
+    ("mcp__a", "mcp__a__b__pay"),
+    ("mcp__my_server", "mcp__my server__pay"),    # a server as its settings name it
+    ("mcp__my_server__pay", "mcp__my.server__pay")])
+def test_an_mcp_entry_covers_everything_under_its_name(entry, tool):
+    assert D.clean([], [entry])[1] == [entry]
+    assert D.tool_listed([entry], tool)
     assert D.tool_names(["Task", "WebFetch"]) == ["Task", "Agent", "WebFetch"]
 
 

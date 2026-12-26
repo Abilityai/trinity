@@ -193,6 +193,15 @@ def test_no_platform_turn_is_not_held(world):
     assert call(world, *HELD["read"], run=None)[0] == 0
 
 
+@pytest.mark.parametrize("tool, tool_input", [
+    ("mcp__a__b__pay", {}), ("ReadMcpResourceTool", {"server": "a__b", "uri": "x://1"}),
+    ("ReadMcpResourceTool", {"server": "my server", "uri": "x://1"})])
+def test_a_server_is_held_whatever_its_name_holds(world, tool, tool_input):
+    keep(world, [], ["mcp__a__b", "mcp__my_server"], seq=2)
+    assert call(world, tool, tool_input)[0] == 2
+    assert call(world, tool, tool_input, OWNER)[0] == 0
+
+
 def test_a_list_of_tools_only_still_closes_saved_conversations(world):
     keep(world, [], ["WebFetch"], seq=2)
     assert call(world, *HELD["history"])[0] == 2
