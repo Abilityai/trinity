@@ -140,7 +140,8 @@ def test_a_cold_retry_is_held_too(shim, agent, isolated):  # noqa: F811
 
 @DOORS
 def test_the_files_stay_closed_whatever_the_answer_says_of_mentions(shim, agent, spawn):  # noqa: F811
-    """The second layer: the deny rules do not lean on the mention answer."""
+    """The second layer: the deny rules do not lean on the mention answer. They
+    are also what keeps an `@file` line in CLAUDE.md from loading a kept file."""
     agent({**SEAT, "mentions": True, "denied_rev": REV})
     spawn()
     assert "Read(//home/developer/ledger/**)" in _held(shim.runs()[-1])[0]

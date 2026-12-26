@@ -202,6 +202,15 @@ def test_a_server_is_held_whatever_its_name_holds(world, tool, tool_input):
     assert call(world, tool, tool_input, OWNER)[0] == 0
 
 
+def test_a_command_that_writes_an_import_of_a_kept_file_is_refused(world):
+    """An import a file tool writes is not refused here; what keeps it from
+    loading in a held turn is the start (`test_ent1636_spawn.py`)."""
+    command = "echo '@ledger/notes.txt' >> CLAUDE.md"
+    code, told = call(world, "Bash", {"command": command})
+    assert code == 2 and "This command uses a file or a tool that only the agent's owner may use" in told
+    assert call(world, "Bash", {"command": command}, OWNER)[0] == 0
+
+
 def test_a_list_of_tools_only_still_closes_saved_conversations(world):
     keep(world, [], ["WebFetch"], seq=2)
     assert call(world, *HELD["history"])[0] == 2

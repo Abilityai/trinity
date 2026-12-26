@@ -369,12 +369,14 @@
   - Files a message mentions are not opened in a bound turn while a list exists.
   - Codex, Gemini CLI, OpenCode: nothing there can hold one path, so a bound turn does not start while a list exists.
   - A script playbook does not run, and the turn sets up no work that would later run as the owner.
+  - The agent's key is refused every route only the owner may use while a bound turn runs, and reads the runs of that turn's person only.
+- **Brain Orb**: its graph and its search answer the owner tier alone while the list has paths.
 - **The Files tab and API**: below the owner tier a listed path is not in the tree and cannot be opened, downloaded, written, created or deleted, nor can a folder above it be deleted. `share_file` does not publish one from a bound turn, and git status, a pull and the sync state do not name it.
 - **Who sets the list**: the agent's owner or an admin, from a signed-in session. No key reads or changes it. `PUT /guardrails` refuses a body that names it and keeps what is stored, and `GET /guardrails` does not show it. Every change writes one audit row.
 - **A stored list always binds**, whatever part of the platform offers the setting. The owner can clear it with `DELETE /api/agents/{name}/denied-access`, which is always there.
 - **The agent's copy**: a root-owned file, written on save and at boot. A bound turn whose copy is not the stored list does not start, and says the owner can save again or restart the agent.
 - **What a person sees**: that the owner keeps some files and tools for themselves, never which.
-- **Stated limit**: "This blocks commands that name a listed path or tool; a determined shell user can get around it. Give the agent read-only vendor keys, and no Trinity user key other than the agent's own." The values in `.env` are also in the turn's environment, so listing `.env` closes the file, not the values. A turn with the shell can find the names on the list. What the agent itself publishes from its files (its dashboard, its playbook list, its objectives and role cards, a voice brief) and commit messages are not filtered.
+- **Stated limit**: "This blocks commands that name a listed path or tool; a determined shell user can get around it. Give the agent read-only vendor keys, and no Trinity user key other than the agent's own." The values in `.env` are also in the turn's environment, so listing `.env` closes the file, not the values. A turn with the shell can find the names on the list. A save that did not reach a running container leaves a turn already running the use of a newly listed file until it does. While the platform does not answer, the owner's own turn is refused what is listed too. What the agent itself publishes from its files (its dashboard, its playbook list, its objectives and role cards, a voice brief) and commit messages are not filtered.
 - **Tests**: `tests/unit/test_ent1636_*.py`, `src/frontend/tests/unit/deniedAccessSection.mount.spec.js`, `portalSeatReach1621.mount.spec.js`
 - **Architecture**: `architecture/security.md` §5h; `feature-flows/agent-guardrails.md`
 
