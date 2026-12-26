@@ -1,8 +1,8 @@
 """Is a run's allowed-tools list sent to the agent? (abilityai/trinity-enterprise#1396)
 
 A run can carry an allow list of tools (``allowed_tools``): a schedule, loop,
-reminder or fan-out an owner narrowed, a frozen skill-gate approval, and every
-Slack, Telegram and WhatsApp turn, which gets ``channel_allowed_tools``
+reminder or fan-out an owner narrowed, a frozen skill-gate approval, and a
+visitor's Slack, Telegram or WhatsApp turn, which gets ``channel_allowed_tools``
 (default ``WebSearch,WebFetch``) from the message router. Until #1396 no runtime
 applied it: Claude Code got ``--allowedTools`` under
 ``--dangerously-skip-permissions`` (which only pre-approves), Gemini got
@@ -11,7 +11,8 @@ ignore it. The agent server now applies a list it receives, or refuses a run it
 cannot confine (see ``docker/base-image/agent_server/services/tool_allowlist.py``).
 
 Applying it changes what agents that exist today do. A channel agent whose
-senders run its scripts through Slack stops doing that under the default list,
+senders run its scripts through Slack without signing in, or in a Slack channel,
+stops doing that under the default list,
 and a schedule that was narrowed on a form that never applied it runs with less
 than it has had. How existing agents move over is a product decision that has
 not been made, so it is ONE switch, read here and nowhere else:

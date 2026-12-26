@@ -1944,6 +1944,9 @@ class DatabaseManager:
     def get_agent_name_for_agent_key(self, key_id: str):
         return self._mcp_key_ops.get_agent_name_for_agent_key(key_id)
 
+    def get_mcp_key_scope(self, key_id: str):
+        return self._mcp_key_ops.get_mcp_key_scope(key_id)
+
     def delete_agent_mcp_api_key(self, agent_name: str):
         return self._mcp_key_ops.delete_agent_mcp_api_key(agent_name)
 
@@ -2162,6 +2165,9 @@ class DatabaseManager:
     def get_execution_chat_session_id(self, execution_id: str):
         """#3380 — the /chat thread a turn answers, or None."""
         return self._schedule_ops.get_execution_chat_session_id(execution_id)
+
+    def list_execution_session_ids(self, agent_name: str):
+        return self._schedule_ops.list_execution_session_ids(agent_name)
 
     def resume_session_belongs_to_user(
         self, agent_name: str, claude_session_id: str, user_id: int
@@ -3124,6 +3130,9 @@ class DatabaseManager:
     def get_or_create_email_user(self, email: str):
         return self._email_auth_ops.get_or_create_email_user(email)
 
+    def get_or_make_plain_email_user(self, email: str):
+        return self._email_auth_ops.get_or_make_plain_email_user(email)
+
     # =========================================================================
     # Agent Skills (delegated to db/skills.py) - Skills Management System
     # =========================================================================
@@ -3970,6 +3979,15 @@ class DatabaseManager:
     def delete_slack_pending_verification(self, slack_user_id: str, slack_team_id: str):
         return self._slack_ops.delete_pending_verification(slack_user_id, slack_team_id)
 
+    def get_slack_sign_in(self, team_id: str, slack_user_id: str):
+        return self._slack_ops.get_sign_in(team_id, slack_user_id)
+
+    def set_slack_sign_in(self, team_id: str, slack_user_id: str, verified_email: str):
+        return self._slack_ops.set_sign_in(team_id, slack_user_id, verified_email)
+
+    def delete_slack_sign_in(self, team_id: str, slack_user_id: str):
+        return self._slack_ops.delete_sign_in(team_id, slack_user_id)
+
     def cleanup_expired_slack_pending_verifications(self):
         return self._slack_ops.cleanup_expired_pending_verifications()
 
@@ -4387,7 +4405,7 @@ class DatabaseManager:
                                           raised_by, to_role, resolved_to, proposal,
                                           supersedes_expired, exclude_request_id_prefixes=None,
                                           replaces=None, guard_pending_proposal=False,
-                                          carry_raise_history=False):
+                                          carry_raise_history=False, ended_for=None):
         # trinity-enterprise#611: an agent-raised ask — replay, depth cap and insert
         # in one per-agent serialized step. #3130: the prefixes leave platform
         # rows out of the depth cap. #3247: `replaces` ends one of the agent's
@@ -4402,6 +4420,7 @@ class DatabaseManager:
             # abilityai/trinity-enterprise#1367: an alert replacing the agent's
             # own pending alert carries the first raise's date and a count.
             carry_raise_history=carry_raise_history,
+            ended_for=ended_for,  # abilityai/trinity-enterprise#1632
         )
 
     def prune_operator_queue_terminal_items(self, retention_days, responded_retention_days, limit=5000):
@@ -4475,9 +4494,10 @@ class DatabaseManager:
             expect_address=expect_address, answered_via=answered_via,
         )
 
-    def withdraw_operator_queue_item(self, agent_name, item_id, *, reason):
+    def withdraw_operator_queue_item(self, agent_name, item_id, *, reason, ended_for=None):
         # trinity-enterprise#901: the agent ends its own pending ask, no successor.
-        return self._operator_queue_ops.withdraw_item(agent_name, item_id, reason=reason)
+        return self._operator_queue_ops.withdraw_item(
+            agent_name, item_id, reason=reason, ended_for=ended_for)
 
     def cancel_operator_queue_item(self, item_id, *, disposed_by_email, reason=None,
                                    disposition="cancelled", expect_address=None):
@@ -4505,6 +4525,10 @@ class DatabaseManager:
         # trinity-enterprise#1095: the pending rows a role change moves — an
         # allowlist (the agent's raises, gated-skill approvals), raw address.
         return self._operator_queue_ops.list_pending_role_addressed(agent_name, to_role)
+
+    def list_pending_gate_cards(self, agent_name):
+        # trinity-enterprise#1630: gated-skill approvals put to another role.
+        return self._operator_queue_ops.list_pending_gate_cards(agent_name)
 
     def readdress_operator_queue_item(self, item_id, people, single, *, expect_single,
                                       expect_resolved_raw, context=None, expect_context_raw=None):

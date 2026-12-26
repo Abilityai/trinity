@@ -121,6 +121,8 @@ def test_the_list_keeps_the_skill_shell_switch_and_cannot_be_switched_off():
     settings = _settings(_cmd(CHANNEL_LIST))
     assert settings["disableSkillShellExecution"] is True
     assert settings["disableAllHooks"] is False
+    # abilityai/trinity-enterprise#1916 shares the one --settings: mentions stay off.
+    assert settings["env"] == {"CLAUDE_CODE_DISABLE_FILE_MENTIONS": "1"}
 
 
 def test_the_hook_runs_isolated():
@@ -152,7 +154,8 @@ def test_a_list_of_only_blank_entries_gives_no_tool():
 def test_no_list_leaves_the_command_as_it_was(value):
     cmd = _cmd(value)
     assert "--tools" not in cmd
-    assert _settings(cmd) == {"disableSkillShellExecution": True}
+    assert _settings(cmd) == {"disableSkillShellExecution": True,
+                              "env": {"CLAUDE_CODE_DISABLE_FILE_MENTIONS": "1"}}
 
 
 # --- Codex and Gemini CLI ----------------------------------------------------------
