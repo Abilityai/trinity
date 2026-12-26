@@ -597,7 +597,7 @@
  "agents.py::get_agent_logs_endpoint": {
   "method": "GET",
   "path": "/api/agents/{agent_name}/logs",
-  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), and so is an agent key on an agent its owner does not own (trinity-enterprise#1844); other keys pass",
+  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), and so is an agent key on an agent its owner does not own (trinity-enterprise#1844) or while a turn that is not the owner's runs on its agent (dependencies.conversation_user_id); other keys pass",
   "tier": "owner"
  },
  "agents.py::get_agent_queue_status": {
@@ -822,7 +822,7 @@
  "chat.py::clear_agent_activity": {
   "method": "DELETE",
   "path": "/api/agents/{name}/activity",
-  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), and so is an agent key on an agent its owner does not own (trinity-enterprise#1844); other keys pass",
+  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), and so is an agent key on an agent its owner does not own (trinity-enterprise#1844) or while a turn that is not the owner's runs on its agent (dependencies.conversation_user_id); other keys pass",
   "tier": "owner"
  },
  "chat.py::close_chat_session": {
@@ -839,19 +839,19 @@
  "chat.py::get_agent_activity": {
   "method": "GET",
   "path": "/api/agents/{name}/activity",
-  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), and so is an agent key on an agent its owner does not own (trinity-enterprise#1844); other keys pass",
+  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), and so is an agent key on an agent its owner does not own (trinity-enterprise#1844) or while a turn that is not the owner's runs on its agent (dependencies.conversation_user_id); other keys pass",
   "tier": "owner"
  },
  "chat.py::get_agent_activity_detail": {
   "method": "GET",
   "path": "/api/agents/{name}/activity/{tool_id}",
-  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), and so is an agent key on an agent its owner does not own (trinity-enterprise#1844); other keys pass",
+  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), and so is an agent key on an agent its owner does not own (trinity-enterprise#1844) or while a turn that is not the owner's runs on its agent (dependencies.conversation_user_id); other keys pass",
   "tier": "owner"
  },
  "chat.py::get_agent_chat_history": {
   "method": "GET",
   "path": "/api/agents/{name}/chat/history",
-  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), and so is an agent key on an agent its owner does not own (trinity-enterprise#1844); other keys pass",
+  "reason": "ent#875: the container's shared state, which holds every user's turns; a share holder is refused (assert_not_share_viewer), and so is an agent key on an agent its owner does not own (trinity-enterprise#1844) or while a turn that is not the owner's runs on its agent (dependencies.conversation_user_id); other keys pass",
   "tier": "owner"
  },
  "chat.py::get_agent_chat_session": {
@@ -863,7 +863,7 @@
  "chat.py::get_agent_chat_sessions": {
   "method": "GET",
   "path": "/api/agents/{name}/chat/sessions",
-  "reason": "legacy",
+  "reason": "the caller's own conversations only; an agent's key has its owner's only in the owner's own turn (dependencies.conversation_user_id)",
   "tier": "accessor"
  },
  "chat.py::get_agent_model": {
@@ -886,7 +886,7 @@
  "chat.py::get_persistent_chat_history": {
   "method": "GET",
   "path": "/api/agents/{name}/chat/history/persistent",
-  "reason": "ent#875: already the caller's own rows (user_id filtered before the limit, #629)",
+  "reason": "the caller's own conversations only; an agent's key has its owner's only in the owner's own turn (dependencies.conversation_user_id)",
   "tier": "accessor"
  },
  "chat.py::reset_agent_chat_history": {
@@ -1581,37 +1581,37 @@
  "sessions.py::create_session": {
   "method": "POST",
   "path": "/api/agents/{name}/session",
-  "reason": "legacy",
+  "reason": "the caller's own conversations only; an agent's key has its owner's only in the owner's own turn (dependencies.conversation_user_id)",
   "tier": "accessor"
  },
  "sessions.py::delete_session": {
   "method": "DELETE",
   "path": "/api/agents/{name}/sessions/{session_id}",
-  "reason": "legacy",
+  "reason": "the caller's own conversations only; an agent's key has its owner's only in the owner's own turn (dependencies.conversation_user_id)",
   "tier": "accessor"
  },
  "sessions.py::get_session_with_messages": {
   "method": "GET",
   "path": "/api/agents/{name}/sessions/{session_id}",
-  "reason": "legacy",
+  "reason": "the caller's own conversations only; an agent's key has its owner's only in the owner's own turn (dependencies.conversation_user_id)",
   "tier": "accessor"
  },
  "sessions.py::list_sessions": {
   "method": "GET",
   "path": "/api/agents/{name}/sessions",
-  "reason": "legacy",
+  "reason": "the caller's own conversations only; an agent's key has its owner's only in the owner's own turn (dependencies.conversation_user_id)",
   "tier": "accessor"
  },
  "sessions.py::reset_session_memory": {
   "method": "POST",
   "path": "/api/agents/{name}/sessions/{session_id}/reset",
-  "reason": "legacy",
+  "reason": "the caller's own conversations only; an agent's key has its owner's only in the owner's own turn (dependencies.conversation_user_id)",
   "tier": "accessor"
  },
  "sessions.py::send_session_message": {
   "method": "POST",
   "path": "/api/agents/{name}/sessions/{session_id}/message",
-  "reason": "legacy",
+  "reason": "the caller's own conversations only; an agent's key has its owner's only in the owner's own turn (dependencies.conversation_user_id)",
   "tier": "accessor"
  },
  "sharing.py::block_channel_client_endpoint": {

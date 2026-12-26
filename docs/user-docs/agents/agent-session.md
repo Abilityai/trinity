@@ -107,6 +107,8 @@ The session API is unchanged and remains available; it simply has no dedicated U
 
 On an agent in the experimental pull-mode pilot, a session turn waits on the durable queue for a worker to claim it; a turn no worker claims in time fails as a capacity error and the message route answers `429` (see [Chat API → Pull-mode pilot agents](../api-reference/chat-api.md#pull-mode-pilot-agents)).
 
+With an agent's own key these routes open the owner's conversations only while no turn but the owner's own is running on the agent. While another turn runs, the list is empty, a conversation answers `404`, and creating one is refused with `403` (`no_conversation_in_this_turn`).
+
 All session endpoints return 404 when the `session_tab_enabled` feature flag is off. The Workspace does **not** consult that flag — it has its own chat surface and its own routes (see [Workspace → For Agents](../sharing-and-access/workspace.md#for-agents)); its **Reset** is `POST /api/enterprise/client-portal/agents/{name}/sessions/main/reset`.
 
 ## See Also

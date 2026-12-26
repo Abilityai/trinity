@@ -87,7 +87,7 @@ The Chat tab itself sends each message as an asynchronous `POST /api/agents/{nam
 ### MCP Tools
 
 - `chat_with_agent(agent_name, message)` -- Send a message to an agent. In its default sequential mode it continues a conversation that belongs to who the turn is for: the agent's **own** chat session when the turn serves the agent's owner, and your own conversation with the agent when you are another person calling with your own key or sign-in (on Codex and OpenCode agents such a turn starts fresh each time). A call an agent makes for someone other than the owner, and a call through a connector key, starts a fresh conversation each time. It never picks up a scheduled or other headless run's session — on Claude Code and Gemini agents alike; if a conversation has gone missing, the turn retries once from a fresh start. The agent's own session starts fresh after a model change or a history reset (`DELETE /api/agents/{name}/chat/history`); the reset also ends every person's conversation. A turn that crosses the context limit can pay a one-off auto-compaction, which is recorded as `compact_metadata` (read it with `get_execution_result`) and does not mean the agent is degraded. A turn whose run ends in an error is a failed execution with the real error, never a reply whose text is the error message. See [Chat API → Whose conversation a turn continues](../api-reference/chat-api.md#whose-conversation-a-turn-continues).
-- `get_chat_history(agent_name)` -- Retrieve chat history for an agent.
+- `get_chat_history(agent_name)` -- Retrieve chat history for an agent. With an agent's own key, this and `get_agent_logs` are refused while a turn that is not its owner's is running on the calling agent.
 
 ## See Also
 

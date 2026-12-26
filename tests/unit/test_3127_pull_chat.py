@@ -563,7 +563,12 @@ def test_reset_clears_the_agents_cached_ids(tmp_db, monkeypatch):
 
     ui_only = db.get_or_create_chat_session(AGENT, 2, "u2@example.com")   # never used by /chat
 
-    asyncio.run(rc.reset_agent_chat_history(name=AGENT, current_user=_user()))
+    # A signed-in owner, whom the route's owner gate lets through.
+    owner = SimpleNamespace(**vars(_user()), mcp_scope=None, agent_name=None, connector_agent=None)
+    # The gate's own `db`: a reload of `database` can leave it another object than this file's.
+    gate = rc.assert_not_share_viewer.__globals__
+    monkeypatch.setattr(gate["db"], "can_user_share_agent", lambda who, name: (who, name) == ("u1", AGENT))
+    asyncio.run(rc.reset_agent_chat_history(name=AGENT, current_user=owner))
     assert db.get_chat_session_claude_id(a.id) is None
     assert db.get_chat_session_claude_id(other.id) == UUID2
     # The reset session is closed, so the pilot history starts empty.
