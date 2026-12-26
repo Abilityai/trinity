@@ -3732,11 +3732,14 @@ SHARED_STATE_OWNER_TIER_DETAIL = {
 
 
 def assert_not_share_viewer(current_user: User, agent_name: str) -> None:
-    """403 a SHARE-tier caller on a route that returns the container's shared
-    state; owner, admin and key tiers pass (trinity-enterprise#875). An agent's
-    key that names an agent its owner does not own is share tier
-    (trinity-enterprise#1844)."""
-    if agent_viewer_tier(current_user, agent_name) == VIEWER_SHARE:
+    """403 a SHARE-tier caller on a route that returns or clears the container's
+    shared state; owner, admin and key tiers pass (trinity-enterprise#875). An
+    agent's key that names an agent its owner does not own is share tier
+    (trinity-enterprise#1844), and an agent's key that has nobody's
+    conversations (`conversation_user_id`) has not this mix of everybody's
+    either. Every route on that state asks here."""
+    if (agent_viewer_tier(current_user, agent_name) == VIEWER_SHARE
+            or conversation_user_id(current_user) == NO_ROWS_USER_ID):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=dict(SHARED_STATE_OWNER_TIER_DETAIL),

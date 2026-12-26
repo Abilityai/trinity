@@ -1186,6 +1186,7 @@ export function createChatTools(
         // trinity-enterprise#1844: the calling agent reads this before it calls.
         "An agent's key reads the whole conversation only on its own agent and on an agent of the same owner, other than the system agent, that it may call or that it created. " +
         "On any other agent it gets at most its owner's own conversation, or a refusal; " +
+        "while a turn that is not its owner's runs on the calling agent, it gets a refusal or an empty answer; " +
         "a run the calling agent started there stays readable with get_execution_result, unless the agent's key or name has changed since.",
       parameters: z.object({
         agent_name: z
@@ -1211,7 +1212,7 @@ export function createChatTools(
         "Returns the most recent log lines from the agent's container. " +
         // trinity-enterprise#1844: the calling agent reads this before it calls.
         "An agent's key may read this only on its own agent and on an agent of the same owner, other than the system agent, that it may call or that it created. " +
-        "On any other agent the platform refuses it.",
+        "On any other agent, and while a turn that is not its owner's runs on the calling agent, the platform refuses it.",
       parameters: z.object({
         agent_name: z
           .string()

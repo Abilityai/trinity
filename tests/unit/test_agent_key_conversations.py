@@ -1,4 +1,5 @@
-"""Whose Session conversations and saved chat an agent's key reaches.
+"""Whose Session conversations and saved chat an agent's key reaches, and when it
+reaches the container's shared state, which holds every user's turns.
 
 An agent's key resolves to the agent's owner. It reaches the owner's
 conversations only while no turn but the owner's own runs on its agent; while
@@ -39,7 +40,7 @@ import services.chat_execution_service as _CE  # noqa: E402
 from database import db  # noqa: E402
 from db.write_params import ExecutionResult, TaskExecutionFields  # noqa: E402
 from db_models import McpApiKeyCreate, ScheduleCreate, SessionMessageInsert, UserCreate  # noqa: E402
-from routers import chat, public, sessions  # noqa: E402
+from routers import agents, chat, public, sessions  # noqa: E402
 from services import turn_tier_service as T  # noqa: E402
 from services.execution_envelope import TaskExecutionResult  # noqa: E402
 from utils.read_narrowing import HEADER as NARROWED, ReadNarrowedMiddleware  # noqa: E402
@@ -96,7 +97,7 @@ def rooms(db_backend, monkeypatch):  # noqa: F811
 
     app = FastAPI()
     app.add_middleware(ReadNarrowedMiddleware)
-    for module in (chat, sessions, public):
+    for module in (chat, sessions, public, agents):
         app.include_router(module.router)
     room = {}
     for who in PEOPLE:
@@ -613,3 +614,122 @@ def test_a_result_is_put_into_the_owners_chat_only_in_the_owners_turn(w, tasks, 
 
     asyncio.run(_go())
     assert _words(w.ids[OWNER]) == (["the result"] if injected else [])
+
+
+# ---------------------------------------------------------------------------
+# 5. The container's shared state: every user's turns together
+# ---------------------------------------------------------------------------
+
+EVERYBODYS = "words-of-every-user"
+SHARED_STATE = {
+    "history": ("GET", "chat/history"),
+    "activity": ("GET", "activity"),
+    "activity_detail": ("GET", "activity/t1"),
+    "activity_clear": ("DELETE", "activity"),
+    "logs": ("GET", "logs"),
+    "history_clear": ("DELETE", "chat/history"),
+}
+
+
+class _Container:
+    """A running container and its agent server; `asked` is what reached it."""
+
+    status = "running"
+
+    def __init__(self):
+        self.asked = []
+
+    def logs(self, tail):
+        self.asked.append("logs")
+        return EVERYBODYS.encode()
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_a):
+        return False
+
+    async def get(self, url, **_k):
+        self.asked.append(url)
+        return SimpleNamespace(status_code=200, raise_for_status=lambda: None, json=lambda: [EVERYBODYS])
+
+    delete = get
+
+
+@pytest.fixture
+def container(rooms, monkeypatch):
+    """An ordinary agent: `/chat/history` answers from the container."""
+    box = _Container()
+    monkeypatch.setattr(chat, "is_pull_pilot_agent", lambda name: False)
+    monkeypatch.setattr(chat, "agent_httpx_client", lambda name: box)
+    for module in (chat, agents):
+        monkeypatch.setattr(module, "get_agent_container", lambda name: box)
+    return box
+
+
+def _ask(r, route, headers):
+    method, path = SHARED_STATE[route]
+    return r.client.request(method, f"/api/agents/{r.agent}/{path}", headers=headers)
+
+
+@pytest.mark.parametrize("route", SHARED_STATE)
+@pytest.mark.parametrize("role", ("creator", "admin"))
+def test_in_another_turn_the_key_does_not_reach_the_shared_state(rooms, container, route, role):
+    r, wrong, refused_here = rooms, {}, set()
+    _hrun("UPDATE users SET role = :r WHERE id = :i", r=role, i=r.ids["owner"])
+    db.set_chat_session_claude_id(r.room["owner"].saved, CONVERSATION)
+    for turn, headers in _each_turn(r, OTHERS):
+        answer = _ask(r, route, headers)
+        if answer.status_code != 403 or EVERYBODYS in answer.text:
+            wrong[turn] = answer.status_code
+        elif answer.json()["detail"] == dependencies.SHARED_STATE_OWNER_TIER_DETAIL:
+            refused_here.add(turn.split("/")[0])  # the others: the route refuses the whole turn before the handler
+    assert wrong == {}
+    assert {"member", "delegated"} <= refused_here
+    assert container.asked == []
+    assert db.get_chat_session_claude_id(r.room["owner"].saved) == CONVERSATION
+
+
+@pytest.mark.parametrize("route", SHARED_STATE)
+def test_in_the_owners_turn_the_key_reaches_the_shared_state(rooms, container, route):
+    for turn, headers in _each_turn(rooms, OWNERS):
+        container.asked.clear()
+        answer = _ask(rooms, route, headers)
+        assert answer.status_code == 200 and EVERYBODYS in answer.text, (turn, answer.text)
+        assert container.asked and NARROWED not in answer.headers, turn
+
+
+@pytest.mark.parametrize("route", SHARED_STATE)
+@pytest.mark.parametrize("who, status", (("owner", 200), ("admin", 200), ("shared", 403)))
+def test_a_persons_answer_does_not_depend_on_the_running_turns(rooms, container, route, who, status):
+    headers = {"Authorization": f"Bearer {dependencies.create_access_token({'sub': rooms.mail[who]})}"}
+    if (who, route) == ("shared", "history_clear"):
+        status = 404  # the owner gate, as before
+    assert _ask(rooms, route, headers).status_code == status
+    for _turn, _key in _each_turn(rooms, {"member": OTHERS["member"]}):
+        answer = _ask(rooms, route, headers)
+        assert answer.status_code == status and NARROWED not in answer.headers
+
+
+@pytest.mark.parametrize("route", SHARED_STATE)
+def test_a_ledger_that_cannot_be_read_does_not_open_the_shared_state(rooms, container, monkeypatch, route):
+    def _broken(*_a, **_k):
+        raise RuntimeError("no database")
+
+    monkeypatch.setattr(db, "get_running_turn_attribution", _broken, raising=False)
+    assert _ask(rooms, route, {"Authorization": f"Bearer {rooms.key}"}).status_code == 403
+    assert container.asked == []
+
+
+@pytest.mark.parametrize("route", SHARED_STATE)
+def test_in_another_turn_the_key_does_not_reach_another_agents_shared_state(rooms, container, route):
+    """An agent of the same owner that the key's agent may call: the turn
+    decides, not the agent the route names."""
+    r = rooms
+    db.add_agent_permission(r.agent, r.caller, r.mail["owner"])
+    method, path = SHARED_STATE[route]
+    for turns, reached in (({"member": OTHERS["member"]}, False), ({"owner": OWNERS["owner"]}, route != "history_clear")):
+        for turn, headers in _each_turn(r, turns):
+            container.asked.clear()
+            answer = r.client.request(method, f"/api/agents/{r.caller}/{path}", headers=headers)
+            assert (answer.status_code == 200, bool(container.asked)) == (reached, reached), (turn, answer.status_code)

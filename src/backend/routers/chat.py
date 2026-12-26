@@ -703,6 +703,8 @@ async def reset_agent_chat_history(
     trinity-enterprise#1837: those ids are every person's own `/chat`
     conversation on a push agent too, so the clear ends them as well.
     """
+    # The conversation it clears holds every user's turns together.
+    assert_not_share_viewer(current_user, name)
     container = get_agent_container(name)
     if not container:
         raise HTTPException(status_code=404, detail="Agent not found")
