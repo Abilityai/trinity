@@ -3842,11 +3842,8 @@ class DatabaseManager:
     def get_health_summary(self, agent_names: list = None):
         return self._monitoring_ops.get_health_summary(agent_names)
 
-    def calculate_uptime_percent(self, agent_name: str, hours: int = 24):
-        return self._monitoring_ops.calculate_uptime_percent(agent_name, hours)
-
-    def calculate_avg_latency(self, agent_name: str, hours: int = 24):
-        return self._monitoring_ops.calculate_avg_latency(agent_name, hours)
+    def get_health_window_figures(self, agent_name: str, hours: int = 24):
+        return self._monitoring_ops.get_health_window_figures(agent_name, hours)
 
     def cleanup_old_health_records(self, days: int = 7, chunk_size: int = 1000):
         return self._monitoring_ops.cleanup_old_records(days, chunk_size)

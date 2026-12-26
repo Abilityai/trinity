@@ -336,58 +336,42 @@ class MonitoringOperations:
 
         return summary
 
-    def calculate_uptime_percent(
-        self,
-        agent_name: str,
-        hours: int = 24
-    ) -> Optional[float]:
-        """Calculate uptime percentage for an agent over the specified period.
+    def get_health_window_figures(self, agent_name: str, hours: int = 24) -> Dict[str, Any]:
+        """Uptime and average latency over the last `hours`, and how many checks each is from.
 
-        #4686: one aggregate over EVERY aggregate check in the window. It read
-        the newest 1000 rows before, about 8 hours at the default cadence, so a
-        "24h" figure could miss most of the day. `None` when nothing was
-        measured; a measured 0.0 stays 0.0 (#4685).
+        #4686: over EVERY check in the window, not the newest 1000 rows (about
+        8 hours at the default cadence). #4893: one statement with one cutoff,
+        so a count is exactly the rows its figure was computed from.
+
+        `uptime_percent` is the healthy or degraded share of the `checks`
+        aggregate rows; `avg_latency_ms` is the mean over the `latency_samples`
+        network rows that carry a latency (a failed check carries none). A
+        figure is `None` when nothing was measured; a measured 0 stays 0 (#4685).
         """
         t = agent_health_checks.c
+        is_aggregate = t.check_type == "aggregate"
+        latency = case((t.check_type == "network", t.latency_ms))
         stmt = select(
-            func.count().label("checks"),
-            func.sum(case((t.status.in_(["healthy", "degraded"]), 1), else_=0)).label("up"),
+            func.count(case((is_aggregate, 1))).label("checks"),
+            func.count(case((and_(is_aggregate, t.status.in_(["healthy", "degraded"])), 1))).label("up"),
+            func.count(latency).label("latency_samples"),
+            func.avg(latency).label("avg_latency_ms"),
         ).where(
             and_(
                 t.agent_name == agent_name,
-                t.check_type == "aggregate",
+                t.check_type.in_(["aggregate", "network"]),
                 t.checked_at >= iso_cutoff(hours),
             )
         )
         with get_engine().connect() as conn:
-            row = conn.execute(stmt).mappings().first()
-        checks = int(row["checks"] or 0) if row else 0
-        if not checks:
-            return None
-        return (int(row["up"] or 0) / checks) * 100
-
-    def calculate_avg_latency(
-        self,
-        agent_name: str,
-        hours: int = 24
-    ) -> Optional[float]:
-        """Calculate average latency for an agent over the specified period.
-
-        #4686: AVG over EVERY network check in the window (NULL latencies, from
-        failed checks, are ignored), not the newest 1000 rows. `None` when no
-        check carried a latency; a measured 0 stays 0 (#4685).
-        """
-        t = agent_health_checks.c
-        stmt = select(func.avg(t.latency_ms)).where(
-            and_(
-                t.agent_name == agent_name,
-                t.check_type == "network",
-                t.checked_at >= iso_cutoff(hours),
-            )
-        )
-        with get_engine().connect() as conn:
-            avg = conn.execute(stmt).scalar()
-        return float(avg) if avg is not None else None
+            row = conn.execute(stmt).mappings().one()
+        checks, avg = int(row["checks"]), row["avg_latency_ms"]
+        return {
+            "uptime_percent": int(row["up"]) / checks * 100 if checks else None,
+            "checks": checks,
+            "avg_latency_ms": float(avg) if avg is not None else None,
+            "latency_samples": int(row["latency_samples"]),
+        }
 
     def count_health_check_candidates(self, days: int, limit: int) -> int:
         """#1644: how many rows `cleanup_old_records(days)` would DELETE.

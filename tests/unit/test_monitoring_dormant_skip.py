@@ -186,8 +186,8 @@ class TestPerformHealthCheckDormantSkip:
         )
         # Stub history calls so we don't error on missing data.
         fake_db.get_agent_health_history = MagicMock(return_value=[])
-        fake_db.calculate_uptime_percent = MagicMock(return_value=99.0)
-        fake_db.calculate_avg_latency = MagicMock(return_value=10.0)
+        fake_db.get_health_window_figures = MagicMock(return_value={
+            "uptime_percent": 99.0, "checks": 100, "avg_latency_ms": 10.0, "latency_samples": 99})
 
         # Provide the alert service stub.
         fake_alerts = types.ModuleType("services.monitoring_alerts")

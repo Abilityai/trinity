@@ -19,6 +19,7 @@ import LoadFailed from '../LoadFailed.vue'
 import ScanlineReveal from '../ScanlineReveal.vue'
 import { formatSyncSummary, syncChip, syncPillClass, syncTextClass } from '@/utils/syncSummary'
 import { healthBlocks } from '@/utils/overviewShape'
+import { formatCompactAge, formatLocalDateTime, getTimestampMs } from '@/utils/timestamps'
 
 const props = defineProps({
   /** 'loading' | 'failed' | 'empty' | 'ready' for the health detail read. */
@@ -49,6 +50,19 @@ const verdict = computed(() => {
   return { label: 'Unknown', variant: 'neutral' }
 })
 
+// #4893: while monitoring is off a reading keeps its status instead of
+// expiring, so the verdict alone could call a days-old check "Healthy". Say how
+// old it is and that nothing refreshes it. Only on an explicit `false`: an
+// older backend that does not send the field says nothing extra.
+const keptWhileOff = computed(() => {
+  if (props.health?.monitoring_enabled !== false || !props.health?.last_check_at) return null
+  const at = getTimestampMs(props.health.last_check_at)
+  if (!Number.isFinite(at)) return null
+  const age = formatCompactAge(props.now - at)
+  // Under a second old the compact age is "now", which reads "now ago".
+  return { when: age === 'now' ? 'just now' : `${age} ago`, title: formatLocalDateTime(props.health.last_check_at) }
+})
+
 const uptime = computed(() => {
   const v = props.health?.uptime_percent_24h
   return v == null ? '—' : `${Math.round(v * 10) / 10}%`
@@ -60,7 +74,28 @@ const latency = computed(() => {
 // Nothing at all is known about reachability: only then does the card say
 // monitoring is not recording. A current reading with no history yet is not
 // "no health checks".
+// #4893: with monitoring off, the 24h figures come from whatever checks fall in
+// the window, often a single manual one, so the labels say how many. The health
+// read carries the counts, taken over the same rows as the figures. Without
+// them (an older backend) or without a figure, the labels keep today's wording.
+const windowCounts = computed(() => {
+  const h = props.health
+  if (h?.monitoring_enabled !== false || !h.checks_24h || uptime.value === '—') return null
+  return { checks: h.checks_24h, timed: h.latency_samples_24h }
+})
+const uptimeLabel = computed(() => {
+  const w = windowCounts.value
+  return w ? `reachable · ${w.checks} check${w.checks === 1 ? '' : 's'} in the last 24h` : 'reachable, last 24h'
+})
+const latencyLabel = computed(() => {
+  const w = windowCounts.value
+  if (!w?.timed || latency.value === '—') return 'avg latency, 24h'
+  return w.timed >= w.checks ? 'avg latency over those checks' : `avg latency over ${w.timed} of those checks`
+})
 const unmeasured = computed(() => props.health?.uptime_percent_24h == null && props.health?.avg_latency_24h_ms == null)
+// The "no health checks recorded" paragraph below names the switch already;
+// the age line does not repeat it then.
+const offNoteShown = computed(() => !props.historyFailed && props.historyLoaded && !strip.value && unmeasured.value)
 const restarts = computed(() => {
   const v = props.health?.docker?.restart_count
   return v == null ? '—' : String(v)
@@ -89,6 +124,22 @@ const BLOCK = {
         <BaseBadge v-if="health?.docker?.oom_killed" variant="danger" size="sm">Out of memory</BaseBadge>
       </div>
     </div>
+    <p
+      v-if="state === 'ready' && keptWhileOff"
+      class="mt-1 text-[12.5px] text-gray-500 dark:text-gray-400"
+      data-testid="overview-health-age"
+    >
+      <span :title="keptWhileOff.title">Last checked {{ keptWhileOff.when }}.</span>
+      Monitoring is off, so this reading is not refreshed.
+      <template v-if="!offNoteShown">
+        <router-link
+          v-if="isAdmin"
+          :to="{ path: '/operations', query: { tab: 'health' } }"
+          class="font-medium text-action-primary-600 hover:underline dark:text-action-primary-400"
+        >Turn monitoring on in Operations</router-link>
+        <template v-else>An admin can turn monitoring on in Operations.</template>
+      </template>
+    </p>
 
     <LoadFailed
       v-if="state === 'failed'"
@@ -106,7 +157,7 @@ const BLOCK = {
           :class="uptime === '—' ? 'text-gray-500 dark:text-gray-400' : 'text-gray-900 dark:text-gray-100'"
           data-testid="overview-health-uptime"
         >{{ uptime }}</span>
-        <span class="text-[12.5px] text-gray-500 dark:text-gray-400">reachable, last 24h</span>
+        <span class="text-[12.5px] text-gray-500 dark:text-gray-400">{{ uptimeLabel }}</span>
       </p>
 
       <ScanlineReveal class="mt-3 block h-[28px]" :loading="!historyLoaded && !historyFailed" :reveal="!!strip">
@@ -151,7 +202,7 @@ const BLOCK = {
       <div class="mt-4 grid grid-cols-2 gap-3">
         <p>
           <span class="block text-sm font-medium tabular-nums text-gray-900 dark:text-gray-100" data-testid="overview-health-latency">{{ latency }}</span>
-          <span class="block text-[11px] text-gray-500 dark:text-gray-400">avg latency, 24h</span>
+          <span class="block text-[11px] text-gray-500 dark:text-gray-400">{{ latencyLabel }}</span>
         </p>
         <p>
           <span class="block text-sm font-medium tabular-nums text-gray-900 dark:text-gray-100">{{ restarts }}</span>
