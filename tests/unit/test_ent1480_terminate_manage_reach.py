@@ -65,6 +65,9 @@ def test_an_edge_alone_does_not_let_an_agent_key_end_a_siblings_run(ended):
     with pytest.raises(HTTPException) as exc:
         run(chat.terminate_agent_execution("e1", None, PEER, agent_key()))
     assert (exc.value.status_code, exc.value.detail) == (404, "Execution not found in agent")
+    # #5129: the same 404, marked as a refusal so cancel_execution answers not_found
+    # instead of reading back the run the caller may see but not end.
+    assert exc.value.headers == {"X-Trinity-Error-Code": "not_yours"}
     assert ended == [], "the run must never be reached"
 
 
