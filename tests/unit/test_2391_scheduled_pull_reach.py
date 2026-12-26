@@ -190,6 +190,15 @@ def no_pilots(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def _allowed_tools_applied(monkeypatch):
+    """trinity-enterprise#1396: an allow list reaches the agent only while the
+    instance applies it (`allowed_tools_policy`). These tests are about how the
+    list travels, so it is on here; the default (off) is pinned in
+    test_ent1396_allowed_tools_enforced.py and below."""
+    monkeypatch.setattr("services.allowed_tools_policy.enforcement_on", lambda: True)
+
+
 class TestFlagOffIsUnchanged:
     @pytest.mark.parametrize(
         "trigger", ["schedule", "webhook", "reminder", "loop", "fan_out", "retry"]
