@@ -32,6 +32,23 @@ describe('computeInlineCount', () => {
     expect(computeInlineCount({ containerWidth: 450, itemWidths: [100, 100, 100, 100, 100], moreWidth: MORE })).toBe(3)
   })
 
+  it('#5090: keepOne=false drops the floor, so the trigger is never pushed past the edge', () => {
+    // 100 fits in 120 on its own, but 100 + gap + the 90px trigger does not:
+    // with the floor the drawn row is 198px in a 120px box and wraps.
+    expect(computeInlineCount({ containerWidth: 120, itemWidths: [100, 100, 100], moreWidth: MORE, gap: 8, keepOne: false })).toBe(0)
+    // Where an item and the trigger do fit, the answer is the same as with the floor.
+    expect(computeInlineCount({ containerWidth: 200, itemWidths: [100, 100, 100], moreWidth: MORE, gap: 8, keepOne: false })).toBe(1)
+  })
+
+  it('#5090: keepOne=false with no width left overflows everything instead of drawing it all', () => {
+    // A caller whose pinned controls already used the whole row passes zero or
+    // less. With the floor off, "not measured yet" is the caller's to decide.
+    expect(computeInlineCount({ containerWidth: 0, itemWidths: [100, 100], moreWidth: MORE, keepOne: false })).toBe(0)
+    expect(computeInlineCount({ containerWidth: -15.5, itemWidths: [100, 100], moreWidth: MORE, keepOne: false })).toBe(0)
+    // The default keeps the first-paint answer every existing strip relies on.
+    expect(computeInlineCount({ containerWidth: 0, itemWidths: [100, 100], moreWidth: MORE })).toBe(2)
+  })
+
   it('keeps one item inline whenever the first one fits at all', () => {
     // Container narrower than item + trigger: the packing loop yields 0, and the
     // floor puts the first item back. A nav row that renders only "5 more" is
