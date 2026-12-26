@@ -5,7 +5,9 @@ name: opencode-real-binary
 # `opencode` on PATH. Here the job installs the version the base image pins
 # (ARG OPENCODE_VERSION in docker/base-image/Dockerfile) the way the Dockerfile
 # does, and fails when any of those tests is skipped, so a missing binary can
-# never pass as green.
+# never pass as green. The container-start check's turn runs here too, on an
+# agent with its own provider and on one on a managed model source, with the
+# image's provider seed in place as in an agent container.
 
 on:
   pull_request:
@@ -14,6 +16,8 @@ on:
       - 'docker/base-image/**'
       - 'tests/unit/test_lilu257_opencode_runtime.py'
       - 'tests/unit/test_ent1387_opencode_real_binary.py'
+      - 'tests/unit/test_ent1387_opencode_start_check.py'
+      - 'tests/unit/test_ent1389_opencode_plugins.py'
       - 'tests/unit/test_ent1382_opencode_guard_liveness.py'
       - 'tests/unit/test_ent1382_opencode_unhooked_paths.py'
       - 'tests/unit/_ent1382_bridge_harness.py'
@@ -24,6 +28,8 @@ on:
       - 'docker/base-image/**'
       - 'tests/unit/test_lilu257_opencode_runtime.py'
       - 'tests/unit/test_ent1387_opencode_real_binary.py'
+      - 'tests/unit/test_ent1387_opencode_start_check.py'
+      - 'tests/unit/test_ent1389_opencode_plugins.py'
       - 'tests/unit/test_ent1382_opencode_guard_liveness.py'
       - 'tests/unit/test_ent1382_opencode_unhooked_paths.py'
       - 'tests/unit/_ent1382_bridge_harness.py'
@@ -42,18 +48,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
           cache: pip
           cache-dependency-path: tests/requirements-test.txt
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
 
@@ -118,6 +124,8 @@ jobs:
           OPENCODE_SEED_NODE_MODULES: /opt/trinity/opencode/node_modules
         run: |
           python -m pytest tests/unit/test_lilu257_opencode_runtime.py tests/unit/test_ent1387_opencode_real_binary.py \
+            tests/unit/test_ent1387_opencode_start_check.py::test_ent1387_opencode_start_check_real_binary \
+            tests/unit/test_ent1389_opencode_plugins.py \
             tests/unit/test_ent1382_opencode_guard_liveness.py tests/unit/test_ent1382_opencode_unhooked_paths.py \
             -k "real_binary or ent1387" \
             -rs --timeout=300 --junitxml=junit-opencode.xml

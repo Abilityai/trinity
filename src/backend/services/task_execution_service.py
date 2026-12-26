@@ -59,6 +59,7 @@ from services import model_source_provider  # ent#1597
 from services.model_catalog import InvalidModelError  # ent#1597
 from services import script_playbook_service  # #1512
 from services import allowed_tools_policy  # ent#1396
+from services import file_mentions
 from services.skill_gate_errors import SkillApprovalRequired, SkillGateError
 from services.platform_audit_service import AuditEventType, platform_audit_service
 # #2048: stdlib-only leaf by construction, so this cannot cycle back through the
@@ -376,7 +377,10 @@ _AUTONOMOUS_TRIGGERS = frozenset(
      "skill_gate", "caller_wake", "project_steward",
      # trinity-enterprise#1550: a step of a declared run; the runner reads
      # its end from the execution row, nobody reads its reply.
-     "run_step"}
+     "run_step",
+     # abilityai/trinity-enterprise#1766: a library skill run on the shared
+     # runner for a calling agent, the `agent` shape: an agent reads the reply.
+     "skill_run"}
 )
 
 
@@ -567,8 +571,14 @@ async def agent_post_with_retry(
     renewed) so the park never spends the run's own budget; a cancel that
     landed during the park raises ``BackendAgentCallCancelled`` at grant
     instead of dispatching.
+
+    The message is held to the file-mention rule here (``services/file_mentions.py``,
+    abilityai/trinity-enterprise#1916), once for all connect attempts and on a
+    copy: a caller that sends ``payload`` again starts from the original text.
     """
     agent_url = f"http://agent-{agent_name}:8000{endpoint}"
+    payload = await asyncio.to_thread(
+        file_mentions.payload_for_agent, db, agent_name, execution_id, payload)
 
     async def _on_dispatch_granted(parked_seconds: float) -> None:
         if not execution_id:
@@ -1926,6 +1936,13 @@ class TaskExecutionService:
         # always receives a concrete model string. Avoids the stale "sonnet"
         # hardcode in base-image.
         try:
+            # abilityai/trinity-enterprise#1893: an agent on the source whose
+            # running container lost it is refused before any agent call. One
+            # container read per turn (none when the route already read it),
+            # off the event loop.
+            if model_source_provider.is_managed(agent_name):
+                await model_source_provider.check_turn(
+                    agent_name, _resolve_agent_runtime(agent_name), dispatching=True)
             model, _stamp_default = (
                 (_default_model_for(agent_name), True) if model is None
                 else (_model_for_turn(agent_name, model), False)
@@ -1935,7 +1952,10 @@ class TaskExecutionService:
             # stored pin or the stored default of this run (a schedule, loop or
             # reminder). The run ends failed in the provider's words, before any
             # agent call — never raised out of the dispatch, never another model.
-            error_msg = model_source_provider.refusal_row_text(agent_name, str(e))
+            # abilityai/trinity-enterprise#1893: a refusal that carries its own
+            # row text keeps it (the provider has no words for its code).
+            error_msg = getattr(e, "row_text", None) or model_source_provider.refusal_row_text(
+                agent_name, str(e))
             # #1804: the shared terminal writer — CAS, close the paired
             # activity (a producer's pre-created row may carry one), emit the
             # terminal event and the channel report on a win.

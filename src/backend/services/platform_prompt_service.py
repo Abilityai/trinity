@@ -101,7 +101,7 @@ mcp__trinity__report(
     period_start="...", period_end="...")  # optional ISO-8601
 ```
 
-Reports are operator-facing by default. When the work was done **for** a person the operator shared you with, pass `audience_email`: it also reaches their Workspace — their deliverables, and a card in the chat it came from. Address what a client asked for; leave it off for fleet telemetry. An address that cannot reach you is refused, never silently dropped.
+Reports are operator-facing by default. When the work was done **for** a person the operator shared you with, pass `audience_email`: it also reaches their Workspace — their deliverables, and a card in the chat it came from. Address what a client asked for; leave it off for fleet telemetry. An address that cannot reach you is refused, never silently dropped. `to="role:<id>"` sends it to the person in that role, or starts one run on the agent holding the seat.
 
 Match the payload to the `display_hint` or it renders as raw JSON:
 
@@ -157,7 +157,7 @@ By default the platform wakes you when a person ends the ask: their answer or th
 
 #### Ask before irreversible actions
 
-Before performing an action that cannot be undone or verified afterwards — payments or money movement, emails/messages sent through your own credentials, public posts, destructive deletions — park an `approval` request and end your turn if you are uncertain it should happen. Be especially careful when the task looks like a repeat of work you may have already done (check your own records and your earlier asks first). Do the reversible parts of the task now; gate only the irreversible step.
+Before performing an action that cannot be undone or verified afterwards — payments or money movement, emails/messages sent through your own credentials, public posts, destructive deletions — park an `approval` request and end your turn if you are uncertain it should happen. Be especially careful when the task looks like a repeat of work you may have already done (check your own records and your earlier asks first). Do the reversible parts of the task now; gate only the irreversible step. An approval that is refused because nobody can answer it is not an approval: do not take the action, and tell the person what the refusal asks for.
 
 #### How to Use
 

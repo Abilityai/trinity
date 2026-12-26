@@ -56,6 +56,12 @@ class TaskExecutionErrorCode(str, Enum):
     # A managed model source refused the call (trinity-enterprise#1597): never a
     # subscription or key fault, never counted by the AUTH breaker, never walked.
     MODEL_SOURCE_REFUSED = "model_source_refused"
+    # A chat turn outside the agent's own conversation was not sent
+    # (trinity-enterprise#1849): the agent's image cannot keep it apart (409;
+    # the owner rebuilds and restarts), or that could not be checked (502;
+    # retrying works). Only a sync /chat answers them.
+    AGENT_IMAGE_OUTDATED = "agent_image_outdated"
+    ISOLATION_CHECK_FAILED = "isolation_check_failed"
 
 
 @dataclass

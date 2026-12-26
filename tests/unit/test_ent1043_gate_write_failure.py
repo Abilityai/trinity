@@ -192,7 +192,7 @@ def _set_gate(name, skill, **changes):
 def _refuse_after_validation(monkeypatch):
     """F1: the service refuses after the plan validated (the agent was renamed
     or deleted between plan and write)."""
-    async def refusing(agent_name, skill_name, *, changes, ctx):
+    async def refusing(agent_name, skill_name, *, changes, ctx, **_kw):
         raise SkillGateMapRefused(404, "agent_not_found", "Agent not found")
     monkeypatch.setattr(skill_gate_map_service, "set_gate", refusing)
     return "agent_not_found"

@@ -139,7 +139,11 @@ def test_the_controls_map_names_every_control_with_enum_values_only(opencode):
     assert controls["allowed_tools"] == "config"  # trinity-enterprise#1396
     assert controls["max_turns_chat"] == "not_enforced"
     # `shell_line_commands`: a count, test_ent1382_opencode_shell_line_warning.py.
-    assert set(_body()) == DEV_KEYS | {"read_only_enforcement", "guardrail_controls", "shell_line_commands"}
+    # `runtime_start_check`: OpenCode's container-start check
+    # (trinity-enterprise#1387, test_ent1387_opencode_start_check.py).
+    assert set(_body()) == DEV_KEYS | {
+        "read_only_enforcement", "guardrail_controls", "shell_line_commands", "runtime_start_check",
+    }
     assert _body()["read_only_enforcement"] == "config"
 
 
