@@ -3345,7 +3345,8 @@ def assert_own_agent(
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
 
-def assert_agent_owner(current_user: User, agent_name: str, *, detail: str = "Not authorized") -> None:
+def assert_agent_owner(current_user: User, agent_name: str, *, detail: str = "Not authorized",
+                       asks_the_list: bool = False) -> None:
     """Imperative agent owner gate — 403 unless the caller owns ``agent_name``
     (``db.can_user_share_agent``; owner-or-admin).
 
@@ -3353,6 +3354,7 @@ def assert_agent_owner(current_user: User, agent_name: str, *, detail: str = "No
     ``is_system`` guard that ``can_user_delete_agent`` (``db/agents.py``) does —
     a delete path must keep using the delete predicate, never this helper. Runs
     the connector owner-op fence first (connectors can never own).
+    ``asks_the_list``: see ``restricted_agent_turn``.
     """
     _enforce_connector_scope(current_user, agent_name, owner_op=True)
     if not (db.can_user_share_agent(current_user.username, agent_name)
@@ -3360,7 +3362,7 @@ def assert_agent_owner(current_user: User, agent_name: str, *, detail: str = "No
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
     # ent#926: an agent's key resolves to its owner, so an owner check inside a
     # handler (a force-reset pull) would pass it in a shared person's turn.
-    if restricted_agent_turn(current_user):
+    if restricted_agent_turn(current_user, asks_the_list=asks_the_list):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail=_turn_refusal_detail(current_user, "owner_tier"))
 
@@ -3588,15 +3590,24 @@ OWNER_TIER_TURN_REFUSED_RUNNING_TURN = (
     _SHARE_TURN_RUNNING + "do what only the agent's owner may do. Try again after that "
     "turn ends."
 )
+# trinity-enterprise#1636: only the owner's list is why. True whichever turn asks.
+OWNER_TIER_TURN_REFUSED_LIST = (
+    "This agent's owner keeps some of its files or tools for themselves, and a turn that "
+    "is not the owner's is running on it. Until that turn ends, no run on the agent can do "
+    "what only the agent's owner may do. Ask the agent's owner to do it."
+)
 
 
-def _restricts(standing_work: bool):
+def _restricts(standing_work: bool, asks_the_list: bool = False):
     from services import turn_tier_service
-    return (turn_tier_service.may_not_leave_standing_work if standing_work
-            else turn_tier_service.restricts_owner_tier)
+    if standing_work:
+        return turn_tier_service.may_not_leave_standing_work
+    return (turn_tier_service.restricts_owner_tier if asks_the_list
+            else turn_tier_service.may_not_act_as_owner)
 
 
-def restricted_agent_turn(principal, *, standing_work: bool = False) -> bool:
+def restricted_agent_turn(principal, *, standing_work: bool = False,
+                          asks_the_list: bool = False) -> bool:
     """Whether `principal` is an agent key acting in a turn the platform rates
     below the owner (the shell's line: a shared person always, a visitor when
     the owner turned `visitor_shell` off, an unknown or foreign turn always),
@@ -3607,6 +3618,11 @@ def restricted_agent_turn(principal, *, standing_work: bool = False) -> bool:
     the switch says (abilityai/trinity-enterprise#1624), and a seated person's
     (`turn_tier_service.may_not_leave_standing_work`, which adds every turn held
     to the owner's list of files and tools, trinity-enterprise#1636).
+
+    While the owner keeps such a list, every turn held to it is restricted here
+    too (`turn_tier_service.may_not_act_as_owner`): a member's, a delegated one,
+    and a visitor's with the shell. Not with `asks_the_list`, for the door that
+    asks the list about the very file it hands out (`share_file`).
 
     The turn header can only narrow: a call that omits it (a shell `curl` with
     the agent's key) or names an owner turn is still restricted while any
@@ -3619,11 +3635,11 @@ def restricted_agent_turn(principal, *, standing_work: bool = False) -> bool:
         return False
     from services import turn_tier_service
     acting = turn_tier_service.acting_turn(db, principal)
-    if acting is not None and _restricts(standing_work)(db, agent, acting[0], acting[1]):
+    if acting is not None and _restricts(standing_work, asks_the_list)(db, agent, acting[0], acting[1]):
         return True
     if standing_work:
         return turn_tier_service.running_turn_restricts_standing_work(db, agent)
-    return turn_tier_service.running_turn_restricts(db, agent)
+    return turn_tier_service.running_turn_restricts(db, agent, asks_the_list=asks_the_list)
 
 
 def _refused_by_another_turn(principal, *, standing_work: bool = False) -> bool:
@@ -3656,6 +3672,8 @@ def _turn_refusal_detail(principal, refused: str):
         if _refused_by_another_turn(principal, standing_work=True):
             return {"code": STANDING_WORK_TURN_RUNNING_CODE, "message": STANDING_WORK_REFUSED_RUNNING_TURN}
         return {"code": STANDING_WORK_REFUSED_CODE, "message": STANDING_WORK_REFUSED}
+    if not restricted_agent_turn(principal, asks_the_list=True):
+        return OWNER_TIER_TURN_REFUSED_LIST
     another = _refused_by_another_turn(principal)
     return OWNER_TIER_TURN_REFUSED_RUNNING_TURN if another else OWNER_TIER_TURN_REFUSED
 
@@ -3678,7 +3696,8 @@ def _enforce_standing_work_fence(request, principal: User) -> None:
         if person is not None:
             principal._seat_turn_person = person
             return
-    if not restricted_agent_turn(principal, standing_work=refused == "standing_work"):
+    if not restricted_agent_turn(principal, standing_work=refused == "standing_work",
+                                 asks_the_list=route_tier_service.asks_the_list(method, request)):
         return
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                         detail=_turn_refusal_detail(principal, refused))

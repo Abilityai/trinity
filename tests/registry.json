@@ -11951,6 +11951,17 @@
       "description": "The three copies of the rules are byte-identical."
     },
     {
+      "file": "unit/test_ent1636_owner_routes.py",
+      "feature": "abilityai/trinity-enterprise#1636",
+      "added": "2026-12-26",
+      "categories": [
+        "backend",
+        "unit",
+        "security"
+      ],
+      "description": "A turn held to the owner's list is refused every route only the owner may use."
+    },
+    {
       "file": "unit/test_ent1636_turn_answer.py",
       "feature": "abilityai/trinity-enterprise#1636",
       "added": "2026-12-25",

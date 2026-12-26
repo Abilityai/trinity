@@ -1927,8 +1927,20 @@ def may_not_leave_standing_work(db, agent_name: str, tier: str, kind: Optional[s
 
 def held_to_a_list(db, agent_name: str, tier: str, kind: Optional[str]) -> bool:
     """Does `agent_name`'s owner keep files or tools from a turn of this rating
-    (trinity-enterprise#1636)?"""
+    (trinity-enterprise#1636)? The one rule behind everything the platform holds
+    such a turn to beside its files and tools: standing work and the owner's
+    routes."""
     return deny_list_binds(tier, kind) and _denied_list(db, agent_name).active
+
+
+def may_not_act_as_owner(db, agent_name: str, tier: str, kind: Optional[str]) -> bool:
+    """`restricts_owner_tier`, and while the owner keeps files or tools for
+    themselves every turn held to that (trinity-enterprise#1636): the owner's
+    routes hand out and overwrite the agent's files and settings without asking
+    the list. `restricts_owner_tier` itself stays as it is: gated skills and
+    approvers' runs read it."""
+    return (restricts_owner_tier(db, agent_name, tier, kind)
+            or held_to_a_list(db, agent_name, tier, kind))
 
 
 def _running_turn_restricts(db, agent_name: str, restricts, since: Optional[str] = None) -> bool:
@@ -1943,14 +1955,17 @@ def _running_turn_restricts(db, agent_name: str, restricts, since: Optional[str]
     return False
 
 
-def running_turn_restricts(db, agent_name: str) -> bool:
-    """Is any RUNNING turn on `agent_name` one that `restricts_owner_tier`?
+def running_turn_restricts(db, agent_name: str, *, asks_the_list: bool = False) -> bool:
+    """Is any RUNNING turn on `agent_name` one that `may_not_act_as_owner`?
+    With `asks_the_list`, for a door that holds the owner's list by itself, one
+    that `restricts_owner_tier`.
 
     Read from the ledger, never from a request: an agent key that omits the
     turn header (a shell `curl`) or names an owner turn still meets the turns
     actually running, the way its reads do (`running_share_people`, ent#875).
     An unreadable ledger restricts — the fence fails closed."""
-    return _running_turn_restricts(db, agent_name, restricts_owner_tier)
+    return _running_turn_restricts(db, agent_name,
+                                   restricts_owner_tier if asks_the_list else may_not_act_as_owner)
 
 
 def running_turn_restricts_standing_work(db, agent_name: str) -> bool:

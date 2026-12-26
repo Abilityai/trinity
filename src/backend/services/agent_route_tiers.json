@@ -456,7 +456,8 @@
  "agent_files.py::share_agent_file": {
   "method": "POST",
   "path": "/api/agents/{agent_name}/shared-files",
-  "tier": "owner"
+  "tier": "owner",
+  "asks_the_list": "allow: create_share asks the owner's list about the very file (trinity-enterprise#1636)"
  },
  "agent_files.py::update_agent_file_endpoint": {
   "method": "PUT",

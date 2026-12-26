@@ -1087,7 +1087,8 @@ async def share_agent_file(
     actor_agent = getattr(current_user, "agent_name", None)
 
     # Owner gate (the agent's owner always passes)
-    assert_agent_owner(current_user, agent_name, detail="Only the owner or admin can share files from this agent.")
+    assert_agent_owner(current_user, agent_name, detail="Only the owner or admin can share files from this agent.",
+                       asks_the_list=True)  # `create_share` asks it about the file
 
     try:
         result = await create_share(
