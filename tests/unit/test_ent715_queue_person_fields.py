@@ -232,8 +232,14 @@ class TestTheMachineView:
         # trinity-enterprise#1749: and `not_approvable`, the answer THIS person
         # may not give on a pending platform request and why (None on any other
         # row); worked out per reader, never a column, never on the machine view.
+        # trinity-enterprise#1632: and `ended_turn`, whose turn the agent ended its
+        # ask in, in words for THIS reader; the stored `ended_for` never leaves.
+        # abilityai/trinity-enterprise#1631: and `answered_through`, the label of the
+        # door an answer came through; the raw `answered_via` leaves on no view.
         assert set(row) == MACHINE_ROW_KEYS | WITHHELD | {"decided_by_options", "gate", "agent_ending",
-                                                          "addressed", "approval_run", "not_approvable"}
+                                                          "addressed", "approval_run", "not_approvable",
+                                                          "ended_turn", "answered_through"}
+        assert row["answered_through"] is None
         assert row["gate"] is None
         assert row["not_approvable"] is None
         assert row["agent_ending"] is None
@@ -881,6 +887,7 @@ _ROW_ACCESSORS = frozenset({
     # compares and rewrites; only the ask service reads them, and nothing but a
     # boolean or a count leaves it.
     "read_operator_queue_address", "list_pending_role_addressed_operator_queue_items",
+    "list_pending_gate_cards",
     "create_person_mention", "list_person_mentions_for", "get_person_mention",
     "mark_person_mention_read", "list_person_mentions_by_prefix",
     # abilityai/trinity-enterprise#1108 AC #4: the agent's own answered asks whose
@@ -928,7 +935,17 @@ _GATE = "services/skill_gate_service.py"
 _STALL = "services/queue_stall_service.py"
 _ORS = "services/operator_resume_service.py"
 _ARS = "services/approver_run_service.py"
+_CAS = "services/channel_approval_service.py"
 _ROW_READERS = {
+    (_CAS, "_list"): (
+        "addressee", "abilityai/trinity-enterprise#1631: the approvals the sender of a verified private "
+                     "chat may decide, filtered to rows addressed to their own account; shown to them alone"),
+    (_CAS, "_answer"): (
+        "addressee", "abilityai/trinity-enterprise#1631: the same rows, to find the one a code names; the "
+                     "sender's own chat reads its title and how it ended, never who ended it"),
+    (_CAS, "_recorded"): (
+        "internal", "abilityai/trinity-enterprise#1631: whether the sender's own answer landed; only a "
+                    "yes or no leaves"),
     (_ORS, "_carried_by"): (
         "internal", "trinity-enterprise#1437: the answers a turn that LISTED them may mark woken; "
                     "read to decide whether an approval still owes its own run — only request "
@@ -1019,6 +1036,9 @@ _ROW_READERS = {
     (_ASKS, "readdress_role"): (
         "internal", "the agent's pending role-addressed rows, read to hand each to `readdress_item`; "
                     "counts leave, the one trigger carries ids"),
+    (_ASKS, "readdress_gate_cards"): (
+        "internal", "the agent's pending gate cards put to another role, read to hand each to "
+                    "`readdress_item`; counts leave, the one trigger carries ids"),
     (_ASKS, "withdraw"): (
         "agent", "the receipt of the agent's own ask; a row it did not raise, or one about a "
                  "person, is the uniform 404 (§2 drives it)"),

@@ -1083,6 +1083,7 @@ import ScheduleTakeOverDialog from './ScheduleTakeOverDialog.vue'
 import ScheduleRunNowDialog from './ScheduleRunNowDialog.vue'
 import { runTierView, seatNote, doesNotRun, DOES_NOT_RUN_TITLE, warnsOnRunNow, takeOverRefusalText, runNowRefusalText } from '../utils/scheduleRunTier'
 import { apiErrorCode } from '../utils/apiError'
+import { track } from '../utils/productAnalytics'
 
 // Platform default model fetched from /api/settings/feature-flags (#831)
 const platformDefaultModel = ref('')
@@ -1572,6 +1573,7 @@ async function saveSchedule() {
         payload,
         { headers: authStore.authHeader }
       )
+      track('schedule_created', { schedule_count: schedules.value.length + 1 })  // trinity-enterprise#1872
     }
     // #1634: refresh BEFORE closing. With the list no longer unmounting during a
     // refetch, closing first leaves the stale row interactive — a click on its

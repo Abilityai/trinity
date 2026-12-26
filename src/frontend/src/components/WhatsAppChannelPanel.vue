@@ -191,6 +191,7 @@
 import { ref, computed, onMounted, watch } from 'vue'
 import api from '../api'
 import VoiceChannelToggle from './VoiceChannelToggle.vue'
+import { track } from '../utils/productAnalytics'
 
 const props = defineProps({
   agentName: {
@@ -249,6 +250,7 @@ async function connectBinding() {
     })
     form.value = { accountSid: '', authToken: '', fromNumber: '' }
     binding.value = response.data
+    track('channel_connected', { kind: 'whatsapp' })  // trinity-enterprise#1872
     message.value = { type: 'success', text: 'WhatsApp binding configured' }
     setTimeout(() => { message.value = null }, 3000)
   } catch (e) {

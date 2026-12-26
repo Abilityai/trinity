@@ -1,5 +1,5 @@
 <template>
-  <div
+  <div data-analytics-block
     class="bg-white dark:bg-gray-800 rounded-xl border transition-all duration-200"
     data-testid="queue-card"
     :aria-expanded="isExpanded"
@@ -122,6 +122,11 @@
         Waiting on <span class="font-semibold">{{ addressedWaiting }}</span>.
         Only they can decide this, from their Workspace Inbox.
       </p>
+      <p
+        v-else-if="!item.gate && waitsForNobody(item)"
+        class="mx-4 mb-4 rounded-lg bg-status-warning-50 dark:bg-status-warning-900/20 px-3 py-2 text-sm text-status-warning-700 dark:text-status-warning-300"
+        data-testid="queue-waits-for-nobody"
+      >{{ NOBODY_CAN_ANSWER }}</p>
 
       <!-- Context (collapsible) -->
       <div v-if="item.context && Object.keys(item.context).length > 0" class="px-4 pb-4">
@@ -285,7 +290,7 @@ import BaseBadge from '../base/BaseBadge.vue'
 import InlineError from '../InlineError.vue'
 import QueueProposal from './QueueProposal.vue'
 import GatedSkillRequest from './GatedSkillRequest.vue'
-import { isGateCard, gateReadOnly, gateRejecting, addressedReadOnly, addressedWaitingOn } from '../../utils/skillGateCard'
+import { isGateCard, gateReadOnly, gateRejecting, addressedReadOnly, addressedWaitingOn, waitsForNobody, NOBODY_CAN_ANSWER } from '../../utils/skillGateCard'
 
 const props = defineProps({
   item: { type: Object, required: true }

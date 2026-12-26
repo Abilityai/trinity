@@ -101,7 +101,7 @@ A share has ONE addressee (trinity-enterprise#549). The platform decides it from
 | The turn came from | The file is for |
 |--------------------|-----------------|
 | a Workspace chat, or a room turn, with Ada | Ada (`source_channel_client`) |
-| a WhatsApp / Telegram / Slack conversation | that channel identity; ALSO Ada's email when she is a **verified speaker in a one-to-one chat** — never in a group, where the verified email is the unlocker's, not the speaker's |
+| a WhatsApp / Telegram / Slack conversation | that channel identity; ALSO Ada's email when she is a **verified speaker in a one-to-one chat** — never in a group, where the verified email is the unlocker's, nor in a Slack channel, which the whole channel reads, not the speaker's |
 | a schedule, operator chat, MCP call, loop, voice post-session turn, agent-to-agent child | nobody — the owner only |
 
 The decision is stored on the row: `addressed_to_email` (decides the listing), `addressed_to_channel` (display only) and `audience_source` (how it was decided). NULL email AND NULL channel = **the owner only**.

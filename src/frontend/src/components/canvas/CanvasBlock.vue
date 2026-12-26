@@ -1,7 +1,7 @@
 <template>
   <!-- `data-canvas-block` / `data-canvas-kind` name the block for the gallery
        spec (#2583), which measures every block against its column. -->
-  <section
+  <section data-analytics-block
     class="mb-4 last:mb-0 min-w-0"
     :data-canvas-block="block.id || null"
     :data-canvas-kind="block.kind"
