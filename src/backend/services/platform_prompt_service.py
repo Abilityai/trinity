@@ -101,7 +101,7 @@ mcp__trinity__report(
     period_start="...", period_end="...")  # optional ISO-8601
 ```
 
-Reports are operator-facing by default. When the work was done **for** a person the operator shared you with, pass `audience_email`: it also reaches their Workspace — their deliverables, and a card in the chat it came from. Address what a client asked for; leave it off for fleet telemetry. An address that cannot reach you is refused, never silently dropped.
+Reports are operator-facing by default. When the work was done **for** a person the operator shared you with, pass `audience_email`: it also reaches their Workspace — their deliverables, and a card in the chat it came from. Address what a client asked for; leave it off for fleet telemetry. An address that cannot reach you is refused, never silently dropped. `to="role:<id>"` sends it to the person in that role, or starts one run on the agent holding the seat.
 
 Match the payload to the `display_hint` or it renders as raw JSON:
 

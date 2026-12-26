@@ -1084,6 +1084,10 @@ AGENT_CALLABLE_ANY: Dict[str, Tuple[str, str, str]] = {
     "routers/agent_config.py::get_agent_timeout": ("GET /api/agents/{agent_name}/timeout", "a non-sensitive read of this agent's own setting (access-level)", _SIB_READ),
     "routers/agent_config.py::get_public_channel_model": ("GET /api/agents/{agent_name}/public-channel-model", "a non-sensitive read of this agent's own setting (access-level)", _SIB_READ),
     "routers/agent_config.py::get_agent_guardrails": ("GET /api/agents/{agent_name}/guardrails", "a non-sensitive read of this agent's own setting (access-level)", _SIB_READ),
+    "routers/monitoring.py::get_agent_health_buckets": (
+        "GET /api/monitoring/agents/{agent_name}/history/buckets",
+        "a READ of the agent's hourly reachability and latency, the aggregate of the frozen history read beside it (#4686)",
+        _SIB_READ),
     "routers/agent_config.py::get_agent_tool_access": (
         "GET /api/agents/{agent_name}/tool-access",
         "trinity-enterprise#341: the tool-access profile behind the Settings cards; the same facts GET /guardrails "

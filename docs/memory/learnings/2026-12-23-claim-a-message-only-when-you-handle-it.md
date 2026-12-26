@@ -1,3 +1,0 @@
-## 2026-12-23 — [pitfall] — Claim a channel message once only when you are the one handling it
-**Context**: the Slack sign-in claimed every message with six digits by workspace, channel and time stamp, before it knew whether a code was awaited. Slack sends one channel message to each bot in the channel with the same time stamp, so the second agent never got an ordinary "check order 123456". All tests used one bot (abilityai/trinity-enterprise#1688).
-**Lesson**: a once-only key says "somebody has dealt with this". Set it after deciding the message is yours, and let everybody else only read it. Test it with two receivers of the same event, not only with one event delivered twice.

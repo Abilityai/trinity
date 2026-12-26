@@ -1944,6 +1944,9 @@ class DatabaseManager:
     def get_agent_name_for_agent_key(self, key_id: str):
         return self._mcp_key_ops.get_agent_name_for_agent_key(key_id)
 
+    def get_mcp_key_scope(self, key_id: str):
+        return self._mcp_key_ops.get_mcp_key_scope(key_id)
+
     def delete_agent_mcp_api_key(self, agent_name: str):
         return self._mcp_key_ops.delete_agent_mcp_api_key(agent_name)
 
@@ -3826,6 +3829,12 @@ class DatabaseManager:
     def get_agent_health_history(self, agent_name: str, check_type: str = "aggregate",
                                   hours: int = 24, limit: int = 100):
         return self._monitoring_ops.get_agent_health_history(agent_name, check_type, hours, limit)
+
+    def get_agent_health_history_page(self, agent_name: str, check_type: str, hours: int, limit: int):
+        return self._monitoring_ops.get_agent_health_history_page(agent_name, check_type, hours, limit)
+
+    def get_agent_reachability_buckets(self, agent_name: str, hours: int, *, now=None):
+        return self._monitoring_ops.get_agent_reachability_buckets(agent_name, hours, now=now)
 
     def get_all_latest_health_checks(self, agent_names: list = None, check_type: str = "aggregate"):
         return self._monitoring_ops.get_all_latest_health_checks(agent_names, check_type)

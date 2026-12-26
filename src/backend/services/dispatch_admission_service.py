@@ -456,6 +456,7 @@ async def admit_chat_request(
                 chain_depth=chain_depth,
                 continues_execution_id=turn_tier_service.turn_origin_execution_id(db, current_user),
             ),
+            **skill_gate_service.frozen_wake(request),
             # ent#1105: a held request keeps the project it would have run for.
             **skill_gate_service.frozen_project(
                 agent_name=name, principal=current_user,
