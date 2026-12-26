@@ -150,3 +150,28 @@ def test_a_wake_of_a_held_turn_reads_what_that_turn_started(world, runs):  # noq
     wake = _turn(world, "caller_wake", continues_execution_id=root)
     db.update_execution_status(wake, "running")
     assert runs.get(f"/api/agents/{world.hub}/executions/{started}/log", wake).status_code == 200
+
+
+@pytest.mark.parametrize("name", HELD_AT_OWNER_TIER)
+def test_without_a_list_such_a_turn_has_no_reach_of_its_own(world, runs, name):  # noqa: F811
+    """`acting_turn_reach` answers None before it asks whose conversation the
+    turn is, so a member's earlier run is read as before: whole, by the agent's
+    own access, the same answer the owner's turn gets."""
+    db.add_agent_permission(world.agent, world.hub, world.email["owner"])
+    earlier = db.create_task_execution(
+        agent_name=world.hub, message="x", triggered_by="agent", fields=TaskExecutionFields(
+            source_user_id=world.ids["member"], source_agent_name=world.agent)).id
+    db.update_execution_status(earlier, "success", ExecutionResult(response="done"))
+    path = f"/api/agents/{world.hub}/executions/{earlier}"
+    owners = _start(world, "owner")
+    before = runs.get(path, owners)
+    db.update_execution_status(owners, "success")
+    turn = _start(world, name)
+    key = SimpleNamespace(id=world.ids["owner"], username=world.email["owner"], role="creator", mcp_scope="agent",
+                          agent_name=world.agent, _acting_execution_id=turn)
+    for scope in (None, world.ids["member"]):
+        assert dep.acting_turn_reach(key, scope) is None
+    now = runs.get(path, turn)
+    assert before.status_code == now.status_code == 200 and now.json() == before.json()
+    _keep(world)
+    assert dep.acting_turn_reach(key, world.ids["member"]) is not None    # the list is what opens it
