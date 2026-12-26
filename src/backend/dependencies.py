@@ -3480,9 +3480,12 @@ def acting_turn_user_id(current_user: User) -> Optional[int]:
     return person
 
 
-def _acting_turn_narrowing(current_user: User) -> Tuple[Optional[int], Optional[str]]:
+def _acting_turn_narrowing(current_user: User, held=None) -> Tuple[Optional[int], Optional[str]]:
     """`acting_turn_user_id`'s answer and why it is narrowed: one of
     `turn_tier_service.READ_NARROWED_CODES`, None for the full view.
+
+    `held` is another rule for which turns narrow, over `turn_actor`'s answer
+    (`conversation_user_id`); without it, `held_to_person`.
 
     What the code can tell a caller about a turn id it chooses to send:
 
@@ -3505,17 +3508,19 @@ def _acting_turn_narrowing(current_user: User) -> Tuple[Optional[int], Optional[
     from models import TaskExecutionStatus
     from services import turn_tier_service
     try:
-        people = turn_tier_service.running_share_people(db, agent)
+        people = (turn_tier_service.running_share_people(db, agent) if held is None
+                  else turn_tier_service.running_people(db, agent, held))
         run = getattr(current_user, "_acting_execution_id", None)
         if run and run != _MANUAL_EXECUTION_ID:
             execution = db.get_execution(run)
-            tier, kind, _ = turn_tier_service.turn_actor(db, agent, execution=execution)
+            actor = turn_tier_service.turn_actor(db, agent, execution=execution)
+            tier, kind, _ = actor
             not_this_turn = (turn_tier_service.READ_NARROWED_RUNNING_TURN if people
                              else turn_tier_service.READ_NARROWED_UNVERIFIED)
             if tier == turn_tier_service.UNKNOWN:
                 return NO_ROWS_USER_ID, not_this_turn
             # A share turn, or a seated person's (trinity-enterprise#1318).
-            if turn_tier_service.held_to_person(tier, kind):
+            if turn_tier_service.held_to_person(tier, kind) if held is None else held(actor):
                 person = turn_tier_service.turn_person(db, agent, execution)
                 code = (turn_tier_service.READ_NARROWED_TURN_PERSON
                         if getattr(execution, "status", None) == TaskExecutionStatus.RUNNING
@@ -3756,6 +3761,28 @@ def _acting_person_may_open(user_id: int, agent_name: str) -> bool:
     except Exception:  # noqa: BLE001 — fail closed: an unreadable answer shows no rows
         logger.warning("[ent#1148] acting-person access lookup failed", exc_info=True)
         return False
+
+
+def conversation_user_id(current_user: User) -> int:
+    """Whose Session conversations and saved chat this caller has: their own id,
+    or `NO_ROWS_USER_ID` for nobody's.
+
+    An agent's key resolves to its owner. It has the owner's conversations only
+    while no turn but the owner's own runs on its agent (an admin's counts as
+    the owner's); while any other turn runs it has nobody's, not that turn's
+    person's either: the turn a call names is not proof of who makes it. The
+    rule looks at the turns that run when the call arrives. An unreadable
+    ledger gives nobody's.
+
+    Ask before a conversation is looked up, so one that exists and one that
+    does not answer alike (`utils/read_narrowing.py`), and once per request:
+    the turns can change between two reads."""
+    from services import turn_tier_service
+    person, code = _acting_turn_narrowing(current_user, turn_tier_service.is_not_the_owners_own)
+    if person is None:
+        return current_user.id
+    read_narrowing.note(code)
+    return NO_ROWS_USER_ID
 
 
 def viewer_row_scope(current_user: User, agent_name: str) -> Optional[int]:

@@ -226,6 +226,11 @@ async def prepare_chat_execution(
     # #5227: a connector key's turn names nobody and is always `mcp`.
     connector_key = turn_tier_service.is_connector_key(current_user)
     triggered_by = chat_trigger(x_source_agent, x_via_mcp, connector_key=connector_key)
+    # An agent's key outside its owner's own turn: like a connector key's, the
+    # turn is fresh and its words are kept apart from the owner's chat. Asked
+    # once, before the row, so the two never disagree.
+    from dependencies import conversation_user_id
+    apart = connector_key or await asyncio.to_thread(conversation_user_id, current_user) != current_user.id
     # Look up subscription for this agent (best-effort, for usage tracking SUB-004)
     # We fetch this early so it can be passed to the execution record too
     try:
@@ -276,7 +281,7 @@ async def prepare_chat_execution(
     # #5227: a turn through a connector key is always fresh. Its holder is a
     # visitor: resuming a conversation would hand them somebody else's.
     # `is_connector_key` also answers for the key's scope alone.
-    if connector_key:
+    if apart:
         conversation = chat_conversation.FRESH
     isolated_session = conversation != chat_conversation.OWN
     if gate is not None:
@@ -320,7 +325,7 @@ async def prepare_chat_execution(
         user_id=current_user.id,
         user_email=current_user.email or current_user.username,
         subscription_id=_chat_subscription_id,
-        **({"connector_record": True} if connector_key else {}),
+        **({"connector_record": True} if apart else {}),
     )
     # #3380: name the thread on the row, so a watchdog-claimed result (#2944)
     # can still write its reply there. Fail-open: a missing link only means a
