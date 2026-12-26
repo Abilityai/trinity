@@ -51,12 +51,14 @@ stored report refreshes on deploy or when that pane is opened.
         health         GET /api/monitoring/agents/{name}
         history        GET /api/monitoring/agents/{name}/history/buckets?hours=168
                          (#4686: re-read on a live tick once it was received >10 min ago, by the browser's clock)
+        healthDay      GET /api/monitoring/agents/{name}/history/buckets?hours=24
+                         (#4893: only after a `health` read that says monitoring is off)
         metrics        agentsStore.getAgentMetrics(name)  → GET /api/agents/{name}/metrics
 ```
 
 Reads go through `api.js` (in-flight GET de-duplication), except `metrics`,
 which reuses the agents store's own de-duplicated reader. `load(name)` reads
-every source; `setWindow(w)` re-reads `analytics` + `summary` only;
+every source (`healthDay` only as above); `setWindow(w)` re-reads `analytics` + `summary` only;
 `refreshLive()` re-reads `live`, `recent`, `notifications`, `asks` every 30 s
 while the tab is on screen and the document is visible. AgentDetail is
 KeepAlive'd, so the timers stop in `onDeactivated` and restart (with a refresh)
@@ -233,6 +235,13 @@ Raw `triggered_by` → user-facing buckets, in Python (not a SQL `CASE`):
   server's `window_end`, which a skewed clock would misread), in place (the
   strip stays up). When 28 does not divide the hours, the oldest blocks are
   one hour longer.
+- **How many checks, while monitoring is off** (#4893): the 24h figures then
+  often come from one manual check, so their labels say how many ("reachable ·
+  1 check in the last 24h"). The count is `checks` of the 24-hour bucket read,
+  which the route cuts at exactly 24 hours like the figures themselves. It is
+  never summed from the week's buckets: those are whole clock hours, and the
+  one that 24 hours ago falls in holds checks from both sides of the cut. If
+  that read fails, the labels keep their usual wording.
 - **Nothing recorded**: only when the detail has no 24h figures *and* the
   history is empty does the card say so; an admin gets the link to
   Operations › Health, anyone else is told an admin can turn it on (#1409).

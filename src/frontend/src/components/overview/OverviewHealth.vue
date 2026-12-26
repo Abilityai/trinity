@@ -32,6 +32,8 @@ const props = defineProps({
   historyFailed: { type: Boolean, default: false },
   /** `/history/buckets` payload (dense hourly buckets over the week), or null. */
   buckets: { type: Object, default: null },
+  /** The same payload over the last 24 hours, read only while monitoring is off; or null. */
+  dayBuckets: { type: Object, default: null },
   /** The `/git/sync-state` payload, or null when unread or failed. */
   sync: { type: Object, default: null },
   isAdmin: { type: Boolean, default: false },
@@ -76,18 +78,14 @@ const latency = computed(() => {
 // "no health checks".
 // #4893: with monitoring off, the 24h figures come from whatever checks fall in
 // the window, often a single manual one, so the labels say how many. Counted
-// from the history read (network checks, stored in step with the aggregate rows
-// the backend's percentage reads). Only when that read landed and the figure
-// exists; otherwise the labels keep today's wording.
-const DAY_MS = 24 * 60 * 60 * 1000
+// from the 24h bucket read (network checks, stored in step with the aggregate
+// rows the backend's percentage reads), never from the week's buckets: those
+// are whole clock hours, so they cannot be cut at 24 hours. Only when that read
+// landed and the figure exists; otherwise the labels keep today's wording.
 const windowCounts = computed(() => {
-  if (props.health?.monitoring_enabled !== false || !props.historyLoaded || uptime.value === '—') return null
-  const inWindow = props.checks.filter((c) => {
-    const at = getTimestampMs(c.checked_at)
-    return Number.isFinite(at) && props.now - at <= DAY_MS
-  })
-  if (!inWindow.length) return null
-  return { checks: inWindow.length, timed: inWindow.filter((c) => c.latency_ms != null).length }
+  if (props.health?.monitoring_enabled !== false || !props.dayBuckets?.checks || uptime.value === '—') return null
+  const timed = (props.dayBuckets.buckets || []).reduce((n, b) => n + (b.latency_samples || 0), 0)
+  return { checks: props.dayBuckets.checks, timed }
 })
 const uptimeLabel = computed(() => {
   const w = windowCounts.value

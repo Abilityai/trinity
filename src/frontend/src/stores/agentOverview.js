@@ -41,8 +41,12 @@ import { useAgentsStore } from './agents'
 
 export const OVERVIEW_SOURCES = [
   'analytics', 'summary', 'live', 'recent', 'schedules',
-  'notifications', 'asks', 'sync', 'health', 'history', 'metrics',
+  'notifications', 'asks', 'sync', 'health', 'healthDay', 'history', 'metrics',
 ]
+
+// `healthDay` is not read on its own: it follows a `health` read that says
+// monitoring is off (see `read`).
+const OPEN_SOURCES = OVERVIEW_SOURCES.filter((key) => key !== 'healthDay')
 
 // What changes minute to minute. Everything else is read on open and on a
 // window switch only.
@@ -90,6 +94,12 @@ export const useAgentOverviewStore = defineStore('agentOverview', () => {
     // at its newest checks, about 8 hours at the default cadence.
     history: (name) => api
       .get(`/api/monitoring/agents/${encodeURIComponent(name)}/history/buckets`, { params: { hours: 168 } })
+      .then((r) => r.data || null),
+    // #4893: the checks behind the 24h figures. Its own read, because the
+    // route cuts at exactly 24 hours while the week's buckets are whole clock
+    // hours: the hour 24 hours ago falls in holds checks from both sides.
+    healthDay: (name) => api
+      .get(`/api/monitoring/agents/${encodeURIComponent(name)}/history/buckets`, { params: { hours: 24 } })
       .then((r) => r.data || null),
     metrics: (name) => useAgentsStore().getAgentMetrics(name).then((d) => d?.metrics || []),
   }
@@ -141,6 +151,12 @@ export const useAgentOverviewStore = defineStore('agentOverview', () => {
       commit(name, key, seq, await readers[key](name), win)
     } catch (error) {
       fail(name, key, seq, error)
+      return
+    }
+    // #4893: only while monitoring is off does the card say how many checks its
+    // 24h figures come from, so only then are they counted.
+    if (key === 'health' && current(name, key, seq) && sources.health.data?.monitoring_enabled === false) {
+      await read(name, 'healthDay')
     }
   }
 
@@ -149,7 +165,7 @@ export const useAgentOverviewStore = defineStore('agentOverview', () => {
     if (!name) return
     if (agent.value !== name) reset(name)
     if (win) window.value = win
-    await Promise.all(OVERVIEW_SOURCES.map((key) => read(name, key)))
+    await Promise.all(OPEN_SOURCES.map((key) => read(name, key)))
   }
 
   /** Switch the window. The current charts stay up until the new ones land. */
