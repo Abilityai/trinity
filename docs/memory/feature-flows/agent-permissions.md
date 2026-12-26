@@ -358,8 +358,11 @@ check_invocation(agent, via, invoked, names, resolved, subagent, execution_id)
     row = db.get_execution_requester(run)         (one read for every id)
     caller = peer_skill_policy.run_requester(agent, row)
              row must be this agent's, ANY status; key's agent first, then source_agent_name
-    refused, unsure = peer_skill_policy.check_load(agent, caller, names, invoked, resolved)
+    refused, unsure = peer_skill_policy.check_load(agent, caller, names, invoked, resolved,
+                                                   triggered_by=row.triggered_by)
              library ∩ names (casefold) → spawned? (strict) → minus grants (exact name)
+             grants = granted_skills(caller, agent, triggered_by): a registered run-grant
+                      provider's answer for a run of its trigger, else the peer grants
              resolved=False + some ungranted library skill → "could not tell"
     SQLAlchemyError anywhere above → log, peer rule silent (fail OPEN); other errors propagate
     refusal → audit_in_container_refusal (throttled per run+skills, 20 per callee×caller / 10 min)
@@ -367,11 +370,13 @@ check_invocation(agent, via, invoked, names, resolved, subagent, execution_id)
   gate logic (unchanged, with its own reads — never this fail-open one)
 ```
 
+**Run grants (ent#1891)**: `peer_skill_policy.register_run_grant_provider(trigger, provider)` lets a module answer who may load which skills on a run whose `triggered_by` is `trigger` (one only the platform writes). `granted_skills` asks it for such a run, in place of `db.granted_peer_skills`, at dispatch (`enforce`, which now receives the producer's `triggered_by` from `skill_gate_service.enforce`) and at load (`check_load`, from the row's own label; the script lane's `check_gate` too). A provider answering None has no say about that agent, and the peer grants apply. A raising provider takes each lane's existing rule: load fails open on a database error and propagates anything else; dispatch refuses a known peer 503; the script lane refuses.
+
 The hook relays `message` to the model on exit 2 — no `docker/base-image/` change. Limits that stay the gateway's: a `/name` prompt expansion (no tool call), runtimes without the hook, a nested CLI, work the callee sends itself from a peer turn, room turns.
 
 **Frontend**: `PermissionsPanel.vue` renders `PeerSkillGrants.vue` under the edge list (store `getAgentPeerSkills` / `setAgentPeerSkillGrant`); an admin gets one `BaseToggle` per skill, everyone else a Granted / Not granted badge. It reloads after **Save Permissions**. Under it, `PeerSkillEnforcementLine.vue` (store `getAgentPeerSkillEnforcement`) shows one warning line — the Skills tab's treatment, worded for inbound callers — when `reachable` and the hook state is not `ok`/`unknown`; it reloads on agent change and on start/stop, and a failed read shows nothing.
 
-**Tests**: `tests/unit/test_ent662_peer_skill_surface.py`, `tests/unit/test_ent925_peer_skill_in_container.py`, `tests/unit/test_ent925_peer_skill_enforcement_route.py`, `src/frontend/tests/unit/peerSkillGrants.spec.js`, `src/frontend/tests/unit/peerSkillEnforcementLine.spec.js`, `src/mcp-server/src/tools/skills.test.ts` (`peer_needs_grant`).
+**Tests**: `tests/unit/test_ent662_peer_skill_surface.py`, `tests/unit/test_ent925_peer_skill_in_container.py`, `tests/unit/test_ent1891_run_grant_provider.py`, `tests/unit/test_ent925_peer_skill_enforcement_route.py`, `src/frontend/tests/unit/peerSkillGrants.spec.js`, `src/frontend/tests/unit/peerSkillEnforcementLine.spec.js`, `src/mcp-server/src/tools/skills.test.ts` (`peer_needs_grant`).
 
 ---
 
