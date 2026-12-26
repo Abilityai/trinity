@@ -103,7 +103,8 @@ export function createEventTools(
         "Subscribe to events from another agent. " +
         "When the source agent emits a matching event, you will automatically receive a task " +
         "with the target_message (payload fields interpolated). " +
-        "Requires permission to communicate with the source agent. " +
+        "Requires permission to communicate with the source agent, and your owner must be able to open it " +
+        "(otherwise the subscription is refused, and an existing one is not delivered). " +
         "Use {{payload.field}} placeholders in target_message to include event data. " +
         "TIP: subscribe to a source agent's backend-emitted 'agent.task.completed' / 'agent.task.failed' events " +
         "(#1578) to be woken with an automatic report-back task when its execution finishes — instead of polling " +

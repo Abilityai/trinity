@@ -661,6 +661,10 @@ class GrantingStore(Store):
     def is_agent_permitted(self, reader, target):
         return target == self.OTHER
 
+    def owner_can_use_edge(self, source, target, owner_username=None):
+        # trinity#4577: the reader and the serving agent share one owner here.
+        return True
+
     def list_metric_definitions(self, agent, include_retired=False):
         if agent == self.OTHER:
             return [_definition("ghost_metric")]

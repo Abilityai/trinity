@@ -10,7 +10,9 @@ Explicit permission model controlling which agents can communicate with which. R
 
 1. Open the detail page of the agent that will *make* the calls and click its **Permissions** tab. The tab is shown to the agent's owner and admins, and never on the system agent.
 2. You will see a list of the other agents in the system.
-3. Toggle each agent to allow or deny the current agent calling it. You can only grant access to agents you can access yourself. **Allow All** and **Allow None** set every row at once. Click **Save Permissions** to apply.
+3. Toggle each agent to allow or deny the current agent calling it. You can only grant access to agents you **and the agent's owner** can access. **Allow All** and **Allow None** set every row at once (Allow All skips the rows that can't be granted). Click **Save Permissions** to apply.
+   - A row for an agent the owner can't open is shown but its box is disabled, with the line "No effect: this agent's owner can't open …". Such a permission would do nothing, so it can't be granted until that agent is shared with the owner.
+   - A permission granted earlier that has since lost its effect (for example, the owner is no longer an admin) is flagged "Granted, but has no effect". It stays until you remove it, and it works again as soon as the owner can open that agent. Saving the tab keeps it. A shared folder already mounted from that agent stays until this agent restarts.
 4. Permissions are directional: allowing Agent A to call Agent B does **not** allow Agent B to call Agent A. Each direction must be granted separately.
 5. System agents (e.g., `trinity-system`) bypass permission checks entirely.
 
@@ -28,6 +30,7 @@ Explicit permission model controlling which agents can communicate with which. R
 - A permission means **may call**, never **may manage**: it does not let Agent A change Agent B's configuration, schedules, credentials or git token. Those need a permission an admin grants — see [Permissions to Change Itself](../agents/agent-configuration.md#permissions-to-change-itself).
 - The same check gates starting a loop on another agent (`run_agent_loop`) and reading or stopping that loop (`get_loop_status`, `stop_loop`). See [Agent Loops](../automation/agent-loops.md#permission-checks-on-the-loop-tools).
 - Permissions also gate shared folder access and event subscriptions between agents.
+- **A permission has an effect only while the calling agent's owner can open the other agent.** If the owner can't, the agent's calls to it are refused, no shared folder from it is mounted, no events from it are delivered, its metrics can't be read through the permission, and it is not named as a collaborator in the agent's instructions. Share the other agent with the owner to make the permission work.
 - **How a shared folder is mounted depends on who owns the two agents.** If you own both agents (or you are an admin), the consuming agent can read and write the other agent's shared folder. If the other agent is only shared with you, your agent can read the folder but not write to it, and changing a file there from the Files tab is refused with a message that the folder is read-only. If you can't open the other agent at all, nothing is mounted, even with a permission. `GET /api/agents/{name}/folders` reports each folder's `access_mode` (`rw` or `ro`), and `mode_differs` while a running agent still has it with the other mode (until its next start). To exchange files both ways with an agent shared with you, have each agent expose its own shared folder.
 - **When an agent stops being shared with you, the permissions from your agents to it are removed.** That happens in the same step as the unsharing (from the Sharing settings, or by revoking a client). If your agent is running with that agent's shared folder mounted, Trinity rebuilds it without the folder: usually within seconds if it is idle, otherwise once its running task ends. A rebuild replaces the agent's container: for tens of seconds the agent does not answer, an open terminal stops responding and closes about a minute and a half later, anything it left running ends, and files outside its workspace (such as packages installed while it ran) are lost; its workspace, credentials and conversations are kept. Sharing the agent with you again does not restore the permissions; grant them again.
 - A grant also lets the calling agent read the target's declared metrics (`get_metrics` with `agent` set to the target). These cross-agent reads count against the reader's own rate budget and are recorded in the audit log.
@@ -63,17 +66,19 @@ Each control re-reads the permission at a different moment, so removing one (or 
 
 Turning **Mount Shared Folders** off on the consuming agent works the same way: the next start removes every `shared-in` folder it still has.
 
+Unsharing the other agent from the calling agent's owner removes the permission (see above). When the owner loses access another way (for example, they are no longer an admin), the permission is kept but has no effect, at the same moments as a withdrawn one: calls stop at the next call, events at the next event, and the folder at the agent's next start (until then the agent's page shows that a restart is needed). Everything resumes when the owner can open that agent again.
+
 ## For Agents
 
 - Agents do not need to handle permissions themselves. Granting and withdrawing is **human-only**: an agent-scoped API key is refused on the write routes below, so an agent can never grant itself or another agent access.
-- Read an agent's permission edges over MCP with `get_agent_permissions`. The list is observed within the caller's view (`observed_within`): an edge whose target has no container, or that you cannot reach, is not listed, so a missing edge is not a removed edge. Granting stays in the UI.
-- The MCP tools that reach another agent's work check the permission before they run: chat, loops, and the tools that read another agent's schedules, executions, fan-out batches, reports, and operator-queue items. No special handling is required in agent code — read the `Access denied` result and ask the owner for a grant.
+- Read an agent's permission edges over MCP with `get_agent_permissions`. The list is observed within the caller's view (`observed_within`): an edge whose target has no container, or that you cannot reach, is not listed, so a missing edge is not a removed edge. For the agent's own key, its owner or an admin, each row also carries `owner_has_access`; `false` means the agent's owner can't open that agent, so the permission has no effect. A shared folder already mounted from that agent stays until the agent restarts. A shared viewer gets no such field. Granting stays in the UI.
+- The MCP tools that reach another agent's work check the permission before they run: chat, loops, and the tools that read another agent's schedules, executions, fan-out batches, reports, and operator-queue items. No special handling is required in agent code — read the `Access denied` result and ask an operator to check the permission and the owner's access to the other agent. The refusal is the same whether the other agent is missing or out of reach.
 
 **API Endpoints**: See [Backend API Docs](http://localhost:8000/docs) for full schemas.
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/api/agents/{name}/permissions` | GET | The agents this agent may call (any user with access to the agent) |
+| `/api/agents/{name}/permissions` | GET | The agents this agent may call (any user with access to the agent; the agent's own key, its owner and admins also get `owner_has_access` per row) |
 | `/api/agents/{name}/permissions` | PUT | Replace the whole set (owner or admin; human only) |
 | `/api/agents/{name}/permissions/{target}` | POST | Grant one target (owner or admin; human only) |
 | `/api/agents/{name}/permissions/{target}` | DELETE | Withdraw one target (owner or admin; human only) |
@@ -82,7 +87,7 @@ Turning **Mount Shared Folders** off on the consuming agent works the same way: 
 | `/api/agents/{name}/peer-skills/{target}/{skill}` | PUT | Let `name` run the library skill `skill` on `target` (admin; human only) |
 | `/api/agents/{name}/peer-skills/{target}/{skill}` | DELETE | Take that grant back (admin; human only) |
 | `/api/skills/peer-grants/drift` | GET | Calls between agents that used a library skill in the last 30 days and are now refused (admin) |
-| `/api/agents/{name}/reach/{target}` | GET | Whether `name` may call `target` — `{source_agent, target_agent, reachable}`, decided from the permission or the spawn record, never from which containers are running. The MCP server's agent-to-agent check reads it |
+| `/api/agents/{name}/reach/{target}` | GET | Whether `name` may call `target` — `{source_agent, target_agent, reachable}`, decided from the permission or the spawn record and the owner's access to `target`, never from which containers are running. Answered for the agent's own key, its owner and admins only. The MCP server's agent-to-agent check reads it |
 
 Every grant, replacement and withdrawal is written to the audit log.
 

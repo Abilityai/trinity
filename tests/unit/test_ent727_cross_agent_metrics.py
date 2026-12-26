@@ -70,10 +70,18 @@ class _Fleet:
             "metric": "close_rate", "ts": _ago(60), "value_numeric": 30.0,
             "value_text": None, "dims": None}]}
         self.grants = {(READER, SERVER)}
+        # trinity#4577: a grant counts only while the reader's owner can open the
+        # target. One owner holds every agent here, as on a real install where
+        # the grant was written by that owner.
+        self.owners = {READER: "revenue-owner", SERVER: "revenue-owner", OTHER: "revenue-owner"}
         self.calls = []
 
     def is_agent_permitted(self, source, target):
         return (source, target) in self.grants
+
+    def owner_can_use_edge(self, source, target, owner_username=None):
+        owner = owner_username or self.owners.get(source)
+        return source == target or (owner is not None and self.owners.get(target) == owner)
 
     def get_permitted_agents(self, source):
         return sorted(t for s, t in self.grants if s == source)

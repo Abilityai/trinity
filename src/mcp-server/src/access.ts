@@ -30,8 +30,10 @@
  * Not the only fence. Since abilityai/trinity-enterprise#629 the backend narrows
  * an agent key itself (`dependencies.agent_may_reach`): it reaches itself, the
  * agents it holds an edge to, and the agents it spawned — and only itself and
- * its spawned agents for owner-level routes. This table is the first fence and
- * the readable refusal; the backend is the one that holds.
+ * its spawned agents for owner-level routes — and never past what the agent's
+ * owner can open (trinity#4577: the `/reach` answer this layer reads carries
+ * the same owner bound, so the fence and the backend agree). This table is the
+ * first fence and the readable refusal; the backend is the one that holds.
  *
  * Leaf module: imports `client.js` and `types.js` only.
  */
@@ -130,9 +132,12 @@ export function accessDenied(
  * - no auth context → allowed (dev mode installs no `authenticate`; the backend gates)
  * - `system` → allowed (Phase 11.1: the system agent talks to everyone)
  * - `agent` → itself, or a target with an `agent_permissions` edge from it or
- *   that it spawned (`GET /api/agents/{caller}/reach/{target}`, decided from the
- *   database and read FAIL-CLOSED: any error is "not reachable", ent#629). A key
- *   row with no agent name is denied, not promoted to the user rule.
+ *   that it spawned, which the agent's owner can open
+ *   (`GET /api/agents/{caller}/reach/{target}`, decided from the database and
+ *   read FAIL-CLOSED: any error is "not reachable", ent#629, trinity#4577). The
+ *   refusal is the same whether `/reach` said no or failed, so it does not tell
+ *   a missing agent from one the caller cannot reach (#186). A key row with no
+ *   agent name is denied, not promoted to the user rule.
  * - `user` → allowed HERE: the backend already scopes a user key to what its
  *   owner can access (`AuthorizedAgent*` / `assert_agent_access`), and it does so
  *   by ROLE and per-user grant, which this layer cannot see (#2824).
@@ -166,7 +171,8 @@ export async function checkAgentEdge(
       allowed: false,
       reason:
         `Permission denied: Agent '${callerAgentName}' is not permitted to communicate with '${targetAgentName}'. ` +
-        `Configure permissions in the Trinity UI.`,
+        `Ask an operator to check this agent's permission to call '${targetAgentName}' and its owner's access to ` +
+        `'${targetAgentName}'. A missing agent and one you cannot reach get the same answer.`,
     };
   }
   if (authContext.scope === "user") {
