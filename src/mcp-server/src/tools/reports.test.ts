@@ -18,6 +18,7 @@ import { strict as assert } from "node:assert";
 import { createReportTools, filterReportsForAgentScope, stripAudienceFromReports } from "./reports.js";
 import type { TrinityClient } from "../client.js";
 import { TrinityClient as RealClient } from "../client.js";
+import { withOutcome } from "../audit.js";
 import type { McpAuthContext } from "../types.js";
 
 const AGENT_CTX: McpAuthContext = {
@@ -318,5 +319,16 @@ describe("ent#1853 report — to: role:<id>", () => {
     const no = await run({ ...row, delivery: "not_delivered", delivery_reason: "busy" });
     assert.deepEqual([no.success, no.report_id, no.delivery, no.delivery_reason], [true, "r1", "not_delivered", "busy"]);
     assert.equal("delivery" in (await run({ ...row, delivery: null, delivery_reason: null })), false);
+  });
+
+  it("a report stored but not handed over is marked unsure; one handed over, or with no delivery, is not (ent#1760)", async () => {
+    const mark = async (delivery: string | null) => {
+      const r = await withOutcome(tool({ ...row, delivery }).execute as never)(
+        { ...args, to: "role:sales-lead" } as never, { session: AGENT_CTX }) as string | { _meta: Record<string, string> };
+      return typeof r === "string" ? undefined : r._meta["ai.trinity/outcome"];
+    };
+    assert.equal(await mark("waiting_for_approval"), "unsure");
+    assert.equal(await mark("not_delivered"), "unsure");
+    for (const delivery of ["started", "queued", null]) assert.equal(await mark(delivery), undefined, String(delivery));
   });
 });

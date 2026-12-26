@@ -296,6 +296,8 @@ describe("trinity-enterprise#1859 core tool list and finder (real transport)", (
     const refused = await call(client, "call_tool", { tool: "start_agent", arguments: { name: SIBLING } });
     assert.equal(refused.json.success, false, refused.text);
     assert.deepEqual(requests, []);
+    // abilityai/trinity-enterprise#1760: the target's outcome rides on call_tool's result too.
+    assert.equal(refused.out._meta?.["ai.trinity/outcome"], "denied");
     permitted = [SIBLING];
     await call(client, "call_tool", { tool: "start_agent", arguments: { name: SIBLING } });
     assert.deepEqual(requests, [`POST /api/agents/${SIBLING}/start`]);

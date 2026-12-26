@@ -9,6 +9,7 @@ import { ApiError, TrinityClient } from "../client.js";
 import type { McpAuthContext, StartAgentResult } from "../types.js";
 import { accessDenied, HUMAN_ONLY_WHO_MAY_CALL, humanOnlyToolAccess } from "../access.js";
 import { deriveMcpIdempotencyKey } from "./chat.js";
+import { toolFailed } from "../audit.js";
 
 /** Statuses of a start's skill delivery that need no follow-up line. */
 const QUIET_SKILL_STATUSES = new Set(["success", "skipped"]);
@@ -544,11 +545,11 @@ export function createAgentTools(
         // Prevent system agent from renaming itself
         if (authContext?.scope === "system" && authContext?.agentName === name) {
           console.log(`[rename_agent] System agent cannot rename itself`);
-          return JSON.stringify({
+          return toolFailed(context, {
             error: "Cannot rename system agent",
             reason: "System agents cannot be renamed.",
             agent: name
-          }, null, 2);
+          });
         }
 
         console.log(`[rename_agent] Renaming agent '${name}' to '${new_name}'`);
@@ -583,11 +584,11 @@ export function createAgentTools(
         // This is an extra safety check - backend also blocks this
         if (authContext?.scope === "system" && authContext?.agentName === name) {
           console.log(`[delete_agent] System agent cannot delete itself`);
-          return JSON.stringify({
+          return toolFailed(context, {
             error: "Cannot delete system agent",
             reason: "System agents cannot be deleted. Use re-initialization instead.",
             agent: name
-          }, null, 2);
+          });
         }
 
         const apiClient = getClient(authContext);
