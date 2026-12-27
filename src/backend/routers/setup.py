@@ -77,18 +77,23 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
+from datetime import timedelta
+
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 
 from models import SetAdminPasswordRequest
 from database import db
-from dependencies import hash_password
+from dependencies import create_access_token, hash_password
+from config import ACCESS_TOKEN_EXPIRE_MINUTES
 from services.system_seed_service import ensure_first_run_seeded
 from services.operator_intake_service import submit_operator_intake
 from services.admin_email_allowlist import allow_list_admin_email, mark_backfill_done
 from services import setup_registration, terms_service
 from utils.password_validation import validate_password_strength, PASSWORD_REQUIREMENTS_MESSAGE
-from utils.admin_identity import admin_username, is_usable_password_hash
-from routers.auth import check_login_rate_limit, record_login_attempt
+from utils.admin_identity import admin_username, admin_counts_as_set_up, is_usable_password_hash
+from routers.auth import (
+    check_login_rate_limit, record_login_attempt, email_code_sign_in_available, _session_claims,
+)
 from routers.public import _get_client_ip
 
 logger = logging.getLogger(__name__)
@@ -355,8 +360,14 @@ async def set_admin_password(
     # the transient conditions an attacker can retry against.
     try:
         existing_admin = db.get_user_by_username(admin_username())
-        admin_provisioned = existing_admin is not None and is_usable_password_hash(
-            existing_admin.get("password")
+        # #1930: a usable password OR an allow-listed email counts — setup
+        # without a password leaves the second and never the first.
+        admin_provisioned = existing_admin is not None and admin_counts_as_set_up(
+            existing_admin.get("password"),
+            existing_admin.get("email"),
+            not is_usable_password_hash(existing_admin.get("password"))
+            and bool(existing_admin.get("email"))
+            and db.is_email_whitelisted(existing_admin.get("email")),
         )
     except Exception as e:
         logger.error(
@@ -401,21 +412,33 @@ async def set_admin_password(
             detail="Setup already completed. Password cannot be changed through this endpoint."
         )
 
-    # Validate password complexity (OWASP ASVS 2.1).
-    errors = validate_password_strength(data.password)
-    if errors:
-        # Return generic message — don't reveal which specific rules failed
-        # on this unauthenticated endpoint (CSO review finding #1).
-        raise HTTPException(
-            status_code=400,
-            detail=PASSWORD_REQUIREMENTS_MESSAGE,
-        )
+    # #1930: the password may be left out only when the claim is bound to an
+    # email (that email becomes the admin's sign-in identity) and sign-in by
+    # an emailed code works on this install. Anywhere else it stays required,
+    # with the same checks as before.
+    without_password = not data.password and not data.confirm_password
+    if without_password:
+        claim_is_email_bound = bool(claim_mode) and _read_claim_file(
+            _SETUP_CLAIM_PATH
+        ).strip().startswith(_EMAIL_BOUND_PREFIX)
+        if not (claim_is_email_bound and email_code_sign_in_available()):
+            raise HTTPException(status_code=400, detail=PASSWORD_REQUIREMENTS_MESSAGE)
+    else:
+        # Validate password complexity (OWASP ASVS 2.1).
+        errors = validate_password_strength(data.password or "")
+        if errors:
+            # Return generic message — don't reveal which specific rules failed
+            # on this unauthenticated endpoint (CSO review finding #1).
+            raise HTTPException(
+                status_code=400,
+                detail=PASSWORD_REQUIREMENTS_MESSAGE,
+            )
 
-    if data.password != data.confirm_password:
-        raise HTTPException(
-            status_code=400,
-            detail="Passwords do not match"
-        )
+        if data.password != data.confirm_password:
+            raise HTTPException(
+                status_code=400,
+                detail="Passwords do not match"
+            )
 
     # Admin email is required (trinity-enterprise#49). Validate the shape up-front
     # (before any writes) so a blank/typo'd value surfaces as a clean 400 rather
@@ -460,9 +483,17 @@ async def set_admin_password(
     email_bound = taken_claim is not None and _read_claim_file(taken_claim).strip().startswith(
         _EMAIL_BOUND_PREFIX
     )
+    if without_password and not email_bound:
+        # The claim changed between the check and the take: refuse as a claim
+        # failure would, and put it back.
+        if taken_claim is not None:
+            _restore_claim(taken_claim)
+        raise HTTPException(status_code=400, detail=PASSWORD_REQUIREMENTS_MESSAGE)
     try:
-        # Hash the password and update admin user.
-        hashed_password = hash_password(data.password)
+        # Hash the password and update admin user. #1930: with no password an
+        # unusable (empty) hash is stored — no password can ever verify
+        # against it (`authenticate_user`), and Settings offers to set one.
+        hashed_password = "" if without_password else hash_password(data.password)
 
         # Update admin user's password in database (creates the admin row if absent).
         # `admin_username()`, not a hardcoded "admin" (#2381): `_ensure_admin_user`
@@ -608,4 +639,15 @@ async def set_admin_password(
         )
 
     # `username` lets the page sign in when no email was given (#3004).
-    return {"success": True, "email_registered": email_registered, "username": admin_username()}
+    response = {"success": True, "email_registered": email_registered, "username": admin_username()}
+    if without_password:
+        # #1930: with no password to sign in with, the page is handed the
+        # session here. The claim bound to this email is the proof, the same
+        # one an emailed code gives, so the session is an email one.
+        response["access_token"] = create_access_token(
+            data=_session_claims(admin_username(), interactive=True),
+            expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
+            mode="email",
+        )
+        response["token_type"] = "bearer"
+    return response

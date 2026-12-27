@@ -424,6 +424,27 @@ def is_setup_completed() -> bool:
 router = APIRouter()
 
 
+def email_code_sign_in_available() -> bool:
+    """Whether a person can sign in here with a code sent to their email (#1930).
+
+    The same three facts `/api/auth/mode` reports: email sign-in on, the
+    login policy allowing the code form, and a provider that can deliver.
+    Fails closed — any fault reads as "not available".
+    """
+    try:
+        from services.email_service import email_service
+        setting = db.get_setting_value("email_auth_enabled", str(EMAIL_AUTH_ENABLED).lower())
+        return (
+            setting.lower() == "true"
+            and login_policy_gate.email_code_allowed()
+            and email_service.can_deliver()
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Could not tell whether email-code sign-in is available: %s",
+                       type(e).__name__)
+        return False
+
+
 @router.get("/api/auth/mode")
 async def get_auth_mode():
     """

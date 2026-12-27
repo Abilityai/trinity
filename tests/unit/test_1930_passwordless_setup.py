@@ -1,0 +1,381 @@
+"""#1930 — setup without a password when the claim is bound to an email.
+
+Under test:
+* `POST /api/setup/admin-password` accepts no password ONLY when the setup
+  claim is the email-bound form and sign-in by an emailed code is available;
+  it then stores an unusable (empty) hash and returns a signed-in session.
+  Anywhere else the password stays required, and the password path is
+  unchanged (no session in the response, the hash written).
+* The "already set up" question, in its three places (the setup route and
+  both boot reconciliations in `database.py`), counts a usable password OR an
+  allow-listed email — so a password-less admin never reopens setup, even with
+  the `setup_completed` flag missing.
+* `PUT /api/users/me/first-password` sets a first password only on an account
+  that has none, only from an email-code session at most 10 minutes old.
+
+Import isolation: `routers.setup` is imported lazily, as in
+test_ent1312_setup_link_claim.py.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import sqlite3
+import sys
+import time
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import fakeredis
+import jwt
+import pytest
+from fastapi import BackgroundTasks, HTTPException
+from passlib.context import CryptContext
+
+_BACKEND = Path(__file__).resolve().parents[2] / "src" / "backend"
+if str(_BACKEND) not in sys.path:
+    sys.path.insert(0, str(_BACKEND))
+
+pytestmark = pytest.mark.unit
+
+PW = "Sup3rSecret!!"
+EMAIL = "owner@example.com"
+SECRET = "a1" * 32
+IP = "198.51.100.7"
+PWD = CryptContext(schemes=["bcrypt"], deprecated="auto")
+
+
+def _code(secret=SECRET, email=EMAIL):
+    return hmac.new(bytes.fromhex(secret), email.strip().lower().encode(), hashlib.sha256).hexdigest()
+
+
+def _setup():
+    import routers.setup as m
+    return m
+
+
+class FakeDB:
+    def __init__(self):
+        self.settings = {"setup_completed": "false"}
+        self.users = {}
+        self.whitelist = set()
+        self.password_writes = []
+
+    def get_user_by_username(self, username):
+        return self.users.get(username)
+
+    def get_setting_value(self, key, default=None):
+        return self.settings.get(key, default)
+
+    def set_setting(self, key, value):
+        self.settings[key] = value
+
+    def is_email_whitelisted(self, email):
+        return email.lower() in self.whitelist
+
+    def update_user_password(self, username, hashed, email=None):
+        self.password_writes.append((username, hashed))
+        row = self.users.setdefault(username, {"username": username})
+        row["password"] = hashed
+        if email is not None:
+            row["email"] = email
+        return True
+
+    def update_user(self, username, updates):
+        self.users.setdefault(username, {"username": username}).update(updates)
+        return self.users[username]
+
+
+@pytest.fixture
+def env(monkeypatch, tmp_path):
+    def _apply(claim=f"email-bound:{SECRET}\n", email_code=True):
+        setup = _setup()
+        db = FakeDB()
+        claim_file = tmp_path / "setup-claim"
+        if claim is not None:
+            claim_file.write_text(claim)
+        monkeypatch.setenv("ADMIN_PASSWORD_SOURCE", "instance-id")
+        monkeypatch.delenv("ADMIN_PASSWORD", raising=False)
+        monkeypatch.delenv("ADMIN_USERNAME", raising=False)
+        monkeypatch.setattr(setup, "db", db)
+        monkeypatch.setattr(setup, "_SETUP_CLAIM_PATH", claim_file)
+        monkeypatch.setattr(setup, "hash_password", lambda p: "hashed:" + p)
+        monkeypatch.setattr(setup, "_get_client_ip", lambda request: IP)
+        monkeypatch.setattr(setup, "check_login_rate_limit", lambda ip, account=None: None)
+        monkeypatch.setattr(setup, "record_login_attempt", lambda ip, success, account=None: None)
+        monkeypatch.setattr(setup, "email_code_sign_in_available", lambda: email_code)
+        monkeypatch.setattr(setup, "allow_list_admin_email",
+                            lambda e=None: db.whitelist.add(e.lower()) or True)
+        monkeypatch.setattr(setup, "mark_backfill_done", lambda: None)
+        return SimpleNamespace(db=db, claim_file=claim_file)
+    return _apply
+
+
+def _post(password=None, confirm=None, claim_code=None, email=EMAIL):
+    setup = _setup()
+    data = setup.SetAdminPasswordRequest(
+        password=password, confirm_password=confirm, email=email,
+        claim_code=_code() if claim_code is None else claim_code,
+    )
+    return asyncio.run(setup.set_admin_password(data, object(), BackgroundTasks()))
+
+
+class TestSetupWithoutPassword:
+    def test_email_bound_claim_and_email_code_sets_up_without_a_password(self, env):
+        e = env()
+        res = _post()
+        assert res["success"] is True and res["email_registered"] is True
+        admin = e.db.users["admin"]
+        # The stored hash is unusable: nothing can ever verify against it.
+        from utils.admin_identity import is_usable_password_hash
+        assert not is_usable_password_hash(admin["password"])
+        assert admin["email"] == EMAIL
+        assert EMAIL in e.db.whitelist
+        assert e.db.settings["setup_completed"] == "true"
+        assert not e.claim_file.exists()
+        # A signed-in session for the admin, an email-code one.
+        claims = jwt.decode(res["access_token"], options={"verify_signature": False})
+        assert claims["sub"] == "admin" and claims["mode"] == "email"
+        assert res["token_type"] == "bearer"
+
+    def test_no_email_code_sign_in_keeps_the_password_required(self, env):
+        e = env(email_code=False)
+        with pytest.raises(HTTPException) as exc:
+            _post()
+        assert exc.value.status_code == 400
+        assert e.db.password_writes == [] and e.claim_file.exists()
+        assert e.db.settings["setup_completed"] == "false"
+
+    def test_instance_id_claim_keeps_the_password_required(self, env):
+        e = env(claim="i-0123456789abcdef0\n")
+        with pytest.raises(HTTPException) as exc:
+            _post(claim_code="i-0123456789abcdef0", email="")
+        assert exc.value.status_code == 400
+        assert e.db.password_writes == [] and e.claim_file.exists()
+
+    def test_no_claim_mode_keeps_the_password_required(self, env, monkeypatch):
+        e = env(claim=None)
+        monkeypatch.setenv("ADMIN_PASSWORD_SOURCE", "browser")
+        with pytest.raises(HTTPException) as exc:
+            _post(claim_code="")
+        assert exc.value.status_code == 400
+        assert e.db.password_writes == []
+
+    def test_a_confirm_without_a_password_is_not_password_less(self, env):
+        e = env()
+        with pytest.raises(HTTPException) as exc:
+            _post(password=None, confirm=PW)
+        assert exc.value.status_code == 400
+        assert e.db.password_writes == []
+
+
+class TestPasswordPathUnchanged:
+    def test_the_password_path_is_unchanged(self, env):
+        e = env()
+        res = _post(password=PW, confirm=PW)
+        assert res == {"success": True, "email_registered": True, "username": "admin"}
+        assert e.db.users["admin"]["password"] == "hashed:" + PW
+        assert "access_token" not in res
+
+    def test_a_weak_password_is_still_refused(self, env):
+        e = env()
+        with pytest.raises(HTTPException) as exc:
+            _post(password="short", confirm="short")
+        assert exc.value.status_code == 400
+        assert e.db.password_writes == []
+
+
+class TestAlreadySetUp:
+    """R4: a usable password OR an allow-listed email closes setup."""
+
+    def test_flag_missing_and_no_password_keeps_setup_closed(self, env):
+        e = env()
+        e.db.settings.pop("setup_completed")
+        e.db.users["admin"] = {"username": "admin", "password": "", "email": EMAIL}
+        e.db.whitelist.add(EMAIL)
+        with pytest.raises(HTTPException) as exc:
+            _post(password=PW, confirm=PW)
+        assert exc.value.status_code == 403
+        assert e.db.password_writes == [] and e.claim_file.exists()
+
+    def test_an_email_not_allow_listed_leaves_setup_open(self, env):
+        e = env()
+        e.db.users["admin"] = {"username": "admin", "password": "", "email": EMAIL}
+        res = _post(password=PW, confirm=PW)
+        assert res["success"] is True
+
+    def test_policy(self):
+        from utils.admin_identity import admin_counts_as_set_up as f
+        assert f("$2b$hash", None, False)
+        assert f("", EMAIL, True)
+        assert not f("", EMAIL, False)
+        assert not f(None, "", True)
+        assert not f("", None, True)
+
+
+def _database():
+    import database as m
+    return m
+
+
+def _mkdb():
+    conn = sqlite3.connect(":memory:")
+    cur = conn.cursor()
+    cur.execute("CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE, "
+                "password_hash TEXT, email TEXT)")
+    cur.execute("CREATE TABLE system_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, "
+                "updated_at TEXT NOT NULL)")
+    cur.execute("CREATE TABLE email_whitelist (id INTEGER PRIMARY KEY, email TEXT)")
+    conn.commit()
+    return conn, cur
+
+
+def _flag(cur):
+    cur.execute("SELECT value FROM system_settings WHERE key = 'setup_completed'")
+    row = cur.fetchone()
+    return row[0] if row else None
+
+
+class TestBootReconcileSqlite:
+    @pytest.mark.parametrize("listed,expected", [(True, "true"), (False, None)])
+    def test_a_password_less_admin_counts_once_its_email_is_listed(self, monkeypatch, listed, expected):
+        monkeypatch.delenv("ADMIN_USERNAME", raising=False)
+        conn, cur = _mkdb()
+        cur.execute("INSERT INTO users (username, password_hash, email) VALUES ('admin', '', ?)", (EMAIL,))
+        if listed:
+            cur.execute("INSERT INTO email_whitelist (email) VALUES (?)", (EMAIL.upper(),))
+        _database()._mark_setup_completed_if_provisioned(cur, conn)
+        assert _flag(cur) == expected
+
+    def test_a_usable_password_still_counts(self, monkeypatch):
+        monkeypatch.delenv("ADMIN_USERNAME", raising=False)
+        conn, cur = _mkdb()
+        cur.execute("INSERT INTO users (username, password_hash) VALUES ('admin', '$2b$x')")
+        _database()._mark_setup_completed_if_provisioned(cur, conn)
+        assert _flag(cur) == "true"
+
+
+@pytest.fixture()
+def users_db(tmp_path, monkeypatch):
+    db_file = tmp_path / "trinity-1930.db"
+    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
+    import db.connection as conn_mod
+    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
+    from db.schema import init_schema
+    raw = sqlite3.connect(db_file)
+    init_schema(raw.cursor(), raw)
+    raw.commit()
+    raw.close()
+    from database import db
+    return db
+
+
+class TestBootReconcileEngine:
+    @pytest.mark.parametrize("listed", [True, False])
+    def test_a_password_less_admin_counts_once_its_email_is_listed(self, users_db, monkeypatch, listed):
+        user = f"admin-{uuid.uuid4().hex[:8]}"
+        email = f"{user}@example.com"
+        monkeypatch.setenv("ADMIN_USERNAME", user)
+        from db.settings import SettingsOperations
+        settings = SettingsOperations()
+        settings.set_setting("setup_completed", "false")
+        users_db.update_user_password(user, "", email=email)
+        if listed:
+            users_db.add_to_whitelist(email, user, "setup", default_role="admin")
+        _database()._mark_setup_completed_if_provisioned_engine()
+        assert settings.get_setting_value("setup_completed") == ("true" if listed else "false")
+
+
+# =============================================================================
+# PUT /api/users/me/first-password
+# =============================================================================
+
+@pytest.fixture()
+def api(users_db, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from routers import users as users_router
+    from services import password_service
+
+    redis = fakeredis.FakeRedis()
+    for scope in {id(g): g for g in (password_service.set_first_password.__globals__,
+                                     password_service.revoke_user_sessions.__globals__)}.values():
+        monkeypatch.setitem(scope, "get_breaker_redis", lambda: redis)
+    audit = AsyncMock()
+    monkeypatch.setattr(users_router.platform_audit_service, "log", audit)
+    create_access_token = password_service.create_access_token
+
+    app = FastAPI()
+    app.include_router(users_router.router)
+    state = {}
+    app.dependency_overrides[users_router.get_current_user] = lambda: state["principal"]
+
+    def as_(username, mode="email", iat=None):
+        row = users_db.get_user_by_username(username)
+        state["principal"] = users_router.User(id=row["id"], username=row["username"], role="admin")
+        data = {"sub": username}
+        if iat is not None:
+            data["iat"] = iat
+        token = create_access_token(data=data, mode=mode)
+        return TestClient(app, headers={"Authorization": f"Bearer {token}"})
+
+    return SimpleNamespace(as_=as_, audit=audit, db=users_db)
+
+
+def _account(db, password=""):
+    name = f"admin-{uuid.uuid4().hex[:8]}"
+    db.update_user_password(name, password, email=f"{name}@example.com")
+    return name
+
+
+def _set(client, new=PW):
+    return client.put("/api/users/me/first-password", json={"new_password": new})
+
+
+class TestFirstPassword:
+    def test_a_fresh_email_session_sets_the_first_password(self, api):
+        name = _account(api.db)
+        res = _set(api.as_(name))
+        assert res.status_code == 200, res.text
+        assert PWD.verify(PW, api.db.get_user_by_username(name)["password"])
+        assert res.json()["access_token"]
+        assert [c.kwargs.get("event_action") for c in api.audit.await_args_list] == ["password_set"]
+        assert PW not in str(api.audit.await_args_list)
+
+    def test_an_account_with_a_password_is_refused(self, api):
+        name = _account(api.db, PWD.hash("Old-Passw0rd!!"))
+        res = _set(api.as_(name))
+        assert res.status_code == 409 and res.json()["detail"]["code"] == "password_exists"
+        assert PWD.verify("Old-Passw0rd!!", api.db.get_user_by_username(name)["password"])
+
+    def test_a_stale_session_is_refused(self, api):
+        name = _account(api.db)
+        res = _set(api.as_(name, iat=int(time.time()) - 601))
+        assert res.status_code == 403 and res.json()["detail"]["code"] == "session_not_fresh"
+        assert api.db.get_user_by_username(name)["password"] == ""
+
+    def test_a_password_session_is_refused(self, api):
+        name = _account(api.db)
+        res = _set(api.as_(name, mode="admin"))
+        assert res.status_code == 403 and res.json()["detail"]["code"] == "session_not_fresh"
+
+    def test_a_weak_password_is_refused(self, api):
+        name = _account(api.db)
+        res = _set(api.as_(name), new="short")
+        assert res.status_code == 422 and res.json()["detail"]["code"] == "weak_password"
+        assert api.db.get_user_by_username(name)["password"] == ""
+
+    def test_the_route_is_session_only(self):
+        """Pinned against the live route table: a key can never set it."""
+        from main import app
+        from dependencies import require_interactive
+        route = next(r for r in app.routes
+                     if getattr(r, "path", "") == "/api/users/me/first-password")
+        assert "PUT" in route.methods
+        # Compared by qualified name: the unit conftest may re-import
+        # `dependencies`, so the function object can differ.
+        deps = [getattr(d.call, "__qualname__", "") for d in route.dependant.dependencies]
+        assert require_interactive.__qualname__ in deps

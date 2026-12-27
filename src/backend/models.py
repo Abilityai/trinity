@@ -5502,8 +5502,10 @@ class SetAdminPasswordRequest(BaseModel):
     operator-profile fields (company/name/role/use_case) stay optional and are
     only forwarded to the hosted intake endpoint when `consent_updates` is true.
     """
-    password: str = Field(..., max_length=128)
-    confirm_password: str = Field(..., max_length=128)
+    # #1930: may be left out only when the setup claim is bound to an email and
+    # sign-in by an emailed code is available; the handler enforces that.
+    password: Optional[str] = Field(None, max_length=128)
+    confirm_password: Optional[str] = Field(None, max_length=128)
     # Required admin email — sign-in identity. Shape validated in the handler so
     # a typo / blank value yields a clean 400 (a missing field yields a 422).
     # #3004: under ADMIN_PASSWORD_SOURCE=instance-id the handler accepts a blank
@@ -5696,6 +5698,13 @@ class ChangePasswordRequest(BaseModel):
     # portal delegate scopes; never an agent's own key) and end their sign-ins from
     # apps (trinity-enterprise#1752). Opt-in: keys drive integrations.
     revoke_api_keys: bool = False
+
+
+class SetFirstPasswordRequest(BaseModel):
+    """`PUT /api/users/me/first-password` (#1930): a first password for an
+    account that has none. No current password exists to give, so the route
+    asks for a fresh session from an emailed code instead."""
+    new_password: str = Field(..., max_length=1024)
 
 
 class ChangePasswordResponse(BaseModel):

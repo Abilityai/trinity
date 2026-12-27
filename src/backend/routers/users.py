@@ -22,6 +22,7 @@ from models import (
     UserPreferencesResponse,
     ChangePasswordRequest,
     ChangePasswordResponse,
+    SetFirstPasswordRequest,
 )
 from database import db
 from db.users import EmailInUseError
@@ -249,6 +250,59 @@ async def change_my_password(
         api_keys_revoked=len(result.revoked_key_ids),
         api_keys_active=result.active_key_count,
         apps_disconnected=result.apps_disconnected,
+        apps_connected=result.apps_connected,
+    )
+
+
+@router.put("/me/first-password", response_model=ChangePasswordResponse)
+async def set_my_first_password(
+    body: SetFirstPasswordRequest,
+    request: Request,
+    current_user: User = Depends(require_interactive),
+    token: str = Depends(oauth2_scheme),
+):
+    """Set a first password on an account that has none (#1930).
+
+    For an account set up without a password, which signs in with a code from
+    its email. Signed-in session only, like `/me/password`, and the session
+    must be an email-code one at most 10 minutes old — the proof that stands in
+    for the current password there is none of. An account with a password gets
+    409 `password_exists`. Every other session is signed out; audited, no
+    password reaches the audit row.
+    """
+    import jwt
+
+    # The auth dependency already verified this bearer; only `mode` and `iat`
+    # are read, so the decode is deliberately unverified.
+    try:
+        payload = jwt.decode(token, options={"verify_signature": False})
+    except Exception:
+        payload = None
+    audit = dict(
+        event_type=AuditEventType.AUTHENTICATION, source="api", actor_user=current_user,
+        actor_ip=request.client.host if request.client else None,
+        target_type="user", target_id=current_user.username,
+        endpoint=request.scope["path"], request_id=getattr(request.state, "request_id", None),
+    )
+    try:
+        result = password_service.set_first_password(
+            current_user.username, body.new_password, payload)
+    except password_service.PasswordChangeError as e:
+        detail = {"code": e.code, "message": e.message}
+        if e.errors:
+            detail["errors"] = e.errors
+        raise HTTPException(status_code=e.status, detail=detail)
+
+    await platform_audit_service.log(
+        event_action="password_set",
+        details={"other_sessions_signed_out": result.other_sessions_signed_out}, **audit)
+    return ChangePasswordResponse(
+        access_token=result.access_token,
+        other_sessions_signed_out=result.other_sessions_signed_out,
+        admin_env_stale=result.admin_env_stale,
+        api_keys_revoked=0,
+        api_keys_active=result.active_key_count,
+        apps_disconnected=0,
         apps_connected=result.apps_connected,
     )
 

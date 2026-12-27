@@ -174,6 +174,8 @@ WRITES = {
         {"pat": "ghp_replacementReplacement02"},
     ),
     "github-pat-clear": ("DELETE", "/api/users/me/github-pat", None),
+    # #1930: a first password is a sign-in secret too.
+    "first-password": ("PUT", "/api/users/me/first-password", {"new_password": "Sup3rSecret!!x"}),
 }
 
 
