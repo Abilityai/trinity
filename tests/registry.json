@@ -13267,6 +13267,16 @@
       "description": "Two runs at once on an OpenCode agent do not kill each other. The `opencode --version` availability probe (driven through a fake `opencode` on PATH, a real child process) is on the sweep allowlist while it runs and dropped after, is not spawned again once the CLI answered, is asked again after a failure, and a probe killed by SIGKILL is not reported as a missing CLI while a missing or failing CLI still is. A drain sweep that starts while a run is between Popen and its registry entry waits under the spawn guard and keeps the new run's pid. The allowlist keeps a reparented member of an in-flight run's process group and never expands the sweeper's own group. The real-binary half (two concurrent headless turns in one home, both finish, no stall retry) is in test_ent1387_opencode_real_binary.py."
     },
     {
+      "file": "unit/test_5492_sweep_never_signals_pid_zero.py",
+      "feature": "abilityai/trinity#5492",
+      "added": "2026-12-27",
+      "categories": [
+        "agent-runtime",
+        "unit"
+      ],
+      "description": "The agent server never signals a number that is not another process. The real sweep over a cgroup list holding 0, negative numbers, PID 1, its own pid and its own group signals only the real orphan, keeps an in-flight run and its child, still sees PID 1 for the host fence, and logs a skipped 0 once per appearance at INFO. The send, the group signal and a run_registered timeout refuse those numbers by themselves. A source walk keeps os.kill and os.killpg in two guarded functions. run_registered spawns and records its child under the sweep's spawn guard. os.kill and os.killpg are recorders that deliver only to a child the test started."
+    },
+    {
       "file": "unit/test_ent1621_workspace_reach.py",
       "feature": "abilityai/trinity-enterprise#1621",
       "added": "2026-12-18",

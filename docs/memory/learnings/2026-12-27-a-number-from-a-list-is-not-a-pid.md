@@ -1,0 +1,3 @@
+## 2026-12-27 — pitfall — A number read from a list or a record is not a pid until it is checked right before the signal
+**Context**: the orphan sweep passed the `0` that `cgroup.procs` lists for a member outside the PID namespace to `os.kill`, which signals the caller's own group, so the agent server killed itself (#5492). #4064 was the same trap through `os.killpg`.
+**Lesson**: `os.kill` and `os.killpg` give 0, negative numbers and the own group a meaning, so check the number at the send, in one shared helper, and let a source walk refuse a new raw call. Before filtering at the reader instead, look at who else reads the raw list: here the host fence needs PID 1 in it, and the obvious filter would have switched the sweep off everywhere without a failing test.
