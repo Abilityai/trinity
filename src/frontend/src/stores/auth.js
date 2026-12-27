@@ -348,6 +348,32 @@ export const useAuthStore = defineStore('auth', {
       return data
     },
 
+    // #1930: set a first password on an account that has none. Same answer as
+    // a change (a fresh token replaces ours); the profile is re-read so
+    // Settings switches to "Change". Errors propagate to the panel.
+    async setFirstPassword(newPassword) {
+      const { data } = await axios.put('/api/users/me/first-password', {
+        new_password: newPassword,
+      })
+      this.token = data.access_token
+      localStorage.setItem(TOKEN_KEY, data.access_token)
+      this.setupAxiosAuth()
+      try { await this.fetchUserProfile() } catch { /* the panel already says it is set */ }
+      return data
+    },
+
+    // #1930: setup without a password hands back a session; sign in with it.
+    // Answers false on any failure, so the page falls back to the login page.
+    async signInWithSetupSession(token) {
+      if (!token) return false
+      try {
+        await this._finalizeLogin(token)
+        return true
+      } catch {
+        return false
+      }
+    },
+
     // #3164: whether the signed-in user has a personal GitHub token saved in
     // Settings — PRESENCE only, the value never leaves the backend. Fork-to-own
     // and repo binding use it in place of a typed token. A failed read answers

@@ -204,3 +204,45 @@ describe('ChangePasswordPanel', () => {
     })
   })
 })
+
+// #1930: an account with no password is offered "Set a password".
+describe('ChangePasswordPanel — first password', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    localStorage.clear()
+    vi.restoreAllMocks()
+  })
+
+  const fillNew = (w, next, confirm = next) => Promise.all([
+    w.get('[data-testid="new-password"]').setValue(next),
+    w.get('[data-testid="confirm-password"]').setValue(confirm),
+  ])
+
+  it('asks for no current password and sets the first one', async () => {
+    const put = vi.spyOn(axios, 'put').mockResolvedValue({
+      data: { access_token: 'fresh-token', token_type: 'bearer', other_sessions_signed_out: true, admin_env_stale: false },
+    })
+    const auth = useAuthStore()
+    auth.fetchUserProfile = vi.fn().mockResolvedValue()
+    const w = rawMount(ChangePasswordPanel, { props: { first: true }, global: { stubs: { RouterLink: RouterLinkStub } } })
+    expect(w.find('[data-testid="current-password"]').exists()).toBe(false)
+    expect(w.find('[data-testid="revoke-api-keys"]').exists()).toBe(false)
+    expect(w.get('h2').text()).toBe('Set a password')
+    await fillNew(w, GOOD)
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(put).toHaveBeenCalledWith('/api/users/me/first-password', { new_password: GOOD })
+    expect(auth.token).toBe('fresh-token')
+    expect(auth.fetchUserProfile).toHaveBeenCalled()
+    expect(w.get('[data-testid="change-password-done"]').text()).toBe('Password set.')
+  })
+
+  it('names a stale session', async () => {
+    vi.spyOn(axios, 'put').mockRejectedValue(refusal(403, { code: 'session_not_fresh', message: 'x' }))
+    const w = rawMount(ChangePasswordPanel, { props: { first: true }, global: { stubs: { RouterLink: RouterLinkStub } } })
+    await fillNew(w, GOOD)
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(w.text()).toContain('sign in again with a code from your email')
+  })
+})

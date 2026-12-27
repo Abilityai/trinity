@@ -90,13 +90,15 @@
               </div>
               <p class="hint">{{ claimRequired && !linkMode
                 ? "Leave blank to sign in as admin."
-                : "You'll sign in with this email and your password." }}</p>
+                : passwordOptional
+                  ? "You'll sign in with this email."
+                  : "You'll sign in with this email and your password." }}</p>
             </div>
 
             <!-- Password -->
             <div class="field">
               <div class="labrow">
-                <label for="password">Password <span class="req">*</span></label>
+                <label for="password">Password <span v-if="!passwordOptional" class="req">*</span></label>
                 <b v-if="password" class="strength" :style="{ color: strengthColor }">{{ passwordStrengthText }}</b>
               </div>
               <div class="ipt">
@@ -105,7 +107,7 @@
                   id="password"
                   v-model="password"
                   :disabled="loading"
-                  placeholder="Enter password (12+ characters)"
+                  :placeholder="passwordOptional ? 'Optional (12+ characters)' : 'Enter password (12+ characters)'"
                   autocomplete="new-password"
                   required
                   minlength="12"
@@ -124,12 +126,13 @@
                     {{ req.label }}
                   </div>
                 </div>
+              <p v-if="passwordOptional" class="hint" data-testid="password-optional-hint">Optional: you can sign in with a code sent to your email, and set a password later in Settings.</p>
             </div>
 
             <!-- Confirm password -->
             <div class="field">
               <div class="labrow">
-                <label for="confirmPassword">Confirm password <span class="req">*</span></label>
+                <label for="confirmPassword">Confirm password <span v-if="!passwordOptional" class="req">*</span></label>
                 <span v-if="password && confirmPassword" class="match" :class="{ bad: !passwordsMatch }">
                 <svg v-if="passwordsMatch" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
                 <svg v-else fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
@@ -207,7 +210,7 @@
               <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
               Available only until your admin account is created.
             </div>
-            <p class="footnote">Prefer the classic login? Sign in as <code>admin</code> with this password anytime.</p>
+            <p v-if="!leftBlank" class="footnote">Prefer the classic login? Sign in as <code>admin</code> with this password anytime.</p>
           </form>
         </div>
       </section>
@@ -296,6 +299,19 @@ const emailValid = computed(() => EMAIL_RE.test(email.value.trim()))
 
 const passwordsMatch = computed(() => password.value === confirmPassword.value)
 
+// #1930: on a setup link (the claim names this email) the password may be left
+// blank when this install can sign in by an emailed code. `/api/auth/mode`
+// says so; anything else keeps the password required, as the server does.
+const codeSignIn = ref(false)
+const passwordOptional = computed(() => linkMode.value && codeSignIn.value)
+const leftBlank = computed(() => passwordOptional.value && !password.value && !confirmPassword.value)
+async function loadCodeSignIn() {
+  try {
+    const { data } = await axios.get('/api/auth/mode')
+    codeSignIn.value = !!(data?.email_code_login_enabled && data?.email_delivery_available)
+  } catch { /* unknown: the password stays required */ }
+}
+
 const passwordRequirements = computed(() => {
   const p = password.value
   return [
@@ -362,7 +378,7 @@ async function loadTerms() {
   }
 }
 watch(() => linkMode.value && !linkProblem.value, (open, was) => {
-  if (open && !was) loadTerms()
+  if (open && !was) { loadTerms(); loadCodeSignIn() }
 }, { immediate: true })
 
 const isValid = computed(() =>
@@ -370,7 +386,7 @@ const isValid = computed(() =>
   (claimRequired.value && !linkMode.value
     ? claimValid.value && (!email.value.trim() || emailValid.value)
     : emailValid.value) &&
-  passwordRequirements.value.every(r => r.met) && passwordsMatch.value
+  (leftBlank.value || (passwordRequirements.value.every(r => r.met) && passwordsMatch.value))
 )
 
 async function handleSubmit() {
@@ -383,8 +399,8 @@ async function handleSubmit() {
   try {
     const { data } = await axios.post('/api/setup/admin-password', {
       email: emailValue,
-      password: password.value,
-      confirm_password: confirmPassword.value,
+      password: leftBlank.value ? null : password.value,
+      confirm_password: leftBlank.value ? null : confirmPassword.value,
       company: company.value.trim() || null,
       // The opt-in sends the email, so there is nothing to consent to without one.
       consent_updates: consentUpdates.value && !!emailValue,
@@ -403,6 +419,11 @@ async function handleSubmit() {
     // back to the login page as before. With no email (allowed only on an
     // instance-ID claim, #3004) the backend returns the admin username instead.
     const identity = emailValue || data?.username
+    // #1930: set up without a password, the server hands back the session.
+    if (leftBlank.value) {
+      router.push((await authStore.signInWithSetupSession(data?.access_token)) ? '/' : '/login')
+      return
+    }
     const signedIn =
       !!identity &&
       (!emailValue || data?.email_registered !== false) &&

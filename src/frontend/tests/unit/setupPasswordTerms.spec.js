@@ -49,6 +49,7 @@ const PW = 'Sup3rSecret!!'
 const CODE = 'b'.repeat(64)
 const EMAIL = 'owner@example.com'
 const TERMS_URL = '/api/setup/registration-terms'
+const termsCalls = () => get.mock.calls.filter((c) => c[0] === TERMS_URL)
 const TERMS = {
   version: 'v3',
   title: 'Service terms',
@@ -97,8 +98,10 @@ describe('registration terms on a setup link', () => {
   it('asks for the terms with no parameters at all — never the code or the email', async () => {
     termsAnswer(httpError(404))
     await mountLinkPage()
-    expect(get).toHaveBeenCalledTimes(1)
-    expect(get.mock.calls[0]).toEqual([TERMS_URL])
+    // #1930: the page also reads `/api/auth/mode` on a link; only the terms
+    // calls are counted here, and neither carries the code or the email.
+    expect(termsCalls()).toHaveLength(1)
+    expect(termsCalls()[0]).toEqual([TERMS_URL])
     expect(JSON.stringify(get.mock.calls)).not.toContain(CODE)
     expect(JSON.stringify(get.mock.calls)).not.toContain('owner')
   })
@@ -196,7 +199,7 @@ describe('registration terms on a setup link', () => {
     expect(submitDisabled(w)).toBe(true)
     await line.find('button').trigger('click')
     await flushPromises()
-    expect(get).toHaveBeenCalledTimes(2)
+    expect(termsCalls()).toHaveLength(2)
     expect(block(w).exists()).toBe(true)
     expect(w.find('[data-testid="registration-terms-unavailable"]').exists()).toBe(false)
   })
@@ -208,7 +211,7 @@ describe('registration terms on a setup link', () => {
     await tick(w).setValue(true)
     await w.find('form').trigger('submit')
     await flushPromises()
-    expect(get).toHaveBeenCalledTimes(2)
+    expect(termsCalls()).toHaveLength(2)
     expect(tick(w).element.checked).toBe(false)
     expect(submitDisabled(w)).toBe(true)
     expect(block(w).text()).toContain('Service terms (new)')
