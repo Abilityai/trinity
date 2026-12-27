@@ -8,7 +8,7 @@ and is SIGKILLed by whichever sweep tick it straddles (~30s cadence, plus
 drain-time sweeps from finishing executions' reader threads). This module
 is the one seam for spawning a protected child:
 
-    Popen → ProcessRegistry.add_transient_pid → wait → finally remove
+    spawn_guard(Popen → ProcessRegistry.add_transient_pid) → wait → finally remove
 
 Timeout kills the process GROUP, not just the direct child: git maintenance
 supervisors (``git repack``) fork workers (``git pack-objects``) that hold
@@ -80,7 +80,8 @@ def run_registered(
     env read — see #1595 plan: an import-time copy makes env monkeypatching
     silently inert and lets the TTL drift from the real timeout).
 
-    Raises ``subprocess.TimeoutExpired`` after killing the process group, and
+    Raises ``subprocess.TimeoutExpired`` after killing the process group (the
+    child alone when that group may not be signalled, #5492), and
     ``subprocess.CalledProcessError`` when ``check=True`` and the child fails —
     the same contract callers already handle for ``subprocess.run``.
 

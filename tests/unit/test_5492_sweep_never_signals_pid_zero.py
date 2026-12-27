@@ -213,22 +213,38 @@ _SIGNAL_HOMES = {
 
 def _signal_sites(source: str, name: str) -> set:
     """(file, innermost function, call) for every use of os.kill / os.killpg,
-    a `from os import kill` included."""
+    a renamed `import os as x` and a `from os import kill` included."""
     found = set()
+    tree = ast.parse(source)
+    os_names = {"os"} | {
+        alias.asname for node in ast.walk(tree) if isinstance(node, ast.Import)
+        for alias in node.names if alias.name == "os" and alias.asname
+    }
 
     def walk(node, func):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             func = node.name
         if (isinstance(node, ast.Attribute) and node.attr in ("kill", "killpg")
-                and isinstance(node.value, ast.Name) and node.value.id == "os"):
+                and isinstance(node.value, ast.Name) and node.value.id in os_names):
             found.add((name, func, node.attr))
         if isinstance(node, ast.ImportFrom) and node.module == "os":
             found.update((name, func, a.name) for a in node.names if a.name in ("kill", "killpg"))
         for child in ast.iter_child_nodes(node):
             walk(child, func)
 
-    walk(ast.parse(source), "<module>")
+    walk(tree, "<module>")
     return found
+
+
+@pytest.mark.parametrize("source", [
+    "import os\ndef f(pid):\n    os.kill(pid, 9)\n",
+    "import os as _os\ndef f(pid):\n    _os.kill(pid, 9)\n",
+    "def f(pid):\n    import os as system\n    system.kill(pid, 9)\n",
+    "def f(pid):\n    from os import kill as send\n    send(pid, 9)\n",
+])
+def test_the_source_walk_sees_every_spelling(source):
+    """T8's own control: a renamed import must not hide a raw signal."""
+    assert _signal_sites(source, "x.py") == {("x.py", "f", "kill")}
 
 
 def test_every_raw_signal_goes_through_a_guarded_function():
