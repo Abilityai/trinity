@@ -13243,6 +13243,19 @@
       "description": "abilityai/trinity-enterprise#1844: an agent's key narrowed by the tier rule reads back, by id, a run its own agent dispatched with that same key (row names the agent AND carries the key's id). Through the real /task and fan-out writers in a member's and a delegated turn: detail, log, stream and the fan-out batch open, the batch only for legs carrying both; the lists do not change. Stays closed: another agent's dispatch, a dispatch with no source agent, a row naming the agent with another key or none, a reused agent name, a replaced key and a rename (the stated limits), any read while a shared person's turn runs, and a turn header naming another person's finished turn. Decided before the row; only the by-id readers call it."
     },
     {
+      "file": "unit/test_agent_key_conversations.py",
+      "feature": "agent-key conversations",
+      "added": "2026-12-26",
+      "categories": [
+        "backend",
+        "unit",
+        "security",
+        "auth",
+        "database"
+      ],
+      "description": "An agent's key has its owner's Session conversations and saved chat only while no turn but the owner's own runs on its agent, and nobody's while any other turn runs. Real database, real get_current_user, real agent keys and real routes; the container and the model turn are stand-ins. Every door over every kind of turn, named and not named: the list is empty, an id answers the 404 of one that does not exist with the same header, a new Session is refused, nothing is changed, and an unreadable ledger reaches nothing. The owner's, an admin's, a schedule's and a reminder's turn read as before, and so do signed-in people and their own keys. A chat turn started in another person's turn is fresh and kept in the separate record (also on a pull agent, for a recovered reply, and when the turn ends during the call); a task saves nothing into the owner's chat, sync, async, queued and pulled, and hands on no conversation. The chat history door is the pull agent's; reads of runs keep their own rule."
+    },
+    {
       "file": "unit/test_ent1857_agent_handoff_admin_role.py",
       "feature": "abilityai/trinity-enterprise#1857",
       "added": "2026-12-25",
