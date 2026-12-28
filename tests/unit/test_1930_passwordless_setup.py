@@ -172,6 +172,50 @@ class TestSetupWithoutPassword:
         assert e.db.password_writes == []
 
 
+class TestAllowListWriteFails:
+    """Review F1: with no password the allow-listed email is the only way back
+    in, so a failed allow-list write fails setup and puts the claim back."""
+
+    @pytest.mark.parametrize("how", ["returns_false", "raises"])
+    def test_setup_fails_and_the_claim_is_put_back(self, env, monkeypatch, how):
+        e = env()
+        setup = _setup()
+        claim_before = e.claim_file.read_text()
+
+        def _fail(email=None):
+            if how == "raises":
+                raise RuntimeError("db down")
+            return False
+        monkeypatch.setattr(setup, "allow_list_admin_email", _fail)
+        marked = []
+        monkeypatch.setattr(setup, "mark_backfill_done", lambda: marked.append(1))
+        with pytest.raises(HTTPException) as ei:
+            _post()
+        assert ei.value.status_code == 503
+        assert e.db.settings["setup_completed"] == "false"
+        assert marked == []
+        assert e.claim_file.read_text() == claim_before
+        # The retry is allowed: the admin row does not count as set up.
+        monkeypatch.setattr(setup, "allow_list_admin_email",
+                            lambda em=None: e.db.whitelist.add(em.lower()) or True)
+        assert _post()["success"] is True
+        assert e.db.settings["setup_completed"] == "true"
+
+    def test_already_listed_is_not_a_failure(self, env, monkeypatch):
+        e = env()
+        setup = _setup()
+        e.db.whitelist.add(EMAIL)
+        monkeypatch.setattr(setup, "allow_list_admin_email", lambda em=None: False)
+        assert _post()["success"] is True
+
+    def test_the_password_path_still_completes(self, env, monkeypatch):
+        e = env()
+        setup = _setup()
+        monkeypatch.setattr(setup, "allow_list_admin_email", lambda em=None: False)
+        assert _post(PW, PW)["success"] is True
+        assert e.db.settings["setup_completed"] == "true"
+
+
 class TestPasswordPathUnchanged:
     def test_the_password_path_is_unchanged(self, env):
         e = env()

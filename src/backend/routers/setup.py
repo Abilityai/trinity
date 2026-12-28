@@ -551,7 +551,26 @@ async def set_admin_password(
     # #4693: the email is a sign-in identity only once it is on the allow-list,
     # which every email-code request and redeemer asks. Both forms land here.
     if email_registered:
-        allow_list_admin_email(normalized_email)
+        try:
+            listed = allow_list_admin_email(normalized_email)
+        except Exception:  # it swallows its own errors; belt and braces
+            listed = False
+        if without_password and not listed:
+            # #1930: with no password the allow-listed email is the admin's
+            # only way back in after this session, so setup fails without it
+            # and nothing is marked complete; the admin row is not counted as
+            # set up (`admin_counts_as_set_up`), so the retry is allowed.
+            try:
+                listed = db.is_email_whitelisted(normalized_email)
+            except Exception:
+                listed = False
+            if not listed:
+                logger.warning("Setup could not allow-list the admin email; setup not completed")
+                _restore_claim(taken_claim)
+                raise HTTPException(
+                    status_code=503,
+                    detail="Setup could not be saved. Please try again.",
+                )
     mark_backfill_done()  # this install needs no boot backfill
 
     # trinity-enterprise#1329 (P2): on the registration-terms path only, the
