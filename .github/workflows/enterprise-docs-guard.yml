@@ -32,6 +32,7 @@ on:
       - 'src/backend/services/login_policy_gate.py'
       - 'src/backend/services/mcp_sign_in_gate.py'
       - 'src/backend/services/peer_skill_policy.py'
+      - 'src/backend/services/denied_access_settings.py'
       - '.github/workflows/enterprise-docs-guard.yml'
   push:
     branches: [dev, main]
@@ -49,6 +50,7 @@ on:
       - 'src/backend/services/login_policy_gate.py'
       - 'src/backend/services/mcp_sign_in_gate.py'
       - 'src/backend/services/peer_skill_policy.py'
+      - 'src/backend/services/denied_access_settings.py'
 
 # Least privilege: the guard only checks out and greps — no writes.
 permissions:
