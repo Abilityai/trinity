@@ -32,7 +32,16 @@ Shape mapping
 ``{"type":"http"|"sse"|…, "url", "headers"}``  ``{"type":"remote","url","headers"}``
 ``{"command","args","env"}``                   ``{"type":"local","command":[cmd,*args],"environment"}``
 ``{"enabled": false, …}``                      ``{"enabled": false}`` (OpenCode's disabled shape)
+``trinity`` ``X-Trinity-Execution-Id``         ``{env:TRINITY_EXECUTION_ID}`` (#5459, below)
 ======================================  ==========================================
+
+The execution-id header (#5459): ``trinity_mcp`` writes Claude's
+``${TRINITY_EXECUTION_ID:-manual}``, which OpenCode leaves as text. On the
+``trinity`` entry, and only for that exact literal, the value becomes
+:func:`opencode_authority.env_reference`, which ``dumps`` writes as the live
+``{env:TRINITY_EXECUTION_ID}``; OpenCode resolves it from the turn's own spawn
+env. A plain ``{env:`` string would be escaped on write. No id is written into
+any file, so concurrent turns share the same text.
 
 ``url`` decides remote even when ``type`` is absent, because the Claude shape
 makes ``type`` optional for stdio servers and Trinity's own template omits it.
@@ -52,6 +61,9 @@ import logging
 import os
 from typing import Dict, Mapping, Optional
 
+from .opencode_authority import env_reference
+from .trinity_mcp import EXECUTION_ID_HEADER, EXECUTION_ID_HEADER_VALUE
+
 logger = logging.getLogger(__name__)
 
 _AGENT_HOME = "/home/developer"
@@ -63,6 +75,9 @@ ENV_MCP_CONFIG_PATH = "TRINITY_MCP_CONFIG_PATH"
 #: ``url`` maps to OpenCode ``remote`` regardless — this set exists only to
 #: make the intent readable and to spot a truly unknown type in the logs.
 _REMOTE_TYPES = frozenset({"http", "sse", "http-stream", "streamable-http", "remote"})
+
+#: The spawn-env variable holding the turn's execution id (#5459).
+_EXECUTION_ID_ENV = "TRINITY_EXECUTION_ID"
 
 
 def mcp_config_path() -> str:
@@ -119,6 +134,11 @@ def _map_one(name: str, entry: Mapping) -> Optional[dict]:
         headers = entry.get("headers")
         if isinstance(headers, Mapping) and headers:
             mapped["headers"] = {str(k): str(v) for k, v in headers.items()}
+            if (
+                name == TRINITY_SERVER
+                and mapped["headers"].get(EXECUTION_ID_HEADER) == EXECUTION_ID_HEADER_VALUE
+            ):
+                mapped["headers"][EXECUTION_ID_HEADER] = env_reference(_EXECUTION_ID_ENV)
         return mapped
 
     command = entry.get("command")

@@ -76,6 +76,10 @@ outputs/
 .gemini/settings.json
 .gemini/oauth_creds.json
 .gemini/installation_id
+.gemini/google_accounts.json
+.gemini/gemini-credentials.json
+.gemini/mcp-oauth-tokens.json
+.gemini/a2a-oauth-tokens.json
 credentials.json
 *.pem
 *.key
@@ -89,6 +93,12 @@ credentials.json
 !.trinity/brain-orb/
 !.trinity/pipelines/
 !.trinity/plugins.yaml
+.gemini/tmp/
+.gemini/history/
+.claude/history.jsonl
+.codex/sessions/
+.codex/history.jsonl
+.claude/projects/**/*.jsonl
 !.env.example
 !.mcp.json.template
 # <<< Trinity protected rules <<<

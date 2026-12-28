@@ -120,9 +120,42 @@ describe('what an admin sees', () => {
     await flushPromises()
     // trinity-enterprise#1626: with no primary, asks go to the owner.
     expect(q(w, 'assignments-no-primary').text()).toBe(
-      "This agent has no primary. Its asks go to the owner, and skills that need the primary's approval can't run.")
+      "This agent has no primary. Its asks and approvals go to the owner, who can't approve a gated skill they asked for themselves.")
     expect(q(w, 'assignments-empty').text()).toContain('Add the person this agent coaches first.')
     expect(q(w, 'assignments-seat').text()).toBe('No seat yet')
+  })
+
+  // trinity-enterprise#1630: said before anything is refused.
+  it.each([
+    ['nobody at all', [BOB], { reachable: false, unreachable: 'unfilled', stood_in: null }, 'no approver can open it'],
+    ['the approvers', [BOB], { reachable: true, unreachable: null, stood_in: 'approver' }, 'go to its approvers'],
+    ['a primary who cannot open it', [ANN], { reachable: false, unreachable: 'not_shared', stood_in: null }, "its primary can't open it"],
+  ])('says who answers its approvals: %s', async (_, assignments, primary, text) => {
+    roster = { agent_name: AGENT, assignments, mine: null, primary: null }
+    const read = api.get.getMockImplementation()
+    api.get.mockImplementation(async (url, cfg) => (url === `/api/agents/${AGENT}/skill-gates`
+      ? { data: { approvers: [{ kind: 'approver', reachable: true }, { kind: 'primary', ...primary }] } } : read(url, cfg)))
+    const w = render()
+    await flushPromises()
+    expect(q(w, 'assignments-no-primary').text()).toContain(text)
+  })
+
+  it('reads it again when the agent is shared with somebody', async () => {
+    const w = render()
+    await w.setProps({ people: [{ email: 'olga@example.com' }] })   // the page's own first load
+    await flushPromises()
+    const reads = () => api.get.mock.calls.filter(([url]) => url === `/api/agents/${AGENT}/skill-gates`).length
+    const before = reads()
+    await w.setProps({ people: [{ email: 'olga@example.com' }, { email: 'new@example.com' }] })
+    await flushPromises()
+    expect(reads()).toBe(before + 1)
+  })
+
+  it('says nothing while a seated primary can answer', async () => {
+    const w = render()
+    await flushPromises()
+    expect(api.get).toHaveBeenCalledWith(`/api/agents/${AGENT}/skill-gates`)
+    expect(q(w, 'assignments-no-primary').exists()).toBe(false)
   })
 })
 

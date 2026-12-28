@@ -597,9 +597,12 @@ export function createSkillsTools(
         "you omit keeps its value. Any well-formed skill name may be gated — one the agent does not " +
         "have gates nothing until it does. Refused by name: `invalid_skill_name`, " +
         "`invalid_approver`, `approver_unavailable`, `unknown_role` (no one on this agent's roster " +
-        "has that role), `invalid_deadline`, `ephemeral_agent`. " +
-        "`warnings` may say `approver_unassigned` (nobody fills that approver yet) or " +
-        "`approver_not_shared` (the people who fill it can't open this agent: share it with them). " +
+        "has that role), `invalid_deadline`, `ephemeral_agent`; and, for a new gate or a new approver, " +
+        "`approver_unassigned` (nobody could approve: a person must be assigned in the agent's Access " +
+        "tab), `approver_not_shared` (the people who fill it can't open this agent: share it with " +
+        "them) or `gate_unavailable` (could not check: try again later). With `primary` and nobody in " +
+        "that seat, the agent's owner approves, else its approvers, and never their own request. " +
+        "`warnings` names the same two problems on a gate that was kept. " +
         "Needs the agent's owner or an admin; with an agent key, the skill-management permission, " +
         "only on an agent its owner owns, and never on the calling agent itself.",
       parameters: z.object({

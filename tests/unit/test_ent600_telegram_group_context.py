@@ -335,6 +335,7 @@ def _make_adapter() -> MagicMock:
     a.on_response_sent = AsyncMock()
     a.group_context_enabled = AsyncMock(return_value=True)
     a.note_untagged_seen = AsyncMock()
+    a.handle_sign_in = AsyncMock(return_value=False)
     a.get_bot_token = MagicMock(return_value="tok")
     a.get_rate_key = MagicMock(return_value="rk")
     a.get_session_identifier = MagicMock(return_value="77:group:-100")
@@ -597,11 +598,7 @@ async def test_untagged_bare_command_does_not_fire(monkeypatch):
         get_telegram_bot_token=lambda n: "tok",
         get_or_create_public_chat_session=lambda *a: {"id": "s1"},
         clear_public_chat_session=lambda sid: None))
-    # The fall-through is asserted at `on_event`, not at the router:
-    # test_slack_multi_connection.py / test_slack_watchdog.py replace
-    # `adapters.transports.base` in sys.modules at collection time with a stub
-    # ChannelTransport that has no `on_event`, so in a full-suite run the real
-    # base-class hop to the router does not exist on this transport.
+    # The fall-through is asserted at `on_event`, the hop into the pipeline.
     transport.on_event = AsyncMock()
     update = _tg_update(text="/reset")
     await transport._process_update(update, {"agent_name": "analytics"})

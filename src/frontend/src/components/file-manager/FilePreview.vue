@@ -1,5 +1,5 @@
 <template>
-  <div class="h-full flex flex-col">
+  <div data-analytics-block class="h-full flex flex-col">
     <!-- Loading State -->
     <div v-if="previewLoading" class="flex-1 flex items-center justify-center">
       <div class="text-center">

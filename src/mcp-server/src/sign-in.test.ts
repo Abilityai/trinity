@@ -406,8 +406,8 @@ describe("signing in to the MCP server", () => {
     const keys: unknown[] = [];
     for (const grant of [GRANT, OTHER_GRANT, GRANT]) {
       seen = [];
-      await tools.ask.execute({ message: "hi" } as any, { session: {
-        userId: "x", keyName: "claude.ai", keyId: `signin:${grant}`, agentName: "helper", scope: "oauth", mcpApiKey: access("A", grant),
+      await tools.ask.execute({ message: "hi", agent: "helper" } as any, { session: {
+        userId: "x", keyName: "claude.ai", keyId: `signin:${grant}`, scope: "oauth", mcpApiKey: access("A", grant),
       } } as any).catch(() => {});
       keys.push(seen.find((s) => /chat/.test(s.url))?.headers["idempotency-key"]);
     }

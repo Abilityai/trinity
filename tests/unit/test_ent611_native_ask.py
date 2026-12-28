@@ -441,7 +441,7 @@ class TestRaiseAsk:
         assert row["resolved_to"] == ["approver@example.com"]
         assert row["addressed_to_email"] == "approver@example.com" and r["resolved"] is True
 
-    def test_a_provider_that_says_nobody_fills_primary_stands_the_owner_in(self, ask):
+    def test_a_provider_that_says_nobody_fills_primary_stands_the_owner_in(self, ask, monkeypatch):
         """abilityai/trinity-enterprise#1134 (ruling 1 of 2026-11-07): an ask to
         `primary` reaches the agent's OWNER when no primary is assigned — never
         silently the operator queue, where the person in the chat would not see
@@ -458,6 +458,10 @@ class TestRaiseAsk:
                 return {"emails": []}
 
         assignment_provider.register_provider(_P())
+        # abilityai/trinity-enterprise#1630: for an approval the owner must also
+        # be able to open the agent (`test_ent1630_who_can_answer.py`).
+        from services import role_addressing
+        monkeypatch.setattr(role_addressing, "reach_of", lambda agent, people: {p: True for p in people})
         r = _raise(ask, self.AGENT, _body("ra-nobody"))
         row = ask.db.get_operator_queue_item(r["id"])
         assert (r["to_role"], r["resolved"]) == ("primary", True)
@@ -465,7 +469,9 @@ class TestRaiseAsk:
         assert (row["context"] or {}).get("workspace_session_id") == f"thread-{OWNER}"   # the owner's Main
 
     def test_nobody_fills_primary_and_the_owner_has_no_email_is_the_operators(self, ask):
-        """The one remaining operator fallback after ent#1134: no owner address."""
+        """The one remaining operator fallback after ent#1134: no owner address.
+        A question only: an approval is refused then
+        (abilityai/trinity-enterprise#1630)."""
         from services import assignment_provider
 
         class _P:
@@ -477,7 +483,9 @@ class TestRaiseAsk:
 
         assignment_provider.register_provider(_P())
         ask.state["owner"] = None
-        r = _raise(ask, self.AGENT, _body("ra-nobody-noemail"))
+        with _Rejected(ask.svc, 422, "role_unassigned"):
+            _raise(ask, self.AGENT, _body("ra-nobody-noemail-approval"))
+        r = _raise(ask, self.AGENT, _body("ra-nobody-noemail", type="question"))
         row = ask.db.get_operator_queue_item(r["id"])
         assert (r["to_role"], r["resolved"]) == ("primary", False)
         assert row["addressed_to_email"] is None and row["resolved_to"] is None
@@ -511,8 +519,13 @@ class TestRaiseAsk:
 
         assignment_provider.register_provider(_P())
         with _Rejected(ask.svc, 422, "role_unassigned"):
-            _raise(ask, self.AGENT, _body("ra-provx", to="approver"))
-        assert _raise(ask, self.AGENT, _body("ra-provx-primary"))["resolved"] is True   # OSS default still holds
+            _raise(ask, self.AGENT, _body("ra-provx", to="approver", type="question"))
+        assert _raise(ask, self.AGENT, _body("ra-provx-primary", type="question"))["resolved"] is True   # OSS default still holds
+        # abilityai/trinity-enterprise#1630: an approval is not handed to the
+        # owner on a failed read. "Try again", never "nobody".
+        for to in ("primary", "approver"):
+            with _Rejected(ask.svc, 503, "role_unavailable"):
+                _raise(ask, self.AGENT, _body(f"ra-provx-{to}-approval", to=to))
 
     @pytest.mark.parametrize("over, code", [
         ({"request_id": "has spaces"}, "invalid_request_id"),

@@ -5,7 +5,7 @@ Agent sharing routes for the Trinity backend.
 import asyncio
 import json
 import logging
-from typing import List
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
@@ -55,6 +55,8 @@ async def _notify_access_request_approval(
     agent_name: str,
     recipient_email: str,
     channel: str,
+    requester_id: Optional[str] = None,
+    requester_chat_id: Optional[str] = None,
 ) -> None:
     """Fire-and-forget post-approval notification (#951).
 
@@ -69,6 +71,8 @@ async def _notify_access_request_approval(
             recipient_email=recipient_email,
             channel=channel,  # type: ignore[arg-type]
             text=_build_access_grant_text(agent_name),
+            requester_id=requester_id,
+            requester_chat_id=requester_chat_id,
         )
     except Exception as e:
         logger.warning(
@@ -533,13 +537,17 @@ async def decide_access_request_endpoint(
         # forget — approval must succeed even if the channel transport is
         # unavailable or the user has since revoked their chat binding. Audit
         # of delivered/skipped/failed lives in the service method.
-        channel = (existing.get("channel") or "").lower()
+        # Read from the decided row, so the channel and who asked are of the
+        # same, latest request (abilityai/trinity-enterprise#1688).
+        channel = (updated.get("channel") or "").lower()
         if channel in _NOTIFIABLE_APPROVAL_CHANNELS:
             asyncio.create_task(
                 _notify_access_request_approval(
                     agent_name=agent_name,
                     recipient_email=existing["email"],
                     channel=channel,
+                    requester_id=updated.get("requester_channel_id"),
+                    requester_chat_id=updated.get("requester_chat_id"),
                 )
             )
 

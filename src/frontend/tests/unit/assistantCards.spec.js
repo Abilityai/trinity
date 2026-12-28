@@ -39,7 +39,7 @@ describe('assistant cards: what a reply may propose', () => {
   it('accepts the subscription card only with no fields', () => {
     expect(acceptCards([{ action: 'upgrade' }], fleet)).toEqual([{ action: 'upgrade' }])
     expect(acceptCards([{ action: 'upgrade', plan: 'free-forever' }], fleet)).toEqual([])
-    expect(cardLabel({ action: 'upgrade' })).toBe('Subscribe to Trinity Pro')
+    expect(cardLabel({ action: 'upgrade' })).toBe('Subscribe to a plan')
   })
 })
 
@@ -295,7 +295,7 @@ describe('a link supplied by Trinity\'s side', () => {
 describe('assistant cards: the upgrade card (trinity-enterprise#1329)', () => {
   it('says the code goes to the registered address, not that you type an email', () => {
     const note = cardNote({ action: 'upgrade' })
-    expect(note).toBe("A larger allowance and bigger teams. We email a code to this instance's registered address to confirm.")
+    expect(note).toBe("A plan with credits every month. We email a code to this instance's registered address to confirm.")
     expect(note).not.toMatch(/sign in with your email/i)
   })
 })

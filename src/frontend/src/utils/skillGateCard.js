@@ -32,7 +32,41 @@ export function addressedReadOnly(item) {
 /** Who a still-pending approval waits on, for a viewer who cannot decide it. */
 export function addressedWaitingOn(item) {
   if (!addressedReadOnly(item) || isGateCard(item) || item.status !== 'pending') return ''
-  return (item.addressed.waiting_on || []).join(', ')
+  const people = item.addressed.waiting_on || []
+  return people.length ? people.join(', ') + standInNote(item) : ''
+}
+
+/**
+ * abilityai/trinity-enterprise#1630: why these people, when they stand in for a
+ * primary seat nobody holds; '' otherwise. A primary seated later takes it.
+ */
+export function standInNote(item) {
+  const who = {
+    owner: "the agent's owner",
+    approver: (item?.addressed?.waiting_on || []).length > 1 ? 'the approvers' : 'an approver',
+  }[item?.addressed?.waiting_on_seat]
+  return who ? ` (${who}, until a primary person is assigned)` : ''
+}
+
+export const NOBODY_CAN_ANSWER = 'Nobody can answer this until a primary person is assigned.'
+
+/**
+ * A pending approval whose seat emptied and nobody may stand in: it waits for
+ * the next person seated (#1630). The admin seat is never "nobody".
+ */
+export function waitsForNobody(item) {
+  return addressedReadOnly(item) && item.status === 'pending'
+    && !(item.addressed.waiting_on || []).length
+    && /^(primary|owner|approver|role:.+)$/.test(item.addressed.waiting_on_seat || (isGateCard(item) && item.to_role) || '')
+}
+
+/** Who a gate card nobody can answer waits for, by the role it was put to. */
+export function nobodyUntil(item) {
+  const label = item.gate?.waiting_role?.label
+  if (item.to_role === 'approver') return 'nobody, until an approver is assigned'
+  return String(item.to_role).startsWith('role:') && label
+    ? `nobody, until someone is assigned as ${label}`
+    : 'nobody, until a primary person is assigned'
 }
 
 /** The note beside a picked Reject is the reason the requester is told. */

@@ -306,6 +306,17 @@ class McpKeyOperations:
             row = conn.execute(stmt).first()
         return (row.agent_name or None) if row else None
 
+    def get_mcp_key_scope(self, key_id: str) -> Optional[str]:
+        """The scope of the key with this id, active or not, else None (no such
+        key; a sign-in grant, which is not a key's id). A row written before
+        scopes existed is a `user` key, as everywhere else."""
+        if is_sign_in_grant(key_id):
+            return None
+        stmt = select(mcp_api_keys.c.scope).where(mcp_api_keys.c.id == key_id)
+        with get_engine().connect() as conn:
+            row = conn.execute(stmt).first()
+        return (row.scope or "user") if row else None
+
     def get_keys_active(self, key_ids) -> Set[str]:
         """The ids among ``key_ids`` whose key exists and is active, in one
         query (abilityai/trinity-enterprise#863: the live-connection re-check).

@@ -154,6 +154,31 @@ leave an agent able to request a dump in front of a client.
 
 `to` + `audience_email` together → 422 `addressing_conflict`. `audience_email` alone still works for two releases (deprecation logged once per agent). Neither → operator-only, unchanged. The MCP `report` tool echoes `addressed_to_role`, never the resolved person.
 
+### `to: role:<id>` — whoever holds the seat (trinity-enterprise#1853)
+
+Shared by `routers/reports.create_report` and `routers/messages.send_message_to_user`; the rules live in `services/role_delivery_service.py`.
+
+```
+resolve()      own agent key? -> role_needs_agent_key
+               people seated on the sender (role_addressing.resolve_role_id_for_result)
+                 one -> the person path above | several -> role_resolves_to_several
+               find_holder()  every read before the first branch -> role_unassigned (one body)
+               the sender's running turn? -> turn_unknown
+deliver()      frame() (platform words, then the content between the event-payload markers)
+               effect_guard("role_report" | "role_message") + intent_guard
+                 holder running, model usable, hourly cap  -> refusals, nothing stored
+                 store() (report only: audience NULL)
+                 dispatch_parallel_task(async, wake=False, x_source_agent, x_trinity_execution_id)
+               -> ReportCreated.delivery / delivery_reason
+```
+
+- **The holder's name comes from the provider seam** (`assignment_provider.resolve_role_holder_agent`, optional `role_holder_agent_for`) and goes into no response. The dispatch's own errors name their target, so each becomes a reason word: `chain_limit`, `busy`, `approval_refused`, `not_allowed`, `failed`. A sender that may call the holder can see the call in its own activity list, as for `chat_with_agent`.
+- **`x_source_agent` is load-bearing.** Without it the holder's row reads `manual`, an owner-tier trigger, and a public-link visitor's turn, which names nobody, would run as the owner's.
+- **Repeats:** the same report (payload hash included) in one turn returns the first receipt; after `not_delivered` the report is already stored and the claim is released, so sending it again stores a second report and tries again.
+- **Not one way when the skill gate holds it:** the gate's own notices (`skill_gate_service._notify`, `_notify_completion`) still give the sender a turn when a person decides and when the approved run ends, naming the agent, as for `/task` with `wake: false`.
+- **Record:** one `proactive_message` / `role_delivery` audit row with the role, the holder, the outcome and the run id, never the content.
+- **Tests:** `tests/unit/test_ent1853_role_delivery.py`, `src/mcp-server/src/tools/{reports,messages}.test.ts`.
+
 ## Agent read-back (#1538)
 
 The write path was one-way: an agent could publish a report and never see it again, so a

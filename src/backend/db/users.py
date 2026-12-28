@@ -325,17 +325,29 @@ class UserOperations:
         `username = email` as before — unless that username is already taken by
         an account that has since re-bound away from this address, in which
         case the new account gets a unique suffixed username. The insert used
-        to hit `username UNIQUE` and surface as an unhandled 500."""
+        to hit `username UNIQUE` and surface as an unhandled 500.
+
+        Two first sign-ins at once write the same username AND the same email,
+        and which unique rule the database names first is its own affair. So any
+        uniqueness fault is read by asking who holds the address now: somebody
+        does, and it is the lost race `EmailInUseError` stands for."""
         email = normalize_email(email)
         now = utc_now_iso()
         username = email
-        with get_engine().begin() as conn:
-            if conn.execute(select(users.c.id).where(users.c.username == username)).first():
-                username = f"{email}~{secrets.token_hex(3)}"
-                logger.info("[ent#720] email sign-in username taken; created a suffixed username")
-            self._insert_user(conn, dict(
-                username=username, email=email, role=role, created_at=now, updated_at=now,
-            ))
+        try:
+            with get_engine().begin() as conn:
+                if conn.execute(select(users.c.id).where(users.c.username == username)).first():
+                    username = f"{email}~{secrets.token_hex(3)}"
+                    logger.info("[ent#720] email sign-in username taken; created a suffixed username")
+                self._insert_user(conn, dict(
+                    username=username, email=email, role=role, created_at=now, updated_at=now,
+                ))
+        except IntegrityError as exc:
+            with get_engine().connect() as conn:
+                held = conn.execute(select(users.c.id).where(func.lower(users.c.email) == email)).first()
+            if held:
+                raise EmailInUseError(email) from exc
+            raise
         return self.get_user_by_email(email)
 
     def update_last_login(self, username: str):

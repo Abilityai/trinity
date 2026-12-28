@@ -376,6 +376,7 @@ from adapters.message_router import ChannelMessageRouter  # noqa: E402
 
 def _adapter():
     a = MagicMock()
+    a.handle_sign_in = AsyncMock(return_value=False)
     a.channel_type = "telegram"
     a.get_agent_name = AsyncMock(return_value=AGENT)
     for name in ("enrich_message", "record_inbound_activity", "set_group_verified",

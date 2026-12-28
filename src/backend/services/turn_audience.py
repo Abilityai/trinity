@@ -16,7 +16,8 @@ TWO QUESTIONS, KEPT APART
    | a WhatsApp / Telegram / Slack conversation  | that channel identity; ALSO Ada's email  |
    |                                             | when she is a VERIFIED speaker in a      |
    |                                             | one-to-one chat (never in a group, where |
-   |                                             | the verified email is the unlocker's)    |
+   |                                             | the verified email is the unlocker's,    |
+   |                                             | nor in a Slack channel)                  |
    | a schedule, operator chat, MCP call, loop,  | nobody — the owner only                  |
    | voice post-session turn, agent-to-agent     |                                          |
    | child                                       |                                          |

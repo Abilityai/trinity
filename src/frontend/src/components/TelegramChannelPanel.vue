@@ -296,6 +296,7 @@ import VoiceChannelToggle from './VoiceChannelToggle.vue'
 import BaseBadge from './base/BaseBadge.vue'
 import BaseToggle from './base/BaseToggle.vue'
 import { useRole } from '../composables/useRole'
+import { track } from '../utils/productAnalytics'
 
 // ent#600: one badge per context state; the hint text comes from the backend
 // so the "next action" wording lives in one place.
@@ -374,6 +375,7 @@ async function connectBot() {
     })
     botToken.value = ''
     binding.value = response.data
+    track('channel_connected', { kind: 'telegram' })  // trinity-enterprise#1872
     message.value = { type: 'success', text: `Bot @${response.data.bot_username} connected` }
     setTimeout(() => { message.value = null }, 3000)
   } catch (e) {

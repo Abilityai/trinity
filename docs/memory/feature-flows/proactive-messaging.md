@@ -132,6 +132,8 @@ class AgentShare(BaseModel):
 
 `SendMessageRequest` takes exactly one of `to` (`primary | approver | viewer`) or the deprecated `recipient_email`. `routers/messages._recipient` resolves the role through `services/role_addressing.resolve` (the rule asks and reports share), and the resolved person then goes through the unchanged authorization, rate-limit and channel steps below. A message has one recipient, so a role nobody fills (`role_unassigned`) or several people fill (`role_resolves_to_several`) is a named 422, never a guess. **One exception (trinity-enterprise#904):** `primary` with no seat written — an entitled assignments provider answering "nobody", the default on a fresh enterprise install — goes to the agent's **owner**, who is always allowed proactive messages. Only here: the resolver is unchanged, so asks still go to the operators and a gate approval by `primary` still refuses (the same resolver decides who may approve a gated skill). An owner with no email is a 422 `role_unassigned` naming the remedy (assign a primary in the agent's Access tab). `operator` is not a message recipient — the operators' door is the Operating Room, reached with an `ask_operator` alert. The MCP `send_message` tool echoes the role, never the resolved email. When a role-addressed send then fails authorization (403 `role_not_opted_in`) or delivery (404 `role_no_channel`), the route's detail names the role only — the service's error text carries the resolved email, so it is passed through only for email-addressed sends, where the caller supplied that email itself. The deprecated email path logs `[role_addressing] … deprecated` only for agent-key callers, as reports do.
 
+**`to: role:<id>` (trinity-enterprise#1853):** the person seated in the role receives the message through the steps below; when nobody is and an agent holds the seat, it starts one run on that agent and the response is `channel: "role"` with `delivery` (`success: false` when `not_delivered`). No channel, opt-in or per-recipient step applies there. The rules, codes and order: [agent-reports.md](agent-reports.md#to-roleid--whoever-holds-the-seat-trinity-enterprise1853).
+
 ## Data Flow
 
 ### 1. Authorization Check
@@ -247,7 +249,8 @@ memory.
 **Fail-soft**: the message is already delivered when this runs, so a persistence
 error is logged (loudly) and never surfaces as a delivery failure.
 
-**Scope**: `send_access_grant_notification` shares the `_deliver_*` helpers but does
+**Scope**: `send_access_grant_notification` shares the `_deliver_*` helpers (on Slack it
+writes to the user who asked, abilityai/trinity-enterprise#1688) but does
 NOT persist — its history semantics are out of scope (#951). The call sits on the
 `send_message` path, which draws that line structurally rather than with a flag.
 Proactive **group** sends (`send_group_message`, #349/#350) have the same gap and a

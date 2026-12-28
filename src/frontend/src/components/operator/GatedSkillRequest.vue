@@ -132,7 +132,7 @@
 import { computed, ref } from 'vue'
 import BaseBadge from '../base/BaseBadge.vue'
 import BaseButton from '../base/BaseButton.vue'
-import { gateOutcome, gateInputLong } from '../../utils/skillGateCard'
+import { gateOutcome, gateInputLong, standInNote, waitsForNobody, nobodyUntil } from '../../utils/skillGateCard'
 import { formatLocalDateTime, formatRelativeTime } from '../../utils/timestamps'
 import { kindOptionLabel } from '../../utils/skillCards'
 import { isWorkspaceOnlyRole } from '../../utils/workspaceOnly'
@@ -180,7 +180,9 @@ const outcome = computed(() => gateOutcome(props.item))
 // Who it is waiting on, for a viewer who cannot decide it — and only while it waits.
 const waiting = computed(() => (
   !outcome.value && props.item.status === 'pending' && gate.value.can_decide !== true
-    ? (gate.value.waiting_on || []).join(', ') || kindOptionLabel(gate.value.waiting_role?.value, gate.value.waiting_role?.label) || ''
+    ? (gate.value.waiting_on?.length ? gate.value.waiting_on.join(', ') + standInNote(props.item) : '')
+      || (waitsForNobody(props.item) ? nobodyUntil(props.item) : '')
+      || kindOptionLabel(gate.value.waiting_role?.value, gate.value.waiting_role?.label) || ''
     : ''
 ))
 

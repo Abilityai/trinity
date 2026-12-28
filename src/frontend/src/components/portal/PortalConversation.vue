@@ -268,7 +268,7 @@
          tabs and composer stay in view, inert. -->
     <div class="relative flex-1 min-h-0 flex flex-col">
     <VoiceOverlay :voice="voice" @end="endVoiceCall" />
-    <div ref="scrollEl" class="flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 py-5" @scroll.passive="onTranscriptScroll">
+    <div ref="scrollEl" data-analytics-block class="flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 py-5" @scroll.passive="onTranscriptScroll">
       <!-- #2540: a skeleton while the thread's history loads — the scanline is
            the chart motion, not a page's. Keyed on the VERDICT `historyLoaded`,
            never on `loadingHistory`: the session-adoption path re-runs

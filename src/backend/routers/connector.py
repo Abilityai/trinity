@@ -50,7 +50,7 @@ from services.connector_service import (
     resolve_exposed_playbooks,
 )
 from routers.settings import resolve_mcp_url
-from services import idempotency_service, settings_service
+from services import idempotency_service, mcp_sign_in_gate, settings_service
 
 router = APIRouter(prefix="/api/agents", tags=["mcp_connector"])
 
@@ -77,6 +77,7 @@ def _status(agent_name: str, request: Request) -> ConnectorStatus:
         inline_auth_available=inline_available,
         keyless_snippets=build_keyless_snippets(agent_name, mcp_url) if inline_available else [],
         external_access=McpExternalAccessStatus(enabled=ext_enabled, source=ext_source),
+        sign_in=mcp_sign_in_gate.to_share(mcp_url),
         created_at=cfg["created_at"] if cfg else None,
         updated_at=cfg["updated_at"] if cfg else None,
     )

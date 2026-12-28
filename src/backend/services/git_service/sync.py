@@ -40,7 +40,17 @@ logger = logging.getLogger(__name__)
 # ----------------------------------------------------------------------------
 
 
-from . import conflicts, gitignore, gitignore_sweep
+from . import conflicts, gitignore, gitignore_sweep, personal_files
+
+
+def _refusal(detail: str, conflict_class: Optional[str] = None) -> Tuple[str, Optional[str]]:
+    """What a person reads for a refused Git operation, and its conflict class.
+
+    A refusal over a frozen file gets its own sentence and NO class
+    (trinity-enterprise#1845): the page shows fixed advice per class, and
+    "Stash & Reapply" cannot work there. Without a class it shows the message."""
+    said = personal_files.explain_kept_file_refusal(detail)
+    return (said, None) if said else (detail, conflict_class)
 
 
 async def get_git_status(agent_name: str) -> Optional[Dict[str, Any]]:
@@ -234,9 +244,11 @@ async def sync_to_github(
                     or response.headers.get("X-Conflict-Class")
                     or "UNKNOWN"
                 )
+                said, conflict_class = _refusal(
+                    data.get("detail", "Sync conflict"), conflict_class)
                 return gitignore_sweep._with_sweep(GitSyncResult(
                     success=False,
-                    message=data.get("detail", "Sync conflict"),
+                    message=said,
                     conflict_type=conflict_type,
                     conflict_class=conflict_class,
                 ), sweep)
@@ -244,7 +256,7 @@ async def sync_to_github(
                 error_detail = response.json().get("detail", "Sync failed")
                 return gitignore_sweep._with_sweep(GitSyncResult(
                     success=False,
-                    message=f"Sync failed: {error_detail}"
+                    message=_refusal(f"Sync failed: {error_detail}")[0]
                 ), sweep)
     except Exception as e:
         return gitignore_sweep._with_sweep(GitSyncResult(
@@ -313,15 +325,17 @@ async def pull_from_github(agent_name: str, strategy: Optional[str] = "clean") -
                     or response.headers.get("X-Conflict-Class")
                     or "UNKNOWN"
                 )
+                said, conflict_class = _refusal(
+                    data.get("detail", "Pull conflict"), conflict_class)
                 return {
                     "success": False,
-                    "message": data.get("detail", "Pull conflict"),
+                    "message": said,
                     "conflict_type": conflict_type,
                     "conflict_class": conflict_class,
                 }
             else:
                 error_detail = response.json().get("detail", "Pull failed")
-                return {"success": False, "message": f"Pull failed: {error_detail}"}
+                return {"success": False, "message": _refusal(f"Pull failed: {error_detail}")[0]}
     except Exception as e:
         return {"success": False, "message": f"Pull error: {str(e)}"}
 
@@ -389,9 +403,17 @@ async def reset_to_main_preserve_state(agent_name: str) -> Dict[str, Any]:
                 "error": response.headers.get("X-Conflict-Type", "conflict"),
                 "message": detail,
             }
+        # From the JSON, as a Push and a Pull read it: in the raw text a newline and
+        # a tab are escaped, so Git's file list could not be read.
+        try:
+            detail = response.json().get("detail")
+        except Exception:  # noqa: BLE001
+            detail = None
+        if not isinstance(detail, str) or not detail:
+            detail = response.text
         return {
             "error": "proxy_failed",
-            "message": response.text[:500],
+            "message": _refusal(detail)[0][:500],
             "status_code": response.status_code,
         }
 

@@ -22,6 +22,48 @@ export function parseExecutionIdHeader(value: string | undefined): string | unde
   return v && EXECUTION_ID_RE.test(v) ? v : undefined;
 }
 
+export type ExecutionIdHeaderClass = "absent" | "ok" | "malformed";
+
+/**
+ * #5459: absent (no header), ok, or malformed — present but failing the format
+ * rule after trimming, which includes empty and whitespace-only (an unset
+ * `{env:}` reference resolves to empty).
+ */
+export function classifyExecutionIdHeader(value: string | undefined): ExecutionIdHeaderClass {
+  if (value === undefined) return "absent";
+  return parseExecutionIdHeader(value) === undefined ? "malformed" : "ok";
+}
+
+let warnedMalformed = false;
+
+/** The value's form, from its prefix only — the value itself is never logged. */
+function malformedShape(value: string): string {
+  const v = value.trim();
+  if (!v) return "empty";
+  if (v.startsWith("${")) return "placeholder";
+  if (v.startsWith("{env:")) return "env-reference";
+  return "other";
+}
+
+/**
+ * #5459: a present-but-malformed header is still ignored (the id is absent),
+ * but logged once per process so a runtime that sends an unresolved
+ * placeholder is visible. Never logs the raw value: a misconfigured config
+ * could put a token there.
+ */
+export function noteMalformedExecutionIdHeader(value: string | undefined, agentName: string | undefined): void {
+  if (warnedMalformed || value === undefined || classifyExecutionIdHeader(value) !== "malformed") return;
+  warnedMalformed = true;
+  console.warn(
+    `[execution-id] ignored a malformed X-Trinity-Execution-Id header (agent=${agentName || "unknown"}, ` +
+      `length=${value.length}, shape=${malformedShape(value)}); later occurrences are not logged`
+  );
+}
+
+export function resetMalformedWarningForTests(): void {
+  warnedMalformed = false;
+}
+
 /**
  * #3232: the one format rule for an execution id — the header's own — so a
  * model-typed `execution_id` is held to the same check before it is forwarded.

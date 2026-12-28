@@ -186,9 +186,9 @@ describe('the credits line (ent#1697)', () => {
     expect(button.attributes('aria-expanded')).toBe('true')
   })
 
-  it('on Pro the line names the plan and the credits', async () => {
-    await show({ ...ALLOWANCE, plan: 'pro', credits: credits() }, 'pro')
-    expect(plan()).toBe(`Trinity Pro · 4,200 credits left · resets ${day(RESETS)}`)
+  it('on a plan the line names the plan and the credits (ent#1876)', async () => {
+    await show({ ...ALLOWANCE, plan: 'grow', credits: credits() }, 'grow')
+    expect(plan()).toBe(`Grow · 4,200 credits left · resets ${day(RESETS)}`)
   })
 
   describe('nothing left', () => {

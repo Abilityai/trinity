@@ -19,7 +19,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 
 import { createMessageTools } from "./messages.js";
-import { ApiError } from "../client.js";
+import { ApiError, TrinityClient as RealClient } from "../client.js";
 import type { TrinityClient } from "../client.js";
 
 function apiError(status: number, detail: unknown): ApiError {
@@ -119,5 +119,68 @@ describe("ent#1221 send_message — a Workspace delivery is honest", () => {
     const channel = (tool.parameters.shape as Record<string, { description?: string }>).channel;
     assert.doesNotMatch(channel.description ?? "", /Currently Telegram and Slack are supported/);
     assert.match(channel.description ?? "", /Workspace/);
+  });
+});
+
+describe("ent#1853 send_message — to: role:<id>", () => {
+  const session = { session: { scope: "agent", agentName: "ops", executionId: "exec-42" } as never };
+
+  function tool(result: unknown, turns: unknown[] = []) {
+    return createMessageTools({
+      getBaseUrl: () => "http://localhost:8000",
+      sendUserMessage: async (_a: string, _b: unknown, turn?: string) => {
+        turns.push(turn);
+        if (result instanceof Error) throw result;
+        return result;
+      },
+    } as unknown as TrinityClient, false).sendMessage;
+  }
+
+  it("accepts a role id beside the three words, and nothing else", () => {
+    const shape = tool({}).parameters;
+    for (const to of ["primary", "approver", "viewer", "role:sales-lead", "role:Head_of.Sales"]) {
+      assert.equal(shape.safeParse({ to, text: "x" }).success, true, to);
+    }
+    for (const to of ["operator", "role:", "role:a b", "role:x\n", "sales-lead", "role:" + "x".repeat(65)]) {
+      assert.equal(shape.safeParse({ to, text: "x" }).success, false, to);
+    }
+  });
+
+  it("forwards the platform's turn, never the one the model types", async () => {
+    const turns: unknown[] = [];
+    const t = tool({ success: true, channel: "role", delivery: "started" }, turns);
+    await t.execute({ to: "role:sales-lead", text: "x", execution_id: "typed" } as never, session);
+    await t.execute({ to: "role:sales-lead", text: "x", agent_name: "ops", execution_id: "typed" } as never, {});
+    assert.deepEqual(turns, ["exec-42", undefined]);
+  });
+
+  it("the client sends it as X-Trinity-Execution-Id, and nothing without one", async () => {
+    const client = new RealClient("http://localhost:8000");
+    const seen: unknown[] = [];
+    (client as unknown as { request: unknown }).request = async (...args: unknown[]) => { seen.push(args[5]); return {}; };
+    await client.sendUserMessage("ops", { to: "primary", text: "x" }, "exec-42");
+    await client.sendUserMessage("ops", { to: "primary", text: "x" });
+    assert.deepEqual(seen, [{ "X-Trinity-Execution-Id": "exec-42" }, undefined]);
+  });
+
+  it("says the message started a run, or why it did not", async () => {
+    const ok = JSON.parse(await tool({ success: true, channel: "role", delivery: "started" })
+      .execute({ to: "role:sales-lead", text: "x" } as never, session));
+    assert.equal(ok.success, true);
+    assert.equal(ok.delivery, "started");
+    assert.match(ok.note, /no reply/i);
+    const no = JSON.parse(await tool({ success: false, channel: "role", delivery: "not_delivered",
+                                       delivery_reason: "busy", error: "Not delivered: full." })
+      .execute({ to: "role:sales-lead", text: "x" } as never, session));
+    assert.deepEqual([no.success, no.delivery, no.delivery_reason, no.error],
+                     [false, "not_delivered", "busy", "Not delivered: full."]);
+  });
+
+  it("does not call a role id's refusal an unfilled seat", async () => {
+    // An agent may hold the seat; the sender only has no permission to call it.
+    const out = JSON.parse(await tool(apiError(422, { code: "role_unassigned", role: "role:sales-lead", message: "m" }))
+      .execute({ to: "role:sales-lead", text: "x" } as never, session));
+    assert.equal(out.code, "role_unassigned");
+    assert.equal(out.seat_unfilled, undefined);
   });
 });

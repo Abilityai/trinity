@@ -28,40 +28,21 @@ def _run(coro):
 # ---------------------------------------------------------------------------
 
 
-class _StubChannelTransport:
-    def __init__(self, adapter, router):
-        self.adapter = adapter
-        self.router = router
-        self._running = False
-
-    @property
-    def is_connected(self):
-        return self._running
-
-    async def start(self):
-        pass
-
-    async def stop(self):
-        pass
-
-    async def on_event(self, raw_event):
-        pass
-
-
 # Insert stubs before importing the module under test.
 #
-# We only need to stub `adapters.transports.base.ChannelTransport` —
-# that is the ONLY symbol slack_socket.py imports from the adapters package.
+# `adapters.transports.base` stays the real module: it is light, and a stand-in
+# left in `sys.modules` becomes the base class of every transport imported after
+# this file (the Telegram webhook then drops each message in silence).
 # Unconditionally replacing `sys.modules["adapters"]` with a plain module
 # breaks other tests in the combined suite that later do
 # `from adapters.whatsapp_adapter import ...` (the package lookup then sees a
 # non-package and raises "adapters is not a package").
 #
-# Fix: install a stub *only* for `adapters.transports.base`. Leave the top-
-# level `adapters` and `adapters.transports` namespace packages alone (they
-# may already point to the real backend source via sys.path). If they are
-# not yet in sys.modules, install minimal namespace-package shims (with
-# __path__ set) so that Python can traverse the package tree correctly.
+# Fix: leave the top-level `adapters` and `adapters.transports` namespace
+# packages alone (they may already point to the real backend source via
+# sys.path). If they are not yet in sys.modules, install minimal
+# namespace-package shims (with __path__ set) so that Python can traverse the
+# package tree correctly.
 
 _BACKEND_ADAPTERS = None
 try:
@@ -92,12 +73,6 @@ elif not getattr(sys.modules["adapters.transports"], "__path__", None):
     _transports_pkg = sys.modules["adapters.transports"]
     if _BACKEND_ADAPTERS and (_BACKEND_ADAPTERS / "transports").exists():
         _transports_pkg.__path__ = [str(_BACKEND_ADAPTERS / "transports")]  # type: ignore[attr-defined]
-
-# Stub only `adapters.transports.base` so SlackSocketTransport can be
-# imported without instantiating the abstract ChannelTransport base class.
-_base = types.ModuleType("adapters.transports.base")
-_base.ChannelTransport = _StubChannelTransport
-sys.modules["adapters.transports.base"] = _base
 
 # Import via importlib to load the .py file directly
 import importlib.util

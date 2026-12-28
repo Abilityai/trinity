@@ -45,6 +45,7 @@ def _make_adapter(channel: str = "telegram") -> MagicMock:
     a.is_group_verified = AsyncMock(return_value=False)
     a.group_context_enabled = AsyncMock(return_value=True)  # ent#600 group-context hooks
     a.note_untagged_seen = AsyncMock()
+    a.handle_sign_in = AsyncMock(return_value=False)
     a.set_group_verified = AsyncMock()
     a.prompt_group_auth = AsyncMock()
     a.prompt_auth = AsyncMock()

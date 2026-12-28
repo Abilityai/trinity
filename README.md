@@ -37,14 +37,14 @@ Apache 2.0 &middot; independently pentested, UnderDefense Grade A &middot; we ru
 > Find this useful? ⭐ [Star the repo](https://github.com/abilityai/trinity) - it's how other people find Trinity.
 
 > [!NOTE]
-> **📦 Trinity 1.1.0** (2026-12-11, [release notes](docs/releases/1.1.0.md)) adds OpenCode as an agent runtime, shows guardrail events on the platform, and narrows what a turn may do:
-> - **OpenCode as an agent runtime** - against Ollama, OpenRouter or an OpenAI-compatible endpoint, with its tokens counted
-> - **guardrails you can see** - guardrail events reach the platform with fleet counts, and credentials in tool output are hidden from the model
-> - **a fresh install starts with two agents** - a Company Brain and a Chief of Staff, arranged on the Grid
-> - **Projects** with milestones and a kickoff plan you preview before work starts (Enterprise)
-> - **a narrower reach for a turn** - skills and custom commands run no shell lines, and a public chat link answers for its own turns only
+> **📦 Trinity 1.1.1** (2026-12-25, [release notes](docs/releases/1.1.1.md)) adds script playbooks, a choice of runtime when an agent is created, and full work for the people seated on an agent:
+> - **script playbooks** - a playbook can run a script file instead of a model, at no model cost
+> - **choose the runtime** - in the create dialog, with an instance default in Settings
+> - **seated people get the agent in full** - and answer its approvals from a private Telegram chat
+> - **use an agent from an app** - sign in over MCP with your own account
+> - **security hardening** - we recommend that every install updates
 >
-> [What's new →](https://docs.ability.ai/whats-new) · [Release notes →](docs/releases/1.1.0.md) · Previous: [v1.0.6](docs/releases/1.0.6.md)
+> [What's new →](https://docs.ability.ai/whats-new) · [Release notes →](docs/releases/1.1.1.md) · Previous: [v1.1.0](docs/releases/1.1.0.md)
 
 ## See it move
 

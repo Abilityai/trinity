@@ -51,17 +51,54 @@ air-gapped build, or a failed install. It is **additive, never subtractive**: a
 marketplace's *current* content (contrast ent#237 tag-pinning for skills). This
 matches the incubating #192 `auto_update: on` behaviour; a pinned mode is a
 documented follow-up (see the #1704 deferred-work note).
+
+## OpenCode (abilityai/trinity-enterprise#1389)
+
+The reconcile also runs on an OpenCode agent: the universal image ships the
+`claude` CLI for every runtime, so the same installer is used. OpenCode does
+not read `~/.claude/plugins/`, so after the reconcile each installed plugin's
+skills are copied to `~/.agents/skills/.trinity-plugins/<plugin>/<skill>/`,
+a folder OpenCode's own `skill` tool scans, named `<plugin>:<skill>`, with the
+front matter rewritten as plain YAML and `${CLAUDE_PLUGIN_ROOT}` /
+`${CLAUDE_SKILL_DIR}` filled in (`${CLAUDE_PLUGIN_DATA}` and `$ARGUMENTS` are
+left as written). The copy is built outside the scanned folder and swapped in
+whole under an exclusive lock on `~/.agents` (waited for at most
+`_LOCK_WAIT_SECONDS` in all per run; past that the previous copies are kept
+and the render is recorded as withheld), carries a `.gitignore` so auto-sync
+never commits it, and is rebuilt at every start that runs this hook, so a
+plugin that goes away takes its skills with it (`startup.sh` skips the hook
+when platform plugins are off and nothing is declared; the copies then stay
+as they were). The platform plugin is copied first, so the shared bounds
+below always leave it room. What OpenCode cannot use (commands, subagents,
+hooks, MCP and LSP servers, output styles, a skill only a person may run by
+name, and running a plugin skill by typing its name) is recorded as withheld
+under `opencode` in the state file. Plugin content is author-controlled: files
+are read only through paths inside `~/.claude/plugins/` and never through a
+symbolic link (a hard link is an ordinary file here, so its content is
+copied), each folder the copy creates is checked to sit inside the copy, and
+every read, the number of entries created and the length of the listed
+descriptions are bounded. On every other runtime the hook only removes copies
+an earlier OpenCode start left, without waiting for the lock and without
+touching anything when there are none. Codex and Gemini agents still skip.
 """
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
+import errno
+import fcntl
 import json
 import os
 import re
+import shutil
+import stat
 import subprocess  # noqa: S404 — arg-list only, never shell=True
 import sys
+import tempfile
+import time
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 try:  # package import (normal) …
     from .safe_yaml import AliasPolicy, HardenedYamlError, load_hardened_yaml
@@ -69,9 +106,13 @@ except ImportError:  # pragma: no cover — … or standalone, for a script run
     from safe_yaml import AliasPolicy, HardenedYamlError, load_hardened_yaml  # type: ignore
 
 try:  # same dual-import idiom for the runtime predicate
-    from .runtime_names import is_claude_runtime
+    from .runtime_names import OPENCODE_RUNTIMES, is_claude_runtime, normalize_runtime
 except ImportError:  # pragma: no cover — … or standalone, for a script run
-    from runtime_names import is_claude_runtime  # type: ignore
+    from runtime_names import (  # type: ignore
+        OPENCODE_RUNTIMES,
+        is_claude_runtime,
+        normalize_runtime,
+    )
 
 AGENT_HOME = Path("/home/developer")
 MANIFEST_FILE = AGENT_HOME / ".trinity" / "plugins.yaml"
@@ -302,6 +343,9 @@ def write_state(summary: Dict[str, object]) -> None:
         "added_marketplaces": sorted(summary.get("added_marketplaces") or []),
         "withheld": dict(summary.get("withheld") or {}),
     }
+    if isinstance(summary.get("opencode"), dict):
+        # Only on an OpenCode agent; the keys above (read by I-006) are unchanged.
+        payload["opencode"] = summary["opencode"]
     try:
         STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
         tmp = STATE_FILE.with_suffix(".json.tmp")
@@ -441,6 +485,720 @@ def _read_installed() -> Tuple[Set[str], bool]:
     return refs, True
 
 
+# --- OpenCode: plugin skills where OpenCode's skill tool finds them ---------
+# (abilityai/trinity-enterprise#1389)
+#
+# OpenCode scans `~/.agents/skills/**/SKILL.md` (dot folders included) and
+# offers each skill to the model through its native `skill` tool. The copies
+# live in one folder this module owns and rebuilds at every start that runs
+# this hook.
+
+RENDER_DIR_NAME = ".trinity-plugins"
+RENDERED_SKILLS_DIR_SHOWN = "~/.agents/skills/.trinity-plugins"
+# Built and retired beside `skills/`, never inside it: OpenCode scans every
+# folder under `~/.agents/skills`, so a half-written copy there would be seen.
+_STAGING_PREFIX = ".trinity-plugins-staging-"
+_OLD_PREFIX = ".trinity-plugins-old-"
+_GITIGNORE = b"# Copies of plugin skills for OpenCode, rebuilt at every start.\n*\n"
+
+# Bounds on author-controlled content.
+_MAX_RECORD_BYTES = 1024 * 1024
+_MAX_SKILLS_PER_PLUGIN = 200
+_MAX_FILES_PER_SKILL = 500
+_MAX_SKILL_DEPTH = 8
+_MAX_SKILL_TREE_BYTES = 8 * 1024 * 1024
+_MAX_RENDER_BYTES = 64 * 1024 * 1024
+# Files and folders created in the copied tree in all: its `.gitignore`, each
+# plugin folder, each skill folder, `SKILL.md`, file and sub-folder. Empty
+# files cost nothing against the byte bounds, and Trinity's turn check for
+# OpenCode (`opencode_authority`) re-walks `~/.agents/skills` on every turn and
+# refuses the turn past 1,000,000 entries (`_SKILL_WALK_ENTRY_LIMIT`), a limit
+# the agent's own skills share; plugin copies take at most this many of them.
+_MAX_RENDER_ENTRIES = 20_000
+# One description as listed, counted after escaping, so escaping cannot
+# multiply it.
+_MAX_DESCRIPTION = 2048
+# All listed descriptions together. OpenCode puts every one into the system
+# prompt of every turn; the platform plugin's take about 2,000 characters.
+_MAX_RENDER_DESCRIPTION_CHARS = 64 * 1024
+# The longest this module waits for the lock on `~/.agents`, in total over one
+# run (both renders together). This hook runs in `startup.sh` after the agent
+# server has started, and the server's orphan sweep
+# (`services/orphan_sweeper.py`: `_DEFAULT_STARTUP_DELAY_SECONDS = 90`, then
+# every `_DEFAULT_INTERVAL_SECONDS = 30`) kills any process not on its
+# allowlist, which this hook is not on. A start with nothing to install runs
+# at most two `claude plugin ... list` reads (`_READ_TIMEOUT` = 30 s each) and
+# the renders: 90 - 2 * 30 = 30 s is what is left of the sweep's grace in the
+# worst case, and this takes half of it, keeping the rest for the renders and
+# for what ran before the hook. Past it the previous copies are kept and the
+# render is recorded as withheld.
+_LOCK_WAIT_SECONDS = 15.0
+
+# What OpenCode does not take from a plugin: (state key, default path in the
+# plugin, plugin.json key, reason).
+_WITHHELD_PARTS: Tuple[Tuple[str, str, str, str], ...] = (
+    ("commands", "commands", "commands", "OpenCode does not load a plugin's commands"),
+    ("agents", "agents", "agents", "OpenCode does not load a plugin's subagents"),
+    ("hooks", "hooks/hooks.json", "hooks", "a plugin's hooks do not run on OpenCode"),
+    ("mcpServers", ".mcp.json", "mcpServers", "a plugin's MCP servers are not started on OpenCode"),
+    ("lspServers", ".lsp.json", "lspServers", "a plugin's LSP servers are not started on OpenCode"),
+    ("outputStyles", "output-styles", "outputStyles",
+     "a plugin's output styles do not apply on OpenCode"),
+)
+_RUN_BY_NAME = (
+    "typing /<plugin>:<skill> does not run a plugin skill on OpenCode yet; the "
+    "model loads one with its skill tool when the task calls for it"
+)
+
+# renameat2(2) RENAME_EXCHANGE: swap two paths in one step.
+_AT_FDCWD = -100
+_RENAME_EXCHANGE = 2
+
+
+class _Withhold(Exception):
+    """A plugin or one of its skills is left out; the message is the reason."""
+
+
+def renders_plugin_skills(runtime: Optional[str] = None) -> bool:
+    """Whether this agent gets its plugins' skills copied for OpenCode.
+
+    The single place that decides it: `reinstall` installs on such an agent
+    and renders, and removes the copies on every other runtime.
+    """
+    return normalize_runtime(runtime) in OPENCODE_RUNTIMES
+
+
+def _discard(path: Path) -> None:
+    """Remove a file, a link or a tree. Never follows a link, never raises."""
+    try:
+        if os.path.islink(path) or (os.path.lexists(path) and not os.path.isdir(path)):
+            os.unlink(path)
+        elif os.path.isdir(path):
+            shutil.rmtree(path, ignore_errors=True)
+    except OSError as e:
+        _log(f"could not remove {path.name}: {e}")
+
+
+def _leftovers(agents: Path) -> List[str]:
+    """Names of staging or retired trees a crash left beside `skills/`."""
+    if os.path.islink(agents) or not os.path.isdir(agents):
+        return []
+    try:
+        names = os.listdir(agents)
+    except OSError:
+        return []
+    return [n for n in names if n.startswith((_STAGING_PREFIX, _OLD_PREFIX))]
+
+
+def _discard_leftovers(agents: Path) -> None:
+    """Remove staging or retired trees a crash left beside `skills/`."""
+    for name in _leftovers(agents):
+        _discard(agents / name)
+
+
+def remove_rendered(home: Optional[Path] = None) -> None:
+    """Remove the rendered plugin skills, if any. Never raises, never waits.
+
+    Runs at every start on every runtime but OpenCode. When there is nothing
+    to remove it opens and locks nothing. When there is, it tries the lock
+    once; if another process holds it, the copies are left for a later start.
+    """
+    home = Path(home or AGENT_HOME)
+    agents = home / ".agents"
+    if os.path.islink(agents) or os.path.islink(agents / "skills"):
+        return  # nothing of ours is behind a link, and it is never followed
+    if not os.path.isdir(agents):
+        return
+    live = agents / "skills" / RENDER_DIR_NAME
+    if not os.path.lexists(live) and not _leftovers(agents):
+        return
+    try:
+        with _exclusive(agents):  # one try, no wait
+            if os.path.lexists(live):
+                _discard(live)
+                _log(f"removed {RENDERED_SKILLS_DIR_SHOWN}: not used on this runtime")
+            _discard_leftovers(agents)
+    except (OSError, _Withhold) as e:
+        _log(f"left {RENDERED_SKILLS_DIR_SHOWN} in place for a later start: {e}")
+
+
+@contextlib.contextmanager
+def _exclusive(agents: Path, wait: Optional[List[float]] = None) -> Iterator[None]:
+    """Hold an exclusive lock on the `~/.agents` folder itself.
+
+    Two runs at once (a manual run beside a start, or two containers on one
+    volume) would otherwise sweep each other's half-built staging tree as a
+    crash leftover, and one could swap in a tree without its `.gitignore` or
+    with fewer skills than it reported. The lock is on the folder, so no lock
+    file is left behind, and the kernel releases it when a run ends or dies.
+    Opened without following a link.
+
+    `wait` is the run's remaining wait, `[seconds]`, shared by every call in
+    one run and reduced by the time waited here; without it the lock is tried
+    once. Raises `_Withhold` when another process still holds the lock, and
+    when the lock fails for any other reason (a file system that does not
+    support it): the copies are then not replaced, because without the lock a
+    concurrent run could swap in a tree without its `.gitignore`.
+    """
+    fd = os.open(agents, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        started = time.monotonic()
+        allowed = max(0.0, wait[0]) if wait is not None else 0.0
+        try:
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() - started >= allowed:
+                        raise _Withhold(
+                            "~/.agents is locked by another process" + (
+                                "" if wait is None else
+                                f" (a start waits at most {_LOCK_WAIT_SECONDS:g} s for it in all)"
+                            )
+                        ) from None
+                    time.sleep(0.05)
+                except OSError as e:
+                    name = errno.errorcode.get(e.errno or 0, str(e.errno))
+                    raise _Withhold(
+                        f"~/.agents could not be locked ({name}: {e.strerror}); its file "
+                        "system may not support locking, and the copies are only "
+                        "replaced under the lock"
+                    ) from None
+        finally:
+            if wait is not None:
+                wait[0] = max(0.0, wait[0] - (time.monotonic() - started))
+        yield
+    finally:
+        os.close(fd)  # releases the lock
+
+
+def _child(parent: Path, name: str) -> Path:
+    """`parent / name`, refused unless it resolves to an entry directly inside `parent`.
+
+    A check at the point a path is built, independent of the name checks
+    before it: whatever a plugin or skill is called (`..`, `.`, `a/b`, an
+    existing link), the path returned sits directly inside `parent` at the
+    moment of the check. It is not a guarantee against a process that swaps a
+    folder for a link afterwards: later writes go by path. Such a process runs
+    as the same user as this hook and could write those folders directly, so
+    it gains nothing it does not already have.
+    """
+    try:
+        base = os.path.realpath(parent)
+        resolved = os.path.realpath(os.path.join(base, name))
+    except (ValueError, OSError):
+        raise _Withhold("its name cannot be used as a folder name") from None
+    if os.path.dirname(resolved) != base or os.path.basename(resolved) != name:
+        raise _Withhold("its name would place the copy outside the rendered folder")
+    return parent / name
+
+
+def _exchange_dirs(a: Path, b: Path) -> bool:
+    """Swap `a` and `b` atomically. False when this system cannot."""
+    try:
+        fn = ctypes.CDLL(None, use_errno=True).renameat2
+    except (OSError, AttributeError):
+        return False
+    fn.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    fn.restype = ctypes.c_int
+    return fn(_AT_FDCWD, os.fsencode(a), _AT_FDCWD, os.fsencode(b), _RENAME_EXCHANGE) == 0
+
+
+def _swap_in(staging: Path, live: Path, agents: Path) -> None:
+    """Make `staging` the live tree.
+
+    A single lookup sees the old tree or the new one. A walk that straddles the
+    exchange (one listing before it, the next after) can find a path gone, so
+    the OpenCode turn authority may refuse one turn that starts mid-swap.
+    """
+    if os.path.islink(live) or (os.path.lexists(live) and not os.path.isdir(live)):
+        os.unlink(live)  # a link is replaced, never followed
+    if not os.path.lexists(live):
+        os.rename(staging, live)
+        return
+    if _exchange_dirs(staging, live):
+        _discard(staging)  # now holds the previous tree
+        return
+    # Fallback: two renames. Between them the folder is briefly absent, never partial.
+    retired = Path(tempfile.mkdtemp(prefix=_OLD_PREFIX, dir=agents))
+    os.rename(live, retired / "tree")
+    try:
+        os.rename(staging, live)
+    except OSError:
+        os.rename(retired / "tree", live)
+        raise
+    finally:
+        _discard(retired)
+
+
+def _write_bytes(path: Path, data: bytes, mode: int) -> None:
+    """Create `path` (never through a link) and write `data`. Raises on failure."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+
+
+def _read_regular(path: Path, limit: int) -> bytes:
+    """Read a regular file of at most `limit` bytes, never through a link."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as e:
+        raise _Withhold(f"{path.name} could not be read ({e.strerror or e})") from None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise _Withhold(f"{path.name} is not a regular file")
+        chunks: List[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit:
+                raise _Withhold(f"{path.name} is larger than {limit} bytes")
+            chunks.append(chunk)
+        return b"".join(chunks)
+    except OSError as e:
+        raise _Withhold(f"{path.name} could not be read ({e.strerror or e})") from None
+    finally:
+        os.close(fd)
+
+
+def _recorded_install_path(ref: str, plugins: Path, home: Path) -> Optional[str]:
+    """`installPath` for `ref` from Claude Code's install record, or None.
+
+    Two shapes are known. Version 2 (written by the pinned CLI): `plugins[ref]`
+    is a list of entries, each with a `scope` (`managed`, `user`, `project`,
+    `local`) and an `installPath`. Version 1: `plugins[ref]` is one object,
+    which carries no `installPath` (the CLI derives it from the version), so
+    the caller falls back to the cache layout. A user or managed entry (or one
+    with no scope) is preferred, then a project or local one for the agent's home.
+    """
+    try:
+        data = json.loads(_read_regular(plugins / "installed_plugins.json", _MAX_RECORD_BYTES))
+    except (_Withhold, ValueError):
+        return None
+    table = data.get("plugins") if isinstance(data, dict) else None
+    entry = table.get(ref) if isinstance(table, dict) else None
+    entries = [entry] if isinstance(entry, dict) else entry if isinstance(entry, list) else []
+    entries = [e for e in entries if isinstance(e, dict) and isinstance(e.get("installPath"), str)]
+    chosen = [e for e in entries if e.get("scope") in (None, "user", "managed")] or [
+        e for e in entries if e.get("projectPath") == str(home)
+    ]
+    return chosen[0]["installPath"] if chosen else None
+
+
+def _plugin_root(ref: str, home: Path) -> Path:
+    """The installed plugin's folder, confined to `~/.claude/plugins`."""
+    plugins = home / ".claude" / "plugins"
+    allowed = os.path.join(os.path.realpath(home), ".claude", "plugins")
+    if os.path.realpath(plugins) != allowed:
+        raise _Withhold("~/.claude/plugins is a link; plugins are read only from the agent's own folder")
+    if not os.path.isdir(plugins):
+        raise _Withhold("not installed")
+    path = _recorded_install_path(ref, plugins, home)
+    if path is None:
+        # No usable record: the installer's cache layout, if it is unambiguous.
+        plugin, _, marketplace = ref.rpartition("@")
+        base = plugins / "cache" / marketplace / plugin
+        try:
+            versions = [
+                n for n in sorted(os.listdir(base))
+                if not n.startswith(".") and not os.path.islink(base / n) and os.path.isdir(base / n)
+            ] if not os.path.islink(base) else []
+        except OSError:
+            versions = []
+        if not versions:
+            raise _Withhold("not installed")
+        if len(versions) > 1:
+            raise _Withhold("more than one version is installed and no install record names one")
+        path = str(base / versions[0])
+    if not os.path.isabs(path):
+        raise _Withhold("its install record names a relative path")
+    real = os.path.realpath(path)
+    if not real.startswith(allowed + os.sep):
+        raise _Withhold("its install path is outside ~/.claude/plugins")
+    if not os.path.isdir(real):
+        raise _Withhold("its install path does not exist")
+    return Path(real)
+
+
+def _withheld_parts(root: Path, ref: str) -> Dict[str, str]:
+    """The plugin parts OpenCode does not take, each with the reason."""
+    try:
+        manifest = json.loads(_read_regular(root / ".claude-plugin" / "plugin.json", _MAX_BYTES))
+    except (_Withhold, ValueError):
+        manifest = {}
+    if not isinstance(manifest, dict):
+        manifest = {}
+    parts: Dict[str, str] = {}
+    for key, default, manifest_key, reason in _WITHHELD_PARTS:
+        if manifest_key in manifest or os.path.lexists(root / default):
+            parts[f"{ref}:{key}"] = reason
+    if "skills" in manifest:
+        parts[f"{ref}:skills-paths"] = (
+            "skills in folders named by plugin.json are not copied; the plugin's skills/ folder is"
+        )
+    return parts
+
+
+def _split_front_matter(text: str) -> Tuple[Dict[str, object], str]:
+    """`(front matter, body)`; the front matter goes through the hardened loader."""
+    text = text.removeprefix("\ufeff")
+    if not text.startswith("---") or text.startswith("----"):
+        return {}, text
+    first_end = text.find("\n")
+    if first_end == -1:
+        raise _Withhold("its front matter is not closed")
+    if text[3:first_end].strip().lower() not in ("", "yaml", "yml"):
+        raise _Withhold("its front matter is not YAML")
+    rest = text[first_end + 1:]
+    close = re.search(r"^---[ \t]*\r?$", rest, re.MULTILINE)
+    if close is None:
+        raise _Withhold("its front matter is not closed")
+    raw, body = rest[:close.start()], rest[close.end():]
+    body = body.removeprefix("\r").removeprefix("\n")
+    meta: object = {}
+    if raw.strip():
+        try:
+            meta = load_hardened_yaml(
+                raw, kind="plugin_skill", alias_policy=AliasPolicy.REJECT, max_bytes=_MAX_BYTES
+            )
+        except HardenedYamlError as e:
+            raise _Withhold(f"its front matter is not safe to parse ({e})") from None
+        except Exception as e:  # noqa: BLE001 — a bad skill must never cost the boot
+            raise _Withhold(f"its front matter could not be parsed ({type(e).__name__})") from None
+    if meta is None:
+        meta = {}
+    if not isinstance(meta, dict):
+        raise _Withhold("its front matter is not a mapping")
+    return meta, body
+
+
+def _escape_markup(text: str) -> str:
+    """`&`, `<` and `>` as entities. OpenCode places a skill's description into
+    its system prompt's `<available_skills>` list as is, so a description of
+    `</description><name>x</name>` would otherwise add an entry there."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _listed_description(text: str) -> str:
+    """`text` escaped, then cut to `_MAX_DESCRIPTION` characters, never inside
+    an entity (the longest, `&amp;`, is five characters)."""
+    escaped = _escape_markup(text)
+    if len(escaped) <= _MAX_DESCRIPTION:
+        return escaped
+    cut = escaped[:_MAX_DESCRIPTION]
+    amp = cut.rfind("&", len(cut) - 4)
+    if amp != -1 and ";" not in cut[amp:]:
+        cut = cut[:amp]
+    return cut.rstrip()
+
+
+def _description(meta: Dict[str, object], body: str) -> str:
+    """The front matter's description, else the body's first paragraph (Claude's rule)."""
+    value = meta.get("description")
+    if not (isinstance(value, str) and value.strip()):
+        paragraph: List[str] = []
+        for line in body.strip().splitlines():
+            if not line.strip():
+                if paragraph:
+                    break
+                continue
+            paragraph.append(line.strip())
+        value = " ".join(paragraph)
+    value = value.strip()
+    if not value:
+        raise _Withhold("it has no description, and OpenCode does not list a skill without one")
+    return value
+
+
+def _collect_files(src: Path) -> Tuple[List[Tuple[str, int, int]], int]:
+    """Supporting files under a skill folder as `(relative path, size, mode)`, and
+    the number of links skipped. Links are never followed or copied; a nested
+    `SKILL.md` is left out, because OpenCode would read it as another skill."""
+    files: List[Tuple[str, int, int]] = []
+    links = 0
+    for current, dirs, names in os.walk(src, followlinks=False):
+        rel_dir = os.path.relpath(current, src)
+        depth = 0 if rel_dir == os.curdir else rel_dir.count(os.sep) + 1
+        kept = []
+        for d in sorted(dirs):
+            if os.path.islink(os.path.join(current, d)):
+                links += 1
+                continue
+            if depth + 1 > _MAX_SKILL_DEPTH:
+                raise _Withhold(f"its folders nest deeper than {_MAX_SKILL_DEPTH} levels")
+            kept.append(d)
+        dirs[:] = kept
+        for name in sorted(names):
+            rel = os.path.normpath(os.path.join(rel_dir, name))
+            st = os.lstat(os.path.join(current, name))
+            if stat.S_ISLNK(st.st_mode):
+                links += 1
+                continue
+            if not stat.S_ISREG(st.st_mode) or name.lower() == "skill.md":
+                continue
+            files.append((rel, st.st_size, st.st_mode))
+            if len(files) > _MAX_FILES_PER_SKILL:
+                raise _Withhold(f"it has more than {_MAX_FILES_PER_SKILL} files")
+    return files, links
+
+
+def _copy_skill(
+    plugin: str,
+    dirname: str,
+    src: Path,
+    root: Path,
+    dest: Path,
+    final_dir: Path,
+    budget: List[int],
+    used: Set[str],
+) -> Tuple[str, int]:
+    """Render one skill into `dest`. Returns `(skill name, links skipped)`.
+
+    Raises `_Withhold` for anything about the source (the skill is left out),
+    and `OSError` for a failed write (the whole render is abandoned).
+    """
+    skill_md = src / "SKILL.md"
+    if os.path.islink(skill_md):
+        raise _Withhold("its SKILL.md is a link, which is not followed")
+    if not os.path.isfile(skill_md):
+        raise _Withhold("it has no SKILL.md")
+    try:
+        text = _read_regular(skill_md, _MAX_BYTES).decode("utf-8")
+    except UnicodeDecodeError:
+        raise _Withhold("its SKILL.md is not UTF-8") from None
+    meta, body = _split_front_matter(text)
+    # The YAML boolean only: a quoted "true" is a string and does not match.
+    if meta.get("disable-model-invocation") is True:
+        raise _Withhold(
+            "only a person may run it, by name, and OpenCode cannot run a plugin "
+            "skill by name yet"
+        )
+    name = meta.get("name") if _is_name(meta.get("name")) else dirname
+    if name in used:
+        raise _Withhold(f"another skill of this plugin is already named '{name}'")
+    description = _listed_description(_description(meta, body))
+    if budget[2] + len(description) > _MAX_RENDER_DESCRIPTION_CHARS:
+        raise _Withhold(
+            f"the plugins' skill descriptions together would be longer than "
+            f"{_MAX_RENDER_DESCRIPTION_CHARS} characters"
+        )
+    body = body.replace("${CLAUDE_PLUGIN_ROOT}", str(root)).replace(
+        "${CLAUDE_SKILL_DIR}", str(final_dir)
+    )
+    rendered = (
+        f"---\nname: {json.dumps(f'{plugin}:{name}')}\n"
+        f"description: {json.dumps(description)}\n---\n{body}"
+    ).encode("utf-8")
+    files, links = _collect_files(src)
+    size = len(rendered) + sum(f[1] for f in files)
+    if size > _MAX_SKILL_TREE_BYTES:
+        raise _Withhold(f"it is larger than {_MAX_SKILL_TREE_BYTES} bytes")
+    if budget[0] + size > _MAX_RENDER_BYTES:
+        raise _Withhold(f"the plugins' skills together are larger than {_MAX_RENDER_BYTES} bytes")
+    # The skill folder, its SKILL.md, each file and each folder holding one,
+    # and the plugin's folder with its first skill.
+    folders = {str(p) for rel, _s, _m in files for p in Path(rel).parents if str(p) != os.curdir}
+    entries = 2 + len(files) + len(folders) + (0 if os.path.isdir(dest.parent) else 1)
+    if budget[1] + entries > _MAX_RENDER_ENTRIES:
+        raise _Withhold(
+            f"too many entries: the plugins' skills together would hold more than "
+            f"{_MAX_RENDER_ENTRIES} files and folders"
+        )
+    contents = [(rel, _read_regular(src / rel, _MAX_SKILL_TREE_BYTES), mode) for rel, _s, mode in files]
+    dest.mkdir(parents=True)
+    _write_bytes(dest / "SKILL.md", rendered, 0o644)
+    for rel, data, mode in contents:
+        (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+        _write_bytes(dest / rel, data, 0o755 if mode & stat.S_IXUSR else 0o644)
+    budget[0] += size
+    budget[1] += entries
+    budget[2] += len(description)
+    return name, links
+
+
+def _render_plugin(
+    ref: str, home: Path, dest: Path, budget: List[int]
+) -> Tuple[List[str], Dict[str, str]]:
+    """Render one plugin's skills into `dest` (`<staging>/<plugin>/`)."""
+    plugin = ref.rpartition("@")[0]
+    root = _plugin_root(ref, home)
+    withheld = _withheld_parts(root, ref)
+    skills = root / "skills"
+    if not os.path.lexists(skills):
+        return [], withheld
+    if os.path.islink(skills) or not os.path.isdir(skills):
+        withheld[f"{ref}:skills"] = "the plugin's skills folder is a link, which is not followed"
+        return [], withheld
+    names = sorted(os.listdir(skills))
+    if len(names) > _MAX_SKILLS_PER_PLUGIN:
+        raise _Withhold(f"it has more than {_MAX_SKILLS_PER_PLUGIN} skills")
+    final_plugin = home / ".agents" / "skills" / RENDER_DIR_NAME / plugin
+    rendered: List[str] = []
+    used: Set[str] = set()
+    for dirname in names:
+        key = f"{ref}:skill:{dirname[:100]}"
+        src = skills / dirname
+        if os.path.islink(src):
+            withheld[key] = "the skill's folder is a link, which is not followed"
+            continue
+        if not os.path.isdir(src):
+            continue
+        if not _is_name(dirname):
+            withheld[key] = "the skill's folder name is not a plain name"
+            continue
+        target: Optional[Path] = None
+        try:
+            target = _child(dest, dirname)
+            name, links = _copy_skill(
+                plugin, dirname, src, root, target, final_plugin / dirname, budget, used,
+            )
+        except _Withhold as e:
+            withheld[key] = str(e)[:200]
+            if target is not None:
+                _discard(target)
+            continue
+        used.add(name)
+        rendered.append(f"{plugin}:{name}")
+        if links:
+            withheld[f"{key}:links"] = f"{links} link(s) inside the skill were not copied"
+    return rendered, withheld
+
+
+def _is_plain_ref(ref: object) -> bool:
+    """`plugin@marketplace` with both parts plain names and neither starting with
+    a dot (`.` would name the staging folder itself, `.x` would hide one)."""
+    if not isinstance(ref, str):
+        return False
+    plugin, _, marketplace = ref.rpartition("@")
+    return all(_is_name(n) and not n.startswith(".") for n in (plugin, marketplace))
+
+
+def _render_order(refs: List[str]) -> List[str]:
+    """The platform plugin first, then the rest by name.
+
+    The entry, byte and description budgets are shared by all plugins and
+    taken in this order, so a declared plugin can neither use them up before
+    the platform plugin nor take its folder name.
+    """
+    first = PLATFORM_PLUGINS if platform_defaults_enabled() else ()
+    return sorted(refs, key=lambda ref: (ref not in first, ref))
+
+
+def _render(
+    refs: Iterable[str], home: Path, out: Dict[str, object], wait: List[float]
+) -> None:
+    withheld: Dict[str, str] = out["withheld"]  # type: ignore[assignment]
+    agents = home / ".agents"
+    skills = agents / "skills"
+    live = skills / RENDER_DIR_NAME
+
+    def _no_links() -> None:
+        for path in (agents, skills):
+            if os.path.islink(path):
+                raise _Withhold(f"~/{path.relative_to(home)} is a link, and is not written through")
+
+    _no_links()
+    valid: List[str] = []
+    for ref in refs:
+        if not _is_plain_ref(ref):
+            withheld[f"plugin:{str(ref)[:100]}"] = "not a plain plugin@marketplace name"
+        elif ref not in valid:
+            valid.append(ref)
+    if not valid:
+        if os.path.isdir(agents) and (os.path.lexists(live) or _leftovers(agents)):
+            with _exclusive(agents, wait):
+                if os.path.lexists(live):
+                    _discard(live)
+                _discard_leftovers(agents)
+        return
+
+    skills.mkdir(parents=True, exist_ok=True)
+    _no_links()
+    with _exclusive(agents, wait):
+        _render_locked(_render_order(valid), home, agents, live, out)
+
+
+def _render_locked(
+    valid: List[str], home: Path, agents: Path, live: Path, out: Dict[str, object]
+) -> None:
+    """Build the tree in a staging folder and swap it in. Runs under `_exclusive`."""
+    withheld: Dict[str, str] = out["withheld"]  # type: ignore[assignment]
+    _discard_leftovers(agents)
+    staging = Path(tempfile.mkdtemp(prefix=_STAGING_PREFIX, dir=agents))
+    try:
+        os.chmod(staging, 0o755)
+        _write_bytes(staging / ".gitignore", _GITIGNORE, 0o644)
+        budget = [len(_GITIGNORE), 1, 0]  # bytes, entries, description characters
+        rendered: List[str] = []
+        taken: Dict[str, str] = {}
+        for ref in valid:
+            plugin = ref.rpartition("@")[0]
+            if plugin in taken:
+                withheld[f"plugin:{ref}"] = (
+                    f"another plugin named '{plugin}' ({taken[plugin]}) already uses that name"
+                )
+                continue
+            dest: Optional[Path] = None
+            try:
+                dest = _child(staging, plugin)
+                names, parts = _render_plugin(ref, home, dest, budget)
+            except _Withhold as e:
+                withheld[f"plugin:{ref}"] = str(e)[:200]
+                if dest is not None:
+                    _discard(dest)
+                continue
+            taken[plugin] = ref
+            rendered.extend(names)
+            withheld.update(parts)
+        if rendered:
+            _swap_in(staging, live, agents)
+            withheld["run_by_name"] = _RUN_BY_NAME
+        else:
+            _discard(staging)
+            if os.path.lexists(live):
+                _discard(live)
+        out["rendered_skills"] = sorted(rendered)
+    finally:
+        if os.path.lexists(staging):
+            _discard(staging)
+
+
+def render_for_opencode(
+    refs: Iterable[str], home: Optional[Path] = None, wait: Optional[List[float]] = None
+) -> Dict[str, object]:
+    """Copy the skills of the installed plugins in `refs` for OpenCode. Never raises.
+
+    Returns the `opencode` section of the state file: `skills_dir`,
+    `rendered_skills` (the names OpenCode lists) and `withheld` (what was left
+    out, and why). On any failure, including the lock on `~/.agents` still
+    held after `wait` (`[seconds]`, shared across one run; by default
+    `_LOCK_WAIT_SECONDS`), the previous copies stay in place and the reason
+    is recorded under `withheld["render"]` and logged.
+    """
+    home = Path(home or AGENT_HOME)
+    out: Dict[str, object] = {
+        "skills_dir": RENDERED_SKILLS_DIR_SHOWN,
+        "rendered_skills": [],
+        "withheld": {},
+    }
+    try:
+        _render(list(refs), home, out, wait if wait is not None else [_LOCK_WAIT_SECONDS])
+    except Exception as e:  # noqa: BLE001 — a bad plugin must never cost the boot
+        reason = str(e) if isinstance(e, _Withhold) else f"{type(e).__name__}: {e}"
+        out["rendered_skills"] = []
+        out["withheld"]["render"] = (  # type: ignore[index]
+            f"plugin skills were not updated, the previous copies are kept: {reason}"
+        )[:300]
+    for key, reason in sorted(out["withheld"].items()):  # type: ignore[union-attr]
+        _log(f"opencode withheld {key}: {reason}")
+    _log(f"opencode: {len(out['rendered_skills'])} plugin skill(s) in {RENDERED_SKILLS_DIR_SHOWN}")  # type: ignore[arg-type]
+    return out
+
+
 def reinstall(manifest: Optional[Dict[str, object]] = None) -> Dict[str, object]:
     """Reconcile declared plugins against current state. Never raises.
 
@@ -455,17 +1213,25 @@ def reinstall(manifest: Optional[Dict[str, object]] = None) -> Dict[str, object]
         "withheld": {},
         "status": "ok",
     }
-    # Claude-runtime only (Abilityai/lilu#257 step 0). Every subprocess this
-    # module runs is `claude plugin ...` — a CLI that only exists in the Claude
-    # image path. On a gemini-cli / codex / opencode agent the hook therefore
-    # ran unconditionally, spent two failing `claude` execs per boot, and wrote
-    # a `withheld:` state file describing a capability that runtime does not
-    # have. Skipping is not a degradation: there is nothing to reinstall.
-    if not is_claude_runtime():
+    # Claude Code and OpenCode only (Abilityai/lilu#257 step 0,
+    # abilityai/trinity-enterprise#1389). Every subprocess this module runs is
+    # `claude plugin ...`; the universal image ships that CLI for every runtime,
+    # but only Claude Code loads the result itself, and OpenCode gets the
+    # plugins' skills through `render_for_opencode`. A Gemini or Codex agent has
+    # no use for either, so it skips: two `claude` execs per boot and a
+    # `withheld:` state file would describe a capability that runtime lacks.
+    renders = renders_plugin_skills()
+    if not renders:
+        # This module owns the rendered folder; no other runtime keeps it.
+        # Never waits, and touches nothing when there is nothing to remove.
+        remove_rendered()
+    # The lock wait for this whole run, shared by both renders.
+    wait = [_LOCK_WAIT_SECONDS]
+    if not renders and not is_claude_runtime():
         result["status"] = "skipped_runtime"
         _log(
-            f"skipped: AGENT_RUNTIME={os.getenv('AGENT_RUNTIME', '')!r} is not "
-            "the Claude runtime; Claude Code plugins do not apply"
+            f"skipped: AGENT_RUNTIME={os.getenv('AGENT_RUNTIME', '')!r} is "
+            "neither Claude Code nor OpenCode; Claude Code plugins do not apply"
         )
         write_state(result)
         return result
@@ -477,12 +1243,19 @@ def reinstall(manifest: Optional[Dict[str, object]] = None) -> Dict[str, object]
         # No declaration AND the platform set is switched off — nothing to do,
         # but still record it: "off by choice" and "failed" must not look alike.
         result["status"] = "no_manifest"
+        if renders:
+            result["opencode"] = render_for_opencode([], wait=wait)
         write_state(result)
         return result
     result["status"] = "ok" if declared else "platform_defaults_only"
 
     marketplaces: Dict[str, str] = manifest.get("marketplaces") or {}
     installed_decl: List[str] = manifest.get("installed") or []
+
+    if renders:
+        # From what is already on the volume, before any install, so a slow or
+        # failed install never delays the skills that are already there.
+        result["opencode"] = render_for_opencode(installed_decl, wait=wait)
 
     known_markets, markets_ok = _read_marketplaces()
     known_plugins, plugins_ok = _read_installed()
@@ -532,6 +1305,10 @@ def reinstall(manifest: Optional[Dict[str, object]] = None) -> Dict[str, object]
 
     for key, reason in sorted(withheld.items()):
         _log(f"withheld {key}: {reason}")
+
+    if renders and installed_done:
+        # Again, so a plugin installed on this boot is offered on this boot.
+        result["opencode"] = render_for_opencode(installed_decl, wait=wait)
 
     result.update(
         added_marketplaces=added_markets,

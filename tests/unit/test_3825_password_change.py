@@ -593,6 +593,18 @@ class TestAppSignInsOnChange:
         answer, asked, _ = self._change(api, monkeypatch, ended=2, revoke=False)
         assert asked == [] and answer.json()["apps_disconnected"] == 0
 
+    @pytest.mark.parametrize("revoke", [False, True])
+    def test_the_ones_that_still_work_are_counted(self, api, monkeypatch, revoke):
+        """trinity-enterprise#1753: asked after any were ended."""
+        from services import mcp_sign_in_gate as gate
+        monkeypatch.setattr(gate, "count_for_user", lambda _uid: 3)
+        answer, _, _ = self._change(api, monkeypatch, ended=2, revoke=revoke)
+        assert answer.status_code == 200 and answer.json()["apps_connected"] == 3
+
+    def test_a_module_that_cannot_count_does_not_fail_the_change(self, api, monkeypatch):
+        answer, _, _ = self._change(api, monkeypatch, ended=2, revoke=False)
+        assert answer.status_code == 200 and answer.json()["apps_connected"] is None
+
     def test_a_refused_change_ends_nothing(self, api, monkeypatch):
         answer, asked, _ = self._change(api, monkeypatch, ended=2, current="Wrong-Passw0rd-1!")
         assert answer.status_code == 400 and asked == []

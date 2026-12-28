@@ -184,6 +184,16 @@ def _state_error(container) -> str:
         return ""
 
 
+#: Names for "nothing ran, because the agent is not up", on `X-Trinity-Error-Code`
+#: (trinity-enterprise#1753). A 503 alone is also a run that started and failed.
+NOT_RUNNING_CODE = "agent_not_running"
+STARTING_CODE = "agent_starting"
+
+
+def refusal_code(state: RunState) -> str:
+    return STARTING_CODE if state.state == STARTING else NOT_RUNNING_CODE
+
+
 def stopped_refusal(name: str, container=_NO_CONTAINER) -> Optional[RunState]:
     """The refusal for ``name`` (stopped, or being started), else None."""
     state = run_state(name, container)

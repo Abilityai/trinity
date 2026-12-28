@@ -187,7 +187,7 @@ export function removeConfirm(row, { keepsReach = false, notShared = false } = {
   const kind = row?.kind
   const lines = []
   if (kind === 'primary') {
-    lines.push("Until someone else is primary, this agent's asks go to its owner, and skills that need the primary's approval can't run.")
+    lines.push("Until someone else is primary, this agent's asks and approvals go to its owner, who can't approve a gated skill they asked for themselves.")
   }
   if (kind === 'approver') lines.push('Approvals already waiting for them stay with them, and they can still answer them.')
   if (REACH_KINDS.includes(kind) && !keepsReach && !notShared) {
@@ -199,4 +199,26 @@ export function removeConfirm(row, { keepsReach = false, notShared = false } = {
     title: `Remove ${row?.display_name} as ${(KIND_LABELS[kind] || kind || '').toLowerCase()}?`,
     message: lines.join(' '),
   }
+}
+
+/**
+ * trinity-enterprise#1630: who answers this agent's approvals, said before
+ * anything is refused. `answer` is the skill-gate map's `primary` row
+ * (`reachable`, `stood_in`, `unreachable`), or null when it was not read.
+ * Returns the warning's text, or '' when a seated primary answers them.
+ */
+export function answerNote(hasPrimary, answer) {
+  if (hasPrimary) {
+    return answer?.reachable === false && answer.unreachable === 'not_shared'
+      ? "Nobody can answer this agent's approvals: its primary can't open it. Share the agent with them, and check that they can sign in."
+      : ''
+  }
+  if (answer?.reachable === false) {
+    return "Nobody can answer this agent's approvals: it has no primary, its owner can't stand in, and no approver can open it. "
+      + 'They are refused until you add a primary or an approver.'
+  }
+  if (answer?.stood_in === 'approver') {
+    return "This agent has no primary, and its owner can't stand in. Its approvals go to its approvers."
+  }
+  return "This agent has no primary. Its asks and approvals go to the owner, who can't approve a gated skill they asked for themselves."
 }

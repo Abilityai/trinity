@@ -1,0 +1,173 @@
+{
+  "version": "1.2.3",
+  "date": "2026-12-23",
+  "mode": "diff",
+  "scope": "diff",
+  "counts_as_full_run": false,
+  "issue": "abilityai/trinity-enterprise#1630, #1632, #1670",
+  "phases_run": [
+    0,
+    1,
+    2,
+    7,
+    8,
+    9,
+    10,
+    12,
+    13,
+    14
+  ],
+  "stack_cve_quicklist": "no row overlaps the diff; rows not re-checked in diff mode",
+  "attack_surface": {
+    "new_routes": 0,
+    "new_columns": [
+      "operator_queue.ended_for"
+    ],
+    "changed": [
+      "approval addressing",
+      "skill gate",
+      "withdraw_ask header"
+    ]
+  },
+  "findings": [
+    {
+      "id": 1,
+      "severity": "MEDIUM",
+      "confidence": 9,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "title": "A removed approver goes on deciding an approval or a gated skill they stood in for: a change of an approver seat did not move the asks waiting on `primary`",
+      "file": "ask_service.py::readdress_role and its callers",
+      "category": "abuse of a revoked right",
+      "owasp_2025": "A01:2025",
+      "scenario": "The seat is taken from an approver while an approval waits on them for an empty primary seat; the agent is still shared with them; they answer yes and the action runs.",
+      "fix": "every change of an approver seat now runs the same re-address pass",
+      "fixed_in_branch": true
+    },
+    {
+      "id": 2,
+      "severity": "LOW",
+      "confidence": 8,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "title": "A failed read of the owner's account was taken as \"the owner has no email\", so the decision went to the next person",
+      "file": "role_addressing.py::_owner_gap",
+      "category": "fail-open on an outage",
+      "owasp_2025": "A10:2025",
+      "scenario": "One database error during a raise hands the approval to a seated approver instead of saying \"try again\".",
+      "fix": "the owner is read again, and an error or an address found there is \"try again\"",
+      "fixed_in_branch": true
+    },
+    {
+      "id": 3,
+      "severity": "LOW",
+      "confidence": 8,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "title": "Three more readers took an email-shaped username for an address: per-person memory (two) and the inbound A2A allow-list",
+      "file": "memory_service.py::_person_email, ::_rated_as_the_addressee; routers/a2a.py::_authorize_inbound",
+      "category": "identity confusion",
+      "owasp_2025": "A01:2025",
+      "scenario": "An account with no email, named like a colleague's address, reads that colleague's memory scope or passes an allow-list entry written for them. It needs an administrator to have created such an account.",
+      "fix": "the email only; else the account id",
+      "fixed_in_branch": true
+    },
+    {
+      "id": 4,
+      "severity": "LOW",
+      "confidence": 6,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "title": "The seats of a waiting gate card were read twice; emptied in between, the owner's own request could land on the owner without the stand-in mark",
+      "file": "skill_gate_service.py::waiting_audience",
+      "category": "race",
+      "owasp_2025": "A01:2025",
+      "scenario": "The primary seat empties between two reads during a re-address.",
+      "fix": "one read decides",
+      "fixed_in_branch": true
+    }
+  ],
+  "hypotheses": [],
+  "by_decision": [
+    "An agent's request and a schedule's run count as nobody's own request, by decision: the owner may approve what an agent of theirs, or their own schedule, asks for while they stand in. A connector client and an unverified channel sender are not matched to an account either."
+  ],
+  "coverage_gaps": [
+    "No Docker pass and no request through a running instance.",
+    "Phase 3 scanners not run: no dependency change. Phases 4, 5 and 6: no workflow, infrastructure or webhook change in the diff.",
+    "A private module changed in the same pair was read in the same run; its findings are recorded with it."
+  ],
+  "challenged_controls": [
+    {
+      "control": "An agent key on respond, cancel, bulk-cancel and readdress",
+      "challenge": "refused before any other check",
+      "result": "held"
+    },
+    {
+      "control": "Forging the seat marker or `ended_for`",
+      "challenge": "the context key is stripped at both ingest doors; the column has no request field, and the turn header counts only for an agent key and a running turn of that agent",
+      "result": "held"
+    },
+    {
+      "control": "Raw `ended_for` leaving the API",
+      "challenge": "absent from both machine allowlists and the Workspace projection; the name goes to the owner, an admin or that person. Mutations: the allowlist, the viewer check",
+      "result": "held (red)"
+    },
+    {
+      "control": "A seat change against an answer",
+      "challenge": "the compare-and-set compares the addressee and the audience",
+      "result": "held"
+    },
+    {
+      "control": "The fence when nobody can answer",
+      "challenge": "the stamp stays with an empty audience; an admin and the removed person are refused. Mutation: the stamp dropped",
+      "result": "held (red)"
+    },
+    {
+      "control": "An admin with no email, or with an email-shaped username",
+      "challenge": "no address, so never the addressee; still answers by role. Mutation: the fallback restored",
+      "result": "held (red)"
+    },
+    {
+      "control": "Unreadable seats or access",
+      "challenge": "\"try again\" on an approval, a gate, a gate save and a workflow step. Mutations: each unreadable arm",
+      "result": "held (red)"
+    },
+    {
+      "control": "Own request of a stand-in",
+      "challenge": "excluded at raise, at re-address and at the last check. Mutations: each of the three",
+      "result": "held (red)"
+    },
+    {
+      "control": "Refusal texts",
+      "challenge": "name roles and the agent, never a person or an address",
+      "result": "held"
+    },
+    {
+      "control": "Migration",
+      "challenge": "one nullable column, both tracks, one head, upgrade parity",
+      "result": "held"
+    },
+    {
+      "control": "Hygiene",
+      "challenge": "secret patterns, emails, host paths and invisible Unicode over the added lines; the docs guard pattern over added doc lines",
+      "result": "none"
+    }
+  ],
+  "supply_chain_summary": {
+    "scanner": "none (no dependency change)",
+    "new_dependencies": []
+  },
+  "filter_stats": {
+    "dropped": 3
+  },
+  "totals": {
+    "critical": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "fixed_in_branch": {
+      "medium": 1,
+      "low": 3
+    }
+  }
+}

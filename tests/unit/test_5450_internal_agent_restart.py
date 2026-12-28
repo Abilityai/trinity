@@ -31,6 +31,7 @@ STARTED = {
     "recreated": True,
     "recreate_reason": "image_drift",
     "skills_result": {"status": "success"},
+    "read_only_result": {"error": "unix:///var/run/docker.sock refused"},
 }
 
 
@@ -41,6 +42,8 @@ def world(monkeypatch):
     db.get_agent_owner.return_value = {"is_system": False}
     db.get_agent_ephemeral_info.return_value = {"is_ephemeral": False}
     monkeypatch.setattr(svc, "db", db)
+    monkeypatch.setattr(svc, "get_agent_container",
+                        MagicMock(return_value=MagicMock(status="running")))
     monkeypatch.setattr(svc, "restart_agent_internal", AsyncMock(return_value=dict(STARTED)))
     monkeypatch.setattr(svc, "platform_audit_service", MagicMock(log=AsyncMock()))
     monkeypatch.setattr(svc, "invalidate_context_stats_cache", MagicMock())
@@ -64,6 +67,7 @@ def test_with_the_secret_it_restarts_and_audits(world):
     assert r.status_code == 200
     assert r.json()["recreated"] is True
     assert r.json()["recreate_reason"] == "image_drift"
+    assert "docker.sock" not in r.text
     world.restart_agent_internal.assert_awaited_once_with("scout")
     row = world.platform_audit_service.log.await_args.kwargs
     assert (row["event_action"], row["target_id"], row["endpoint"]) == ("restart", "scout", URL)
@@ -80,6 +84,14 @@ def test_unknown_system_and_ephemeral_agents_are_refused(world, owner, ephemeral
     world.db.get_agent_owner.return_value = owner
     world.db.get_agent_ephemeral_info.return_value = ephemeral
     assert world.client.post(URL, headers=HEADERS).status_code == status
+    world.restart_agent_internal.assert_not_awaited()
+
+
+@pytest.mark.parametrize("container", [None, MagicMock(status="exited")])
+def test_an_agent_that_is_not_running_is_left_as_it_is(world, container):
+    """A stopped agent was stopped by someone; a restart must not revive it."""
+    world.get_agent_container.return_value = container
+    assert world.client.post(URL, headers=HEADERS).status_code == 409
     world.restart_agent_internal.assert_not_awaited()
 
 

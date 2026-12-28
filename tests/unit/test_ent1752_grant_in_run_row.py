@@ -167,7 +167,9 @@ def test_a_run_rates_the_same_with_a_grant_as_with_a_key(user_id):
         row = SimpleNamespace(**{c: None for c in tier.LEDGER_COLUMNS})
         row.id, row.agent_name, row.triggered_by = "r1", T.AGENT, "mcp"
         row.source_user_id, row.source_mcp_key_id = user_id, key_id
-        return tier.turn_actor(T.World(executions={"r1": row}), T.AGENT, execution=row)
+        world = T.World(executions={"r1": row})
+        world.get_mcp_key_scope = {"Zk3v9-QpX_1aBcDeFgHiJk": "user"}.get   # the person's own key
+        return tier.turn_actor(world, T.AGENT, execution=row)
 
     assert rated(GRANT) == rated("Zk3v9-QpX_1aBcDeFgHiJk")
 

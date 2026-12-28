@@ -25,6 +25,8 @@ from typing import Optional, Any, List, Tuple
 from database import db, GitSyncResult
 from utils.credential_sanitizer import scrub_secret_and_urls
 
+from . import personal_files
+
 logger = logging.getLogger(__name__)
 
 
@@ -315,23 +317,51 @@ async def _emit_gitignore_untracked_alert(
             "the working tree is untouched, but the deletion is committed and "
             "pushed"
         )
+        # trinity-enterprise#1845: a conversation is never advised back into the
+        # repository, and its owner must hear that old copies are still there.
+        talks = sum(personal_files._is_conversation(path) for path in sweep.removed)
+        # `removed` is capped, `removed_count` is not.
+        only_talks = bool(talks) and talks == sweep.removed_count
+        counted = str(talks) if len(sweep.removed) == sweep.removed_count else f"at least {talks}"
         parts = []
-        if sweep.removed:
+        if sweep.removed and not only_talks:
             parts.append(
                 f"removed {sweep.removed_count} file(s) from the index because "
                 f"they match an ignore rule ({landed}) — if one was meant to "
                 "stay, negate it in the agent's own `.gitignore`, below the "
                 "managed defaults block, and re-add it with `git add -f`"
             )
+        if talks:
+            parts.append(
+                (
+                    f"stopped syncing {counted} stored conversation file(s): what people wrote "
+                    "to the agent and what it answered. The files stay on the agent"
+                    + ("; the next auto-sync commits and pushes the removal. "
+                       if at_start else ". ")
+                    if only_talks else
+                    f"Stored conversation files among them: {counted}. They hold what people "
+                    "wrote to the agent and what it answered, so do not add them back. They "
+                    "stay on the agent. "
+                )
+                + "Copies pushed earlier are still in the repository's history, "
+                "where everyone with access to the repository can read them"
+            )
         if sweep.unignored:
             parts.append(
-                f"newly UN-ignored {len(sweep.unignored)} path(s) that this same "
+                ("The same sync also " if talks else "")
+                + f"newly UN-ignored {len(sweep.unignored)} path(s) that this same "
                 "sync then committed — an agent rule now beats a managed default "
                 "that previously hid them; if any is a secret, ROTATE it and "
                 "remove the rule, because it is already in the remote's history"
             )
-        if at_start:
+        if at_start and only_talks:
+            title = "Agent start untracked stored conversations"
+        elif at_start and talks:
+            title = "Agent start untracked personal files that match .gitignore"
+        elif at_start:
             title = "Agent start untracked uploaded documents that match .gitignore"
+        elif only_talks and not sweep.unignored:
+            title = "Push untracked stored conversations"
         elif sweep.removed and sweep.unignored:
             title = "Push changed which files are tracked (.gitignore sweep)"
         elif sweep.removed:
@@ -355,7 +385,9 @@ async def _emit_gitignore_untracked_alert(
             question=(
                 f"{agent_name}: "
                 + ("starting the agent " if at_start else "this Push ")
-                + "; and it ".join(parts) + "."
+                # The part about conversations is several sentences, so what
+                # stands around it is a sentence too.
+                + (". " if talks else "; and it ").join(parts) + "."
             ),
             priority=priority,
             context={

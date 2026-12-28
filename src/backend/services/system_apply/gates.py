@@ -249,7 +249,7 @@ async def run(op, actor, out, attempt, *, request, apply_change) -> None:
         try:
             result.update(await skill_gate_map_service.set_gate(
                 name, skill, changes=dict(op.args["changes"]),
-                ctx=_context(actor, APPLY_TRIGGER, request)))
+                ctx=_context(actor, APPLY_TRIGGER, request), keep_unreachable=True))
         except SkillGateMapRefused as e:
             raise _Refused(f"{e.code}: {e.message}") from e
         return True
@@ -456,7 +456,7 @@ async def deploy(agent_names: Dict[str, str], agents_config: Dict, current_user,
             try:
                 result = await skill_gate_map_service.set_gate(
                     name, skill, changes=changes,
-                    ctx=_context(current_user, DEPLOY_TRIGGER, request))
+                    ctx=_context(current_user, DEPLOY_TRIGGER, request), keep_unreachable=True)
             except SkillGateMapRefused as e:
                 warnings.append(f"Gate on '{skill}' not written for '{name}': {e.code} ({e.message})")
                 continue

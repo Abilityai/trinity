@@ -191,20 +191,28 @@ async def get_fleet_health_impl(
     }
 
 
+# What the restart route answers from ``start_agent_internal``'s dict: the fields
+# the public start route answers, so no raw error text (``read_only_result``)
+# leaves the backend.
+_RESTART_FIELDS = (
+    "message", "credentials_injection", "skills_injection", "recreated",
+    "recreate_reason", "runtime_assumed",
+)
+
+
 async def restart_agent_for_operator(agent_name: str, request: Request) -> dict:
-    """Restart one agent for a host operator who holds the internal secret and
-    no admin login (#5450). The route gate already checked the secret.
+    """Restart one running agent for a host operator who holds the internal
+    secret and no admin login (#5450). The route gate already checked the secret.
 
     Stop, then a cold start, so pending config drift and a rebuilt base image
     are applied (#1809) inside the backend, where the model source provider is
-    registered. A stopped agent is started. The system agent and ephemeral
-    agents are refused for the reasons ``restart_fleet_impl`` skips them; an
-    ephemeral flag that cannot be read stops the restart, because a recreate
-    would destroy that agent's workspace.
+    registered. The start heals key drift, as a fleet restart does.
 
-    Returns ``start_agent_internal``'s dict, with the skills result projected as
-    every other surface projects it (#2991). A failure after the stop leaves the
-    agent stopped, so it is audited too.
+    Refused before anything is touched, and not audited: an unknown agent (404),
+    and, 409, the system agent, an ephemeral agent (a recreate would destroy its
+    workspace, so an unreadable flag stops the restart too) and an agent that is
+    not running (someone stopped it; #2092). From the stop on, every outcome is
+    audited: a failure after the stop leaves the agent stopped.
     """
     owner = await asyncio.to_thread(db.get_agent_owner, agent_name)
     if not owner:
@@ -213,6 +221,9 @@ async def restart_agent_for_operator(agent_name: str, request: Request) -> dict:
         raise HTTPException(status_code=409, detail="The system agent cannot be restarted here")
     if (await asyncio.to_thread(db.get_agent_ephemeral_info, agent_name) or {}).get("is_ephemeral"):
         raise HTTPException(status_code=409, detail="An ephemeral agent cannot be restarted")
+    container = await asyncio.to_thread(get_agent_container, agent_name)
+    if getattr(container, "status", None) != "running":
+        raise HTTPException(status_code=409, detail="The agent is not running; it was left as it is")
 
     details = {"result": "failed"}
     try:
@@ -244,7 +255,10 @@ async def restart_agent_for_operator(agent_name: str, request: Request) -> dict:
             request_id=getattr(request.state, "request_id", None),
             details=details,
         )
-    return {**result, "skills_result": public_skills_result(result.get("skills_result"))}
+    return {
+        **{field: result.get(field) for field in _RESTART_FIELDS},
+        "skills_result": public_skills_result(result.get("skills_result")),
+    }
 
 
 async def restart_fleet_impl(

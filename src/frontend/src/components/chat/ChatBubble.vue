@@ -1,6 +1,6 @@
 <template>
   <!-- User message (plain text) -->
-  <div
+  <div data-analytics-block
     v-if="role === 'user'"
     class="max-w-[85%] min-w-0 ml-auto"
   >
@@ -14,9 +14,9 @@
     <p v-if="formattedTime" class="text-xs text-gray-500 dark:text-gray-400 mt-1 text-right">{{ formattedTime }}</p>
   </div>
   <!-- A platform line (trinity#3274: a held request's notice) — not a bubble -->
-  <ChatSystemLine v-else-if="role === 'system'" :content="content" />
+  <ChatSystemLine data-analytics-block v-else-if="role === 'system'" :content="content" />
   <!-- Self-task result message (SELF-EXEC-001) - collapsible by default -->
-  <div
+  <div data-analytics-block
     v-else-if="source === 'self_task'"
     class="max-w-[85%] min-w-0 group relative"
   >
@@ -64,7 +64,7 @@
     <p v-if="formattedTime" class="text-xs text-gray-500 dark:text-gray-400 mt-1">{{ formattedTime }}</p>
   </div>
   <!-- Assistant message (markdown rendered) -->
-  <div
+  <div data-analytics-block
     v-else
     class="min-w-0 group relative"
     :class="boxed ? 'w-full' : 'max-w-[85%]'"

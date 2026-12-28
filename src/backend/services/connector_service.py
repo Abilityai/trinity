@@ -37,7 +37,7 @@ from models import (
     ConnectorPlaybook,
     ConnectorRunReceipt,
 )
-from services import idempotency_service
+from services import chat_isolation, idempotency_service
 from services.mcp_sign_in_gate import is_sign_in_principal
 from services.skill_packaging import clean_description
 
@@ -130,18 +130,31 @@ async def fetch_live_playbooks(agent_name: str) -> List[dict]:
     Shared by the owner-facing connector route and the #848 inline-auth route so
     the two surfaces can never disagree about what an agent advertises. Raises
     the same HTTP mapping both callers already relied on: 404 no container, 503
-    not running / unreachable, 504 starting up.
+    not running / unreachable, 504 starting up. An agent that is not up has a name
+    on ``X-Trinity-Error-Code`` (trinity-enterprise#1753).
     """
     # trinity-enterprise#754: the one proxy (it also refreshes the agent's
     # last-known listing); the HTTP mapping above is unchanged.
-    from services import agent_skills_listing
+    from services import agent_run_state, agent_skills_listing
+    from services.chat_execution_service import ERROR_CODE_HEADER
 
     try:
         body = await agent_skills_listing.fetch_live(agent_name)
     except agent_skills_listing.SkillsListUnavailable as e:
         detail = {"not_running": "Agent is not running.",
                   "agent_error": f"Agent error: {e.agent_text}"}.get(e.reason, e.detail)
-        raise HTTPException(status_code=e.status_code, detail=detail)
+        code = None
+        if e.reason in ("not_running", "not_found"):
+            # Between remove and create an agent has no container either.
+            code = (agent_run_state.STARTING_CODE if agent_run_state.is_starting(agent_name)
+                    else agent_run_state.NOT_RUNNING_CODE)
+        elif e.reason == "agent_error":
+            # Named, so the agent's own 401 is not read as the caller's.
+            code = "agent_error"
+        elif e.reason == "unreachable" and e.status_code == 504:
+            code = agent_run_state.STARTING_CODE
+        raise HTTPException(status_code=e.status_code, detail=detail,
+                            headers={ERROR_CODE_HEADER: code} if code else None)
     if not isinstance(body, dict):
         # A body that is not a listing is the agent's failure, never "no skills".
         raise HTTPException(status_code=500, detail="Agent returned an unreadable skills listing")
@@ -250,6 +263,17 @@ def is_connector_principal(current_user) -> bool:
     return (isinstance(bound, str) and bool(bound)) or is_sign_in_principal(current_user)
 
 
+def refuse_key_while_off(current_user, agent_name: str) -> None:
+    """403 for a connector key while its connector is off, as on the key's other
+    routes. A sign-in is refused by its own fence before any route."""
+    bound = getattr(current_user, "connector_agent", None)
+    if not (isinstance(bound, str) and bound):
+        return
+    config = db.get_connector_config(agent_name)
+    if config and not config["enabled"]:
+        raise HTTPException(status_code=403, detail="Connector is disabled for this agent")
+
+
 def refused_chat_fields(request) -> List[str]:
     """The fields of a chat request that a connector key set and may not.
 
@@ -345,8 +369,11 @@ def chat_error_detail(detail, code: Optional[str] = None) -> dict:
 
     The status and the headers of the answer are the route's own and are not
     touched. ``detail`` is read for the retry hint alone; its text is the
-    agent's, and is not passed on."""
-    message = _TURN_REFUSED_MESSAGE if code == _TURN_REFUSED_CODE else _ERROR_MESSAGE
+    agent's, and is not passed on. Two more codes have a sentence of the
+    platform's own (``chat_isolation``, trinity-enterprise#1849): the caller must
+    read what to do, or they retry a turn that cannot run."""
+    message = _TURN_REFUSED_MESSAGE if code == _TURN_REFUSED_CODE else (
+        chat_isolation.REFUSAL_MESSAGES.get(code, _ERROR_MESSAGE))
     out = {"error": code or _ERROR_CODE, "message": message}
     if isinstance(detail, dict):
         for key in ("retry_after", "retry_after_seconds"):

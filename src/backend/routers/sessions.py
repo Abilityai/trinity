@@ -19,6 +19,7 @@ the flag is off, every endpoint returns 404 — the route exists but the
 feature is invisible.
 """
 
+import asyncio
 import json
 import logging
 from datetime import datetime
@@ -67,6 +68,7 @@ from services.upload_service import (
     WEB_MAX_TOTAL_IMAGE_SIZE,
 )
 from utils.helpers import utc_now_iso
+from utils.person_label import recorded_email
 
 logger = logging.getLogger(__name__)
 
@@ -90,10 +92,12 @@ def _session_or_404(session_id: str, user: User, agent_name: str):
     The Session tab keys sessions by user (E6 in the design doc): even an
     agent owner cannot read or send into another user's session. Returns the
     session row; raises HTTP 404 if missing OR not owned by the caller (404
-    rather than 403 to avoid leaking session id existence).
+    rather than 403 to avoid leaking session id existence). An agent's key is
+    its owner only in the owner's own turn (`dependencies.conversation_user_id`).
     """
+    whose = dependencies.conversation_user_id(user)
     session = db.get_session(session_id)
-    if session is None or session.user_id != user.id or session.agent_name != agent_name:
+    if session is None or session.user_id != whose or session.agent_name != agent_name:
         raise HTTPException(status_code=404, detail="Session not found")
     return session
 
@@ -200,6 +204,11 @@ async def create_session(
     so turn 2 can resume.
     """
     _enabled_or_404()
+    if await asyncio.to_thread(dependencies.conversation_user_id, current_user) != current_user.id:
+        raise HTTPException(status_code=403, detail={
+            "code": "no_conversation_in_this_turn",
+            "message": "An agent's key starts a conversation only in its owner's own turn.",
+        })
 
     subscription_id = body.subscription_id if body else None
     if subscription_id is None:
@@ -229,7 +238,8 @@ async def list_sessions(
     other users' sessions. Pass ``status=active`` to filter.
     """
     _enabled_or_404()
-    sessions = db.list_sessions(agent_name=name, user_id=current_user.id, status=status)
+    whose = await asyncio.to_thread(dependencies.conversation_user_id, current_user)
+    sessions = db.list_sessions(agent_name=name, user_id=whose, status=status)
     return [_serialize_session(s) for s in sessions]
 
 
@@ -251,7 +261,7 @@ async def get_session_with_messages(
     last_seen)`` as "completed, lock draining" and stop polling.
     """
     _enabled_or_404()
-    session = _session_or_404(session_id, current_user, name)
+    session = await asyncio.to_thread(_session_or_404, session_id, current_user, name)
     messages = db.get_session_messages(session_id, limit=limit)
     turn_in_progress = await _is_turn_in_flight(session_id)
     return {
@@ -293,7 +303,7 @@ async def send_session_message(
          per-message ``claude_session_id`` audit field.
     """
     _enabled_or_404()
-    session = _session_or_404(session_id, current_user, name)
+    session = await asyncio.to_thread(_session_or_404, session_id, current_user, name)
 
     # #2796: before the user row is persisted below — a turn refused for its
     # model must not leave a user message stranded in the thread with no reply.
@@ -302,11 +312,14 @@ async def send_session_message(
     # covers both call sites.
     # Abilityai/lilu#652: runtime-aware — an OpenCode agent takes `provider/model`.
     try:
+        _runtime = get_agent_runtime(name)
         body.model = model_source_provider.validate_dispatch(
-            name, body.model, get_agent_runtime(name),
+            name, body.model, _runtime,
             # trinity-enterprise#1350: only a person at the owner tier may name a dearer level.
             owner_tier=lambda: dependencies.agent_viewer_tier(current_user, name) == dependencies.VIEWER_OWNER,
         )
+        # abilityai/trinity-enterprise#1893: the container still carries the source.
+        await model_source_provider.check_turn(name, _runtime)
     except InvalidModelError as e:
         raise HTTPException(status_code=422, detail=str(e))
 
@@ -421,7 +434,7 @@ async def send_session_message(
             lock_ttl=lock_ttl,
             on_resume_failure=_on_resume_failure,
             source_user_id=turn_tier_service.turn_origin_user_id(db, current_user),
-            source_user_email=turn_tier_service.turn_origin_email(db, current_user, user_email),
+            source_user_email=turn_tier_service.turn_origin_email(db, current_user, recorded_email(current_user)),
             # #4818: the key the request came through, as `/chat` and `/task`
             # record it, so a session turn an agent's key started is not read
             # as the person's own (`turn_tier_service.persons_conversation_turn`).
@@ -532,7 +545,7 @@ async def reset_session_memory(
     same Phase 4 batch.
     """
     _enabled_or_404()
-    session = _session_or_404(session_id, current_user, name)
+    session = await asyncio.to_thread(_session_or_404, session_id, current_user, name)
     prior_uuid = session.cached_claude_session_id
     db.clear_cached_claude_session_id(session.id)
     logger.info(
@@ -558,7 +571,7 @@ async def delete_session(
 ):
     """Delete the session row + its messages. JSONL reaped by Phase 4.2."""
     _enabled_or_404()
-    session = _session_or_404(session_id, current_user, name)
+    session = await asyncio.to_thread(_session_or_404, session_id, current_user, name)
     prior_uuid = session.cached_claude_session_id
     deleted = db.delete_session(session.id)
     logger.info(

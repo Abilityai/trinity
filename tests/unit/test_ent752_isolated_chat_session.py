@@ -202,6 +202,7 @@ def test_the_turn_sends_what_the_setup_decided(payload_env, monkeypatch, isolate
         raise _Stop()
 
     monkeypatch.setattr(_CE, "agent_post_with_retry", _post)
+    monkeypatch.setattr(_CE.chat_isolation, "form_for", AsyncMock(return_value="chat"))  # ent#1849
     from services import idempotency_service
     idem = idempotency_service.begin(idempotency_service.make_agent_scope(FIN), None)
     capacity = SimpleNamespace(release=AsyncMock())

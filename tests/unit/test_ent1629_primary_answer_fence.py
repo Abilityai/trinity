@@ -372,7 +372,8 @@ class TestTheSeatedPrimaryDecides:
 
 class TestTheOwnerStandsIn:
     """The owner stands in for an unfilled primary only if the owner is a person
-    with an email; otherwise the approval goes to the operators, unfenced."""
+    with an email who can open the agent; otherwise the order goes on
+    (`test_ent1630_who_can_answer.py`) and never opens to the operators."""
 
     def test_the_owner_with_an_email_decides_an_unfilled_primary(self, routes, agent, people,
                                                                  owner):
@@ -385,15 +386,6 @@ class TestTheOwnerStandsIn:
             _refused(routes.respond(row["id"]), seat="owner")
         _untouched(routes, row["id"])
         routes.as_("owner")
-        _answered(routes, routes.respond(row["id"]), row["id"])
-
-    def test_an_owner_with_no_email_leaves_it_to_the_operators_unfenced(self, routes, agent,
-                                                                        people, owner):
-        owner[agent] = None
-        _seat(people, primary=[])
-        row = _raise(agent)
-        assert _people_of(row) == [] and _stamp(row) is None
-        routes.as_("carol")
         _answered(routes, routes.respond(row["id"]), row["id"])
 
 
@@ -509,9 +501,10 @@ class TestSeatChanges:
         routes.as_("owner")
         _answered(routes, routes.respond(uid), uid)
 
-    def test_a_vacated_seat_with_no_owner_email_falls_to_the_operators(self, routes, agent,
-                                                                       people, owner):
-        """As a fresh raise would: no audience, no stamp, open."""
+    def test_a_vacated_seat_with_no_owner_email_waits_for_the_next_primary(self, routes, agent,
+                                                                           people, owner):
+        """No audience, the stamp kept: nobody decides it, never everybody
+        (abilityai/trinity-enterprise#1630)."""
         from services import ask_service
         owner[agent] = None
         provider = _seat(people)
@@ -519,9 +512,9 @@ class TestSeatChanges:
         provider.kinds["primary"] = []
         ask_service.readdress_role(agent, "primary", reason="assignment_changed")
         row = routes.db.get_operator_queue_item(uid)
-        assert _people_of(row) == [] and _stamp(row) is None
+        assert _people_of(row) == [] and _stamp(row) == "primary"
         routes.as_("carol")
-        _answered(routes, routes.respond(uid), uid)
+        _refused(routes.respond(uid))
 
     def test_an_emptied_snapshot_on_a_stamped_row_strands_it_closed(self, routes, agent,
                                                                     people):
@@ -646,17 +639,18 @@ class TestTheWorkspaceDoor:
 
 
 class TestReach:
-    """The fence never depends on whether the primary can open the agent: an
-    approval a seat addressed waits on that person until they can, and
+    """The fence never depends on whether the primary can STILL open the agent
+    (a new approval is filed only for one who can,
+    abilityai/trinity-enterprise#1630): one a seat addressed waits on that person until they can, and
     meanwhile anyone with access cancels it, the agent withdraws it, or an
     admin re-addresses it. Nothing is left that nobody can end."""
 
     def test_a_primary_who_cannot_open_the_agent_still_holds_the_fence(self, routes, agent,
                                                                        people, owner, reach):
         owner[agent] = people["owner"]
-        reach[people["alice"]] = False
         _seat(people)
         row = _raise(agent)
+        reach[people["alice"]] = False
         assert _people_of(row) == [people["alice"]] and _stamp(row) == "primary"
         for who in OTHERS:
             routes.as_(who)
@@ -665,9 +659,9 @@ class TestReach:
 
     def test_nobody_can_open_it_and_a_shared_operator_still_cancels(self, routes, agent,
                                                                     people, reach):
-        reach[people["alice"]] = False
         _seat(people)
         uid = _raise(agent)["id"]
+        reach[people["alice"]] = False
         routes.as_("carol")
         res = routes.client.post(f"/api/operator-queue/{uid}/cancel")
         assert res.status_code == 200, res.text
@@ -676,9 +670,9 @@ class TestReach:
     def test_nobody_can_open_it_and_the_agent_withdraws_it(self, agent, people, reach,
                                                            real_db):
         from services import ask_service
-        reach[people["alice"]] = False
         _seat(people)
         row = _raise(agent)
+        reach[people["alice"]] = False
         assert _stamp(row) == "primary"
         out = ask_service.withdraw(agent, row["request_id"], "no longer needed")
         assert out["status"] == "withdrawn", out
@@ -693,9 +687,9 @@ class TestReach:
         _refused(routes.respond(row["id"]))
 
     def test_a_reach_read_that_fails_still_fences(self, routes, agent, people, reach):
-        reach[people["alice"]] = RuntimeError("roster unreadable")
         _seat(people)
         row = _raise(agent)
+        reach[people["alice"]] = RuntimeError("roster unreadable")
         assert _stamp(row) == "primary"
         routes.as_("carol")
         _refused(routes.respond(row["id"]))

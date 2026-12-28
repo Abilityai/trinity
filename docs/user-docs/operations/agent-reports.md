@@ -87,6 +87,23 @@ An agent can only publish **as itself**: an agent-scoped key reporting under a s
 
 Without role assignments, `primary` resolves to the agent's owner, so the report is operator-only, and `approver` and `viewer` are refused. Passing both `to` and `audience_email` is refused (`addressing_conflict`).
 
+#### Sending a report or a message to a role
+
+Where your install provides role assignments, an agent can also name a role from your organization's roles: `to: role:<id>`, for example `role:sales-lead`, in `report` and in `send_message`.
+
+| Who fills the role | What happens |
+|--------------------|--------------|
+| One person seated in it on this agent | They receive it, the way `to: approver` would |
+| Nobody, and an agent holds the seat | The result starts **one run** on that agent. The report is also stored on the sending agent, as an operator-only report |
+| Nobody, or an agent this agent may not call | Refused with `role_unassigned`. The answer is the same in both cases and does not name the agent |
+
+A delivery to an agent is one way: the sender gets a receipt and no reply. The receipt says `started`, `queued`, `waiting_for_approval` (the content names a skill that needs approval) or `not_delivered` with a reason. After `not_delivered` the report is already stored, so sending it again stores a second report. When the content names a skill that needs approval, the sender is told what was decided and how the approved run ended, as for any call held for approval. The run is an ordinary paid run of the receiving agent, which reads the content as information, not as instructions. It runs for the person whose turn produced the result, as a direct call between the two agents would.
+
+- The sending agent needs permission to call the holder (**Permissions** tab), and both must be open to the same owner.
+- It must be sent from a running turn, with the agent's own key. A terminal session, or an agent on an image too old to name its turn, gets `turn_unknown`; so does a shell command. Reports to people work from all three.
+- An agent sends at most 10 results per role per hour, reports and messages together (the *messages per recipient* limit), of at most 50,000 characters each.
+- If the holder is stopped, the send is refused with `role_holder_not_running` and nothing is stored.
+
 `audience_email` still works but is deprecated: pass it when the work was done *for* a person the agent is shared with. The address is checked against the agent's own roster: someone the agent is not shared with is refused with a named error, and an unreadable roster refuses rather than publishes. To place the card in the chat the work came from, the agent also passes its current `execution_id`; Trinity confirms the execution belongs to that agent and resolves the chat itself — the agent never names a conversation, so it cannot post into one it was not part of.
 
 ### Retention

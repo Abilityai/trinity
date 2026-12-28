@@ -4,7 +4,8 @@ Drives `docker/base-image/hooks/turn-tier-guard.py` the way Claude Code does
 (stdin JSON, exit 0 = allow, 2 = deny) against a real HTTP backend that this
 file stops, starts, slows and cuts off. The claude process's launch environment
 is stubbed and the note folder is a temp dir, so nothing here needs
-`/home/developer` or `/proc`; it runs on any machine.
+`/home/developer` or `/proc`; it runs on any machine. The hook's waits pass on the
+test's own clock (trinity#5354), so no limit here depends on the machine's speed.
 
 What it holds:
   * a turn the platform confirmed as the owner's in the last 15 minutes goes on
@@ -17,7 +18,8 @@ What it holds:
   * only a note this hook wrote, for this run, recent, in the folder itself
     (no link), counts; a reuse never extends it;
   * no attempt outlives its limit, a blocked name lookup included, and the
-    registered hook timeout outlasts the longest wait.
+    registered hook timeout outlasts the longest wait;
+  * started as a script, the hook leaves with 2 when it crashes.
 Related flow: docs/memory/feature-flows/agent-guardrails.md
 """
 from __future__ import annotations
@@ -67,18 +69,24 @@ SURFACES = {
 }
 TEXTS = {"shell": COMMAND_TEXT, "mcp": TOOL_TEXT, "path": PATH_TEXT, "search": PATH_TEXT}
 
-# The test's own clock: the full wait is far longer than the short one plus an attempt,
-# so "waited the full time" and "asked again briefly" cannot be confused.
+# Seconds on the test's own clock (`Clock`): the full wait is far longer than the short
+# one plus an attempt, so "waited the full time" and "asked again briefly" cannot be
+# confused.
 WAIT = 2.0
 SHORT = 0.3
 ATTEMPT = 0.3
 PAUSE = 0.05
-SHORT_BOUND = SHORT + ATTEMPT + 0.6
+ANSWERED_IN = 0.01      # what an attempt that comes back costs on that clock
 # The hook stops asking when its next pause would end past the deadline, so it may
-# leave up to one pause (at most 1.5 x PAUSE) early, and never sooner.
-SHORT_LOW = SHORT - 1.5 * PAUSE - 0.01
-FULL_LOW = WAIT * 0.8
-FULL_BOUND = WAIT + ATTEMPT + 0.8
+# leave up to one pause (at most 1.5 x PAUSE) early, and never sooner. The last attempt
+# starts before the deadline and is given up after ATTEMPT. ROUNDING is for the sums.
+ROUNDING = 1e-6
+SHORT_LOW = SHORT - 1.5 * PAUSE - ROUNDING
+SHORT_BOUND = SHORT + ATTEMPT + ROUNDING
+FULL_LOW = WAIT - 1.5 * PAUSE - ROUNDING
+FULL_BOUND = WAIT + ATTEMPT + ROUNDING
+# Real seconds: only stops a test that would hang, never decides one that works.
+HANG = 60
 
 
 def _load(name, path):
@@ -102,11 +110,78 @@ def mods():
                               lib=lib, policy=policy)
 
 
+class Clock:
+    """The hook's `time` and `threading`, so that its waits cost no real time and a slow
+    machine changes nothing. A pause passes at once. An attempt runs for real; one that
+    comes back costs ANSWERED_IN, and one a fault reports as stuck costs exactly the
+    limit the hook gave it."""
+
+    def __init__(self):
+        self.now = 1000.0
+        self.epoch = time.time() - self.now
+        self.pauses = []
+        self.attempts = []
+        self.due = []
+        clock = self
+
+        class Attempt(threading.Thread):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.settled = threading.Event()
+                self.returned = False
+                clock.attempts.append(self)
+
+            def run(self):
+                try:
+                    super().run()
+                finally:
+                    self.returned = True
+                    self.settled.set()
+
+            def join(self, timeout=None):
+                if not self.settled.wait(HANG):
+                    pytest.fail("an attempt neither came back nor was reported stuck")
+                if self.returned:
+                    clock.advance(ANSWERED_IN)
+                elif timeout is None:
+                    pytest.fail("the hook waits for a stuck attempt without a limit")
+                else:
+                    clock.advance(timeout)
+
+        self.time_module = SimpleNamespace(**{**vars(time), "monotonic": self.monotonic,
+                                              "sleep": self.sleep, "time": self.time})
+        self.threading_module = SimpleNamespace(**{**vars(threading), "Thread": Attempt})
+
+    def monotonic(self):
+        return self.now
+
+    def time(self):
+        return self.epoch + self.now
+
+    def sleep(self, seconds):
+        self.pauses.append(seconds)
+        self.advance(seconds)
+
+    def advance(self, seconds):
+        self.now += seconds
+        for item in [i for i in self.due if i[0] <= self.now]:
+            self.due.remove(item)
+            item[1]()
+
+    def after(self, seconds, action):
+        self.due.append((self.now + seconds, action))
+
+    def stuck(self):
+        """Called by a fault once it holds the running attempt."""
+        self.attempts[-1].settled.set()
+
+
 class Backend:
     """The turn-tier route on one port, which a test stops, starts, slows and cuts off.
     `replies` are used first, one per request; then `reply` for every request."""
 
-    def __init__(self):
+    def __init__(self, clock):
+        self.clock = clock
         probe = socket.socket()
         probe.bind(("127.0.0.1", 0))
         self.port = probe.getsockname()[1]
@@ -126,6 +201,7 @@ class Backend:
                 backend.seen.append(self.path)
                 status, body = backend.replies.pop(0) if backend.replies else backend.reply
                 if body == "hang":                      # accepts, never answers
+                    backend.clock.stuck()
                     backend.release.wait(30)
                     return
                 raw = json.dumps(body).encode() if isinstance(body, dict) else body
@@ -145,7 +221,7 @@ class Backend:
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", self.port), Handler)
         self.server.daemon_threads = True
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True).start()
 
     def stop(self):
         if self.server is not None:
@@ -165,17 +241,20 @@ def world(mods, tmp_path, monkeypatch):
                         ("ATTEMPT_LIMIT_SECONDS", ATTEMPT), ("RETRY_PAUSE_SECONDS", PAUSE)):
         monkeypatch.setattr(hook, name, value, raising=False)
     monkeypatch.setattr(lib, "LOG_PATH", str(log))
-    backend = Backend()
+    clock = Clock()
+    monkeypatch.setattr(hook, "time", clock.time_module)
+    monkeypatch.setattr(hook, "threading", clock.threading_module)
+    backend = Backend(clock)
     backend.start()
     yield SimpleNamespace(hook=hook, lib=lib, policy=mods.policy, base=base, notes=notes, log=log,
-                          backend=backend, monkeypatch=monkeypatch)
+                          backend=backend, clock=clock, monkeypatch=monkeypatch)
     backend.release.set()
     backend.stop()
 
 
 def call(w, tool, tool_input, *, run="exec-1", agent="agent-a", url=None, key="k"):
     """One tool call through the whole hook: (exit code, what the agent is told,
-    seconds taken, the log records it wrote)."""
+    seconds taken on the test's clock, the log records it wrote)."""
     hook = w.hook
     container = {"AGENT_NAME": agent, "TRINITY_BACKEND_URL": url or w.backend.url}
     if key:
@@ -184,15 +263,15 @@ def call(w, tool, tool_input, *, run="exec-1", agent="agent-a", url=None, key="k
     w.monkeypatch.setattr(hook, "read_environ", lambda pid: (
         {"TRINITY_EXECUTION_ID": run} if pid != 1 else container))
     # The hook counts its time from its own start: one process per tool call.
-    w.monkeypatch.setattr(hook, "STARTED_AT", time.monotonic(), raising=False)
+    started = w.clock.monotonic()
+    w.monkeypatch.setattr(hook, "STARTED_AT", started)
     err = io.StringIO()
     w.monkeypatch.setattr(sys, "stderr", err)
     if w.log.exists():
         w.log.unlink()
-    started = time.monotonic()
     with pytest.raises(SystemExit) as exc:
         hook.run_hook(hook.main)
-    took = time.monotonic() - started
+    took = w.clock.monotonic() - started
     records = [json.loads(line) for line in w.log.read_text().splitlines()] if w.log.exists() else []
     return exc.value.code, err.getvalue(), took, records
 
@@ -225,7 +304,8 @@ def test_an_owner_turn_goes_on_through_a_backend_restart(world, surface):
     # It asked again for a short while first, not the full wait.
     assert SHORT_LOW <= took <= SHORT_BOUND
     (reused,) = [r for r in records if r["event"] == "turn_tier_reused"]
-    assert 0 <= reused["age_seconds"] <= 5
+    owner_at = json.loads(the_note(world).read_text())["owner_at"]
+    assert reused["age_seconds"] == round(world.clock.time() - owner_at)
 
 
 def test_a_reuse_is_logged_in_the_agent_only(world):
@@ -258,7 +338,7 @@ def test_no_other_answer_leaves_a_note(world, answer):
 
 def test_a_reuse_does_not_extend_the_note(world):
     assert bash(world)[0] == 0
-    asked_at = time.time() - 800
+    asked_at = world.clock.time() - 800
     rewrite(the_note(world), owner_at=asked_at)
     world.backend.stop()
     assert bash(world)[0] == 0
@@ -315,9 +395,9 @@ def _forge(w, folder: Path) -> Path:
 
 @pytest.mark.parametrize("change, allowed", [
     (None, True),
-    (lambda w, n: rewrite(n, owner_at=time.time() - (900 - 60)), True),
-    (lambda w, n: rewrite(n, owner_at=time.time() - 905), False),          # older than 15 minutes
-    (lambda w, n: rewrite(n, owner_at=time.time() + 60), False),           # from the future
+    (lambda w, n: rewrite(n, owner_at=w.clock.time() - (900 - 60)), True),
+    (lambda w, n: rewrite(n, owner_at=w.clock.time() - 905), False),          # older than 15 minutes
+    (lambda w, n: rewrite(n, owner_at=w.clock.time() + 60), False),           # from the future
     (lambda w, n: rewrite(n, owner_at="soon"), False),
     (lambda w, n: rewrite(n, owner_at=True), False),
     (lambda w, n: rewrite(n, run="exec-2"), False),                        # another run's
@@ -399,7 +479,7 @@ def test_old_notes_are_cleared_when_a_note_is_written(world):
     old, recent = world.notes / ("a" * 64 + ".json"), world.notes / ("b" * 64 + ".json")
     for path in (old, recent):
         path.write_text("{}")
-    stale = time.time() - 16 * 60
+    stale = world.clock.time() - 16 * 60
     os.utime(old, (stale, stale))
     assert bash(world)[0] == 0
     assert not old.exists() and recent.exists() and len(list(world.notes.glob("*.json"))) == 2
@@ -414,7 +494,7 @@ def test_old_notes_are_cleared_when_a_note_is_written(world):
 def test_the_first_check_in_an_outage_waits_for_the_backend(world, answer, code, words):
     world.backend.reply = (200, answer)
     world.backend.stop()
-    threading.Timer(0.5, world.backend.start).start()
+    world.clock.after(0.5, world.backend.start)
     got, said, _, _ = bash(world)
     assert got == code and words in said
 
@@ -425,6 +505,9 @@ def test_an_outage_longer_than_the_wait_is_refused_in_its_own_words(world, surfa
     code, said, took, records = call(world, *SURFACES[surface])
     assert code == 2 and TEXTS[surface] in said
     assert FULL_LOW <= took <= FULL_BOUND
+    # It rests between its questions instead of asking without a break.
+    assert len(world.clock.pauses) == len(world.clock.attempts) - 1
+    assert min(world.clock.pauses) >= PAUSE / 2
     (deny,) = [r for r in records if r["event"] == "deny"]
     assert deny["code"] == "tier_unreachable"
 
@@ -471,6 +554,7 @@ def _fault(w, fault):
     elif fault == "name lookup hangs":
         def slow(name, *args, **kwargs):
             if name == "backend-slow.invalid":
+                w.clock.stuck()
                 w.backend.release.wait(10)
                 raise socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
             return _REAL_GETADDRINFO(name, *args, **kwargs)
@@ -508,10 +592,14 @@ def test_without_a_note_each_kind_of_no_answer_is_refused_in_time(world, fault):
 ])
 def test_a_container_that_cannot_ask_is_refused_at_once_note_or_not(world, setup):
     assert bash(world)[0] == 0                 # a fresh note for this run
+    assert world.backend.seen and world.clock.attempts      # which these do record
     world.backend.seen.clear()
+    world.clock.attempts.clear()
     code, said, took, _ = bash(world, **setup)
     assert code == 2 and COMMAND_TEXT in said
-    assert took < 0.3 and not world.backend.seen
+    # At once: it asked nothing and waited for nothing.
+    assert not world.clock.attempts and not world.clock.pauses and not world.backend.seen
+    assert took == 0
 
 
 # ---- the shipped values ------------------------------------------------------------------------
@@ -636,8 +724,10 @@ else:                                   # the image's __main__ before trinity#51
 '''
 
 
-@pytest.mark.parametrize("with_note, code, bound", [(True, 0, 4.0), (False, 2, 5.0)])
-def test_a_name_lookup_that_never_returns_cannot_outlive_the_hook(world, tmp_path, with_note, code, bound):
+@pytest.mark.parametrize("with_note, code", [(True, 0), (False, 2)])
+def test_a_name_lookup_that_never_returns_cannot_outlive_the_hook(world, tmp_path, with_note, code):
+    """The lookup never ends, so that the hook ends at all is the proof; how long it
+    waits is held on the test's clock above."""
     if with_note:
         assert bash(world)[0] == 0
     else:
@@ -650,14 +740,41 @@ def test_a_name_lookup_that_never_returns_cannot_outlive_the_hook(world, tmp_pat
         b"AGENT_NAME=agent-a\0TRINITY_MCP_API_KEY=k\0TRINITY_BACKEND_URL=http://backend-blocked.invalid:8000\0")
     driver = Path(os.path.realpath(tmp_path)) / "driver.py"
     driver.write_text(_DRIVER)
-    started = time.monotonic()
     try:
         done = subprocess.run([sys.executable, "-I", str(driver), str(_HOOKS), str(world.notes), str(proc),
                                str(world.log)], input=json.dumps({"tool_name": "Bash",
                                                                   "tool_input": {"command": "ls"}}),
-                              capture_output=True, text=True, timeout=bound + 5)
+                              capture_output=True, text=True, timeout=HANG)
     except subprocess.TimeoutExpired:
         pytest.fail("the hook outlived its limit: a blocked name lookup held it")
-    took = time.monotonic() - started
     assert done.returncode == code, done.stderr
-    assert took <= bound
+
+
+# ---- the hook file started as a script (trinity#5354) ------------------------------------------
+
+@pytest.mark.parametrize("given, stderr_gone, code", [
+    ("{}", False, 0),       # nothing to guard: the script starts and allows
+    ("[]", False, 2),       # main raises AttributeError
+    ("[]", True, 2),        # and the words about it cannot be written either
+])
+def test_the_hook_started_as_a_script_leaves_with_2_when_it_crashes(given, stderr_gone, code):
+    """Claude Code starts the file, so its last line must go through `entry`: with
+    `run_hook(main)` there, an error run_hook cannot handle itself leaves with 1, and
+    Claude Code then lets the tool run. As registered, except `-I`: the repo's lib.py
+    is found beside the script."""
+    read_end, write_end = os.pipe()
+    if stderr_gone:
+        os.close(read_end)
+    try:
+        done = subprocess.run([sys.executable, "-B", "-S", str(_HOOKS / "turn-tier-guard.py")], input=given,
+                              stdout=subprocess.PIPE, stderr=write_end, text=True, timeout=HANG,
+                              env={"HOME": "/home/developer"})
+    finally:
+        os.close(write_end)
+    said = ""
+    if not stderr_gone:
+        with open(read_end, encoding="utf-8") as reader:
+            said = reader.read()
+    assert done.returncode == code, said
+    if not stderr_gone:
+        assert ("internal error" in said) == (code == 2), said

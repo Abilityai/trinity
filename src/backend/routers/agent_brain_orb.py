@@ -353,6 +353,7 @@ async def post_brain_orb_action(
                         transcript_path=str(snapshot["path"]),
                         source_user_id=turn_tier_service.turn_origin_user_id(db, current_user),
                         source_user_email=turn_tier_service.turn_origin_email(db, current_user, getattr(current_user, "email", None)),
+                        source_mcp_key_id=getattr(current_user, "mcp_key_id", None),
                     )
                 else:
                     postprocess_result = {
@@ -410,6 +411,7 @@ async def _dispatch_process_transcript(agent_name: str, payload: dict, current_u
         transcript_text=transcript_text or None,
         source_user_id=turn_tier_service.turn_origin_user_id(db, current_user),
         source_user_email=turn_tier_service.turn_origin_email(db, current_user, getattr(current_user, "email", None)),
+        source_mcp_key_id=getattr(current_user, "mcp_key_id", None),
     )
     return {"ok": bool(dispatched.get("dispatched")), **dispatched}
 

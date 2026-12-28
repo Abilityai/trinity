@@ -317,7 +317,8 @@ def claude(monkeypatch):
 def test_claude_code_without_its_hooks_a_seated_turn_runs(platform, answers, claude, entry):
     platform.serve(answers["on"])
     asyncio.run(getattr(claude.runtime, entry)(prompt="hi", execution_id="exec-1"))
-    assert claude.started == ["exec-1"] and _Platform.seen == ASKED
+    # The second question is whether the message may mention files (ent#1916).
+    assert claude.started == ["exec-1"] and _Platform.seen == ASKED * 2
 
 
 @pytest.mark.parametrize("entry", ENTRY_POINTS)

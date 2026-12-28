@@ -1,5 +1,5 @@
 <template>
-  <div class="terminal-wrapper h-full flex flex-col">
+  <div data-analytics-block class="terminal-wrapper h-full flex flex-col">
     <!-- Header -->
     <div class="flex items-center justify-between px-4 py-2 bg-gray-800 border-b border-gray-700">
       <div class="flex items-center space-x-3">

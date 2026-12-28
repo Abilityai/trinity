@@ -24,6 +24,7 @@ from config import SLACK_AUTO_VERIFY_EMAIL
 from services import channel_login_limit, login_policy_gate
 from services.slack_service import slack_service
 from services.email_service import email_service
+from adapters import slack_sign_in
 from adapters.base import ChannelAdapter, FileAttachment, NormalizedMessage, ChannelResponse
 
 logger = logging.getLogger(__name__)
@@ -78,21 +79,87 @@ class SlackAdapter(ChannelAdapter):
     def get_source_identifier(self, message: NormalizedMessage) -> str:
         return f"slack:{message.metadata.get('team_id')}:{message.sender_id}"
 
+    # (address, link time) for a signed-in person's direct message, decided in
+    # `handle_sign_in`: the access gate swallows a failed lookup.
+    _CHOSEN_ADDRESS_KEY = "_slack_chosen_address"
+
+    async def handle_sign_in(
+        self, message: NormalizedMessage, agent_name: str, bot_token: Optional[str]
+    ) -> bool:
+        """abilityai/trinity-enterprise#1688: `login`, `logout`, `whoami` and the emailed
+        code, and which address every other direct message of a signed-in
+        person uses. A sign-in that cannot be read refuses the message:
+        neither a visitor nor the account is safe to assume."""
+        handled, reply = await slack_sign_in.answer(self, message, agent_name)
+        if not handled and message.metadata.get("is_dm") is True:
+            try:
+                row = await asyncio.to_thread(
+                    db.get_slack_sign_in, message.metadata.get("team_id"), message.sender_id)
+                if row:
+                    profile = await self.profile_address(message)
+                    message.metadata[self._CHOSEN_ADDRESS_KEY] = await asyncio.to_thread(
+                        slack_sign_in.choose_address, agent_name, row, profile)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"[SLACK] Sign-in lookup failed: {type(e).__name__}")
+                handled, reply = True, slack_sign_in.UNREADABLE
+        if reply:
+            await self.send_response(
+                message.channel_id,
+                ChannelResponse(text=reply, metadata={"bot_token": bot_token, "agent_name": agent_name}),
+                thread_id=message.thread_id,
+            )
+        return handled
+
     async def resolve_verified_email(
         self, message: NormalizedMessage
     ) -> Optional[str]:
-        """Slack workspace email is already verified — fetch via users.info.
+        """The sender's address: in a direct message of a signed-in person the
+        one `handle_sign_in` chose, otherwise the Slack profile's (#311).
 
-        Issue #311. Cached per process for the lifetime of the message
-        (no persistence needed: the workspace OAuth token already proves identity).
-        """
+        The link time goes on the message only with an address that an emailed
+        code confirmed and that names an account on this agent."""
+        message.metadata.pop(self.CHAT_LINK_VERIFIED_AT_KEY, None)
+        chosen = message.metadata.get(self._CHOSEN_ADDRESS_KEY)
+        if chosen:
+            address, link_time = chosen
+            if link_time:
+                message.metadata[self.CHAT_LINK_VERIFIED_AT_KEY] = link_time
+            return address
+        return await self.profile_address(message)
+
+    def email_identifies_sender(self, message: NormalizedMessage, email: Optional[str]) -> bool:
+        """abilityai/trinity-enterprise#1688: only a sign-in address, only in a direct
+        message. The profile address is the workspace's word, not proof."""
+        address, link_time = message.metadata.get(self._CHOSEN_ADDRESS_KEY) or (None, None)
+        return (message.metadata.get("is_dm") is True and bool(link_time)
+                and bool(email) and email == address)
+
+    async def prompt_auth(
+        self, message: NormalizedMessage, agent_name: str, bot_token: Optional[str] = None
+    ) -> None:
+        """Slack never delivers a message starting with "/", and signing in
+        works in a direct message only."""
+        how = ("Send `login your@email.com` and I'll email you a 6-digit code."
+               if message.metadata.get("is_dm") is True
+               else "Write to me in a direct message instead.")
+        await self.send_response(
+            message.channel_id,
+            ChannelResponse(
+                text=f"This agent needs a verified email, and I can't see one on your Slack profile. {how}",
+                metadata={"bot_token": bot_token, "agent_name": agent_name},
+            ),
+            thread_id=message.thread_id,
+        )
+
+    async def profile_address(self, message: NormalizedMessage) -> Optional[str]:
+        """The address on the sender's Slack profile (`users.info`)."""
         bot_token = self.get_bot_token(message)
         if not bot_token:
             return None
         try:
             email = await slack_service.get_user_email(bot_token, message.sender_id)
         except Exception as e:
-            logger.warning(f"Slack resolve_verified_email failed: {e}")
+            logger.warning(f"Slack profile address lookup failed: {e}")
             return None
         return email.lower() if email else None
 
@@ -485,6 +552,11 @@ class SlackAdapter(ChannelAdapter):
         if verification:
             return True
 
+        # abilityai/trinity-enterprise#1688: an emailed code redeemed as a
+        # sign-in proves the same thing.
+        if await asyncio.to_thread(db.get_slack_sign_in, team_id, user_id):
+            return True
+
         # Check for pending verification
         pending = db.get_slack_pending_verification(user_id, team_id)
 
@@ -499,6 +571,7 @@ class SlackAdapter(ChannelAdapter):
                     return True
 
             db.create_slack_pending_verification(link_id, user_id, team_id)
+            slack_sign_in.forget_awaited_code(team_id, user_id)     # one flow at a time
             await slack_service.send_message(
                 bot_token, channel,
                 "Hi! Before we chat, I need to verify your email address.\n\n"
@@ -568,22 +641,38 @@ class SlackAdapter(ChannelAdapter):
 
         if state == "awaiting_code":
             code = self._extract_code(text)
+            email = pending.get("email")
+            # abilityai/trinity-enterprise#1688: a typed code is charged to the
+            # address's sign-in budget; other text is not an attempt.
+            if code and not slack_sign_in.attempts_left(email):
+                await slack_service.send_message(bot_token, channel, slack_sign_in.LOCKED)
+                return False
             expected_code = pending.get("code")
             # ent#849: a member's code is refused like a wrong one.
-            if not login_policy_gate.email_code_allowed_for(pending.get("email")):
+            if not login_policy_gate.email_code_allowed_for(email):
                 expected_code = None
             if not code or code != expected_code:
+                if code:
+                    slack_sign_in.record_attempt(email, success=False)
                 await slack_service.send_message(
                     bot_token, channel,
                     "That code doesn't match. Please enter the 6-digit code from your email."
                 )
                 return False
 
+            slack_sign_in.record_attempt(email, success=True)
+            if await asyncio.to_thread(db.is_email_account_suspended, email):
+                await asyncio.to_thread(db.delete_slack_pending_verification, user_id, team_id)
+                await slack_service.send_message(bot_token, channel, slack_sign_in.SUSPENDED)
+                return False
+
             link_id = pending.get("link_id", connection.get("link_id", ""))
             db.create_slack_user_verification(
-                link_id, user_id, team_id, pending.get("email"), "email_code"
+                link_id, user_id, team_id, email, "email_code"
             )
             db.delete_slack_pending_verification(user_id, team_id)
+            if message.metadata.get("is_dm") is True and slack_sign_in.attempts_are_counted():
+                await asyncio.to_thread(db.set_slack_sign_in, team_id, user_id, email)
             await slack_service.send_message(
                 bot_token, channel,
                 "Verified! You can now chat with me.\n\n"

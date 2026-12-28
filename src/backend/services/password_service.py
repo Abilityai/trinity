@@ -74,6 +74,8 @@ class PasswordChangeResult:
     active_key_count: int = 0
     #: None when they should have ended and could not be.
     apps_disconnected: Optional[int] = 0
+    #: Sign-ins from apps that still work; None when that could not be read.
+    apps_connected: Optional[int] = 0
 
 
 def _reserve_attempt(username: str) -> bool:
@@ -136,6 +138,16 @@ def _settle_person_keys(username: str, revoke: bool):
         return [], len(keys)
     revoked = [k.id for k in keys if db.revoke_mcp_api_key(k.id, username)]
     return revoked, len(keys) - len(revoked)
+
+
+def _apps_still_connected(user_id: int) -> Optional[int]:
+    """For the note beside the keys that still work. Only a note: a fault, or a
+    module that cannot count, is "unknown" and never fails the change."""
+    try:
+        return mcp_sign_in_gate.count_for_user(user_id)
+    except Exception:  # noqa: BLE001
+        logger.exception("[auth] the app sign-ins of user %s could not be counted", user_id)
+        return None
 
 
 def _disconnect_apps(user_id: int, revoke: bool) -> Optional[int]:
@@ -207,4 +219,5 @@ def change_own_password(username: str, current: str, new: str, token_mode: Optio
         revoked_key_ids=revoked,
         active_key_count=still_active,
         apps_disconnected=apps_disconnected,
+        apps_connected=_apps_still_connected(user["id"]),
     )

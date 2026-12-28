@@ -36,10 +36,14 @@ import pytest
 from agent_server.services import opencode_runtime
 from agent_server.services.process_registry import ProcessRegistry
 from agent_server.utils import orphan_allowlist as oa
+from agent_server.utils.orphan_sweep import spawn_guard
 
 from unit import _ent1350_agent as agent
 
 pytestmark = pytest.mark.unit
+
+# Ends a hang, times nothing: a loaded runner may take seconds over one step.
+_HANG_SEC = 30
 
 
 # -- the availability probe -----------------------------------------------------
@@ -65,6 +69,9 @@ def cli(tmp_path, monkeypatch):
         return bin_dir
 
     monkeypatch.setattr(opencode_runtime, "_CLI_ANSWERED", False, raising=False)
+    # A probe that times out is read as "installed": a slow start of the fake
+    # must not answer for it.
+    monkeypatch.setattr(opencode_runtime, "_PROBE_TIMEOUT_SEC", 2 * _HANG_SEC)
     registry = ProcessRegistry()
     monkeypatch.setattr(opencode_runtime, "get_process_registry", lambda: registry)
     install.registry = registry
@@ -94,20 +101,25 @@ def test_a_cli_that_fails_is_still_reported_absent(cli):
 
 
 def test_the_probe_is_on_the_sweep_allowlist_while_it_runs(cli, tmp_path):
-    pid_file = tmp_path / "probe.pid"
-    cli(f'echo $$ > "{pid_file}"; sleep 2; echo 1.18.32')
+    pid_file, release = tmp_path / "probe.pid", tmp_path / "release"
+    # The probe runs until the test has read the allowlist.
+    cli(f'echo $$ > "{pid_file}"; while [ ! -e "{release}" ]; do sleep 0.05; done; echo 1.18.32')
     result = {}
     worker = threading.Thread(target=lambda: result.setdefault("ok", _runtime().is_available()))
     worker.start()
-    deadline = time.monotonic() + 5
-    while not pid_file.exists() or not pid_file.read_text().strip():
-        assert time.monotonic() < deadline, "the fake CLI never started"
-        time.sleep(0.02)
-    probe_pid = int(pid_file.read_text())
     try:
-        assert probe_pid in cli.registry.active_execution_pids()
+        deadline = time.monotonic() + _HANG_SEC
+        while not pid_file.exists() or not pid_file.read_text().strip():
+            assert time.monotonic() < deadline, "the fake CLI never started"
+            time.sleep(0.02)
+        probe_pid = int(pid_file.read_text())
+        # Read as a sweep does (#5473): the probe writes its pid before the
+        # spawner has recorded it, and the spawner holds the guard until then.
+        with spawn_guard():
+            assert probe_pid in cli.registry.active_execution_pids()
     finally:
-        worker.join(10)
+        release.touch()
+        worker.join(_HANG_SEC)
     assert result == {"ok": True}
     # And it is dropped again once the probe has ended.
     assert probe_pid not in cli.registry.active_execution_pids()
@@ -147,7 +159,7 @@ class _LiveProc(agent._Proc):
         return self._rc if self._waited else None
 
     def wait(self, timeout=None):
-        self._sweep_done.wait(5)
+        self._sweep_done.wait(_HANG_SEC)
         self._waited = True
         return self._rc
 
@@ -201,7 +213,7 @@ async def test_a_sweep_during_a_spawn_does_not_take_the_new_run_for_an_orphan(
 
     monkeypatch.setattr(opencode_runtime.subprocess, "Popen", popen)
     await box.run()
-    assert sweep_done.wait(5)
+    assert sweep_done.wait(_HANG_SEC)
     assert seen and 4242 in seen[-1], seen
     assert killed == []
 

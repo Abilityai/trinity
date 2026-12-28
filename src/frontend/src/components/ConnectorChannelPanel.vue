@@ -4,14 +4,8 @@
     <p class="text-sm text-gray-500 dark:text-gray-400 mb-4">
       Let someone add this agent to their AI client (Claude Code, Cursor, Claude Desktop) in one line.
       The agent's skills become tools they can run; the agent keeps all credentials server-side.
-      Only a scoped, revocable key reaches the client.
+      No agent credential reaches the client.
     </p>
-    <p :class="[HELP_CLASS, '-mt-2 mb-4']" data-testid="connector-key-visitor-note">
-      Whoever uses this key is a visitor: answers, and commands only while
-      <strong>Channel and public visitors may run commands</strong> is on in Guardrails.
-      It never acts as you. To use your own access, connect as yourself.
-    </p>
-
     <!-- Loading -->
     <div v-if="loading" class="flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400">
       <svg class="animate-spin h-4 w-4" fill="none" viewBox="0 0 24 24">
@@ -26,56 +20,57 @@
     </div>
 
     <div v-else class="space-y-5">
-      <!-- No key yet -->
-      <div v-if="!status.has_key" class="p-4 bg-gray-50 dark:bg-gray-900/50 rounded-lg border border-gray-200 dark:border-gray-700">
-        <p class="text-sm text-gray-700 dark:text-gray-200 mb-3">
-          No connector key yet. Generate one to get copy-paste setup instructions for each client.
-        </p>
-        <button
-          type="button"
-          @click="regenerateKey"
-          :disabled="busy"
-          class="inline-flex items-center px-4 py-2 text-sm font-medium rounded-md text-white bg-action-primary-600 hover:bg-action-primary-700 disabled:opacity-50"
-        >{{ busy ? 'Generating…' : 'Generate connector key' }}</button>
+      <!-- One switch for the connector, however people come in: signed in or
+           with a key (trinity-enterprise#1753). -->
+      <div>
+        <BaseToggle label="Connector on" :model-value="status.enabled" :disabled="busy" @update:model-value="setEnabled" />
+        <p :class="HELP_CLASS">Off: nobody can use this agent through its connector{{ canSignIn ? ', signed in or with a connector key' : '' }}.</p>
       </div>
 
-      <!-- Active connector -->
-      <div v-else class="space-y-5">
-        <!-- Status row -->
-        <div class="p-4 bg-gray-50 dark:bg-gray-900/50 rounded-lg border border-gray-200 dark:border-gray-700">
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-3">
-              <span class="inline-block w-2.5 h-2.5 rounded-full" :class="status.enabled ? 'bg-status-success-500' : 'bg-gray-400 dark:bg-gray-600'"></span>
-              <div>
-                <p class="text-sm font-medium text-gray-900 dark:text-white">
-                  Key <code class="text-xs">{{ status.key_prefix }}…</code>
-                  <span v-if="!status.enabled" class="ml-2 px-1.5 py-0.5 text-xs rounded bg-gray-200 dark:bg-gray-700 text-gray-600 dark:text-gray-300">Disabled</span>
-                </p>
-                <p class="text-xs text-gray-500 dark:text-gray-400">The full key is shown only once, at generation.</p>
-              </div>
-            </div>
-            <div class="flex items-center gap-2">
-              <button type="button" @click="toggleEnabled" :disabled="busy"
-                class="px-3 py-1.5 text-sm font-medium rounded-md text-gray-700 dark:text-gray-200 bg-gray-200 dark:bg-gray-700 hover:bg-gray-300 dark:hover:bg-gray-600 disabled:opacity-50">
-                {{ status.enabled ? 'Disable' : 'Enable' }}
-              </button>
-              <button type="button" @click="regenerateKey" :disabled="busy"
-                class="px-3 py-1.5 text-sm font-medium rounded-md text-white bg-action-primary-600 hover:bg-action-primary-700 disabled:opacity-50">
-                Regenerate
-              </button>
-              <button type="button" @click="revokeKey" :disabled="busy"
-                class="px-3 py-1.5 text-sm font-medium rounded-md text-white bg-status-danger-600 hover:bg-status-danger-700 disabled:opacity-50">
-                Revoke
-              </button>
-            </div>
+      <ShareAddress :sign-in="status.sign_in" :external-access="status.external_access" />
+
+      <!-- Exposed-playbooks picker: a standalone component (trinity-enterprise#55)
+           shared by the client-sharing channels. Shown while the connector is
+           off too, so skills can be limited before it is switched on. -->
+      <ExposedToolsPanel :agent-name="agentName" />
+
+      <!-- The key -->
+      <div class="p-4 bg-gray-50 dark:bg-gray-900/50 rounded-lg border border-gray-200 dark:border-gray-700">
+        <div v-if="status.has_key" class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p class="text-sm font-medium text-gray-900 dark:text-white">
+              Key <code class="text-xs">{{ status.key_prefix }}…</code>
+            </p>
+            <p class="text-xs text-gray-500 dark:text-gray-400">The full key is shown only once, at generation.</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <button type="button" @click="regenerateKey" :disabled="busy"
+              class="px-3 py-1.5 text-sm font-medium rounded-md text-white bg-action-primary-600 hover:bg-action-primary-700 disabled:opacity-50">
+              Regenerate
+            </button>
+            <button type="button" @click="revokeKey" :disabled="busy"
+              class="px-3 py-1.5 text-sm font-medium rounded-md text-white bg-status-danger-600 hover:bg-status-danger-700 disabled:opacity-50">
+              Revoke
+            </button>
           </div>
         </div>
-
-        <!-- Exposed-playbooks picker — extracted to a standalone, decoupled
-             component (trinity-enterprise#55) so it can be reused across
-             client-sharing channels and this key block can be swapped for the
-             SSO/OAuth variant without reworking the picker. -->
-        <ExposedToolsPanel :agent-name="agentName" />
+        <template v-else>
+          <p class="text-sm text-gray-700 dark:text-gray-200 mb-3">
+            No connector key yet. Generate one to get copy-paste setup instructions for each client.
+          </p>
+          <button
+            type="button"
+            @click="regenerateKey"
+            :disabled="busy"
+            class="inline-flex items-center px-4 py-2 text-sm font-medium rounded-md text-white bg-action-primary-600 hover:bg-action-primary-700 disabled:opacity-50"
+          >{{ busy ? 'Generating…' : 'Generate connector key' }}</button>
+        </template>
+        <p v-if="canSignIn" :class="[HELP_CLASS, 'mt-3']">For scripts and tools that cannot sign in.</p>
+        <p :class="[HELP_CLASS, { 'mt-3': !canSignIn }]" data-testid="connector-key-visitor-note">
+          Whoever uses this key is a visitor: answers, and commands only while
+          <strong>Channel and public visitors may run commands</strong> is on in Guardrails.
+          It never acts as you. To use your own access, connect as yourself.
+        </p>
       </div>
 
       <!-- One-time secret + per-client snippets (after generate/regenerate) -->
@@ -117,17 +112,18 @@
            class="p-4 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900/50">
         <div class="flex items-center justify-between mb-1">
           <p class="text-sm font-medium text-gray-900 dark:text-white">Share without a key — sign in by email</p>
-          <button type="button" @click="showKeyless = !showKeyless"
+          <button v-if="keylessWorks" type="button" @click="showKeyless = !showKeyless"
             class="text-xs text-action-primary-600 hover:underline">
             {{ showKeyless ? 'Hide' : 'Show setup' }}
           </button>
         </div>
-        <p class="text-xs text-gray-500 dark:text-gray-400">
+        <p v-if="status.sign_in" :class="HELP_CLASS">Email sign-in inside the chat is being replaced by "Share this address".</p>
+        <p v-if="keylessWorks" class="text-xs text-gray-500 dark:text-gray-400">
           Give someone on this agent's sharing list the config below. They connect with no key,
           then call <code class="text-xs">request_login</code> with their email and
           <code class="text-xs">verify_login</code> with the code. Works only while they're signed in.
         </p>
-        <div v-if="showKeyless" class="space-y-3 mt-3">
+        <div v-if="keylessWorks && showKeyless" class="space-y-3 mt-3">
           <div v-for="s in status.keyless_snippets" :key="'keyless-' + s.client">
             <div class="flex items-center justify-between mb-1">
               <span class="text-xs font-medium text-gray-700 dark:text-gray-200">{{ s.label }}</span>
@@ -155,10 +151,12 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted, watch } from 'vue'
+import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
 import api from '../api'
 import { copyToClipboard } from '../utils/clipboard'
 import ExposedToolsPanel from './ExposedToolsPanel.vue'
+import BaseToggle from './base/BaseToggle.vue'
+import ShareAddress from './connector/ShareAddress.vue'
 import { HELP_CLASS } from './base/fieldClasses'
 
 const props = defineProps({
@@ -168,11 +166,19 @@ const props = defineProps({
 const loading = ref(true)
 const busy = ref(false)
 const accessDenied = ref(false)
-const status = ref({ has_key: false, enabled: false, key_prefix: null, mcp_url: null, inline_auth_available: false, keyless_snippets: [] })
+const status = ref({ has_key: false, enabled: false, key_prefix: null, mcp_url: null, inline_auth_available: false, keyless_snippets: [], sign_in: null })
 const freshSnippets = ref([])
 const showKeyless = ref(false)
 const message = ref('')
 const messageError = ref(false)
+
+// Without a sign-in module and without the email sign-in in the chat, a key is
+// the only way in, so signing in is not spoken of.
+const canSignIn = computed(() => !!status.value.sign_in || !!status.value.inline_auth_available)
+
+// An address that offers sign-in answers a call without a key with the browser
+// sign-in, so the no-key config for that address would never open the chat one.
+const keylessWorks = computed(() => !status.value.sign_in?.opens_browser)
 
 const notify = (text, isError = false) => {
   message.value = text
@@ -214,6 +220,7 @@ const revokeKey = async () => {
     freshSnippets.value = []
     notify('Connector key revoked.')
     await loadStatus()
+    if (!messageError.value) notify(revokedMessage())
   } catch (e) {
     notify(e.response?.data?.detail || 'Failed to revoke key', true)
   } finally {
@@ -221,11 +228,21 @@ const revokeKey = async () => {
   }
 }
 
-const toggleEnabled = async () => {
+// Revoking a key does not end the connector: say so, and who can still come in.
+const revokedMessage = () => {
+  const { enabled, sign_in, external_access } = status.value
+  if (!enabled) return 'Connector key revoked.'
+  return external_access?.enabled && sign_in?.addresses?.length
+    ? 'Connector key revoked. The connector is still on: people this agent is shared with can sign in.'
+    : 'Connector key revoked. The connector is still on.'
+}
+
+const setEnabled = async (enabled) => {
   busy.value = true
   try {
-    const { data } = await api.put(`/api/agents/${props.agentName}/connector`, { enabled: !status.value.enabled })
+    const { data } = await api.put(`/api/agents/${props.agentName}/connector`, { enabled })
     status.value = data
+    notify('')
   } catch (e) {
     notify(e.response?.data?.detail || 'Failed to update connector', true)
   } finally {

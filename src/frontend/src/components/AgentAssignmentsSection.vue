@@ -86,11 +86,11 @@
         <InlineError v-if="isAdmin && holderError" :message="holderError" data-testid="holder-error" @dismiss="holderError = ''" />
 
         <p
-          v-if="!primary"
+          v-if="answers"
           class="rounded-md px-3 py-2 text-sm bg-status-warning-50 dark:bg-status-warning-900/30 text-status-warning-800 dark:text-status-warning-300"
           data-testid="assignments-no-primary"
         >
-          This agent has no primary. Its asks go to the owner, and skills that need the primary's approval can't run.
+          {{ answers }}
         </p>
 
         <p
@@ -352,7 +352,7 @@ import { platformRoleLabel, platformRoleShort } from '../utils/workspaceOnly'
 import { useAgentsStore } from '../stores/agents'
 import {
   KIND_LABELS, STAKEHOLDER_KINDS, REACH_KINDS, primaryOf, stakeholdersOf, seatLine,
-  consentLabel, driftNote, writeError, withRole, seatTitle, seatUpdated, removeConfirm,
+  consentLabel, driftNote, writeError, withRole, seatTitle, seatUpdated, removeConfirm, answerNote,
 } from '../utils/assignments'
 
 const FEATURE_ID = 'assignments'
@@ -386,6 +386,9 @@ const canSeat = computed(() => isAdmin.value || roster.value.can_seat === true)
 const limited = computed(() => current.value.hasLoaded && !Array.isArray(roster.value.assignments))
 const list = computed(() => roster.value.assignments || [])
 const primary = computed(() => primaryOf(list.value))
+const answers = computed(() => answerNote(!!primary.value, assignments.answerers[props.agentName]))
+// A share changes who can open the agent, and so who can answer.
+watch(() => props.people, (now, was) => { if (was && entitled.value) assignments.loadAnswerer(props.agentName) })
 const rows = computed(() => [primary.value, ...stakeholdersOf(list.value)].filter(Boolean))
 const seat = computed(() => seatLine(roster.value))
 const view = computed(() => viewState({

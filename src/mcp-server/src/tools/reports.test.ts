@@ -17,6 +17,7 @@ import { strict as assert } from "node:assert";
 
 import { createReportTools, filterReportsForAgentScope, stripAudienceFromReports } from "./reports.js";
 import type { TrinityClient } from "../client.js";
+import { TrinityClient as RealClient } from "../client.js";
 import type { McpAuthContext } from "../types.js";
 
 const AGENT_CTX: McpAuthContext = {
@@ -268,5 +269,54 @@ describe("stripAudienceFromReports (ent#365 review)", () => {
     const row = { id: "r4", agent_name: "atlas", addressed_to: "c@x.test" };
     stripAudienceFromReports([row]);
     assert.equal(row.addressed_to, "c@x.test");
+  });
+});
+
+describe("ent#1853 report — to: role:<id>", () => {
+  const args = { report_type: "sales.weekly", title: "t", payload: { markdown: "x" } };
+  const row = { id: "r1", agent_name: "worker", report_type: "sales.weekly", title: "t", created_at: "2026-12-25T00:00:00Z" };
+
+  function tool(result: unknown, turns: unknown[] = []) {
+    return makeTools({
+      createReport: (async (_a: string, _b: unknown, turn?: string) => { turns.push(turn); return result; }) as never,
+    }).report;
+  }
+
+  it("accepts a role id beside the four words, and nothing else", () => {
+    const shape = tool({}).parameters;
+    for (const to of ["primary", "approver", "viewer", "operator", "role:sales-lead"]) {
+      assert.equal(shape.safeParse({ ...args, to }).success, true, to);
+    }
+    for (const to of ["role:", "role:a b", "sales-lead"]) {
+      assert.equal(shape.safeParse({ ...args, to }).success, false, to);
+    }
+  });
+
+  it("forwards the platform's turn, never the one the model types", async () => {
+    const turns: unknown[] = [];
+    const t = tool(row, turns);
+    await t.execute({ ...args, execution_id: "typed" } as never, { session: { ...AGENT_CTX, executionId: "exec-42" } });
+    await t.execute({ ...args, execution_id: "typed" } as never, { session: AGENT_CTX });
+    assert.deepEqual(turns, ["exec-42", undefined]);
+  });
+
+  it("the client sends it as X-Trinity-Execution-Id, and nothing without one", async () => {
+    const client = new RealClient("http://localhost:8000");
+    const seen: unknown[] = [];
+    (client as unknown as { request: unknown }).request = async (...a: unknown[]) => { seen.push(a[5]); return row; };
+    await client.createReport("worker", args, "exec-42");
+    await client.createReport("worker", args);
+    assert.deepEqual(seen, [{ "X-Trinity-Execution-Id": "exec-42" }, undefined]);
+  });
+
+  it("tells the delivery, and says nothing about one when there is none", async () => {
+    const run = async (result: unknown) =>
+      JSON.parse(await tool(result).execute({ ...args, to: "role:sales-lead" } as never, { session: AGENT_CTX }));
+    const started = await run({ ...row, delivery: "started", delivery_reason: null });
+    assert.equal(started.delivery, "started");
+    assert.equal("delivery_reason" in started, false);
+    const no = await run({ ...row, delivery: "not_delivered", delivery_reason: "busy" });
+    assert.deepEqual([no.success, no.report_id, no.delivery, no.delivery_reason], [true, "r1", "not_delivered", "busy"]);
+    assert.equal("delivery" in (await run({ ...row, delivery: null, delivery_reason: null })), false);
   });
 });

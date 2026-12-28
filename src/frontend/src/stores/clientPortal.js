@@ -31,6 +31,13 @@ import { forgetThumbnails } from '@/components/portal/portalMessageAttachments'
 // neither side touches the other at module evaluation, only inside actions.
 import { usePortalDraftsStore } from './portalDrafts'
 
+// trinity-enterprise#1872: product analytics, loaded on first use. The facade brings the operator
+// API client with it, which this store (shared with a client's session) does not otherwise load.
+// The facade itself refuses to send on a client's session (its screen is not measured).
+function track(...args) {
+  return import('@/utils/productAnalytics').then((m) => m.track(...args)).catch(() => false)
+}
+
 // --- carry-log bounds (#2794 follow-up) --------------------------------------
 //
 // Entries retain the `File` object, so the log is bounded three ways and the
@@ -2087,6 +2094,8 @@ export const useClientPortalStore = defineStore('clientPortal', {
         { portal_session_id: portalSessionId, voice_name: voiceName, mode },
         { headers: this.authHeader }
       )
+      // trinity-enterprise#1872: sent only on an operator's own Workspace (the facade's rule).
+      track('voice_started')
       return data
     },
 
@@ -2190,6 +2199,7 @@ export const useClientPortalStore = defineStore('clientPortal', {
         `/api/enterprise/client-portal/agents/${agentName}/canvas/${encodeURIComponent(canvasId)}`,
         { headers: this.authHeader }
       )
+      track('canvas_opened')
       return data
     },
 
@@ -2770,6 +2780,7 @@ export const useClientPortalStore = defineStore('clientPortal', {
         { response, response_text: responseText, ...(acknowledgeDivergence ? { acknowledge_divergence: true } : {}) },
         { headers: this.authHeader },
       )
+      track('inbox_item_answered')
       return this.mergeAnsweredAsk(askId, data)
     },
 

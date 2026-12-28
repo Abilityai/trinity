@@ -490,7 +490,7 @@ class TestSkillDeliveryIsNamed:
 class TestGateMarkerIsNamed:
     @pytest.fixture
     def marker_refused(self, monkeypatch):
-        async def set_gate(agent_name, skill_name, *, changes, ctx):
+        async def set_gate(agent_name, skill_name, *, changes, ctx, **_kw):
             return {"gate": {"approver": None}, "warnings": ["marker_not_written"]}
         monkeypatch.setattr(skill_gate_map_service, "set_gate", set_gate)
 

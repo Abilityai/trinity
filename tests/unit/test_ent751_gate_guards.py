@@ -95,7 +95,6 @@ _DISPATCH_SITES = {
         "routers/chat.py::chat_with_agent calls after admit_chat_request",
     ("routers/public.py", "get_agent_intro"):
         "a fixed platform intro prompt — no requester text reaches it",
-    ("services/agent_client/client.py", "chat"): "the primitive itself (callers are discovered)",
     ("services/agent_client/client.py", "task"): "the primitive itself (callers are discovered)",
 }
 

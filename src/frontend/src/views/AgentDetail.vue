@@ -413,6 +413,7 @@
 
 <script setup>
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch, nextTick } from 'vue'
+import { track } from '../utils/productAnalytics'
 import { readStoredToken } from '../utils/platformSession'
 import { useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
@@ -485,6 +486,8 @@ import { useTabRoute } from '../composables/useTabRoute'
 // Setup
 const route = useRoute()
 const router = useRouter()
+// trinity-enterprise#1872: an agent page opened (which tab, never which agent)
+watch(() => String(route.params.name || ''), (name) => { if (name) track('agent_opened', { tab: route.query.tab }) }, { immediate: true })
 const agentsStore = useAgentsStore()
 const authStore = useAuthStore()
 const sessionsStore = useSessionsStore()  // SESSION_TAB_2026-04 Phase 3

@@ -416,6 +416,8 @@ COPY ./hooks/write-routing-env.py /opt/trinity/hooks/write-routing-env.py
 COPY ./hooks/guard002-smoke.py /opt/trinity/hooks/guard002-smoke.py
 # abilityai/trinity-enterprise#1494: build-time smoke for skill and command shell lines.
 COPY ./hooks/skill-shell-smoke.py /opt/trinity/hooks/skill-shell-smoke.py
+# abilityai/trinity-enterprise#1916: build-time smoke for file mentions.
+COPY ./hooks/file-mentions-smoke.py /opt/trinity/hooks/file-mentions-smoke.py
 COPY ./hooks/guardrails-baseline.json /opt/trinity/guardrails-baseline.json
 # The cgroup orphan sweep runs only where this file exists
 # (agent_server/utils/orphan_sweep.py::is_agent_container), so a test or a
@@ -629,6 +631,14 @@ RUN /usr/local/bin/python3 -I -S /opt/trinity/hooks/guard002-smoke.py
 RUN /usr/local/bin/python3 -I -S /opt/trinity/hooks/skill-shell-smoke.py && \
     rm -f /opt/trinity/hooks/skill-shell-smoke.py && \
     test "$(stat -c '%U:%G %a' /etc/claude-code/managed-settings.d/55-skill-shell.json)" = "root:root 444"
+
+# abilityai/trinity-enterprise#1916: fail the build unless the pinned CLI opens no
+# file a message mentions under the runtime's `--settings` argument for a turn
+# that may not use mentions (turn_settings_args), and opens it in a control with
+# the argument of a turn that may. Reads the CLI's own transcript: no model, no
+# network, and each run stops at the login check. A run that proves nothing fails.
+RUN /usr/local/bin/python3 -I -S /opt/trinity/hooks/file-mentions-smoke.py && \
+    rm -f /opt/trinity/hooks/file-mentions-smoke.py
 
 RUN mkdir -p /workspace /data /logs && \
     chown -R developer:developer /workspace /data /logs && \

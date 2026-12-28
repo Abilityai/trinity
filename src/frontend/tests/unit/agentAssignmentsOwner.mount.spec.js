@@ -155,7 +155,7 @@ describe('what the owner sees', () => {
     const { w } = render()
     await flushPromises()
     expect(q(w, 'assignments-no-primary').text()).toBe(
-      "This agent has no primary. Its asks go to the owner, and skills that need the primary's approval can't run.")
+      "This agent has no primary. Its asks and approvals go to the owner, who can't approve a gated skill they asked for themselves.")
   })
 })
 
@@ -260,7 +260,7 @@ describe('every Remove asks first', () => {
     await flushPromises()
     expect(dialogTitle()).toBe('Remove Bob Ray as primary?')
     expect(dialogText()).toBe(
-      "Until someone else is primary, this agent's asks go to its owner, and skills that need the primary's approval can't run. "
+      "Until someone else is primary, this agent's asks and approvals go to its owner, who can't approve a gated skill they asked for themselves. "
       + `${RIGHTS} ${STAYS_SHARED}`)
     await clickInDialog('confirm-dialog-confirm')
     expect(api.delete).toHaveBeenCalledWith(`${BASE}/r9`)
@@ -293,7 +293,7 @@ describe('every Remove asks first', () => {
     await flushPromises()
     const expected = [
       [q(w, 'assignment-primary'), 'Remove Cat Moe as primary?',
-        "Until someone else is primary, this agent's asks go to its owner, and skills that need the primary's approval can't run."],
+        "Until someone else is primary, this agent's asks and approvals go to its owner, who can't approve a gated skill they asked for themselves."],
       [rowFor(w, 'Bob Ray'), 'Remove Bob Ray as approver?',
         'Approvals already waiting for them stay with them, and they can still answer them.'],
       [rowFor(w, 'Vic Ory'), 'Remove Vic Ory as viewer?',

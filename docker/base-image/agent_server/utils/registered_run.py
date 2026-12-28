@@ -91,6 +91,7 @@ def run_registered(
     check: bool = False,
     ttl_headroom: float = 60,
     errors: Optional[str] = None,
+    raw: bool = False,
 ) -> subprocess.CompletedProcess:
     """Drop-in replacement for ``subprocess.run(capture_output=True, text=True)``
     that registers the child with the orphan-sweep allowlist for its lifetime.
@@ -106,6 +107,9 @@ def run_registered(
     ``errors`` is forwarded to ``Popen`` (default ``None`` = strict decode, as
     before). A caller reading raw paths (``git status -z``) passes a lenient
     handler so one non-UTF-8 filename cannot raise ``UnicodeDecodeError`` (#2957).
+
+    ``raw`` returns bytes. Text mode turns a carriage return in a file name into
+    a newline (trinity-enterprise#1845).
     """
     window = float(timeout) + float(ttl_headroom)
     if window > _LONG_WINDOW_LOG_SECONDS:
@@ -125,7 +129,7 @@ def run_registered(
         cwd=cwd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
+        text=not raw,
         errors=errors,
         start_new_session=True,
     )

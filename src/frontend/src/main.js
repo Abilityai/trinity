@@ -7,6 +7,7 @@ import App from './App.vue'
 import './style.css'
 import { useAuthStore } from './stores/auth'
 import { useClientPortalStore } from './stores/clientPortal'
+import { useProductAnalyticsStore } from './stores/productAnalytics'
 import {
   applyRequestCredential, fullPathForVerdict, notifyPlatformUnauthorized, pathForVerdict,
   reactToPlatformUnauthorized, reactToStorageEvent, setPlatformUnauthorizedHandler, startOverForNewPerson,
@@ -32,6 +33,10 @@ app.use(router)
 // Initialize auth state from localStorage/cookies on app startup
 const authStore = useAuthStore()
 authStore.initializeAuth()
+
+// trinity-enterprise#1872: product analytics follows the signed-in person; inert
+// unless the private module answers that it runs on this instance.
+useProductAnalyticsStore().bind()
 
 // #2261 — workspace requests run on their own axios instance now
 // (`stores/clientPortal.js`), so the global 401 interceptor below no longer sees

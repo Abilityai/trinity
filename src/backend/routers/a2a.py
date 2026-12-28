@@ -85,6 +85,7 @@ from services.task_execution_service import (
     get_task_execution_service,
     terminate_execution_on_agent,
 )
+from utils.person_label import recorded_email
 
 logger = logging.getLogger(__name__)
 
@@ -806,7 +807,7 @@ def _authorize_inbound(current_user: User, agent_name: str) -> None:
         raise HTTPException(status_code=404, detail="Not found")
     if not (db.can_user_access_agent(current_user.username, agent_name) and agent_may_reach(current_user, agent_name)):
         raise HTTPException(status_code=404, detail="Not found")
-    caller_identity = getattr(current_user, "email", None) or current_user.username
+    caller_identity = recorded_email(current_user)   # never a username that reads as an address (#1670)
     if not a2a_gate.check_inbound_allowed(agent_name, caller_identity):
         raise HTTPException(status_code=403, detail="Caller not on the agent's A2A inbound allow-list")
 

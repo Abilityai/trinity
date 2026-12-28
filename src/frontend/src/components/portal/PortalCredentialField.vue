@@ -15,6 +15,7 @@
     ref="formEl"
     class="mt-2"
     autocomplete="off"
+    data-analytics-block
     :data-testid="`${prefix}-form-${ask.id}`"
     @submit.prevent="submit"
   >

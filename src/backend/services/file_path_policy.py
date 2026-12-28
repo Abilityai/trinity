@@ -90,7 +90,10 @@ SECRET_FILE_CLASS_PATTERNS = (
     ".claude/projects/*.jsonl",
     ".claude/history.jsonl",
     ".codex/sessions/*",
-    ".gemini/tmp/*/chats/*",
+    ".codex/history.jsonl",
+    # The whole folder (trinity-enterprise#1845): saved tool outputs, prompt
+    # logs and plans hold the same text as `chats/`.
+    ".gemini/tmp/*",
     # Tokens and shell history (ent#949): a registry `_authToken`, an upload
     # credential, a cloud-sync remote, a Terraform Cloud token, typed commands.
     ".npmrc",

@@ -249,6 +249,7 @@ async def change_my_password(
         api_keys_revoked=len(result.revoked_key_ids),
         api_keys_active=result.active_key_count,
         apps_disconnected=result.apps_disconnected,
+        apps_connected=result.apps_connected,
     )
 
 

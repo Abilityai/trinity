@@ -289,6 +289,9 @@
                 <p v-if="addressedWaitingOn(item)" class="ops-card-type" data-testid="queue-addressed-waiting">
                   Waiting on {{ addressedWaitingOn(item) }}. Only they can decide this, from their Workspace Inbox.
                 </p>
+                <p v-else-if="!item.gate && waitsForNobody(item)" class="ops-card-type" data-testid="queue-waits-for-nobody">
+                  {{ NOBODY_CAN_ANSWER }}
+                </p>
                 <template v-if="gateReadOnly(item) || addressedReadOnly(item)" />
                 <template v-else-if="queueResponseKind(item) === 'approval'">
                   <div class="ops-options" role="group" aria-label="Options">
@@ -712,7 +715,7 @@ import LoadFailed from '../components/LoadFailed.vue'
 import InlineError from '../components/InlineError.vue'
 import QueueProposal from '../components/operator/QueueProposal.vue'
 import GatedSkillRequest from '../components/operator/GatedSkillRequest.vue'
-import { gateReadOnly, gateRejecting, addressedReadOnly, addressedWaitingOn } from '../utils/skillGateCard'
+import { gateReadOnly, gateRejecting, addressedReadOnly, addressedWaitingOn, waitsForNobody, NOBODY_CAN_ANSWER } from '../utils/skillGateCard'
 import { ratePercent } from '../utils/successRate'
 
 const route = useRoute()

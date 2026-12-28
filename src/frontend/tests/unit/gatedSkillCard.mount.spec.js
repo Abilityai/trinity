@@ -139,6 +139,24 @@ describe('the card itself', () => {
     expect(tid(w, 'gate-card-input').find('img').exists()).toBe(false)
   })
 
+  it('ent#1630: says who stands in for an empty primary seat, or that nobody can answer', () => {
+    const waits = (waiting_on, seat, to_role = 'primary') => tid(card({
+      to_role, gate: gate({ can_decide: false, waiting_on }),
+      addressed: { can_decide: false, waiting_on, waiting_on_seat: seat } }), 'gate-card-waiting-on').text()
+    expect(waits(['Dana Reyes'], 'approver')).toBe('Dana Reyes (an approver, until a primary person is assigned)')
+    expect(waits(['Dana Reyes'], 'owner')).toBe("Dana Reyes (the agent's owner, until a primary person is assigned)")
+    expect(waits([], 'owner')).toBe('nobody, until a primary person is assigned')
+    expect(waits([], undefined)).toBe('nobody, until a primary person is assigned')
+    expect(waits([], undefined, 'approver')).toBe('nobody, until an approver is assigned')
+  })
+
+  it('ent#1630: a card put to a role nobody fills names the role', () => {
+    const w = card({ to_role: 'role:head-of-sales',
+      gate: gate({ can_decide: false, waiting_on: [], waiting_role: { value: 'role:head-of-sales', label: 'Head of sales' } }),
+      addressed: { can_decide: false, waiting_on: [] } })
+    expect(tid(w, 'gate-card-waiting-on').text()).toBe('nobody, until someone is assigned as Head of sales')
+  })
+
   it('says who it is waiting on only to someone who cannot decide it', () => {
     expect(tid(card(), 'gate-card-waiting-on').exists()).toBe(false)
     const w = card({ gate: gate({ can_decide: false, waiting_on: ['Dana Reyes', 'sam@example.com'] }) })

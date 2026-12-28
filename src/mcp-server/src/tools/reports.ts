@@ -13,6 +13,7 @@
 import { z } from "zod";
 import { TrinityClient, reportListTarget } from "../client.js";
 import type { McpAuthContext } from "../types.js";
+import { ROLE_ID_TEACHING, ROLE_RUN_NOTE, roleAddress } from "./role_address.js";
 import { ACT_AS_PARAM_DESCRIPTION, accessDenied, actingClient, resolveActingAgent } from "../access.js";
 
 
@@ -162,13 +163,14 @@ export function createReportTools(client: TrinityClient, requireApiKey: boolean)
         // does not already share you with, so this cannot reach a stranger.
         // ent#606 — name the ROLE the report is for; the platform resolves the
         // person through your assignments. You never pick a person.
-        to: z.enum(["primary", "approver", "viewer", "operator"]).optional()
+        to: roleAddress(["primary", "approver", "viewer", "operator"]).optional()
           .describe(
             "Optional. The role this report is FOR — primary (the person you serve), approver, " +
-            "viewer, or operator. The platform resolves who fills it; the report then appears as a " +
+            "viewer, operator, or role:<id>. The platform resolves who fills it; the report then appears as a " +
             "deliverable on their agent page and (with execution_id) in the chat that produced it. " +
             "operator, or omitting both `to` and audience_email, publishes an operator-only report. " +
-            "A role nobody fills, or that several people fill, is refused with a named reason."
+            "A role nobody fills, or that several people fill, is refused with a named reason. " +
+            ROLE_ID_TEACHING
           ),
         audience_email: z.string().optional()
           .describe(
@@ -195,7 +197,7 @@ export function createReportTools(client: TrinityClient, requireApiKey: boolean)
           period_start?: string;
           period_end?: string;
           audience_email?: string;
-          to?: "primary" | "approver" | "viewer" | "operator";
+          to?: string;
           execution_id?: string;
         },
         context?: { session?: McpAuthContext }
@@ -229,7 +231,7 @@ export function createReportTools(client: TrinityClient, requireApiKey: boolean)
             audience_email: params.audience_email,
             to: params.to,
             execution_id: params.execution_id,
-          });
+          }, authContext?.executionId);
           return JSON.stringify(
             {
               success: true,
@@ -243,6 +245,11 @@ export function createReportTools(client: TrinityClient, requireApiKey: boolean)
               // agent (ent#606: an agent names a role, never a person).
               addressed_to: params.audience_email ?? null,
               addressed_to_role: params.to ?? null,
+              // trinity-enterprise#1853: only for a result an agent receives
+              // through its seat. The report is stored whatever this says.
+              ...(result.delivery ? { delivery: result.delivery } : {}),
+              ...(result.delivery_reason ? { delivery_reason: result.delivery_reason } : {}),
+              ...(result.delivery === "started" || result.delivery === "queued" ? { note: ROLE_RUN_NOTE } : {}),
             },
             null,
             2

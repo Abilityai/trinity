@@ -269,8 +269,9 @@ class TestRaise:
         _seat(approver=[])
         refusal = _refused(agent)
         assert (refusal.status_code, refusal.code) == (422, "role_unassigned")
-        assert refusal.message == ("Nobody fills the approver role for this agent yet; address "
-                                   "the ask to primary or operator.")
+        # abilityai/trinity-enterprise#1630: an approval never names the operators.
+        assert refusal.message.startswith("Nobody can answer this approval, so it was not filed: ")
+        assert "has no approver" in refusal.message and "operator" not in refusal.message
 
     @pytest.mark.parametrize("kind", ["primary", "viewer"])
     def test_the_other_kinds_are_not_filtered(self, agent, people, kind):

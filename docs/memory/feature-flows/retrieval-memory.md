@@ -95,7 +95,9 @@ matched the owner's account (`source_matched_user_id`, ent#1625):
   recalled — until the owner sends `/login <code>` again, which makes the link
   fresh (the same moment the DM also regains the owner's tools).
 - **Slack:** a Slack profile address never names an account, so the owner's
-  Slack DM uses no retrieval memory.
+  Slack DM uses no retrieval memory until the owner signs in there with an
+  emailed code (`login`, abilityai/trinity-enterprise#1688); then the same
+  30-day rule applies.
 - The MEM-001 notes and summary keyed by the owner's address are a separate
   store and are still read into these DMs (follow-up: the channel-address
   issue).
@@ -472,7 +474,7 @@ Workspace turn and a Slack turn carrying the owner's address whichever of the
 two it is asked to write for. The readers: the channel router, the seat
 path, the public link and the Workspace are driven through their own code and
 read exactly what the turn would be written into (the owner's Telegram or
-WhatsApp DM with a fresh link, with a 30-day-old link and a Slack DM; a
+WhatsApp DM with a fresh link, with a 30-day-old link and a Slack DM known by the profile address; a
 colleague's schedule addressed to the owner); the public link and the
 Workspace are followed through the real recall to the prompt composer, which
 receives the owner's facts on the owner's turn and the person's own on theirs.

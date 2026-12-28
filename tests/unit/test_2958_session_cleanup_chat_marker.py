@@ -45,6 +45,8 @@ def sweep(monkeypatch):
     listing = "\n".join(f"{u}.jsonl {OLD}" for u in (CHAT_UUID, ORPHAN_UUID))
 
     async def _fake_exec(container, cmd, timeout=30, **kw):
+        if isinstance(cmd, list):  # trinity-enterprise#1845: Gemini CLI and Codex files
+            return {"exit_code": 0, "output": "__NO_PRUNE_SCRIPT__\n"}
         state["calls"].append((cmd, dict(kw, timeout=timeout)))
         if cmd.startswith("rm -f"):
             state["removed"].append(cmd)
@@ -84,7 +86,7 @@ def test_the_chat_sessions_jsonl_is_kept(sweep):
 
 
 def test_no_marker_is_a_normal_sweep(sweep):
-    """A fresh agent, a reset, an old image, or a Codex/Gemini runtime."""
+    """A fresh agent, a reset, or an old image."""
     sweep["marker"] = _ok("__NO_CHAT_SESSION__\n")
 
     per = sweep["run"]()

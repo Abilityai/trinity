@@ -226,6 +226,21 @@ class ChannelAdapter(ABC):
         """
         return True
 
+    async def handle_sign_in(
+        self, message: NormalizedMessage, agent_name: str, bot_token: Optional[str]
+    ) -> bool:
+        """
+        Answer a message that is about signing in, not for the agent
+        (abilityai/trinity-enterprise#1688).
+
+        Called by the router once the agent is known, the sender is not blocked
+        and the rate limits passed, and before the container is looked at.
+        True: answered here; no session, no execution, nothing stored.
+
+        Default: False. Channels with their own bot commands do not need it.
+        """
+        return False
+
     async def resolve_verified_email(
         self, message: NormalizedMessage
     ) -> Optional[str]:

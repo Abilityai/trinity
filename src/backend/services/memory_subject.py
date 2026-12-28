@@ -52,8 +52,10 @@ AGENT_SCOPE_TRIGGERS = frozenset({
 # the platform judging the agent, not the agent serving anyone. An
 # `approved_action` run (trinity-enterprise#1437) carries words another person
 # shaped, recorded as the approver's turn: it must not write the owner's memory.
+# A `skill_run` (abilityai/trinity-enterprise#1766) runs one calling agent's
+# input on a runner every permitted caller shares, for nobody the row names.
 NEVER_TRIGGERS = frozenset({"voice", "voip", "paid", "room", "session", "skill_gate", "validation",
-                            "approved_action"})
+                            "approved_action", "skill_run"})
 
 # No dot inside the runs either side of a domain separator: that overlap made the
 # match quadratic on a long dotted domain (CodeQL py/polynomial-redos). The shape and

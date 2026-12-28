@@ -156,7 +156,7 @@ Users in Telegram can use these commands:
 
 ### Answering an Approval
 
-When an agent asks for approval and the approval is put to you as its primary, its approver or a person in a named role, you can answer it in your private chat with the agent's bot.
+When an agent asks for approval and the approval is put to you as its primary, its approver (also when you stand in because the agent has no primary) or a person in a named role, you can answer it in your private chat with the agent's bot.
 
 1. Send `/login you@example.com` and confirm the code, if you have not done so in the last 30 days.
 2. Send `/approvals`. The bot sends each waiting approval as its own message: the question, the proposed action, the numbered options, the deadline and a code.

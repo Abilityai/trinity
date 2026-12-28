@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse
 from ..models import AgentInfo
 from ..safe_yaml import AliasPolicy, load_hardened_yaml
 from ..state import agent_state
-from ..runtime_names import is_claude_runtime
+from ..runtime_names import OPENCODE_RUNTIMES, is_claude_runtime, normalize_runtime
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -227,6 +227,17 @@ def _vendor_telemetry_opt_out() -> str:
     return "ok"
 
 
+def _runtime_start_check() -> Dict[str, str]:
+    """trinity-enterprise#1387: whether a turn ran when this container started
+    (`opencode_start_check`), OpenCode only, so the other runtimes' payloads
+    are unchanged. Enum only."""
+    from ..services import opencode_start_check
+
+    if normalize_runtime(agent_state.agent_runtime) not in OPENCODE_RUNTIMES:
+        return {}
+    return {"runtime_start_check": opencode_start_check.state()}
+
+
 @router.get("/")
 async def root():
     """Root endpoint - no UI, just API info"""
@@ -318,6 +329,9 @@ async def health_check():
         # reporting a running-but-empty agent as healthy. Enum only — no
         # agent-controlled strings on this unauthenticated endpoint.
         "clone_status": _clone_status(),
+        # trinity-enterprise#1387: "checking"|"not_run"|"ok"|"stalled"|"failed"|
+        # "refused", the backend marks the last three unhealthy.
+        **_runtime_start_check(),
         # #3105: "ok"|"missing"|"not_root_owned"|"writable" — stat of the
         # guardrail registration on every request, not only at boot; and
         # "skipped" (trinity-enterprise#1176) when Claude Code is not applying it.

@@ -55,7 +55,7 @@ def room(monkeypatch):
     state = {"woken": [], "lines": [], "platform_access": {"atlas", "scout"},
              "roster": {"atlas", "scout"}}
 
-    async def _wake(current_user, room_id, agent_name, depth):
+    async def _wake(current_user, room_id, agent_name, depth, **_k):
         state["woken"].append(agent_name)
 
     def _assert_access(user, agent_name, *a, **k):

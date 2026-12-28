@@ -15,9 +15,9 @@ let checkoutUrl
 
 vi.mock('@/api', () => {
   const respond = (url) => {
-    if (url === '/api/enterprise/assistant/status') return { subscribing: true, ...status }
+    if (url === '/api/enterprise/assistant/status') return { subscribing: true, plan_offered: 'grow', ...status }
     if (url === '/api/enterprise/assistant/subscription/start') {
-      return { plan: 'pro', billing: 'unbilled', checkout_url: checkoutUrl, email: 'ada@example.com' }
+      return { plan: 'grow', billing: 'unbilled', checkout_url: checkoutUrl, email: 'ada@example.com' }
     }
     if (url === '/api/enterprise/onboarding/checklist') return {}
     if (url === '/api/agents') return []

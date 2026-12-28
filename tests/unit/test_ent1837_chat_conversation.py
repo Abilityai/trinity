@@ -43,6 +43,7 @@ from db_harness import db_backend, run as _hrun, scalar as _scalar  # noqa: E402
 from test_ent751_gate_entries import FIN, OWNER, OWNER_EMAIL, REQ, world  # noqa: E402,F401 - `world` is a fixture
 
 import services.chat_execution_service as _CE  # noqa: E402
+import services.chat_isolation as _ISO  # noqa: E402
 from database import db  # noqa: E402
 from db.write_params import ExecutionSource, TaskExecutionFields  # noqa: E402
 from db_models import McpApiKeyCreate, ScheduleCreate, UserCreate  # noqa: E402
@@ -150,6 +151,10 @@ def w(world, monkeypatch):
         return _response(agent.chat(payload)), None, None
 
     monkeypatch.setattr(_CE, "_walk_chat_dispatch", _dispatch)
+    # Every turn here is sent as a chat turn. Which older images get a task or
+    # a refusal instead is `test_ent1849_old_image_fresh_turn`'s subject.
+    monkeypatch.setattr(_ISO, "_chat_request_fields",
+                        AsyncMock(return_value={"isolated_session", "resume_session_id"}))
     monkeypatch.setattr(_CE.activity_service, "track_activity", AsyncMock(return_value="act-1837"))
     monkeypatch.setattr(_CE.activity_service, "complete_activity", AsyncMock())
     monkeypatch.setattr(_CE, "_spawn_chat_terminal_report", lambda *a, **k: None)
@@ -620,8 +625,9 @@ def test_clearing_the_chat_forgets_a_persons_conversation(w, monkeypatch):
 def test_an_id_that_also_sits_on_another_persons_row_is_not_sent(w):
     """A Gemini CLI agent on an image from before this change ignores
     `isolated_session`: a person's turn runs in the shared conversation and
-    its answer carries that id. Once the agent runs the new image, the person's
-    next turn must not resume it."""
+    its answer carries that id. A backend from before trinity-enterprise#1849
+    kept it as theirs. Once the agent runs the new image, the person's next
+    turn must not resume it."""
     w.agent.restarted_on(honours_isolated=False, honours_resume=False)
     _say(w, _person(OWNER), f"remember {CODEWORD}")
     _say(w, _person(SHARED), "hi")
