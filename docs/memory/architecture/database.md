@@ -93,6 +93,7 @@ CREATE TABLE agent_ownership (
     spawned_by_key_id TEXT,                        -- trinity-enterprise#69 Part 2: parent MCP key id (stable identity)
     runtime TEXT,                                  -- #5118: runtime its container was created with (NULL = not on record)
     runtime_model TEXT,                            -- #5118: that container's AGENT_RUNTIME_MODEL
+    opencode_provider TEXT,                        -- trinity-enterprise#1385: owner's own OpenCode provider, JSON {id, base_url}, no key (NULL = none); Alembic 0136
     volume_base_name TEXT,                         -- #1664: base name of the agent's data volumes (NULL = agent_name);
                                                    -- pinned at rename (volumes keep the old name), frozen across re-renames
     FOREIGN KEY (owner_id) REFERENCES users(id),

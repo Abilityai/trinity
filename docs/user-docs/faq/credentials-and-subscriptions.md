@@ -88,7 +88,7 @@ With **Fall back to the platform API key** on (the default) and a platform Anthr
 
 ## If I mix Claude Code, Codex and Gemini agents, which ones get subscription pooling and failover?
 
-Only the Claude Code agents. One instance can run all four runtimes side by side, but subscription credentials are Claude subscription tokens. Auto-assignment, headroom and usage readings, the weekly-limit warning, switching to the next subscription on a rate limit and the fallback to the platform Anthropic key all apply to Claude-runtime agents only. A Codex agent authenticates with its own OpenAI key (or a ChatGPT-plan `codex login` run in that agent), a Gemini agent uses the platform Gemini key, and an OpenCode agent uses its provider's key. None of these is pooled or switched. See [Agent Runtimes](../agents/agent-runtimes.md) and [Subscription Credentials](../credentials/subscription-credentials.md).
+Only the Claude Code agents. One instance can run all four runtimes side by side, but subscription credentials are Claude subscription tokens. Auto-assignment, headroom and usage readings, the weekly-limit warning, switching to the next subscription on a rate limit and the fallback to the platform Anthropic key all apply to Claude-runtime agents only. A Codex agent authenticates with its own OpenAI key (or a ChatGPT-plan login: `CODEX_HOME=~/.tmp/codex codex login --device-auth`, run in that agent), a Gemini agent uses the platform Gemini key, and an OpenCode agent uses its provider's key. None of these is pooled or switched. See [Agent Runtimes](../agents/agent-runtimes.md) and [Subscription Credentials](../credentials/subscription-credentials.md).
 
 ## How do I keep model cost down?
 

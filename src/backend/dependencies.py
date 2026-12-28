@@ -3488,7 +3488,7 @@ def _acting_turn_narrowing(current_user: User, held=None) -> Tuple[Optional[int]
     `turn_tier_service.READ_NARROWED_CODES`, None for the full view.
 
     `held` is another rule for which turns narrow, over `turn_actor`'s answer
-    (`conversation_user_id`); without it, `reads_as_person`.
+    (`conversation_user_id`, `reminder_row_scope`); without it, `reads_as_person`.
 
     What the code can tell a caller about a turn id it chooses to send ("share
     turn" here is any turn `held` picks, "owner turn" any other):
@@ -3852,6 +3852,27 @@ def viewer_row_scope(current_user: User, agent_name: str) -> Optional[int]:
         return None
     uid = getattr(current_user, "id", None)
     return uid if isinstance(uid, int) and not isinstance(uid, bool) and uid > 0 else NO_ROWS_USER_ID
+
+
+def reminder_row_scope(current_user: User, agent_name: str) -> Optional[int]:
+    """The user id whose reminders the caller works with on `agent_name`, or None
+    for every one. `viewer_row_scope`'s answer, except for an agent's key on its
+    own agent: it works with every reminder in a turn that may set one (the
+    owner's, a member's, a delegated one), since what it sets there records the
+    key's owner, and with the turn's person's in any other
+    (`turn_tier_service.held_beyond_its_reads`). Its reads of runs are the
+    person's in those turns too (`reads_as_person`)."""
+    if getattr(current_user, "mcp_scope", None) != "agent" or getattr(current_user, "agent_name", None) != agent_name:
+        return viewer_row_scope(current_user, agent_name)
+    from services import turn_tier_service
+    person, code = _acting_turn_narrowing(
+        current_user, lambda actor: turn_tier_service.held_beyond_its_reads(db, agent_name, actor))
+    if person is None:
+        return None
+    read_narrowing.note(code)
+    if person != NO_ROWS_USER_ID and not _acting_person_may_open(person, agent_name):
+        return NO_ROWS_USER_ID
+    return person
 
 
 def row_is_viewers(scope_user_id: Optional[int], source_user_id) -> bool:

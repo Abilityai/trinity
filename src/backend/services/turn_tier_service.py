@@ -1821,16 +1821,22 @@ def _rated_rows(db, agent_name: str, rows):
         yield row, hit
 
 
+def held_beyond_its_reads(db, agent_name: str, actor) -> bool:
+    """Is a turn of this `turn_actor` answer held to its person beyond its reads
+    of runs: a share-tier turn, a seated person's (`held_to_person`), and while
+    the owner keeps a list of files or tools every turn held to it. A member's
+    and a delegated turn may otherwise set up standing work, so they are not."""
+    return held_to_person(actor[0], actor[1]) or (
+        actor[0] == OWNER and held_to_a_list(db, agent_name, actor[0], actor[1]))
+
+
 def running_share_people(db, agent_name: str) -> set:
     """The people (user ids; None for a turn with no person) of every RUNNING
-    turn on `agent_name` that is held to a person beyond its reads: every
-    share-tier turn, a seated person's (`held_to_person`), and while the owner
-    keeps a list of files or tools every turn held to it. Whose runs the key
-    reads is the wider `running_reads_people`. Read from the ledger, never from
-    a request, so no header the agent sends can change it."""
-    return running_people(db, agent_name, lambda actor: (
-        held_to_person(actor[0], actor[1])
-        or (actor[0] == OWNER and held_to_a_list(db, agent_name, actor[0], actor[1]))))
+    turn on `agent_name` that is held to a person beyond its reads
+    (`held_beyond_its_reads`). Whose runs the key reads is the wider
+    `running_reads_people`. Read from the ledger, never from a request, so no
+    header the agent sends can change it."""
+    return running_people(db, agent_name, lambda actor: held_beyond_its_reads(db, agent_name, actor))
 
 
 def running_reads_people(db, agent_name: str) -> set:

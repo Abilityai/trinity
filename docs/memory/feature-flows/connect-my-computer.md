@@ -17,9 +17,9 @@ As a person signed in to Trinity, I want to connect my coding agent without copy
 ## Backend Layer
 - `routers/mcp_connect.py`
   - `issue_connect_code` — `Depends(require_interactive)`; switch → per-person rate limit → `connect.issue_code` → audit `connect_code_issue` → `{code, expires_at, expires_in_seconds, instance_url, line, shortcut}` with `no-store`.
-  - `exchange_connect_code` — IP budget → `parse_code` (shape, instance tag) → computer name → switch → `consume_code` (Lua) → re-check the person (`get_user_by_username`, `suspended_at`, `is_workspace_only_role`, `is_token_revoked`, `session_predates_user_revoke`) → `db.create_mcp_api_key(username, McpApiKeyCreate(name=computer_name, …))` → audit `connect_code_exchange` + `key_create` → `{api_key, key_id, key_name, connected_as, mcp_url, server_name, transport}` with `no-store`. `mcp_url` is `resolve_mcp_url(request)`.
+  - `exchange_connect_code` — IP budget → `parse_code` (shape, instance tag) → computer name → switch → `consume_code` (Lua) → `connect.complete_exchange(..., source="connect_code")` (re-check the person: `get_user_by_username`, `suspended_at`, `is_workspace_only_role`, `is_token_revoked`, `session_predates_user_revoke`; then `db.create_mcp_api_key(username, McpApiKeyCreate(name=computer_name, …))`; then audit `connect_code_exchange` + `key_create`) → `{api_key, key_id, key_name, connected_as, mcp_url, server_name, transport}` with `no-store`. `mcp_url` is `resolve_mcp_url(request)`.
   - `connect_instructions` — `connect.instructions_markdown(instance_url)`, `text/markdown`.
-- `services/mcp_connect_service.py` — code generation/parsing, instance tag, hashing, `issue_code` and `consume_code` (both Lua scripts), `instructions_markdown`.
+- `services/mcp_connect_service.py` — code generation/parsing, instance tag, hashing, `issue_code` and `consume_code` (both Lua scripts), `instructions_markdown`. The reusable step (#1930): `complete_exchange(request, payload, code_ref, computer_name, *, source, store=None, description=None)` re-checks the person, mints one `user` key (description default `KEY_DESCRIPTION`) and writes both audit rows, raising `ExchangeRefused`; `issue_code(..., jti=None, iat_ms=None, replace_live=True)` can issue without replacing the person's live code.
 - `services/mcp_connect_instructions.md` — the procedure template; `{{INSTANCE_URL}}` is the only substitution.
 
 ## Data Layer
@@ -50,6 +50,7 @@ See `docs/memory/architecture/security.md` §2c.
 - `tests/unit/test_ent1912_connect_code_service.py` — format, TTL, single use under two threads, tombstones, Redis down, no plaintext in Redis.
 - `tests/unit/test_ent1912_connect_routes.py` — gates, every refusal with zero keys created, revocation, ignored body scope, no-store, audit rows, no secret in logs, `mcp_url` from the real `resolve_mcp_url`.
 - `tests/unit/test_ent1912_connect_instructions.py` — instructions route, each contract step, the exact line, the scope guard.
+- `tests/unit/test_1930_connect_exchange_seam.py` — the reusable step: mint and audit with the given `source`, the given description stored (default kept), suspended person and mint failure refused; `replace_live=False` leaves the live code spendable.
 - `src/frontend/tests/unit/connectComputer.spec.js`, `connectComputer.mount.spec.js` — the words; the pane gains only the button; every dialog state.
 
 ## Related Flows
