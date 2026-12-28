@@ -496,8 +496,8 @@ All five require `X-Internal-Secret` **AND** `MCP_INLINE_AUTH_ENABLED`; with the
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | POST | `/api/agents/{name}/reminders` | JWT/MCP (`AuthorizedAgent` + self-gate) | Create a one-shot self-reminder; 201 → reminder. Body: `message` (≤4000), `fire_at` (ISO) **XOR** `delay_seconds` (60..2592000), optional `model`/`timeout_seconds`/`allowed_tools`. Accepts `Idempotency-Key` (else auto-derived over raw input). 400 min/max-window + timeout>cap; 429 pending/daily/rate cap; 403 sibling/connector |
-| GET | `/api/agents/{name}/reminders` | JWT/MCP (self-gate) | List reminders (`?status=pending` default; `all` for every status), soonest fire first |
-| POST | `/api/agents/{name}/reminders/{id}/cancel` | JWT/MCP (self-gate) | CAS `pending → cancelled`, tenant-scoped; already-cancelled → 200 no-op; firing/fired/failed → 409; foreign/unknown id → uniform 404 |
+| GET | `/api/agents/{name}/reminders` | JWT/MCP (self-gate) | List the caller's reminders, every one for the owner and an admin (`?status=pending` default; `all` for every status), soonest fire first |
+| POST | `/api/agents/{name}/reminders/{id}/cancel` | JWT/MCP (self-gate) | CAS `pending → cancelled`, tenant-scoped; already-cancelled → 200 no-op; firing/fired/failed → 409; unknown id, or one outside the caller's own reminders (the owner and an admin: any) → uniform 404 |
 
 ### Platform Settings
 | Method | Path | Description |

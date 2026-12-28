@@ -2797,8 +2797,8 @@ class DatabaseManager:
             source_agent_name=source_agent_name, source_mcp_key_id=source_mcp_key_id,
         )
 
-    def list_reminders(self, agent_name, status=None, limit=100):
-        return self._reminder_ops.list_reminders(agent_name, status, limit)
+    def list_reminders(self, agent_name, status=None, limit=100, *, owner_id=None):
+        return self._reminder_ops.list_reminders(agent_name, status, limit, owner_id=owner_id)
 
     def get_reminder(self, agent_name, reminder_id):
         return self._reminder_ops.get_reminder(agent_name, reminder_id)
@@ -2809,8 +2809,8 @@ class DatabaseManager:
     def count_reminders_created_since(self, agent_name, since_iso):
         return self._reminder_ops.count_reminders_created_since(agent_name, since_iso)
 
-    def cancel_reminder(self, agent_name, reminder_id):
-        return self._reminder_ops.cancel_reminder(agent_name, reminder_id)
+    def cancel_reminder(self, agent_name, reminder_id, *, owner_id=None):
+        return self._reminder_ops.cancel_reminder(agent_name, reminder_id, owner_id=owner_id)
 
     def prune_agent_reminders(self, retention_days: int = 90, chunk_size: int = 1000):
         return self._reminder_ops.prune_agent_reminders(retention_days, chunk_size)

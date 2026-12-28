@@ -19,6 +19,7 @@
 
 import { z } from "zod";
 import { TrinityClient } from "../client.js";
+import { NARROWED_DESCRIPTION, narrowedField } from "../read-narrowing.js";
 import type { McpAuthContext } from "../types.js";
 
 export function createReminderTools(
@@ -181,7 +182,8 @@ export function createReminderTools(
       name: "list_reminders",
       description:
         "List your reminders (pending by default), soonest fire first. Pass " +
-        "`status: \"all\"` to include fired/cancelled/failed ones.",
+        "`status: \"all\"` to include fired/cancelled/failed ones. " +
+        NARROWED_DESCRIPTION,
       parameters: z.object({
         agent_name: z
           .string()
@@ -204,7 +206,7 @@ export function createReminderTools(
         const agentName = resolveAgentName(authContext, params.agent_name);
         try {
           const result = await apiClient.listReminders(agentName, params.status);
-          return JSON.stringify({ success: true, reminders: result }, null, 2);
+          return JSON.stringify({ success: true, reminders: result, ...narrowedField() }, null, 2);
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
           return JSON.stringify({ success: false, error: msg }, null, 2);
@@ -220,7 +222,8 @@ export function createReminderTools(
       description:
         "Cancel a pending reminder before it fires. Already-cancelled is a " +
         "no-op; a reminder that has already fired (or is firing) cannot be " +
-        "cancelled.",
+        "cancelled. " +
+        NARROWED_DESCRIPTION,
       parameters: z.object({
         agent_name: z
           .string()
@@ -243,10 +246,10 @@ export function createReminderTools(
             agentName,
             params.reminder_id
           );
-          return JSON.stringify({ success: true, ...(result as object) }, null, 2);
+          return JSON.stringify({ success: true, ...(result as object), ...narrowedField() }, null, 2);
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
-          return JSON.stringify({ success: false, error: msg }, null, 2);
+          return JSON.stringify({ success: false, error: msg, ...narrowedField() }, null, 2);
         }
       },
     },

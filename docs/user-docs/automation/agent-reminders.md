@@ -10,6 +10,7 @@ There is no web UI for reminders. They are a backend and MCP primitive that agen
 
 - **Reminder** — A one-shot, durable, self-scheduled task. An agent sets a reminder on **itself** with a message and a fire time. At that time, Trinity runs a normal execution of the agent with that message.
 - **Self-only** — An agent can set, list, and cancel only *its own* reminders. A reminder against a sibling agent is rejected (`403`).
+- **Reminders follow their setter** — The agent's owner and an admin list and cancel every reminder on the agent. A person the agent is shared with lists and cancels the reminders they set. In a turn that may not set a reminder, the agent works with the reminders of the person the turn is for, if there is one.
 - **Durable** — Reminders survive a restart. The fire time is stored, not held in memory, and re-armed on boot. A reminder due during a restart fires when the service comes back rather than being lost.
 - **Autonomy-gated** — Reminders only fire while the agent's **autonomy mode** is on, the same master switch that governs [schedules](scheduling.md). Autonomy is **off by default on a newly created agent**.
 
@@ -40,7 +41,7 @@ Optional per-reminder overrides — `model`, `timeout_seconds`, and `allowed_too
 
 **Listing** returns pending reminders by default (soonest fire first); pass a status filter of `all` to see fired, cancelled, and failed reminders too.
 
-**Cancelling** a still-pending reminder stops it from firing. Cancelling an already-cancelled reminder is a no-op success; a reminder that has already fired, is mid-fire, or has failed cannot be cancelled (`409`). An unknown reminder id returns `404`.
+**Cancelling** a still-pending reminder stops it from firing. Cancelling an already-cancelled reminder is a no-op success; a reminder that has already fired, is mid-fire, or has failed cannot be cancelled (`409`). An unknown reminder id, or one you do not work with, returns `404`.
 
 ### Autonomy must be on
 

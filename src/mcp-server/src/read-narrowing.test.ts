@@ -24,6 +24,7 @@ import { READ_NARROWED_MESSAGES, narrowedField } from "./read-narrowing.js";
 import { createExecutionTools } from "./tools/executions.js";
 import { createScheduleTools } from "./tools/schedules.js";
 import { createProjectTools } from "./tools/projects.js";
+import { createReminderTools } from "./tools/reminders.js";
 
 type Answer = { status?: number; body?: unknown; narrowed?: string };
 
@@ -57,6 +58,7 @@ describe("ent#978 a narrowed read is shown as narrowed", () => {
   const executions = () => createExecutionTools(new TrinityClient(base), true) as any;
   const schedules = () => createScheduleTools(new TrinityClient(base), true) as any;
   const projects = () => createProjectTools(new TrinityClient(base), true) as any;
+  const reminders = () => createReminderTools(new TrinityClient(base), true) as any;
   const RUN = { id: "e1", agent_name: "atlas", status: "success", message: "m", started_at: "t", triggered_by: "manual" };
 
   // ---- the measured pair -------------------------------------------------------------
@@ -155,6 +157,31 @@ describe("ent#978 a narrowed read is shown as narrowed", () => {
     assert.equal(out.narrowed.code, "running_turn");
   });
 
+  it("list_reminders: a narrowed list says so, and an unmarked one has no `narrowed` key", async () => {
+    answer = () => ({ body: [], narrowed: "running_turn" });
+    const { out } = await call(reminders().listReminders, { agent_name: "atlas" });
+    assert.deepEqual(out, { success: true, reminders: [],
+                            narrowed: { code: "running_turn", message: READ_NARROWED_MESSAGES.running_turn } });
+    assert.match(out.narrowed.message, /reminders/);
+    answer = () => ({ body: [] });
+    assert.equal("narrowed" in (await call(reminders().listReminders, { agent_name: "atlas" })).out, false);
+  });
+
+  it("cancel_reminder: the answer is marked, a 'not found' included; an unmarked one is as before", async () => {
+    const params = { agent_name: "atlas", reminder_id: "rem_1" };
+    const missing = { status: 404, body: { detail: "Reminder not found" } };
+    answer = () => ({ ...missing, narrowed: "running_turn" });
+    const { out } = await call(reminders().cancelReminder, params);
+    assert.equal(out.success, false);
+    assert.match(out.error, /Reminder not found/);
+    assert.equal(out.narrowed.code, "running_turn");
+    answer = () => ({ body: { id: "rem_1", status: "cancelled" }, narrowed: "turn_person" });
+    const done = (await call(reminders().cancelReminder, params)).out;
+    assert.deepEqual([done.success, done.status, done.narrowed.code], [true, "cancelled", "turn_person"]);
+    answer = () => missing;
+    assert.equal("narrowed" in (await call(reminders().cancelReminder, params)).out, false);
+  });
+
   // ---- a restricted run's stamp is readable by id ------------------------------------------
 
   it("get_execution_result shows `restricted_turn` when the run was stamped, and nothing otherwise", async () => {
@@ -214,13 +241,13 @@ describe("ent#978 a narrowed read is shown as narrowed", () => {
 
   // ---- a new tool cannot forget it ---------------------------------------------------------
 
-  it("every tool file that reads executions through the client shows the marker (guard)", () => {
+  it("every tool file that reads executions or reminders through the client shows the marker (guard)", () => {
     // The marker reaches an agent only if the tool spreads `narrowedField()`
     // into what it returns. chat.ts is the one exception: its read is an
     // internal retry-chain lookup of the caller's own turn, not an answer.
     // Per file, so it is a floor: it catches a new tool FILE, not a new tool
     // added to a file that already spreads the field.
-    const NARROWED_READS = /\.(getAgentExecutions|getExecution|getExecutionLog|getFanOutResult|getActivityTimeline|getScheduleExecutions|listProjectExecutions)\(/;
+    const NARROWED_READS = /\.(getAgentExecutions|getExecution|getExecutionLog|getFanOutResult|getActivityTimeline|getScheduleExecutions|listProjectExecutions|listReminders|cancelReminder)\(/;
     const EXEMPT = new Set(["chat.ts"]);
     const dir = new URL("./tools/", import.meta.url);
     const missing = readdirSync(dir)

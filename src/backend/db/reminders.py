@@ -9,6 +9,8 @@ SQLAlchemy Core over the ``agent_reminders`` table in ``db/tables.py`` so it run
 unchanged on SQLite and PostgreSQL (Invariant #2). Every by-id operation is
 **tenant-scoped** (carries ``agent_name`` in the predicate) so an id belonging to
 another agent can never be read or cancelled (defense-in-depth IDOR / id-oracle).
+``owner_id`` on list, get and cancel keeps to the reminders that user set
+(``None``: every setter's); a row with no setter matches no user.
 """
 
 import json
@@ -145,10 +147,13 @@ class RemindersOperations:
         }
 
     def list_reminders(
-        self, agent_name: str, status: Optional[str] = None, limit: int = 100
+        self, agent_name: str, status: Optional[str] = None, limit: int = 100,
+        *, owner_id: Optional[int] = None,
     ) -> List[Dict]:
         """List one agent's reminders (WHERE agent_name=?), soonest fire first."""
         conditions = [agent_reminders.c.agent_name == agent_name]
+        if owner_id is not None:
+            conditions.append(agent_reminders.c.owner_id == owner_id)
         if status:
             conditions.append(agent_reminders.c.status == status)
         stmt = (
@@ -161,14 +166,17 @@ class RemindersOperations:
             rows = conn.execute(stmt).mappings().all()
         return [self._row_to_dict(r) for r in rows]
 
-    def get_reminder(self, agent_name: str, reminder_id: str) -> Optional[Dict]:
+    def get_reminder(
+        self, agent_name: str, reminder_id: str, *, owner_id: Optional[int] = None
+    ) -> Optional[Dict]:
         """Tenant-scoped fetch: the id AND agent_name must match, else None."""
-        stmt = select(agent_reminders).where(
-            and_(
-                agent_reminders.c.id == reminder_id,
-                agent_reminders.c.agent_name == agent_name,
-            )
-        )
+        conditions = [
+            agent_reminders.c.id == reminder_id,
+            agent_reminders.c.agent_name == agent_name,
+        ]
+        if owner_id is not None:
+            conditions.append(agent_reminders.c.owner_id == owner_id)
+        stmt = select(agent_reminders).where(and_(*conditions))
         with get_engine().connect() as conn:
             row = conn.execute(stmt).mappings().first()
         return self._row_to_dict(row) if row else None
@@ -195,15 +203,18 @@ class RemindersOperations:
         with get_engine().connect() as conn:
             return int(conn.execute(stmt).scalar() or 0)
 
-    def cancel_reminder(self, agent_name: str, reminder_id: str) -> str:
+    def cancel_reminder(
+        self, agent_name: str, reminder_id: str, *, owner_id: Optional[int] = None
+    ) -> str:
         """CAS ``pending → cancelled``, tenant-scoped. Returns an outcome string:
 
         - ``"cancelled"``          — was pending, now cancelled
         - ``"already_cancelled"``  — already cancelled (idempotent no-op)
         - ``"conflict"``           — firing/fired/failed (not cancellable)
-        - ``"not_found"``          — no row with (id, agent_name)
+        - ``"not_found"``          — no row with (id, agent_name), or not one
+          ``owner_id`` set
         """
-        existing = self.get_reminder(agent_name, reminder_id)
+        existing = self.get_reminder(agent_name, reminder_id, owner_id=owner_id)
         if existing is None:
             return "not_found"
         if existing["status"] == STATUS_CANCELLED:
@@ -211,15 +222,16 @@ class RemindersOperations:
         if existing["status"] != STATUS_PENDING:
             return "conflict"
         now = utc_now_iso()
+        conditions = [
+            agent_reminders.c.id == reminder_id,
+            agent_reminders.c.agent_name == agent_name,
+            agent_reminders.c.status == STATUS_PENDING,
+        ]
+        if owner_id is not None:
+            conditions.append(agent_reminders.c.owner_id == owner_id)
         stmt = (
             update(agent_reminders)
-            .where(
-                and_(
-                    agent_reminders.c.id == reminder_id,
-                    agent_reminders.c.agent_name == agent_name,
-                    agent_reminders.c.status == STATUS_PENDING,
-                )
-            )
+            .where(and_(*conditions))
             .values(status=STATUS_CANCELLED, cancelled_at=now)
         )
         with get_engine().begin() as conn:
@@ -228,7 +240,7 @@ class RemindersOperations:
             return "cancelled"
         # Lost the CAS (a concurrent fire flipped pending→firing between the read
         # and the update) — re-read for the precise outcome.
-        after = self.get_reminder(agent_name, reminder_id)
+        after = self.get_reminder(agent_name, reminder_id, owner_id=owner_id)
         if after is None:
             return "not_found"
         if after["status"] == STATUS_CANCELLED:

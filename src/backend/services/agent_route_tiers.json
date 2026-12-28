@@ -1397,20 +1397,20 @@
  "reminders.py::cancel_reminder_endpoint": {
   "method": "POST",
   "path": "/api/agents/{name}/reminders/{reminder_id}/cancel",
-  "reason": "legacy",
+  "reason": "accessor gate, then the viewer tier: a person cancels the reminders they set, the owner and an admin any",
   "tier": "accessor"
  },
  "reminders.py::create_reminder_endpoint": {
   "method": "POST",
   "path": "/api/agents/{name}/reminders",
-  "reason": "legacy",
+  "reason": "accessor gate: a person sets a reminder as themselves, and a repeated request is matched with their own",
   "standing_work": true,
   "tier": "accessor"
  },
  "reminders.py::list_reminders_endpoint": {
   "method": "GET",
   "path": "/api/agents/{name}/reminders",
-  "reason": "legacy",
+  "reason": "accessor gate, then the viewer tier: a person lists the reminders they set, the owner and an admin all",
   "tier": "accessor"
  },
  "reports.py::create_report": {

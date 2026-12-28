@@ -13337,6 +13337,18 @@
       "description": "An agent's key has its owner's Session conversations and saved chat only while no turn but the owner's own runs on its agent, and nobody's while any other turn runs. Real database, real get_current_user, real agent keys and real routes; the container and the model turn are stand-ins. Every door over every kind of turn, named and not named: the list is empty, an id answers the 404 of one that does not exist with the same header, a new Session is refused, nothing is changed, and an unreadable ledger reaches nothing. The owner's, an admin's, a schedule's and a reminder's turn read as before, and so do signed-in people and their own keys. A chat turn started in another person's turn is fresh and kept in the separate record (also on a pull agent, for a recovered reply, and when the turn ends during the call); a task saves nothing into the owner's chat, sync, async, queued and pulled, and hands on no conversation. The chat history door is the pull agent's; reads of runs keep their own rule."
     },
     {
+      "file": "unit/test_reminder_callers.py",
+      "feature": "reminders follow their setter",
+      "added": "2026-12-28",
+      "categories": [
+        "backend",
+        "unit",
+        "auth",
+        "database"
+      ],
+      "description": "Whose reminders a caller lists, cancels and sets on an agent. Real database, real get_current_user, real session tokens and MCP keys, real routes. A person lists and cancels the reminders they set; another setter's reminder (in every status) and an unknown id give the same 404, body and header; the 100-row page counts the caller's own rows; the setter is checked again in the write. The owner, an admin and an admin acting for the agent work with every reminder. The agent works with every reminder in each turn that may set one, and with the turn's person's (or none) otherwise, named and not named, with the answer marked as narrowed; turns that cannot be read give none. The same request from two people sets two reminders, each recorded as its setter; one person's repeat, and the owner's and the agent's, is one reminder."
+    },
+    {
       "file": "unit/test_ent1857_agent_handoff_admin_role.py",
       "feature": "abilityai/trinity-enterprise#1857",
       "added": "2026-12-25",
