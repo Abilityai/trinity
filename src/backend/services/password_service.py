@@ -162,6 +162,12 @@ def _disconnect_apps(user_id: int, revoke: bool) -> Optional[int]:
         return None
 
 
+def _jti_of(fresh_token: str) -> Optional[str]:
+    """The `jti` of a token this module minted a line earlier, so the read is
+    deliberately unverified. The one such read in this file (#1930)."""
+    return jwt.decode(fresh_token, options={"verify_signature": False}).get("jti")
+
+
 def change_own_password(username: str, current: str, new: str, token_mode: Optional[str],
                         revoke_keys: bool = False) -> PasswordChangeResult:
     """Verify `current`, store `new`, sign every other session out.
@@ -203,7 +209,7 @@ def change_own_password(username: str, current: str, new: str, token_mode: Optio
         expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
         mode=token_mode or "admin",
     )
-    signed_out = revoke_user_sessions(username, keep_jti=jwt.decode(fresh, options={"verify_signature": False}).get("jti"))
+    signed_out = revoke_user_sessions(username, keep_jti=_jti_of(fresh))
     revoked, still_active = _settle_person_keys(username, revoke_keys)
     apps_disconnected = _disconnect_apps(user["id"], revoke_keys)
     # abilityai/trinity-enterprise#863: the account's open connections were
@@ -272,7 +278,7 @@ def set_first_password(username: str, new: str, token_payload: Optional[dict]) -
         expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
         mode=token_payload.get("mode") or "email",
     )
-    signed_out = revoke_user_sessions(username, keep_jti=jwt.decode(fresh, options={"verify_signature": False}).get("jti"))
+    signed_out = revoke_user_sessions(username, keep_jti=_jti_of(fresh))
     revoked, still_active = _settle_person_keys(username, False)
     live_connections.notify_account_changed(username)
     return PasswordChangeResult(

@@ -193,6 +193,18 @@ async def update_my_email(
     return {"success": True, "email": email, "verified": verified}
 
 
+def _verified_bearer_claims(token: str):
+    """The claims of a bearer the auth dependency has already verified, so the
+    decode is deliberately unverified. The one such read in this file, shared
+    by `/me/password` and `/me/first-password` (#1930). None on a bad token."""
+    import jwt
+
+    try:
+        return jwt.decode(token, options={"verify_signature": False})
+    except Exception:
+        return None
+
+
 @router.put("/me/password", response_model=ChangePasswordResponse)
 async def change_my_password(
     body: ChangePasswordRequest,
@@ -210,14 +222,8 @@ async def change_my_password(
     revokes the ones this person minted and ends their sign-ins from apps,
     otherwise the response says how many keys still work. Audited either way; no password reaches the audit row.
     """
-    import jwt
-
-    # The auth dependency already verified this bearer; only its `mode` claim is
-    # copied into the fresh token, so the read is deliberately unverified.
-    try:
-        mode = jwt.decode(token, options={"verify_signature": False}).get("mode")
-    except Exception:
-        mode = None
+    # Only its `mode` claim is copied into the fresh token.
+    mode = (_verified_bearer_claims(token) or {}).get("mode")
     audit = dict(
         event_type=AuditEventType.AUTHENTICATION, source="api", actor_user=current_user,
         actor_ip=request.client.host if request.client else None,
@@ -270,14 +276,8 @@ async def set_my_first_password(
     409 `password_exists`. Every other session is signed out; audited, no
     password reaches the audit row.
     """
-    import jwt
-
-    # The auth dependency already verified this bearer; only `mode` and `iat`
-    # are read, so the decode is deliberately unverified.
-    try:
-        payload = jwt.decode(token, options={"verify_signature": False})
-    except Exception:
-        payload = None
+    # Only `mode` and `iat` are read.
+    payload = _verified_bearer_claims(token)
     audit = dict(
         event_type=AuditEventType.AUTHENTICATION, source="api", actor_user=current_user,
         actor_ip=request.client.host if request.client else None,
