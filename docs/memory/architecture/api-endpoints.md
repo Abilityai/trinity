@@ -173,6 +173,7 @@ The per-agent VoIP config + voice-picker UI lives in the agent Settings/Settings
 | Method | Path | Description |
 |--------|------|-------------|
 | GET/PUT/DELETE | `/api/agents/{name}/github-pat` | PAT config status / set per-agent PAT (validated, encrypted) / clear (revert to global) |
+| GET/PUT/DELETE | `/api/agents/{name}/opencode-provider` | The owner's own model provider for an OpenCode agent (trinity-enterprise#1385): `{id, base_url}`, no key. Owner-or-admin as a person (`OwnedAgentByName` + `require_person` on all three; uniform 404 for a shared user, 403 for agent / connector / system keys). `400 opencode_provider_refused` names the field; `409 opencode_provider_wrong_runtime` off OpenCode. Written into the container env at create/recreate; `restart_required` when running. `routers/agent_opencode_provider.py` → `services/agent_opencode_provider_service.py` → `db/agent_settings/opencode_provider.py` |
 | GET/PUT | `/api/agents/{name}/git/auto-sync` | Per-agent 15-min auto-sync heartbeat flag |
 | GET | `/api/agents/{name}/git/token` | Short-lived repo-scoped git token for the calling agent's own container (agent's own key only; 204 when not in broker mode) |
 | GET/PUT | `/api/agents/{name}/git/pull-sync` | Per-agent pull-cycle flag, read live by the agent (trinity-enterprise#703) |
@@ -496,8 +497,8 @@ All five require `X-Internal-Secret` **AND** `MCP_INLINE_AUTH_ENABLED`; with the
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | POST | `/api/agents/{name}/reminders` | JWT/MCP (`AuthorizedAgent` + self-gate) | Create a one-shot self-reminder; 201 → reminder. Body: `message` (≤4000), `fire_at` (ISO) **XOR** `delay_seconds` (60..2592000), optional `model`/`timeout_seconds`/`allowed_tools`. Accepts `Idempotency-Key` (else auto-derived over raw input). 400 min/max-window + timeout>cap; 429 pending/daily/rate cap; 403 sibling/connector |
-| GET | `/api/agents/{name}/reminders` | JWT/MCP (self-gate) | List reminders (`?status=pending` default; `all` for every status), soonest fire first |
-| POST | `/api/agents/{name}/reminders/{id}/cancel` | JWT/MCP (self-gate) | CAS `pending → cancelled`, tenant-scoped; already-cancelled → 200 no-op; firing/fired/failed → 409; foreign/unknown id → uniform 404 |
+| GET | `/api/agents/{name}/reminders` | JWT/MCP (self-gate) | List the caller's reminders, every one for the owner and an admin (`?status=pending` default; `all` for every status), soonest fire first |
+| POST | `/api/agents/{name}/reminders/{id}/cancel` | JWT/MCP (self-gate) | CAS `pending → cancelled`, tenant-scoped; already-cancelled → 200 no-op; firing/fired/failed → 409; unknown id, or one outside the caller's own reminders (the owner and an admin: any) → uniform 404 |
 
 ### Platform Settings
 | Method | Path | Description |

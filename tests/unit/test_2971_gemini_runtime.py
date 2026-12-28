@@ -174,10 +174,11 @@ def _sid():
 async def test_headless_never_passes_flags_the_pinned_cli_rejects(runtime, monkeypatch):
     fake = _install(monkeypatch, [(_sid(), 0, "")])
 
+    # A run with an allow list is refused before the CLI (trinity-enterprise#1396).
     await runtime.execute_headless(
         prompt="do the task",
         model="gemini-3-flash",
-        allowed_tools=["read_file"],
+        allowed_tools=None,
         system_prompt="PLATFORM INSTRUCTIONS",
         max_turns=7,
         execution_id="exec-h1",

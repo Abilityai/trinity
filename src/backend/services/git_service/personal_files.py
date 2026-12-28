@@ -50,6 +50,25 @@ _GEMINI_LOGIN_FILES: Tuple[str, ...] = (
     ".gemini/a2a-oauth-tokens.json",
 )
 
+# abilityai/trinity-enterprise#1901: Codex's login files in the CLI's default
+# folder, each with what its owner is told to replace. A Codex agent's turns read
+# them from CODEX_HOME (`.tmp/codex`), not from here. Credentials, so in the
+# protected floor, and an agent's start takes a committed copy out of the index on
+# every image (not guard-gated, unlike people's files). The owner tier to read is
+# `file_path_policy.SECRET_FILE_CLASS_PATTERNS`.
+_CODEX_LOGINS: Tuple[Tuple[str, str], ...] = (
+    (".codex/auth.json",
+     "The Codex login in {path}: revoke it with its provider, then log in again. On an agent "
+     "that runs on Codex the command is `CODEX_HOME=~/.tmp/codex codex login --device-auth`"),
+    # What `codex mcp login` stores when the system has no keyring.
+    (".codex/.credentials.json",
+     "The MCP server tokens in {path}: revoke them where they were issued, then sign those "
+     "servers in again"),
+)
+_CODEX_LOGIN_FILES: Tuple[str, ...] = tuple(path for path, _ in _CODEX_LOGINS)
+# Shell filter: of the paths on stdin, the login files.
+_LOGIN_FILES_FILTER = "grep -xF " + " ".join(f"-e {shlex.quote(p)}" for p in _CODEX_LOGIN_FILES)
+
 # abilityai/trinity-enterprise#1373: the folders the platform writes uploaded
 # documents into (see the comment where `_GITIGNORE_PATTERNS` takes them). A
 # named constant because the start path untracks exactly these and nothing
@@ -127,6 +146,17 @@ def _is_conversation(path: str) -> bool:
     return any(
         path.startswith(p) if p.endswith("/") else path == p
         for p in _CONVERSATION_PATTERNS
+    )
+
+
+def _login_notice(paths: Tuple[str, ...]) -> str:
+    """What the owner is told about the login files among these untracked paths."""
+    found = [(path, advice.format(path=path)) for path, advice in _CODEX_LOGINS if path in paths]
+    return (
+        f"removed the Codex login {'file' if len(found) == 1 else 'files'} "
+        f"{' and '.join(path for path, _ in found)} from the next commit; nothing changed on "
+        "the agent. Copies committed earlier are still in the repository's history, so do not "
+        f"add them back: replace what they hold. {'. '.join(advice for _, advice in found)}"
     )
 
 

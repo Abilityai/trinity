@@ -71,7 +71,7 @@ a bare env key).
 
 | Agent | Credential | Who writes `auth.json` |
 |---|---|---|
-| Subscription (ChatGPT plan) | none — no API key by design (#1971) | the operator, via `codex login`; `auth_mode: chatgpt` |
+| Subscription (ChatGPT plan) | none — no API key by design (#1971) | the operator, via `CODEX_HOME=~/.tmp/codex codex login --device-auth` in a shell in the agent; `auth_mode: chatgpt` |
 | API key | `OPENAI_API_KEY` (or `CODEX_API_KEY`) in `.env` | **Trinity**, lazily on first turn; `auth_mode: apikey` |
 
 `_materialize_api_key_auth` runs in `_execute_codex` **before** the spawn —
