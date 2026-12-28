@@ -248,7 +248,7 @@ Agent `/tmp` is a RAM-backed tmpfs, hardened `noexec,nosuid` so a compromised ag
 
 ### Setup Hook vs the Orphan Sweep (#4002)
 
-`startup.sh` runs `bash /home/developer/.trinity/setup.sh` after the agent server starts. The orphan-sweep allowlist protects that exact cmdline and its descendant tree (`_PLATFORM_TREE_PATTERNS` in `agent_server/utils/orphan_allowlist.py`), so an install longer than the 90 s sweep grace is not SIGKILLed. A `setup.sh` that `exec`s its last step replaces that cmdline and loses the protection for that step, so do not `exec` the final command. The outcome is written to `~/.trinity/setup-status.json` (`exit_code`, `started_at`, `finished_at`; removed when there is no hook) and reported by compatibility check F-014.
+`startup.sh` runs `bash /home/developer/.trinity/setup.sh` after the agent server starts. The orphan-sweep allowlist protects that exact cmdline and its descendant tree (`_PLATFORM_TREE_PATTERNS` in `agent_server/utils/orphan_allowlist.py`), so an install longer than the 90 s sweep grace is not SIGKILLed. A `setup.sh` that `exec`s its last step replaces that cmdline and loses the protection for that step, so do not `exec` the final command. The two boot steps that follow it, `.mcp.json.template` rendering and the declared-plugin re-install, are protected by their exact `python3 -m agent_server.…` cmdlines the same way (#5417). The outcome is written to `~/.trinity/setup-status.json` (`exit_code`, `started_at`, `finished_at`; removed when there is no hook) and reported by compatibility check F-014.
 
 ## Container Log Rotation (`AGENT_LOG_MAX_SIZE` / `AGENT_LOG_MAX_FILE`, #1871)
 
