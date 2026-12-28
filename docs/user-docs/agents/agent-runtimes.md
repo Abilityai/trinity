@@ -77,7 +77,7 @@ A Codex agent authenticates in one of two ways, and Trinity handles the file the
 
 Codex keeps its login and MCP configuration in `~/.tmp/codex/`, and the agent's turns read them from there, so keep `CODEX_HOME` in the command. The Files tab cannot edit or delete them (nor the `.tmp` folder that holds them); use the command above.
 
-A Codex agent does not use login files in `~/.codex/`: `auth.json` (the Codex login) and `.credentials.json` (the sign-ins of MCP servers, from `codex mcp login`). Trinity's managed ignore rules keep both out of the agent's repository, and only the agent's owner or an admin can open them. `codex mcp login` takes the same `CODEX_HOME` as the login above.
+A Codex agent does not use login files in `~/.codex/`: `auth.json` (the Codex login) and `.credentials.json` (the sign-ins of MCP servers, from `codex mcp login`). Trinity's managed rules in the repository's top-level `.gitignore` cover both, and only the agent's owner or an admin can open them. `codex mcp login` takes the same `CODEX_HOME` as the login above.
 
 ### Gemini authentication
 

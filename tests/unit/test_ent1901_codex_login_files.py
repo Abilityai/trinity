@@ -42,9 +42,15 @@ _POLICY_COPIES = (
 LOGIN, TOKENS = LOGINS = (".codex/auth.json", ".codex/.credentials.json")
 NEIGHBOURS = (".codex/config.toml", ".codex/prompts/p.md", ".codex/auth.json.example", ".codex/auth.toml")
 AUTHORED = (*NEIGHBOURS, "docs/auth.json", "docs/.credentials.json", "notes.md")
+ENV = ".env"
 CHAT = ".codex/sessions/2026/12/01/rollout-1.jsonl"
 DOC = "inbox/ada-1a2b3c4d/contract.pdf"
 OLD_COPY, LIVE_COPY = "old copy", "live copy"
+_REAL_GIT = f'exec {shlex.quote(shutil.which("git"))} "$@"'
+_RM_DOES_NOTHING = 'for a in "$@"; do [ "$a" = rm ] && exit 0; done\n' + _REAL_GIT
+_INDEX_UNREADABLE_AFTER_RM = (
+    'for a in "$@"; do [ "$a" = rm ] && { : > "$0.rm"; exit 1; }; done\n'
+    '[ -e "$0.rm" ] && exit 128\n' + _REAL_GIT)
 
 
 def _tracked(git):
@@ -87,10 +93,9 @@ def notices(monkeypatch):
     return filed
 
 
-def _start(gs, gc, monkeypatch, repo, *, fails=None, path=None, **kwargs):
-    """An agent start on `repo`: the real function, each container exec run here.
-    `fails(command)` true makes that exec raise, as a timed-out one does; `path`
-    is a folder searched for programs first."""
+def _container_exec(fails=None, path=None):
+    """Each container exec, run here. `fails(command)` true makes that exec raise,
+    as a timed-out one does; `path` is a folder searched for programs first."""
     env = {**os.environ, "PATH": f"{path}{os.pathsep}{os.environ['PATH']}"} if path else None
 
     async def run(*, container_name, command, timeout):
@@ -98,12 +103,31 @@ def _start(gs, gc, monkeypatch, repo, *, fails=None, path=None, **kwargs):
             raise asyncio.TimeoutError()
         done = subprocess.run(shlex.split(command), capture_output=True, text=True, timeout=15, env=env)
         return {"exit_code": done.returncode, "output": done.stdout + done.stderr}
+    return run
 
+
+def _push(gs, monkeypatch, repo, *, path=None):
+    """The part of a Push on `repo` that untracks files and tells the owner."""
+    monkeypatch.setattr(gs, "_detect_git_dir", AsyncMock(return_value=str(repo)))
+    monkeypatch.setattr(gs, "execute_command_in_container", _container_exec(path=path))
+    sweep = asyncio.run(gs._migrate_workspace_gitignore("a1"))
+    asyncio.run(gs.gitignore_sweep._emit_gitignore_untracked_alert("a1", sweep))
+    return sweep
+
+
+def _program(folder, name, script):
+    """A stand-in for `name`, found first when `folder` is on the path."""
+    _write(folder, name, f"#!/bin/sh\n{script}\n")
+    (folder / name).chmod(0o755)
+
+
+def _start(gs, gc, monkeypatch, repo, *, fails=None, path=None, **kwargs):
+    """An agent start on `repo`: the real function."""
     monkeypatch.setattr(gc, "_gitignore_merge_semaphore", asyncio.Semaphore(8))
     monkeypatch.setattr(gc, "_probe_agent_server_ready", AsyncMock(return_value=True))
     monkeypatch.setattr(gc, "_container_has_git_dir", AsyncMock(return_value=True))
     monkeypatch.setattr(gs, "_git_toplevel", AsyncMock(return_value=str(repo)))
-    monkeypatch.setattr(gc, "execute_command_in_container", run)
+    monkeypatch.setattr(gc, "execute_command_in_container", _container_exec(fails, path))
     kwargs = kwargs or {"untrack_personal_files": True}
     asyncio.run(gc.merge_gitignore_after_clone("a1", **kwargs))
 
@@ -121,8 +145,8 @@ def _repo(tmp_path):
     ("!auth.json", "!.credentials.json"), ("!*.json",),
 ], ids=["none", "the-files", "anchored", "the-folder", "the-names", "every-json"])
 def test_add_all_leaves_the_login_files_out(tmp_path, monkeypatch, own_rules):
-    """In the protected part: no rule in the repository's own `.gitignore` brings
-    them back. What people write under `.codex/` keeps syncing."""
+    """In the protected part: no rule in the repository's top-level `.gitignore`
+    brings them back. What people write under `.codex/` keeps syncing."""
     gs = _load_gitignore(monkeypatch)
     git = _init_repo(tmp_path)
     for rel in (*LOGINS, *AUTHORED):
@@ -196,6 +220,116 @@ def test_a_push_names_the_login_files_however_many_files_it_takes_out(tmp_path, 
     asyncio.run(gs.gitignore_sweep._emit_gitignore_untracked_alert("a1", sweep))
     (item,) = notices
     assert f". It {_TEXT[logins]}. " in item["question"]
+
+
+def _committed(tmp_path, gs, *paths):
+    """A repository that holds `paths` and the managed `.gitignore`; the files on
+    the agent have changed since."""
+    repo, git = _repo(tmp_path)
+    _merge(gs, repo)
+    git("add", ".gitignore")
+    _commit(repo, git, *paths)
+    _write_all(repo, paths, LIVE_COPY)
+    return repo, git
+
+
+@pytest.mark.parametrize("flagged", [
+    (ENV,), (LOGIN,), (TOKENS,), LOGINS, (LOGIN, ENV), (*LOGINS, ENV),
+], ids=["another-file", "login", "tokens", "both", "login-and-another", "all"])
+def test_a_push_files_one_notice_whichever_files_git_was_told_to_skip(
+        tmp_path, monkeypatch, image, notices, flagged):
+    gs = _load_gitignore(monkeypatch)
+    image(gs, monkeypatch)
+    repo, git = _committed(tmp_path, gs, *LOGINS, ENV, *AUTHORED)
+    git("update-index", "--skip-worktree", *flagged)
+    before = _stat(repo, (*LOGINS, ENV))
+
+    _push(gs, monkeypatch, repo)
+    git("add", "-A")
+    git("commit", "-q", "-m", "Push")
+    _push(gs, monkeypatch, repo)
+
+    assert _tracked(git) == {".gitignore", *AUTHORED}
+    assert _stat(repo, (*LOGINS, ENV)) == before
+    (notice,) = notices
+    assert set(notice["context"]["removed_paths"]) == {*LOGINS, ENV}
+    assert notice["question"].endswith(f". It {_TEXT[LOGINS]}.")
+
+
+def test_a_push_takes_out_an_ignored_file_git_was_told_to_skip(tmp_path, monkeypatch, image, notices):
+    """As it does an unflagged one: out of the next commit, the file on the agent
+    unchanged. A flagged file no rule ignores stays tracked, flag and all."""
+    gs = _load_gitignore(monkeypatch)
+    image(gs, monkeypatch)
+    repo, git = _committed(tmp_path, gs, ENV, *AUTHORED)
+    git("update-index", "--skip-worktree", ENV, "notes.md")
+    before = _stat(repo, (ENV, *AUTHORED))
+
+    assert _push(gs, monkeypatch, repo).removed == (ENV,)
+
+    git("commit", "-q", "-m", "Push")
+    in_commit = set(git("ls-tree", "-r", "--name-only", "HEAD").stdout.splitlines())
+    assert in_commit == {".gitignore", *AUTHORED}
+    assert "S notes.md" in git("ls-files", "-t").stdout.splitlines()
+    assert _stat(repo, (ENV, *AUTHORED)) == before
+    assert [n["title"] for n in notices] == ["Push untracked files that now match .gitignore"]
+
+
+def _log_lines(caplog):
+    return [r.getMessage() for r in caplog.records if "untrack failed" in r.getMessage()]
+
+
+def test_a_failed_push_untrack_is_logged_and_reports_no_removal(tmp_path, monkeypatch, notices, caplog, logins):
+    """Another Git process holds the index. The line carries no path and no output."""
+    gs = _load_gitignore(monkeypatch)
+    repo, git = _committed(tmp_path, gs, *logins)
+    (repo / ".git" / "index.lock").write_text("")
+    with caplog.at_level(logging.WARNING):
+        sweep = _push(gs, monkeypatch, repo)
+    assert _tracked(git) == {".gitignore", *logins}
+    assert not sweep.removed and not notices
+    (line,) = _log_lines(caplog)
+    assert re.fullmatch(r"Push untrack failed for agent-a1: exit code [1-9]\d*", line)
+
+
+@pytest.mark.parametrize("program", [_RM_DOES_NOTHING, _INDEX_UNREADABLE_AFTER_RM],
+                         ids=["rm-does-nothing", "index-unreadable-after"])
+def test_a_push_reports_a_removal_only_when_the_files_left_the_index(
+        tmp_path, monkeypatch, notices, caplog, logins, program):
+    """Whatever `git rm` answers, and only what a second look at the index shows."""
+    gs = _load_gitignore(monkeypatch)
+    repo, git = _committed(tmp_path, gs, *logins)
+    _program(tmp_path / "bin", "git", program)
+    with caplog.at_level(logging.WARNING):
+        sweep = _push(gs, monkeypatch, repo, path=tmp_path / "bin")
+    assert _tracked(git) == {".gitignore", *logins}
+    assert not sweep.removed and not notices
+    assert len(_log_lines(caplog)) == 1
+
+
+def test_a_push_that_failed_in_part_reports_what_left(tmp_path, monkeypatch, notices, caplog):
+    """A long list goes to `git rm` in several calls. Here each file is its own
+    call, and the one for `node_modules/` fails."""
+    gs = _load_gitignore(monkeypatch)
+    repo, git = _committed(tmp_path, gs, *LOGINS, "node_modules/p/i.js")
+    _program(tmp_path / "bin", "xargs", f'shift; exec {shlex.quote(shutil.which("xargs"))} -0 -n 1 "$@"')
+    _program(tmp_path / "bin", "git", 'case "$*" in *" rm "*node_modules*) exit 1;; esac\n' + _REAL_GIT)
+    with caplog.at_level(logging.WARNING):
+        sweep = _push(gs, monkeypatch, repo, path=tmp_path / "bin")
+    assert _tracked(git) == {".gitignore", "node_modules/p/i.js"}
+    assert set(sweep.removed) == set(LOGINS) and sweep.removed_count == 2
+    (notice,) = notices
+    assert notice["question"] == f"a1: this Push {_TEXT[LOGINS]}."
+    assert len(_log_lines(caplog)) == 1
+
+
+def test_a_push_with_nothing_to_take_out_says_nothing(tmp_path, monkeypatch, image, notices, caplog):
+    gs = _load_gitignore(monkeypatch)
+    image(gs, monkeypatch)
+    repo, _ = _committed(tmp_path, gs, *AUTHORED)
+    with caplog.at_level(logging.WARNING):
+        _push(gs, monkeypatch, repo)
+    assert not notices and not _log_lines(caplog)
 
 
 def test_a_start_takes_committed_login_files_out_and_tells_the_owner_once(
@@ -273,11 +407,8 @@ def test_a_removal_is_reported_only_when_the_files_left_the_index(tmp_path, monk
     gs, gc = _load_clone(monkeypatch)
     repo, git = _repo(tmp_path)
     _commit(repo, git, *logins)
-    shim = tmp_path / "bin" / "git"
-    _write(tmp_path, "bin/git", '#!/bin/sh\nfor a in "$@"; do [ "$a" = rm ] && exit 0; done\n'
-           f'exec {shlex.quote(shutil.which("git"))} "$@"\n')
-    shim.chmod(0o755)
-    _start(gs, gc, monkeypatch, repo, path=shim.parent)
+    _program(tmp_path / "bin", "git", _RM_DOES_NOTHING)
+    _start(gs, gc, monkeypatch, repo, path=tmp_path / "bin")
     assert _tracked(git) == set(logins) and not notices
 
 

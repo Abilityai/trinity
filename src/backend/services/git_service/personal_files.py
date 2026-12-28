@@ -111,9 +111,9 @@ def _specs(magic: str = "glob") -> str:
 def _unfreeze_command() -> str:
     """Shell: clear the skip-worktree flag on every frozen file, also one the
     agent's own `!` line keeps in Git by now. Must run before `git rm --cached`,
-    which refuses a flagged path. Writes nothing when no file is frozen. An index
-    write can run a repository hook, so it carries the no-hook option
-    (trinity-enterprise#1770), as the freeze does."""
+    which refuses a flagged path without `--sparse`. Writes nothing when no file is
+    frozen. An index write can run a repository hook, so it carries the no-hook
+    option (trinity-enterprise#1770), as the freeze does."""
     specs = _specs()
     return (
         f"{{ ! git ls-files -t -- {specs} | grep -q '^S ' || "
