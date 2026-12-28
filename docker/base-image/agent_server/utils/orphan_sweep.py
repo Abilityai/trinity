@@ -132,6 +132,11 @@ def spawn_guard() -> Iterator[None]:
         yield
 
 
+# #5492: whether the previous sweep saw a cgroup entry with no pid here, so the
+# skip is logged once per appearance. Read and written under `_SPAWN_GUARD`.
+_unlisted_seen = False
+
+
 # Cap the per-sweep log volume. A truly broken container could have
 # dozens of orphans; we log each one's identity up to this cap then a
 # count-only summary. Matches the same pattern in the legacy
@@ -144,6 +149,19 @@ _LOG_DETAIL_CAP = 10
 _CMDLINE_LOG_CAP = 200
 
 
+def is_signal_target(pid: object) -> bool:
+    """May this number be handed to ``os.kill`` or ``os.killpg``? (#5492)
+
+    Only another process, or another process's group. ``0`` and a negative
+    number address whole groups: ``os.kill(0, SIGKILL)`` kills the caller's own
+    group, the agent server with it. ``1`` is the container's main process (and
+    the group ``startup.sh`` leads); this process and its own group are the
+    agent server. Every raw signal in the agent server asks this right before
+    it is sent, whatever list or record the number came from.
+    """
+    return isinstance(pid, int) and pid > 1 and pid not in (os.getpid(), os.getpgrp())
+
+
 def read_cgroup_procs(path: Path = _CGROUP_PROCS_PATH) -> Optional[list[int]]:
     """Read every PID in the container's cgroup.
 
@@ -151,6 +169,11 @@ def read_cgroup_procs(path: Path = _CGROUP_PROCS_PATH) -> Optional[list[int]]:
     not stable, but we don't depend on stability) or ``None`` if the
     cgroup file is missing / unreadable. ``None`` lets callers skip
     the sweep cleanly on cgroup v1 hosts or read errors.
+
+    The list is raw. It can hold ``0``, which is how the kernel writes a member
+    that has no pid in this PID namespace, and it must keep PID 1, which
+    :func:`cgroup_is_container_root` looks for. An entry is not a signal
+    target until :func:`is_signal_target` says so (#5492).
     """
     try:
         text = path.read_text()
@@ -253,6 +276,29 @@ def kill_cgroup_orphans(
         return _kill_cgroup_orphans(extra_pids, sweep_pid, dry_run)
 
 
+def _note_unlisted_entries(cgroup_pids: list[int]) -> None:
+    """#5492: log entries that are no pid here (``0``), once per appearance:
+    not again while consecutive sweeps keep seeing one."""
+    global _unlisted_seen
+    count = sum(1 for pid in cgroup_pids if pid < 1)
+    if count and not _unlisted_seen:
+        logger.info(
+            "[OrphanSweep] skipped %d cgroup entr%s with no pid in this "
+            "container (listed as 0): not a signal target",
+            count, "y" if count == 1 else "ies",
+        )
+    _unlisted_seen = bool(count)
+
+
+def _sigkill(pid: int) -> bool:
+    """The only ``os.kill`` in the agent server. False, and nothing is sent,
+    for a number that is not another process (#5492)."""
+    if not is_signal_target(pid):
+        return False
+    os.kill(pid, signal.SIGKILL)
+    return True
+
+
 def _kill_cgroup_orphans(extra_pids, sweep_pid: int, dry_run: bool) -> int:
     if not is_agent_container():
         # Checked before the cgroup is read: outside an agent container the
@@ -284,7 +330,10 @@ def _kill_cgroup_orphans(extra_pids, sweep_pid: int, dry_run: bool) -> int:
         extra_pids = list(extra_pids())
     allowlist = resolve_allowlist(sweep_pid, extra_pids=extra_pids)
 
-    orphan_pids = [pid for pid in cgroup_pids if pid not in allowlist]
+    _note_unlisted_entries(cgroup_pids)
+    orphan_pids = [
+        pid for pid in cgroup_pids if pid not in allowlist and is_signal_target(pid)
+    ]
     if not orphan_pids:
         return 0
 
@@ -328,8 +377,8 @@ def _kill_cgroup_orphans(extra_pids, sweep_pid: int, dry_run: bool) -> int:
     killed = 0
     for pid in orphan_pids:
         try:
-            os.kill(pid, signal.SIGKILL)
-            killed += 1
+            if _sigkill(pid):
+                killed += 1
         except ProcessLookupError:
             # Already gone — fine, counts as success.
             killed += 1

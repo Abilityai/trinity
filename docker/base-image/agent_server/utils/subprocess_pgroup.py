@@ -41,9 +41,9 @@ from typing import Optional
 # (production path inside agent_server) and fall back to the flat name
 # (tests + any future standalone reuse).
 try:
-    from .orphan_sweep import kill_cgroup_orphans
+    from .orphan_sweep import is_signal_target, kill_cgroup_orphans
 except ImportError:  # pragma: no cover - exercised by unit tests
-    from orphan_sweep import kill_cgroup_orphans  # type: ignore[no-redef]
+    from orphan_sweep import is_signal_target, kill_cgroup_orphans  # type: ignore[no-redef]
 
 logger = logging.getLogger(__name__)
 
@@ -99,13 +99,14 @@ def _signal_group_or_process(
     fall back to signaling the single process. Silent on ESRCH / EPERM.
 
     #4064: a group is signalled only when ``pgid == process.pid`` (the child
-    was spawned with ``start_new_session=True`` and leads its own group), it is
-    positive, and it is not this process's own group. A child that shares the
-    agent server's group resolves to the server's group, which in a container
-    is the PID-1 shell's, so a ``killpg`` on it stops the container. Any other
-    pgid (stale after a pid reuse, 0, negative, foreign) is refused and the
-    single pid is signalled instead; the cgroup sweep reaps descendants."""
-    if pgid is not None and (pgid <= 0 or pgid != process.pid or pgid == os.getpgrp()):
+    was spawned with ``start_new_session=True`` and leads its own group) and
+    ``is_signal_target`` allows it (#5492: positive, not 1, not this process or
+    its own group). A child that shares the agent server's group resolves to
+    the server's group, which in a container is the PID-1 shell's, so a
+    ``killpg`` on it stops the container. Any other pgid (stale after a pid
+    reuse, 0, negative, foreign) is refused and the single pid is signalled
+    instead; the cgroup sweep reaps descendants."""
+    if pgid is not None and (pgid != process.pid or not is_signal_target(pgid)):
         logger.warning(
             "[Subprocess] refusing killpg(%s) for pid=%s: not a group it leads "
             "(own group %s); signalling the pid only",

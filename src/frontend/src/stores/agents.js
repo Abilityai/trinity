@@ -860,6 +860,31 @@ export const useAgentsStore = defineStore('agents', {
       return response.data
     },
 
+    // trinity-enterprise#1385: the owner's own OpenCode model provider.
+    async getOpenCodeProvider(name) {
+      const authStore = useAuthStore()
+      const response = await axios.get(`/api/agents/${name}/opencode-provider`, {
+        headers: authStore.authHeader
+      })
+      return response.data
+    },
+
+    async setOpenCodeProvider(name, provider) {
+      const authStore = useAuthStore()
+      const response = await axios.put(`/api/agents/${name}/opencode-provider`, provider, {
+        headers: authStore.authHeader
+      })
+      return response.data
+    },
+
+    async clearOpenCodeProvider(name) {
+      const authStore = useAuthStore()
+      const response = await axios.delete(`/api/agents/${name}/opencode-provider`, {
+        headers: authStore.authHeader
+      })
+      return response.data
+    },
+
     async listAgentFiles(name, path = '/home/developer', showHidden = false) {
       const authStore = useAuthStore()
       const response = await axios.get(`/api/agents/${name}/files`, {

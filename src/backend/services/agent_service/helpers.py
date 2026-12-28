@@ -1047,8 +1047,9 @@ def check_agent_name_env_matches(container, agent_name: str) -> bool:
 
 def check_opencode_provider_env_matches(container) -> bool:
     """trinity-enterprise#1388: an OpenCode container carries the platform's
-    current OpenRouter key and default provider address. ``False`` (→ recreate)
-    when either differs from what ``apply_opencode_provider_env`` would write
+    current OpenRouter key and default provider address, and (trinity-enterprise#1385)
+    the owner's own provider address. ``False`` (→ recreate)
+    when any differs from what ``apply_opencode_provider_env`` would write
     now, a removed setting included.
 
     The two names reach a container only when it is created or recreated, so
@@ -1067,9 +1068,18 @@ def check_opencode_provider_env_matches(container) -> bool:
         # module must not need the two names.
         from services.settings_service import OPENCODE_PROVIDER_ENV_KEYS, get_opencode_provider_env
         expected = get_opencode_provider_env()
+        # trinity-enterprise#1385: the owner's own provider address too, so a
+        # saved or cleared one reaches the agent on its next cold start.
+        from services import agent_opencode_provider_service
+        agent_name = (config.get("Labels") or {}).get("trinity.agent-name") or env_dict.get("AGENT_NAME")
+        # On a managed model source the seam owns the provider and the setting
+        # is not written (`apply_opencode_provider_env`), so it cannot differ.
+        from services import model_source_provider
+        own_matches = model_source_provider.has_leftover(env_dict) or \
+            agent_opencode_provider_service.container_env_matches(env_dict, agent_name)
     except Exception:  # noqa: BLE001 — attrs absent or shaped differently, settings unreadable
         return True
-    return all(env_dict.get(key) == expected.get(key) for key in OPENCODE_PROVIDER_ENV_KEYS)
+    return own_matches and all(env_dict.get(key) == expected.get(key) for key in OPENCODE_PROVIDER_ENV_KEYS)
 
 
 def check_agent_mcp_key_matches(container, agent_name: str) -> bool:

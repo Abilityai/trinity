@@ -529,6 +529,21 @@
   "path": "/api/agents/{agent_name}/retrieval-memory",
   "tier": "owner"
  },
+ "agent_opencode_provider.py::clear_agent_opencode_provider": {
+  "method": "DELETE",
+  "path": "/api/agents/{agent_name}/opencode-provider",
+  "tier": "owner"
+ },
+ "agent_opencode_provider.py::get_agent_opencode_provider": {
+  "method": "GET",
+  "path": "/api/agents/{agent_name}/opencode-provider",
+  "tier": "owner"
+ },
+ "agent_opencode_provider.py::set_agent_opencode_provider": {
+  "method": "PUT",
+  "path": "/api/agents/{agent_name}/opencode-provider",
+  "tier": "owner"
+ },
  "agent_rename.py::rename_agent_endpoint": {
   "method": "PUT",
   "path": "/api/agents/{agent_name}/rename",

@@ -1,6 +1,29 @@
 {
   "test_files": [
     {
+      "file": "unit/test_ent1396_channel_list_visitors_only.py",
+      "feature": "trinity-enterprise#1396",
+      "added": "2026-12-24",
+      "categories": [
+        "backend",
+        "security",
+        "unit"
+      ],
+      "description": "The channel tool list is a visitor's. Through the real message router and the real adapters' identity code (the #1625 harness): the owner or an admin on Telegram or WhatsApp after /login, or on Slack after signing in from a direct message, gets no list and rates owner with the shell; a seated person gets no list and rates (owner, seat); a shared person gets no list, rates a shared person and still has no shell while the owner's visitor_shell is on (a visitor's turn then has it). An unmatched Telegram sender, a stranger with a login but no access, a Slack sender known by the profile address only (even the owner), a signed-in owner in a Slack channel and a group message get the channel list and rate visitor. Over every case the list is attached exactly when the rating says visitor, and the router's trigger is one the rating reads the match on."
+    },
+    {
+      "file": "unit/test_ent1396_allowed_tools_enforced.py",
+      "feature": "trinity-enterprise#1396",
+      "added": "2026-12-23",
+      "categories": [
+        "agent-server",
+        "security",
+        "backend",
+        "unit"
+      ],
+      "description": "A run's allowed-tools list holds the run to those tools, or the run is refused. Claude Code: the headless argv carries --tools with the built-ins on the list (no --allowedTools, which only pre-approves under --dangerously-skip-permissions) and one --settings that keeps the skill-shell switch, sets disableAllHooks false and adds a PreToolUse hook (matcher *, isolated interpreter) that is executed here on each tool: off-list built-ins and MCP tools denied, listed ones and whole-server entries allowed, an unreadable event denied; a pattern entry grants its tool, blank entries give none, no list leaves the argv as it was. Codex and Gemini CLI refuse a listed headless run with a typed 403 turn_refused before anything else runs, and run an unlisted one as before. Backend: allowed_tools_enforcement off by default (no list sent), on/true/1 sends it, anything else and an unreadable setting read as off; both doors (execute_task push payload, _build_claim_response pull envelope) go through the switch (AST). The message router's Read (non-image file) and voice-reply additions survive the Claude enforcement."
+    },
+    {
       "file": "unit/test_5417_boot_steps_survive_orphan_sweep.py",
       "feature": "#5417",
       "added": "2026-12-23",
@@ -4869,6 +4892,18 @@
       "description": "Credential injects mirrored every .env key into the long-lived agent-server process env, and all five runtime spawn sites (claude_code, headless_executor, codex_runtime, gemini_runtime x2) passed env={**os.environ, ...} - a one-way sync with NO delete phase. A key removed from .env by any non-mirroring write path (SSH, docker exec, or an agent editing its own .env) kept reaching every subsequently-spawned execution until container restart, and was invisible to /proc/<pid>/environ (an exec-time snapshot - runtime os.environ mutations never appear there) AND to docker exec (which shows the container baseline, not this process's mutated env), so credential revocation silently failed with no inspection route that could reveal it. Fix: services/execution_env.py rebuilds the execution env per spawn as INITIAL_ENV (boot baseline = what docker exec shows) + .env (parsed fresh, authoritative for credentials) + RUNTIME_OVERRIDES (#1089 token rotation - applied AFTER the file so a stale token in .env cannot beat an explicit rotation; None = force-unset, which a dict merge cannot express) + extra (EXECUTION_TAG_NAME last, #407). The process mirror gains a delete phase that restores the container baseline rather than popping blind, and only ever undoes keys it itself wrote. Covers: the issue's exact reproduction (inject, delete out-of-band, assert the next execution is clean), re-injecting a cleaned .env, baseline restore vs delete, the #1089 no-regression cases, EXECUTION_TAG_NAME non-displacement, tolerant .env parsing incl. the writer's own backslash escaping (.strip('\"') eats a legitimate trailing quote), unreadable/oversized files degrading to the baseline rather than raising on the spawn path, protected keys (.env is agent-writable and now read at every spawn, so PATH/LD_PRELOAD/BASH_ENV redirection is refused), the name-only drift report added to /api/credentials/status, and a static guard that fails if a sixth spawn site reintroduces the {**os.environ} form."
     },
     {
+      "file": "unit/test_ent1385_owner_provider.py",
+      "feature": "abilityai/trinity-enterprise#1385",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "security",
+        "credentials",
+        "api"
+      ],
+      "description": "The owner's own model provider for an OpenCode agent, over the db_harness and the real router: the owner (session or own user key) sets, reads and clears {id, base_url} on GET/PUT/DELETE /api/agents/{name}/opencode-provider, each save and clear audited with no key; a running agent is told a restart is waiting; a user the agent is only shared with gets the uniform 404 on every method and the agent's own key, a connector key and the system key the human-only 403, a visitor 401, and none of them changes the stored value; an agent on another runtime is refused with 409; an id the platform serves itself (anthropic, openai, openrouter, opencode, managed) and a malformed id or address are refused with a named 400 field; ollama and an underscore id are accepted and the address trimmed; a key field is rejected (422). At create and recreate apply_opencode_provider_env replaces every provider address and driver name in the container env with the setting's OPENCODE_PROVIDER_<ID>_BASE_URL (agent name from the argument or AGENT_NAME), removes it when cleared, and leaves other runtimes and managed-source agents untouched; check_opencode_provider_env_matches makes a cold start recreate a container whose env does not carry exactly the setting."
+    },
+    {
       "file": "unit/test_ent1385_env_provider_address.py",
       "feature": "abilityai/trinity-enterprise#1385",
       "added": "2026-12-23",
@@ -4878,7 +4913,7 @@
         "security",
         "credentials"
       ],
-      "description": "On an OpenCode agent a provider's address and driver are not taken from the agent-writable .env: OPENCODE_PROVIDER_<ID>_BASE_URL, OPENCODE_PROVIDER_<ID>_NPM and OPENCODE_OLLAMA_BASE_URL (ids with dots and dashes too) are left out of the run environment and the process mirror and listed in refused_env_names, while a value in the container environment still applies; a provider's key, models, image and context settings, OPENCODE_OLLAMA_MODELS and OPENCODE_STALL_* are still taken from .env; Claude Code, Codex and Gemini keep the names. Over a whole fake turn: an .env address for the turn's provider refuses the turn before any process starts with a reason that names the variable and says the address is not taken from .env, and never repeats the value; an .env Ollama address does not replace the platform's; an .env driver is not used; a container address routes the turn with the key and models from .env; a provider declared in .env with a refused address names the rule on every turn; an address line alone, with no key or model list, refuses the turns on that provider by name too, and not a turn on another provider, an empty line, OpenRouter, or an address the container also carries. NEON_AI_GATEWAY_BASE_URL and DATABRICKS_HOST, from which the pinned binary's models catalog builds a provider's whole address, are refused from .env on OpenCode only (a container value applies); the SDK endpoint names the pinned binary does not read for a model call (OPENROUTER_BASE_URL, OPENAI_API_BASE, OLLAMA_HOST, GOOGLE_GENERATIVE_AI_BASE_URL, GROQ_BASE_URL, AWS_ENDPOINT_URL, AZURE_OPENAI_ENDPOINT) stay settable."
+      "description": "On an OpenCode agent a provider's address and driver are not taken from the agent-writable .env: OPENCODE_PROVIDER_<ID>_BASE_URL, OPENCODE_PROVIDER_<ID>_NPM and OPENCODE_OLLAMA_BASE_URL (ids with dots and dashes too) are left out of the run environment and the process mirror and listed in refused_env_names, while a value in the container environment still applies; a provider's key, models, image and context settings, OPENCODE_OLLAMA_MODELS and OPENCODE_STALL_* are still taken from .env; Claude Code, Codex and Gemini keep the names. Over a whole fake turn: an .env address for the turn's provider refuses the turn before any process starts with a reason that names the variable and says the address is not taken from .env, and never repeats the value; an .env Ollama address does not replace the platform's; an .env driver is not used; a container address routes the turn with the key and models from .env; a provider declared in .env with a refused address names the rule on every turn; an address line alone, with no key or model list, refuses the turns on that provider by name too, and not a turn on another provider, an empty line, OpenRouter, or an address the container also carries. The refusal says what the owner does: the setting, the name to enter there and the stop and start; never a name the setting refuses (its name rule and reserved names are compared with the backend's), and how to keep the one provider the setting holds when .env declares a second. NEON_AI_GATEWAY_BASE_URL and DATABRICKS_HOST, from which the pinned binary's models catalog builds a provider's whole address, are refused from .env on OpenCode only (a container value applies); the SDK endpoint names the pinned binary does not read for a model call (OPENROUTER_BASE_URL, OPENAI_API_BASE, OLLAMA_HOST, GOOGLE_GENERATIVE_AI_BASE_URL, GROQ_BASE_URL, AWS_ENDPOINT_URL, AZURE_OPENAI_ENDPOINT) stay settable."
     },
     {
       "file": "unit/test_ent1385_refused_names_owner.py",
@@ -13373,6 +13408,16 @@
       "description": "Two runs at once on an OpenCode agent do not kill each other. The `opencode --version` availability probe (driven through a fake `opencode` on PATH, a real child process) is on the sweep allowlist while it runs and dropped after, is not spawned again once the CLI answered, is asked again after a failure, and a probe killed by SIGKILL is not reported as a missing CLI while a missing or failing CLI still is. A drain sweep that starts while a run is between Popen and its registry entry waits under the spawn guard and keeps the new run's pid. The allowlist keeps a reparented member of an in-flight run's process group and never expands the sweeper's own group. The real-binary half (two concurrent headless turns in one home, both finish, no stall retry) is in test_ent1387_opencode_real_binary.py."
     },
     {
+      "file": "unit/test_5492_sweep_never_signals_pid_zero.py",
+      "feature": "abilityai/trinity#5492",
+      "added": "2026-12-27",
+      "categories": [
+        "agent-runtime",
+        "unit"
+      ],
+      "description": "The agent server never signals a number that is not another process. The real sweep over a cgroup list holding 0, negative numbers, PID 1, its own pid and its own group signals only the real orphan, keeps an in-flight run and its child, still sees PID 1 for the host fence, and logs a skipped 0 once per appearance at INFO. The send, the group signal and a run_registered timeout refuse those numbers by themselves. A source walk keeps os.kill and os.killpg in two guarded functions. run_registered spawns and records its child under the sweep's spawn guard. os.kill and os.killpg are recorders that deliver only to a child the test started."
+    },
+    {
       "file": "unit/test_ent1621_workspace_reach.py",
       "feature": "abilityai/trinity-enterprise#1621",
       "added": "2026-12-18",
@@ -13439,6 +13484,18 @@
         "privacy"
       ],
       "description": "The public tree names no analytics vendor host and holds no project key: every tracked file is scanned for a host of the vendor and for something shaped like one of its project keys, and the served Content-Security-Policy, the nginx files that render it, the compose files and .env.example do not name the vendor at all. A tree guard whose consumer is CI itself; the patterns are proven to bite on planted examples, and the vendor's name is spelled in pieces so the file passes its own scan."
+    },
+    {
+      "file": "unit/test_1930_connect_exchange_seam.py",
+      "feature": "#1930",
+      "added": "2026-12-28",
+      "categories": [
+        "unit",
+        "backend",
+        "mcp",
+        "security"
+      ],
+      "description": "The connect-code exchange's reusable step in services/mcp_connect_service.py, driven at the service with a stand-in store and audit log: complete_exchange re-checks the person, mints exactly one key named after the computer and writes connect_code_exchange then key_create with the audit source it is given and no secret; the description it is given is the one stored, and without one the default KEY_DESCRIPTION is; a suspended person is refused with nothing minted; a failed mint is connect_failed. issue_code with replace_live=False leaves the person's live code and pointer in place and both codes spend; the default still replaces."
     }
   ]
 }

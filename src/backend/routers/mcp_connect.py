@@ -30,20 +30,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, PlainTextResponse
 
-from database import McpApiKeyCreate, db
-from dependencies import (
-    WORKSPACE_ONLY_DETAIL,
-    is_token_revoked,
-    is_workspace_only_role,
-    oauth2_scheme,
-    require_interactive,
-    session_predates_user_revoke,
-)
+from database import db
+from dependencies import oauth2_scheme, require_interactive
 from models import McpConnectExchangeRequest, User
 from services import mcp_connect_service as connect
 from services import rate_limiter, settings_service
 from services.instance_address import configured_base_url
-from services.platform_audit_service import AuditEventType, platform_audit_service
+from services.platform_audit_service import platform_audit_service  # noqa: F401  (loaded with the router; written through connect.audit_event)
 from utils.public_url import public_base_url
 
 logger = logging.getLogger(__name__)
@@ -53,7 +46,6 @@ router = APIRouter(prefix="/api/mcp", tags=["mcp"])
 ISSUE_LIMIT = 5
 EXCHANGE_IP_LIMIT = 10
 WINDOW_SECONDS = 600
-KEY_DESCRIPTION = "Connected with a one-time code"
 _NO_STORE = {"Cache-Control": "no-store"}
 _NAME_MAX = 64
 _NAME_FORBIDDEN = re.compile(r"[\x00-\x1f\x7f<>\"'`]")
@@ -181,18 +173,7 @@ def _session_marks(token: str) -> tuple[Optional[str], Optional[int]]:
 
 
 async def _audit(request: Request, action: str, *, actor=None, details=None, target_id=None):
-    await platform_audit_service.log(
-        event_type=AuditEventType.MCP_OPERATION,
-        event_action=action,
-        source="api",
-        actor_user=actor,
-        actor_ip=_client_ip(request),
-        target_type="mcp_key" if target_id else None,
-        target_id=target_id,
-        endpoint=request.scope["path"],
-        request_id=getattr(request.state, "request_id", None),
-        details=details or {},
-    )
+    await connect.audit_event(request, action, actor=actor, details=details, target_id=target_id)
 
 
 @router.post("/connect-codes")
@@ -270,22 +251,6 @@ async def _refused_after_match(request, reason, status, *, actor=None, code_ref=
     return _refuse(status, reason, message=message)
 
 
-def _recheck_person(payload: dict) -> tuple[Optional[dict], bool]:
-    """The issuer's user row, and whether the issuing session has ended.
-
-    Synchronous on purpose: the route runs it in the threadpool."""
-    username = payload.get("username")
-    if not (isinstance(username, str) and username):
-        return None, False
-    row = db.get_user_by_username(username)
-    if not row:
-        return None, False
-    revoked = is_token_revoked(payload.get("jti")) or session_predates_user_revoke(
-        {"sub": username, "jti": payload.get("jti"), "iat_ms": payload.get("iat_ms")}
-    )
-    return row, bool(revoked)
-
-
 @router.get("/connect/instructions")
 async def connect_instructions(request: Request):
     """The connect procedure for a coding agent (ent#1912). Public, no secret."""
@@ -349,66 +314,26 @@ async def exchange_connect_code(body: McpConnectExchangeRequest, request: Reques
             raise _refuse(status, reason)
         raise await _refused_after_match(request, reason, status, code_ref=result.code_ref)
 
-    payload = result.payload or {}
-    username = payload.get("username")
-
-    # 6. Re-check the person (database and revocation store: off the event loop).
-    row, revoked = await run_in_threadpool(_recheck_person, payload)
-    actor = None
-    if row:
-        actor = User(
-            id=row.get("id"),
-            username=row.get("username"),
-            email=row.get("email"),
-            role=row.get("role") or "user",
-        )
-    if not row or row.get("suspended_at") or row.get("id") != payload.get("user_id"):
-        raise await _refused_after_match(
-            request, "connect_code_revoked", 403, actor=actor, code_ref=result.code_ref
-        )
-    if is_workspace_only_role(row.get("role")):
-        raise await _refused_after_match(
-            request, "workspace_only", 403, actor=actor, code_ref=result.code_ref,
-            message=WORKSPACE_ONLY_DETAIL["message"],
-        )
-    if revoked:
-        raise await _refused_after_match(
-            request, "connect_code_revoked", 403, actor=actor, code_ref=result.code_ref
-        )
-
-    # 7. Mint exactly one `user` key for the issuer. Scope is never read from the body.
+    # 6-7. Re-check the person, then mint exactly one `user` key for the issuer
+    #      and audit it. Scope is never read from the body.
     try:
-        minted = await run_in_threadpool(
-            db.create_mcp_api_key,
-            username,
-            McpApiKeyCreate(name=computer_name, description=KEY_DESCRIPTION),
+        done = await connect.complete_exchange(
+            request,
+            result.payload or {},
+            result.code_ref,
+            computer_name,
+            source="connect_code",
+            store=db,
         )
-    except Exception:
-        logger.warning("connect exchange: key mint failed")
-        minted = None
-    if not minted:
-        raise _refuse(500, "connect_failed")
+    except connect.ExchangeRefused as refused:
+        raise _refuse(refused.status, refused.reason, message=refused.message)
 
-    await _audit(
-        request,
-        "connect_code_exchange",
-        actor=actor,
-        target_id=minted.id,
-        details={"code_ref": result.code_ref, "key_id": minted.id, "computer_name": computer_name},
-    )
-    await _audit(
-        request,
-        "key_create",
-        actor=actor,
-        target_id=minted.id,
-        details={"name": computer_name, "scope": minted.scope, "agent_name": None, "source": "connect_code"},
-    )
     return JSONResponse(
         {
-            "api_key": minted.api_key,
-            "key_id": minted.id,
-            "key_name": minted.name,
-            "connected_as": username,
+            "api_key": done.api_key,
+            "key_id": done.key_id,
+            "key_name": done.key_name,
+            "connected_as": done.username,
             "mcp_url": resolve_mcp_url(request),
             "server_name": "trinity",
             "transport": "http",
