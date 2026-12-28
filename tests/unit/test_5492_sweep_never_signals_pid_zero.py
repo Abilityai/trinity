@@ -21,6 +21,7 @@ import os
 import signal
 import subprocess
 import threading
+import time
 import types
 from pathlib import Path
 
@@ -136,6 +137,26 @@ def test_the_send_refuses_by_itself(signals, index):
     assert signals.kill == [] and signals.killpg == []
 
 
+@pytest.mark.parametrize("which", ["own_pid", "own_group"])
+def test_own_pid_and_own_group_are_refused_separately(signals, monkeypatch, which):
+    """T10. A pytest that leads its process group has one number for both, and
+    either check could go unnoticed. So the group gets a number of its own."""
+    group = _ORPHAN + 1
+    monkeypatch.setattr(os, "getpgrp", lambda: group)
+    assert orphan_sweep._sigkill(os.getpid() if which == "own_pid" else group) is False
+    assert signals.kill == []
+    assert orphan_sweep._sigkill(_ORPHAN) is True, "control: another process is a target"
+    assert signals.kill == [(_ORPHAN, signal.SIGKILL)]
+
+
+@pytest.mark.parametrize("value", [None, str(_ORPHAN), float(_ORPHAN)])
+def test_only_an_int_is_a_target(signals, value):
+    """T11. An unread pid or a raw line of the list is refused, not compared."""
+    assert orphan_sweep.is_signal_target(value) is False
+    assert orphan_sweep._sigkill(value) is False
+    assert signals.kill == []
+
+
 def test_a_skipped_zero_is_logged_once_per_appearance(sweep, monkeypatch, caplog):
     """T5. Quiet, and again only after a sweep that did not see one."""
     _allow(monkeypatch, 1)
@@ -201,6 +222,36 @@ def test_a_timeout_never_signals_the_callers_group(spawned, signals, monkeypatch
         registered_run.run_registered(["sleep", "60"], timeout=0.2)
     assert signals.killpg == []
     assert spawned[0].returncode == -signal.SIGTERM, "the child itself must still end"
+
+
+def _is_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_a_timeout_ends_the_grandchild_too(spawned, signals, monkeypatch, tmp_path):
+    """T12. The child has to lead a group of its own (`start_new_session`).
+    Without it only the child is signalled and git's workers outlive the
+    timeout, which a limit on the elapsed time does not show."""
+    note = tmp_path / "grandchild"
+    monkeypatch.setattr(registered_run, "_get_registry", lambda: None)
+    script = 'sleep 60 & echo $! > "$0"; wait'
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            registered_run.run_registered(["bash", "-c", script, str(note)], timeout=2)
+        grandchild = int(note.read_text())
+        signals.children.add(grandchild)
+        deadline = time.monotonic() + 5
+        while _is_alive(grandchild) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not _is_alive(grandchild), "the grandchild outlived the timeout"
+    finally:
+        pid = int(note.read_text() or 0) if note.exists() else 0
+        if pid in signals.children and _is_alive(pid):
+            os.kill(pid, signal.SIGKILL)
 
 
 # -- later callers ----------------------------------------------------------------
