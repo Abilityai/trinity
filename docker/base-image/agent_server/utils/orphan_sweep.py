@@ -284,7 +284,12 @@ def _kill_cgroup_orphans(extra_pids, sweep_pid: int, dry_run: bool) -> int:
         extra_pids = list(extra_pids())
     allowlist = resolve_allowlist(sweep_pid, extra_pids=extra_pids)
 
-    orphan_pids = [pid for pid in cgroup_pids if pid not in allowlist]
+    # pid 0 is how cgroup v2 lists a member whose pid is not visible in this pid
+    # namespace (a `docker exec` helper that has joined the cgroup but not yet the
+    # container's pid namespace). os.kill(0, SIGKILL) would signal this process's own
+    # group: the agent server and everything it started. pid 1 is the container init.
+    # Neither is ever an orphan, allowlisted or not.
+    orphan_pids = [pid for pid in cgroup_pids if pid > 1 and pid not in allowlist]
     if not orphan_pids:
         return 0
 
