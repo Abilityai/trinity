@@ -342,10 +342,10 @@
           </div>
 
           <!-- #3825: change the admin's password in the app. Only an account
-               that has a password (has_password) renders it. #1930: an account
-               with none is offered "Set a password" in its place. -->
+               that has a password (has_password) renders it. #1930: the admin account
+               set up without one (can_set_first_password) is offered "Set a password". -->
           <ChangePasswordPanel v-if="activeTab === 'general' && authStore.user?.has_password" class="mb-6" />
-          <ChangePasswordPanel v-else-if="activeTab === 'general' && authStore.user?.has_password === false" first class="mb-6" />
+          <ChangePasswordPanel v-else-if="activeTab === 'general' && authStore.user?.can_set_first_password" first class="mb-6" />
 
           <div v-if="activeTab === 'general'" class="bg-white dark:bg-gray-800 shadow dark:shadow-gray-900 rounded-lg">
             <div class="px-6 py-4 border-b border-gray-200 dark:border-gray-700">

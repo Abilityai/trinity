@@ -245,6 +245,19 @@ def _session_is_fresh(token_payload: Optional[dict]) -> bool:
     return 0 <= time.time() - iat <= FIRST_PASSWORD_FRESH_SECONDS
 
 
+def first_password_offered(user: Optional[dict]) -> bool:
+    """Whether `user` may set a first password (#1930): only the platform's
+    admin account, and only while its password is unusable — the account setup
+    leaves without one. Every other account that signs in by an emailed code
+    keeps doing so; this is not a password door for the membership. Read by
+    `set_first_password` and by `/api/users/me` (the Settings panel)."""
+    return (
+        user is not None
+        and user.get("username") == admin_username()
+        and not is_usable_password_hash(user.get("password"))
+    )
+
+
 def set_first_password(username: str, new: str, token_payload: Optional[dict]) -> PasswordChangeResult:
     """Store a first password on an account that has none (#1930).
 
@@ -261,6 +274,10 @@ def set_first_password(username: str, new: str, token_payload: Optional[dict]) -
         raise PasswordChangeError(
             409, "password_exists",
             "This account already has a password. Change it with the current one.")
+    if not first_password_offered(user):
+        raise PasswordChangeError(
+            403, "first_password_not_offered",
+            "This account signs in with a code sent to its email.")
     if not _session_is_fresh(token_payload):
         raise PasswordChangeError(
             403, "session_not_fresh",

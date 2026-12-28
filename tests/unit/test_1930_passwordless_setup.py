@@ -344,6 +344,8 @@ def api(users_db, monkeypatch):
     from routers import users as users_router
     from services import password_service
 
+    # The platform's admin account: the only one offered a first password.
+    monkeypatch.setenv("ADMIN_USERNAME", f"admin-{uuid.uuid4().hex[:8]}")
     redis = fakeredis.FakeRedis()
     for scope in {id(g): g for g in (password_service.set_first_password.__globals__,
                                      password_service.revoke_user_sessions.__globals__)}.values():
@@ -369,8 +371,9 @@ def api(users_db, monkeypatch):
     return SimpleNamespace(as_=as_, audit=audit, db=users_db)
 
 
-def _account(db, password=""):
-    name = f"admin-{uuid.uuid4().hex[:8]}"
+def _account(db, password="", name=None):
+    import os
+    name = name or os.environ["ADMIN_USERNAME"]
     db.update_user_password(name, password, email=f"{name}@example.com")
     return name
 
@@ -411,6 +414,31 @@ class TestFirstPassword:
         res = _set(api.as_(name), new="short")
         assert res.status_code == 422 and res.json()["detail"]["code"] == "weak_password"
         assert api.db.get_user_by_username(name)["password"] == ""
+
+    def test_another_email_only_account_is_refused(self, api):
+        """Review F2: the route is for the admin set up without a password,
+        nobody else; a member who signs in by emailed code keeps doing so."""
+        name = _account(api.db, name=f"member-{uuid.uuid4().hex[:8]}")
+        res = _set(api.as_(name))
+        assert res.status_code == 403
+        assert res.json()["detail"]["code"] == "first_password_not_offered"
+        assert api.db.get_user_by_username(name)["password"] == ""
+        assert api.audit.await_args_list == []
+
+    def test_users_me_offers_the_panel_to_the_admin_only(self, api, monkeypatch):
+        """`/api/users/me` drives the Settings panel through the same predicate."""
+        import main
+        from services import password_service
+        admin = _account(api.db)
+        member = _account(api.db, name=f"member-{uuid.uuid4().hex[:8]}")
+        monkeypatch.setattr("database.db", api.db, raising=False)
+        for name, offered in ((admin, True), (member, False)):
+            row = api.db.get_user_by_username(name)
+            me = asyncio.run(main.get_current_user_info(
+                SimpleNamespace(username=name, role=row["role"])))
+            assert me["has_password"] is False
+            assert me["can_set_first_password"] is offered
+            assert password_service.first_password_offered(row) is offered
 
     def test_the_route_is_session_only(self):
         """Pinned against the live route table: a key can never set it."""

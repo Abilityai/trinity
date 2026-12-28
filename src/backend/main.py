@@ -2285,6 +2285,7 @@ async def get_current_user_info(current_user: User = Depends(get_current_user)):
     """Get current user information."""
     from database import db
     from utils.admin_identity import is_usable_password_hash
+    from services import password_service
     user_data = db.get_user_by_username(current_user.username)
     if user_data:
         return {
@@ -2296,8 +2297,12 @@ async def get_current_user_info(current_user: User = Depends(get_current_user)):
             # #3825: whether this account can change a password in Settings —
             # a boolean only, never the hash. Email-only accounts have none.
             "has_password": is_usable_password_hash(user_data.get("password")),
+            # #1930: only the admin account set up without a password may set
+            # a first one; other email-only accounts get no panel.
+            "can_set_first_password": password_service.first_password_offered(user_data),
         }
-    return {"username": current_user.username, "role": current_user.role, "has_password": False}
+    return {"username": current_user.username, "role": current_user.role,
+            "has_password": False, "can_set_first_password": False}
 
 
 if __name__ == "__main__":
