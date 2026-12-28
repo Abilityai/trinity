@@ -2,7 +2,7 @@
 
 ``mcp_connect_service.complete_exchange`` is the exchange's last two steps (the
 person re-check, then the mint and its audit) as one public function, taking
-the audit ``source``. ``issue_code(..., replace_live=False)`` issues a code
+the audit ``source`` and, optionally, the minted key's ``description``. ``issue_code(..., replace_live=False)`` issues a code
 without replacing the person's own live one.
 
 The route's own behaviour is pinned by ``test_ent1912_connect_routes.py``
@@ -115,6 +115,21 @@ class TestCompleteExchange:
         assert audit[1]["details"]["source"] == "elsewhere"
         assert audit[0]["details"]["code_ref"] == "abcd1234"
         assert "trinity_mcp_secret" not in repr(audit)
+
+    def test_the_given_description_is_the_one_stored(self, svc, audit, no_revocation):
+        store = _Store({"ada": ADA})
+        asyncio.run(svc.complete_exchange(
+            _request(), _payload(), "abcd1234", "ada-laptop", source="elsewhere", store=store,
+            description="Minted by another step",
+        ))
+        assert store.minted[0][1].description == "Minted by another step"
+
+    def test_without_a_description_the_default_is_stored(self, svc, audit, no_revocation):
+        store = _Store({"ada": ADA})
+        asyncio.run(svc.complete_exchange(
+            _request(), _payload(), "abcd1234", "ada-laptop", source="elsewhere", store=store,
+        ))
+        assert store.minted[0][1].description == svc.KEY_DESCRIPTION
 
     def test_suspended_person_is_refused_and_nothing_minted(self, svc, audit, no_revocation):
         store = _Store({"ada": {**ADA, "suspended_at": "t"}})

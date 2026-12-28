@@ -450,12 +450,14 @@ async def complete_exchange(
     *,
     source: str,
     store=None,
+    description: Optional[str] = None,
 ) -> CompletedExchange:
     """Re-check the person a consumed code names, then mint exactly one
     ``user`` key for them, named after the computer, and audit it.
 
     ``payload`` is the consumed code's payload; ``source`` is written to the
-    ``key_create`` audit row. Scope and owner come from here and the payload,
+    ``key_create`` audit row; ``description`` is the minted key's description
+    (default: ``KEY_DESCRIPTION``). Scope and owner come from here and the payload,
     never from a request body. Raises ``ExchangeRefused``. ``store`` is the
     database facade (default: ``database.db``)."""
     from fastapi.concurrency import run_in_threadpool
@@ -494,7 +496,10 @@ async def complete_exchange(
         minted = await run_in_threadpool(
             store.create_mcp_api_key,
             username,
-            McpApiKeyCreate(name=computer_name, description=KEY_DESCRIPTION),
+            McpApiKeyCreate(
+                name=computer_name,
+                description=KEY_DESCRIPTION if description is None else description,
+            ),
         )
     except Exception:
         logger.warning("connect exchange: key mint failed")
