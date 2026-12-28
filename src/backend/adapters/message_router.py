@@ -903,9 +903,12 @@ class ChannelMessageRouter:
         # folded into the channel caller prompt below.
         voice_capability_prompt = build_voice_capability_prompt(agent_name, channel)
 
-        # Security: restrict tools for public channel users
-        # No file access (Read exposes .env/credentials), no Bash, no Write/Edit
-        # Configurable via settings_service (default: WebSearch, WebFetch)
+        # The channel turn's allow list (`channel_allowed_tools`, default
+        # WebSearch, WebFetch) is a visitor's: it is sent only when the sender
+        # matched no account (below). It reaches the agent, which holds the turn
+        # to it, only while the instance applies allow lists (trinity-enterprise#1396,
+        # `services/allowed_tools_policy.py`); with that switch off the turn is
+        # limited by the guardrails (`visitor_shell`, the file rules), not this list.
         public_allowed_tools = _get_channel_allowed_tools()
 
         # Non-image files land at upload_dir in the container; agent needs Read
@@ -918,9 +921,10 @@ class ChannelMessageRouter:
         if has_readable_files and "Read" not in public_allowed_tools:
             public_allowed_tools = public_allowed_tools + ["Read"]
 
-        # ent#117: channel turns run headless with a restricted `--allowedTools`, which
-        # otherwise blocks every MCP tool. When the voice capability is advertised, also
-        # allow the one MCP tool the agent needs to act on it (`mcp__trinity__send_voice_reply`).
+        # ent#117: an applied allow list denies every MCP tool it does not name. When the
+        # voice capability is advertised, also allow the one MCP tool the agent needs to
+        # act on it (`mcp__trinity__send_voice_reply`). Both additions are pinned by
+        # tests/unit/test_ent1396_allowed_tools_enforced.py.
         _VOICE_REPLY_TOOL = "mcp__trinity__send_voice_reply"
         if voice_capability_prompt and _VOICE_REPLY_TOOL not in public_allowed_tools:
             public_allowed_tools = public_allowed_tools + [_VOICE_REPLY_TOOL]
@@ -930,6 +934,14 @@ class ChannelMessageRouter:
             # lookup that fails refuses the turn (the failure line below).
             if matched_user_id is _NOT_MATCHED_YET:
                 matched_user_id = _matched_account(adapter, message, agent_name, is_group, verified_email)
+
+            # abilityai/trinity-enterprise#1396: what a person may do here depends on who is
+            # writing, not on the channel. A sender matched to an account is
+            # rated as that account (`source_matched_user_id` below), and that
+            # role decides: the owner or an admin everything, a seated person
+            # the agent in full, a shared person the shared limits. Only a
+            # visitor, with no account behind the message, gets the channel list.
+            turn_allowed_tools = public_allowed_tools if matched_user_id is None else None
 
             # #3114: on a pull pilot the turn is queued under this channel
             # conversation's key and awaited here.
@@ -949,7 +961,7 @@ class ChannelMessageRouter:
                 conversation_key=f"channel:{session_id}" if session_id else None,
                 source_user_email=source_email,
                 timeout_seconds=None,  # Uses agent's configured timeout (TIMEOUT-001)
-                allowed_tools=public_allowed_tools,
+                allowed_tools=turn_allowed_tools,
                 # #894: per-agent public-channel model override (None → platform default).
                 model=db.get_public_channel_model(agent_name),
                 # #1205: public/channel custom instructions + MEM-001 memory,
