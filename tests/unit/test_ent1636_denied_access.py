@@ -316,6 +316,20 @@ def test_that_check_stays_quick_too(home, build):
     assert time.monotonic() - started < 5
 
 
+@pytest.mark.parametrize("command", [
+    "cd reports && cat q*/plan.txt", "cd reports && cat {q1,x}/plan.txt", "cat reports/{q,x}1/plan.txt",
+    "cd reports; cd q1; cat pl*", "cd rep* && cat q1/pl*", "git -C reports show HEAD:./q1/pl*",
+])
+def test_a_pattern_or_a_brace_list_after_a_cd_is_read_from_there(home, command):
+    assert shell(home, command, paths=["reports/q1/plan.txt"]), command
+
+
+@pytest.mark.parametrize("command", [
+    "cd open && cat n*", "cat open/{notes,x}.txt", "awk '{print $1, $2}' open/notes.txt", """echo '{"a":1,"b":2}'"""])
+def test_a_pattern_or_a_brace_list_elsewhere_is_not(home, command):
+    assert not shell(home, command, paths=["reports/q1/plan.txt"]), command
+
+
 # ---- an MCP argument -----------------------------------------------------------------
 
 @pytest.mark.parametrize("value, on", [

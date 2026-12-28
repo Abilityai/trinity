@@ -509,11 +509,13 @@ def shell_names(command, paths, *, cwd=None, home: str = HOME, own_session: str 
     if any(_text_has(text, entry, home) for text in texts for entry in paths):
         return True
     pieces = {}
+    starts, _names = _work_folders(command, [word and _HOME_WORDS.sub(lambda _m: home, word) for word in words],
+                                   base, home)
     for word in words:
         if word is None:
             continue
         word = _PWD_WORDS.sub(lambda _m: base, _HOME_WORDS.sub(lambda _m: home, word))
-        for piece in (word, *_SPLIT.split(word)):
+        for piece in (word, *(name for part in word.split() for name in _braces(part)), *_SPLIT.split(word)):
             if piece and "\0" not in piece and len(piece) <= 4096:
                 pieces.setdefault(piece)
     if len(pieces) > _MAX_PIECES:
@@ -521,7 +523,7 @@ def shell_names(command, paths, *, cwd=None, home: str = HOME, own_session: str 
     known, globs = False, 0
     tails = {tail for entry in paths for tail in _tails(entry)}
     for piece in pieces:
-        for full in dict.fromkeys(os.path.join(start, piece) for start in (base, home)):
+        for full in dict.fromkeys(os.path.join(start, piece) for start in starts):
             if held(places, full) or history(full, home, own_session):
                 return True
             if places and _is_linked(full):
@@ -532,7 +534,7 @@ def shell_names(command, paths, *, cwd=None, home: str = HOME, own_session: str 
             globs += 1
             if globs > _MAX_GLOBS:
                 return True
-            for full in dict.fromkeys(os.path.normpath(os.path.join(start, piece)) for start in (base, home)):
+            for full in dict.fromkeys(os.path.normpath(os.path.join(start, piece)) for start in starts):
                 if any(_pattern_hits(full, place) for place in places):
                     return True
                 for hit in itertools.islice(glob.iglob(full), _MAX_GLOB_HITS):
