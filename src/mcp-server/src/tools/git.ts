@@ -27,7 +27,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { TrinityClient, ApiError } from "../client.js";
 import type { McpAuthContext } from "../types.js";
-import type { ToolCallContext } from "../audit.js";
+import { toolFailed, type ToolCallContext } from "../audit.js";
 import { accessDenied } from "../access.js";
 
 /** git log -N is shelled in the agent server — clamp to a sane bound (#905). */
@@ -128,22 +128,18 @@ export function createGitTools(client: TrinityClient, requireApiKey: boolean) {
               "bind this agent to a repo you own from its Git tab, or add a GitHub token."
             : "This git operation hit a conflict that can't be resolved deterministically. " +
               `Resolve it via chat_with_agent(agent_name="${agentName}", ...).`;
-        return JSON.stringify(
-          {
+        return toolFailed(context, {
             error: "conflict",
             status: 409,
             conflict_type: error.conflictType,
             conflict_class: error.conflictClass,
             detail: error.message,
             hint,
-          },
-          null,
-          2,
-        );
+          });
       }
       const msg = error instanceof Error ? error.message : String(error);
       console.error(`[${toolName}] error: ${msg}`);
-      return JSON.stringify({ error: msg }, null, 2);
+      return toolFailed(context, { error: msg });
     }
   };
 

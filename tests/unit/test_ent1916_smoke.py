@@ -85,7 +85,7 @@ def test_the_image_build_runs_it_as_root_after_the_agent_server_is_in_place():
     path = "/opt/trinity/hooks/file-mentions-smoke.py"
     copy = ins.index(f"COPY ./hooks/file-mentions-smoke.py {path}")
     run = next(i for i, x in enumerate(ins) if x.startswith(f"RUN /usr/local/bin/python3 -I -S {path}"))
-    assert ins.index("COPY --chown=developer:developer ./agent_server /app/agent_server") < run
+    assert ins.index("COPY --chown=root:root ./agent_server /app/agent_server") < run
     assert copy < run
     assert [x for x in ins[:run] if x.startswith("USER ")][-1] == "USER root"
     # `&&`, so a failed check fails the step before the script is removed.

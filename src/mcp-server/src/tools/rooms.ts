@@ -23,6 +23,7 @@ import { z } from "zod";
 import { ApiError, TrinityClient } from "../client.js";
 import type { McpAuthContext } from "../types.js";
 import { HUMAN_ONLY_KEYS_NOT_SHOWN, humanOnlyToolAccess } from "../access.js";
+import { toolFailed, type ToolCallContext } from "../audit.js";
 
 const NOT_ENABLED = {
   error: "shared_sessions_not_enabled",
@@ -87,15 +88,14 @@ export function createRoomTools(client: TrinityClient, requireApiKey: boolean) {
     return client;
   };
 
-  const guard = async (fn: () => Promise<unknown>): Promise<string> => {
+  const guard = async (fn: () => Promise<unknown>, context: ToolCallContext | undefined): Promise<string> => {
     try {
       return JSON.stringify(await fn(), null, 2);
     } catch (e) {
-      if (unavailable(e)) return JSON.stringify(NOT_ENABLED, null, 2);
-      return JSON.stringify(
+      if (unavailable(e)) return toolFailed(context, NOT_ENABLED);
+      return toolFailed(
+        context,
         { error: "room_request_failed", message: e instanceof Error ? e.message : String(e) },
-        null,
-        2
       );
     }
   };
@@ -123,7 +123,7 @@ export function createRoomTools(client: TrinityClient, requireApiKey: boolean) {
         scribe: z.string().optional().describe("Participant designated to record outcomes"),
       }),
       execute: async (args: any, context?: { session?: McpAuthContext }) =>
-        guard(() => getClient(context?.session).createRoom(args)),
+        guard(() => getClient(context?.session).createRoom(args), context),
     },
 
     listRooms: {
@@ -133,7 +133,7 @@ export function createRoomTools(client: TrinityClient, requireApiKey: boolean) {
         "status, message count and participant count.",
       parameters: z.object({}),
       execute: async (_a: unknown, context?: { session?: McpAuthContext }) =>
-        guard(() => getClient(context?.session).listRooms()),
+        guard(() => getClient(context?.session).listRooms(), context),
     },
 
     readRoom: {
@@ -148,7 +148,7 @@ export function createRoomTools(client: TrinityClient, requireApiKey: boolean) {
       execute: async (
         { room_id, since }: { room_id: string; since?: number },
         context?: { session?: McpAuthContext }
-      ) => guard(() => getClient(context?.session).readRoom(room_id, since ?? 0)),
+      ) => guard(() => getClient(context?.session).readRoom(room_id, since ?? 0), context),
     },
 
     postToRoom: {
@@ -166,7 +166,7 @@ export function createRoomTools(client: TrinityClient, requireApiKey: boolean) {
       execute: async (
         { room_id, content }: { room_id: string; content: string },
         context?: { session?: McpAuthContext }
-      ) => guard(() => getClient(context?.session).postToRoom(room_id, content)),
+      ) => guard(() => getClient(context?.session).postToRoom(room_id, content), context),
     },
 
     closeRoom: {
@@ -187,7 +187,7 @@ export function createRoomTools(client: TrinityClient, requireApiKey: boolean) {
       execute: async (
         { room_id, reason }: { room_id: string; reason?: string },
         context?: { session?: McpAuthContext }
-      ) => guard(() => getClient(context?.session).closeRoom(room_id, reason)),
+      ) => guard(() => getClient(context?.session).closeRoom(room_id, reason), context),
     },
   };
 }

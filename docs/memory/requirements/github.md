@@ -1066,3 +1066,17 @@
   - Every conversation path in the Files policy has an ignore rule (pinned by a test).
 - **Stated limits**: on an image without the guard, committed copies stay in the repository's current files until the image is updated, a change to one of them in the repository stops that agent's sync, if the live file has new content, until someone deletes the file there and updates the image, and a deletion there also deletes a live file without new content (it stays in the history); copies already pushed stay in the history; a running auto-sync agent gets the rules at its next Push or start; a Git command the agent runs itself is not guarded; an explicit `!rule` in the restored `.gitignore` is honoured.
 - **Flow**: `docs/memory/feature-flows/git-sync-health.md` §1b-2
+
+---
+
+### 11.24 The Platform's Own Git Runs No Repository Hook (trinity-enterprise#1770)
+- **Status**: ✅ Implemented
+- **Priority**: P1
+- **Description**: Git that Trinity runs inside an agent on the agent's behalf runs no git hook, wherever the repository's configuration points (`.git/hooks`, a `core.hooksPath` folder, husky's `.husky/_`, the pre-commit framework's hook). Every platform git call that can run a hook carries `core.hooksPath=/dev/null` as a command-line option, or as `GIT_CONFIG_PARAMETERS` in the exec's own environment; either outranks every config file (an included one too) and the environment the call inherits. Platform calls that touch no ref and no index (reads such as `rev-parse`, `ls-files`, `remote get-url`) run no hook and do not carry it. A guard test fails when a platform git call that can run a hook is added without it.
+- **Requirements**:
+  - **FR-1 — Which calls**: the agent server's git (the auto-sync cycle, the scheduled pull, git status, Sync, Pull, reset-to-main, the maintenance pass), `startup.sh`'s clone, fetch, checkout and push at container start, and the git the backend runs in the container (enabling GitHub sync, the bind-to-your-repository push, the Push and start untrack sweeps and their freeze of people's files (11.23), untracking injected skills, a script playbook's commit read).
+  - **FR-2 — Which hooks run during platform syncs**: none. Not the repository's `.git/hooks`, not a `core.hooksPath` folder, not husky's, not the pre-commit framework's, not a git-lfs hook. Lint, commit-msg checks, pre-push tests and post-merge installs the owner set up do not run on a platform sync, commit, pull or push.
+  - **FR-3 — Git in a turn is unchanged**: the setting rides each platform git command only. The agent server's environment does not carry it, so git the agent runs in a turn (and git an owner runs in the terminal) runs the repository's hooks as before.
+  - **FR-4 — Owner tier as before**: `.git/**` (hooks and config included), `~/.gitconfig` and `.config/git/**` stay owner tier in the Files policy.
+- **Tests**: `tests/unit/test_ent1770_platform_git_no_hooks.py`, `tests/unit/test_ent1770_backend_git_no_hooks.py`, `tests/unit/test_ent1770_git_no_hooks_guard.py`
+- **GitHub Issue**: abilityai/trinity-enterprise#1770

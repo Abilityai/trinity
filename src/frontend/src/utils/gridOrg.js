@@ -20,7 +20,7 @@
  *  keep in sync with ORG_TAG_PREFIXES in src/backend/db/tags.py.)
  */
 
-import { CELL_W, CELL_H, GAP_X, GAP_Y, cellXY, nearestFreeCell } from './gridLayout'
+import { CELL_W, CELL_H, GAP_X, GAP_Y, COORD_LIMIT, cellXY, nearestFreeCell } from './gridLayout'
 import { isWidgetKey } from './gridWidgets'
 
 /**
@@ -553,6 +553,41 @@ export function newcomerOrigin(name, layout, agents, meta) {
   const zone = zones.find((z) => z.dept === d)
   if (!zone) return null
   return { c: zone.extent.maxC + 1, r: zone.anchor.r }
+}
+
+/**
+ * Where a tile goes once its agent has left `dept` (#5325). A zone is drawn
+ * around its members' cells, so a member taken out of the middle of one would
+ * still sit inside the box it just left and read as "the removal did not
+ * work". Returns null when nothing needs to move: the department has no
+ * member left on the board, or the box has shrunk past the tile (an edge
+ * member). Otherwise the nearest free cell outside every zone box, searched
+ * from just below the box in the tile's own column — every other tile stays
+ * where it is. `agents` must already carry the tile's new tags.
+ */
+export function cellOutOfZone(layout, agents, meta, name, dept) {
+  const p = layout[name]
+  if (!p) return null
+  const zones = computeZones(layout, agents, meta)
+  const inBox = (z, c, r) => c >= z.anchor.c && c <= z.extent.maxC && r >= z.anchor.r && r <= z.extent.maxR
+  const own = zones.find((z) => z.dept === dept)
+  if (!own || !inBox(own, p.c, p.r)) return null
+  const taken = new Set(Object.entries(layout).filter(([k]) => k !== name).map(([, q]) => `${q.c},${q.r}`))
+  const free = (c, r) =>
+    Math.abs(c) <= COORD_LIMIT && Math.abs(r) <= COORD_LIMIT &&
+    !taken.has(`${c},${r}`) && !zones.some((z) => inBox(z, c, r))
+  const oc = p.c
+  const or_ = own.extent.maxR + 1
+  if (free(oc, or_)) return { c: oc, r: or_ }
+  for (let radius = 1; radius <= COORD_LIMIT * 2; radius++) {
+    for (let dr = -radius; dr <= radius; dr++) {
+      for (let dc = -radius; dc <= radius; dc++) {
+        if (Math.max(Math.abs(dc), Math.abs(dr)) !== radius) continue
+        if (free(oc + dc, or_ + dr)) return { c: oc + dc, r: or_ + dr }
+      }
+    }
+  }
+  return null
 }
 
 /* GAP re-export so the chrome-budget unit test pins the contract in one

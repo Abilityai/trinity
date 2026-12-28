@@ -9,6 +9,7 @@ import { ApiError, TrinityClient, depthRefusalFromError } from "../client.js";
 import type { McpAuthContext } from "../types.js";
 import { accessDenied, humanOnlyToolAccess, HUMAN_ONLY_WHO_MAY_CALL } from "../access.js";
 import { NARROWED_DESCRIPTION, narrowedField } from "../read-narrowing.js";
+import { toolFailed, toolUnsure } from "../audit.js";
 
 /**
  * #4281: the `detail` the backend's trigger route sends on its running-lock 409
@@ -763,7 +764,8 @@ export function createScheduleTools(
               // #4892: the backend names the run in flight; hand it back so the
               // caller follows that run instead of polling for it.
               const inflight = error.executionId;
-              return JSON.stringify({
+              // ent#1760: no new run started; the result says `unsure`, never done.
+              return toolUnsure(context, {
                 status: "already_running",
                 schedule_id,
                 agent_name,
@@ -773,21 +775,21 @@ export function createScheduleTools(
                     `Follow the run in flight with get_execution_result (execution_id '${inflight}').`
                   : "This schedule is already executing, so no new run was started. " +
                     "Poll list_recent_executions for the run in flight.",
-              }, null, 2);
+              });
             }
             console.log(`[trigger_agent_schedule] Refused for schedule '${schedule_id}': ${conflict.code ?? "uncoded 409"}`);
-            return JSON.stringify({
+            return toolFailed(context, {
               status: "refused",
               schedule_id,
               agent_name,
               code: conflict.code,
               message: conflict.message,
               retryable: false,
-            }, null, 2);
+            }, `HTTP 409: ${conflict.code ?? "refused"}`);
           }
           // #2973: a chain-depth refusal is a result to stop on, not an error.
           const refusal = depthRefusalFromError(error, agent_name);
-          if (refusal) return JSON.stringify(refusal, null, 2);
+          if (refusal) return toolFailed(context, { ...refusal });
           throw error;
         }
 

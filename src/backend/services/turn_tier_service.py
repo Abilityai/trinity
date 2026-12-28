@@ -1826,11 +1826,21 @@ def running_share_people(db, agent_name: str) -> set:
     share-tier turn, a seated person's, and while the owner keeps a list of
     files or tools every turn held to it). Read from the ledger, never from a
     request, so no header the agent sends can change it."""
-    people = set()
-    for row, (tier, kind, _) in _rated_rows(db, agent_name, db.get_running_turn_attribution(agent_name)):
-        if reads_as_person(db, agent_name, tier, kind):
-            people.add(turn_person(db, agent_name, row))
-    return people
+    return running_people(db, agent_name, lambda actor: reads_as_person(db, agent_name, actor[0], actor[1]))
+
+
+def running_people(db, agent_name: str, held) -> set:
+    """`running_share_people` for the RUNNING turns whose `turn_actor` answer
+    `held` picks."""
+    return {turn_person(db, agent_name, row)
+            for row, actor in _rated_rows(db, agent_name, db.get_running_turn_attribution(agent_name))
+            if held(actor)}
+
+
+def is_not_the_owners_own(actor: Tuple[str, Optional[str], Optional[int]]) -> bool:
+    """Is a turn of this `turn_actor` answer anyone's but the owner's own? An
+    admin's counts as the owner's."""
+    return not _is_the_owners_own(actor)
 
 
 def _visitor_shell_unreadable(agent_name: str, reason: str) -> bool:

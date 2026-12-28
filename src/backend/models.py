@@ -479,6 +479,40 @@ class SubscriptionHeadroomHistory(BaseModel):
     coverage_pct: float = 0.0
 
 
+class AgentHealthBucket(BaseModel):
+    """One UTC clock-hour of an agent's network checks (#4686).
+
+    `checks` counts checks that measured reachability and `reachable` those
+    that found the agent. `latency_samples` is how many carried a latency (a
+    failed check carries none), and `avg_latency_ms` their mean — a coarser
+    roll-up weights latency by `latency_samples`, never by `checks`.
+    """
+    bucket_start: str
+    checks: int = 0
+    reachable: int = 0
+    latency_samples: int = 0
+    avg_latency_ms: Optional[float] = None
+
+
+class AgentHealthBuckets(BaseModel):
+    """An agent's reachability and latency over `[window_start, window_end]` (#4686).
+
+    Dense and oldest first: every clock-hour the window touches, `hours + 1`
+    buckets with a partial first and last. An hour with no checks is
+    `checks: 0` and renders as "no checks recorded", never as down: monitoring
+    may have been off, and hours older than the install's health-check
+    retention are empty too.
+    """
+    agent_name: str
+    check_type: str = "network"
+    hours: int
+    bucket_seconds: int = 3600
+    window_start: str
+    window_end: str
+    checks: int = 0
+    buckets: List[AgentHealthBucket] = []
+
+
 class User(BaseModel):
     """Authenticated user."""
     id: int
@@ -5018,6 +5052,14 @@ class ScheduleResponse(BaseModel):
     # schedule card: a dropped mail is never silent.
     email_results_error: Optional[str] = None
     email_results_error_at: Optional[str] = None
+    # abilityai/trinity-enterprise#1401: whether THIS caller may try to turn
+    # result mail on for themselves here: a person at the owner tier, with an
+    # address, on an instance that can deliver (`schedule_result_email.can_start`,
+    # the rule the email-me route refuses by). An affordance, never authorization,
+    # and not a promise: the send can still be refused, and the route checks
+    # everything again. Never an address. Defaults False, like the other
+    # `can_*` fields: a response built without it offers nothing.
+    can_email_results: bool = False
     # ent#875: whether THIS caller may mint, rotate, revoke or read the schedule's
     # webhook (its creator, the agent owner, an admin). Computed server-side by
     # both checks the webhook routes enforce — the principal rule (a person, or an
@@ -7083,3 +7125,15 @@ class AccessCandidate(BaseModel):
 class AgentInviteResult(BaseModel):
     email: str
     sent: bool = True
+
+
+class McpConnectExchangeRequest(BaseModel):
+    """ent#1912 — a coding agent trades a one-time connect code for a key.
+
+    Both fields are typed loosely on purpose: the handler validates them and
+    refuses by name, so a bad value never reaches FastAPI's 422, whose body
+    echoes the input back. Any other field (a ``scope``, an owner) is ignored:
+    what the exchange mints is fixed by the server.
+    """
+    code: Any = None
+    computer_name: Any = None
