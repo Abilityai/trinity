@@ -362,12 +362,19 @@ async def set_admin_password(
         existing_admin = db.get_user_by_username(admin_username())
         # #1930: a usable password OR an allow-listed email counts — setup
         # without a password leaves the second and never the first.
+        admin_email_listed = False
+        if (
+            existing_admin is not None
+            and not is_usable_password_hash(existing_admin.get("password"))
+            and existing_admin.get("email")
+        ):
+            admin_email_listed = await asyncio.to_thread(
+                db.is_email_whitelisted, existing_admin.get("email")
+            )
         admin_provisioned = existing_admin is not None and admin_counts_as_set_up(
             existing_admin.get("password"),
             existing_admin.get("email"),
-            not is_usable_password_hash(existing_admin.get("password"))
-            and bool(existing_admin.get("email"))
-            and db.is_email_whitelisted(existing_admin.get("email")),
+            bool(admin_email_listed),
         )
     except Exception as e:
         logger.error(
@@ -561,7 +568,7 @@ async def set_admin_password(
             # and nothing is marked complete; the admin row is not counted as
             # set up (`admin_counts_as_set_up`), so the retry is allowed.
             try:
-                listed = db.is_email_whitelisted(normalized_email)
+                listed = await asyncio.to_thread(db.is_email_whitelisted, normalized_email)
             except Exception:
                 listed = False
             if not listed:
@@ -666,7 +673,9 @@ async def set_admin_password(
         # the same second-factor gate both sign-in routes ask first. On a
         # challenge no token is returned and the page goes to /login.
         from services import mfa_gate
-        admin_row = db.get_user_by_username(admin_username()) or {"username": admin_username()}
+        admin_row = await asyncio.to_thread(db.get_user_by_username, admin_username()) or {
+            "username": admin_username()
+        }
         if mfa_gate.gate_login(admin_row, mode="email") is not None:
             return response
         response["access_token"] = create_access_token(
