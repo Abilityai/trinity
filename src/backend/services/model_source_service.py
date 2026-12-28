@@ -166,7 +166,7 @@ async def _check_local(root: str, model: str) -> None:
     if status in (401, 403):
         raise ModelSourceRefused(
             "base_url", "That endpoint asks for a key, and setup can only use one that doesn't. Use an OpenRouter key instead, "
-                        "or finish setup another way and add the endpoint to an agent's own credentials.")
+                        "or finish setup another way.")
     if status != 200:
         raise ModelSourceRefused(
             "base_url", "Something answered at that address, but not an OpenAI-compatible model server. "

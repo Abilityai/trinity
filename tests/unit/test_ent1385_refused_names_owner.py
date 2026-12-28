@@ -161,7 +161,7 @@ def test_an_allowed_name_is_not_reported(tmp_path):
     mod = _load("opencode")
     env_file = tmp_path / ".env"
     allowed = (
-        "OPENCODE_PROVIDER_LMSTUDIO_API_KEY", "OPENCODE_PROVIDER_LMSTUDIO_BASE_URL",
+        "OPENCODE_PROVIDER_LMSTUDIO_API_KEY", "OPENCODE_PROVIDER_LMSTUDIO_MODELS",
         "OPENCODE_OLLAMA_MODELS", "OPENCODE_STALL_TIMEOUT_SEC", "OPENROUTER_API_KEY", "CANARY",
     )
     env_file.write_text("".join(f'{n}="{_SECRET}"\n' for n in allowed))
@@ -313,7 +313,7 @@ def test_a_name_the_source_refuses_is_reported_to_the_owner(tmp_path, name):
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z", row["last_refused_at"])
 
 
-@pytest.mark.parametrize("name", ["OPENCODE_PROVIDER_ACME_BASE_URL", "OPENROUTER_API_KEY"])
+@pytest.mark.parametrize("name", ["OPENCODE_PROVIDER_ACME_API_KEY", "OPENROUTER_API_KEY"])
 def test_off_a_source_the_same_name_is_taken_and_not_reported(tmp_path, name):
     mod = _load("opencode")
     env_file = tmp_path / ".env"
