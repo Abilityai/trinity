@@ -8738,6 +8738,17 @@
       "description": "schema.py vs the fresh-install init_database() lifecycle (migrations, init_schema, migrations) on in-memory SQLite, in both directions. Forward (#713): nothing a migration creates is missing from schema.py, with column-type drift. Reverse (#3395): every table, column, index and trigger schema.py declares exists after a fresh install, so a creating migration's CREATE TABLE losing a column, or a second-pass _atomic_rebuild dropping indexes or triggers, goes red. Blind to a column missing only on existing installs (an unregistered migration on a table only init_schema creates); names and types only, not index/trigger SQL or column constraints."
     },
     {
+      "file": "unit/test_1930_passwordless_setup.py",
+      "feature": "#1930",
+      "added": "2026-12-28",
+      "categories": [
+        "backend",
+        "auth",
+        "unit"
+      ],
+      "description": "Setup without a password on an email-bound link: accepted only with the email-bound claim and email-code sign-in available, an empty hash stored, the email allow-listed, an email-mode session returned; every other form keeps the password required and the password path unchanged. Each email-bound check pinned alone (refused before the take; a claim swapped between check and take refused and put back). A failed allow-list write (False or raised) is 503 with the claim put back and nothing marked complete, and the retry succeeds. The second-factor gate is asked as an email sign-in; a challenge returns no session. email_code_sign_in_available() runs for real and agrees with /api/auth/mode; a fault reads as not available. 'Already set up' counts an allow-listed email at the setup route and both boot reconciliations. PUT /api/users/me/first-password: the admin's fresh email session sets it; a password, a stale or password session, a weak password and any other email-only account are refused; /api/users/me offers the panel to the admin only; the route is require_interactive on the live app."
+    },
+    {
       "file": "unit/test_3825_password_change.py",
       "feature": "#3825",
       "added": "2026-10-20",
