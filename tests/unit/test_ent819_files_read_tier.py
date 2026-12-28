@@ -164,6 +164,8 @@ PATTERN_INSTANCES = {
     ".docker/config.json": ".docker/config.json",
     ".config/gh/hosts.yml": ".config/gh/hosts.yml",
     ".gemini/oauth_creds.json": ".gemini/oauth_creds.json",
+    ".codex/auth.json": ".codex/auth.json",
+    ".codex/.credentials.json": ".codex/.credentials.json",
     ".claude/projects/*.jsonl": ".claude/projects/-home-developer/9f2c.jsonl",
     ".claude/history.jsonl": ".claude/history.jsonl",
     ".codex/sessions/*": ".codex/sessions/2026/10/16/rollout.jsonl",

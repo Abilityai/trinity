@@ -247,12 +247,13 @@ def test_start_runs_the_untrack_and_files_the_alert(monkeypatch):
     tag = gs.gitignore_sweep
     exec_mock = AsyncMock(side_effect=[
         {"exit_code": 0, "output": ""},
+        {"exit_code": 0, "output": ""},
         {"exit_code": 0, "output":
             f"{tag._SWEEP_TAG_REMOVED_COUNT}1\n{tag._SWEEP_TAG_REMOVED}{CHAT}\n"},
     ])
     alert = _ready(gc, gs, monkeypatch, exec_mock)
     asyncio.run(gc.merge_gitignore_after_clone("a1", untrack_personal_files=True))
-    assert exec_mock.await_args_list[1].kwargs["command"] == (
+    assert exec_mock.await_args_list[2].kwargs["command"] == (
         gc._build_untrack_personal_files_command("/home/developer"))
     assert alert.await_args.args[1].removed == (CHAT,)
 
