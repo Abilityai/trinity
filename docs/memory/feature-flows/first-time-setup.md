@@ -627,6 +627,17 @@ async def get_auth_mode():
 
 ---
 
+### Optional separate consent beside the registration terms (trinity-enterprise#1872)
+
+A registered provider of registration terms may offer one separate consent (seam: `services/setup_registration.py`, optional `separate_consent(context)`, `SUPPORTS_SEPARATE_CONSENT`). With no provider, or one without the method, nothing below happens.
+
+1. `SetupPassword.vue`, after the terms load, reads `GET /api/setup/registration-terms/consent?time_zone=<browser time zone>` (`routers/setup.py::get_registration_consent`). 404, `{"show": false}` or any fault → no box.
+2. `{"show": true, "version", "sentence"}` → a separate, unticked checkbox with the sentence as plain text (never HTML). The terms gate on the submit button does not look at it.
+3. The submit carries `separate_consent: {version, agreed, time_zone}` only when the box was shown. `record_separate_consent()` keeps `{version, agreed, decided_at, ip, time_zone}` in the reserved `registration_separate_consent` setting; a version no longer offered is kept as `agreed: false`. Setup completes the same either way.
+4. The provider's module reads the decision with `recorded_separate_consent()` and reports it onward.
+
+Tests: `tests/unit/test_ent1872_separate_consent_seam.py`, `src/frontend/tests/unit/setupSeparateConsent.spec.js`.
+
 ## Flow 2: API Key Configuration
 
 ### Frontend Layer

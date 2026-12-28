@@ -40,6 +40,10 @@ who accepted what.
 - `stores/clientPortal.js` — `loadTerms()` / `acceptTerms(version)` on `portalHttp` with the portal bearer; `fetchRoster()` records the refusal as `termsRefusal` (#1082); `verifyCode()` sends `client: 'web'`, which is what makes the portal session a visit the gate asks
 - `stores/auth.js` — `loginWithCredentials` / `verifyEmailCode` / the hand-off send `client: 'web'` (`SPA_CLIENT`), which is what makes the session a visit the gate asks
 
+### Optional notice under the terms (trinity-enterprise#1872)
+
+On an instance with the optional module, `TermsAcceptance.vue` also reads a notice through the `productAnalytics` store (`GET /api/enterprise/assistant/analytics/notice`, a `@terms_route` so it answers before acceptance; it names no person). Only when one is served is it shown under the instance's own terms, as plain text exactly as served. The accept carries what was shown: `POST /api/terms/accept {version, notice: {variant, version, sha256}}` with `X-Time-Zone`. The server hands it to a hook registered with `terms_service.register_notice_hook(fn)`: `fn(user_id, notice, ip, time_zone)` runs inline on a new acceptance (keep the record), and an awaitable it returns runs after the response (deliver it). A hook or delivery fault never fails or delays the accept; with no hook the notice is ignored. The browser makes no record call of its own. Without the module, with none served, or on any fault, nothing is shown or sent. Tests: `src/frontend/tests/unit/termsNotice.mount.spec.js`, `tests/unit/test_ent1872_terms_notice_seam.py`.
+
 ## Backend Layer
 
 ### Endpoints

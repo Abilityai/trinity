@@ -74,6 +74,13 @@
             data-testid="terms-text"
             v-html="renderedText"
           ></div>
+          <!-- trinity-enterprise#1872: the first sign-in notice, only when one is
+               served for this person; plain text as served, never HTML. -->
+          <p
+            v-if="notice"
+            class="mt-3 whitespace-pre-wrap text-sm text-gray-600 dark:text-gray-300"
+            data-testid="terms-notice"
+          >{{ notice.text }}</p>
 
           <label class="mt-4 flex items-start gap-2 text-sm text-gray-900 dark:text-gray-100">
             <input
@@ -127,6 +134,8 @@ import { useTermsStore } from '../stores/terms'
 import { viewState } from '../utils/loadingState'
 import { renderMarkdown } from '../utils/markdown'
 import { afterTermsLocation, closedInviteMessage } from '../utils/termsGate'
+import { useProductAnalyticsStore } from '../stores/productAnalytics'
+import { noticeForAccept } from '../utils/productAnalytics'
 
 const route = useRoute()
 const router = useRouter()
@@ -149,6 +158,9 @@ const view = computed(() => viewState({ hasLoaded: store.hasLoaded, error: store
 const terms = computed(() => store.current || {})
 // Nothing to accept: already accepted, or no version published.
 const alreadyClear = computed(() => view.value.state === 'ready' && (terms.value.accepted || !terms.value.version))
+// The first sign-in notice (trinity-enterprise#1872): null unless served.
+const notice = ref(null)
+const analyticsStore = useProductAnalyticsStore()
 const renderedText = computed(() => renderMarkdown(terms.value.text || ''))
 
 function errorDetail(e) {
@@ -168,7 +180,9 @@ async function onAccept() {
   acceptErrorDetail.value = ''
   const version = terms.value.version
   try {
-    const accepted = await store.accept(version)
+    // The notice shown with these terms travels with the accept; the server
+    // records it, and its fault never fails the accept.
+    const accepted = await store.accept(version, noticeForAccept(notice.value))
     // trinity-enterprise#1170: the accept may name where to land — the
     // conversation with the agent just handed over, where its welcome is.
     await leave(accepted?.landing)
@@ -196,6 +210,9 @@ function signOut() {
 }
 
 onMounted(() => {
-  if (!closedMessage.value) store.load()
+  if (!closedMessage.value) {
+    store.load()
+    analyticsStore.readNotice().then((n) => { notice.value = n })
+  }
 })
 </script>

@@ -6,7 +6,7 @@
  * and a value of the wrong shape.
  */
 import { describe, it, expect } from 'vitest'
-import { EVENTS, HELP_TABS, SDK_EVENTS, admit, clean, isListed } from '../../src/utils/analyticsEvents'
+import { EVENTS, HELP_TABS, SDK_EVENTS, SDK_PROPERTIES, SDK_DROPPED, admit, clean, isListed } from '../../src/utils/analyticsEvents'
 
 const PLAN = ['$pageview', 'assistant_opened', 'assistant_message_sent', 'agent_created', 'agent_opened', 'chat_sent',
   'schedule_created', 'channel_connected', 'credential_added', 'file_opened', 'settings_opened',
@@ -94,10 +94,32 @@ describe('admit — what before_send lets out', () => {
     expect(out.properties).toEqual({ token: 'k', distinct_id: 'p-ref', surface: 'agent' })
   })
 
-  it('keeps no person property of ours', () => {
-    const out = admit({ event: '$identify', properties: {}, $set: { email: 'a@b.c', $browser: 'x' }, $set_once: { name: 'A' } })
-    expect(out.$set).toEqual({ $browser: 'x' })
+  it('keeps no person property, ours or the SDK\'s', () => {
+    const out = admit({ event: '$identify', properties: {}, $set: { email: 'a@b.c', $browser: 'x' }, $set_once: { name: 'A', $initial_utm_source: 'x', $initial_host: 'h' } })
+    expect(out.$set).toEqual({})
     expect(out.$set_once).toEqual({})
+  })
+
+  it('drops an SDK `$` property that is not on the reviewed list', () => {
+    const out = admit({ event: 'chat_sent', properties: { surface: 'agent', $session_id: 's', $something_new: 'x', $raw_user_agent: 'ua' } })
+    expect(out.properties).toEqual({ surface: 'agent', $session_id: 's' })
+  })
+
+  it('drops the four keys that carry a host, the relay address among them', () => {
+    const props = { $host: 'h', $session_entry_host: 'h', $lib_custom_api_host: 'https://h/relay/t', $snapshot_host: 'h', $lib: 'web' }
+    expect(admit({ event: '$snapshot', properties: props }).properties).toEqual({ $lib: 'web' })
+    for (const key of ['$host', '$session_entry_host', '$lib_custom_api_host', '$snapshot_host']) {
+      expect(SDK_PROPERTIES, key).not.toContain(key)
+      expect(SDK_DROPPED, key).toContain(key)
+    }
+  })
+
+  it('keeps every listed SDK property, and the two lists are frozen and disjoint', () => {
+    const props = Object.fromEntries(SDK_PROPERTIES.map((k) => [k, 1]))
+    expect(Object.keys(admit({ event: '$autocapture', properties: props }).properties).sort()).toEqual([...SDK_PROPERTIES].sort())
+    expect(Object.isFrozen(SDK_PROPERTIES) && Object.isFrozen(SDK_DROPPED)).toBe(true)
+    expect(SDK_PROPERTIES.filter((k) => SDK_DROPPED.includes(k))).toEqual([])
+    for (const k of [...SDK_PROPERTIES, ...SDK_DROPPED]) expect(k.startsWith('$'), k).toBe(true)
   })
 
   it('refuses garbage', () => {

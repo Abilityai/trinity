@@ -6,7 +6,7 @@
        rendered through the SAME `components/reports/` dispatch the agent page
        and Agent Detail use (Technical Notes: "do not build a second rendering
        layer"). -->
-  <section v-if="items.length" class="mt-6" aria-label="Deliverables from this conversation">
+  <section v-if="items.length" class="mt-6" data-analytics-block aria-label="Deliverables from this conversation">
     <h3 class="mb-2 text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
       Delivered here
     </h3>

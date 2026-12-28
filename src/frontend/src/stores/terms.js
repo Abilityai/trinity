@@ -52,9 +52,16 @@ export const useTermsStore = defineStore('terms', () => {
     }
   }
 
-  /** Accept `version` — the one the person read. Rejects with the server's error. */
-  async function accept(version) {
-    const { data } = await api.post(`${BASE}/accept`, { version })
+  /**
+   * Accept `version` — the one the person read. Rejects with the server's
+   * error. `shown` (trinity-enterprise#1872): `{ notice, timeZone }` when a
+   * notice was shown with the terms; the server records it with the accept.
+   */
+  async function accept(version, shown = null) {
+    const { data } = shown?.notice
+      ? await api.post(`${BASE}/accept`, { version, notice: shown.notice },
+        { headers: { 'X-Time-Zone': shown.timeZone || '' } })
+      : await api.post(`${BASE}/accept`, { version })
     if (current.value) current.value = { ...current.value, version: data.version, accepted: true }
     await rereadStartup()
     return data

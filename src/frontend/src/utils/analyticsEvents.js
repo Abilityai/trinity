@@ -88,6 +88,67 @@ export const SDK_EVENTS = Object.freeze(['$snapshot', '$$heatmap', '$autocapture
  */
 export const SDK_PLAIN_PROPERTIES = Object.freeze(['token', 'distinct_id'])
 
+/**
+ * The SDK's own `$` properties that may leave, reviewed one by one against
+ * the pinned SDK build. Every other `$` key is dropped, in the event and in
+ * both person bags. `productAnalyticsRealSdk.spec.js` runs the real SDK and
+ * fails on any `$` key that is in neither this list nor `SDK_DROPPED`, so a
+ * version bump that adds one cannot pass unreviewed.
+ *
+ * Kept: what ingestion needs to place an event in a session, a page view and
+ * a recording; the clicked elements (cut down to tag and position) and the
+ * recording and heatmap payloads (masked); the URL and path (rewritten to the
+ * route template); and coarse device classes.
+ */
+export const SDK_PROPERTIES = Object.freeze([
+  '$lib', '$lib_version', '$insert_id', '$time',
+  '$session_id', '$window_id', '$pageview_id', '$prev_pageview_id', '$prev_pageview_duration', '$prev_pageview_pathname',
+  '$is_identified', '$process_person_profile',
+  '$current_url', '$pathname',
+  '$os', '$browser', '$browser_version', '$device_type',
+  '$screen_height', '$screen_width', '$viewport_height', '$viewport_width',
+  '$event_type', '$ce_version', '$elements', '$elements_chain',
+  '$snapshot_bytes', '$snapshot_data', '$heatmap_data',
+])
+
+/**
+ * The SDK's `$` properties seen from the pinned build and dropped: every key
+ * that carries a host (one of them is the relay address with its ticket),
+ * the raw user agent, language and time zone, every identifier other than
+ * the person's own id, referrers and campaign parameters, the first-touch
+ * person properties, and the SDK's debug and configuration reports.
+ */
+export const SDK_DROPPED = Object.freeze([
+  // Hosts. `$lib_custom_api_host` is the relay address, ticket included.
+  '$host', '$session_entry_host', '$lib_custom_api_host', '$snapshot_host',
+  // Fingerprinting and location signals.
+  '$raw_user_agent', '$browser_language', '$browser_language_prefix', '$timezone', '$timezone_offset',
+  // Identifiers beside the person's own id.
+  '$device_id', '$user_id', '$anon_distinct_id', '$last_posthog_reset',
+  // Where the person came from.
+  '$referrer', '$referring_domain',
+  '$session_entry_url', '$session_entry_pathname', '$session_entry_referrer', '$session_entry_referring_domain',
+  // First-touch person properties (`$set_once`).
+  '$initial_current_url', '$initial_host', '$initial_pathname', '$initial_referrer', '$initial_referring_domain',
+  '$initial_utm_source', '$initial_utm_medium', '$initial_utm_campaign', '$initial_utm_content', '$initial_utm_term',
+  '$initial_gad_source', '$initial_mc_cid', '$initial_gclid', '$initial_gclsrc', '$initial_dclid', '$initial_gbraid',
+  '$initial_wbraid', '$initial_fbclid', '$initial_msclkid', '$initial_twclid', '$initial_li_fat_id', '$initial_igshid',
+  '$initial_ttclid', '$initial_rdt_cid', '$initial_epik', '$initial_qclid', '$initial_sccid', '$initial_oppref',
+  '$initial_bfcid', '$initial_irclid', '$initial__kx',
+  // The SDK reporting on itself.
+  '$sdk_dist_channel', '$config_defaults', '$initialization_time', '$configured_session_timeout_ms',
+  '$lib_rate_limit_remaining_tokens', '$recording_status', '$session_recording_start_reason',
+  '$autocapture_disabled_server_side', '$web_vitals_enabled_server_side', '$dead_clicks_enabled_server_side',
+  '$exception_capture_enabled_server_side',
+  '$debug_first_full_snapshot_timestamp', '$sdk_debug_extensions_init_method', '$sdk_debug_extensions_init_time_ms',
+  '$sdk_debug_replay_event_trigger_status', '$sdk_debug_replay_linked_flag_trigger_status',
+  '$sdk_debug_replay_url_trigger_status', '$sdk_debug_replay_flush_hold_reason', '$sdk_debug_replay_internal_buffer_length',
+  '$sdk_debug_replay_internal_buffer_size', '$sdk_debug_session_start', '$sdk_debug_replay_flushed_size',
+  '$sdk_debug_replay_rrweb_error', '$sdk_debug_rrweb_attached', '$sdk_debug_rrweb_start_attempted',
+])
+
+const KEPT = new Set(SDK_PROPERTIES)
+
 /** Properties of ours put on every event (registered once at start). */
 export const SUPER_PROPERTIES = Object.freeze({ instance_id: (v) => typeof v === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(v) })
 
@@ -121,8 +182,9 @@ export function clean(name, props) {
 
 /**
  * The gate `before_send` applies to one outgoing event: null to drop it,
- * else the event with only allowed properties of ours left. The SDK's own
- * `$` properties are left for the URL rewrite to handle.
+ * else the event with only allowed properties left: ours by their schema,
+ * the SDK's `$` ones by `SDK_PROPERTIES`. The kept URL properties are then
+ * rewritten by the SDK chunk.
  */
 export function admit(event) {
   if (!event || typeof event !== 'object' || typeof event.event !== 'string') return null
@@ -132,15 +194,17 @@ export function admit(event) {
   const schema = ours ? EVENTS[name] : {}
   const props = {}
   for (const [key, value] of Object.entries(event.properties || {})) {
-    if (key.startsWith('$') || SDK_PLAIN_PROPERTIES.includes(key)) props[key] = value
+    if (key.startsWith('$')) { if (KEPT.has(key)) props[key] = value }
+    else if (SDK_PLAIN_PROPERTIES.includes(key)) props[key] = value
     else if (Object.prototype.hasOwnProperty.call(schema, key) && schema[key](shaped(schema[key], value))) props[key] = shaped(schema[key], value)
     else if (Object.prototype.hasOwnProperty.call(SUPER_PROPERTIES, key) && SUPER_PROPERTIES[key](value)) props[key] = value
   }
   const out = { ...event, properties: props }
-  // Person properties: only the SDK's own; nothing of ours describes a person.
+  // Person properties: none. Nothing of ours describes a person, and every
+  // `$` person property the SDK sets is a first-touch or device trace.
   for (const bag of ['$set', '$set_once']) {
     if (out[bag] && typeof out[bag] === 'object') {
-      out[bag] = Object.fromEntries(Object.entries(out[bag]).filter(([k]) => k.startsWith('$')))
+      out[bag] = {}
     }
   }
   return out

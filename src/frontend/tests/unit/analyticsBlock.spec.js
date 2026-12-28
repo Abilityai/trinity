@@ -46,6 +46,7 @@ const BLOCKED = [
   // The operator's own Workspace (review #4): it is measured, so its content is blocked too.
   'components/portal/PortalConversation.vue',
   'components/portal/PortalCredentialField.vue',
+  'components/portal/PortalDeliverables.vue',
   'components/portal/PortalFilePreview.vue',
   'components/portal/PortalInboxPane.vue',
   'components/portal/PortalRoom.vue',
