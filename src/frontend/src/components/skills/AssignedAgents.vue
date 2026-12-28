@@ -1,5 +1,5 @@
 <template>
-  <div class="text-[11px]">
+  <div class="min-w-0 text-[11px]">
     <!-- Three distinct states, never collapsed into one another (principle 15):
          couldn't-find-out, nobody-holds-it, and the list. The first two look
          identical if you only inspect an empty map, and rendering "could not
@@ -81,13 +81,13 @@
            used to link out to an agent's Skills tab, which made the Library
            the one place that could tell you a skill was unused and the one
            place that could not act on it. -->
-      <div v-if="assignable.length" class="mt-1.5 flex items-center gap-1.5">
+      <div v-if="assignable.length" class="mt-1.5 flex w-full min-w-0 items-center gap-1.5">
         <label class="sr-only" :for="selectId">Assign {{ skillName }} to an agent</label>
         <select
           :id="selectId"
           v-model="picked"
           :disabled="busy !== null"
-          class="rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-[11px] text-gray-700 dark:text-gray-200 py-[2px] pl-1.5 pr-5 disabled:opacity-45 disabled:cursor-not-allowed"
+          class="min-w-0 flex-1 w-full max-w-full truncate rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-[11px] text-gray-700 dark:text-gray-200 py-[2px] pl-1.5 pr-5 disabled:opacity-45 disabled:cursor-not-allowed"
         >
           <option value="">Assign to…</option>
           <option v-for="a in assignable" :key="a.name" :value="a.name">
@@ -97,7 +97,7 @@
         <button
           type="button"
           :disabled="!picked || busy !== null"
-          class="rounded px-2 py-[2.5px] text-[11px] font-[550] bg-action-primary-600 text-white hover:bg-action-primary-700 disabled:opacity-45 disabled:cursor-not-allowed"
+          class="shrink-0 rounded px-2 py-[2.5px] text-[11px] font-[550] bg-action-primary-600 text-white hover:bg-action-primary-700 disabled:opacity-45 disabled:cursor-not-allowed"
           @click="onAssign"
         >{{ busy === picked && picked ? 'assigning…' : 'Assign' }}</button>
       </div>

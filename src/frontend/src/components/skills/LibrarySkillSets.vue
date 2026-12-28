@@ -22,8 +22,8 @@
 
     <!-- Bounded: a catalog may declare up to 50 sets per source (principle 28). -->
     <ul v-else class="mt-3 max-h-[32rem] overflow-y-auto space-y-2 pr-1">
-      <li v-for="set in store.sets" :key="set.name">
-        <BaseCard :data-testid="`library-set-${set.name}`">
+      <li v-for="set in store.sets" :key="set.name" class="min-w-0">
+        <BaseCard class="min-w-0" :data-testid="`library-set-${set.name}`">
           <div class="flex items-center gap-2 flex-wrap">
             <button
               type="button"
@@ -107,12 +107,12 @@
 
           <div
             v-if="set.status === 'ok' && store.assignableAgents.length"
-            class="mt-3 flex items-end gap-2"
+            class="mt-3 flex w-full min-w-0 items-end gap-2"
           >
             <BaseSelect
               v-model="picked[set.name]"
               :label="`Assign ${set.name} to`"
-              class="min-w-[12rem]"
+              class="min-w-0 max-w-full sm:min-w-[12rem]"
               :data-testid="`library-set-picker-${set.name}`"
             >
               <option value="">Choose an agent…</option>
@@ -120,6 +120,7 @@
             </BaseSelect>
             <BaseButton
               size="sm"
+              class="shrink-0"
               :disabled="!picked[set.name] || busy !== null"
               :loading="busy === set.name"
               loading-label="Assigning…"

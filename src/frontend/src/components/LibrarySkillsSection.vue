@@ -144,8 +144,9 @@
               v-show="shownNames.has(s.name)"
               :key="s.name"
               :data-testid="`library-skill-${s.name}`"
+              class="min-w-0"
             >
-              <BaseCard class="h-full flex flex-col">
+              <BaseCard class="h-full flex flex-col min-w-0">
                 <div class="flex items-center gap-2 flex-wrap">
                   <span class="text-[14px] font-[550] text-gray-900 dark:text-gray-100">{{ s.name }}</span>
                   <!-- ent#237 multi-source provenance. -->
@@ -223,8 +224,8 @@
           stays on each agent until it is unassigned from that agent's Skills tab.
         </p>
         <ul class="mt-3 max-h-72 overflow-y-auto space-y-2 pr-1">
-          <li v-for="o in store.orphanedAssignments" :key="o.name">
-            <BaseCard>
+          <li v-for="o in store.orphanedAssignments" :key="o.name" class="min-w-0">
+            <BaseCard class="min-w-0">
               <div class="flex items-center gap-2 flex-wrap">
                 <span class="text-[14px] font-[550] text-gray-900 dark:text-gray-100">{{ o.name }}</span>
                 <BaseBadge variant="warning">not in library</BaseBadge>
