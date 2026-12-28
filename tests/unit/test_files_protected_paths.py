@@ -507,6 +507,7 @@ _EXPECTED_READ_ONLY = (
     # ent#820 review: fixed-name credential files a share holder must not read
     ".netrc", ".git-credentials", ".docker/config.json", ".config/gh/hosts.yml",
     ".gemini/oauth_creds.json",
+    ".codex/auth.json", ".codex/.credentials.json",   # trinity-enterprise#1901
     # ent#926: on-disk conversation history is owner-tier read
     ".claude/projects/*.jsonl", ".claude/history.jsonl", ".codex/sessions/*",
     # trinity-enterprise#1845: typed prompts, and all the Gemini CLI stores

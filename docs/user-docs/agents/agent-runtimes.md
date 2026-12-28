@@ -69,9 +69,15 @@ Claude Code's usage telemetry, error reporting and update and feedback checks ar
 A Codex agent authenticates in one of two ways, and Trinity handles the file the CLI reads its credential from:
 
 - **API key** — inject `OPENAI_API_KEY` (or `CODEX_API_KEY`) as a credential. Trinity logs the CLI in with that key before the agent's first turn, so an API-key Codex agent works out of the box. If you rotate the key in `.env`, the next turn re-logs in with the new one.
-- **ChatGPT plan** — run `codex login` yourself from the agent's terminal. Trinity never overwrites a plan login with an API key.
+- **ChatGPT plan** — log in yourself from a shell in the agent ([SSH](agent-terminal.md): off by default, and only an admin can get the key). Device-code login must first be enabled in your ChatGPT security settings, or by a workspace admin in the workspace's permissions. Trinity never overwrites a plan login with an API key.
 
-Codex keeps its login and MCP configuration in `~/.tmp/codex/`. The Files tab cannot edit or delete them (nor the `.tmp` folder that holds them); use `codex login` in the terminal as above.
+  ```bash
+  CODEX_HOME=~/.tmp/codex codex login --device-auth
+  ```
+
+Codex keeps its login and MCP configuration in `~/.tmp/codex/`, and the agent's turns read them from there, so keep `CODEX_HOME` in the command. The Files tab cannot edit or delete them (nor the `.tmp` folder that holds them); use the command above.
+
+A Codex agent does not use login files in `~/.codex/`: `auth.json` (the Codex login) and `.credentials.json` (the sign-ins of MCP servers, from `codex mcp login`). Trinity's managed ignore rules keep both out of the agent's repository, and only the agent's owner or an admin can open them. `codex mcp login` takes the same `CODEX_HOME` as the login above.
 
 ### Gemini authentication
 

@@ -145,6 +145,7 @@ _GITIGNORE_PATTERNS: Tuple[str, ...] = (
     ".gemini/oauth_creds.json",
     ".gemini/installation_id",
     *personal_files._GEMINI_LOGIN_FILES,
+    *personal_files._CODEX_LOGIN_FILES,
     "credentials.json",
     "*.pem",
     "*.key",
@@ -401,6 +402,7 @@ _GITIGNORE_CREDENTIAL_PATTERNS: Tuple[str, ...] = (
     ".gemini/oauth_creds.json",
     ".gemini/installation_id",
     *personal_files._GEMINI_LOGIN_FILES,
+    *personal_files._CODEX_LOGIN_FILES,
     "credentials.json",
     "*.pem",
     "*.key",
@@ -625,7 +627,8 @@ def _build_rm_cached_ignored_command(git_dir: str) -> str:
         f'ignored=$(git ls-files -ci --exclude-standard -- . {exempt} "$@") && '
         'if [ -n "$ignored" ]; then '
         f'git ls-files -ci -z --exclude-standard -- . {exempt} "$@" | '
-        "xargs -0 git -c core.hooksPath=/dev/null rm --cached --quiet -r --; "
+        # `-f`: without it Git refuses a file staged and then changed (ent#1901).
+        "xargs -0 git -c core.hooksPath=/dev/null rm --cached -f --quiet -r --; "
         "fi && "
         # AFTER the rm, never before: a failed `git rm` aborts the `&&` chain
         # here, so nothing is reported. Silence on a failed sweep is what the
@@ -636,7 +639,9 @@ def _build_rm_cached_ignored_command(git_dir: str) -> str:
         '{ [ -z "$ignored" ] || { printf \'%s\\n\' "$ignored" | wc -l | tr -d " " | '
         f"sed 's#^#{gitignore_sweep._SWEEP_TAG_REMOVED_COUNT}#'; "
         'printf \'%s\\n\' "$ignored" | '
-        f"head -n {gitignore_sweep._SWEEP_PROBE_LINE_CAP} | "
+        f"{{ head -n {gitignore_sweep._SWEEP_PROBE_LINE_CAP}; "
+        # A login file is named whatever the cap cut.
+        f"printf '%s\\n' \"$ignored\" | {personal_files._LOGIN_FILES_FILTER}; }} | "
         f"sed 's#^#{gitignore_sweep._SWEEP_TAG_REMOVED}#'; }}; }} && "
         "{ git ls-files --others --exclude-standard | "
         f"head -n {gitignore_sweep._SWEEP_PROBE_LINE_CAP + 1} | "

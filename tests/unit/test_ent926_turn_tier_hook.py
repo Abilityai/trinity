@@ -120,6 +120,8 @@ RUN_RECORDS_AND_OPENCODE_RUNTIME = [
     "/home/developer/.claude/history.jsonl",
     "/home/developer/.codex/sessions/2026/10/16/rollout.jsonl",
     "/home/developer/.codex/history.jsonl",
+    "/home/developer/.codex/auth.json",
+    "/home/developer/.codex/.credentials.json",
     "/home/developer/.gemini/tmp/developer/tool-outputs/session-1/shell_1.txt",
     "/home/developer/.netrc", "/home/developer/.env"])
 @pytest.mark.parametrize("tool", ["Read", "NotebookRead"])
