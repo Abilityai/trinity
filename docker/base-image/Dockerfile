@@ -584,18 +584,28 @@ RUN if [ "$TRINITY_PREINSTALL_PLUGINS" = "1" ]; then \
 
 # Copy agent server code to /app (outside persistent volume)
 # This ensures code updates reach agents without volume conflicts
+#
+# #5416: root-owned and not writable by `developer`. The agent server builds
+# each turn's command line, the OpenCode turn configuration and the /health
+# guardrail fields, and every turn runs as `developer`; owned by that user, a
+# turn could rewrite this code and the change would run again after a restart.
+# Bytecode is compiled here, so nothing needs to write under /app at run time
+# (a Python that cannot write `__pycache__` skips it silently). This stops a
+# turn's own file tools and shell from changing the server; it is not a
+# boundary against root, and `developer` holds passwordless sudo.
 USER root
-RUN mkdir -p /app && chown -R developer:developer /app
-USER developer
-
-COPY --chown=developer:developer ./agent-server.py /app/agent-server.py
-COPY --chown=developer:developer ./agent_server /app/agent_server
-COPY --chown=developer:developer ./startup.sh /app/startup.sh
+COPY --chown=root:root ./agent-server.py /app/agent-server.py
+COPY --chown=root:root ./agent_server /app/agent_server
+COPY --chown=root:root ./startup.sh /app/startup.sh
 # trinity-enterprise#1350: the agent server above can run OpenCode on a managed
 # model source. The backend reads this label: a version cannot tell two builds
 # of one release apart, and a stopped agent has no agent server to ask.
 LABEL trinity.opencode-model-source="1"
-RUN chmod +x /app/startup.sh /app/agent-server.py
+RUN chown -R root:root /app && \
+    chmod -R u=rwX,go=rX /app && \
+    chmod 0755 /app/startup.sh /app/agent-server.py && \
+    python3 -m compileall -q /app/agent_server
+USER developer
 # #2971: fail the build if the pinned gemini-cli rejects any argv the runtime builds.
 RUN python3 /app/agent_server/services/gemini_cli_args.py --smoke
 # trinity-enterprise#752: fail the build unless the skill-gate hook imports and
@@ -687,6 +697,14 @@ COPY --chown=root:root ./git-credential-trinity.sh /usr/local/bin/git-credential
 COPY --chown=root:root ./gh-trinity.sh /usr/local/bin/gh
 RUN chmod 0755 /usr/local/bin/git-credential-trinity /usr/local/bin/gh && \
     git config --system --replace-all credential.helper trinity
+
+# #5416: fail the build unless /app is root-owned and not writable by
+# `developer`, its bytecode is current, and the agent server starts from it and
+# answers /health, leaving no file behind. Last, so it sees the final image; run
+# as `developer`, and removed in the same step.
+COPY --chown=root:root ./agent-server-selftest.sh /opt/trinity/agent-server-selftest.sh
+RUN runuser -u developer -- /bin/bash /opt/trinity/agent-server-selftest.sh && \
+    rm -f /opt/trinity/agent-server-selftest.sh
 
 USER developer
 

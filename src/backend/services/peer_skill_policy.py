@@ -41,12 +41,22 @@ own row. That lane fails OPEN on an unreadable read (the owner's ruling: an
 outage must never block the agent's own, scheduled or person turns, which the
 hook cannot tell from a peer's), so its spawn lookup is the strict one.
 
+**Run grants** (abilityai/trinity-enterprise#1891): a module may register,
+for one run trigger, who may load which skills on a run with that trigger
+(`register_run_grant_provider`). For such a run its answer IS the grant set,
+in place of the peer grants, at dispatch (`enforce`) and at load
+(`check_load`) alike. The trigger is read off what the platform wrote: the
+row's `triggered_by` at load, the dispatching producer's at dispatch; no
+caller-facing route can name it. Nothing registered, or a run on any other
+trigger: the peer grants, unchanged. A provider is a read like the peer-grant
+read it stands in for, so each lane's existing failure rule applies to it.
+
 HTTP-free (Invariant #1): raises `SkillGateRefused` / `PeerSkillGrantRefused`.
 """
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from database import db
 from db.agents import SYSTEM_AGENT_NAME
@@ -84,6 +94,49 @@ def has_library_skills(agent_name: str) -> bool:
         return bool(library_assigned(agent_name))
     except Exception:  # noqa: BLE001
         return True
+
+
+# ---------------------------------------------------------------------------
+# Run grants: who may load which skills on a run of a registered trigger
+# ---------------------------------------------------------------------------
+
+# `provider(caller, agent_name)` -> the skill names `caller` may load on
+# `agent_name` in a run of the trigger, or None when the provider has no say
+# about that agent (the peer grants then apply, as for any other run).
+RunGrantProvider = Callable[[str, str], Optional[Iterable[str]]]
+
+_RUN_GRANT_PROVIDERS: Dict[str, RunGrantProvider] = {}
+
+
+def register_run_grant_provider(trigger: str, provider: RunGrantProvider) -> None:
+    """Let `provider` answer who may load which skills on a run whose
+    `triggered_by` is `trigger`. One provider per trigger; registering again
+    replaces it (a module registers once per process). Register only a
+    trigger the platform alone writes: the answer replaces the peer grants,
+    so a trigger a caller could choose would let it pick its own rule."""
+    if not trigger or not callable(provider):
+        raise ValueError("a run-grant provider needs a trigger and a callable")
+    _RUN_GRANT_PROVIDERS[trigger] = provider
+
+
+def unregister_run_grant_provider(trigger: str) -> None:
+    _RUN_GRANT_PROVIDERS.pop(trigger, None)
+
+
+def granted_skills(caller: str, agent_name: str, *, triggered_by: Optional[str] = None) -> set:
+    """The library skills `caller` may run on `agent_name` in this request.
+
+    A run on a trigger with a registered provider: the provider's answer, and
+    nothing else (a peer grant on that agent is not read for it). Otherwise,
+    or when the provider has no say about `agent_name`: the peer grants.
+    Raises whatever the provider or the read raises; the lane decides what an
+    unreadable answer means."""
+    provider = _RUN_GRANT_PROVIDERS.get(triggered_by) if triggered_by else None
+    if provider is not None:
+        answer = provider(caller, agent_name)
+        if answer is not None:
+            return {n for n in answer if isinstance(n, str)}
+    return db.granted_peer_skills(caller, agent_name)
 
 
 # ---------------------------------------------------------------------------
@@ -132,9 +185,13 @@ def _spawned(caller: str, target: str, *, strict: bool = False) -> bool:
 
 async def enforce(agent_name: str, *, requester, request_text: Optional[str],
                   context_text: Optional[str] = None,
-                  execution_id: Optional[str] = None) -> None:
+                  execution_id: Optional[str] = None,
+                  triggered_by: Optional[str] = None) -> None:
     """Refuse a peer request that invokes a library-assigned skill it holds no
-    grant for. Returns None when the request may proceed to the skill gate."""
+    grant for. Returns None when the request may proceed to the skill gate.
+    `triggered_by` is the dispatching producer's label for the run, so a run
+    of a trigger with a registered provider is held to the same grants here
+    as at load (`granted_skills`)."""
     stamped = peer_of(agent_name, requester)
     key_id = getattr(requester, "mcp_key_id", None)
     if stamped is None and not key_id:
@@ -148,7 +205,7 @@ async def enforce(agent_name: str, *, requester, request_text: Optional[str],
         caller = _peer(agent_name, requesting_agent(source_agent=source, key_id=key_id))
         if caller is None or _spawned(caller, agent_name):
             return
-        granted = db.granted_peer_skills(caller, agent_name)
+        granted = granted_skills(caller, agent_name, triggered_by=triggered_by)
     except Exception as e:  # noqa: BLE001
         if caller is None:
             # Never identified as a peer's (a person's key, or the read that
@@ -211,12 +268,14 @@ def run_requester(agent_name: str, row: Optional[ExecutionRequester]) -> Optiona
 
 
 def check_load(agent_name: str, caller: str, *, names: List[str], invoked: Optional[str],
-               resolved: bool, assigned: Optional[Dict[str, Any]] = None) -> Tuple[List[str], bool]:
+               resolved: bool, assigned: Optional[Dict[str, Any]] = None,
+               triggered_by: Optional[str] = None) -> Tuple[List[str], bool]:
     """What a peer's run may not load here: ``(refused library names, could
     not tell)``. Names match case-insensitively (the hook sends what the call
     answers to); a grant matches the library name exactly. A call the hook
     could not resolve is "could not tell" only while `caller` lacks a grant for
-    some library skill here. `assigned` is the read the caller already made.
+    some library skill here. `assigned` is the read the caller already made;
+    `triggered_by` is the run row's own label (`granted_skills`).
     Raises on an unreadable read — the caller fails open on a database
     error."""
     if assigned is None:
@@ -229,7 +288,7 @@ def check_load(agent_name: str, caller: str, *, names: List[str], invoked: Optio
         return [], False
     if _spawned(caller, agent_name, strict=True):
         return [], False
-    granted = db.granted_peer_skills(caller, agent_name)
+    granted = granted_skills(caller, agent_name, triggered_by=triggered_by)
     refused = [n for n in hits if n not in granted]
     if refused:
         return refused, False
