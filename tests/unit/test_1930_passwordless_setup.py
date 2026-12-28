@@ -120,7 +120,11 @@ def _post(password=None, confirm=None, claim_code=None, email=EMAIL):
         password=password, confirm_password=confirm, email=email,
         claim_code=_code() if claim_code is None else claim_code,
     )
-    return asyncio.run(setup.set_admin_password(data, object(), BackgroundTasks()))
+    return asyncio.run(setup.set_admin_password(data, _REQUEST, BackgroundTasks()))
+
+
+_REQUEST = SimpleNamespace(scope={"path": "/api/setup/admin-password"},
+                           state=SimpleNamespace(request_id="req-setup"))
 
 
 class TestSetupWithoutPassword:
@@ -223,6 +227,82 @@ class TestSecondFactorAtSetup:
         from services import mfa_gate
         monkeypatch.setattr(mfa_gate, "gate_login", lambda user, mode: None)
         assert _post()["access_token"]
+
+
+class TestSetupSessionAudit:
+    """Review V-2: the session setup hands out writes the audit row an
+    emailed-code sign-in writes — same event, same fields — with a detail
+    saying it came from setup, and the write runs off the event loop."""
+
+    @staticmethod
+    def _capture(monkeypatch, user=None):
+        """Patch `log` on the singleton the module under test holds."""
+        import threading
+        user = user or _setup()
+        rows = []
+
+        async def _log(event_type, event_action, source, **kw):
+            rows.append({"event_type": event_type, "event_action": event_action,
+                         "source": source, "thread": threading.get_ident(), **kw})
+        monkeypatch.setattr(user.platform_audit_service, "log", _log)
+        return rows
+
+    def _email_code_row(self, monkeypatch):
+        """The row the emailed-code sign-in itself writes."""
+        from routers import auth
+        from services import mfa_gate
+        rows = self._capture(monkeypatch, auth)
+        monkeypatch.setattr(auth, "record_login_attempt", lambda *a, **k: None)
+        monkeypatch.setattr(auth, "record_otp_attempt", lambda *a, **k: None)
+        monkeypatch.setattr(mfa_gate, "gate_login", lambda user, mode: None)
+        monkeypatch.setattr(auth, "db", SimpleNamespace(
+            get_or_create_email_user=lambda em: {"username": "admin", "email": em, "role": "admin"},
+            update_last_login=lambda u: None))
+        asyncio.run(auth._complete_email_login(_REQUEST, IP, EMAIL, "email"))
+        (row,) = rows
+        return row
+
+    def test_the_setup_session_writes_the_email_sign_in_row(self, env, monkeypatch):
+        expected = self._email_code_row(monkeypatch)
+        env()
+        from services import mfa_gate
+        monkeypatch.setattr(mfa_gate, "gate_login", lambda user, mode: None)
+        rows = self._capture(monkeypatch)
+        res = _post()
+        assert res["access_token"]
+        logins = [r for r in rows if r["event_action"] == "login_success"]
+        assert len(logins) == 1
+        (row,) = logins
+        assert set(row) == set(expected)
+        for field in ("event_type", "event_action", "source", "actor_ip", "target_type",
+                      "target_id", "request_id"):
+            assert row[field] == expected[field], field
+        assert row["endpoint"] == "/api/setup/admin-password"
+        assert row["details"] == {"method": "setup", "email": EMAIL}
+
+    def test_the_audit_write_runs_off_the_event_loop(self, env, monkeypatch):
+        import threading
+        env()
+        from services import mfa_gate
+        monkeypatch.setattr(mfa_gate, "gate_login", lambda user, mode: None)
+        rows = self._capture(monkeypatch)
+        _post()
+        (row,) = [r for r in rows if r["event_action"] == "login_success"]
+        assert row["thread"] != threading.get_ident()
+
+    def test_a_challenge_writes_no_login_row(self, env, monkeypatch):
+        env()
+        from services import mfa_gate
+        monkeypatch.setattr(mfa_gate, "gate_login", lambda user, mode: {"mfa_required": True})
+        rows = self._capture(monkeypatch)
+        _post()
+        assert [r for r in rows if r["event_action"] == "login_success"] == []
+
+    def test_the_password_path_writes_no_login_row(self, env, monkeypatch):
+        env()
+        rows = self._capture(monkeypatch)
+        _post(password=PW, confirm=PW)
+        assert [r for r in rows if r["event_action"] == "login_success"] == []
 
 
 class TestEmailCodeSignInAvailable:

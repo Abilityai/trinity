@@ -89,6 +89,7 @@ from services.system_seed_service import ensure_first_run_seeded
 from services.operator_intake_service import submit_operator_intake
 from services.admin_email_allowlist import allow_list_admin_email, mark_backfill_done
 from services import setup_registration, terms_service
+from services.platform_audit_service import platform_audit_service, AuditEventType
 from utils.password_validation import validate_password_strength, PASSWORD_REQUIREMENTS_MESSAGE
 from utils.admin_identity import admin_username, admin_counts_as_set_up, is_usable_password_hash
 from routers.auth import (
@@ -684,4 +685,18 @@ async def set_admin_password(
             mode="email",
         )
         response["token_type"] = "bearer"
+        # The row an emailed-code sign-in writes (`_complete_email_login`),
+        # its `method` naming setup. `log()` writes the database
+        # synchronously, so it runs in a worker thread, off the event loop.
+        await asyncio.to_thread(asyncio.run, platform_audit_service.log(
+            event_type=AuditEventType.AUTHENTICATION,
+            event_action="login_success",
+            source="api",
+            actor_ip=_get_client_ip(request),
+            target_type="user",
+            target_id=admin_username(),
+            endpoint=request.scope["path"],
+            request_id=getattr(request.state, "request_id", None),
+            details={"method": "setup", "email": normalized_email},
+        ))
     return response
