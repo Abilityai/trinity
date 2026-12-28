@@ -11,6 +11,8 @@ ask was for, or who a Workspace client is. The rules:
      the withheld set: a column added tomorrow turns this file red until
      someone decides which side of the line it is on (learning 2026-09-23 — a
      "whole row minus the withheld fields" diff cannot catch a new leak).
+     Its `execution_id`, and the `execution_id` and `continues_execution_id` keys
+     of its `context`, are not returned at the share tier (trinity-enterprise#1863).
   2. The platform's heads-ups ABOUT a person (the ent#499 problem report, the
      ent#308 inbox collision) are not returned to a machine at all — by any
      door of the queue's routers, the agent's own readback included
@@ -26,7 +28,7 @@ ask was for, or who a Workspace client is. The rules:
      inherits the rule instead of reopening it.
 
 A person — a JWT session or the person's own user-scoped key — still reads
-every field.
+every field, those of trinity-enterprise#1863 at the owner tier.
 
 Related flow: docs/memory/feature-flows/operating-room.md
 """
@@ -282,6 +284,159 @@ class TestARealAgentKey:
                     headers={"Authorization": f"Bearer {key.api_key}"})
         assert set(row) == MACHINE_ROW_KEYS
         assert "example.com" not in json.dumps(row)
+
+
+# ===========================================================================
+# 1b. `execution_id` and `continues_execution_id` by tier (trinity-enterprise#1863)
+# ===========================================================================
+
+RUN_ID, ORIGIN_ID = "run-1863-own", "run-1863-origin"
+WRITES = ["respond", "cancel"]
+
+
+class TestExecutionIdFields:
+    """The column stays in the row (the key sets above are pinned) and reads
+    None at the share tier; the two context keys are left out, and the rest
+    of the context is untouched."""
+
+    @pytest.fixture
+    def world(self, real_db, monkeypatch):
+        from types import SimpleNamespace
+        from db_models import UserCreate
+        from routers import operator_queue as r
+        from services import ask_service, operator_resume_service
+
+        monkeypatch.setattr(r, "_websocket_manager", None)
+        # What follows an ending (its announcement, the agent's wake) is not the subject.
+        monkeypatch.setattr(ask_service, "_observers", [])
+        monkeypatch.setattr(operator_resume_service, "spawn_on_loop", lambda *a, **k: None)
+        tag = uuid.uuid4().hex[:8]
+        agent, sibling, foreign = (f"agent-1863-{n}-{tag}" for n in ("own", "sibling", "foreign"))
+        people = {}
+        for name, role in (("owner", "operator"), ("mate", "user"), ("other", "operator"), ("root", "admin")):
+            username = f"{name}-1863-{tag}"
+            real_db.create_user(UserCreate(username=username, role=role, email=f"{username}@example.com"))
+            row = real_db.get_user_by_username(username)
+            people[name] = {"id": row["id"], "username": username, "email": row["email"], "role": role}
+        for name in (agent, sibling):
+            assert real_db.register_agent_owner(name, people["owner"]["username"])
+        assert real_db.register_agent_owner(foreign, people["other"]["username"])
+        for name in ("mate", "other"):
+            assert real_db.share_agent(agent, people["owner"]["username"], people[name]["email"])
+        for caller in (sibling, foreign):
+            real_db.add_agent_permission(caller, agent, "test")
+        uid = real_db.create_operator_queue_item(agent, {
+            "id": _rid("r1863"), "type": "approval", "status": "pending", "priority": "high",
+            "title": "Approve payout", "question": "Release 500 USDC?",
+            "options": ["approve", "reject"],
+            "context": {"execution_id": RUN_ID, "continues_execution_id": ORIGIN_ID, "note": "invoice 12"},
+            "created_at": "2026-09-01T10:00:00Z",
+        }, channel="file", raised_by="agent")
+        stored = real_db.get_operator_queue_item(uid)
+        assert stored["execution_id"] == RUN_ID
+        return SimpleNamespace(db=real_db, agent=agent, sibling=sibling, foreign=foreign,
+                               people=people, uid=uid)
+
+    def _be(self, world, who, **key):
+        _as(**{**world.people[who], **key})
+
+    def _row(self, world, route):
+        if route not in WRITES:
+            return _read(_client(), route, world.uid, agent=world.agent)
+        body = {"response": "approve"} if route == "respond" else None
+        res = _client().post(f"/api/operator-queue/{world.uid}/{route}", json=body)
+        assert res.status_code == 200, res.text
+        return res.json()
+
+    @staticmethod
+    def _without(row):
+        assert "execution_id" in row and row["execution_id"] is None
+        assert row["context"] == {"note": "invoice 12"}
+
+    @staticmethod
+    def _with(row):
+        assert row["execution_id"] == RUN_ID
+        assert row["context"] == {"execution_id": RUN_ID, "continues_execution_id": ORIGIN_ID,
+                                  "note": "invoice 12"}
+
+    @pytest.mark.parametrize("route", ROUTES + WRITES)
+    @pytest.mark.parametrize("principal", PERSON_PRINCIPALS)
+    def test_a_person_the_agent_is_shared_with_gets_none_of_the_three(self, world, principal, route):
+        self._be(world, "mate", **principal)
+        self._without(self._row(world, route))
+
+    @pytest.mark.parametrize("route", ROUTES + WRITES)
+    @pytest.mark.parametrize("who", ["owner", "root"])
+    def test_the_owner_and_an_admin_get_them(self, world, who, route):
+        self._be(world, who)
+        self._with(self._row(world, route))
+
+    @pytest.mark.parametrize("route", ROUTES)
+    def test_an_agent_key_gets_them_outside_a_shared_persons_turn(self, world, route):
+        for name in (world.agent, world.sibling):
+            self._be(world, "owner", mcp_scope="agent", agent_name=name)
+            self._with(self._row(world, route))
+
+    @pytest.mark.parametrize("route", ROUTES)
+    def test_an_agent_key_in_a_shared_persons_turn_gets_none(self, world, route):
+        from db.write_params import TaskExecutionFields
+        world.db.create_task_execution(
+            agent_name=world.agent, message="m", triggered_by="chat",
+            fields=TaskExecutionFields(source_user_id=world.people["mate"]["id"]))
+        self._be(world, "owner", mcp_scope="agent", agent_name=world.agent)
+        self._without(self._row(world, route))
+
+    @pytest.mark.parametrize("route", ROUTES)
+    def test_an_agent_key_of_another_owner_gets_none(self, world, route):
+        self._be(world, "other", mcp_scope="agent", agent_name=world.foreign)
+        self._without(self._row(world, route))
+
+    def test_the_tier_is_worked_out_once_per_agent(self, world, monkeypatch):
+        from routers import operator_queue as r
+        asked = []
+        monkeypatch.setattr(r, "agent_viewer_tier", lambda user, agent: asked.append(agent) or "share",
+                            raising=False)
+        item = world.db.get_operator_queue_item(world.uid)
+        self._be(world, "mate")
+        rows = r._for_principal([dict(item) for _ in range(5)], _PRINCIPAL["user"])
+        assert len(rows) == 5 and asked == [world.agent]
+
+    def test_a_context_that_is_no_object_is_left_as_it_is(self, world):
+        from routers import operator_queue as r
+        self._be(world, "mate")
+        item = {**world.db.get_operator_queue_item(world.uid), "context": ["a", "b"]}
+        (row,) = r._for_principal([item], _PRINCIPAL["user"])
+        assert row["execution_id"] is None and row["context"] == ["a", "b"]
+
+    def test_a_context_key_alone_is_left_out_too(self, world):
+        from routers import operator_queue as r
+        self._be(world, "mate")
+        for key in ("execution_id", "continues_execution_id"):
+            item = {**world.db.get_operator_queue_item(world.uid), "execution_id": None,
+                    "context": {key: ORIGIN_ID, "note": "invoice 12"}}
+            self._without(r._for_principal([item], _PRINCIPAL["user"])[0])
+            assert item["context"] == {key: ORIGIN_ID, "note": "invoice 12"}, "the stored row is untouched"
+
+    def test_a_list_across_agents_answers_each_row_by_its_own_agent(self, world):
+        """One caller, an agent they own and one only shared with them."""
+        from routers import operator_queue as r
+        own = world.db.create_operator_queue_item(world.foreign, {
+            "id": _rid("r1863"), "type": "question", "status": "pending", "priority": "high",
+            "title": "Send it?", "question": "Send it?",
+            "context": {"execution_id": RUN_ID, "continues_execution_id": ORIGIN_ID, "note": "invoice 12"},
+            "created_at": "2026-09-01T10:00:00Z",
+        }, channel="file", raised_by="agent")
+        self._be(world, "other")
+        res = _client().get("/api/operator-queue?limit=500")
+        assert res.status_code == 200, res.text
+        listed = {i["id"]: i for i in res.json()["items"]}
+        self._with(listed[own])
+        self._without(listed[world.uid])
+        stored = [world.db.get_operator_queue_item(i) for i in (own, world.uid)]
+        for page in (stored, stored[::-1]):  # whichever agent comes first
+            rows = {i["id"]: i for i in r._for_principal(page, _PRINCIPAL["user"])}
+            self._with(rows[own])
+            self._without(rows[world.uid])
 
 
 # ===========================================================================
