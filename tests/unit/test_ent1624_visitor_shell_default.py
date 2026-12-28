@@ -252,6 +252,20 @@ def test_the_census_still_lists_the_standing_work_this_rule_covers():
         assert expected in routes
 
 
+def test_the_census_keeps_conditional_schedule_create_routes_in_owner_tier():
+    """#5225: agent create/deploy routes stay in OWNER_TIER_UNNAMED (for plain creates),
+    and are fenced as standing work when materializing declared `schedules:`."""
+    from services import route_tier_service
+
+    expected = {
+        ("POST", "/api/agents"),
+        ("POST", "/api/agents/deploy-local"),
+        ("POST", "/api/systems/deploy"),
+    }
+    assert expected <= set(route_tier_service.OWNER_TIER_UNNAMED)
+    assert expected.isdisjoint(set(_standing_work_routes()))
+
+
 @pytest.mark.parametrize("turn", ["owner_live", None, "manual"], ids=["owner-turn", "no-header", "manual"])
 def test_while_a_visitor_turn_runs_no_call_with_the_key_sets_up_standing_work(client, world, turn):
     """The ledger arm. A visitor turn with the shell can call with the agent's

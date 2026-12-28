@@ -1278,6 +1278,16 @@ async def deploy_local_agent_logic(
                 }
             )
 
+        # #5225: refuse standing-work schedule materialization before quota,
+        # container stop, or template persistence side effects.
+        from services.template_schedules import normalize_declared_schedules
+        from services.agent_service.crud import enforce_standing_work_for_declared_schedules
+
+        enforce_standing_work_for_declared_schedules(
+            current_user,
+            normalize_declared_schedules((template_data or {}).get("schedules")),
+        )
+
         # 6. Determine agent name
         base_name = body.name or template_data.get("name")
         if not base_name:
