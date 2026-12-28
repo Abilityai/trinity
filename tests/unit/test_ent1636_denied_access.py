@@ -345,6 +345,38 @@ def test_an_absolute_path_or_file_address_is_caught(home):
     assert D.value_names({"code": f"open('{home}/ledger/notes.txt')"}, LIST, home=str(home))
 
 
+TOP = ["ledger", "notes.txt", "reports/q1"]
+
+
+@pytest.mark.parametrize("value", [
+    {"text": "please read notes.txt now"}, {"text": "see ledger/notes"}, {"text": "open ./ledger today"},
+    {"text": 'args: {"path": "ledger"}'}, {"command": "cat led*/notes.txt"}, {"path": "led*"},
+    {"path": "reports/q*/plan.txt"}])
+def test_an_entry_inside_a_longer_argument_is_caught(home, value):
+    assert D.value_names(value, TOP, home=str(home))
+
+
+@pytest.mark.parametrize("value", [
+    {"path": "reports"}, {"path": "./reports"}, {"paths": ["open", "reports/"]}, {"directory": "."},
+    {"source": "reports", "destination": "r2"}, {"oldPath": "reports"}, {"root": "~"}, {"path": "/"},
+    {"command": "mv reports r2"}, {"args": {"cwd": "reports"}}, {"path": "rep*"}])
+def test_a_folder_above_one_is_not_handed_to_a_server(home, value):
+    assert D.value_names(value, TOP, home=str(home))
+
+
+def test_nor_by_its_address(home):
+    assert D.value_names({"uri": f"file://{home}/reports"}, TOP, home=str(home))
+    assert D.value_names({"path": str(home)}, TOP, home=str(home))
+
+
+@pytest.mark.parametrize("value", [
+    {"q": "reports"}, {"text": "the ledger is late"}, {"text": "mynotes.txt and notes.txt.bak"},
+    {"path": "open"}, {"path": "open/reports"}, {"destination": "reports/new.txt"}, {"command": "ls open"},
+    {"text": "the reports are due"}, {"url": "https://example.com/reports"}])
+def test_an_ordinary_argument_passes(home, value):
+    assert not D.value_names(value, TOP, home=str(home))
+
+
 # ---- the container's copy --------------------------------------------------------------
 
 def test_the_file_round_trips_and_an_older_save_does_not_replace_it(tmp_path):

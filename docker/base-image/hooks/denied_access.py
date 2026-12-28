@@ -725,33 +725,63 @@ def _tails(entry: str) -> list:
     return ["/".join(parts[i:]) for i in range(1, len(parts))]
 
 
+# An argument of an MCP call that holds a place, and one that holds a command.
+_PLACE_KEY = re.compile(r"(?:^|[_\-.]|(?<=[a-z]))(?:paths?|dirs?|directory|directories|folders?|root|roots|cwd|source|"
+                        r"sources|src|from|old|target|files?|uri|location|base|workspace)(?:$|[_\-.]|(?=[A-Z]))", re.I)
+_COMMAND_KEY = re.compile(r"(?:^|_)(?:command|cmd|script|shell|bash)(?:$|_)", re.I)
+
+
+def _plain_word_named(text: str, entry: str, home: str) -> bool:
+    """An entry at the top of the home inside longer text. A name such as
+    `notes.txt` counts wherever it stands; an ordinary word (`ledger`) only
+    where the text writes it as a place: `ledger/`, `./ledger`, in quotes."""
+    if (home + "/" + entry) in text:
+        return True
+    if not entry.isalpha():
+        return _text_has(text, entry, home)
+    name = re.escape(entry)
+    return re.search(rf"(?<![\w.\-@+/]){name}/|(?<![\w.\-@+/])\./{name}(?![\w.\-@+])"
+                     rf"|(['\"`]){name}\1", text) is not None
+
+
 def value_names(value, paths, *, home: str = HOME, own_session: str = "") -> bool:
-    """Does an MCP call's argument name a listed path? A text that is one path
-    is resolved; inside longer text an entry counts by its full path, or by its
-    own when that holds a `/`, so an ordinary word is not taken for a folder."""
+    """Does an MCP call's argument name a listed path, or a folder above one? A
+    text that is one path is resolved; inside longer text an entry counts at a
+    path boundary (`_plain_word_named` for one at the top of the home). A
+    folder above a listed path counts where the argument is a place by its name
+    or its spelling: what the server does there (a search, a move, a delete) is
+    not known. An argument that is a command is read as one."""
     if EVERYTHING in paths:
         return True
     home = home.rstrip("/")
-    places, stack, seen = roots(paths, home) + (LIST_PATH,), [value], 0
+    places, stack, seen = roots(paths, home) + (LIST_PATH,), [("", value)], 0
     while stack:
-        item = stack.pop()
+        key, item = stack.pop()
         seen += 1
         if seen > _MAX_TEXTS:
             return True
         if isinstance(item, dict):
-            stack.extend(item.keys())
-            stack.extend(item.values())
+            stack.extend(("", name) for name in item)
+            stack.extend((str(name), one) for name, one in item.items())
         elif isinstance(item, (list, tuple)):
-            stack.extend(item)
+            stack.extend((key, one) for one in item)
         elif isinstance(item, str) and item.strip():
             text = unicodedata.normalize("NFC", item.strip()[:MAX_COMMAND_LEN])
+            if _COMMAND_KEY.search(key) and (shell_names(text, paths, home=home, own_session=own_session)
+                                             or shell_takes_above(text, paths, home=home)):
+                return True
             text = _HOME_WORDS.sub(lambda _m: home, text)
             if len(text) <= 4096 and "\n" not in text and "\0" not in text:
                 path = re.sub(r"^file://(localhost)?", "", text)
                 full = os.path.join(home, path)
                 if held(places, full) or history(full, home, own_session) or second_name(places, full):
                     return True
-            if any(_text_has(text, entry, home) if "/" in entry else (home + "/" + entry) in text
+                if paths and (_PLACE_KEY.search(key) or path in (".", "..") or path.startswith(("/", "./", "../"))
+                              or path.endswith("/")) and (_above(places, home, full) or (
+                                  _GLOB_CHARS.search(path)
+                                  and any(_pattern_hits(os.path.normpath(full), place) for place in places))):
+                    return True
+            if any(_text_has(text, entry, home) if "/" in entry else _plain_word_named(text, entry, home)
                    for entry in paths):
                 return True
             if len(item) > MAX_COMMAND_LEN:

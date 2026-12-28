@@ -304,7 +304,8 @@ DENIED_REFUSALS = {
     "command": "This command uses a file or a tool that only the agent's owner may use here." + _ASK_THE_OWNER,
     "above": ("This would move, rename or delete a folder that holds files only the agent's owner may use "
               "here." + _ASK_THE_OWNER),
-    "argument": "This call names a file that only the agent's owner may use here." + _ASK_THE_OWNER,
+    "argument": ("This call names a file that only the agent's owner may use here, or a folder that holds "
+                 "one." + _ASK_THE_OWNER),
     "search": ("This search would read files that only the agent's owner may use here. Search a narrower "
                "folder." + _ASK_THE_OWNER),
     "not_checked": ("This could not be checked in time against what only the agent's owner may use here, so "

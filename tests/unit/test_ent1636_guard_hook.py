@@ -221,6 +221,16 @@ def test_a_held_turn_does_not_take_away_the_folder_above(world, turn, command):
     assert call(world, "Bash", {"command": command}, OWNER)[0] == 0
 
 
+@pytest.mark.parametrize("tool, tool_input", [
+    ("mcp__files__move_file", {"source": "books", "destination": "b2"}), ("mcp__files__search", {"path": "books"}),
+    ("mcp__run__exec", {"command": "mv books b2"}), ("mcp__chat__post", {"text": "attach plan.txt please"})])
+def test_a_server_is_not_handed_the_folder_above_or_a_name_in_a_text(world, tool, tool_input):
+    keep(world, ["books/2026", "plan.txt"], [], seq=2)
+    code, told = call(world, tool, tool_input)
+    assert code == 2 and "or a folder that holds one" in told
+    assert call(world, tool, tool_input, OWNER)[0] == 0
+
+
 def test_a_list_of_tools_only_still_closes_saved_conversations(world):
     keep(world, [], ["WebFetch"], seq=2)
     assert call(world, *HELD["history"])[0] == 2
