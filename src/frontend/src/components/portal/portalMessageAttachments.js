@@ -19,9 +19,15 @@ import { previewKind } from './portalFiles'
  * have settled, so every entry is either sent or failed. `serverName` is the
  * name the upload route stored the file under (it can differ from the picked
  * name), and it is what the server checks the turn against.
+ *
+ * #3530: entries refused in the browser before any upload started (too large,
+ * empty) are left out. Nothing was attempted and nothing was lost, so there is
+ * no outcome for the message to record; the refusal was shown once, on the
+ * composer chip. An upload that was attempted and failed is kept, with its
+ * reason, as #3265 requires.
  */
 export function sentAttachments(entries = []) {
-  return entries.map((e) => {
+  return entries.filter((e) => !e?.refused).map((e) => {
     const failed = !!e.error
     return {
       filename: e.serverName || e.name,

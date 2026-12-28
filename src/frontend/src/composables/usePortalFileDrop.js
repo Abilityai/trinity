@@ -252,6 +252,10 @@ export function usePortalFileDrop(upload, { disabled = () => false, discard = nu
         uploading: !rejection,
         error: rejection || '',
         done: false,
+        // #3530: refused here, before a single byte was sent (size, empty).
+        // The chip still says why, but this is not an upload outcome: the
+        // sent message must not carry it (see `sentAttachments`).
+        refused: !!rejection,
         // #2794: the handle, kept so the SAME bytes can reach a SECOND
         // destination without asking the person to pick the file again —
         // which is what escalating a 1:1 into a room needs (the file has
