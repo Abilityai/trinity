@@ -511,6 +511,8 @@ _EXPECTED_READ_ONLY = (
     ".claude/projects/*.jsonl", ".claude/history.jsonl", ".codex/sessions/*",
     # trinity-enterprise#1845: typed prompts, and all the Gemini CLI stores
     ".codex/history.jsonl", ".gemini/tmp/*",
+    # trinity-enterprise#1863: OpenCode's runtime folder
+    ".tmp/opencode/*",
     # ent#949: registry/upload/sync/Terraform tokens and shell history — owner
     # tier to read, still owner-writable.
     ".npmrc", ".pypirc", ".config/rclone/rclone.conf",

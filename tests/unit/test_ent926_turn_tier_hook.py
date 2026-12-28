@@ -104,7 +104,18 @@ def test_the_owners_turn_may_edit_them(hook, monkeypatch, path):
     assert code == 0 and len(asked) == 1
 
 
+# trinity-enterprise#1863: the agent's run records and OpenCode's runtime folder.
+RUN_RECORDS_AND_OPENCODE_RUNTIME = [
+    "/home/developer/.trinity/retained-results/run-1.json",
+    "/home/developer/.trinity/pending-results/run-1.json",
+    "/home/developer/.trinity/pending-pull-results/run-1.json",
+    "/home/developer/.tmp/opencode/data/x",
+    "/home/developer/.tmp/opencode/turns/run-1/x",
+]
+
+
 @pytest.mark.parametrize("path", [
+    *RUN_RECORDS_AND_OPENCODE_RUNTIME,
     "/home/developer/.claude/projects/-home-developer/9f2c.jsonl",
     "/home/developer/.claude/history.jsonl",
     "/home/developer/.codex/sessions/2026/10/16/rollout.jsonl",
@@ -117,8 +128,9 @@ def test_a_shared_persons_turn_cannot_read_transcripts_or_credentials(hook, monk
     assert code == 2
 
 
-def test_the_owners_turn_may_read_a_transcript(hook, monkeypatch):
-    code, _ = run(hook, monkeypatch, "Read", {"file_path": "/home/developer/.claude/history.jsonl"}, tier="owner")
+@pytest.mark.parametrize("path", ["/home/developer/.claude/history.jsonl", *RUN_RECORDS_AND_OPENCODE_RUNTIME])
+def test_the_owners_turn_may_read_a_transcript(hook, monkeypatch, path):
+    code, _ = run(hook, monkeypatch, "Read", {"file_path": path}, tier="owner")
     assert code == 0
 
 
