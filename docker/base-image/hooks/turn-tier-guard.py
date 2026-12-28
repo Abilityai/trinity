@@ -76,7 +76,9 @@ asked. The tools it is not registered for are held where the turn starts
 platform says the turn is the owner's own (`bound` false): a seated person's, a
 member's and a delegated turn are owner tier and are held all the same. The
 platform's answer names the list's revision (`denied_rev`); a shell or MCP call
-under another revision does not run, and an answer that names none (the list
+under another revision does not run. A command that moves, renames or deletes a
+folder above a listed path is refused too: an entry is a path and does not
+follow a move. An answer that names none (the list
 was emptied) holds nothing. The check cannot see a name a command builds while
 it runs. The log names the tool, never the entry.
 
@@ -300,6 +302,8 @@ DENIED_REFUSALS = {
     "path": "Here only the agent's owner may use this file." + _ASK_THE_OWNER,
     "tool": "Here only the agent's owner may use this tool." + _ASK_THE_OWNER,
     "command": "This command uses a file or a tool that only the agent's owner may use here." + _ASK_THE_OWNER,
+    "above": ("This would move, rename or delete a folder that holds files only the agent's owner may use "
+              "here." + _ASK_THE_OWNER),
     "argument": "This call names a file that only the agent's owner may use here." + _ASK_THE_OWNER,
     "search": ("This search would read files that only the agent's owner may use here. Search a narrower "
                "folder." + _ASK_THE_OWNER),
@@ -1011,7 +1015,7 @@ def owner_keeps(rules, held: dict, tool: str, tool_input: dict, data: dict):
         if (rules.shell_names(command, paths, cwd=cwd, home=HOME, own_session=own)
                 or rules.shell_names_tool(command, listed)):
             return "command"
-        return None
+        return "above" if rules.shell_takes_above(command, paths, cwd=cwd, home=HOME) else None
     if tool.startswith(MCP_PREFIX) or tool in MCP_RESOURCE_TOOLS:
         # The platform's own tools are held by the backend's routes.
         if is_platform_mcp_tool(tool) or tool_input.get("server") == PLATFORM_MCP_SERVER:
@@ -1057,7 +1061,8 @@ def hold_to_the_owners_list(tool: str, tool_input: dict, data: dict):
     tier = turn[0]
     bound, rev = getattr(turn, "bound", True), getattr(turn, "denied_rev", None)
     if tier == "unreachable" or getattr(turn, "reused", False):
-        deny({"path": COULD_NOT_CHECK, "search": COULD_NOT_CHECK, "command": COULD_NOT_CHECK_COMMAND}.get(
+        deny({"path": COULD_NOT_CHECK, "search": COULD_NOT_CHECK, "command": COULD_NOT_CHECK_COMMAND,
+              "above": COULD_NOT_CHECK_COMMAND}.get(
             met, COULD_NOT_CHECK_TOOL), tool=tool, tier=tier, code="tier_unreachable")
     if tier in ("owner", "share") and (not bound or rev is None):
         return turn, held["rev"]   # the owner's own, or a platform that holds no list

@@ -256,6 +256,66 @@ def test_the_check_stays_quick_on_a_long_command(home, build):
     assert time.monotonic() - started < 3
 
 
+# ---- a folder above a listed path ----------------------------------------------------
+
+def takes(home, command, paths=None, **kw):
+    return D.shell_takes_above(command, ["reports/q1/plan.txt", "a/b/c"] if paths is None else paths,
+                               home=str(home), **kw)
+
+
+@pytest.mark.parametrize("command", [
+    "mv reports r2", "mv ./reports/ r2", "mv ~/reports r2", "mv $HOME/reports r2", "sudo mv reports r2",
+    "/bin/mv reports r2", "\\mv reports r2", "mv 'reports' r2", "mv -t r2 reports", "mv open/notes.txt reports r2",
+    "mv rep* r2", "mv repor{ts,x} r2", "mv reports/q1 q2", "rm -rf reports", "rm -r open reports", "rm -rf *",
+    "rmdir reports", "rename reports r2 reports", "git mv reports r2", "git rm -r reports", "git clean -fdx",
+    "find reports -delete", "find . -name x -exec rm {} \\;", "echo reports | xargs -I{} mv {} r2",
+    "D=reports; mv $D r2", "mv $(echo reports) r2", "for d in reports; do mv $d x; done",
+    "bash -c 'mv reports r2'", "ls; mv reports r2", "cd a && mv b x", "cd a/b && mv ../b ../z",
+    "cd reports && mv $PWD ../r2", 'cd reports && mv "$(pwd)" ../r2', "cd open && cd - && mv reports r2",
+    "(cd open); mv reports r2", "rsync -a --remove-source-files reports/ r2/", "tar --remove-files -cf x.tar reports",
+    "python3 -c \"import os; os.rename('reports','r2')\"", "python3 -c \"import shutil; shutil.rmtree('reports')\"",
+    "node -e \"require('fs').renameSync('reports','r2')\"",
+])
+def test_a_folder_above_a_listed_path_is_not_moved_or_deleted(home, command):
+    (home / "a/b").mkdir(parents=True)
+    assert takes(home, command), command
+
+
+@pytest.mark.parametrize("command", [
+    "ls reports", "mv open/notes.txt reports/", "mv open/notes.txt reports", "rm open/notes.txt", "rm -rf open",
+    "rm reports/other.txt", "cd open && rm -rf reports", "cd open && rm -rf *", "cd open && find . -delete",
+    "find open -name '*.pyc' -delete", "f=open/notes.txt; rm $f", "cp open/notes.txt reports/",
+    "python3 -c \"print('reports'.replace('r', 'x'))\"", "git commit -m 'remove old notes'",
+])
+def test_beside_it_files_still_move_and_go(home, command):
+    assert not takes(home, command), command
+
+
+def test_the_folder_it_runs_in_is_one_too(home):
+    inside = str(home / "reports")
+    assert takes(home, "mv . ../r2", cwd=inside) and takes(home, 'mv "$(pwd)" ../r2', cwd=inside)
+    assert takes(home, "mv ../reports ../r2", cwd=inside) and not takes(home, "mv other.txt x.txt", cwd=inside)
+
+
+def test_with_no_listed_path_every_folder_moves(home):
+    assert not takes(home, "mv reports r2", paths=[]) and takes(home, "mv open x", paths=[D.EVERYTHING])
+
+
+def test_a_link_above_a_listed_path_counts_by_both_names(home):
+    (home / "way").symlink_to(home / "reports")
+    assert takes(home, "rm way", paths=["way/q1"]) and takes(home, "mv reports r2", paths=["way/q1"])
+
+
+@pytest.mark.parametrize("build", [
+    lambda n: "mv " + "reports/ " * n, lambda n: "cd a && " * n, lambda n: "rm {a,b}" * n, lambda n: "'rm " * n,
+    lambda n: "mv $x " * n, lambda n: "rm a* " * n, lambda n: "find . -delete;" * n])
+def test_that_check_stays_quick_too(home, build):
+    size = D.MAX_COMMAND_LEN // max(1, len(build(1000)) // 1000 + 1)
+    started = time.monotonic()
+    takes(home, build(size), paths=[f"ledger{i}/deep/x" for i in range(20)])
+    assert time.monotonic() - started < 5
+
+
 # ---- an MCP argument -----------------------------------------------------------------
 
 @pytest.mark.parametrize("value, on", [

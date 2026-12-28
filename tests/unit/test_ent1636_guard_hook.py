@@ -211,6 +211,16 @@ def test_a_command_that_writes_an_import_of_a_kept_file_is_refused(world):
     assert call(world, "Bash", {"command": command}, OWNER)[0] == 0
 
 
+@pytest.mark.parametrize("command", ["mv books b2", "rm -rf books", "cd books && mv ../books ../b2"])
+@pytest.mark.parametrize("turn", TURNS)
+def test_a_held_turn_does_not_take_away_the_folder_above(world, turn, command):
+    keep(world, ["books/2026"], [], seq=2)
+    (world.home / "books/2026").mkdir(parents=True)
+    code, told = call(world, "Bash", {"command": command}, TURNS[turn])
+    assert code == 2 and "move, rename or delete a folder" in told and "books" not in told
+    assert call(world, "Bash", {"command": command}, OWNER)[0] == 0
+
+
 def test_a_list_of_tools_only_still_closes_saved_conversations(world):
     keep(world, [], ["WebFetch"], seq=2)
     assert call(world, *HELD["history"])[0] == 2

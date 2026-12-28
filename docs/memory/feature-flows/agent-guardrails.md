@@ -341,7 +341,7 @@ A guardrails key with its own writer and its own copy in the container, as the a
 | Boot | `hooks/write-runtime-config.py::seed_denied_access` | Writes `/opt/trinity/denied-access.json` when it is absent and a list is configured. |
 | Say so | `turn_tier_service.turn_tier_answer` | `bound`, and `denied_rev` while there is a list. |
 | Start | `agent_server/services/turn_scope.py::turn_start` | Deny rules for a held turn on Claude Code; a refusal on the other runtimes, on another revision, or with the hooks skipped. |
-| Hold | `hooks/turn-tier-guard.py::hold_to_the_owners_list` | Refuses the call (`denied_access`, `denied_access_out_of_date`), a read of the list itself included. Tools the hook is not registered for are held by the start alone. |
+| Hold | `hooks/turn-tier-guard.py::hold_to_the_owners_list` | Refuses the call (`denied_access`, `denied_access_out_of_date`), a read of the list itself included, and a command that moves, renames or deletes a folder above an entry. Tools the hook is not registered for are held by the start alone. |
 | Files, shares, git, playbooks, schedules | `agent_service/files.py`, `agent_server/routers/files.py`, `agent_shared_files_service.py`, `routers/git.py`, `routers/agents.py` (sync health), `script_playbook_service.py`, `routers/schedules.py` | The side doors of §5h. |
 | Owner routes, run reads, Brain Orb | `turn_tier_service.may_not_act_as_owner` / `reads_as_person` / `paths_kept_from_caller`, called by the fences in `dependencies.py` and `routers/agent_brain_orb.py` | What the agent's key and people below the owner are refused on the platform while the owner keeps a list. |
 | Show the person | `client_portal/agent_page.py::owner_keeps` → `PortalAgentReach.vue` | One sentence, never the entries. |

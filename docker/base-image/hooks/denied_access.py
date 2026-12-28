@@ -20,8 +20,10 @@ is the home itself. No save stores "": it stands for a list that cannot be
 read, and holds everything.
 
 The shell check reads names, it does not run the command: a name built while
-the command runs, a script that opens the file, and a recursive command
-started above a listed folder pass. That limit is stated to the owner.
+the command runs, a script that opens the file, and a recursive read started
+above a listed folder pass. That limit is stated to the owner. A folder above a
+listed path is not moved, renamed or deleted: an entry is a path, so it would
+name nothing afterwards.
 """
 import base64
 import fnmatch
@@ -542,6 +544,170 @@ def shell_names(command, paths, *, cwd=None, home: str = HOME, own_session: str 
                     and not os.path.lexists(os.path.join(base, piece))):
                 return True
     return False
+
+
+_CD = ("cd", "pushd", "-C")
+_MAX_STARTS = 8
+_BRACES = re.compile(r"\{([^{}]*,[^{}]*)\}")
+_MAX_BRACES = 256
+
+
+def _braces(text: str) -> list:
+    """`a/{b,c}d` -> `a/bd`, `a/cd`, as the shell writes it out. Text with
+    quotes left in it is data, not a list of names."""
+    if "{" not in text or "," not in text or "'" in text or '"' in text or len(text) > 4096:
+        return [text]
+    done, todo = [], [text]
+    while todo:
+        one = todo.pop()
+        found = _BRACES.search(one)
+        if found is None:
+            done.append(one)
+            continue
+        todo.extend(one[:found.start()] + part + one[found.end():] for part in found.group(1).split(","))
+        if len(done) + len(todo) > _MAX_BRACES:
+            return [text]
+    return done
+
+
+def _work_folders(command: str, words: list, base: str, home: str) -> tuple:
+    """(every folder the command may run in, those its names are read from):
+    its own, and each folder it changes to by name. The second leaves its own
+    folder out when the command starts with a plain `cd` and never goes back,
+    and has the home in it when it changes to a folder it does not write out."""
+    found, first, unsure = [base], None, False
+    for at, word in enumerate(words):
+        if word == "popd":
+            unsure = True
+        if word not in _CD:
+            continue
+        name = words[at + 1] if at + 1 < len(words) else None
+        if not name or name == "-" or "$" in name:
+            unsure = True
+            continue
+        for one in _braces(name):
+            for start in tuple(found):
+                full = os.path.normpath(os.path.join(start, one))
+                for hit in ([full] if not _GLOB_CHARS.search(one)
+                            else itertools.islice(glob.iglob(full), _MAX_STARTS)):
+                    if hit not in found and len(found) < _MAX_STARTS and os.path.isdir(hit):
+                        found.append(hit)
+                        if at == 0 and word == "cd" and hit == full:
+                            first = hit
+    if unsure:
+        found.append(home)
+    elif first and not re.search(r"[()`|]|(?<!&)&(?!&)", command):
+        return tuple(dict.fromkeys(found + [home])), tuple(one for one in found if one != base)
+    return tuple(dict.fromkeys(found + [home])), tuple(dict.fromkeys(found))
+
+
+# --- a folder above a listed path ---------------------------------------------
+
+_MOVES = frozenset(("mv", "rename", "prename"))
+_REMOVES = frozenset(("rm", "rmdir", "unlink", "trash", "trash-put", "shred"))
+_PLAIN_MV = re.compile(r"-[finuvbZ]+|--(?:force|interactive|no-clobber|update|verbose|backup)(?:=.*)?|--")
+_TAKES_AWAY = re.compile(r"--(?:remove-source-files|remove-files|delete[a-z-]*)")
+# The same thing said in a program's own words.
+_CODE_TAKES = re.compile(
+    r"\b(?:rename|renames|renameSync|rmtree|remove_tree|rmSync|rmdirSync|removedirs|rmdir|rm_rf|rm_r|moveSync)\b"
+    r"|\bshutil\.move\b|\bFileUtils\.mv\b|\bos\.replace\b|\)\s*\.replace\s*\(|\.rm\s*\(")
+_QUOTED = re.compile(r"""(['"])([^'"\n]{1,4096})\1""")
+
+
+def _above(places, home: str, full: str, *, whole_home: bool = True) -> bool:
+    """Is the absolute `full` (a shell pattern counts for what it can expand
+    to) a folder that holds one of `places`?"""
+    full = os.path.normpath(full)
+    if not whole_home and any(covers(full, one) for one in (home, os.path.realpath(home))):
+        return False
+    if held(places, full, above=True):
+        return True
+    if not _GLOB_CHARS.search(full):
+        return False
+    parents = {place.rsplit("/", n)[0] for place in places for n in range(1, place.count("/"))}
+    return any(one.count("/") == full.count("/") and _pattern_hits(full, one) for one in parents)
+
+
+def _taken(words: list):
+    """What one simple command moves, renames or deletes: its operands, None
+    when it does no such thing, and `[]` when they are not written out."""
+    names = [posixpath.basename(word) for word in words]
+    if "find" in names:
+        at = names.index("find")
+        if "-delete" in words or any(name in _MOVES | _REMOVES for name in names[at + 1:]):
+            roots_given = list(itertools.takewhile(lambda word: word[:1] not in ("-", "(", "!"), words[at + 1:]))
+            return roots_given or ["."]
+        return None
+    at = next((i for i, name in enumerate(names) if name in _MOVES | _REMOVES), None)
+    if at is None:
+        if "git" in names and "clean" in names:
+            given = [word for word in words[names.index("clean") + 1:] if word[:1] != "-"]
+            return given or ["."]
+        if {"rsync", "tar"} & set(names) and any(_TAKES_AWAY.fullmatch(word) for word in words):
+            return [word for word in words[1:] if word[:1] != "-"]
+        return None
+    options = [word for word in words[at + 1:] if word[:1] == "-"]
+    given = [word for word in words[at + 1:] if word[:1] != "-"]
+    if any(re.search(r"[$`]|\{\}", word) for word in given) or "xargs" in names[:at]:
+        return []
+    if names[at] == "mv" and len(given) > 1 and all(_PLAIN_MV.fullmatch(word) for word in options):
+        given.pop()     # where the rest goes
+    return given
+
+
+def shell_takes_above(command, paths, *, cwd=None, home: str = HOME, _depth: int = 0) -> bool:
+    """Does this shell command move, rename or delete a folder that holds a
+    listed path? Where it does not write out which folder, any such folder the
+    command names counts."""
+    if not paths or not isinstance(command, str):
+        return False
+    if EVERYTHING in paths or len(command) > MAX_COMMAND_LEN:
+        return True
+    home = home.rstrip("/")
+    base = cwd if isinstance(cwd, str) and os.path.isabs(cwd) else home
+    command = unicodedata.normalize("NFC", command)
+    words = [None if word is None else _HOME_WORDS.sub(lambda _m: home, word) for word in _words(command)]
+    places = roots(paths, home)
+    _all, starts = _work_folders(command, words, base, home)
+    ends = {tail for entry in paths for n in range(1, entry.count("/") + 1)
+            for tail in _tails(entry.rsplit("/", n)[0])}
+
+    def names_one(text: str, whole_home: bool = True) -> bool:
+        for name in _braces(text):
+            if not name or "\0" in name or len(name) > 4096:
+                continue
+            for start in starts:
+                full = os.path.join(start, _PWD_WORDS.sub(lambda _m: start, name))
+                if _above(places, home, full, whole_home=whole_home):
+                    return True
+            if posixpath.normpath(name) in ends and not os.path.lexists(os.path.join(base, name)):
+                return True
+        return False
+
+    simple, unclear = [], False
+    for word in words + [None]:
+        if word is not None:
+            simple.append(word)
+            continue
+        taken = _taken(simple) if simple else None
+        simple = []
+        if taken is None:
+            continue
+        if any(names_one(name) for name in taken):
+            return True
+        unclear = unclear or not taken
+    if unclear:
+        pieces = dict.fromkeys(piece for word in words if word for piece in (word, *_SPLIT.split(word)) if piece)
+        if len(pieces) > _MAX_PIECES or any(names_one(piece, whole_home=False) for piece in pieces):
+            return True
+        if "pwd" in command.lower() and any(_above(places, home, one, whole_home=False) for one in starts):
+            return True
+    if _CODE_TAKES.search(command) and any(
+            names_one(found.group(2).rstrip("\\")) for found in _QUOTED.finditer(command)):
+        return True
+    return _depth < 3 and any(
+        shell_takes_above(word, paths, cwd=base, home=home, _depth=_depth + 1)
+        for word in dict.fromkeys(words) if word and re.search(r"\s", word) and word != command)
 
 
 def _is_linked(path: str) -> bool:
