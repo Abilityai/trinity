@@ -1,7 +1,7 @@
 /**
  * trinity-enterprise#978 — a read narrowed by a running turn says so.
  *
- * While a shared person's or a visitor's turn runs on an agent, the backend
+ * While a turn that is not the owner's own runs on an agent, the backend
  * narrows every read made with the agent's key, and marks the response with
  * `X-Trinity-Read-Narrowed: <code>`. The tools that read executions show it as
  * `narrowed: {code, message}`, so an empty list or a "not found" is not read
@@ -20,7 +20,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { ApiError, TrinityClient } from "./client.js";
 import { withAudit, type ToolCallContext } from "./audit.js";
 import { currentReadNarrowing } from "./turn-context.js";
-import { READ_NARROWED_MESSAGES, narrowedField } from "./read-narrowing.js";
+import { NARROWED_DESCRIPTION, READ_NARROWED_MESSAGES, narrowedField } from "./read-narrowing.js";
 import { createExecutionTools } from "./tools/executions.js";
 import { createScheduleTools } from "./tools/schedules.js";
 import { createProjectTools } from "./tools/projects.js";
@@ -166,6 +166,14 @@ describe("ent#978 a narrowed read is shown as narrowed", () => {
       const { out } = await call(executions().getExecutionResult, { agent_name: "atlas", execution_id: "e1" });
       assert.equal("restricted_turn" in out, false, String(raw));
     }
+  });
+
+  it("the words cover every turn that narrows, and say what a scheduled run shows", () => {
+    assert.match(READ_NARROWED_MESSAGES.running_turn, /a turn for another person or a visitor is running/);
+    for (const code of ["turn_person", "running_turn"]) {
+      assert.match(READ_NARROWED_MESSAGES[code], /a scheduled run, where it is listed, shows its status and times only and does not open by id/);
+    }
+    for (const text of [...Object.values(READ_NARROWED_MESSAGES), NARROWED_DESCRIPTION]) assert.doesNotMatch(text, /shared person/);
   });
 
   // ---- the recorder -------------------------------------------------------------------

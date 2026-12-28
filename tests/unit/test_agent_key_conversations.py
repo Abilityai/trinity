@@ -458,12 +458,12 @@ def test_a_recovered_reply_of_such_a_turn_stays_out_of_the_owners_chat(w, monkey
 
 
 @NAMED
-@pytest.mark.parametrize("whose, narrowed", (("member", False), ("shared", True)))
-def test_what_the_key_reads_of_runs_does_not_change(w, monkeypatch, whose, narrowed, named):  # noqa: F811
-    """Reads of runs keep their own rule for which turns narrow them."""
+@pytest.mark.parametrize("whose", ("member", "shared"))
+def test_what_the_key_reads_of_runs_is_the_persons(w, monkeypatch, whose, named):  # noqa: F811
+    """Nobody's conversations, and the runs of the person the turn is for."""
     _eid, key = _caller(w, whose, named, monkeypatch)
     assert dependencies.conversation_user_id(key) == dependencies.NO_ROWS_USER_ID
-    assert (dependencies.acting_turn_user_id(key) is not None) is narrowed
+    assert dependencies.acting_turn_user_id(key) not in (None, dependencies.NO_ROWS_USER_ID, key.id)
 
 
 def test_a_task_hands_on_no_conversation(rooms):

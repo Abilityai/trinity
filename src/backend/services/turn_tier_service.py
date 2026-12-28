@@ -9,7 +9,7 @@ command run; the Gemini/Codex runtimes ask it before they start at all.
 The answer comes from the execution row (who started the turn), never from the
 agent: the hook identifies the turn by `TRINITY_EXECUTION_ID` in the claude
 process's launch environment, which the agent cannot change once it is running.
-The agent key's own reads start from the ledger instead (`running_share_people`,
+The agent key's own reads start from the ledger instead (`running_reads_people`,
 trinity-enterprise#875), so a header it omits or forges can only narrow them.
 One read is decided from the header, by id only: the acting turn's own row and
 the runs it started (`dependencies.acting_turn_reach`, #4173).
@@ -497,14 +497,15 @@ def held_to_person(tier: str, kind: Optional[str]) -> bool:
     return tier == SHARE or (tier == OWNER and kind == SEAT)
 
 
-def reads_as_person(db, agent_name: str, tier: str, kind: Optional[str]) -> bool:
-    """`held_to_person`, and while the owner keeps files or tools for themselves
-    every turn held to that (trinity-enterprise#1636): a run's log holds what
-    that run read, so a member's or a delegated turn would read in the owner's
-    logs what the list keeps from it. For the key's reads of runs; waking a
-    caller and an admin's role still read `held_to_person`. As strict: a tier
-    that is neither the owner's nor a share never passes, for this grants too."""
-    return held_to_person(tier, kind) or (tier == OWNER and held_to_a_list(db, agent_name, tier, kind))
+def reads_as_person(tier: str, kind: Optional[str]) -> bool:
+    """Does the agent's key read runs as this turn's person? Every share turn,
+    and every turn at the owner's tier that is a person's by rule: a member's, a
+    delegated one, a seated person's. Never the owner's own, which reads all.
+
+    For the key's reads of runs; waking a caller and an admin's role still read
+    `held_to_person`. As strict: a tier that is neither the owner's nor a share
+    never passes, for this grants too (`dependencies.acting_turn_reach`)."""
+    return tier == SHARE or (tier == OWNER and kind is not None)
 
 
 def _provider_rates_owner(db, user_id: int, agent_name: str) -> bool:
@@ -1357,7 +1358,7 @@ RUNS_AS_MESSAGES = {
 # trinity-enterprise#978). Codes only; the wording lives with the MCP tools
 # that show it (`src/mcp-server/src/read-narrowing.ts`, parity-tested).
 READ_NARROWED_TURN_PERSON = "turn_person"      # the key's own turn is a person's or a visitor's
-READ_NARROWED_RUNNING_TURN = "running_turn"    # a share-tier turn running on the agent narrows this one
+READ_NARROWED_RUNNING_TURN = "running_turn"    # a person's or a visitor's turn running on the agent narrows this one
 READ_NARROWED_UNVERIFIED = "unverified"        # the turn or the running turns could not be checked
 READ_NARROWED_CODES = (READ_NARROWED_TURN_PERSON, READ_NARROWED_RUNNING_TURN, READ_NARROWED_UNVERIFIED)
 
@@ -1822,11 +1823,31 @@ def _rated_rows(db, agent_name: str, rows):
 
 def running_share_people(db, agent_name: str) -> set:
     """The people (user ids; None for a turn with no person) of every RUNNING
-    turn on `agent_name` whose reads are a person's (`reads_as_person`: every
-    share-tier turn, a seated person's, and while the owner keeps a list of
-    files or tools every turn held to it). Read from the ledger, never from a
-    request, so no header the agent sends can change it."""
-    return running_people(db, agent_name, lambda actor: reads_as_person(db, agent_name, actor[0], actor[1]))
+    turn on `agent_name` that is held to a person beyond its reads: every
+    share-tier turn, a seated person's (`held_to_person`), and while the owner
+    keeps a list of files or tools every turn held to it. Whose runs the key
+    reads is the wider `running_reads_people`. Read from the ledger, never from
+    a request, so no header the agent sends can change it."""
+    return running_people(db, agent_name, lambda actor: (
+        held_to_person(actor[0], actor[1])
+        or (actor[0] == OWNER and held_to_a_list(db, agent_name, actor[0], actor[1]))))
+
+
+def running_reads_people(db, agent_name: str) -> set:
+    """The people of every RUNNING turn on `agent_name` whose reads of runs are
+    a person's (`reads_as_person`), from the ledger like `running_share_people`."""
+    return running_people(db, agent_name, lambda actor: reads_as_person(actor[0], actor[1]))
+
+
+def only_their_own_conversation_runs(db, agent_name: str) -> bool:
+    """Is every RUNNING turn on `agent_name` whose reads are a person's
+    (`reads_as_person`) that person's own conversation with the agent
+    (`persons_conversation_turn`, of the turn it is rated as)? From the ledger,
+    like `running_reads_people`: a room's turn is rated for the person who
+    wrote, and every participant reads its reply. False with none running."""
+    rows = [row for row, actor in _rated_rows(db, agent_name, db.get_running_turn_attribution(agent_name))
+            if reads_as_person(actor[0], actor[1])]
+    return bool(rows) and all(persons_conversation_turn(rated_turn(db, agent_name, row)) for row in rows)
 
 
 def running_people(db, agent_name: str, held) -> set:
@@ -1835,6 +1856,15 @@ def running_people(db, agent_name: str, held) -> set:
     return {turn_person(db, agent_name, row)
             for row, actor in _rated_rows(db, agent_name, db.get_running_turn_attribution(agent_name))
             if held(actor)}
+
+
+def is_members_agent(db, agent_name: str, user_id: int) -> bool:
+    """Is `agent_name` the agent created for this person, so that their turns
+    there are a member's? Rated as a turn they start; never raises."""
+    try:
+        return _person_tier(db, user_id, agent_name)[:2] == (OWNER, MEMBER)
+    except Exception:  # noqa: BLE001 - an unreadable answer shows nothing more
+        return False
 
 
 def is_not_the_owners_own(actor: Tuple[str, Optional[str], Optional[int]]) -> bool:
@@ -1983,7 +2013,7 @@ def running_turn_restricts(db, agent_name: str, *, asks_the_list: bool = False) 
 
     Read from the ledger, never from a request: an agent key that omits the
     turn header (a shell `curl`) or names an owner turn still meets the turns
-    actually running, the way its reads do (`running_share_people`, ent#875).
+    actually running, the way its reads do (`running_reads_people`, ent#875).
     An unreadable ledger restricts — the fence fails closed."""
     return _running_turn_restricts(db, agent_name,
                                    restricts_owner_tier if asks_the_list else may_not_act_as_owner)

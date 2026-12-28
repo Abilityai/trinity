@@ -1,8 +1,9 @@
 """A turn held to the owner's list reads runs as its person (trinity-enterprise#1636).
 
-The agent's key read every run's log in a member's and a delegated turn. A log
-holds what the owner's turn read, so while the owner keeps files or tools the
-key reads that person's runs only, as it does in a shared or a seated turn.
+A log holds what the owner's turn read, so in a member's and a delegated turn
+the key reads that person's runs only, as it does in a shared or a seated turn,
+whether or not the owner keeps files or tools (test_agent_key_run_reads.py has
+the rule without a list).
 Real rows, real keys and the real routes on a real database.
 Related flow: docs/memory/feature-flows/agent-guardrails.md
 """
@@ -20,11 +21,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from db_harness import db_backend  # noqa: E402,F401
 from test_ent1636_turn_answer import TURNS, _keep, _turn, world  # noqa: E402,F401
 
-import dependencies as dep  # noqa: E402
 from database import db  # noqa: E402
 from db.write_params import ExecutionResult, TaskExecutionFields  # noqa: E402
 from routers import executions, schedules  # noqa: E402
-from services import turn_tier_service as T  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -69,7 +68,7 @@ def _reads(r, turn, run):
 @pytest.mark.parametrize("name", HELD_AT_OWNER_TIER)
 def test_the_owners_runs_are_closed_to_a_held_turn(world, runs, name):  # noqa: F811
     turn = _start(world, name)
-    assert _reads(runs, turn, runs.done["owner"]) == (200, True)     # no list: as before
+    assert _reads(runs, turn, runs.done["owner"]) == (404, False)    # no list: the same
     _keep(world)
     assert _reads(runs, turn, runs.done["owner"]) == (404, False)
     assert _reads(runs, None, runs.done["owner"]) == (404, False)    # and with the turn left out
@@ -111,16 +110,6 @@ def test_the_owners_own_turn_reads_everything(world, runs, name):  # noqa: F811
         assert _reads(runs, turn, runs.done[who]) == (200, True)
 
 
-@pytest.mark.parametrize("tier, kind, held", [
-    (T.OWNER, None, False), (T.OWNER, T.MEMBER, True), (T.OWNER, T.DELEGATED, True), (T.OWNER, T.SEAT, True),
-    (T.SHARE, T.PERSON, True), (T.SHARE, T.VISITOR, True), (T.UNKNOWN, None, False)])
-def test_whose_reads_are_a_persons(world, tier, kind, held):  # noqa: F811
-    """A rating nobody could make opens nothing by id: the answer also grants."""
-    assert T.reads_as_person(db, world.agent, tier, kind) is T.held_to_person(tier, kind)
-    _keep(world)
-    assert T.reads_as_person(db, world.agent, tier, kind) is held
-
-
 def test_the_owners_runs_beside_a_held_turn_read_as_its_person(world, runs):  # noqa: F811
     """The price of not trusting the header, as for a shared person's turn."""
     _keep(world)
@@ -150,28 +139,3 @@ def test_a_wake_of_a_held_turn_reads_what_that_turn_started(world, runs):  # noq
     wake = _turn(world, "caller_wake", continues_execution_id=root)
     db.update_execution_status(wake, "running")
     assert runs.get(f"/api/agents/{world.hub}/executions/{started}/log", wake).status_code == 200
-
-
-@pytest.mark.parametrize("name", HELD_AT_OWNER_TIER)
-def test_without_a_list_such_a_turn_has_no_reach_of_its_own(world, runs, name):  # noqa: F811
-    """`acting_turn_reach` answers None before it asks whose conversation the
-    turn is, so a member's earlier run is read as before: whole, by the agent's
-    own access, the same answer the owner's turn gets."""
-    db.add_agent_permission(world.agent, world.hub, world.email["owner"])
-    earlier = db.create_task_execution(
-        agent_name=world.hub, message="x", triggered_by="agent", fields=TaskExecutionFields(
-            source_user_id=world.ids["member"], source_agent_name=world.agent)).id
-    db.update_execution_status(earlier, "success", ExecutionResult(response="done"))
-    path = f"/api/agents/{world.hub}/executions/{earlier}"
-    owners = _start(world, "owner")
-    before = runs.get(path, owners)
-    db.update_execution_status(owners, "success")
-    turn = _start(world, name)
-    key = SimpleNamespace(id=world.ids["owner"], username=world.email["owner"], role="creator", mcp_scope="agent",
-                          agent_name=world.agent, _acting_execution_id=turn)
-    for scope in (None, world.ids["member"]):
-        assert dep.acting_turn_reach(key, scope) is None
-    now = runs.get(path, turn)
-    assert before.status_code == now.status_code == 200 and now.json() == before.json()
-    _keep(world)
-    assert dep.acting_turn_reach(key, world.ids["member"]) is not None    # the list is what opens it

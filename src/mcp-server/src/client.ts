@@ -1825,6 +1825,11 @@ export class TrinityClient {
    * Failing fast is correct rather than merely safe: no receipt degrades to the
    * pre-#914 behaviour, while a hung recovery degrades to worse-than-#914 (the
    * same opaque error, arriving later).
+   *
+   * `include_started_by_turn` adds the runs this turn started to a list the
+   * backend narrows to the turn's person, who may not be able to open the
+   * called agent. It adds only runs that already open by id, and changes no
+   * other caller's list; an older backend ignores it.
    */
   private async getRecentExecutionsForRecovery(
     agentName: string,
@@ -1838,7 +1843,7 @@ export class TrinityClient {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await turnFetch(
-        `${this.baseUrl}/api/agents/${encodeURIComponent(agentName)}/executions?limit=${limit}`,
+        `${this.baseUrl}/api/agents/${encodeURIComponent(agentName)}/executions?limit=${limit}&include_started_by_turn=true`,
         {
           method: "GET",
           headers: { Authorization: `Bearer ${this.token}` },

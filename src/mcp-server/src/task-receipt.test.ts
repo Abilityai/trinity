@@ -119,6 +119,8 @@ describe("#2661 task(): the client's own abort recovers an execution_id", () => 
     assert.equal((out as { status?: string }).status, "queued_timeout");
     assert.equal((out as { execution_id?: string }).execution_id, "ex-live");
     assert.equal(calls.filter((c) => c.url.includes("/executions")).length, 1);
+    // The list may be narrowed to a person who cannot open the called agent.
+    assert.ok(calls.some((c) => c.url.endsWith("/executions?limit=50&include_started_by_turn=true")));
   });
 
   it("abort with NO provable match throws the guidance error rather than guessing", async () => {

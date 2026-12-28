@@ -351,11 +351,12 @@ class TestDispatchCarriesThePerson:
 class TestLedgerRatesDelegatedRows:
     def test_ledger_rates_delegated_row_owner(self):
         """The callee's own concurrent key calls meet the ledger: a delegated OWNER
-        turn fences nothing and narrows nothing."""
+        turn fences nothing; reads of runs are its person's."""
         db = _Db()
         db.running.append(_row(CALLEE, caller=CALLER, rid="e-del"))
         assert tts.running_turn_restricts(db, CALLEE) is False
         assert tts.running_share_people(db, CALLEE) == set()
+        assert tts.running_reads_people(db, CALLEE) == {MATE}
 
     def test_a_ledger_row_without_the_caller_column_rates_as_before(self):
         """An older reader (or mock) that omits `source_agent_name`: rule A is silent."""
@@ -391,3 +392,4 @@ class TestLedgerRatesDelegatedRows:
         db.running.append(_row(CALLER, caller=None, trigger="user", rid="e-m"))
         assert tts.running_turn_restricts(db, CALLER) is False
         assert tts.running_share_people(db, CALLER) == set()
+        assert tts.running_reads_people(db, CALLER) == {MATE}

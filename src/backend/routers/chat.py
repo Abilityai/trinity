@@ -27,9 +27,11 @@ from dependencies import (
     is_fleet_admin,
     resolve_source_agent,
     ops_write_route,
+    acting_person_view,
     acting_turn_reach,
     own_dispatch_reach,
     row_is_acting_turns,
+    row_is_persons_workspace_turn,
     row_is_own_agents_dispatch,
     row_is_viewers,
     viewer_row_scope,
@@ -1452,11 +1454,13 @@ async def stream_execution_log(
         # trinity-enterprise#1844: and a run the key's own agent dispatched
         # here with this key. Also decided before the row.
         own = own_dispatch_reach(current_user, name, scope)
+        view = acting_person_view(current_user, name, scope)
         _row = db.get_execution(execution_id)
         if (
             not _row
             or getattr(_row, "agent_name", None) != name
             or not (row_is_viewers(scope, getattr(_row, "source_user_id", None))
+                    or row_is_persons_workspace_turn(view, _row)
                     or row_is_acting_turns(reach, _row, live=True)
                     or row_is_own_agents_dispatch(own, _row, live=True))
         ):

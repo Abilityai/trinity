@@ -1,10 +1,10 @@
 /**
  * What a narrowed read says to the agent that made it (trinity-enterprise#978).
  *
- * While a shared person's or a visitor's turn runs on an agent, the backend
- * narrows every read of executions made with the agent's key to that person,
- * because it cannot tell which process sent a request. That is by design, but
- * it was silent: the owner's own concurrent run read an empty list, or "not
+ * While a turn that is not the owner's own runs on an agent (a shared
+ * person's, a member's, a delegated one, a visitor's), the backend narrows
+ * every read of executions made with the agent's key to that person, because it
+ * cannot tell which process sent a request. That is by design, but it was silent: the owner's own concurrent run read an empty list, or "not
  * found" for a finished run, and concluded that nothing ran.
  *
  * The backend marks such a response with `X-Trinity-Read-Narrowed: <code>`;
@@ -27,12 +27,14 @@ import { currentReadNarrowing } from "./turn-context.js";
 export const READ_NARROWED_MESSAGES: Record<string, string> = {
   turn_person:
     "This answer is narrowed to the person this turn is for: it shows at most the runs that " +
-    "person started. Other runs are left out, and read as not found by id. This turn's own run " +
-    "and the runs it started stay readable by id.",
+    "person started; a scheduled run, where it is listed, shows its status and times only " +
+    "and does not open by id. Other runs are left out, and read as not found by id. This turn's own run and the runs it started " +
+    "stay readable by id.",
   running_turn:
-    "This answer is narrowed because a turn for a shared person or a visitor is running on this " +
-    "agent: it shows at most that person's runs (none for a visitor). Other runs are left out, " +
-    "and read as not found by id. The full view returns when that turn ends.",
+    "This answer is narrowed because a turn for another person or a visitor is running on this " +
+    "agent: it shows at most that person's runs (none for a visitor); a scheduled run, where it " +
+    "is listed, shows its status and times only and does not open by id. Other runs are left " +
+    "out, and read as not found by id. The full view returns when that turn ends.",
   unverified:
     "This answer is narrowed because Trinity could not verify which turn this request belongs to, " +
     "or which turns are running on this agent. Runs may be left out or read as not found.",
@@ -62,6 +64,6 @@ export function narrowedField(): { narrowed?: ReadNarrowing } {
 
 /** One sentence for the description of a tool that shows the field. */
 export const NARROWED_DESCRIPTION =
-  "If the answer carries `narrowed` ({code, message}), it was read while a turn for a shared person " +
+  "If the answer carries `narrowed` ({code, message}), it was read while a turn for another person " +
   "or a visitor limits what the agent's key can see: runs outside that view are left out or read as " +
   "not found, so do not conclude that nothing ran.";

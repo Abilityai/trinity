@@ -34,6 +34,7 @@ from models import (
     WebhookStatusResponse,
 )
 from dependencies import (
+    acting_person_view,
     acting_turn_reach,
     own_dispatch_reach,
     acting_turn_user_id,
@@ -51,6 +52,7 @@ from dependencies import (
     VIEWER_OWNER,
     VIEWER_SHARE,
     row_is_acting_turns,
+    row_is_persons_workspace_turn,
     row_is_own_agents_dispatch,
     row_is_persons_earlier_run,
     row_is_viewers,
@@ -65,6 +67,7 @@ from dependencies import (
     resolve_source_agent,
 )
 from database import db, Schedule, ScheduleCreate, ScheduleExecution
+from db.schedules.executions import SCHEDULED_RUN_STATUS_FIELDS
 from services import (
     dispatch_admission_service,
     schedule_fire_state,
@@ -1714,7 +1717,8 @@ async def get_schedule_executions(
 
     A share holder sees only the runs they started (trinity-enterprise#875),
     plus — on a schedule they created — its cron and webhook runs, which carry
-    no user; the owner, an admin and agent keys see every run."""
+    no user; the owner, an admin and agent keys see every run. An agent key in a
+    member's turn also lists the scheduled runs, by status and times only."""
     schedule = db.get_schedule(schedule_id)
     if not schedule or schedule.agent_name != name:
         raise HTTPException(
@@ -1726,10 +1730,20 @@ async def get_schedule_executions(
     if scope is None:
         executions = db.get_schedule_executions(schedule_id, limit=limit)
         return [ExecutionResponse(**e.model_dump()) for e in executions]
+    created = getattr(schedule, "owner_id", None) == scope
+    by_status = None if created else acting_person_view(current_user, name, scope).scheduled_runs_for
     executions = db.get_schedule_executions(
-        schedule_id, limit=limit, source_user_id=scope,
-        include_unattributed=getattr(schedule, "owner_id", None) == scope)
-    return [_as_listed_for_share_holder(e, scope) for e in executions]
+        schedule_id, limit=limit, source_user_id=scope, include_unattributed=created,
+        **({"scheduled_runs_for": by_status} if by_status else {}))
+    return [_as_listed_for_share_holder(e, scope)
+            if not by_status or row_is_viewers(scope, e.source_user_id)
+            else _status_of_a_scheduled_run(e) for e in executions]
+
+
+def _status_of_a_scheduled_run(execution) -> ExecutionResponse:
+    row = execution.model_dump()
+    return ExecutionResponse(message="", response=None, error=None,
+                             **{field: row[field] for field in SCHEDULED_RUN_STATUS_FIELDS})
 
 
 # Who started a run and with which credential. A run that carries no person is
@@ -1752,8 +1766,13 @@ async def get_agent_executions(
     name: AuthorizedAgent,
     limit: int = 50,
     current_user: User = Depends(get_current_user),
+    include_started_by_turn: bool = False,
 ):
     """Get execution summaries for an agent - optimized for list views.
+
+    `include_started_by_turn` adds, to an agent key's narrowed list only, the
+    runs here that its turn started or its own key dispatched: rows it already
+    opens by id. It never removes one and changes no other caller's list.
 
     Returns lightweight ExecutionSummary objects that exclude large text fields:
     - response, error, tool_calls, execution_log
@@ -1774,10 +1793,23 @@ async def get_agent_executions(
     if scope is None:
         executions = db.get_agent_executions_summary(name, limit=limit)
     else:
-        executions = db.get_agent_executions_summary(name, limit=limit, source_user_id=scope)
+        more = {}
+        view = acting_person_view(current_user, name, scope)
+        if view.workspace_email:
+            more["workspace_email"] = view.workspace_email
+        if view.scheduled_runs_for:
+            more["scheduled_runs_for"] = view.scheduled_runs_for
+        if include_started_by_turn:
+            reach = acting_turn_reach(current_user, scope)
+            if reach is not None:
+                more["started_by"] = (reach.agent, reach.link)
+            own = own_dispatch_reach(current_user, name, scope)
+            if own is not None:
+                more["dispatched_with"] = (own.agent, own.key_id)
+        executions = db.get_agent_executions_summary(name, limit=limit, source_user_id=scope, **more)
     # trinity-enterprise#754: "ran without approval" — one batch read for the page.
     flags = skill_gate_map_service.self_approved_flags(
-        name, [e.get("id") for e in executions], current_user)
+        name, [e.get("id") for e in executions if not e.get("status_only")], current_user)
     for e in executions:
         e["gate_self_approved"], e["gate_self_approved_by_viewer"] = flags.get(e.get("id"), (False, False))
     return executions
@@ -1819,11 +1851,13 @@ async def get_execution(
     # trinity-enterprise#1844: an agent's key narrowed by the tier rule also
     # reads a run its own agent dispatched here with this key. Before the row too.
     own = own_dispatch_reach(current_user, name, scope)
+    view = acting_person_view(current_user, name, scope)  # before the row too
     execution = db.get_execution(execution_id)
     in_full = bool(
         execution
         and execution.agent_name == name
         and (row_is_viewers(scope, execution.source_user_id)
+             or row_is_persons_workspace_turn(view, execution)
              or row_is_acting_turns(reach, execution)
              or row_is_own_agents_dispatch(own, execution))
     )
@@ -1872,11 +1906,13 @@ async def get_execution_log(
     scope = viewer_row_scope(current_user, name)  # before the row: see get_execution
     reach = acting_turn_reach(current_user, scope)  # #4173, also before the row
     own = own_dispatch_reach(current_user, name, scope)  # trinity-enterprise#1844, before the row
+    view = acting_person_view(current_user, name, scope)  # before the row too
     execution = db.get_execution(execution_id)
     if (
         not execution
         or execution.agent_name != name
         or not (row_is_viewers(scope, execution.source_user_id)
+                or row_is_persons_workspace_turn(view, execution)
                 or row_is_acting_turns(reach, execution)
                 or row_is_own_agents_dispatch(own, execution))
     ):
