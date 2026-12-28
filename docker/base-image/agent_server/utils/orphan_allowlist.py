@@ -357,9 +357,13 @@ _PLATFORM_ESSENTIAL_PATTERNS = (
 
 
 # #4002: exact cmdlines (not globs) protected WITH their descendant tree.
-# Must match the invocation in startup.sh's "Persistent Setup Script" block.
+# Each must match its invocation in startup.sh. #5417: the two boot steps
+# that run after setup.sh start inside the sweep window too; their own
+# timeouts bound how long they live.
 _PLATFORM_TREE_PATTERNS = (
     "bash /home/developer/.trinity/setup.sh",  # template setup hook
+    "python3 -m agent_server.mcp_template",  # .mcp.json.template render
+    "python3 -m agent_server.plugins_reinstall",  # declared plugin re-install
 )
 
 

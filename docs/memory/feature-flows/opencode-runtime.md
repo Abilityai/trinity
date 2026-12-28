@@ -126,13 +126,21 @@ Architecture: [agent-runtime.md](../architecture/agent-runtime.md#agent-runtimes
 | Prefix | Configured by | Notes |
 |---|---|---|
 | `openrouter/…` | `OPENROUTER_API_KEY` in the agent `.env`, else the platform `openrouter_api_key` setting | Built-in provider, no block needed. No key anywhere → refused before the subprocess |
-| `ollama/…` | `OPENCODE_PROVIDER_OLLAMA_BASE_URL` (alias `OPENCODE_OLLAMA_BASE_URL`) > platform `opencode_default_provider_base_url` > the container's default gateway | `/v1` appended; the turn's model is always declared |
-| `<id>/…` (any) | `OPENCODE_PROVIDER_<ID>_BASE_URL`, `_API_KEY`, `_MODELS`, `_NPM` | `<ID>` is lower-cased into the provider id; only the pre-seeded `@ai-sdk/openai-compatible` driver is accepted |
+| `ollama/…` | `OPENCODE_PROVIDER_OLLAMA_BASE_URL` (alias `OPENCODE_OLLAMA_BASE_URL`) in the container env > platform `opencode_default_provider_base_url` > the container's default gateway | `/v1` appended; the turn's model is always declared |
+| `<id>/…` (any) | `OPENCODE_PROVIDER_<ID>_BASE_URL` and `_NPM` in the container env; `_API_KEY`, `_MODELS` also from `.env` | `<ID>` is lower-cased into the provider id; only the pre-seeded `@ai-sdk/openai-compatible` driver is accepted |
 | `anthropic/…`, `openai/…` | the provider's own key in `.env` | models.dev providers |
 
 The provider block is computed **per turn** from the spawn env (the agent `.env`
-over the container baseline, #1999), so a changed `.env` applies on the next turn
-with no restart. An operator's own `provider.<id>` in `opencode.json` wins on
+over the container baseline, #1999), so a changed key or model list in `.env`
+applies on the next turn with no restart. A provider's address and driver
+(`_BASE_URL`, `_NPM`, `OPENCODE_OLLAMA_BASE_URL`) are refused from `.env`
+(`execution_env.RUNTIME_ENV_ALLOW` keeps only the settings that are not an
+address, trinity-enterprise#1385), so only the container env sets them, and a
+provider declared in `.env` with no address the platform takes fails the turn
+with a 400 that says so (`opencode_provider.ADDRESS_NOT_FROM_ENV`). So does a
+turn on a provider whose only line in `.env` is the ignored address
+(`require_provider_address`). `openrouter/…` has its own address: an ignored
+`OPENCODE_PROVIDER_OPENROUTER_BASE_URL` leaves the turn on OpenRouter itself. An operator's own `provider.<id>` in `opencode.json` wins on
 `npm`/`options`; model lists are unioned.
 
 **Images** (Abilityai/lilu#660). The pinned binary accepts an image only on a
