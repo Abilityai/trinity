@@ -38,6 +38,7 @@ from .agent_settings import (
     A2AExposureMixin,
     TtsMixin,
     EphemeralMixin,
+    OpenCodeProviderMixin,
 )
 from utils import request_memo
 from utils.helpers import utc_now_iso
@@ -78,6 +79,7 @@ class AgentOperations(
     A2AExposureMixin,
     TtsMixin,
     EphemeralMixin,
+    OpenCodeProviderMixin,
 ):
     """Agent ownership, access control, and settings database operations.
 

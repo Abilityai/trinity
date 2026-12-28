@@ -102,8 +102,10 @@ async def _check_openrouter(key: str, model: str) -> None:
 
 # --- a local or other OpenAI-compatible endpoint ------------------------------
 
-def _endpoint_root(raw: str) -> str:
-    """The address as it is saved: scheme, host and path, nothing else."""
+def endpoint_root(raw: str) -> str:
+    """The address as it is saved: scheme, host and path, nothing else. Also the
+    check for an OpenCode agent owner's own provider address
+    (`agent_opencode_provider_service`, trinity-enterprise#1385)."""
     value = (raw or "").strip().rstrip("/")
     example = "for example http://192.168.1.20:11434"
     try:
@@ -230,7 +232,7 @@ async def connect_openrouter(api_key: str, model: str) -> dict:
 
 
 async def connect_local(base_url: str, model: str) -> dict:
-    root = _endpoint_root(base_url)
+    root = endpoint_root(base_url)
     bare = _bare_model(model, "ollama", "qwen3.6:27b")
     await _check_local(root, bare)
     return await asyncio.to_thread(_save, f"ollama/{bare}", base_url=root)
