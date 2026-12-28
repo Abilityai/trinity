@@ -20,6 +20,10 @@
 > and `DELETE /chat/history` clears every cached id of the agent. The caller persists the assistant `chat_messages` row
 > after the terminal; a 504 receipt or a backend restart loses that write.
 
+> **An agent's own key** has its owner's saved chat only in the owner's own turn (`dependencies.conversation_user_id`,
+> [security.md §5d](../architecture/security.md)). In any other turn the lists of saved chats are empty, an id answers 404, a `/chat` turn it
+> starts is fresh and kept in the separate record (`connector_record`), and a `/task` saves nothing here.
+
 ## Overview
 Database-backed chat session persistence that survives agent restarts, container deletions, and provides long-term observability. Every user message and assistant response is logged to SQLite with full metadata including costs, context usage, tool calls, and execution time. Sessions are automatically created per user+agent combination and track cumulative statistics.
 

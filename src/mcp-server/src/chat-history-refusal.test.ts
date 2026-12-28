@@ -6,8 +6,9 @@
  * Both tools return everything the target agent holds: every caller's chat
  * text, the raw log. The backend decides whose key may read that (an agent's
  * key: its own agent, or an agent of the same owner, other than the system
- * agent, that it may call or that it created) and
- * answers 403 `owner_tier_path` otherwise. Neither tool has logic of its own,
+ * agent, that it may call or that it created, and no turn but its owner's
+ * running on the calling agent) and answers 403 `owner_tier_path` otherwise.
+ * Neither tool has logic of its own,
  * so this pins two things that must stay true:
  *
  *   - a refusal reaches the caller as a refusal, with the platform's code and
@@ -50,8 +51,10 @@ const WHERE =
 const HISTORY_SENTENCE =
   "An agent's key reads the whole conversation only " + WHERE +
   "On any other agent it gets at most its owner's own conversation, or a refusal; " +
+  "while a turn that is not its owner's runs on the calling agent, it gets a refusal or an empty answer; " +
   "a run the calling agent started there stays readable with get_execution_result, unless the agent's key or name has changed since.";
-const LOGS_SENTENCE = "An agent's key may read this only " + WHERE + "On any other agent the platform refuses it.";
+const LOGS_SENTENCE = "An agent's key may read this only " + WHERE +
+  "On any other agent, and while a turn that is not its owner's runs on the calling agent, the platform refuses it.";
 
 describe("trinity-enterprise#1844 the shared-state tools pass a refusal through", () => {
   let backend: Server;

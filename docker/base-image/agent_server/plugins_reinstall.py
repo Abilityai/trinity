@@ -526,7 +526,10 @@ _MAX_RENDER_DESCRIPTION_CHARS = 64 * 1024
 # server has started, and the server's orphan sweep
 # (`services/orphan_sweeper.py`: `_DEFAULT_STARTUP_DELAY_SECONDS = 90`, then
 # every `_DEFAULT_INTERVAL_SECONDS = 30`) kills any process not on its
-# allowlist, which this hook is not on. A start with nothing to install runs
+# allowlist. The hook's exact startup.sh command is on it (#5417); the wait is
+# still sized so that a start with nothing to install fits inside the sweep's
+# grace without that protection, and so that a start is not held up by another
+# process's lock. Such a start runs
 # at most two `claude plugin ... list` reads (`_READ_TIMEOUT` = 30 s each) and
 # the renders: 90 - 2 * 30 = 30 s is what is left of the sweep's grace in the
 # worst case, and this takes half of it, keeping the rest for the renders and

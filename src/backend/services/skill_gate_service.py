@@ -235,7 +235,8 @@ async def enforce(
     await peer_skill_policy.enforce(
         agent_name, requester=requester, request_text=request_text,
         context_text=context_text,
-        execution_id=origin_execution_id or requester.execution_id)
+        execution_id=origin_execution_id or requester.execution_id,
+        triggered_by=triggered_by)
     if triggered_by == SKILL_GATE_TRIGGER:
         return GateDecision()
     gates = dict(gates) if gates is not None else read_gates(agent_name)
@@ -1530,7 +1531,7 @@ async def _peer_verdict(agent_name: str, *, via: str, invoked: Optional[str], na
             return None
         refused, unsure = peer_skill_policy.check_load(
             agent_name, caller, names=names, invoked=invoked, resolved=resolved,
-            assigned=assigned)
+            assigned=assigned, triggered_by=row.triggered_by)
     except SQLAlchemyError:
         logger.warning("[SkillGate] peer check for run %s on %s could not read — letting the "
                        "peer rule pass", run, agent_name, exc_info=True)

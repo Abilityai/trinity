@@ -197,7 +197,14 @@ def test_characterization_no_paths_branch_still_runs_git_add_all(home, monkeypat
 
     result = _sync(message="m")
 
-    adds = [argv for argv in seen if argv[:2] == ["git", "add"]]
+    def without_config(argv):
+        # The platform's own `-c` options (trinity-enterprise#1770) come first.
+        rest = argv[1:]
+        while rest[:1] == ["-c"]:
+            rest = rest[2:]
+        return [argv[0], *rest]
+
+    adds = [without_config(argv) for argv in seen if without_config(argv)[:2] == ["git", "add"]]
     assert adds == [["git", "add", "-A"]]
     assert result["success"] is True and result["files_changed"] == 1
     pushed = _origin_files(home)

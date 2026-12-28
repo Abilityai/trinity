@@ -327,7 +327,7 @@ async def check_gate(agent_name: str, call: ScriptCall, *, execution_id: Optiona
             if caller is not None:
                 refused, unsure = peer_skill_policy.check_load(
                     agent_name, caller, names=names, invoked=call.name, resolved=True,
-                    assigned=assigned)
+                    assigned=assigned, triggered_by=row.triggered_by)
                 if refused or unsure:
                     raise ScriptPlaybookRefusal(
                         "skill_not_granted", f"{caller} holds no grant for {call.name}")
@@ -916,7 +916,10 @@ async def _record_commit(container: str, call: ScriptCall) -> dict:
     if result.get("exit_code") != 0 or not re.fullmatch(r"[0-9a-f]{7,64}", commit):
         return {"commit": None, "commit_reason": "no_repo"}
     status = await docker_service.execute_command_in_container(
-        container, ["git", "-C", "/home/developer", "status", "--porcelain", "--", folder],
+        # trinity-enterprise#1770: a status can write the index; the
+        # platform's own git runs no hook.
+        container, ["git", "-c", "core.hooksPath=/dev/null", "-C", "/home/developer",
+                    "status", "--porcelain", "--", folder],
         timeout=EXEC_TIMEOUT_S, user="developer")
     dirty = None if status.get("exit_code") != 0 else bool((status.get("output") or "").strip())
     return {"commit": commit, "dirty": dirty}

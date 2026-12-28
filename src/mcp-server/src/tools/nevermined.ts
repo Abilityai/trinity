@@ -14,6 +14,7 @@ import { z } from "zod";
 import { ApiError, TrinityClient } from "../client.js";
 import type { McpAuthContext } from "../types.js";
 import { accessDenied, HUMAN_ONLY_WHO_MAY_CALL, humanOnlyToolAccess } from "../access.js";
+import { toolFailed } from "../audit.js";
 
 /**
  * The backend `detail` of a refusal, readable: a string, or the
@@ -213,7 +214,7 @@ export function createNeverminedTools(
           // Uniform 404 (#186): missing, inaccessible, or a sibling read with an
           // agent key — one answer, never "configured: false".
           if (error instanceof ApiError && error.status === 404) {
-            return JSON.stringify(AGENT_NOT_FOUND, null, 2);
+            return toolFailed(context, AGENT_NOT_FOUND);
           }
           throw error;
         }
@@ -253,7 +254,7 @@ export function createNeverminedTools(
             if (code === "no_active_delegation") {
               return JSON.stringify({ success: false, error: message, code }, null, 2);
             }
-            return JSON.stringify(AGENT_NOT_FOUND, null, 2);
+            return toolFailed(context, AGENT_NOT_FOUND);
           }
           if (error.status === 403) {
             const { code, message } = refusalDetail(error);

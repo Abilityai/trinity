@@ -79,6 +79,39 @@ Either URL answers an outside client only while **External MCP access** is on �
 
 The URL Trinity advertises — in the MCP Keys page's connection snippet and in an exposed agent's **Copy connection config** — is auto-detected from the request. A request that came through a proxy (the bundled frontend always sends `X-Forwarded-Proto`; a Cloudflare Tunnel does too) gets `<origin>/mcp`, with no `:8080`, whatever the scheme — the frontend serves `/mcp` on the same origin. A request that reached the backend directly gets the raw port: `http://127.0.0.1:8080/mcp` when `MCP_BIND_ADDRESS` is set (the port answers only on that address), otherwise `http://<host>:8080/mcp`. If you run your own proxy, configure it to send `X-Forwarded-Proto` (see [Public Access](../guides/deploying/public-access.md#tls-is-terminated-outside-trinity)). When the detected URL is still wrong, an admin sets the real one under **Settings → MCP Keys → MCP Server URL** (it must end in `/mcp`); `Auto-detect` there shows what would be advertised otherwise.
 
+### Connect my computer
+
+The quickest way to connect the coding agent on your own computer (Claude Code or any agent with a shell). No key to copy and no plugin needed.
+
+1. In Trinity, open **Settings → MCP Keys** and press **Connect my computer**.
+2. Copy the line the dialog shows and paste it into your coding agent. The line holds a one-time code and points the agent to this instance's instructions (`/api/mcp/connect/instructions`).
+3. The agent runs one script that trades the code for a key, saves it in its own MCP settings (file mode `0600`) and prints only `connected`. It never shows you the key. In Claude Code, restart it or run `/mcp` to load the Trinity tools.
+
+**What it creates.** One MCP key of the **Standard** (`user`) scope. It belongs to **you, the person who pressed the button**, acts with your role, and is named after the computer. It shows in your key list under **Settings → MCP Keys**. Connecting the same computer again makes a new key and leaves the old one.
+
+**Revoking it.** Open **Settings → MCP Keys**, find the key named after the computer, and revoke it. The agent on that computer is refused from its next call. Nothing else is affected.
+
+**The code.** It works once, within 10 minutes, and only on the instance that issued it. Pressing **Get a new code** replaces the previous one. Signing out of the browser session that issued it ends it too.
+
+The dialog explains what stands in the way, before it offers a line:
+
+- **Outside access is off.** An admin turns on External MCP access (below); anyone else asks an admin.
+- **Your account cannot connect its own computer yet.** Workspace-only accounts cannot.
+- **A private instance.** Your computer needs Tailscale on and signed in to your network.
+
+If the agent reports a refusal:
+
+| Refusal | Meaning |
+|---|---|
+| `connect_code_expired` / `connect_code_used` / `connect_code_replaced` / `connect_code_unknown` | The code no longer works. Press **Get a new code** and paste the new line. |
+| `connect_code_revoked` | The session that issued the code was signed out, or your account changed. Sign in and press the button again. |
+| `connect_code_other_instance` | The code came from a different Trinity. |
+| `connect_code_malformed` | The code was cut or mistyped. Copy the whole line again. |
+| `computer_name_invalid` | The computer name is empty, too long, or has a character not allowed. |
+| `external_mcp_access_off` | Outside access is off; an admin turns it on. |
+| `connect_rate_limited` | Too many tries; wait a few minutes. |
+| `connect_unavailable` / `connect_failed` | Try again shortly with a new code. |
+
 ### External MCP Access
 
 **External MCP access** decides whether clients outside the Trinity server may reach `/mcp` at all. It is off on a fresh install. Agents running on the instance are never affected: they connect to the MCP server over the Docker network and keep working whatever the switch says.

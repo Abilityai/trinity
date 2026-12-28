@@ -20,6 +20,7 @@ import { strict as assert } from "node:assert";
 
 import { createMessageTools } from "./messages.js";
 import { ApiError, TrinityClient as RealClient } from "../client.js";
+import { withOutcome } from "../audit.js";
 import type { TrinityClient } from "../client.js";
 
 function apiError(status: number, detail: unknown): ApiError {
@@ -174,6 +175,21 @@ describe("ent#1853 send_message — to: role:<id>", () => {
       .execute({ to: "role:sales-lead", text: "x" } as never, session));
     assert.deepEqual([no.success, no.delivery, no.delivery_reason, no.error],
                      [false, "not_delivered", "busy", "Not delivered: full."]);
+  });
+
+  it("a message held for an approval is marked unsure, one handed over is not, and the text is the same (ent#1760)", async () => {
+    const mark = async (delivery: string) => {
+      const t = tool({ success: true, channel: "role", delivery });
+      const args = { to: "role:sales-lead", text: "x" } as never;
+      const r = await withOutcome(t.execute as never)(args, { ...session }) as string | { content: { text: string }[]; _meta: Record<string, string> };
+      const text = typeof r === "string" ? r : r.content[0].text;
+      assert.equal(text, JSON.stringify(JSON.parse(text), null, 2));
+      assert.deepEqual([JSON.parse(text).success, JSON.parse(text).delivery], [true, delivery]);
+      return typeof r === "string" ? undefined : r._meta["ai.trinity/outcome"];
+    };
+    assert.equal(await mark("waiting_for_approval"), "unsure");
+    assert.equal(await mark("started"), undefined);
+    assert.equal(await mark("queued"), undefined);
   });
 
   it("does not call a role id's refusal an unfilled seat", async () => {
