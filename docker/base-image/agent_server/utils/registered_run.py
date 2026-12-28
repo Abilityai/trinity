@@ -8,7 +8,7 @@ and is SIGKILLed by whichever sweep tick it straddles (~30s cadence, plus
 drain-time sweeps from finishing executions' reader threads). This module
 is the one seam for spawning a protected child:
 
-    Popen → ProcessRegistry.add_transient_pid → wait → finally remove
+    spawn_guard(Popen → ProcessRegistry.add_transient_pid) → wait → finally remove
 
 Timeout kills the process GROUP, not just the direct child: git maintenance
 supervisors (``git repack``) fork workers (``git pack-objects``) that hold
@@ -23,10 +23,11 @@ unaffected by the new session.
 from __future__ import annotations
 
 import logging
-import os
-import signal
 import subprocess
 from typing import Optional, Sequence
+
+from .orphan_sweep import spawn_guard
+from .subprocess_pgroup import capture_pgid, terminate_process_group
 
 logger = logging.getLogger(__name__)
 
@@ -70,27 +71,6 @@ def _get_registry():
         return None
 
 
-def _kill_process_group(proc: subprocess.Popen, *, grace_seconds: float = 5.0) -> None:
-    """SIGTERM the child's process group, wait briefly, then SIGKILL it."""
-    try:
-        pgid = os.getpgid(proc.pid)
-    except OSError:
-        # Child already reaped — nothing to signal.
-        return
-    try:
-        os.killpg(pgid, signal.SIGTERM)
-    except OSError:
-        return
-    try:
-        proc.wait(timeout=grace_seconds)
-    except subprocess.TimeoutExpired:
-        pass
-    try:
-        os.killpg(pgid, signal.SIGKILL)
-    except OSError:
-        pass  # group already gone
-
-
 def run_registered(
     argv: Sequence[str],
     *,
@@ -108,7 +88,8 @@ def run_registered(
     env read — see #1595 plan: an import-time copy makes env monkeypatching
     silently inert and lets the TTL drift from the real timeout).
 
-    Raises ``subprocess.TimeoutExpired`` after killing the process group, and
+    Raises ``subprocess.TimeoutExpired`` after killing the process group (the
+    child alone when that group may not be signalled, #5492), and
     ``subprocess.CalledProcessError`` when ``check=True`` and the child fails —
     the same contract callers already handle for ``subprocess.run``.
 
@@ -132,30 +113,30 @@ def run_registered(
         # #4001, trinity-enterprise#1770. The child only: results and exceptions
         # keep the caller's argv (`_with_stash` reads the verb from `exc.cmd[1]`).
         spawn = [argv[0], *GIT_NO_AUTO_MAINTENANCE, *GIT_NO_HOOKS, *argv[1:]]
-    proc = subprocess.Popen(
-        spawn,
-        cwd=cwd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=not raw,
-        errors=errors,
-        start_new_session=True,
-    )
-    # NOTE: there is an inherent spawn→register race — a sweep that snapshots
-    # cgroup.procs after the fork but resolves its allowlist before this call
-    # can still kill the fresh child. Accepted in the #1501 brain-orb seam;
-    # the window is microseconds against a 30s sweep cadence.
     registry = _get_registry()
-    if registry is not None:
-        try:
-            registry.add_transient_pid(proc.pid, ttl_seconds=window)
-        except Exception:  # noqa: BLE001
-            registry = None
+    # Spawned and recorded under the sweep's guard (#5383), so a sweep sees
+    # either no child or a recorded one.
+    with spawn_guard():
+        proc = subprocess.Popen(
+            spawn,
+            cwd=cwd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=not raw,
+            errors=errors,
+            start_new_session=True,
+        )
+        pgid = capture_pgid(proc)
+        if registry is not None:
+            try:
+                registry.add_transient_pid(proc.pid, ttl_seconds=window)
+            except Exception:  # noqa: BLE001
+                registry = None
     try:
         try:
             stdout, stderr = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            _kill_process_group(proc)
+            terminate_process_group(proc, graceful_timeout=5, pgid=pgid)
             # Group is dead — this returns promptly and reaps the child. The
             # bound is a last-ditch guard: a descendant that escaped the group
             # (setsid) can keep the pipe open, and an unbounded communicate()
