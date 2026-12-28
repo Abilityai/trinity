@@ -47,6 +47,14 @@ _LONG_WINDOW_LOG_SECONDS = 1800
 # explicit `repack`/`prune` (#4000), which this does not touch.
 GIT_NO_AUTO_MAINTENANCE = ("-c", "maintenance.auto=false")
 
+# trinity-enterprise#1770: the platform's own git runs no hook, wherever the
+# repository's configuration points. `/dev/null` is no folder, so git finds no
+# hook there, and a command-line `-c` outranks every config file, an included
+# one too, and the environment the call inherits. Every git child spawned here
+# carries it; the raw `subprocess.run` git sites in `routers/git.py` prepend it
+# themselves. Git the agent runs in a turn is not affected.
+GIT_NO_HOOKS = ("-c", "core.hooksPath=/dev/null")
+
 
 def _get_registry():
     """Resolve the process registry lazily (avoids import cycles; fail-open).
@@ -121,9 +129,9 @@ def run_registered(
     argv = list(argv)
     spawn = argv
     if argv and argv[0] == "git":
-        # #4001. The child only: results and exceptions keep the caller's argv
-        # (`_with_stash` reads the verb from `exc.cmd[1]`).
-        spawn = [argv[0], *GIT_NO_AUTO_MAINTENANCE, *argv[1:]]
+        # #4001, trinity-enterprise#1770. The child only: results and exceptions
+        # keep the caller's argv (`_with_stash` reads the verb from `exc.cmd[1]`).
+        spawn = [argv[0], *GIT_NO_AUTO_MAINTENANCE, *GIT_NO_HOOKS, *argv[1:]]
     proc = subprocess.Popen(
         spawn,
         cwd=cwd,

@@ -314,7 +314,7 @@ git_present=0
 # `safe.directory=*`: a seeded sweep runs as root against a repo owned by
 # `developer` (an unseeded one runs as `developer` itself, #3719, where this
 # is harmless). Non-secret, and `-c` is protected configuration, so git honours it.
-g() { git -c "safe.directory=*" "$@"; }
+g() { git -c "safe.directory=*" -c core.hooksPath=/dev/null "$@"; }
 
 # EXIT CODE ONLY. `git credential fill` PRINTS the credential on stdout, and
 # this script's output crosses the `docker exec` boundary into the platform log
