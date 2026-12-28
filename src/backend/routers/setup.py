@@ -662,7 +662,13 @@ async def set_admin_password(
     if without_password:
         # #1930: with no password to sign in with, the page is handed the
         # session here. The claim bound to this email is the proof, the same
-        # one an emailed code gives, so the session is an email one.
+        # one an emailed code gives, so the session is an email one — after
+        # the same second-factor gate both sign-in routes ask first. On a
+        # challenge no token is returned and the page goes to /login.
+        from services import mfa_gate
+        admin_row = db.get_user_by_username(admin_username()) or {"username": admin_username()}
+        if mfa_gate.gate_login(admin_row, mode="email") is not None:
+            return response
         response["access_token"] = create_access_token(
             data=_session_claims(admin_username(), interactive=True),
             expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),

@@ -424,21 +424,32 @@ def is_setup_completed() -> bool:
 router = APIRouter()
 
 
+def email_sign_in_facts() -> dict:
+    """The email sign-in fields of `/api/auth/mode` (#1930), read in one place
+    so that route and `email_code_sign_in_available()` cannot disagree."""
+    from services.email_service import email_service
+
+    # Check if email auth is enabled (can be overridden via settings)
+    email_auth_setting = db.get_setting_value("email_auth_enabled", str(EMAIL_AUTH_ENABLED).lower())
+    email_auth_enabled = email_auth_setting.lower() == "true"
+    return {
+        "email_auth_enabled": email_auth_enabled,
+        # ent#849: false when the login policy turned email-code sign-in off.
+        "email_code_login_enabled": email_auth_enabled and login_policy_gate.email_code_allowed(),
+        "email_delivery_available": email_service.can_deliver(),
+    }
+
+
 def email_code_sign_in_available() -> bool:
     """Whether a person can sign in here with a code sent to their email (#1930).
 
-    The same three facts `/api/auth/mode` reports: email sign-in on, the
-    login policy allowing the code form, and a provider that can deliver.
+    True when `/api/auth/mode` reports both the code form allowed and a
+    provider that can deliver — the two fields the setup page reads.
     Fails closed — any fault reads as "not available".
     """
     try:
-        from services.email_service import email_service
-        setting = db.get_setting_value("email_auth_enabled", str(EMAIL_AUTH_ENABLED).lower())
-        return (
-            setting.lower() == "true"
-            and login_policy_gate.email_code_allowed()
-            and email_service.can_deliver()
-        )
+        facts = email_sign_in_facts()
+        return bool(facts["email_code_login_enabled"] and facts["email_delivery_available"])
     except Exception as e:  # noqa: BLE001
         logger.warning("Could not tell whether email-code sign-in is available: %s",
                        type(e).__name__)
@@ -467,15 +478,8 @@ async def get_auth_mode():
     """
     from services.email_service import email_service
 
-    # Check if email auth is enabled (can be overridden via settings)
-    email_auth_setting = db.get_setting_value("email_auth_enabled", str(EMAIL_AUTH_ENABLED).lower())
-    email_auth_enabled = email_auth_setting.lower() == "true"
-
     return {
-        "email_auth_enabled": email_auth_enabled,
-        # ent#849: false when the login policy turned email-code sign-in off.
-        "email_code_login_enabled": email_auth_enabled and login_policy_gate.email_code_allowed(),
-        "email_delivery_available": email_service.can_deliver(),
+        **email_sign_in_facts(),
         "email_code_in_log": email_service.code_is_logged(),
         "setup_completed": is_setup_completed()
     }

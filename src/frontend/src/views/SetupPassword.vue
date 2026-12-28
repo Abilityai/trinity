@@ -90,9 +90,7 @@
               </div>
               <p class="hint">{{ claimRequired && !linkMode
                 ? "Leave blank to sign in as admin."
-                : passwordOptional
-                  ? "You'll sign in with this email."
-                  : "You'll sign in with this email and your password." }}</p>
+                : "You'll sign in with this email and your password." }}</p>
             </div>
 
             <!-- Password -->

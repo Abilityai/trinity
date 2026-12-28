@@ -172,6 +172,93 @@ class TestSetupWithoutPassword:
         assert e.db.password_writes == []
 
 
+class TestEachEmailBoundCheckAlone:
+    """Review F5: each of the two email-bound checks is pinned on its own."""
+
+    def test_the_first_check_refuses_before_the_claim_is_taken(self, env, monkeypatch):
+        e = env(claim="i-0123456789abcdef0\n")
+        setup = _setup()
+        taken = []
+        monkeypatch.setattr(setup, "_take_claim", lambda *a: taken.append(a))
+        with pytest.raises(HTTPException) as exc:
+            _post(claim_code="i-0123456789abcdef0", email="")
+        assert exc.value.status_code == 400
+        assert taken == [] and e.db.password_writes == []
+
+    def test_a_claim_swapped_between_check_and_take_is_refused_and_put_back(self, env, monkeypatch):
+        e = env()
+        setup = _setup()
+        real_take = setup._take_claim
+
+        def _take_then_swap(code, email):
+            path = real_take(code, email)
+            path.write_text("i-0123456789abcdef0\n")  # the instance-ID form
+            return path
+        monkeypatch.setattr(setup, "_take_claim", _take_then_swap)
+        with pytest.raises(HTTPException) as exc:
+            _post()
+        assert exc.value.status_code == 400
+        assert e.db.password_writes == []
+        assert e.db.settings["setup_completed"] == "false"
+        assert e.claim_file.read_text() == "i-0123456789abcdef0\n"
+
+
+class TestSecondFactorAtSetup:
+    """Review F3: the setup session asks the same second-factor gate the two
+    sign-in routes ask, as an email sign-in."""
+
+    def test_a_challenge_returns_no_session(self, env, monkeypatch):
+        e = env()
+        from services import mfa_gate
+        calls = []
+        monkeypatch.setattr(mfa_gate, "gate_login",
+                            lambda user, mode: calls.append((user["username"], mode)) or {"mfa_required": True})
+        res = _post()
+        assert calls == [("admin", "email")]
+        assert "access_token" not in res
+        assert res["success"] is True and e.db.settings["setup_completed"] == "true"
+
+    def test_no_challenge_returns_the_session(self, env, monkeypatch):
+        env()
+        from services import mfa_gate
+        monkeypatch.setattr(mfa_gate, "gate_login", lambda user, mode: None)
+        assert _post()["access_token"]
+
+
+class TestEmailCodeSignInAvailable:
+    """Review F4: the real function runs, and it agrees with `/api/auth/mode`."""
+
+    @pytest.mark.parametrize("enabled,policy,deliver,expected", [
+        ("true", True, True, True),
+        ("true", True, False, False),   # no provider
+        ("true", False, True, False),   # policy turned the code form off
+        ("false", True, True, False),   # email sign-in off
+    ])
+    def test_it_matches_auth_mode(self, monkeypatch, enabled, policy, deliver, expected):
+        import routers.auth as auth
+        from services.email_service import email_service
+        monkeypatch.setattr(auth, "db", SimpleNamespace(
+            get_setting_value=lambda k, d=None: enabled if k == "email_auth_enabled" else "true"))
+        monkeypatch.setattr(auth.login_policy_gate, "email_code_allowed", lambda *a, **k: policy)
+        monkeypatch.setattr(email_service, "can_deliver", lambda: deliver)
+        monkeypatch.setattr(email_service, "code_is_logged", lambda: False)
+        assert auth.email_code_sign_in_available() is expected
+        mode = asyncio.run(auth.get_auth_mode())
+        # The setup page reads exactly these two fields.
+        assert bool(mode["email_code_login_enabled"] and mode["email_delivery_available"]) is expected
+
+    def test_a_fault_reads_as_not_available(self, monkeypatch):
+        import routers.auth as auth
+        from services.email_service import email_service
+
+        def _boom():
+            raise RuntimeError("provider down")
+        monkeypatch.setattr(auth, "db", SimpleNamespace(get_setting_value=lambda k, d=None: "true"))
+        monkeypatch.setattr(auth.login_policy_gate, "email_code_allowed", lambda *a, **k: True)
+        monkeypatch.setattr(email_service, "can_deliver", _boom)
+        assert auth.email_code_sign_in_available() is False
+
+
 class TestAllowListWriteFails:
     """Review F1: with no password the allow-listed email is the only way back
     in, so a failed allow-list write fails setup and puts the claim back."""
