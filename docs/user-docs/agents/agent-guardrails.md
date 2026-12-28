@@ -195,7 +195,7 @@ A seated person reads what their seat gives them on the agent's **Info** tab in 
 
 ## Files and Tools Kept for the Owner
 
-A person with a seat can use everything the agent has. Where the owner can set it, **Settings › Guardrails › Kept for the owner** names the files, folders and tools that only the owner and admins can use through the agent. Everyone else is held to the list: people with a seat, people the agent is shared with, Workspace clients, visitors, and the schedules those people created.
+A person with a seat can use everything the agent has. Where the owner can set it, **Settings › Guardrails › Kept for the owner** names the files, folders and tools that only the owner and admins can use through the agent. Everyone else is held to the list: people with a seat, people the agent is shared with, Workspace clients, visitors, and the schedules those people created. What you set up yourself runs as you and is not held: your schedules, their webhooks, and your event subscriptions, reminders and loops, also when the text that starts them comes from somebody else. Do not send text from people you do not trust to such a run on an agent with a list.
 
 **Keep a file or tool** asks what it is and its name:
 
