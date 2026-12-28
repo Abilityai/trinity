@@ -13427,6 +13427,18 @@
         "privacy"
       ],
       "description": "The public tree names no analytics vendor host and holds no project key: every tracked file is scanned for a host of the vendor and for something shaped like one of its project keys, and the served Content-Security-Policy, the nginx files that render it, the compose files and .env.example do not name the vendor at all. A tree guard whose consumer is CI itself; the patterns are proven to bite on planted examples, and the vendor's name is spelled in pieces so the file passes its own scan."
+    },
+    {
+      "file": "unit/test_1930_connect_exchange_seam.py",
+      "feature": "#1930",
+      "added": "2026-12-28",
+      "categories": [
+        "unit",
+        "backend",
+        "mcp",
+        "security"
+      ],
+      "description": "The connect-code exchange's reusable step in services/mcp_connect_service.py, driven at the service with a stand-in store and audit log: complete_exchange re-checks the person, mints exactly one key named after the computer and writes connect_code_exchange then key_create with the audit source it is given and no secret; the description it is given is the one stored, and without one the default KEY_DESCRIPTION is; a suspended person is refused with nothing minted; a failed mint is connect_failed. issue_code with replace_live=False leaves the person's live code and pointer in place and both codes spend; the default still replaces."
     }
   ]
 }
