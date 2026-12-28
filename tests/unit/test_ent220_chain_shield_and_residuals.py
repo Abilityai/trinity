@@ -91,7 +91,7 @@ def test_a_disconnect_does_not_kill_a_turn_that_is_already_running(rooms_db, all
     room_id = room["id"]
     finished = []
 
-    async def slow_wake(current_user, rid, agent_name, depth):
+    async def slow_wake(current_user, rid, agent_name, depth, **_k):
         # Long enough that the cancellation below lands mid-turn.
         await asyncio.sleep(0.05)
         finished.append(agent_name)
@@ -127,7 +127,7 @@ def test_a_disconnect_says_so_instead_of_stopping_silently(rooms_db, allow_all, 
     room_id = room["id"]
     woke = []
 
-    async def wake(current_user, rid, agent_name, depth):
+    async def wake(current_user, rid, agent_name, depth, **_k):
         woke.append(agent_name)
         await asyncio.sleep(0.05)
 
@@ -158,7 +158,7 @@ def test_the_human_message_is_durable_even_if_the_chain_is_cancelled(rooms_db, a
     room = _mk_room()
     room_id = room["id"]
 
-    async def wake(current_user, rid, agent_name, depth):
+    async def wake(current_user, rid, agent_name, depth, **_k):
         await asyncio.sleep(0.05)
 
     monkeypatch.setattr(service, "_wake_agent", wake)

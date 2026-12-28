@@ -271,6 +271,10 @@ fi
 # fork-to-own UPSTREAM_URL. GIT_TERMINAL_PROMPT=0 makes any auth challenge
 # (private repo, repo gone private later) a deterministic fail-fast
 # "could not read Username" instead of a hang on a prompt.
+# trinity-enterprise#1770: this block's git runs no hook, wherever the
+# repository's configuration points; `-c` outranks every config file. Only this
+# script's own git: the function is removed after the block.
+git() { command git -c core.hooksPath=/dev/null "$@"; }
 if [ -n "${GITHUB_REPO}" ]; then
     echo "Initializing agent from GitHub repository: ${GITHUB_REPO}"
     cd /home/developer || exit 1
@@ -629,6 +633,7 @@ elif [ -n "${TEMPLATE_NAME}" ] && [ -d "/template" ]; then
         echo "Template initialization complete"
     fi
 fi
+unset -f git
 
 # NOTE: Trinity platform instructions are injected at runtime via --append-system-prompt
 # on every Claude Code invocation (Issue #136). No file-based injection needed.
@@ -984,7 +989,10 @@ fi
 # placeholder withholds that one server with a reason on stdout instead of
 # blanking it. Never fails startup.
 if [ -f "/home/developer/.mcp.json.template" ]; then
-    (cd /app && python3 -m agent_server.mcp_template) || \
+    # #5417: keep this exact invocation — the orphan-sweep allowlist
+    # (_PLATFORM_TREE_PATTERNS) protects it and its children by cmdline;
+    # `exec` leaves no unprotected subshell in between.
+    (cd /app && exec python3 -m agent_server.mcp_template) || \
         echo "Warning: .mcp.json.template rendering failed (continuing startup)"
 fi
 
@@ -1021,7 +1029,10 @@ if [ "$_trinity_platform_default_on" = "1" ] || \
    [ -f "/home/developer/.trinity/plugins.yaml" ] || \
    grep -qE '^plugins:' /home/developer/template.yaml 2>/dev/null; then
     echo "Restoring declared Claude Code plugins..."
-    (cd /app && python3 -m agent_server.plugins_reinstall) || \
+    # #5417: keep this exact invocation — the orphan-sweep allowlist
+    # (_PLATFORM_TREE_PATTERNS) protects it and its children by cmdline;
+    # `exec` leaves no unprotected subshell in between.
+    (cd /app && exec python3 -m agent_server.plugins_reinstall) || \
         echo "Warning: plugin re-install failed (continuing startup)"
 fi
 

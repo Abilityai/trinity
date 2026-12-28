@@ -34,6 +34,7 @@ from database import db
 from models import TaskExecutionStatus
 from services import channel_completion_report
 from services import event_dispatch_service
+from services import file_mentions
 from services import schedule_tier_alerts
 from services.execution_integrity import with_restricted_turn
 from services import subscription_auto_switch
@@ -528,6 +529,9 @@ def _build_claim_response(row: Dict[str, Any], cap: Optional[int] = None) -> Dic
     if redelivery_count > 0:
         base_message = payload.get("message") or ""
         payload["message"] = f"{_redelivery_banner(redelivery_count)}\n\n{base_message}"
+    # Last, on the text the agent gets: a banner in front makes a slash command a
+    # plain message. Same rule as the push wire (abilityai/trinity-enterprise#1916).
+    payload = file_mentions.payload_for_agent(db, row.get("agent_name"), eid, payload)
 
     envelope = {
         "id": message_id,

@@ -235,7 +235,8 @@ async def enforce(
     await peer_skill_policy.enforce(
         agent_name, requester=requester, request_text=request_text,
         context_text=context_text,
-        execution_id=origin_execution_id or requester.execution_id)
+        execution_id=origin_execution_id or requester.execution_id,
+        triggered_by=triggered_by)
     if triggered_by == SKILL_GATE_TRIGGER:
         return GateDecision()
     gates = dict(gates) if gates is not None else read_gates(agent_name)
@@ -1530,7 +1531,7 @@ async def _peer_verdict(agent_name: str, *, via: str, invoked: Optional[str], na
             return None
         refused, unsure = peer_skill_policy.check_load(
             agent_name, caller, names=names, invoked=invoked, resolved=resolved,
-            assigned=assigned)
+            assigned=assigned, triggered_by=row.triggered_by)
     except SQLAlchemyError:
         logger.warning("[SkillGate] peer check for run %s on %s could not read — letting the "
                        "peer rule pass", run, agent_name, exc_info=True)
@@ -1849,6 +1850,17 @@ FROZEN_PROJECT_REQUESTED = "project_requested"
 # rated by the schedule's creator, as the run it replays would have been — never
 # as a personless owner-configured `schedule` turn.
 FROZEN_SCHEDULE = "schedule_id"
+# abilityai/trinity-enterprise#1853: the held call said `wake: false` (#4538).
+# Kept beside the frozen fields, so the approved run records the same word a
+# direct call would have and starts no caller wake when it ends.
+FROZEN_WAKE_DECLINED = "wake_declined"
+
+
+def frozen_wake(request: Any) -> Dict[str, bool]:
+    """`dispatch` key for a call that declined its caller wake; empty otherwise.
+    `caller_wait_ms` is not kept: the caller was answered when the call was
+    held, so nobody waits for the approved run."""
+    return {FROZEN_WAKE_DECLINED: True} if getattr(request, "wake", None) is False else {}
 
 
 def frozen_project(project_id: Optional[str] = None, *, agent_name: Optional[str] = None,
@@ -2176,6 +2188,7 @@ def _replay_actor(record: Mapping[str, Any], frozen: Mapping[str, Any]):
         source_channel=frozen.get("source_channel"),
         source_user_email=frozen.get("source_user_email"),
         source_agent_name=frozen.get("source_agent_name"),
+        source_mcp_key_id=frozen.get("source_mcp_key_id"),
         continues_execution_id=frozen.get("continues_execution_id"),
         source_matched_user_id=frozen.get("source_matched_user_id"))
 
@@ -2332,6 +2345,7 @@ async def _dispatch_approved(record: Dict[str, Any], execution_id: str) -> str:
         timeout_seconds=frozen.get("timeout_seconds"),
         async_mode=True,
         max_turns=frozen.get("max_turns"),
+        wake=False if frozen.get(FROZEN_WAKE_DECLINED) else None,
     )
     row = db.create_task_execution(
         agent_name=agent,
@@ -2366,6 +2380,10 @@ async def _dispatch_approved(record: Dict[str, Any], execution_id: str) -> str:
         inherited_project_id=None if requested else frozen_project_id)
     if row is None:
         raise RuntimeError("could not create the execution record")
+    # Before the run can start or queue, as a direct dispatch records them.
+    from services import caller_wake_service
+    await asyncio.to_thread(caller_wake_service.record_call_terms, agent, execution_id,
+                            caller_wake_service.call_terms(request, sync=False))
 
     timeout = frozen.get("timeout_seconds") or db.get_execution_timeout(agent)
     capacity = get_capacity_manager()

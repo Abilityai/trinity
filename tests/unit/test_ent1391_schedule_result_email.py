@@ -81,6 +81,9 @@ def mails(monkeypatch):
 
     send_html.answer = True
     monkeypatch.setattr(email_module.email_service, "send_html", send_html)
+    # A provider that delivers, so this instance can (abilityai/trinity-enterprise#1401:
+    # turning result mail on is refused where nothing can be delivered).
+    monkeypatch.setattr(email_module.email_service, "can_deliver", lambda: True)
     monkeypatch.setenv("FRONTEND_URL", "https://trinity.example.org")
     return SimpleNamespace(sent=sent, fake=send_html)
 

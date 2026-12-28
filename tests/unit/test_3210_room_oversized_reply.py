@@ -406,7 +406,7 @@ def _fail_wakes_of(monkeypatch, agent, exc):
     from shared_sessions import service
     real = service._wake_agent
 
-    async def _wake(current_user, room_id, agent_name, chain_depth):
+    async def _wake(current_user, room_id, agent_name, chain_depth, **_k):
         if agent_name == agent:
             raise exc
         await real(current_user, room_id, agent_name, chain_depth)

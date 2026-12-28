@@ -94,6 +94,8 @@ When someone the agent is shared with is chatting with it, a `PreToolUse` hook o
 
 Gemini CLI, Codex and OpenCode run no Claude Code hooks, so on those runtimes the agent refuses a shared person's turn before the CLI starts, with a message saying the owner can switch the agent to Claude Code.
 
+**File mentions.** Claude Code can open a file that a message mentions with `@`. That works for the owner, an admin, and a person seated on the agent with full reach, in messages they write themselves in chat or the Workspace, and in the text of a schedule they created. In every other message, for example from a person the agent is shared with, a channel, a room or a webhook, the mention stays plain text: the agent still reads the name and can open the file with its own tools where that person may. Email addresses and names such as `@anna` are not affected. An agent created before this change needs a recreate for the full rule.
+
 ### 5. Turn Limits
 
 Every Claude Code invocation enforces a maximum turn count via `--max-turns`. Gemini CLI and Codex have no turn cap, so on those runtimes the limit is logged and the execution timeout bounds the run. OpenCode enforces the task limit and not the chat limit:

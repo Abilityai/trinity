@@ -418,10 +418,10 @@ class TestTheToVocabulary:
         e = _refused(agent, to="viewer")
         assert (e.status_code, e.code) == (422, "role_unassigned")
 
-    def test_a_report_or_a_message_still_cannot_address_a_role_id(self, agent):
-        """Scope pin (ruling T4): only the ask sink takes a role id. The one
-        rule reports and messages resolve through (`role_addressing.resolve`)
-        still refuses it `invalid_to`."""
+    def test_the_rule_for_role_words_still_refuses_a_role_id(self, agent):
+        """`role_addressing.resolve` answers the role words only, which keeps a
+        voice note off role ids. An ask, and since trinity-enterprise#1853 a
+        report or a message, read them through functions of their own."""
         from services import role_addressing
         _provide(roles={ROLE: ["someone@example.com"]})
         with pytest.raises(role_addressing.RoleRefused) as info:

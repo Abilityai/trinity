@@ -58,6 +58,7 @@ from services import peer_skill_policy, skill_gate_service
 from services import model_source_provider  # ent#1597
 from services.model_catalog import InvalidModelError  # ent#1597
 from services import script_playbook_service  # #1512
+from services import file_mentions
 from services.skill_gate_errors import SkillApprovalRequired, SkillGateError
 from services.platform_audit_service import AuditEventType, platform_audit_service
 # #2048: stdlib-only leaf by construction, so this cannot cycle back through the
@@ -569,8 +570,14 @@ async def agent_post_with_retry(
     renewed) so the park never spends the run's own budget; a cancel that
     landed during the park raises ``BackendAgentCallCancelled`` at grant
     instead of dispatching.
+
+    The message is held to the file-mention rule here (``services/file_mentions.py``,
+    abilityai/trinity-enterprise#1916), once for all connect attempts and on a
+    copy: a caller that sends ``payload`` again starts from the original text.
     """
     agent_url = f"http://agent-{agent_name}:8000{endpoint}"
+    payload = await asyncio.to_thread(
+        file_mentions.payload_for_agent, db, agent_name, execution_id, payload)
 
     async def _on_dispatch_granted(parked_seconds: float) -> None:
         if not execution_id:
