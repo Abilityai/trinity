@@ -22,7 +22,7 @@ from database import (
     PublicChatResponse,
     PublicChatMessage
 )
-from dependencies import get_current_user, get_optional_user, workspace_route
+from dependencies import conversation_user_id, get_current_user, get_optional_user, workspace_route
 from models import ClearSessionResponse, PublicChatHistoryResponse, User
 from routers.auth import check_login_rate_limit, record_login_attempt, get_redis_client
 from services import agent_skills_listing, canvas_share_service, login_policy_gate, rate_limiter
@@ -1103,7 +1103,7 @@ async def get_public_link_sessions(
 
     sessions = db.get_agent_chat_sessions(
         agent_name=agent_name,
-        user_id=current_user.id,
+        user_id=await asyncio.to_thread(conversation_user_id, current_user),
     )
     page = sessions[:limit]
 
@@ -1141,11 +1141,12 @@ async def get_public_link_session_detail(
     # One answer for a session that does not exist, a session on another agent
     # and a session that is another person's (Invariant #8). Strict-self: the
     # admin role opens nobody else's session here.
+    whose = await asyncio.to_thread(conversation_user_id, current_user)
     session = db.get_chat_session(session_id)
     if (
         not session
         or session.agent_name != agent_name
-        or session.user_id != current_user.id
+        or session.user_id != whose
     ):
         raise HTTPException(status_code=404, detail="Session not found")
 

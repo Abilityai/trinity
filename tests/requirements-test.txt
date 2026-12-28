@@ -103,6 +103,9 @@ psycopg2-binary>=2.9.0
 # support → those tests exercise the breaker's fail-open path; the Lua state
 # machine itself is covered by tests/integration/test_dispatch_breaker.py.
 fakeredis>=2.20.0
+# lupa: gives fakeredis a real Lua engine, so the one-time connect code's
+# consume script is executed in unit tests rather than mirrored (ent#1912).
+lupa>=2.0
 croniter>=5.0.0
 psutil>=6.1.0
 aiofiles>=24.1.0

@@ -138,7 +138,7 @@ def _build_untrack_personal_files_command(git_dir: str) -> str:
         f"ignored=$(git ls-files -ci --exclude-standard -- {specs}) && "
         'if [ -n "$ignored" ]; then '
         f"git ls-files -ci -z --exclude-standard -- {specs} | "
-        "xargs -0 git rm --cached --quiet -r --; "
+        "xargs -0 git -c core.hooksPath=/dev/null rm --cached --quiet -r --; "
         "fi && "
         '{ [ -z "$ignored" ] || { printf \'%s\\n\' "$ignored" | wc -l | tr -d " " | '
         f"sed 's#^#{gitignore.gitignore_sweep._SWEEP_TAG_REMOVED_COUNT}#'; "

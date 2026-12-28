@@ -1,6 +1,17 @@
 {
   "test_files": [
     {
+      "file": "unit/test_5417_boot_steps_survive_orphan_sweep.py",
+      "feature": "#5417",
+      "added": "2026-12-23",
+      "categories": [
+        "agent-server",
+        "startup",
+        "unit"
+      ],
+      "description": "The .mcp.json.template render and the declared-plugin re-install, run with their exact startup.sh commands, and their children are on the orphan sweep's allowlist (a dry-run sweep over a synthetic /proc selects only the leaked orphan and a reparented leftover); near-miss cmdlines are not protected; startup.sh invokes each step with exec so the step is a direct child of startup.sh, run for real under bash with a stub module."
+    },
+    {
       "file": "unit/test_ent1389_opencode_plugins.py",
       "feature": "abilityai/trinity-enterprise#1389",
       "added": "2026-12-19",
@@ -21,6 +32,40 @@
         "unit"
       ],
       "description": "A credential ask may name only a secret, and never a name the platform, the agent's runtime or a program the platform runs for the agent reads to choose its account, identity or endpoint. credential_ask_policy accepts a name ending in _API_KEY, _KEY, _TOKEN, _SECRET, _PASSWORD, _PASSPHRASE, _PAT or _CREDENTIAL (any case) and refuses any other with not_a_credential_name, whose words say the owner sets such a variable directly; the OpenCode runtime's documented non-secret .env settings are the one named exception and lend their endings to no other name; the names the platform injects at creation are reserved, in parity with template_service; every name in the namespace of a runtime CLI or npm, gh's token names and the MCP client's secrets are reserved on every runtime, and a runtime's own model key and the namespaces of the services its built-in tools sign in to (OpenCode's web search: EXA_, PARALLEL_) on that runtime (runtime_family mirrors execution_env, parity-tested), while ordinary third-party secrets stay askable on every runtime. Three scans fail when a source of such names grows one the policy does not reserve: the image's own code, what the backend writes into an agent's environment, and an inventory tied to the versions the image pins. The agent image (execution_env, loaded by file path) refuses GIT_CONFIG_PARAMETERS, SHELLOPTS, PS4, PERL5OPT and PERL5DB from .env, and the backend reserves the same names. credential_name_problem, the owner's own fill rule (the assistant panel's credential card and a system manifest's credentials: list), still takes every name it took before (GITHUB_TOKEN, OPENAI_API_KEY, DATABASE_URL, ...) and refuses the platform-written names and the ones the agent does not read; the ask rule is never looser."
+    },
+    {
+      "file": "unit/test_ent1770_platform_git_no_hooks.py",
+      "feature": "abilityai/trinity-enterprise#1770",
+      "added": "2026-12-18",
+      "categories": [
+        "agent-server",
+        "git",
+        "unit"
+      ],
+      "description": "The git the agent server runs on the agent's behalf runs no hook, with every client-side hook installed in a work-tree folder that core.hooksPath names and the inherited environment naming it too (GIT_CONFIG_PARAMETERS): a run_registered child, the auto-sync cycle (commit, fetch, rebase over a foreign push, lease push), the scheduled pull, reset-to-main, the Sync button (normal, pull_first, force_push) and the Pull button (clean, stash_reapply, force_reset), all on real repositories; a recorder shows every git argv of the operator endpoints, conflict and stash-restore branches included, carries -c core.hooksPath=/dev/null. startup.sh's GitHub block runs its git with no hook, and the agent server starts with the plain git, so a turn keeps the repository's hooks. A control commit without the option runs the hooks."
+    },
+    {
+      "file": "unit/test_ent1770_git_no_hooks_guard.py",
+      "feature": "abilityai/trinity-enterprise#1770",
+      "added": "2026-12-18",
+      "categories": [
+        "agent-server",
+        "backend",
+        "git",
+        "unit"
+      ],
+      "description": "Source guard over every tree where the platform runs git: every git argv in the base image's Python carries GIT_NO_HOOKS or goes to run_registered; startup.sh runs its git only inside its git shell function's window and never steps around it; every git command the backend builds carries core.hooksPath=/dev/null, is a no-hook form, runs from a function that passes GIT_NO_HOOKS_ENV to every container exec, or runs as the backend's own child process. Each no-hook form is run against a repository with every client-side hook installed and must run none."
+    },
+    {
+      "file": "unit/test_ent1770_backend_git_no_hooks.py",
+      "feature": "abilityai/trinity-enterprise#1770",
+      "added": "2026-12-18",
+      "categories": [
+        "backend",
+        "git",
+        "unit"
+      ],
+      "description": "The git the backend runs inside an agent runs no hook: enabling GitHub sync (init, first commit, push, working branch), the bind-to-your-repository push, the Push and start untrack sweeps (freezing people's files on an image without the untracked-file guard, unfreezing and untracking them on one with it), the injected-skill untrack and a script playbook's commit read. Each command is split as the Docker client splits it and run for real on a local repository whose core.hooksPath names a work-tree folder holding every client-side hook, with the container environment naming that folder too (GIT_CONFIG_PARAMETERS); a control commit shows the hooks are live."
     },
     {
       "file": "unit/test_ent1387_opencode_real_binary.py",
@@ -4824,6 +4869,18 @@
       "description": "Credential injects mirrored every .env key into the long-lived agent-server process env, and all five runtime spawn sites (claude_code, headless_executor, codex_runtime, gemini_runtime x2) passed env={**os.environ, ...} - a one-way sync with NO delete phase. A key removed from .env by any non-mirroring write path (SSH, docker exec, or an agent editing its own .env) kept reaching every subsequently-spawned execution until container restart, and was invisible to /proc/<pid>/environ (an exec-time snapshot - runtime os.environ mutations never appear there) AND to docker exec (which shows the container baseline, not this process's mutated env), so credential revocation silently failed with no inspection route that could reveal it. Fix: services/execution_env.py rebuilds the execution env per spawn as INITIAL_ENV (boot baseline = what docker exec shows) + .env (parsed fresh, authoritative for credentials) + RUNTIME_OVERRIDES (#1089 token rotation - applied AFTER the file so a stale token in .env cannot beat an explicit rotation; None = force-unset, which a dict merge cannot express) + extra (EXECUTION_TAG_NAME last, #407). The process mirror gains a delete phase that restores the container baseline rather than popping blind, and only ever undoes keys it itself wrote. Covers: the issue's exact reproduction (inject, delete out-of-band, assert the next execution is clean), re-injecting a cleaned .env, baseline restore vs delete, the #1089 no-regression cases, EXECUTION_TAG_NAME non-displacement, tolerant .env parsing incl. the writer's own backslash escaping (.strip('\"') eats a legitimate trailing quote), unreadable/oversized files degrading to the baseline rather than raising on the spawn path, protected keys (.env is agent-writable and now read at every spawn, so PATH/LD_PRELOAD/BASH_ENV redirection is refused), the name-only drift report added to /api/credentials/status, and a static guard that fails if a sixth spawn site reintroduces the {**os.environ} form."
     },
     {
+      "file": "unit/test_ent1385_env_provider_address.py",
+      "feature": "abilityai/trinity-enterprise#1385",
+      "added": "2026-12-23",
+      "categories": [
+        "agent-server",
+        "unit",
+        "security",
+        "credentials"
+      ],
+      "description": "On an OpenCode agent a provider's address and driver are not taken from the agent-writable .env: OPENCODE_PROVIDER_<ID>_BASE_URL, OPENCODE_PROVIDER_<ID>_NPM and OPENCODE_OLLAMA_BASE_URL (ids with dots and dashes too) are left out of the run environment and the process mirror and listed in refused_env_names, while a value in the container environment still applies; a provider's key, models, image and context settings, OPENCODE_OLLAMA_MODELS and OPENCODE_STALL_* are still taken from .env; Claude Code, Codex and Gemini keep the names. Over a whole fake turn: an .env address for the turn's provider refuses the turn before any process starts with a reason that names the variable and says the address is not taken from .env, and never repeats the value; an .env Ollama address does not replace the platform's; an .env driver is not used; a container address routes the turn with the key and models from .env; a provider declared in .env with a refused address names the rule on every turn; an address line alone, with no key or model list, refuses the turns on that provider by name too, and not a turn on another provider, an empty line, OpenRouter, or an address the container also carries. NEON_AI_GATEWAY_BASE_URL and DATABRICKS_HOST, from which the pinned binary's models catalog builds a provider's whole address, are refused from .env on OpenCode only (a container value applies); the SDK endpoint names the pinned binary does not read for a model call (OPENROUTER_BASE_URL, OPENAI_API_BASE, OLLAMA_HOST, GOOGLE_GENERATIVE_AI_BASE_URL, GROQ_BASE_URL, AWS_ENDPOINT_URL, AZURE_OPENAI_ENDPOINT) stay settable."
+    },
+    {
       "file": "unit/test_ent1385_refused_names_owner.py",
       "feature": "abilityai/trinity-enterprise#1385",
       "added": "2026-12-19",
@@ -6117,6 +6174,18 @@
         "unit"
       ],
       "description": "A denial every MCP gate RETURNS (the `{error: \"Access denied\"}` envelope agents parse) was audited as `success: true`, because withAudit labels by throw/no-throw. The deny sites now serialise through access.ts::accessDenied, which stamps `context.outcome = {kind: denied, reason}` on the per-call context, and the wrapper reads it after execute: `success: false`, `denied: true`, `error: <reason>`; a thrown backend 403 is marked too. Pins the row for chat_with_agent, a dedicated chat_with_<slug> tool, fan_out, get_report's uniform refusal and the ent#628 enforce wrapper (audit POST captured through a fetch stub, envelopes byte-identical), that the stamp lives on the root context and never on the shared session object, that a stamp-then-throw and a plain throw are labelled correctly -- and, the mechanism half, that every `!allowed` branch and every `error: \"Access denied\"` envelope under src/ reaches the helper."
+    },
+    {
+      "file": "mcp-server/src/tool-outcome.test.ts",
+      "feature": "trinity-enterprise#1760",
+      "added": "2026-12-18",
+      "categories": [
+        "mcp-server",
+        "typescript",
+        "audit",
+        "integration"
+      ],
+      "description": "A call that did not work says so on its MCP result: `_meta[\"ai.trinity/outcome\"]` is `failed`/`denied` for a call stamped by toolFailed/accessDenied or returning a top-level {success:false}, and `unsure` for an answer toolUnsure serialised (a 429 after dispatch, a gate's pending approval, a schedule already running, a partial deploy/apply/restart/fan-out). Driven over the real transport with a person's key; text and isError unchanged; a long answer whose rows read success:false stays unmarked. Plus a source guard over src/tools/** that fails a serialised error-keyed / ok:false / status refused|failed|error literal, a module constant of that shape, a named refusal or a gate answer that bypasses the stamp, and a stamp handed an explicit undefined context."
     },
     {
       "file": "mcp-server/src/tools/executions.test.ts",
@@ -12499,6 +12568,18 @@
       "description": "abilityai/trinity-enterprise#1579: the agent's top-level scripts folder takes the owner tier to change. The policy holds it by name (every spelling, mkdir and an ancestor delete, before the folder exists) and leaves reading and every other path as before; the voice prompt file at the top of the home is owner tier too. The agent server refuses a share- or key-tier write, mkdir or delete in it, through a link into it, and in the folder a scripts link leads to, and lets the owner and the platform's writers through. The turn guard refuses a shared turn's file tools there (and where a scripts link leads, and a file with a second name while the folder exists), says why, asks the platform only then, and lets the owner's turn through. The backend refuses by name without asking the agent, says why, marks the Files tab, and audits the agent server's refusal under its own rule."
     },
     {
+      "file": "unit/test_ent1770_git_config_run_hold.py",
+      "feature": "abilityai/trinity-enterprise#1770",
+      "added": "2026-12-23",
+      "categories": [
+        "agent-server",
+        "files",
+        "git",
+        "unit"
+      ],
+      "description": "The run reader holds what the agent's git configuration includes and names: an include or includeIf target of .git/config, .git/config.worktree, ~/.gitconfig or .config/git/config (whatever its condition, relative to the including file, missing ones by name, a linked file's real path), a .git file's gitdir, the core.hooksPath folder (all of .husky/ for husky), the pre-commit framework's configuration when its hook is installed, the folder of each program a setting names for the platform's git calls (fsmonitor, filter, gpg, sshCommand, credential helper, uploadpack, ext:: and ext:: rewrites, merge driver), in an included file too, a remote or push rewrite that is a path in the home (whole; one elsewhere holds nothing), origin when no remote has that name, a linked worktree's shared repository and an OpenCode agent's git configuration. Settings that name no program, and aliases, editors, pagers and diff tools, hold nothing. The reader is compared with real git over odd spellings (byte-order mark, CR in a header, ~user/, tab or CR in a value, several headers on one line, CRLF, NUL, link then .., refused files) and must hold what git reads, or hold every file where git refuses. Bounds hold every file with the cause git_config: include depth past 10, more than 32 files, a file over 1 MiB, a value continued past 64 KiB (read in one pass), too many lines or names, a hooks folder over 64 entries, hook reads past the scan's bytes, a FIFO, links that never settle, an unreadable hooks folder, a line over 64 KiB, too many quoted pieces; each read is capped (per file, per hook, the scan's bytes); long lines, escapes and hostile hooks cost under half a second. At both doors and the turn guard: the agent server refuses a share or key write to an included file, a named program, a hooks folder, husky's folder and the pre-commit configuration (403 run_folder), the backend's write ends in that refusal, a shared turn's Write is denied, the owner writes. When every file is held for the git configuration, the refusal at the agent server, the backend's Files list and the turn guard names the file (only inside the home) and the setting (subsection as <name>) to fix, never the value; a where of any other shape adds nothing."
+    },
+    {
       "file": "unit/test_voice_prompt_owner_tier.py",
       "feature": "VOICE-005",
       "added": "2026-12-16",
@@ -13243,6 +13324,19 @@
       "description": "abilityai/trinity-enterprise#1844: an agent's key narrowed by the tier rule reads back, by id, a run its own agent dispatched with that same key (row names the agent AND carries the key's id). Through the real /task and fan-out writers in a member's and a delegated turn: detail, log, stream and the fan-out batch open, the batch only for legs carrying both; the lists do not change. Stays closed: another agent's dispatch, a dispatch with no source agent, a row naming the agent with another key or none, a reused agent name, a replaced key and a rename (the stated limits), any read while a shared person's turn runs, and a turn header naming another person's finished turn. Decided before the row; only the by-id readers call it."
     },
     {
+      "file": "unit/test_agent_key_conversations.py",
+      "feature": "agent-key conversations",
+      "added": "2026-12-26",
+      "categories": [
+        "backend",
+        "unit",
+        "security",
+        "auth",
+        "database"
+      ],
+      "description": "An agent's key has its owner's Session conversations and saved chat only while no turn but the owner's own runs on its agent, and nobody's while any other turn runs. Real database, real get_current_user, real agent keys and real routes; the container and the model turn are stand-ins. Every door over every kind of turn, named and not named: the list is empty, an id answers the 404 of one that does not exist with the same header, a new Session is refused, nothing is changed, and an unreadable ledger reaches nothing. The owner's, an admin's, a schedule's and a reminder's turn read as before, and so do signed-in people and their own keys. A chat turn started in another person's turn is fresh and kept in the separate record (also on a pull agent, for a recovered reply, and when the turn ends during the call); a task saves nothing into the owner's chat, sync, async, queued and pulled, and hands on no conversation. The chat history door is the pull agent's; reads of runs keep their own rule."
+    },
+    {
       "file": "unit/test_ent1857_agent_handoff_admin_role.py",
       "feature": "abilityai/trinity-enterprise#1857",
       "added": "2026-12-25",
@@ -13312,6 +13406,17 @@
       "description": "What the agent in full gives a seated person, item by item, on every runtime, through the join: the turn-tier route's own handler builds the answer for a seated person's turn (switch on: owner, seat, shell; off: share with reason seat_reach_off) and a local HTTP server serves that JSON to each consumer. Claude Code's real turn-tier hook asks the platform and allows a command, an owner MCP tool, both MCP resource tools, reading and editing .env, writing the instructions, reading a transcript and a search of the home; with the switch off it refuses the shell and the owner's servers with the seat-reach-off codes and the owner-only files and searches with their own. Claude Code with its hooks skipped runs the seated turn through both of its entry points and refuses it with the switch off. Gemini CLI, Codex and OpenCode, both entry points each, call the real owner-tier check, which lets the seated turn through and, switched off, refuses it with the seat-reach-off words before the CLI starts. What stays the person's: the settings and credential routes are owner rows of the route-tier table, a seated person's own signed-in session is refused the owner dependencies and the owner check inside a handler without the seat being asked, and the Files routes rate them at share tier while .env is an owner-tier read. The hook cells need a Linux home path (on macOS /home resolves elsewhere and the hook never asks)."
     },
     {
+      "file": "unit/test_5416_app_root_owned.py",
+      "feature": "agent server code root-owned in the agent image (#5416)",
+      "added": "2026-12-23",
+      "categories": [
+        "agent-server",
+        "security",
+        "unit"
+      ],
+      "description": "#5416: the agent base image copies /app (agent-server.py, the agent_server package, startup.sh) as root:root, makes it read-only for everyone else and compiles its bytecode at build, so the agent user that runs every turn cannot change the server's code and nothing writes under /app at run time. Pins the Dockerfile wiring: every COPY into /app is --chown=root:root, no step gives /app to developer or grants write, the chown/chmod/compileall step runs as root after the last copy, and agent-server-selftest.sh is the last build step, run as developer through runuser and removed in the same step, before the final USER developer and CMD. Also pins what the script checks: root:root ownership and nothing writable by the agent user, current bytecode, the server starting from /app and answering /health as healthy, and no file left behind. The image build is the proof."
+      },
+      {
       "file": "unit/test_5227_connector_key_turn.py",
       "feature": "#5227",
       "added": "2026-12-18",

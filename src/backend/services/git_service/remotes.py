@@ -283,8 +283,13 @@ async def rebind_origin_and_push(
     #    is the one thing that legitimately belongs on the argv here. `push` is
     #    local-read-only — it writes no objects and no refs into the repo — so
     #    running it as root leaves nothing root-owned behind.
+    #    trinity-enterprise#1770: and no hook runs, wherever the repository's
+    #    configuration points; a `-c` outranks every config file, an included
+    #    one too. Git the platform runs in an agent carries this, as an option
+    #    or as `gitignore.GIT_NO_HOOKS_ENV`; here the credential already takes
+    #    the exec's `GIT_CONFIG_*`.
     rc, out = await _run(
-        f"git -c {shlex.quote(f'safe.directory={git_dir}')} "
+        f"git -c {shlex.quote(f'safe.directory={git_dir}')} -c core.hooksPath=/dev/null "
         f"push {shlex.quote(dest_url)} "
         f"{shlex.quote(f'refs/heads/{branch}:refs/heads/{branch}')}",
         timeout=REBIND_PUSH_TIMEOUT_S,

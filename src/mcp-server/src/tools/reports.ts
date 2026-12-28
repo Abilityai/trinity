@@ -15,6 +15,7 @@ import { TrinityClient, reportListTarget } from "../client.js";
 import type { McpAuthContext } from "../types.js";
 import { ROLE_ID_TEACHING, ROLE_RUN_NOTE, roleAddress } from "./role_address.js";
 import { ACT_AS_PARAM_DESCRIPTION, accessDenied, actingClient, resolveActingAgent } from "../access.js";
+import { toolFailed, toolUnsure } from "../audit.js";
 
 
 /**
@@ -232,28 +233,28 @@ export function createReportTools(client: TrinityClient, requireApiKey: boolean)
             to: params.to,
             execution_id: params.execution_id,
           }, authContext?.executionId);
-          return JSON.stringify(
-            {
-              success: true,
-              report_id: result.id,
-              agent_name: result.agent_name,
-              report_type: result.report_type,
-              created_at: result.created_at,
-              // Echoed so an agent can tell an addressed deliverable from an
-              // operator-only one without re-reading it. A role is echoed as
-              // the role — the person it resolved to is never returned to an
-              // agent (ent#606: an agent names a role, never a person).
-              addressed_to: params.audience_email ?? null,
-              addressed_to_role: params.to ?? null,
-              // trinity-enterprise#1853: only for a result an agent receives
-              // through its seat. The report is stored whatever this says.
-              ...(result.delivery ? { delivery: result.delivery } : {}),
-              ...(result.delivery_reason ? { delivery_reason: result.delivery_reason } : {}),
-              ...(result.delivery === "started" || result.delivery === "queued" ? { note: ROLE_RUN_NOTE } : {}),
-            },
-            null,
-            2
-          );
+          const body = {
+            success: true,
+            report_id: result.id,
+            agent_name: result.agent_name,
+            report_type: result.report_type,
+            created_at: result.created_at,
+            // Echoed so an agent can tell an addressed deliverable from an
+            // operator-only one without re-reading it. A role is echoed as
+            // the role — the person it resolved to is never returned to an
+            // agent (ent#606: an agent names a role, never a person).
+            addressed_to: params.audience_email ?? null,
+            addressed_to_role: params.to ?? null,
+            // trinity-enterprise#1853: only for a result an agent receives
+            // through its seat. The report is stored whatever this says.
+            ...(result.delivery ? { delivery: result.delivery } : {}),
+            ...(result.delivery_reason ? { delivery_reason: result.delivery_reason } : {}),
+            ...(result.delivery === "started" || result.delivery === "queued" ? { note: ROLE_RUN_NOTE } : {}),
+          };
+          // ent#1760: the report is stored, but the seat's holder was not handed it (yet).
+          return result.delivery === "waiting_for_approval" || result.delivery === "not_delivered"
+            ? toolUnsure(context, body)
+            : JSON.stringify(body, null, 2);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           console.error(`[report] Error: ${message}`);
@@ -363,12 +364,12 @@ export function createReportTools(client: TrinityClient, requireApiKey: boolean)
           } catch (error) {
             const cause = error instanceof Error ? error.message : String(error);
             console.error(`[list_reports] permissions read failed for '${caller}': ${cause}`);
-            return JSON.stringify({
+            return toolFailed(context, {
               error: "permissions_unavailable",
               cause,
               retryable: true,
               fix: "Retry the broad listing, or read one agent with agent_name=<name>.",
-            }, null, 2);
+            });
           }
         }
 
@@ -383,14 +384,14 @@ export function createReportTools(client: TrinityClient, requireApiKey: boolean)
         if (allowed) {
           const bytes = Buffer.byteLength(reportListTarget(fleetParams), "utf8");
           if (allowed.size > AGENT_NAMES_MAX || bytes > REQUEST_TARGET_MAX_BYTES) {
-            return JSON.stringify({
+            return toolFailed(context, {
               error: "permit_set_too_large",
               cause:
                 `${allowed.size} agents (${bytes}-byte request); the limit is ` +
                 `${AGENT_NAMES_MAX} agents and ${REQUEST_TARGET_MAX_BYTES} bytes`,
               retryable: false,
               fix: "read per agent with agent_name=<name>",
-            }, null, 2);
+            });
           }
         }
 
@@ -435,7 +436,7 @@ export function createReportTools(client: TrinityClient, requireApiKey: boolean)
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
           console.error(`[list_reports] error: ${msg}`);
-          return JSON.stringify({ error: msg }, null, 2);
+          return toolFailed(context, { error: msg });
         }
       },
     },
@@ -496,7 +497,7 @@ export function createReportTools(client: TrinityClient, requireApiKey: boolean)
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
           console.error(`[get_report] error: ${msg}`);
-          return JSON.stringify({ error: msg }, null, 2);
+          return toolFailed(context, { error: msg });
         }
       },
     },

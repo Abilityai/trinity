@@ -276,8 +276,9 @@ _FRONTMATTER_READ_BYTES = 65536
 _DB_BUSY_TIMEOUT_SEC = 2.0
 # What the owner can do about each kind of refusal.
 _FIX_LOADING = "Remove it: Trinity sets OpenCode's providers, plugins and tools for each turn."
-_FIX_PROVIDER = ("Remove it, and declare a provider with OPENCODE_PROVIDER_<ID>_* in the agent's .env: "
-                 "Trinity sets OpenCode's providers for each turn.")
+_FIX_PROVIDER = ("Remove it: Trinity sets OpenCode's providers for each turn. A provider's key and models "
+                 "go in the agent's .env (OPENCODE_PROVIDER_<ID>_API_KEY, _MODELS); its address is not "
+                 "taken from the agent's files.")
 _FIX_SETTING = "Remove it: a workspace OpenCode config holds only the settings Trinity's runtime docs list."
 _FIX_SKILLS = "Remove it, and keep skills in ~/.claude/skills, ~/.agents/skills or ~/.opencode/skills."
 _FIX_OFF = "Set it to false or remove it: a turn does not start formatters or language servers from the workspace."
