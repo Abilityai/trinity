@@ -104,7 +104,7 @@ from db.connection import get_db_connection, DB_PATH
 from utils.helpers import utc_now_iso
 # #2381: the shared "is this install provisioned?" policy. Stdlib-only leaf, so
 # it is safe at import time here; `routers/setup.py` reads the same two rules.
-from utils.admin_identity import admin_username, is_usable_password_hash
+from utils.admin_identity import admin_username, admin_counts_as_set_up, is_usable_password_hash
 
 # Import schema and migration utilities
 from db.migrations import run_all_migrations
@@ -691,7 +691,20 @@ def _mark_setup_completed_if_provisioned(cursor, conn):
             (admin_username(),),
         )
         row = cursor.fetchone()
-        if row is None or not is_usable_password_hash(row[0]):
+        email, allow_listed = None, False
+        if row is not None and not is_usable_password_hash(row[0]):
+            # #1930: a password-less admin is set up once its email is on the
+            # sign-in allow-list. Read only here, so the password path asks
+            # exactly what it asked before.
+            cursor.execute("SELECT email FROM users WHERE username = ?", (admin_username(),))
+            email = (cursor.fetchone() or (None,))[0]
+            if email:
+                cursor.execute(
+                    "SELECT 1 FROM email_whitelist WHERE lower(email) = lower(?)",
+                    (email,),
+                )
+                allow_listed = cursor.fetchone() is not None
+        if row is None or not admin_counts_as_set_up(row[0], email, allow_listed):
             # No usable admin: this install genuinely needs the wizard, and it
             # is the only way in (login is gated on the same flag). Leave it.
             return
@@ -726,7 +739,16 @@ def _mark_setup_completed_if_provisioned_engine():
     """
     try:
         existing = UserOperations().get_user_by_username(admin_username())
-        if existing is None or not is_usable_password_hash(existing.get("password")):
+        if existing is None:
+            return
+        email = existing.get("email")
+        # #1930: a password-less admin counts once its email is allow-listed.
+        allow_listed = (
+            not is_usable_password_hash(existing.get("password"))
+            and bool(email)
+            and EmailAuthOperations(None).is_email_whitelisted(email)
+        )
+        if not admin_counts_as_set_up(existing.get("password"), email, allow_listed):
             return
 
         settings_ops = SettingsOperations()
