@@ -586,7 +586,7 @@ async def initialize_git_in_container(
     for cmd, required in setup_commands:
         result = await execute_command_in_container(
             container_name=container_name,
-            command=f'bash -c "cd {git_dir} && {cmd}"',
+            command=f'bash -c "cd {git_dir} && {cmd}"', environment=gitignore.GIT_NO_HOOKS_ENV,
             timeout=GIT_INIT_STEP_TIMEOUT_S,
         )
         if result.get("timed_out"):
@@ -633,7 +633,7 @@ async def initialize_git_in_container(
     for cmd in commit_commands:
         result = await execute_command_in_container(
             container_name=container_name,
-            command=f'bash -c "cd {git_dir} && {cmd}"',
+            command=f'bash -c "cd {git_dir} && {cmd}"', environment=gitignore.GIT_NO_HOOKS_ENV,
             timeout=GIT_INIT_STEP_TIMEOUT_S,
         )
         if result.get("exit_code", 0) != 0:
@@ -659,7 +659,7 @@ async def initialize_git_in_container(
         for cmd in branch_commands:
             result = await execute_command_in_container(
                 container_name=container_name,
-                command=f'bash -c "cd {git_dir} && {cmd}"',
+                command=f'bash -c "cd {git_dir} && {cmd}"', environment=gitignore.GIT_NO_HOOKS_ENV,
                 timeout=GIT_INIT_STEP_TIMEOUT_S,
             )
             if result.get("exit_code", 0) != 0:
@@ -687,7 +687,7 @@ async def initialize_git_in_container(
         for cmd in branch_commands:
             result = await execute_command_in_container(
                 container_name=container_name,
-                command=f'bash -c "cd {git_dir} && {cmd}"',
+                command=f'bash -c "cd {git_dir} && {cmd}"', environment=gitignore.GIT_NO_HOOKS_ENV,
                 timeout=GIT_INIT_STEP_TIMEOUT_S
             )
             if result.get("exit_code", 0) != 0:

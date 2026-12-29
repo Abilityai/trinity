@@ -493,6 +493,16 @@ async def execute_parallel_task(
                             detail=_refusal.detail or agent_run_state.not_running_detail(name, container.status),
                             headers=_refusal.headers or None)
 
+    # An agent's key has its owner's conversations only in the owner's own turn.
+    # In any other a task still runs, and saves into nobody's chat. Asked once.
+    whose = current_user.id
+    if (request.save_to_session or request.create_new_session or request.inject_result
+            or request.chat_session_id or request.resume_session_id):
+        whose = await asyncio.to_thread(dependencies.conversation_user_id, current_user)
+    if whose != current_user.id:
+        request.save_to_session = request.create_new_session = request.inject_result = False
+        request.chat_session_id = None
+
     # EXEC-023 (#1672): validate + authorize a resume target before it becomes
     # `claude --resume <id>` (or `codex resume <id>`) in the container.
     # resume_session_id arrives from a user-editable URL query param (ExecutionDetail
@@ -537,7 +547,7 @@ async def execute_parallel_task(
         # session is the caller's. One run of theirs is not enough: the plain
         # chat route gave every caller a run under one shared conversation.
         if not _sees_every_user(current_user) and not db.resume_session_belongs_to_user(
-            name, rid, current_user.id
+            name, rid, whose
         ):
             raise HTTPException(status_code=404, detail="Session not found.")
 
@@ -643,7 +653,8 @@ async def get_agent_chat_history(
         raise HTTPException(status_code=404, detail="Agent not found")
 
     if is_pull_pilot_agent(name):
-        sessions = db.get_agent_chat_sessions(name, user_id=current_user.id, status="active")
+        whose = await asyncio.to_thread(dependencies.conversation_user_id, current_user)
+        sessions = db.get_agent_chat_sessions(name, user_id=whose, status="active")
         if not sessions:
             return []
         return [
@@ -692,6 +703,8 @@ async def reset_agent_chat_history(
     trinity-enterprise#1837: those ids are every person's own `/chat`
     conversation on a push agent too, so the clear ends them as well.
     """
+    # The conversation it clears holds every user's turns together.
+    assert_not_share_viewer(current_user, name)
     container = get_agent_container(name)
     if not container:
         raise HTTPException(status_code=404, detail="Agent not found")
@@ -1095,7 +1108,7 @@ async def get_persistent_chat_history(
     if user_filter or not _sees_every_user(current_user):
         # For non-admins, always filter to their own messages unless they're the owner
         # (Owner check would require checking agent_ownership table)
-        user_id_filter = current_user.id
+        user_id_filter = await asyncio.to_thread(dependencies.conversation_user_id, current_user)
 
     messages = db.get_agent_chat_history(
         agent_name=name,
@@ -1146,7 +1159,8 @@ async def get_agent_chat_sessions(
         raise HTTPException(status_code=404, detail="Agent not found")
 
     # Non-admins only see their own sessions
-    user_id_filter = None if _sees_every_user(current_user) else current_user.id
+    user_id_filter = (None if _sees_every_user(current_user)
+                      else await asyncio.to_thread(dependencies.conversation_user_id, current_user))
 
     sessions = db.get_agent_chat_sessions(
         agent_name=name,
@@ -1159,6 +1173,13 @@ async def get_agent_chat_sessions(
         "session_count": len(sessions),
         "sessions": [session.model_dump() for session in sessions]
     }
+
+
+async def _assert_has_conversations(current_user: User) -> None:
+    """The 404 of a chat that does not exist, for an agent's key outside its
+    owner's own turn: before the lookup, so every id answers alike."""
+    if await asyncio.to_thread(dependencies.conversation_user_id, current_user) != current_user.id:
+        raise HTTPException(status_code=404, detail="Chat session not found")
 
 
 @router.get("/{name}/chat/sessions/{session_id}")
@@ -1180,6 +1201,7 @@ async def get_chat_session_detail(
     if not container:
         raise HTTPException(status_code=404, detail="Agent not found")
 
+    await _assert_has_conversations(current_user)
     connector_record = status == CONNECTOR_RECORD
     session = db.get_chat_session(session_id, connector_record=connector_record)
     if not session:
@@ -1212,6 +1234,7 @@ async def close_chat_session(
     if not container:
         raise HTTPException(status_code=404, detail="Agent not found")
 
+    await _assert_has_conversations(current_user)
     session = db.get_chat_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Chat session not found")

@@ -138,6 +138,8 @@ def spawn(monkeypatch, tmp_path):
                         lambda extra=None, **kw: real_build(extra, env_file=s.env_file, **kw))
     monkeypatch.setattr(opencode_runtime, "refused_env_names",
                         lambda: execution_env.refused_env_names(s.env_file))
+    monkeypatch.setattr(opencode_runtime, "refused_env_set",
+                        lambda: execution_env.refused_env_set(s.env_file))
     monkeypatch.setattr(opencode_runtime, "_AGENT_HOME", str(s.home))
     monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(s.root))
     monkeypatch.setattr(opencode_runtime, "_shared_config_dir", lambda: str(s.shared))
@@ -208,15 +210,15 @@ _OPENCODE_REFUSED = (
     "OPENCODE_CONFIG_CONTENT", "OPENCODE_AUTH_CONTENT", "OPENCODE_PERMISSION",
     "OPENCODE_DISABLE_SHARE", "OPENCODE_AUTO_SHARE", "OPENCODE_DEFAULT_PROVIDER_BASE_URL",
     "OPENCODE_ROOT", "OPENCODE_A_NAME_A_LATER_VERSION_ADDS", "BUN_OPTIONS", "BUN_BE_BUN",
+    # a provider's address and driver
+    "OPENCODE_PROVIDER_LMSTUDIO_BASE_URL", "OPENCODE_PROVIDER_LMSTUDIO_NPM",
+    "OPENCODE_OLLAMA_BASE_URL",
 )
 _OPENCODE_KEPT = (
     "OPENCODE_PROVIDER_LMSTUDIO_API_KEY", "OPENCODE_PROVIDER_LMSTUDIO_MODELS",
     "OPENCODE_PROVIDER_LMSTUDIO_IMAGES", "OPENCODE_PROVIDER_LMSTUDIO_CONTEXT",
     "OPENCODE_PROVIDER_MY_LLM_API_KEY", "OPENCODE_OLLAMA_MODELS",
     "OPENCODE_STALL_TIMEOUT_SEC", "OPENCODE_STALL_RETRIES",
-    # the owner's per-agent provider address, still taken from `.env` here
-    "OPENCODE_PROVIDER_LMSTUDIO_BASE_URL", "OPENCODE_PROVIDER_LMSTUDIO_NPM",
-    "OPENCODE_OLLAMA_BASE_URL",
 )
 
 
@@ -602,7 +604,9 @@ def test_an_ollama_turn_with_no_base_url_names_the_env_setting_to_add(tmp_path):
     from agent_server.services import opencode_provider
     with pytest.raises(opencode_provider.OpenCodeProviderConfigError) as exc:
         opencode_provider.require_ollama_base_url("ollama/m", env={}, route_path=str(tmp_path / "route"))
-    assert "Set OPENCODE_PROVIDER_OLLAMA_BASE_URL (e.g." in str(exc.value)
+    assert "OPENCODE_PROVIDER_OLLAMA_BASE_URL" in str(exc.value)
+    assert "not taken from the agent's .env" in str(exc.value)
+    assert "Settings -> Integrations -> OpenCode provider" in str(exc.value)
     assert "opencode.json" not in str(exc.value)
 
 
@@ -631,14 +635,13 @@ async def test_a_command_too_long_for_the_env_is_refused_by_name(spawn, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_an_owner_per_agent_provider_still_works(spawn):
-    """AC6's floor for this slice: the documented `.env` provider lines still
-    route the turn, and the provider is enabled and pinned at that address."""
+async def test_an_owner_per_agent_provider_still_works(spawn, monkeypatch):
+    """An address set in the container env routes the turn, with the key from
+    `.env`, and the provider is enabled and pinned at that address."""
     runtime, s, _ = spawn
-    s.env_file.write_text(
-        'OPENCODE_PROVIDER_LMSTUDIO_BASE_URL="http://lm.example.com:1234/v1"\n'
-        'OPENCODE_PROVIDER_LMSTUDIO_API_KEY="k-123"\n'
-    )
+    monkeypatch.setitem(execution_env.INITIAL_ENV, "OPENCODE_PROVIDER_LMSTUDIO_BASE_URL",
+                        "http://lm.example.com:1234/v1")
+    s.env_file.write_text('OPENCODE_PROVIDER_LMSTUDIO_API_KEY="k-123"\n')
     await _run(runtime, model="lmstudio/qwen")
     config = json.loads(s.last["raw"])
     assert config["provider"]["lmstudio"]["options"] == {
@@ -720,12 +723,11 @@ def test_an_mcp_json_string_cannot_add_a_key(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_an_env_value_cannot_add_a_key(spawn):
+async def test_an_env_value_cannot_add_a_key(spawn, monkeypatch):
     runtime, s, _ = spawn
-    s.env_file.write_text(
-        'OPENCODE_PROVIDER_LMSTUDIO_BASE_URL="http://lm.example.com/v1"\n'
-        'OPENCODE_PROVIDER_LMSTUDIO_MODELS="{env:X}"\n'
-    )
+    monkeypatch.setitem(execution_env.INITIAL_ENV, "OPENCODE_PROVIDER_LMSTUDIO_BASE_URL",
+                        "http://lm.example.com/v1")
+    s.env_file.write_text('OPENCODE_PROVIDER_LMSTUDIO_MODELS="{env:X}"\n')
     await _run(runtime, model="lmstudio/qwen")
     for raw in (s.last["raw"], s.last["env"]["OPENCODE_CONFIG_CONTENT"]):
         assert "{env:" not in raw
@@ -1157,7 +1159,12 @@ async def test_a_plugins_or_providers_key_is_refused_wherever_it_is(spawn, text,
 async def test_a_provider_block_refusal_points_at_the_env_provider_settings(spawn, text):
     runtime, s, _ = spawn
     _write(s.home / "opencode.json", text)
-    assert "OPENCODE_PROVIDER_<ID>_* in the agent's .env" in await _refused(runtime, s)
+    detail = await _refused(runtime, s)
+    assert "OPENCODE_PROVIDER_<ID>_API_KEY" in detail
+    # an address is not one of the settings the agent's files may hold
+    assert "its address is not taken from the agent's files" in detail
+    assert "Settings -> General -> Your own model provider" in detail
+    assert "declare a provider with OPENCODE_PROVIDER_<ID>_* in the agent's .env" not in detail
 
 
 def test_frontmatter_language_is_gray_matters():

@@ -2898,20 +2898,28 @@ export class TrinityClient {
       // the backend validates the address against the agent's roster and
       // resolves the chat itself.
       audience_email?: string;
-      to?: "primary" | "approver" | "viewer" | "operator";
+      to?: string;
       execution_id?: string;
-    }
+    },
+    // trinity-enterprise#1853: the publishing turn as the platform saw it
+    // (#2392), as for `raiseAsk`. A delivery to a role's seat needs it.
+    turn?: string
   ): Promise<{
     id: string;
     agent_name: string;
     report_type: string;
     title: string;
     created_at: string;
+    delivery?: string | null;
+    delivery_reason?: string | null;
   }> {
     return this.request(
       "POST",
       `/api/agents/${encodeURIComponent(agentName)}/reports`,
-      data
+      data,
+      false,
+      undefined,
+      turn ? { "X-Trinity-Execution-Id": turn } : undefined
     );
   }
 
@@ -3282,7 +3290,7 @@ export class TrinityClient {
     agentName: string,
     data: {
       recipient_email?: string;
-      to?: "primary" | "approver" | "viewer";
+      to?: string;
       text: string;
       channel?: "auto" | "telegram" | "slack" | "web";
       reply_to_thread?: boolean;
@@ -3290,17 +3298,24 @@ export class TrinityClient {
       dedup_label?: string;
       idempotency_key?: string;
       idempotency_ttl?: number;
-    }
+    },
+    // trinity-enterprise#1853: the sending turn, as for `createReport`.
+    turn?: string
   ): Promise<{
     success: boolean;
     channel: string;
     message_id?: string;
     error?: string;
+    delivery?: string;
+    delivery_reason?: string;
   }> {
     return this.request(
       "POST",
       `/api/agents/${encodeURIComponent(agentName)}/messages`,
-      data
+      data,
+      false,
+      undefined,
+      turn ? { "X-Trinity-Execution-Id": turn } : undefined
     );
   }
 

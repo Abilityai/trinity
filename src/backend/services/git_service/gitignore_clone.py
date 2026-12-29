@@ -112,8 +112,8 @@ def _build_untrack_personal_files_command(git_dir: str) -> str:
     git already tracks. The patterns cover only the folders the platform writes
     people's documents into and the runtimes write conversations into, so this is
     narrower than a broad sweep at start; every other managed rule stays the
-    Push's job. It is not free: a subfolder the AGENT keeps under `inbox/` or
-    `uploads/` (or, in a repo rooted at `~/workspace`, its own `inbox/<x>/`)
+    Push's job (login files have their own command, below). It is not free: a
+    subfolder the AGENT keeps under `inbox/` or `uploads/` (or, in a repo rooted at `~/workspace`, its own `inbox/<x>/`)
     matches too, and is untracked here with an alert naming it — the agent's
     own negation is the way to keep it, and the next sync commits the removal.
 
@@ -138,7 +138,7 @@ def _build_untrack_personal_files_command(git_dir: str) -> str:
         f"ignored=$(git ls-files -ci --exclude-standard -- {specs}) && "
         'if [ -n "$ignored" ]; then '
         f"git ls-files -ci -z --exclude-standard -- {specs} | "
-        "xargs -0 git rm --cached --quiet -r --; "
+        "xargs -0 git -c core.hooksPath=/dev/null rm --cached --quiet -r --; "
         "fi && "
         '{ [ -z "$ignored" ] || { printf \'%s\\n\' "$ignored" | wc -l | tr -d " " | '
         f"sed 's#^#{gitignore.gitignore_sweep._SWEEP_TAG_REMOVED_COUNT}#'; "
@@ -147,6 +147,56 @@ def _build_untrack_personal_files_command(git_dir: str) -> str:
         f"sed 's#^#{gitignore.gitignore_sweep._SWEEP_TAG_REMOVED}#'; }}; }}"
     )
     return f"bash -c {shlex.quote(script)}"
+
+
+def _build_untrack_login_files_command(git_dir: str) -> str:
+    """Untrack Codex's committed login files at agent start
+    (abilityai/trinity-enterprise#1901).
+
+    Its own command, not a guard-gated pattern: on an image without the guard a
+    people's file is frozen in the index, and a credential must leave it. Index
+    only. ``-f`` because Git otherwise refuses a file whose staged copy matches
+    neither the last commit nor the disk, ``--sparse`` because it otherwise passes
+    over one with the skip-worktree flag. Git gets the listed files, not every
+    path: it removes none when one of them is not tracked. Reports in the sweep's
+    ``removed`` tag, and only when none of them is left in the index.
+    """
+    q = shlex.quote
+    specs = " ".join(q(f":(literal){path}") for path in personal_files._CODEX_LOGIN_FILES)
+    script = (
+        f"cd {q(git_dir)} && "
+        f"ignored=$(git ls-files -ci --exclude-standard -- {specs}) && "
+        'if [ -n "$ignored" ]; then '
+        f"git ls-files -ci -z --exclude-standard -- {specs} | "
+        "xargs -0 git -c core.hooksPath=/dev/null rm --cached -f --quiet --sparse -- && "
+        f'[ -z "$(git ls-files -ci --exclude-standard -- {specs})" ] && '
+        "printf '%s\\n' \"$ignored\" | "
+        f"sed 's#^#{gitignore.gitignore_sweep._SWEEP_TAG_REMOVED}#'; fi"
+    )
+    return f"bash -c {shlex.quote(script)}"
+
+
+async def _run_untrack(container_name: str, command: str):
+    """Run one start untrack and return its sweep, or None when it failed: never
+    alert on paths that may still be tracked. Raises nothing, so one untrack
+    neither stops the other nor loses its notice."""
+    try:
+        result = await asyncio.wait_for(
+            execute_command_in_container(
+                container_name=container_name,
+                command=command,
+                timeout=_MERGE_EXEC_TIMEOUT_SECONDS,
+            ),
+            timeout=_MERGE_EXEC_TIMEOUT_SECONDS,
+        )
+    except Exception as exc:
+        logger.warning("start untrack failed for %s: %r", container_name, exc)
+        return None
+    exit_code = result.get("exit_code") if isinstance(result, dict) else None
+    if exit_code != 0:
+        logger.warning("start untrack failed for %s: exit code %s", container_name, exit_code)
+        return None
+    return gitignore.gitignore_sweep._parse_gitignore_sweep("", result.get("output"))
 
 
 async def merge_gitignore_after_clone(
@@ -167,13 +217,15 @@ async def merge_gitignore_after_clone(
         + retired by #1703.
       * **Push = REMEDIATE** — `gitignore._migrate_workspace_gitignore` still does
         merge + untrack, unchanged (AC#5: no behaviour change on `sync_to_github`).
-      * **Start, people's files only** — ``untrack_personal_files=True``
+      * **Start, people's files and Codex's login files only** —
+        ``untrack_personal_files=True``
         (passed by the start/recreate path, never by creation) adds the ONE
         exception to "start = prevent": after the merge it untracks committed
         uploaded documents and stored conversations (`_build_untrack_personal_files_command`)
         and files the same operator alert a Push sweep files
         (abilityai/trinity-enterprise#1373, #1845). An auto-sync agent that is never
-        Pushed would otherwise re-commit them forever.
+        Pushed would otherwise re-commit them forever. Codex's committed login files are
+        taken out the same way (`_build_untrack_login_files_command`, #1901).
 
     Merge point — the central correctness question. The merge must run AFTER
     startup.sh finishes ALL of its git setup and BEFORE the first auto-sync
@@ -210,7 +262,7 @@ async def merge_gitignore_after_clone(
     #1703 is the structural fix.
     """
     container_name = f"agent-{agent_name}"
-    sweep = None
+    sweeps = []
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _MERGE_READY_TIMEOUT_SECONDS
     ready = False
@@ -300,23 +352,14 @@ async def merge_gitignore_after_clone(
             )
 
             if untrack_personal_files:
-                result = await asyncio.wait_for(
-                    execute_command_in_container(
-                        container_name=container_name,
-                        command=_build_untrack_personal_files_command(git_dir),
-                        timeout=_MERGE_EXEC_TIMEOUT_SECONDS,
-                    ),
-                    timeout=_MERGE_EXEC_TIMEOUT_SECONDS,
-                )
-                # A failed exec reports nothing: never alert on paths that
-                # may still be tracked.
-                if isinstance(result, dict) and result.get("exit_code") == 0:
-                    sweep = gitignore.gitignore_sweep._parse_gitignore_sweep(
-                        "", result.get("output")
-                    )
+                for command in (
+                    _build_untrack_login_files_command(git_dir),
+                    _build_untrack_personal_files_command(git_dir),
+                ):
+                    sweeps.append(await _run_untrack(container_name, command))
 
         # Outside the Docker-pool cap: the alert touches no container.
-        if sweep is not None:
+        for sweep in filter(None, sweeps):
             await gitignore.gitignore_sweep._emit_gitignore_untracked_alert(
                 agent_name, sweep, trigger="start"
             )

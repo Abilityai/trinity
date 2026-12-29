@@ -16,11 +16,12 @@ it and a base URL to reach it::
 **Where it is emitted.** Here, in the runtime, not in ``startup.sh``. The turn
 config is already built per turn by
 ``opencode_runtime._prepare_turn_config`` — so the provider block is computed
-from the environment the turn actually runs with. That matters because the
-agent's ``.env`` is re-read at every spawn (#1999): pointing an agent at a
-different Ollama host takes effect on the next turn, with no container restart
-and no file edited by hand inside the container. A block baked once by
-``startup.sh`` would be stale from the first change onward.
+from the environment the turn actually runs with (the agent's ``.env`` is
+re-read at every spawn, #1999), so a changed model list or key takes effect on
+the next turn. A provider's address and driver are not taken from ``.env``
+(trinity-enterprise#1385): the agent can write that file, so those names come
+from the container environment only, and a changed address reaches the agent
+when its container is recreated.
 
 **Where the values come from.**
 
@@ -60,7 +61,9 @@ model can never be missing from a config an operator has customised.
 
 **Any provider is configuration** (Abilityai/lilu#653). The Ollama block above
 is one instance of a general grammar, read from the SAME spawn env the
-``opencode`` child gets (the agent's ``.env`` over the container baseline)::
+``opencode`` child gets (the agent's ``.env`` over the container baseline; the
+``BASE_URL`` and ``NPM`` fields, and ``OPENCODE_OLLAMA_BASE_URL``, from the
+container baseline only, see ``execution_env.RUNTIME_ENV_ALLOW``)::
 
     OPENCODE_PROVIDER_<ID>_BASE_URL   absolute http(s) URL of the endpoint
     OPENCODE_PROVIDER_<ID>_API_KEY    -> provider.<id>.options.apiKey
@@ -74,7 +77,8 @@ remain as aliases of ``<ID>=OLLAMA`` (the canonical name wins on a base URL;
 model lists are unioned). For ``ollama`` only, the base URL falls back to
 ``OPENCODE_DEFAULT_PROVIDER_BASE_URL`` — the platform setting the backend
 injects into the container env at create/recreate — and then to the derived
-gateway, so the order is ``.env`` > platform > gateway.
+gateway, so the order is the agent's own address (container env) > platform >
+gateway.
 
 ``openrouter/…`` needs no block: it is a built-in OpenCode provider and reads
 ``OPENROUTER_API_KEY`` from the child env. A turn on it with no key anywhere is
@@ -126,6 +130,59 @@ SEEDED_NPM_DRIVERS = frozenset({OPENAI_COMPATIBLE_NPM})
 #: ``OPENCODE_PROVIDER_<ID>_<FIELD>`` — the general per-provider grammar.
 ENV_PROVIDER_PREFIX = "OPENCODE_PROVIDER_"
 PROVIDER_ENV_FIELDS = ("BASE_URL", "API_KEY", "MODELS", "NPM")
+
+#: Said with every "no address" refusal (trinity-enterprise#1385): an address
+#: written in the agent's `.env` is ignored (`execution_env` refuses
+#: `OPENCODE_PROVIDER_<ID>_BASE_URL` / `_NPM` and `OPENCODE_OLLAMA_BASE_URL`
+#: there), so a provider declared in `.env` can read as unset when its line is
+#: present.
+ADDRESS_NOT_FROM_ENV = (
+    "A provider's address and driver are not taken from the agent's .env: "
+    "the agent can write that file."
+)
+
+#: Where the owner sets the agent's own provider (trinity-enterprise#1385), the
+#: provider names that setting takes and the ones it refuses: copies of
+#: ``PROVIDER_ID_RE`` and ``RESERVED_PROVIDER_IDS`` in the backend's
+#: ``agent_opencode_provider_service``, which this image cannot import (tests
+#: compare them).
+OWNER_PROVIDER_SETTING = "Settings -> General -> Your own model provider"
+OWNER_PROVIDER_ID_RE = re.compile(r"[a-z0-9][a-z0-9_]{0,39}")
+OWNER_PROVIDER_RESERVED_IDS = frozenset({"anthropic", "openai", "openrouter", "opencode", "managed"})
+
+
+def owner_provider_step(provider_id: str) -> str:
+    """What the owner does to give ``provider_id`` an address: nothing in the
+    agent's ``.env`` is carried over, because the agent could have written it.
+    Never names a step the setting would refuse."""
+    names = f"{ENV_PROVIDER_PREFIX}{provider_id.upper()}_*"
+    if provider_id in OWNER_PROVIDER_RESERVED_IDS:
+        return (
+            f"The agent's {OWNER_PROVIDER_SETTING} does not take {provider_id!r}, which Trinity "
+            f"sets up itself. Remove the {names} lines from the agent's .env to use it as Trinity "
+            "sets it up. For an endpoint of your own, pick another name, use it in the model id's "
+            "prefix and in those lines, and the agent's owner enters it with the endpoint's "
+            "address in that setting, then stops and starts the agent."
+        )
+    if OWNER_PROVIDER_ID_RE.fullmatch(provider_id):
+        name = f"the name {provider_id!r}"
+    else:
+        name = (
+            f"a name of lower-case letters, digits and '_' (that setting does not "
+            f"take {provider_id!r}; change the model id's prefix and the {names} names "
+            "in the agent's .env to match)"
+        )
+    step = (
+        f"The agent's owner enters {name} and the endpoint's address under the "
+        f"agent's {OWNER_PROVIDER_SETTING}, then stops and starts the agent."
+    )
+    if provider_id != OLLAMA_PROVIDER_ID:
+        step += (
+            " That setting holds one provider: to keep another one that is set there, "
+            f"remove the {names} lines from the agent's .env instead."
+        )
+    return step
+
 
 #: Platform-tier Ollama base URL, injected by the backend from the
 #: ``opencode_default_provider_base_url`` setting. A distinct name (not the
@@ -476,6 +533,32 @@ def require_ollama_base_url(
     raise OpenCodeProviderConfigError(_unresolvable_base_url_reason(route_path))
 
 
+def require_provider_address(
+    model: Optional[str], *, env: Mapping[str, str], refused: Iterable[str]
+) -> None:
+    """Raise if this turn's provider has an address only in the agent's `.env`.
+
+    ``refused`` holds the names `.env` sets that no run takes
+    (``execution_env.refused_env_set``). An address line was enough to declare
+    a provider, so an agent may have that line and nothing else; with it ignored
+    (trinity-enterprise#1385) no declaration is left, and without this check the
+    turn would start with no provider block. A no-op for a provider that has an
+    address in ``env``, for ``ollama`` (:func:`require_ollama_base_url`) and for
+    a provider in :data:`BUILTIN_PROVIDER_IDS`, which has its own address.
+    """
+    provider_id = model_provider(model=model, env=env)
+    if not provider_id or provider_id == OLLAMA_PROVIDER_ID or provider_id in BUILTIN_PROVIDER_IDS:
+        return
+    ignored = provider_env(dict.fromkeys(refused, "set")).get(provider_id, {})
+    if "BASE_URL" not in ignored or "BASE_URL" in provider_env(env).get(provider_id, {}):
+        return
+    raise OpenCodeProviderConfigError(
+        f"OpenCode provider {provider_id!r} has no address: "
+        f"{provider_env_name(provider_id, 'BASE_URL')} in the agent's .env is ignored. "
+        f"{ADDRESS_NOT_FROM_ENV} {owner_provider_step(provider_id)}"
+    )
+
+
 def _unresolvable_base_url_reason(route_path: str) -> str:
     """One reason text for every "no base URL" exit, naming the env var.
 
@@ -487,9 +570,10 @@ def _unresolvable_base_url_reason(route_path: str) -> str:
         f"OpenCode provider 'ollama' has no base URL: "
         f"{provider_env_name(OLLAMA_PROVIDER_ID, 'BASE_URL')}, {ENV_BASE_URL} "
         f"and {ENV_PLATFORM_BASE_URL} are unset and no default gateway could "
-        f"be read from {route_path}. Set "
-        f"{provider_env_name(OLLAMA_PROVIDER_ID, 'BASE_URL')} (e.g. "
-        "'http://10.0.0.5:11434') in the agent's .env."
+        f"be read from {route_path}. {ADDRESS_NOT_FROM_ENV} "
+        f"{owner_provider_step(OLLAMA_PROVIDER_ID)} Or an admin sets the platform's "
+        "Ollama address (e.g. 'http://10.0.0.5:11434') under Settings -> "
+        "Integrations -> OpenCode provider; the agent gets it when it is restarted."
     )
 
 
@@ -552,7 +636,8 @@ def _build_env_provider(
             f"OpenCode provider {provider_id!r} is declared "
             f"({', '.join(provider_env_name(provider_id, f) for f in sorted(fields))}) "
             f"but {provider_env_name(provider_id, 'BASE_URL')} is unset. A "
-            "custom provider needs the URL of its OpenAI-compatible endpoint."
+            "custom provider needs the URL of its OpenAI-compatible endpoint. "
+            f"{ADDRESS_NOT_FROM_ENV} {owner_provider_step(provider_id)}"
         )
     elif fields.get("NPM"):
         _checked_npm(fields["NPM"], source=provider_env_name(provider_id, "NPM"))

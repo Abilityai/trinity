@@ -186,6 +186,8 @@ Must exclude secrets, instance-specific files, and large content.
 .gemini/gemini-credentials.json
 .gemini/mcp-oauth-tokens.json
 .gemini/a2a-oauth-tokens.json
+.codex/auth.json
+.codex/.credentials.json
 credentials.json
 *.pem
 *.key

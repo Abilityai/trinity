@@ -7,7 +7,7 @@
 import { z } from "zod";
 import { TrinityClient, ApiError } from "../client.js";
 import { accessDenied, type DenyCallContext } from "../access.js";
-import { toolFailed } from "../audit.js";
+import { toolFailed, toolUnsure } from "../audit.js";
 import type { McpAuthContext } from "../types.js";
 
 /** The longest backend `detail` an audit reason carries (#4026): a row reason is a label, not a transcript. */
@@ -234,6 +234,22 @@ function applyFailure(
   return toolFailed(context, envelope, auditReason);
 }
 
+/**
+ * ent#1760: a deploy, apply, restart or teardown answer that says only some of
+ * its changes landed is marked `unsure` (the caller reads which landed); a
+ * restart that restarted nothing is a failure.
+ */
+function systemAnswer(context: DenyCallContext | undefined, response: unknown): string {
+  const r = (response ?? {}) as { status?: unknown; failed?: unknown; restarted?: unknown };
+  const failed = Array.isArray(r.failed) && r.failed.length > 0;
+  const restarted = Array.isArray(r.restarted) ? r.restarted.length : undefined;
+  if (r.status === "partial" || (failed && restarted !== undefined && restarted > 0)) {
+    return toolUnsure(context, { ...(response as Record<string, unknown>) });
+  }
+  if (failed && restarted === 0) return toolFailed(context, { ...(response as Record<string, unknown>) }, "restart: none restarted");
+  return JSON.stringify(response, null, 2);
+}
+
 /** An `ApiError` body, read once: the parsed value, whether it is a JSON object, and its `detail`. */
 interface ErrorBody {
   body: unknown;
@@ -426,7 +442,7 @@ export function createSystemTools(
             strict: strict || false,
           });
 
-          return JSON.stringify(response, null, 2);
+          return systemAnswer(context, response);
         } catch (error) {
           // A `failed` deploy is a 500 whose body IS the report (#4027).
           return deployFailure(error, context);
@@ -506,7 +522,7 @@ export function createSystemTools(
           failed: string[];
         }>("POST", `/api/systems/${encodeURIComponent(system_name)}/restart`);
 
-        return JSON.stringify(response, null, 2);
+        return systemAnswer(context, response);
       },
     },
 
@@ -663,7 +679,7 @@ export function createSystemTools(
             // the time-of-check/time-of-use seam the server re-validates.
             { agents: agents ?? null, strict: strict ?? false }
           );
-          return JSON.stringify(response, null, 2);
+          return systemAnswer(context, response);
         } catch (error) {
           return teardownFailure(error, context);
         }
@@ -747,7 +763,7 @@ export function createSystemTools(
             manifest,
             dry_run: preview,
           });
-          return JSON.stringify(response, null, 2);
+          return systemAnswer(context, response);
         } catch (error) {
           return applyFailure(error, context, sent && !preview);
         }

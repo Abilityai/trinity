@@ -3,9 +3,10 @@
  * Overview › Health (trinity-enterprise#1317).
  *
  * The verdict, a reachability strip, and the few facts worth a glance: latency,
- * restarts, sync. The strip is exactly as long as the checks the history read
- * returned and says how far back that is — it is hours at the default cadence,
- * so it never borrows a "7 days" label it cannot back.
+ * restarts, sync. The strip covers the last 7 days from the hourly aggregate
+ * (#4686), 28 blocks of 6 hours. A block with no checks is dashed and says "no
+ * checks recorded" — monitoring may have been off, or the install no longer
+ * keeps checks that old — and is never drawn as down.
  *
  * With no checks at all (monitoring off, or a brand-new agent) the strip is a
  * row of dashed placeholders at the same footprint, and the card says who can
@@ -28,8 +29,8 @@ const props = defineProps({
   historyLoaded: { type: Boolean, default: false },
   /** The history read failed before it ever loaded. */
   historyFailed: { type: Boolean, default: false },
-  /** Network checks, newest N. */
-  checks: { type: Array, default: () => [] },
+  /** `/history/buckets` payload (dense hourly buckets over the week), or null. */
+  buckets: { type: Object, default: null },
   /** The `/git/sync-state` payload, or null when unread or failed. */
   sync: { type: Object, default: null },
   isAdmin: { type: Boolean, default: false },
@@ -37,8 +38,8 @@ const props = defineProps({
 })
 const emit = defineEmits(['retry'])
 
-const GHOST_BLOCKS = 24
-const strip = computed(() => healthBlocks(props.checks, { blocks: GHOST_BLOCKS, now: props.now }))
+const GHOST_BLOCKS = 28
+const strip = computed(() => healthBlocks(props.buckets, { blocks: GHOST_BLOCKS }))
 
 const verdict = computed(() => {
   const s = (props.health?.aggregate_status || '').toLowerCase()
@@ -113,7 +114,7 @@ const BLOCK = {
           <div
             class="flex h-[28px] items-end gap-[2px]"
             :role="strip ? 'img' : undefined"
-            :aria-label="strip ? `Reachability since ${strip.spanLabel}` : undefined"
+            :aria-label="strip ? `Reachability over ${strip.spanText}` : undefined"
             :aria-hidden="strip ? undefined : 'true'"
             data-testid="overview-health-strip"
           >

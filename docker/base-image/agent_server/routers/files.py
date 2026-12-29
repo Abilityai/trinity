@@ -159,13 +159,18 @@ _RUN_FOLDER_NOTES: set = set()
 
 
 def _run_folders() -> tuple:
-    """(folders, cause): the folders this agent runs scripts from, as named
-    and as the files really lie (`command_allow_list.run_hold`), and why the
-    home itself is among them when it is. A cause that says the folders could
-    not be worked out comes with every file held, and is logged once."""
+    """(folders, cause, where): the folders this agent runs scripts from, as
+    named and as the files really lie (`command_allow_list.run_hold`), why the
+    home itself is among them when it is, and, for a `git_config` cause, the
+    file and the setting the git reading stopped at (the scan's `git_where`,
+    abilityai/trinity-enterprise#1770; None otherwise). A cause that says the
+    folders could not be worked out comes with every file held, and is logged
+    once."""
     home = _home_str()
+    where = None
     try:
         scan = _allow_list.run_scan(home)
+        where = scan.get("git_where")
         named, cause = _allow_list.run_hold(home, scan=scan)
         real, real_cause = _allow_list.run_hold(home, resolve=True, scan=scan)
         folders = set(named) | set(real)
@@ -177,10 +182,10 @@ def _run_folders() -> tuple:
     if note and note not in _RUN_FOLDER_NOTES:
         _RUN_FOLDER_NOTES.add(note)
         logger.warning("Below the owner tier this agent's home is held (%s)", note)
-    return tuple(sorted(folders)), cause
+    return tuple(sorted(folders)), cause, (where if cause == _allow_list.RUN_GIT_CONFIG else None)
 
 
-def _run_refusal(rated: str, verb: str, path: str, home: str, folders: tuple, cause) -> dict:
+def _run_refusal(rated: str, verb: str, path: str, home: str, folders: tuple, cause, where=None) -> dict:
     """The refusal for `path`, with the cause when it is the home's being held
     that refuses it and not a folder the agent's text or template names."""
     detail = dict(_RUN_FILES_REFUSAL)
@@ -189,7 +194,7 @@ def _run_refusal(rated: str, verb: str, path: str, home: str, folders: tuple, ca
     if cause and (cause in _allow_list.RUN_NOT_KNOWN
                   or _policy.decide(rated, verb, path, home, run_dirs=named).allowed):
         detail["cause"] = cause
-        detail["message"] += " " + _allow_list.run_cause_text(cause)
+        detail["message"] += " " + _allow_list.run_cause_text(cause, where)
     return detail
 
 
@@ -221,15 +226,15 @@ def _refuse_run_folder(named: str, target: Path, verb: str, tier: Optional[str])
     if tier is None or tier == _policy.OWNER:
         return
     home = _home_str()
-    folders, cause = _run_folders()
+    folders, cause, where = _run_folders()
     rated = tier if tier in (_policy.SHARE, _policy.KEY) else _policy.KEY
     if folders:
         for path in (named, str(target)):
             held = _allow_list.run_dirs_at(path, folders)
             if not _policy.decide(rated, verb, path, home, run_dirs=held).allowed:
-                raise HTTPException(status_code=403, detail=_run_refusal(rated, verb, path, home, held, cause))
+                raise HTTPException(status_code=403, detail=_run_refusal(rated, verb, path, home, held, cause, where))
     if verb == _policy.DELETE:
-        _refuse_held_below(target, rated, home, folders, cause)
+        _refuse_held_below(target, rated, home, folders, cause, where)
     if verb == _policy.WRITE:
         try:
             found = os.lstat(target)
@@ -245,7 +250,7 @@ def _refuse_run_folder(named: str, target: Path, verb: str, tier: Optional[str])
 _RUN_DELETE_LOOK_MAX = 20000
 
 
-def _refuse_held_below(target: Path, rated: str, home: str, folders: tuple, cause) -> None:
+def _refuse_held_below(target: Path, rated: str, home: str, folders: tuple, cause, where=None) -> None:
     """A folder's delete removes everything under it. Two things under it are
     known only by looking: a `.claude` folder (instructions at any depth, which
     the path of the folder above it does not show), and which folders a
@@ -270,7 +275,7 @@ def _refuse_held_below(target: Path, rated: str, home: str, folders: tuple, caus
                     or (patterns and not _policy.decide(rated, _policy.WRITE, path, home, run_dirs=patterns).allowed
                         and _policy.decide(rated, _policy.WRITE, path, home).allowed)):
                 raise HTTPException(status_code=403,
-                                    detail=_run_refusal(rated, _policy.DELETE, str(target), home, folders, cause))
+                                    detail=_run_refusal(rated, _policy.DELETE, str(target), home, folders, cause, where))
 
 
 # The most folders the list answer carries: what the backend takes before it
@@ -579,7 +584,7 @@ async def list_files(path: str = "/home/developer", show_hidden: bool = False):
 
     try:
         tree_data = build_tree(requested_path, allowed_base, show_hidden)
-        run_folders, run_cause = _run_folders()
+        run_folders, run_cause, run_where = _run_folders()
         run_folders = _with_held_names(tree_data["children"], run_folders, allowed_base)
         # The folder a `scripts` link leads to is marked too, when it is in the home.
         roots = {_home_str().rstrip("/"), os.path.realpath(_home_str())}
@@ -599,6 +604,9 @@ async def list_files(path: str = "/home/developer", show_hidden: bool = False):
             # caller why the home is held when it is.
             "run_folders": list(run_folders),
             "run_hold": run_cause,
+            # trinity-enterprise#1770: the file and the setting a `git_config`
+            # cause names (never a value), None otherwise.
+            "run_hold_where": run_where,
         }
 
     except Exception as e:

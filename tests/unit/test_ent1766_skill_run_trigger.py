@@ -331,20 +331,25 @@ def _commands(execution_id):
     return (tier, kind, person), T.shell_allowed(db, RUNNER, tier, kind)
 
 
-@pytest.mark.parametrize("owner", [OWNER, OTHER_ADMIN], ids=["the-runners-owner", "another-admin"])
+@pytest.mark.parametrize("owner, rated, commands", [
+    (OWNER, ("owner", None, None), True),
+    (OTHER_ADMIN, ("share", "person", OTHER_ADMIN), False),
+], ids=["the-runners-owner", "another-admin"])
 @pytest.mark.parametrize("acting", [False, True], ids=["no-turn-named", "in-its-owners-own-turn"])
-def test_a_direct_task_from_an_admins_agent_is_the_admins_own_turn(fleet, owner, acting):
-    """The key resolves to its owner, and the row names them. On a runner an
-    admin owns, an admin is the owner: the task runs at owner level, with
-    commands whatever the switch says, as it did before the skill-run label.
-    The label changes nothing here."""
+def test_a_direct_task_from_an_admins_agent_is_the_owners_only_for_the_runners_owner(
+        fleet, owner, rated, commands, acting):
+    """The key resolves to its owner, and the row names them. From an agent of
+    the runner's own owner the task runs at owner level, with commands whatever
+    the switch says. Another admin's agent does not carry that admin's role
+    (trinity-enterprise#1857): a shared person's task, with no commands."""
     key = _key(fleet, owner)
     if acting:
         _acting_in(key, trigger="manual", source_user_id=fleet.users[owner]["id"])
     run = _direct_task(key)
     assert db.get_execution(run).source_user_id == fleet.users[owner]["id"]
     db.set_guardrails_config(RUNNER, {"visitor_shell": False})
-    assert _commands(run) == (("owner", None, None), True)
+    tier, kind, person = rated
+    assert _commands(run) == ((tier, kind, person and fleet.users[person]["id"]), commands)
 
 
 def test_a_direct_task_from_the_agent_of_a_person_the_runner_is_shared_with_has_no_commands(fleet):
@@ -378,7 +383,7 @@ def test_a_direct_task_sent_for_a_visitor_has_no_commands(fleet):
 def test_a_direct_task_sent_for_a_person_who_cannot_open_the_runner_runs_as_its_owner(fleet):
     """The delegation rule (a row another agent dispatched for a person who
     cannot open the callee runs at the callee's own tier when the calling
-    agent's owner is owner or admin there): an admin's agent acting for a
+    agent's owner owns the callee): the owner's agent acting for a
     person it is shared with sends a task the runner rates as its owner's,
     with commands. Pinned so the claim about direct tasks stays true."""
     guest = fleet.users[GUEST]["id"]

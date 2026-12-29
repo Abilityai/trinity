@@ -47,7 +47,7 @@ import config
 # #2157: the surface stamp written onto every portal execution — see
 # `config.PORTAL_SOURCE_CHANNEL` for why it exists and why it is not a channel.
 from config import PORTAL_SOURCE_CHANNEL
-from services import login_policy_gate, skill_gate_map_service, turn_context
+from services import file_mentions, login_policy_gate, skill_gate_map_service, turn_context
 from services import execution_attribution  # ent#1105
 from services.execution_envelope import failure_words
 from services.skill_gate_errors import SkillApprovalRequired, SkillGateError
@@ -3501,6 +3501,15 @@ async def portal_chat(agent_name: str, message: str, email: str,
     # trinity-enterprise#751: what the client typed, before any prefix — the
     # only text the skill gate reads on this turn.
     client_text = message
+    # abilityai/trinity-enterprise#1916: a file mention works only in what the
+    # person typed. The lines around it are the platform's and can quote anybody
+    # (an ask's text, a project's name, the agent's replies), and what a voice
+    # call sends here is the voice model's wording.
+    history_prefix, delta_prefix, turn_prefix, canvas_prefix, manifest_prefix, reply_prefix = map(
+        file_mentions.without_mentions,
+        (history_prefix, delta_prefix, turn_prefix, canvas_prefix, manifest_prefix, reply_prefix))
+    if voice_call_id:
+        message = file_mentions.without_mentions(message)
     cold_message = history_prefix + turn_prefix + canvas_prefix + manifest_prefix + reply_prefix + message
     message = (delta_prefix + turn_prefix + canvas_prefix + manifest_prefix + reply_prefix + message) if resuming else cold_message
 

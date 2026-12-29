@@ -583,13 +583,17 @@ def _listed_run_folders(data: dict, tier: str) -> tuple:
     tell; an image from before the rule sends none (writes below the owner
     wait for the restart, `_refuse_share_write_on_unverified_image`)."""
     folders, cause = data.pop("run_folders", None), data.pop("run_hold", None)
+    # The file and the setting a `git_config` cause names (trinity-enterprise#1770);
+    # `run_cause_text` takes only the shape `run_scan` writes, and an image
+    # from before it sends none.
+    where = data.pop("run_hold_where", None)
     usable = folders is None or (
         isinstance(folders, list) and len(folders) <= _RUN_FOLDERS_MAX
         and all(isinstance(folder, str) and (folder + "/").startswith(_policy.HOME + "/") for folder in folders))
     if not usable:
         folders, cause = list(_allow_list.run_every_file(_policy.HOME)), _allow_list.RUN_UNREADABLE
     cause = _run_cause(cause) if folders is not None and cause is not None else None
-    data["run_hold"] = {"cause": cause, "message": _allow_list.run_cause_text(cause)} if cause else None
+    data["run_hold"] = {"cause": cause, "message": _allow_list.run_cause_text(cause, where)} if cause else None
     if tier == _policy.OWNER or folders is None:
         return ()
     return tuple(folders)

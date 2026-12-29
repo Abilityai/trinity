@@ -65,7 +65,7 @@
     "src/backend/routers/reports.py": 7,
     "src/backend/routers/schedules.py": 35,
     "src/backend/routers/seat_decisions.py": 4,
-    "src/backend/routers/sessions.py": 18,
+    "src/backend/routers/sessions.py": 14,
     "src/backend/routers/settings/agent_defaults.py": 11,
     "src/backend/routers/settings/credentials.py": 6,
     "src/backend/routers/settings/flags.py": 2,

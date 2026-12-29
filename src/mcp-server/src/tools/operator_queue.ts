@@ -42,6 +42,7 @@ import { ApiError, TrinityClient, operatorQueueListTarget } from "../client.js";
 import { SOMETHING_ELSE } from "../types.js";
 import type { McpAuthContext, OperatorAskCreate } from "../types.js";
 import { ACT_AS_PARAM_DESCRIPTION, accessDenied, actingClient, HUMAN_ONLY_KEYS_NOT_SHOWN, humanOnlyToolAccess, resolveActingAgent } from "../access.js";
+import { toolFailed } from "../audit.js";
 
 /**
  * Pure helper: keep only items whose agent is in the allowed set. Used to gate
@@ -468,14 +469,14 @@ export function createOperatorQueueTools(
           } catch (error) {
             const cause = error instanceof Error ? error.message : String(error);
             console.error(`[list_operator_queue] permissions read failed for '${caller}': ${cause}`);
-            return JSON.stringify({
+            return toolFailed(context, {
               error: "permissions_unavailable",
               cause,
               retryable: true,
               fix:
                 "Retry the broad listing. A read scoped to agent_name=<you> covers only your own " +
                 "items and cannot tell you whether a peer already asked.",
-            }, null, 2);
+            });
           }
         }
 
@@ -495,14 +496,14 @@ export function createOperatorQueueTools(
         if (allowed) {
           const bytes = Buffer.byteLength(operatorQueueListTarget(listParams), "utf8");
           if (allowed.size > AGENT_NAMES_MAX || bytes > REQUEST_TARGET_MAX_BYTES) {
-            return JSON.stringify({
+            return toolFailed(context, {
               error: "permit_set_too_large",
               cause:
                 `${allowed.size} agents (${bytes}-byte request); the limit is ` +
                 `${AGENT_NAMES_MAX} agents and ${REQUEST_TARGET_MAX_BYTES} bytes`,
               retryable: false,
               fix: "read per agent with agent_name=<name>",
-            }, null, 2);
+            });
           }
         }
 
@@ -538,7 +539,7 @@ export function createOperatorQueueTools(
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
           console.error(`[list_operator_queue] error: ${msg}`);
-          return JSON.stringify({ error: msg }, null, 2);
+          return toolFailed(context, { error: msg });
         }
       },
     },
@@ -578,7 +579,7 @@ export function createOperatorQueueTools(
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
           console.error(`[get_operator_queue_item] error: ${msg}`);
-          return JSON.stringify({ error: msg }, null, 2);
+          return toolFailed(context, { error: msg });
         }
 
         // MCP-layer agent_permissions gate: the backend returned this item under
@@ -648,7 +649,7 @@ export function createOperatorQueueTools(
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
           console.error(`[get_my_ask] error: ${msg}`);
-          return JSON.stringify({ error: msg }, null, 2);
+          return toolFailed(context, { error: msg });
         }
       },
     },
@@ -729,7 +730,7 @@ export function createOperatorQueueTools(
         } catch (error) {
           const refusal = askRefusal(error);
           console.error(`[ask_operator] refused: ${String(refusal.code ?? refusal.error)}`);
-          return JSON.stringify(refusal, null, 2);
+          return toolFailed(context, refusal);
         }
       },
     },
@@ -834,7 +835,7 @@ export function createOperatorQueueTools(
         } catch (error) {
           const refusal = askRefusal(error);
           console.error(`[ask_for_credential] refused: ${String(refusal.code ?? refusal.error)}`);
-          return JSON.stringify(refusal, null, 2);
+          return toolFailed(context, refusal);
         }
       },
     },
@@ -888,7 +889,7 @@ export function createOperatorQueueTools(
         } catch (error) {
           const refusal = askRefusal(error);
           console.error(`[withdraw_ask] refused: ${String(refusal.code ?? refusal.error)}`);
-          return JSON.stringify(refusal, null, 2);
+          return toolFailed(context, refusal);
         }
       },
     },
@@ -961,7 +962,7 @@ export function createOperatorQueueTools(
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
           console.error(`[respond_to_operator_queue] lookup error: ${msg}`);
-          return JSON.stringify({ error: msg }, null, 2);
+          return toolFailed(context, { error: msg });
         }
 
         // Same MCP-layer agent_permissions gate as the read tools — the backend
@@ -993,7 +994,7 @@ export function createOperatorQueueTools(
           // (additive — callers reading `error` are unaffected).
           const refusal = askRefusal(error);
           const { success: _success, error: _error, ...named } = refusal;
-          return JSON.stringify({ error: msg, ...named }, null, 2);
+          return toolFailed(context, { error: msg, ...named });
         }
       },
     },

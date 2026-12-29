@@ -1969,7 +1969,8 @@ except Exception:
 if os.path.isdir(os.path.join(home, ".git")) and names:
     try:
         proc = subprocess.run(
-            ["git", "rm", "-r", "-q", "--cached", "--ignore-unmatch", "--"]
+            # trinity-enterprise#1770: the platform's own git runs no hook.
+            ["git", "-c", "core.hooksPath=/dev/null", "rm", "-r", "-q", "--cached", "--ignore-unmatch", "--"]
             + [".claude/skills/%s" % n for n in names],
             cwd=home, capture_output=True, timeout=20,
         )

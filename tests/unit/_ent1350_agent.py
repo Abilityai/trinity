@@ -142,6 +142,8 @@ class Container:
                             lambda extra=None, **kw: build(extra, env_file=self.env_file, **kw))
         monkeypatch.setattr(rt, "refused_env_names",
                             lambda: execution_env.refused_env_names(self.env_file))
+        monkeypatch.setattr(rt, "refused_env_set",
+                            lambda: execution_env.refused_env_set(self.env_file))
         monkeypatch.setattr(rt, "_AGENT_HOME", str(self.home))
         monkeypatch.setattr(rt, "_opencode_root", lambda: str(self.root))
         monkeypatch.setattr(rt, "_shared_config_dir", lambda: str(self.root / "config" / "opencode"))

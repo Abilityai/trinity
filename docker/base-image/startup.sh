@@ -271,6 +271,10 @@ fi
 # fork-to-own UPSTREAM_URL. GIT_TERMINAL_PROMPT=0 makes any auth challenge
 # (private repo, repo gone private later) a deterministic fail-fast
 # "could not read Username" instead of a hang on a prompt.
+# trinity-enterprise#1770: this block's git runs no hook, wherever the
+# repository's configuration points; `-c` outranks every config file. Only this
+# script's own git: the function is removed after the block.
+git() { command git -c core.hooksPath=/dev/null "$@"; }
 if [ -n "${GITHUB_REPO}" ]; then
     echo "Initializing agent from GitHub repository: ${GITHUB_REPO}"
     cd /home/developer || exit 1
@@ -629,6 +633,7 @@ elif [ -n "${TEMPLATE_NAME}" ] && [ -d "/template" ]; then
         echo "Template initialization complete"
     fi
 fi
+unset -f git
 
 # NOTE: Trinity platform instructions are injected at runtime via --append-system-prompt
 # on every Claude Code invocation (Issue #136). No file-based injection needed.
@@ -816,7 +821,9 @@ if [ "$_agent_runtime_lc" = "opencode" ]; then
     # OPENCODE_OLLAMA_BASE_URL + the turn's model, because the agent's .env is
     # re-read at every spawn (#1999): a block baked once at boot would be stale
     # from the operator's first change onward, and nothing inside the container
-    # should ever need hand-editing to point an agent at a different DGX.
+    # should ever need hand-editing to point an agent at a different DGX. The
+    # address itself comes from the container env, never from .env
+    # (trinity-enterprise#1385).
     # A provider block placed in THIS file is ignored; providers are declared
     # through the agent's environment.
     if [ ! -f "${OPENCODE_CONFIG_DIR}/opencode.json" ]; then
@@ -982,7 +989,10 @@ fi
 # placeholder withholds that one server with a reason on stdout instead of
 # blanking it. Never fails startup.
 if [ -f "/home/developer/.mcp.json.template" ]; then
-    (cd /app && python3 -m agent_server.mcp_template) || \
+    # #5417: keep this exact invocation — the orphan-sweep allowlist
+    # (_PLATFORM_TREE_PATTERNS) protects it and its children by cmdline;
+    # `exec` leaves no unprotected subshell in between.
+    (cd /app && exec python3 -m agent_server.mcp_template) || \
         echo "Warning: .mcp.json.template rendering failed (continuing startup)"
 fi
 
@@ -1019,7 +1029,10 @@ if [ "$_trinity_platform_default_on" = "1" ] || \
    [ -f "/home/developer/.trinity/plugins.yaml" ] || \
    grep -qE '^plugins:' /home/developer/template.yaml 2>/dev/null; then
     echo "Restoring declared Claude Code plugins..."
-    (cd /app && python3 -m agent_server.plugins_reinstall) || \
+    # #5417: keep this exact invocation — the orphan-sweep allowlist
+    # (_PLATFORM_TREE_PATTERNS) protects it and its children by cmdline;
+    # `exec` leaves no unprotected subshell in between.
+    (cd /app && exec python3 -m agent_server.plugins_reinstall) || \
         echo "Warning: plugin re-install failed (continuing startup)"
 fi
 

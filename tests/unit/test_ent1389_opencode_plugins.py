@@ -737,7 +737,9 @@ def _lock_is_free(agents: Path) -> bool:
 
 def test_the_lock_wait_fits_inside_the_orphan_sweep_grace():
     """The hook runs after the agent server started, and the server's orphan
-    sweep kills it from `_DEFAULT_STARTUP_DELAY_SECONDS` on. The run's whole
+    sweep runs from `_DEFAULT_STARTUP_DELAY_SECONDS` on. Only the allowlist
+    entry for the exact `startup.sh` command protects it there (#5417), and the
+    timing must not depend on that. The run's whole
     lock wait plus the two `list` reads of a start with nothing to install must
     leave at least as much of that grace again for the renders and what ran
     before the hook."""

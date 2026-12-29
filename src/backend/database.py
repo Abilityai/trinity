@@ -1285,6 +1285,13 @@ class DatabaseManager:
     def set_display_label(self, agent_name: str, label):
         return self._agent_ops.set_display_label(agent_name, label)
 
+    # trinity-enterprise#1385: the owner's own OpenCode provider ({id, base_url}).
+    def get_agent_opencode_provider(self, agent_name: str):
+        return self._agent_ops.get_agent_opencode_provider(agent_name)
+
+    def set_agent_opencode_provider(self, agent_name: str, provider):
+        return self._agent_ops.set_agent_opencode_provider(agent_name, provider)
+
     def is_volume_base_reserved(self, volume_base: str, exclude_agent=None):
         # #1671: `exclude_agent` = "does anyone ELSE claim this base?" — the
         # rename gate passes the renaming agent so a rename-back isn't refused.
@@ -1943,6 +1950,9 @@ class DatabaseManager:
 
     def get_agent_name_for_agent_key(self, key_id: str):
         return self._mcp_key_ops.get_agent_name_for_agent_key(key_id)
+
+    def get_mcp_key_scope(self, key_id: str):
+        return self._mcp_key_ops.get_mcp_key_scope(key_id)
 
     def delete_agent_mcp_api_key(self, agent_name: str):
         return self._mcp_key_ops.delete_agent_mcp_api_key(agent_name)
@@ -2794,8 +2804,8 @@ class DatabaseManager:
             source_agent_name=source_agent_name, source_mcp_key_id=source_mcp_key_id,
         )
 
-    def list_reminders(self, agent_name, status=None, limit=100):
-        return self._reminder_ops.list_reminders(agent_name, status, limit)
+    def list_reminders(self, agent_name, status=None, limit=100, *, owner_id=None):
+        return self._reminder_ops.list_reminders(agent_name, status, limit, owner_id=owner_id)
 
     def get_reminder(self, agent_name, reminder_id):
         return self._reminder_ops.get_reminder(agent_name, reminder_id)
@@ -2806,8 +2816,8 @@ class DatabaseManager:
     def count_reminders_created_since(self, agent_name, since_iso):
         return self._reminder_ops.count_reminders_created_since(agent_name, since_iso)
 
-    def cancel_reminder(self, agent_name, reminder_id):
-        return self._reminder_ops.cancel_reminder(agent_name, reminder_id)
+    def cancel_reminder(self, agent_name, reminder_id, *, owner_id=None):
+        return self._reminder_ops.cancel_reminder(agent_name, reminder_id, owner_id=owner_id)
 
     def prune_agent_reminders(self, retention_days: int = 90, chunk_size: int = 1000):
         return self._reminder_ops.prune_agent_reminders(retention_days, chunk_size)
@@ -3826,6 +3836,12 @@ class DatabaseManager:
     def get_agent_health_history(self, agent_name: str, check_type: str = "aggregate",
                                   hours: int = 24, limit: int = 100):
         return self._monitoring_ops.get_agent_health_history(agent_name, check_type, hours, limit)
+
+    def get_agent_health_history_page(self, agent_name: str, check_type: str, hours: int, limit: int):
+        return self._monitoring_ops.get_agent_health_history_page(agent_name, check_type, hours, limit)
+
+    def get_agent_reachability_buckets(self, agent_name: str, hours: int, *, now=None):
+        return self._monitoring_ops.get_agent_reachability_buckets(agent_name, hours, now=now)
 
     def get_all_latest_health_checks(self, agent_names: list = None, check_type: str = "aggregate"):
         return self._monitoring_ops.get_all_latest_health_checks(agent_names, check_type)

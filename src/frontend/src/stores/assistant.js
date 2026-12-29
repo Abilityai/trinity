@@ -44,6 +44,13 @@ const BUILD_TIMEOUT_MS = 600000
 const BUILD_POLL_MS = 5000       // ent#1449: a build the reload caught, read back from the instance's agents
 const BUILD_STILL_MS = 60000     // the same few of its agents there for this long: the build is over (none there waits for BUILD_TIMEOUT_MS)
 const MAX_STEPS = 40
+const SAID_CHARS = 400           // ent#1760: the most of a tool's answer a card shows and the assistant is told
+
+/** A tool's answer as a card says it: whole, or cut with a mark so a cut never reads as the whole answer. */
+function shortSaid(content) {
+  const said = String(content || '')
+  return said.length > SAID_CHARS ? `${said.slice(0, SAID_CHARS - 1).trimEnd()}…` : said
+}
 const JOB_POLL_MS = 4000
 const RUN_FIRST_POLL_MS = 1500   // a short run is over before the first slow poll
 // ent#1460: the instance answering "no such run" for this long ends the following (not half an hour of "Starting…").
@@ -2042,9 +2049,12 @@ export const useAssistantStore = defineStore('assistant', {
     async confirmTool(card, label) {
       try {
         const { data } = await api.post(`${BASE}/tools/confirm`, { tool: card.tool, args: card.args }, { timeout: STEP_TIMEOUT_MS })
-        const said = String(data?.content || '').slice(0, 400)
+        const said = shortSaid(data?.content)
         if (data?.ok) return { kind: 'done', reason: '', line: `${outcomeLine('done', label)} ${said}`.trim() }
-        return { kind: 'refused', reason: said, line: outcomeLine('refused', label, said) }
+        // ent#1760: not known to have made the change (some of it landed, it may have run, or it waits
+        // for an approval); the words say what is known. Never "Done".
+        const kind = data?.unsure ? 'unsure' : 'refused'
+        return { kind, reason: said, line: outcomeLine(kind, label, said) }
       } catch (error) {
         const code = error?.response?.status
         const reason = words(error, code ? `Trinity refused it (${code}).` : "Couldn't reach Trinity, so it may not have run.")

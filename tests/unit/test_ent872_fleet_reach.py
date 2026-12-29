@@ -796,6 +796,9 @@ _ALLOW = {
         "an ask's ending is person-only at every route (reject_non_person_principal)",
     ("services/person_mention_service.py", "_room_access_row"):
         "decides about the PERSON row being mentioned (looked up by email), never a principal's fleet",
+    ("services/turn_tier_service.py", "_is_admin"):
+        "asks whether the PERSON on a run's row is an admin, to take the role away from a turn their "
+        "agent sent; selects no fleet (trinity-enterprise#1857)",
     ("services/ws_identity_service.py", "resolve_ws_identity"):
         "a /ws ticket subject is a person (the ticket route is require_person)",
     ("services/guardrail_event_service.py", "fleet_agent_names"):

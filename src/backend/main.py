@@ -47,6 +47,7 @@ from routers.auth import router as auth_router
 from routers.terms import router as terms_router  # trinity-enterprise#1107 terms of use
 from routers.agents import router as agents_router, set_websocket_manager as set_agents_ws_manager, set_filtered_websocket_manager as set_agents_filtered_ws_manager
 from routers.agent_config import router as agent_config_router
+from routers.agent_opencode_provider import router as agent_opencode_provider_router
 from routers.agent_data import router as agent_data_router
 from routers.agent_files import router as agent_files_router
 from routers.metric_points import router as metric_points_router
@@ -59,6 +60,7 @@ from routers.credentials import router as credentials_router
 from routers.templates import router as templates_router
 from routers.sharing import router as sharing_router, set_websocket_manager as set_sharing_ws_manager
 from routers.mcp_keys import router as mcp_keys_router
+from routers.mcp_connect import router as mcp_connect_router  # ent#1912
 from routers.chat import router as chat_router
 from services.chat_persistence_service import set_websocket_manager as set_chat_persistence_ws_manager
 from services.chat_execution_service import set_websocket_manager as set_chat_execution_ws_manager
@@ -1535,6 +1537,7 @@ app.include_router(auth_router)
 app.include_router(terms_router)  # trinity-enterprise#1107: /api/terms/*
 app.include_router(agents_router)
 app.include_router(agent_config_router)
+app.include_router(agent_opencode_provider_router)  # trinity-enterprise#1385: the owner's own OpenCode provider
 app.include_router(agent_data_router)  # #1169: data export/import
 app.include_router(agent_files_router)
 # trinity-enterprise#478. Registered beside agent_files_router and ahead of the
@@ -1550,6 +1553,7 @@ app.include_router(credentials_router)
 app.include_router(templates_router)
 app.include_router(sharing_router)
 app.include_router(mcp_keys_router)
+app.include_router(mcp_connect_router)  # ent#1912: one-time connect codes
 app.include_router(chat_router)
 app.include_router(sessions_router)  # SESSION_TAB_2026-04 Phase 2 — gated on is_session_tab_enabled()
 app.include_router(fan_out_router)
