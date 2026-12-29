@@ -3,7 +3,7 @@
 The server says, on every schedule read, whether THIS caller may try to turn
 result mail on for themselves (`ScheduleResponse.can_email_results`), and the
 turn-on route refuses where that read says no. One rule decides both
-(`schedule_result_email.can_start`), so the control a client shows and the
+(`schedule_result_email.may_start`), so the control a client shows and the
 answer it gets cannot disagree.
 
 Pinned:
@@ -153,7 +153,7 @@ def test_turning_it_on_where_nothing_can_be_delivered_is_refused(client, world, 
     assert resp.json()["detail"]["code"] == "email_unavailable"
     assert resp.json()["detail"]["message"].startswith("Nothing was set up")
     assert stored(sid)["email_results_user_id"] is None
-    assert delivery is not None and audited == []
+    assert audited == []
 
 
 def test_nothing_is_sent_when_it_is_refused(client, world, delivery, mails):

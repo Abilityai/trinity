@@ -32,6 +32,7 @@ READ_ONLY_CONFIG = "/opt/trinity/read-only-config.json"
 LOG_PATH = "/logs/guardrails.jsonl"
 SKILL_GATES_MARKER = "/opt/trinity/skill-gates-active"
 ALLOW_LIST_MODULE = "/opt/trinity/hooks/command_allow_list.py"
+DENIED_ACCESS_MODULE = "/opt/trinity/hooks/denied_access.py"
 # Where the persisted-output case puts its file: the scanner accepts only a
 # `tool-results` directory under the agent's home.
 SMOKE_HOME = "/home/developer"
@@ -231,6 +232,19 @@ def _check_allowed_commands(failures: list) -> None:
         failures.append(f"command_allow_list.py: check could not run: {e}")
 
 
+def _check_denied_access(failures: list) -> None:
+    """trinity-enterprise#1636: the module that holds a turn to what the owner
+    keeps for themselves answers under the hooks' own interpreter and flags."""
+    try:
+        r = subprocess.run(["/usr/local/bin/python3", "-I", "-S", DENIED_ACCESS_MODULE, "report"],
+                           capture_output=True, text=True, timeout=30)
+        answer = json.loads(r.stdout)
+        if r.returncode != 0 or answer.get("supported") is not True or answer.get("error") != "missing":
+            failures.append(f"denied_access.py: report answered {r.stdout.strip()[:200]!r}")
+    except Exception as e:  # noqa: BLE001 - a check that cannot run fails the build
+        failures.append(f"denied_access.py: check could not run: {e}")
+
+
 def _check_python_path(failures: list, value=None) -> None:
     """trinity-enterprise#1637: no entry of the image's PYTHONPATH may be the
     folder a program is started in (an empty or a relative entry). A turn that
@@ -278,6 +292,7 @@ def main() -> int:
                 scanned.append(argv)
                 _check_output_scanner(argv, failures)
         _check_allowed_commands(failures)
+        _check_denied_access(failures)
         _check_python_path(failures)
         if "output-scanner.py" in seen:
             failures += _check_scanner_coverage(managed)

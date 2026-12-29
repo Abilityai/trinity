@@ -842,7 +842,7 @@ async def portal_agent_page(
         # trinity-enterprise#1621: only a person has a seat to read.
         is_person=principal.is_person, user_id=principal.user_id,
     )
-    page["turn_runs"] = await agent_page.turn_runs(agent_name, page["works_in_full"])
+    page["turn_runs"] = await agent_page.turn_runs(agent_name, page["works_in_full"], page["owner_keeps"])
     return page
 
 

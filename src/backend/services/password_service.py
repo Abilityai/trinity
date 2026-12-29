@@ -162,6 +162,12 @@ def _disconnect_apps(user_id: int, revoke: bool) -> Optional[int]:
         return None
 
 
+def _jti_of(fresh_token: str) -> Optional[str]:
+    """The `jti` of a token this module minted a line earlier, so the read is
+    deliberately unverified. The one such read in this file (#1930)."""
+    return jwt.decode(fresh_token, options={"verify_signature": False}).get("jti")
+
+
 def change_own_password(username: str, current: str, new: str, token_mode: Optional[str],
                         revoke_keys: bool = False) -> PasswordChangeResult:
     """Verify `current`, store `new`, sign every other session out.
@@ -203,7 +209,7 @@ def change_own_password(username: str, current: str, new: str, token_mode: Optio
         expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
         mode=token_mode or "admin",
     )
-    signed_out = revoke_user_sessions(username, keep_jti=jwt.decode(fresh, options={"verify_signature": False}).get("jti"))
+    signed_out = revoke_user_sessions(username, keep_jti=_jti_of(fresh))
     revoked, still_active = _settle_person_keys(username, revoke_keys)
     apps_disconnected = _disconnect_apps(user["id"], revoke_keys)
     # abilityai/trinity-enterprise#863: the account's open connections were
@@ -219,5 +225,85 @@ def change_own_password(username: str, current: str, new: str, token_mode: Optio
         revoked_key_ids=revoked,
         active_key_count=still_active,
         apps_disconnected=apps_disconnected,
+        apps_connected=_apps_still_connected(user["id"]),
+    )
+
+
+#: How recent the session must be to set a first password (#1930).
+FIRST_PASSWORD_FRESH_SECONDS = 600
+
+
+def _session_is_fresh(token_payload: Optional[dict]) -> bool:
+    """An email-code session started within the last `FIRST_PASSWORD_FRESH_SECONDS`."""
+    import time
+    if not token_payload or token_payload.get("mode") != "email":
+        return False
+    try:
+        iat = int(token_payload.get("iat"))
+    except (TypeError, ValueError):
+        return False
+    return 0 <= time.time() - iat <= FIRST_PASSWORD_FRESH_SECONDS
+
+
+def first_password_offered(user: Optional[dict]) -> bool:
+    """Whether `user` may set a first password (#1930): only the platform's
+    admin account, and only while its password is unusable — the account setup
+    leaves without one. Every other account that signs in by an emailed code
+    keeps doing so; this is not a password door for the membership. Read by
+    `set_first_password` and by `/api/users/me` (the Settings panel)."""
+    return (
+        user is not None
+        and user.get("username") == admin_username()
+        and not is_usable_password_hash(user.get("password"))
+    )
+
+
+def set_first_password(username: str, new: str, token_payload: Optional[dict]) -> PasswordChangeResult:
+    """Store a first password on an account that has none (#1930).
+
+    There is no current password to check, so the proof is the session: it
+    must come from an emailed code (or setup bound to that email) and be at
+    most ten minutes old. An account that has a password is refused and keeps
+    using `change_own_password`. Every other session is signed out, as on a
+    change. Raises `PasswordChangeError` for every refusal; nothing is
+    written on one."""
+    user = db.get_user_by_username(username)
+    if user is None:
+        raise PasswordChangeError(404, "no_account", "The account was not found.")
+    if is_usable_password_hash(user.get("password")):
+        raise PasswordChangeError(
+            409, "password_exists",
+            "This account already has a password. Change it with the current one.")
+    if not first_password_offered(user):
+        raise PasswordChangeError(
+            403, "first_password_not_offered",
+            "This account signs in with a code sent to its email.")
+    if not _session_is_fresh(token_payload):
+        raise PasswordChangeError(
+            403, "session_not_fresh",
+            "Sign in again with a code from your email, then set the password "
+            "within 10 minutes.")
+
+    errors = validate_password_strength(new)
+    if errors:
+        raise PasswordChangeError(422, "weak_password", "The new password does not meet the requirements.", errors)
+
+    db.update_user_password(username, hash_password(new))
+
+    fresh = create_access_token(
+        data={"sub": username},
+        expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
+        mode=token_payload.get("mode") or "email",
+    )
+    signed_out = revoke_user_sessions(username, keep_jti=_jti_of(fresh))
+    revoked, still_active = _settle_person_keys(username, False)
+    live_connections.notify_account_changed(username)
+    return PasswordChangeResult(
+        access_token=fresh,
+        other_sessions_signed_out=signed_out,
+        admin_env_stale=username == admin_username() and os.getenv("ADMIN_PASSWORD", "") not in ("", new),
+        revoked_key_ids=revoked,
+        active_key_count=still_active,
+        apps_disconnected=0,
         apps_connected=_apps_still_connected(user["id"]),
     )

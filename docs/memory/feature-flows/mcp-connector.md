@@ -22,6 +22,7 @@ the public repo and the entitlement gate was dropped front and back. Part B
 | Auth fence | `src/backend/dependencies.py` | `_enforce_connector_scope` / `_reject_connector_principal` — edition-agnostic (already OSS) |
 | UI | `components/ConnectorChannelPanel.vue` + `ExposedToolsPanel.vue` | in Settings › Integrations (`IntegrationsPane.vue`, ent#340), un-gated (#118). Copy says "skills" since trinity-enterprise#754 ("Exposed skills", "its skills become tools"); `exposed_playbooks`, `list_playbooks` and `run_playbook` keep their names. Each row is two lines (trinity-enterprise#584): the checkbox, the full `/name` on one line and its badges, then the description on one line, both cut with … and whole on hover, "No description yet" in italic |
 | UI (2nd surface) | `components/McpExposedPanel.vue` "Connect an external client" section | #1575: one-click **Copy connection config** on the #846 Expose-via-MCP panel (Settings tab), shown when `mcp_exposed` is on. Reuses the SAME connector endpoints (`GET/POST/DELETE /connector[/key]`) + `ExposedToolsPanel` picker — mint-or-reuse the scoped key, copy the `.mcp.json` (with the live key embedded, via `utils/clipboard.copyToClipboard`), regenerate/revoke. No new backend/key/endpoint. Copy-once secret: an existing key re-copies the placeholder config and offers "Regenerate & copy" for a fresh live key |
+| UI (runtime) | `utils/connectorRuntime.js` | An OpenCode agent refuses every visitor's turn whatever the visitor switch says (`turn_scope.require_owner_tier`, reason `visitor_cannot_run_on_runtime`), and a connector key's turn is a visitor's, the owner's own key included. Both panels above take the agent's `runtime` (`AgentDetail` → `IntegrationsPane`) and on `opencode` show the note `connectorKeyRefusedNote` in place of the visitor note: keys do not work here, and the owner or an admin uses the agent from an outside app as themselves (signing in where the instance offers it, else their own MCP API key). The controls that make or hand out a key are disabled with the reason (`Generate connector key`, `Regenerate`, `Copy connection config`, `Copy config`, `Regenerate & copy`); `Revoke`, the connector switch and the address stay. `ShareAddress.vue` (`shareRefusedOn`) says on Gemini CLI, Codex and OpenCode that the owner and admins can sign in and that a share alone is not enough there (a share-only person is refused by `turn_scope.require_owner_tier`; owner and admin are owner tier), and the revoke notice names only them. The refusal lives in the agent image, so there is no backend field to read: the runtime is the key. Tests: `connectorChannelPanel.mount.spec.js`, `mcpExposedPanelExternalAccess.spec.js`, `channelsPane.mount.spec.js`, `shareAddress.mount.spec.js` |
 
 ## Endpoints (all under `/api/agents`)
 
@@ -426,7 +427,13 @@ the upgrade stay in the minting user's session.
   `X-Trinity-Execution-Id`, `Retry-After`). Its body is the code, one fixed sentence, and the
   retry hint when the turn gave one. A refused turn (`turn_refused`: the visitor switch is
   off on a runtime that cannot limit a turn) answers *This agent isn't taking conversations from connected apps right now. Please contact its owner.* instead (#5227);
-  a person signed in from an app gets the same answer.
+  a person signed in from an app gets the same answer. A connector key on an OpenCode agent,
+  which refuses every key's turn whatever the switch says (trinity-enterprise#1382), answers
+  *This agent doesn't take conversations through a connector key. If it is yours, or you are
+  an admin, connect with your own account instead of the key: sign in from this app, or use
+  your own MCP API key.* Decided by `connector_service.key_refused_on_runtime` from the
+  principal (a bound key, not a sign-in) and the agent's runtime the route already read, never
+  from the refusal's text; on a replay too.
 - **The request is an allow-list too** (`connector_service.CHAT_REQUEST_FIELDS`): the message
   and the wait the connector tools send with every call. `model`, `project_id` and `wake`
   are refused, and so is a field the request model gains later, until it is named.

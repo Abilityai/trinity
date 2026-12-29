@@ -718,13 +718,18 @@ def consumed_shared_folders(agent_name: str, owner_username: Optional[str] = Non
     before the ownership row exists; everyone else reads the live owner, and an
     agent with no owner mounts nothing.
     """
-    if owner_username is None:
+    creating = owner_username is not None
+    if not creating:
         owner = db.get_agent_owner(agent_name)
         owner_username = owner.get("owner_username") if owner else None
     if not owner_username:
         return []
+    # The edge's owner bound (trinity#4577) reads the recorded owner, so the
+    # create path hands it the creator too.
+    sources = (db.get_available_shared_folders(agent_name, owner_username=owner_username)
+               if creating else db.get_available_shared_folders(agent_name))
     out = []
-    for source_agent in db.get_available_shared_folders(agent_name):
+    for source_agent in sources:
         mode = shared_folder_mount_mode(owner_username, source_agent)
         if mode:
             out.append((source_agent, mode))
@@ -956,9 +961,14 @@ def check_guardrails_env_matches(container, agent_name: str) -> bool:
         from services import command_allow_list_service as allow_list
         if not allow_list.container_holds(stored_config, running, container):
             return False
-        desired.pop(allow_list.acl.CONFIG_KEY, None)
+        # trinity-enterprise#1636: the same for what the owner keeps for themselves.
+        from services import denied_access_service as kept
+        if not kept.container_holds(stored_config, running, container):
+            return False
+        own = {allow_list.acl.CONFIG_KEY, kept.rules.CONFIG_KEY}
+        desired = {k: v for k, v in desired.items() if k not in own}
         if isinstance(running, dict):
-            running = {k: v for k, v in running.items() if k not in live and k != allow_list.acl.CONFIG_KEY}
+            running = {k: v for k, v in running.items() if k not in live and k not in own}
         return running == desired
     except (_json.JSONDecodeError, ValueError):
         return False
