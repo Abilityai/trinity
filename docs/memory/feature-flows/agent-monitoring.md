@@ -258,6 +258,8 @@ class AgentHealthDetail(BaseModel):
     recent_alerts: List[dict] = []
     uptime_percent_24h: Optional[float]
     avg_latency_24h_ms: Optional[float]
+    checks_24h: Optional[int]            # checks behind the uptime (#4893)
+    latency_samples_24h: Optional[int]   # checks behind the latency (#4893)
 
 class FleetHealthStatus(BaseModel):
     enabled: bool = True
@@ -436,7 +438,7 @@ async def get_fleet_status(current_user: User = Depends(get_current_user)):
     # 4. Build agent summaries (no row -> "unknown", "No health check data"),
     #    then expire any reading older than stale_after_seconds (#3950)
     agents = [_build_agent_summary(name, latest_checks.get(name)) for ...]
-    _expire_stale_summaries(agents, stale_after=_stale_after_seconds(), ...)
+    _expire_stale_summaries(agents, stale_after=_stale_after_seconds(interval), ...)
 
     # 5. Sort by severity (critical first), then count the buckets FROM the list
     agents.sort(key=_status_sort_key)
@@ -452,16 +454,42 @@ buckets are counted from the per-agent list, so they always total
 the summary. (They used to come from `db.get_health_summary`, which aggregates
 only the rows that exist — a 45-agent fleet with 33 unmeasured agents read
 `healthy: 12, unknown: 0`.) A stored reading older than `stale_after_seconds` —
-3x `docker_check_interval`, the monitoring loop's leader-lease rule, 90s at the
-default — reads `unknown` and leads its `issues` with its age and what it last
-said, e.g. `Last health check 6d ago (reported healthy) — not a current
-reading; monitoring is off` (the suffix appears whenever the loop is stopped).
-`last_check_at` and the older issues are kept. A fresh reading, including a
-fresh fault, is untouched, so a manual check while monitoring is off still
-reads as current for three cycles. `GET /api/monitoring/agents/{name}` applies
-the same rule to `aggregate_status`, and both payloads carry
-`stale_after_seconds`; MCP `get_fleet_health` / `get_agent_health` pass it
-through. Pinned by `tests/unit/test_3950_fleet_health_current.py`.
+3x the saved `docker_check_interval`, the monitoring loop's leader-lease rule,
+90s at the default — reads `unknown` while monitoring is on and leads its
+`issues` with its age and what it last said, e.g. `Last health check 6d ago
+(reported healthy) — not a current reading`. `last_check_at` and the older
+issues are kept. A fresh reading, including a fresh fault, is untouched.
+`GET /api/monitoring/agents/{name}` applies the same rule to
+`aggregate_status`, and both payloads carry `stale_after_seconds`; MCP
+`get_fleet_health` / `get_agent_health` pass it through. Pinned by
+`tests/unit/test_3950_fleet_health_current.py`.
+
+**While monitoring is off, it is said, and a reading keeps its status
+(#4893).** "On" is the saved `monitoring_config.enabled` (`enabled` on the fleet
+payload, `monitoring_enabled` on the agent payload), read once per request
+through `monitoring_service.read_saved_config` — never this worker's loop
+object, which said "off" on the second uvicorn worker and in the boot window.
+While it is off: the fleet payload, the agent payload and the manual
+`POST /agents/{name}/check` result carry `monitoring_notice` ("Monitoring is
+off (new installs start with it off), so agents are not checked on a
+schedule. An admin can turn it on in Operations › Health.") on every build
+path, including the empty-fleet, aggregation-failed and fresh-check returns;
+`stale_after_seconds` is null; and a stored reading keeps its status, with
+`reading_note` = `Last checked {age} ago (reported {status}). Monitoring is
+off, so this reading is not refreshed.` until retention deletes the row. The
+note is information, not an issue: it is never added to `issues`, so the
+Operations › Health row shows it under the issue line (or alone, when there
+are no issues) and never counts it. An unreadable timestamp still reads `unknown`. If the setting read raises,
+the answer comes from the last setting this worker's supervisor read (every
+worker adopts it each cycle, leader or not), never from whether it holds the
+lease. The Agent Detail Overview shows the age next to the verdict and names
+who can turn monitoring on. Every worker's
+supervisor follows the saved setting each cycle, and re-reads it every 60 s
+during a longer wait (see
+[background-services.md](../architecture/background-services.md)). MCP passes
+`monitoring_notice` / `monitoring_enabled` through, and `checks_24h` /
+`latency_samples_24h`, the number of checks behind the two 24h figures. Pinned by
+`tests/unit/test_4893_monitoring_off_is_said.py`.
 
 ### Monitoring Service (`src/backend/services/monitoring_service.py`)
 
@@ -667,8 +695,7 @@ async def _send_degradation_alert(self, ...):
 | `get_agent_reachability_buckets(agent, hours, now=None)` | — | One SQL aggregate per UTC hour (`substr(checked_at, 1, 13)`) over `[now − hours, now]`, dense `hours + 1` buckets: `checks`, `reachable`, `latency_samples`, `avg_latency_ms` (#4686) |
 | `get_all_latest_health_checks(agents, type)` | 139-181 | Latest for multiple agents |
 | `get_health_summary(agents)` | 183-203 | Count by status |
-| `calculate_uptime_percent(agent, hours)` | 205-216 | 24h uptime % — SQL aggregate over every aggregate check in the window (#4686; was the newest 1000 rows) |
-| `calculate_avg_latency(agent, hours)` | 218-229 | 24h avg latency — SQL `AVG` over every network check in the window (#4686) |
+| `get_health_window_figures(agent, hours)` | — | Uptime % over every aggregate check in the window and average latency over every network check that has one (#4686), each with the number of checks it is from (`checks`, `latency_samples`; #4893). One SQL aggregate, one cutoff |
 | `cleanup_old_records(days)` | 231-249 | Delete old records |
 
 **Alert Cooldowns** (lines 255-341):
