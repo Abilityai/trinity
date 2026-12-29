@@ -46,10 +46,17 @@ logger = logging.getLogger(__name__)
 # the container's PID 1 does not reap an exec-started sshd that the boot sweep
 # later stops, so a `[sshd] <defunct>` zombie stays in the process table and a
 # bare `pgrep -x sshd` would match it and skip the start (verified live).
+# abilityai/trinity-enterprise#1901: sshd gives a session none of the container's
+# environment, so on a Codex agent it is told CODEX_HOME, the folder the agent's
+# turns use (this exec does have that environment). Same rule as
+# `agent_service/terminal.py::codex_home_env`. An sshd that is already running
+# keeps the setting it was started with.
 SSHD_START_CMD = [
     "sh", "-c",
     "mkdir -p /var/run/sshd && chmod 0755 /var/run/sshd && "
-    "(pgrep -x --runstates RSD sshd >/dev/null || /usr/sbin/sshd)",
+    'if [ "$AGENT_RUNTIME" = codex ]; then set -- -o '
+    '"SetEnv=\\"CODEX_HOME=${CODEX_HOME:-${TMPDIR:-/home/developer/.tmp}/codex}\\""; fi; '
+    '(pgrep -x --runstates RSD sshd >/dev/null || /usr/sbin/sshd "$@")',
 ]
 # `pkill -x sshd` exits 1 when nothing matched; that is success for a stop.
 SSHD_STOP_CMD = ["sh", "-c", "pkill -x sshd || true"]

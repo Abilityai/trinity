@@ -349,7 +349,10 @@ ABC. Follow-up to spike #854.
   key on stdin, never argv. A subscription `auth.json` (#1971) wins and is never
   overwritten, nor is one that cannot be parsed; a stored key that no longer
   matches `.env` is refreshed, since #1999 rebuilds the execution env per spawn.
-  Codex agents are NOT assigned a Claude subscription.
+  Codex agents are NOT assigned a Claude subscription. A terminal session and an SSH
+  session in a Codex agent run with the `CODEX_HOME` of its turns, so a plain
+  `codex login` there is the login the turns read (trinity-enterprise#1901); sessions in
+  agents on another runtime do not get the variable.
 - **FR-6 — MCP:** Trinity HTTP MCP + template MCP servers wired via `$CODEX_HOME/config.toml`;
   the bearer token is referenced by env var, never persisted as a literal.
 - **FR-7 — Capabilities:** each runtime declares `RuntimeCapabilities`
