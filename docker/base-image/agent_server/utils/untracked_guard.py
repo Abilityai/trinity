@@ -22,13 +22,17 @@ list, under which the next `git add -A` would commit the live file, new turns
 included; such a path gets a line in `.git/info/exclude`, which is local and
 weaker than any `.gitignore` rule. A file the repository started to ship is the
 opposite case and is left to Git; a local copy it would have replaced is set
-aside in the agent's backup folder. A hard reset also gets the paths that are ignored before it, so
-files no commit ever held do not become untracked ones.
+aside in the agent's backup folder (not so for `CODEX_LOGIN_FILES`, below). A
+hard reset also gets the paths that are ignored before it, so files no commit
+ever held do not become untracked ones.
 
 By STATE, not by name: whatever the platform, a Push or the agent untracked is
 covered, also under an ignore rule added tomorrow. One exception, by name: the
-files in `CODEX_LOGIN_FILES`, which no commit may hold whatever the ignore rules
-say, are kept also where no rule ignores them (abilityai/trinity-enterprise#1901).
+files in `CODEX_LOGIN_FILES`, which the agent server never commits whatever the
+ignore rules say, are kept also where no rule ignores them, and where the
+repository gains one of its own (abilityai/trinity-enterprise#1901). A file that
+is still in the index is not held, a login file included: Git treats it as any
+tracked file.
 
 Fails CLOSED. A file that cannot be held stops the operation (`HoldError`)
 before Git runs. A file that cannot be put back stays in the hold, the caller
@@ -200,15 +204,17 @@ def _hold(home_dir: Path, root: Path, refs: Iterable[str], reset: bool) -> None:
             ours.update(_paths(home_dir, "ls-tree", "-r", "-z", "--name-only", _out(base)))
             ours.update(_paths(home_dir, "log", "--no-renames", "--name-only",
                                "--format=", "-z", f"{ref}..HEAD"))
+    # A login file is the agent's own, never one the repository ships. The place
+    # keeps the live copy; the repository's stays readable in its history.
+    ours.update(in_targets.intersection(CODEX_LOGIN_FILES))
     on_disk = sorted(p for p in in_targets | ours if _is_file(home_dir / p))
     # `-o -i`: on disk, not in the index, and ignored.
     wanted = _among(home_dir, ("-o", "-i"), on_disk)
     # A login file no rule ignores: Git refuses to write over one, and the
     # `git clean` after a reset deletes one.
-    not_ignored = _among(home_dir, ("-o",), [
+    wanted += _among(home_dir, ("-o",), [
         p for p in CODEX_LOGIN_FILES
         if _is_file(home_dir / p) and (reset or p in in_targets | ours)])
-    wanted += not_ignored
     # `!! path`, a directory once and with a trailing slash when a rule covers it.
     ignored = [entry[3:] for entry in _paths(
         home_dir, "status", "--porcelain", "-z", "--no-renames", "--ignored=matching",
@@ -227,8 +233,10 @@ def _hold(home_dir: Path, root: Path, refs: Iterable[str], reset: bool) -> None:
             raise HoldError(f"{rel!a}: {_reason(exc)}") from exc
     # A local commit that ADDED the file is replayed onto a tree without it, and
     # Git refuses to write over an existing file there. The hold has it by now.
+    # So too for a login file: the rule that ignores it may be an uncommitted
+    # one, which a stash takes away before Git gets there.
     for rel in wanted:
-        if rel not in in_targets or rel in not_ignored:
+        if rel not in in_targets or rel in CODEX_LOGIN_FILES:
             (home_dir / rel).unlink()
 
 

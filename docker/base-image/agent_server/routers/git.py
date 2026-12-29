@@ -1020,13 +1020,15 @@ def _guard_container_only_settings(home_dir: Path) -> Optional[str]:
 
 
 def _keep_codex_logins_out(home_dir: Path) -> None:
-    """Take Codex's login files out of the index, so the next commit holds none,
-    whatever the ignore rules say (abilityai/trinity-enterprise#1901).
+    """Take Codex's login files out of the index, so the next commit adds none,
+    whatever the ignore rules say (abilityai/trinity-enterprise#1901). A rebase or
+    a merge can still carry one the remote already had; the next cycle takes it out.
 
     Runs after staging. Index only: the files on the agent stay as they are. One
     that HEAD holds leaves with the next commit, and is logged; its earlier
     copies stay in the history. `--sparse` also takes one marked skip-worktree.
-    Raises when Git fails, so the caller does not commit.
+    Raises when Git fails, is killed or times out, so the caller does not commit:
+    a killed `ls-files` prints nothing, as one with nothing to list does.
     """
     staged = run_registered(
         ["git", "ls-files", "--", *CODEX_LOGIN_FILES],

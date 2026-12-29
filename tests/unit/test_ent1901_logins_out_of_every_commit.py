@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import logging
 import subprocess
 from pathlib import Path
@@ -245,26 +246,44 @@ def test_the_next_cycles_have_nothing_to_commit(world, rules):
     _assert_out(agent, origin)
 
 
-@pytest.mark.parametrize("name", ["auto-sync", "push"])
-def test_a_file_that_cannot_be_taken_out_stops_the_commit(world, monkeypatch, name):
-    agent, origin, _other = world
-    _have(agent, RULES["no rule"], committed=False)
-    head, real = _out(agent, "rev-parse", "HEAD"), git_router.run_registered
+# How a Git child can end. Only `check=True` turns the first two into an error,
+# and a killed `ls-files` prints nothing, as one with nothing to list does.
+ENDINGS = {"failed": 128, "killed": -9, "timed out": None}
 
-    def fails(argv, **kwargs):
-        if "rm" in argv:
-            raise subprocess.CalledProcessError(128, argv, "", "fatal: index file corrupt")
-        return real(argv, **kwargs)
-    monkeypatch.setattr(git_router, "run_registered", fails)
+
+@pytest.mark.parametrize("ending", list(ENDINGS))
+@pytest.mark.parametrize("verb", ["ls-files", "rm"])
+@pytest.mark.parametrize("name", ["auto-sync", "push", "reset"])
+def test_a_file_that_cannot_be_taken_out_stops_the_commit(world, monkeypatch, name, verb, ending):
+    agent, origin, _other = world
+    _have(agent, RULES["allowed in the folder"], committed=False)
+    before, real, hit = _out(origin, "rev-parse", "main"), git_router.run_registered, []
+
+    def ends_badly(argv, *, check=False, timeout=60, **kwargs):
+        if argv[1] != verb or LOGIN not in argv:
+            return real(argv, check=check, timeout=timeout, **kwargs)
+        hit.append(verb)
+        if ENDINGS[ending] is None:
+            raise subprocess.TimeoutExpired(argv, timeout)
+        done = subprocess.CompletedProcess(argv, ENDINGS[ending], "", "fatal: made up")
+        if check:
+            done.check_returncode()
+        return done
+    monkeypatch.setattr(git_router, "run_registered", ends_badly)
 
     if name == "auto-sync":
         assert git_router._run_auto_sync_once(agent)["status"] == "failed"
-    else:
+    elif name == "push":
         with pytest.raises(HTTPException) as refused:
             _push()
-        assert refused.value.status_code == 500
-    assert _out(agent, "rev-parse", "HEAD") == head
-    assert not _pushed(origin) & set(LOGINS)
+        assert refused.value.status_code == (504 if ending == "timed out" else 500)
+    else:
+        with pytest.raises(subprocess.SubprocessError):
+            _reset(agent)
+    assert hit == [verb]
+    assert _out(agent, "rev-parse", "HEAD") == _out(origin, "rev-parse", "main") == before
+    for rel in LOGINS:
+        assert (agent / rel).read_text() == LIVE
 
 
 def test_the_log_names_a_committed_file_and_nothing_it_holds(world, caplog):
@@ -325,6 +344,83 @@ def test_a_manual_pull_keeps_the_live_file(world, rules, strategy, committed):
     assert not isinstance(result, JSONResponse) and result["success"], result
     _assert_out(agent, origin)
     assert (agent / "theirs.txt").exists()
+
+
+THEIRS = "someone else's login\n"
+
+
+def _pull(strategy):
+    def run(agent):
+        result = asyncio.run(git_router.pull_from_github(git_router.GitPullRequest(strategy=strategy)))
+        assert not isinstance(result, JSONResponse) and result["success"], result
+    return run
+
+
+def _pull_cycle(agent):
+    result = git_router._run_pull_once(agent)
+    assert result["status"] == "success", result
+
+
+def _reset_keeping_nothing(agent):
+    result = git_router.reset_to_main_preserve_state_impl(agent, read_allowlist=lambda: [])
+    assert "error" not in result, result
+
+
+BRINGS_COMMITS_IN = {
+    "auto-sync": _auto_sync,
+    "push, pull first": DOORS["push, pull first"],
+    "pull": _pull("clean"),
+    "pull, stash": _pull("stash_reapply"),
+    "pull, force reset": _pull("force_reset"),
+    "pull cycle": _pull_cycle,
+    "reset": _reset_keeping_nothing,
+}
+
+
+@pytest.mark.parametrize("synced", [False, True], ids=["first sync", "synced before"])
+@pytest.mark.parametrize("name", list(BRINGS_COMMITS_IN))
+def test_a_login_file_the_repository_gains_does_not_replace_the_live_one(world, rules, name, synced):
+    """The remote gets another login file at the same path. `synced`: an earlier
+    cycle staged the live file and took it out again, so Git's object store has
+    its content; that is no copy the owner can use."""
+    agent, origin, other = world
+    _have(agent, rules, committed=False)
+    if synced:
+        _auto_sync(agent)
+    _git(other, "pull", "-q", "origin", "main")
+    for rel in LOGINS:
+        _write(other, rel, THEIRS)
+    _git(other, "add", "-f", "--", *LOGINS)
+    _git(other, "commit", "-q", "-m", "other")
+    _git(other, "push", "-q", "origin", "HEAD:main")
+
+    BRINGS_COMMITS_IN[name](agent)
+
+    for rel in LOGINS:
+        assert (agent / rel).read_text() == LIVE, f"{rel} was replaced"
+    assert not _tracked(agent) & set(LOGINS)
+    _auto_sync(agent)  # and the next cycle takes the other one out
+    _assert_out(agent, origin)
+
+
+@pytest.mark.parametrize("name", ["auto-sync", "pull", "pull cycle"])
+def test_a_second_change_there_stops_the_sync_and_not_the_live_file(world, name):
+    """Someone changes the other copy again before the agent's removal is
+    pushed: Git finds a conflict. Nothing is lost while it stands."""
+    agent, _origin, other = world
+    _have(agent, RULES["ignored"], committed=False)
+    for text in (THEIRS, "changed again\n"):
+        _git(other, "pull", "-q", "--rebase", "origin", "main")
+        for rel in LOGINS:
+            _write(other, rel, text)
+        _git(other, "add", "-f", "--", *LOGINS)
+        _git(other, "commit", "-q", "-m", "other")
+        _git(other, "push", "-q", "origin", "HEAD:main")
+        with contextlib.suppress(AssertionError):  # the second one is refused
+            BRINGS_COMMITS_IN[name](agent)
+        for rel in LOGINS:
+            assert (agent / rel).read_text() == LIVE
+    assert not (agent / ".git/trinity-held-files").exists()
 
 
 # --- wiring ------------------------------------------------------------------

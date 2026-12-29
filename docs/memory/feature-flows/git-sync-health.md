@@ -554,12 +554,27 @@ own region loses it too; they can re-add a differently spelled rule such as
 **Codex's login files** (`.codex/auth.json`, `.codex/.credentials.json`;
 trinity-enterprise#1901) are kept out by name, not by content. In the first three paths of the
 table above, `routers/git.py::_keep_codex_logins_out` runs right after the settings guard and
-takes both out of the index, whatever the ignore rules say. Index only. A committed copy leaves
-with that commit, one line goes to the agent's log, and earlier copies stay in the history. If
-Git fails, there is no commit. `keep_untracked_files` keeps both files by name through a
-rebase, a pull and a reset, also where no rule ignores them: Git refuses to write over such a
-file, and the `git clean` of a force reset deletes it. The owner's notice still comes from the
-backend's untrack at a start and at a Push, not from here.
+takes both out of the index, whatever the ignore rules say; in the fourth it is
+`personal_files._KEEP_LOGIN_FILES_OUT`. Index only. A committed copy leaves with that commit,
+one line goes to the agent's log, and earlier copies stay in the history. If Git fails, is
+killed or times out, there is no commit. The owner's notice still comes from the backend's
+untrack at a start and at a Push, not from here.
+
+A rebase or a merge can carry a login file the remote already had into the agent's branch; the
+next sync commit takes it out.
+
+Once a login file is out of the index, `keep_untracked_files` keeps the agent's copy in its
+place by name through a rebase, a pull and a reset:
+
+- where no rule ignores it. Git refuses to write over such a file, and the `git clean` of a
+  force reset deletes it;
+- where the repository gains its own at that path. For any other file the repository's wins
+  (§1b-2); the login the agent uses is never replaced by one from the repository. If someone
+  changes that other copy again before the agent's removal is pushed, a pull or an auto-sync
+  stops at the conflict, with the live file in place.
+
+A login file that is still in the index is not held: a pull that brings its deletion deletes
+it, and a reset puts the committed copy back, as for any tracked file.
 
 ### 1d. Pull cycle — origin reaches the agent (trinity-enterprise#703)
 

@@ -50,12 +50,16 @@ logger = logging.getLogger(__name__)
 # environment, so on a Codex agent it is told CODEX_HOME, the folder the agent's
 # turns use (this exec does have that environment). Same rule as
 # `agent_service/terminal.py::codex_home_env`. An sshd that is already running
-# keeps the setting it was started with.
+# keeps the setting it was started with. A value with a double quote, a backslash
+# or a control character is left out: sshd would refuse the option, and the grant
+# with it, or read a second variable.
 SSHD_START_CMD = [
     "sh", "-c",
     "mkdir -p /var/run/sshd && chmod 0755 /var/run/sshd && "
-    'if [ "$AGENT_RUNTIME" = codex ]; then set -- -o '
-    '"SetEnv=\\"CODEX_HOME=${CODEX_HOME:-${TMPDIR:-/home/developer/.tmp}/codex}\\""; fi; '
+    'if [ "$AGENT_RUNTIME" = codex ]; then '
+    'home="${CODEX_HOME:-${TMPDIR:-/home/developer/.tmp}/codex}"; '
+    'case "$home" in *[\\"\\\\[:cntrl:]]*) ;; '
+    '*) set -- -o "SetEnv=\\"CODEX_HOME=$home\\"";; esac; fi; '
     '(pgrep -x --runstates RSD sshd >/dev/null || /usr/sbin/sshd "$@")',
 ]
 # `pkill -x sshd` exits 1 when nothing matched; that is success for a stop.

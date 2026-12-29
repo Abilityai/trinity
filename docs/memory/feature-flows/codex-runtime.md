@@ -88,10 +88,25 @@ else `~/.tmp/codex`) and only when `AGENT_RUNTIME` is `codex`: `startup.sh` make
 there only, and the CLI refuses to start when it is missing. An sshd that is already running
 keeps the setting it was started with until the agent restarts.
 
-An interactive `codex` there also shares `config.toml` with the turns. If a person marks the
-home folder as trusted in it, the CLI reads the project file `~/.codex/config.toml` in turns
-too. The endpoint stays pinned by `-c`, and in the Files routes only the owner tier can write
-that file.
+Two values do not reach a session:
+
+- One set in the agent's `.env`. After a credential update the agent server applies it to its
+  own process, so the turns follow it until the next restart. The shells read the container's
+  environment only: `.env` is the agent's to write, and root starts sshd. Set `CODEX_HOME` on
+  the container, not in `.env`.
+- Over SSH, one with a double quote, a backslash or a control character. sshd would refuse the
+  option and the grant would fail, so it is left out and the session has no `CODEX_HOME`.
+
+**The shell and the turns share the whole folder**, `auth.json` and `config.toml` included. A
+plain `codex login`, `codex logout` or `codex mcp add` in a session therefore changes what the
+agent's next turns use, and an interactive `codex` runs on the agent's login. The endpoint stays
+pinned by `-c`.
+
+The project file `~/.codex/config.toml` is separate. An ordinary turn
+(`--sandbox danger-full-access`) marks the home folder as trusted itself and reads that file in
+the same turn, whether or not anyone opened a session. A read-only turn reads it only once the
+folder is marked as trusted, which an ordinary turn or a person's answer in an interactive
+`codex` does.
 
 `_materialize_api_key_auth` runs in `_execute_codex` **before** the spawn —
 after would still 401. It shells out to `codex login --with-api-key` with the key

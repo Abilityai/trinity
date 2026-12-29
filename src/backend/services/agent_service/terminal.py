@@ -104,8 +104,9 @@ def codex_home_env(container) -> dict:
     """``CODEX_HOME`` for a person's shell in a Codex agent: the folder its turns
     use (``codex_runtime._codex_home``), so a login typed there is the one they
     read. Nothing on another agent: the folder exists on a Codex agent only, and
-    the CLI refuses to start when it is missing. The SSH twin is
-    ``ssh_service.SSHD_START_CMD`` (abilityai/trinity-enterprise#1901)."""
+    the CLI refuses to start when it is missing. Read from the container, never
+    from the agent's ``.env``. The SSH twin is ``ssh_service.SSHD_START_CMD``
+    (abilityai/trinity-enterprise#1901)."""
     pairs = (container.attrs.get("Config") or {}).get("Env") or []
     env = dict(pair.split("=", 1) for pair in pairs if "=" in pair)
     if env.get("AGENT_RUNTIME") != "codex":

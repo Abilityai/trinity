@@ -83,9 +83,10 @@ def _terminal_env(monkeypatch, env, mode):
 @pytest.mark.parametrize("mode", ["bash", "codex"])
 @pytest.mark.parametrize("env", CODEX.values(), ids=CODEX)
 def test_a_terminal_on_a_codex_agent(people, lc, monkeypatch, env, mode):  # noqa: F811
-    given = _terminal_env(monkeypatch, env, mode)
+    given = _terminal_env(monkeypatch, {**env, "OF_THE_CONTAINER": "x"}, mode)
     assert given.get("CODEX_HOME") == _of_the_turns(env, monkeypatch)
-    assert given["TERM"] == "xterm-256color" and terminal.TERMINAL_SESSION_ENV in given
+    # Nothing else of the container's environment is passed on.
+    assert set(given) == {"CODEX_HOME", "TERM", "COLORTERM", terminal.TERMINAL_SESSION_ENV}
 
 
 @pytest.mark.parametrize("env", OTHERS.values(), ids=OTHERS)
@@ -134,6 +135,20 @@ def test_an_ssh_session_on_a_codex_agent(tmp_path, monkeypatch, env):
 @pytest.mark.parametrize("env", OTHERS.values(), ids=OTHERS)
 def test_an_ssh_session_on_another_agent(tmp_path, env):
     assert _sshd_arguments(tmp_path, env) == []
+
+
+@pytest.mark.parametrize("home", ['/data/a"b', '/data/x" "OTHER=y', "/data/a\\b", "/data/a\nb"],
+                         ids=["quote", "second variable", "backslash", "line break"])
+def test_a_value_the_ssh_option_cannot_hold_is_left_out(tmp_path, home):
+    """sshd would refuse the option and not start, or read more than one variable.
+    Without it the session starts, and the person names the folder themselves."""
+    assert _sshd_arguments(tmp_path, {"AGENT_RUNTIME": "codex", "CODEX_HOME": home}) == []
+
+
+@pytest.mark.parametrize("home", ["/data/$(id)", "/data/`id`", "/data/it's # here", "/data/дім"])
+def test_a_value_is_passed_on_as_it_is(tmp_path, home):
+    env = {"AGENT_RUNTIME": "codex", "CODEX_HOME": home}
+    assert _sshd_arguments(tmp_path, env) == ["-o", f'SetEnv="CODEX_HOME={home}"']
 
 
 def test_a_running_ssh_server_is_left_alone(tmp_path):

@@ -4850,7 +4850,19 @@
         "git",
         "security"
       ],
-      "description": "abilityai/trinity-enterprise#1901: on real repositories with a bare remote, the auto-sync cycle, a Push (each strategy, and named paths) and the state-preserving reset push neither login file, new or committed earlier, under three sets of ignore rules; the files on the agent are unchanged, also through a sync or a manual pull that brings in new commits; what people write under .codex/ still syncs; a failed removal stops the commit; the next cycles commit nothing. The three functions that stage are pinned by an AST guard, and the list equals the backend's."
+      "description": "abilityai/trinity-enterprise#1901: on real repositories with a bare remote, the auto-sync cycle, a Push (each strategy, and named paths) and the state-preserving reset push neither login file, new or committed earlier, under three sets of ignore rules; what people write under .codex/ still syncs. Once out of the index, the agent's copy stays in its place through every sync, pull strategy, pull cycle and reset, also when the repository gains another login file at that path. A git ls-files or git rm that fails, is killed or times out stops the commit; the next cycles commit nothing. The three functions that stage are pinned by an AST guard, and the list equals the backend's."
+    },
+    {
+      "file": "unit/test_ent1901_logins_out_of_the_first_commit.py",
+      "feature": "The commit that sets up Git sync holds no Codex login file",
+      "added": "2026-12-29",
+      "categories": [
+        "backend",
+        "unit",
+        "git",
+        "security"
+      ],
+      "description": "abilityai/trinity-enterprise#1901: the real initialize_git_in_container, run in a real shell against a local bare remote (empty, with history, already holding a login file): neither login file is on main or the working branch whatever the ignore rules say, the files on the agent are unchanged, and a failed removal ends the set-up with nothing pushed."
     },
     {
       "file": "unit/test_ent1901_codex_login_files.py",
