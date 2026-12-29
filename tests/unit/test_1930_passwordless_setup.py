@@ -280,7 +280,9 @@ class TestSetupSessionAudit:
         assert row["endpoint"] == "/api/setup/admin-password"
         assert row["details"] == {"method": "setup", "email": EMAIL}
 
-    def test_the_audit_write_runs_off_the_event_loop(self, env, monkeypatch):
+    def test_the_audit_write_is_awaited_on_the_request_loop(self, env, monkeypatch):
+        """(#1950) Both sign-in routes `await` `log()` directly; setup does
+        the same — no worker thread and no second event loop for one row."""
         import threading
         env()
         from services import mfa_gate
@@ -288,7 +290,27 @@ class TestSetupSessionAudit:
         rows = self._capture(monkeypatch)
         _post()
         (row,) = [r for r in rows if r["event_action"] == "login_success"]
-        assert row["thread"] != threading.get_ident()
+        assert row["thread"] == threading.get_ident()
+
+    def test_a_failed_audit_write_does_not_fail_the_setup(self, env, monkeypatch):
+        """The real `log()` against a database that refuses the row: the
+        write is best-effort, so setup still answers with its session."""
+        env()
+        from services import mfa_gate
+        monkeypatch.setattr(mfa_gate, "gate_login", lambda user, mode: None)
+        # The `db` the setup route's own audit singleton writes through (an
+        # earlier test may have re-imported `services.platform_audit_service`).
+        audit_globals = _setup().platform_audit_service.log.__func__.__globals__
+        attempts = []
+
+        def _refuse(*a, **k):
+            attempts.append(1)
+            raise RuntimeError("database is locked")
+        monkeypatch.setitem(audit_globals, "db", SimpleNamespace(
+            create_audit_entry=_refuse, create_audit_entry_chained=_refuse))
+        res = _post()
+        assert attempts, "the audit write was never attempted"
+        assert res["access_token"] and res["token_type"] == "bearer"
 
     def test_a_challenge_writes_no_login_row(self, env, monkeypatch):
         env()
