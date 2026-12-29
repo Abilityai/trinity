@@ -256,6 +256,10 @@ VISITOR_SHELL_KEY = "visitor_shell"
 # reason on the wire are seat-neutral, so widening who is seated renames nothing.
 SEAT_REACH_KEY = "primary_reach"
 SEAT_REACH_OFF = "seat_reach_off"
+# Why a turn with the shell does not run at all (trinity-enterprise#1636): the
+# owner keeps files or tools for themselves, and nothing in this agent's runtime
+# can hold a turn to that.
+DENIED_ACCESS = "denied_access"
 
 # Surfaces whose `source_user_email` the platform wrote from a person it
 # authenticated, so the email may be read as an account: a Workspace thread and
@@ -470,6 +474,18 @@ def seat_reach_view(db, agent_name: str, user_id) -> Optional[bool]:
     return None
 
 
+def owner_keeps_view(db, agent_name: str, user_id) -> Optional[bool]:
+    """Does the agent's owner keep files or tools from this person, for their
+    own view of it (trinity-enterprise#1636)? A person with no account
+    (`user_id` None) is a client. None when it cannot be read: it shows, it
+    never decides a turn. Never raises."""
+    try:
+        tier, kind, _ = _person_tier(db, user_id, agent_name) if user_id is not None else (SHARE, PERSON, None)
+        return held_to_a_list(db, agent_name, tier, kind)
+    except Exception:  # noqa: BLE001 - an unreadable answer shows nothing
+        return None
+
+
 def held_to_person(tier: str, kind: Optional[str]) -> bool:
     """Does the agent key's platform reach stay a person's during this turn:
     its reads narrowed to them? Every share turn, and a seated person's
@@ -479,6 +495,16 @@ def held_to_person(tier: str, kind: Optional[str]) -> bool:
     Strict on purpose. It also GRANTS (the by-id reads of
     `dependencies.acting_turn_reach`), so an unknown tier must not pass it."""
     return tier == SHARE or (tier == OWNER and kind == SEAT)
+
+
+def reads_as_person(db, agent_name: str, tier: str, kind: Optional[str]) -> bool:
+    """`held_to_person`, and while the owner keeps files or tools for themselves
+    every turn held to that (trinity-enterprise#1636): a run's log holds what
+    that run read, so a member's or a delegated turn would read in the owner's
+    logs what the list keeps from it. For the key's reads of runs; waking a
+    caller and an admin's role still read `held_to_person`. As strict: a tier
+    that is neither the owner's nor a share never passes, for this grants too."""
+    return held_to_person(tier, kind) or (tier == OWNER and held_to_a_list(db, agent_name, tier, kind))
 
 
 def _provider_rates_owner(db, user_id: int, agent_name: str) -> bool:
@@ -1146,6 +1172,17 @@ def turn_tier_answer(db, agent_name: str, execution_id: Optional[str]) -> Option
         revision = command_allow_list_service.turn_revision(db, agent_name)
         if revision:
             answer["commands_rev"] = revision
+    # trinity-enterprise#1636: a turn that is not the owner's own is held to the
+    # files and tools the owner keeps for themselves. `denied_rev` is the list
+    # the agent's copy must be. A runtime with nothing that can hold one path
+    # does not run such a turn: `shell` is what every image already asks there.
+    answer["bound"] = deny_list_binds(tier, kind)
+    if answer["bound"]:
+        kept = _denied_list(db, agent_name)
+        if kept.active:
+            answer["denied_rev"] = kept.revision
+            if answer["shell"] and not _runtime_holds_paths(agent_name):
+                answer.update(shell=False, reason=DENIED_ACCESS)
     return answer
 
 
@@ -1519,10 +1556,16 @@ def file_mentions_allowed(db, agent_name: str, execution, tier: Optional[str] = 
     Owner tier alone is not enough: a room, a loop, an event, a wake or a
     delegated turn carries other people's words at owner tier. An allowlist, so
     a trigger added later has none. Fails closed on any lookup. `tier` is the
-    turn's rating when the caller already has it."""
+    turn's rating when the caller already has it.
+
+    A turn held to the owner's list (`deny_list_binds`) has none while the agent
+    has one."""
     if execution is None:
         return False
     try:
+        if _denied_list(db, agent_name).active and deny_list_binds(
+                *turn_actor(db, agent_name, execution=execution)[:2]):
+            return False
         if (tier or turn_actor(db, agent_name, execution=execution)[0]) != OWNER:
             return False
         if persons_conversation_turn(execution):
@@ -1779,10 +1822,11 @@ def _rated_rows(db, agent_name: str, rows):
 
 def running_share_people(db, agent_name: str) -> set:
     """The people (user ids; None for a turn with no person) of every RUNNING
-    turn on `agent_name` that is held to a person (`held_to_person`: every
-    share-tier turn, and a seated person's). Read from the ledger, never from a
+    turn on `agent_name` whose reads are a person's (`reads_as_person`: every
+    share-tier turn, a seated person's, and while the owner keeps a list of
+    files or tools every turn held to it). Read from the ledger, never from a
     request, so no header the agent sends can change it."""
-    return running_people(db, agent_name, lambda actor: held_to_person(actor[0], actor[1]))
+    return running_people(db, agent_name, lambda actor: reads_as_person(db, agent_name, actor[0], actor[1]))
 
 
 def running_people(db, agent_name: str, held) -> set:
@@ -1866,6 +1910,60 @@ def restricts_standing_work(db, agent_name: str, tier: str, kind: Optional[str])
     return tier != OWNER or kind == SEAT
 
 
+def deny_list_binds(tier: Optional[str], kind: Optional[str]) -> bool:
+    """Is a turn of this rating held to the files and tools the agent's owner
+    keeps for themselves (`denied_access_service`, trinity-enterprise#1636)?
+    Every turn but the owner's own, which is an admin's too: an admin can change
+    the list. A kind added later, or a turn that cannot be rated, is held."""
+    return not (tier == OWNER and kind is None)
+
+
+def _denied_list(db, agent_name: str):
+    from services import denied_access_service
+    return denied_access_service.agent_list(db, agent_name)
+
+
+def _runtime_holds_paths(agent_name: str) -> bool:
+    """Does the agent run on Claude Code, whose hooks can refuse one path? False
+    for every other runtime and for one that cannot be read."""
+    from services import docker_service
+    from services.agent_service.helpers import CLAUDE_RUNTIME_NAMES
+    try:
+        return (docker_service.read_agent_runtime(agent_name) or "").lower() in CLAUDE_RUNTIME_NAMES
+    except Exception as e:  # noqa: BLE001 - fail closed
+        logger.warning("[turn_tier] runtime of %s unreadable: %s", agent_name, type(e).__name__)
+        return False
+
+
+def may_not_leave_standing_work(db, agent_name: str, tier: str, kind: Optional[str]) -> bool:
+    """`restricts_standing_work`, and while the owner keeps files or tools for
+    themselves every turn held to that (trinity-enterprise#1636): work a
+    member's or a delegated turn leaves behind would run as the owner, who is
+    not. For the routes that set such work up. `restricts_standing_work` itself
+    stays as it is: which notes a turn keeps is read from it."""
+    if restricts_standing_work(db, agent_name, tier, kind):
+        return True
+    return held_to_a_list(db, agent_name, tier, kind)
+
+
+def held_to_a_list(db, agent_name: str, tier: str, kind: Optional[str]) -> bool:
+    """Does `agent_name`'s owner keep files or tools from a turn of this rating
+    (trinity-enterprise#1636)? The one rule behind everything the platform holds
+    such a turn to beside its files and tools: standing work and the owner's
+    routes."""
+    return deny_list_binds(tier, kind) and _denied_list(db, agent_name).active
+
+
+def may_not_act_as_owner(db, agent_name: str, tier: str, kind: Optional[str]) -> bool:
+    """`restricts_owner_tier`, and while the owner keeps files or tools for
+    themselves every turn held to that (trinity-enterprise#1636): the owner's
+    routes hand out and overwrite the agent's files and settings without asking
+    the list. `restricts_owner_tier` itself stays as it is: gated skills and
+    approvers' runs read it."""
+    return (restricts_owner_tier(db, agent_name, tier, kind)
+            or held_to_a_list(db, agent_name, tier, kind))
+
+
 def _running_turn_restricts(db, agent_name: str, restricts, since: Optional[str] = None) -> bool:
     try:
         rows = (db.get_running_turn_attribution(agent_name) if since is None
@@ -1878,23 +1976,71 @@ def _running_turn_restricts(db, agent_name: str, restricts, since: Optional[str]
     return False
 
 
-def running_turn_restricts(db, agent_name: str) -> bool:
-    """Is any RUNNING turn on `agent_name` one that `restricts_owner_tier`?
+def running_turn_restricts(db, agent_name: str, *, asks_the_list: bool = False) -> bool:
+    """Is any RUNNING turn on `agent_name` one that `may_not_act_as_owner`?
+    With `asks_the_list`, for a door that holds the owner's list by itself, one
+    that `restricts_owner_tier`.
 
     Read from the ledger, never from a request: an agent key that omits the
     turn header (a shell `curl`) or names an owner turn still meets the turns
     actually running, the way its reads do (`running_share_people`, ent#875).
     An unreadable ledger restricts — the fence fails closed."""
-    return _running_turn_restricts(db, agent_name, restricts_owner_tier)
+    return _running_turn_restricts(db, agent_name,
+                                   restricts_owner_tier if asks_the_list else may_not_act_as_owner)
 
 
 def running_turn_restricts_standing_work(db, agent_name: str) -> bool:
     """`running_turn_restricts` for standing work: is any RUNNING turn on
-    `agent_name` one that `restricts_standing_work` (not the owner's, or a
+    `agent_name` one that `may_not_leave_standing_work` (not the owner's, or a
     seated person's)? A visitor turn with the shell can call with the agent's
     key and no header, so while one runs no call with the key sets up standing
     work (abilityai/trinity-enterprise#1624). Fails closed."""
-    return _running_turn_restricts(db, agent_name, restricts_standing_work)
+    return _running_turn_restricts(db, agent_name, may_not_leave_standing_work)
+
+
+def paths_kept_from(db, agent_name: str, user_id) -> tuple:
+    """The paths `agent_name`'s owner keeps from this person, for a door that
+    reads the agent's files for them (trinity-enterprise#1636). A person who
+    cannot be rated is kept from all of them."""
+    paths = _denied_list(db, agent_name).paths
+    if not paths:
+        return ()
+    try:
+        tier, kind, _ = _person_tier(db, user_id, agent_name)
+    except Exception:  # noqa: BLE001 - fail closed
+        return paths
+    return paths if deny_list_binds(tier, kind) else ()
+
+
+def paths_kept_from_caller(db, principal, agent_name: str) -> tuple:
+    """`paths_kept_from` for whoever makes a request, for a door that hands out
+    what the agent made of its files (trinity-enterprise#1636). A person is
+    rated as themselves. An agent's key stands for the turns running on ITS
+    agent, whatever turn the call names, and beside them for its owner without
+    an admin's role; a connector key, which proves no one's identity, is a
+    visitor. Whoever cannot be rated is kept from all of them."""
+    paths = _denied_list(db, agent_name).paths
+    if not paths:
+        return ()
+    if is_connector_key(principal):
+        return paths
+    key_agent = getattr(principal, "agent_name", None)
+    try:
+        if key_agent:
+            acting = acting_turn(db, principal)
+            if (acting is not None and deny_list_binds(acting[0], acting[1])) or running_turn_is_bound(db, key_agent):
+                return paths
+        tier, kind, _ = _person_tier(db, getattr(principal, "id", None), agent_name, by_agent=bool(key_agent))
+    except Exception:  # noqa: BLE001 - fail closed
+        return paths
+    return paths if deny_list_binds(tier, kind) else ()
+
+
+def running_turn_is_bound(db, agent_name: str) -> bool:
+    """`running_turn_restricts` for the files and tools the owner keeps for
+    themselves (trinity-enterprise#1636): is any RUNNING turn on `agent_name`
+    one that `deny_list_binds`? Fails closed."""
+    return _running_turn_restricts(db, agent_name, lambda _db, _name, tier, kind: deny_list_binds(tier, kind))
 
 
 def holds_shell_below_standing_work(db, agent_name: str, tier: str, kind: Optional[str]) -> bool:

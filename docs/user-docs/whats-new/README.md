@@ -4,6 +4,7 @@ User-facing highlights for each Trinity release — what changed and why it matt
 
 ## Releases
 
+- [v1.1.2](v1.1.2.md) — 2026-12-29 · Connect your own coding agent with one pasted line; a report or a message to a role; an OpenCode agent's own model provider in Settings; fixes and security hardening. Stop and start your agents after the update; installs started with plain `start.sh` have one extra step.
 - [v1.1.1](v1.1.1.md) — 2026-12-25 · Script playbooks; a choice of runtime when an agent is created; full work for the people seated on an agent; sign-in from an app over MCP; Claude Opus 5.6 and Sonnet 5.6; security hardening. Stop and start your agents after the update.
 - [v1.1.0](v1.1.0.md) — 2026-12-11 · OpenCode as an agent runtime; guardrail events on the platform and tighter limits on what a turn may do; project milestones and kickoff plans; a rebuilt agent page and a Grid-first dashboard; Claude Sonnet 5.5 as the default model; on hosted self-serve instances, setup from an emailed link, a first session led by an assistant, and private access. Stop and start your agents after the update.
 - [v1.0.6](v1.0.6.md) — 2026-12-05 · Security patch on v1.0.5: security fixes only. Five telemetry ports are no longer published on the host, and an emailed code is no longer readable in the backend log. Update with `trinity update --accept-port-change`.

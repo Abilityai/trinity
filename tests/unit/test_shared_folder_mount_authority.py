@@ -397,7 +397,11 @@ def files_over(monkeypatch):
             return SimpleNamespace(status_code=200, json=lambda: {"success": True})
         return _AgentAnswer()
 
-    monkeypatch.setattr(files, "db", SimpleNamespace(can_user_access_agent=lambda u, a: True))
+    monkeypatch.setattr(files, "db", SimpleNamespace(
+        can_user_access_agent=lambda u, a: True,
+        # trinity-enterprise#1636: the owner keeps nothing here; a list that
+        # cannot be read would refuse every path.
+        get_guardrails_config=lambda a, strict=False: None))
     monkeypatch.setattr(files, "_may_reach_for_path", lambda *a, **k: True)
     monkeypatch.setattr(files, "_require_skill_capability", _nothing)
     monkeypatch.setattr(files, "_enforce_tier", AsyncMock(return_value="owner"))

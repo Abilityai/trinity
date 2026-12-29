@@ -113,7 +113,9 @@ GET /api/enterprise/client-portal/agents/{name}/page?window=7d
   │    │    └─ _schedule_names .. ONE query, id → name only (#2161)
   │    └─ works_in_full ......... the reader's own seat reach (trinity-enterprise#1621):
   │                               turn_tier_service.seat_reach_view → true / false / null
-  └─ agent_page.turn_runs ....... only beside works_in_full = false, else null, no read
+  │    └─ owner_keeps ........... does the owner keep files or tools from this reader
+  │                               (trinity-enterprise#1636): owner_keeps_view → true / false / null
+  └─ agent_page.turn_runs ....... only beside works_in_full = false or owner_keeps = true, else null
        └─ managed_hooks_check_service.restricted_turn_runs
             ├─ read_agent_runtime .. the container's runtime label; not Claude Code → false
             └─ GET agent /health ... Claude Code only, capped at 3 s: hooks skipped → false
@@ -121,7 +123,8 @@ GET /api/enterprise/client-portal/agents/{name}/page?window=7d
 
 **Your access (trinity-enterprise#1621).** `works_in_full` and `turn_runs` say what the
 reader's seat gives them here; `PortalAgentReach.vue` shows them in the details panel, and
-`null` in `works_in_full` shows nothing. The values and how each fails are in
+`null` in `works_in_full` shows nothing, unless `owner_keeps` is true (trinity-enterprise#1636),
+which adds one sentence for every reader it holds. The values and how each fails are in
 `architecture/workspace.md` (the reader's own reach). `turn_runs` is the one read on this page
 that asks the running agent besides the briefing; a stopped or silent agent gives `null`, and
 the page still renders.
@@ -626,7 +629,7 @@ destination" is finally true.
 | Router | `client_portal/router.py` | `rows_offset`/`rows_limit` on the existing detail route, rate-limited (#2162) |
 | Service | `client_portal/agent_page.py`, `services/managed_hooks_check_service.py` | `works_in_full`, `turn_runs`; `restricted_turn_runs` (trinity-enterprise#1621) |
 | Router | `client_portal/router.py` | passes `is_person` and `user_id` into the page build, adds `turn_runs` (trinity-enterprise#1621) |
-| UI | `components/portal/PortalAgentReach.vue` | **new** — **Your access**; `usePortalAgentPage` exposes `worksInFull` and `turnRuns` (trinity-enterprise#1621) |
+| UI | `components/portal/PortalAgentReach.vue` | **new** — **Your access**; `usePortalAgentPage` exposes `worksInFull` and `turnRuns` (trinity-enterprise#1621), `ownerKeeps` (trinity-enterprise#1636) |
 | Store | `stores/clientPortal.js`, `stores/auth.js`, `composables/usePortalAgentPage.js` | `dropPersonViews`, `personEpoch`: one person's page and panel parts end with their session (trinity-enterprise#1621) |
 | UI | `components/reports/ReportSummary.vue` | **new** — the CLIENT-FACING human-readable fallback; no raw escape hatch (#2162) |
 | UI | `components/reports/reportSummary.js` | **new** — the bounded, redacting summariser (pure) (#2162) |

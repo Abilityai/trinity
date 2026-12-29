@@ -373,6 +373,30 @@ class TestTheRoute:
         assert (page["works_in_full"], page["turn_runs"]) == (False, runs)
         assert PortalAgentPage(**page).model_dump()["turn_runs"] is runs
 
+    # trinity-enterprise#1636: that the owner keeps files or tools from this person.
+    @pytest.mark.parametrize("who,keeps", [
+        (dict(email="mate@example.com", is_platform=True, is_person=True, user_id=MATE), True),
+        (dict(email="mate@example.com", is_platform=False, is_person=True), True),
+        (dict(email="client@example.com", is_platform=False, is_person=True), True),
+        (dict(email="owner@example.com", is_platform=True, is_person=True, user_id=OWNER), False),
+        (dict(email="mate@example.com", is_platform=True, is_person=False, user_id=MATE), None)])
+    @pytest.mark.parametrize("runtime", ["claude-code", "codex"])
+    def test_the_page_says_that_the_owner_keeps_something_and_never_what(self, page_module, monkeypatch, who,
+                                                                         keeps, runtime):
+        from client_portal.models import PortalAgentPage
+        from client_portal.portal_auth import PortalPrincipal
+        page_module.test_db.guardrails = {A: {"denied_access": {"seq": 1, "paths": ["ledger"], "tools": []}}}
+        page = self._call(page_module, monkeypatch, PortalPrincipal(**who), runtime=runtime)
+        assert page["owner_keeps"] is keeps
+        assert page["turn_runs"] is ((runtime == "claude-code") if keeps else None)
+        shown = PortalAgentPage(**page)
+        assert shown.owner_keeps is keeps and "ledger" not in shown.model_dump_json()
+
+    def test_with_no_list_nothing_is_kept(self, page_module, monkeypatch):
+        from client_portal.portal_auth import PortalPrincipal
+        page = self._call(page_module, monkeypatch, PortalPrincipal("mate@example.com", False, True), runtime="codex")
+        assert (page["owner_keeps"], page["turn_runs"]) == (False, None)
+
     @pytest.mark.parametrize("is_platform,is_person", [(False, False), (True, False)])
     def test_a_principal_that_is_not_a_person_gets_none(self, page_module, monkeypatch,
                                                                     is_platform, is_person):

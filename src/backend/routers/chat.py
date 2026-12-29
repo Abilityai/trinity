@@ -164,7 +164,7 @@ def _raise_circuit_open_503(agent_name: str, execution_id, exc: CircuitOpen) -> 
     )
 
 
-def _raise_if_stored_error(snapshot, *, connector: bool = False) -> None:
+def _raise_if_stored_error(snapshot, *, connector: bool = False, key_refused: bool = False) -> None:
     """#3993: a replay of a key whose run ended in a terminal error (a turn
     limit, #3988) answers that error again, with its code, and never runs the
     task a second time. ``connector`` (trinity-enterprise#1681): a connector key
@@ -174,7 +174,8 @@ def _raise_if_stored_error(snapshot, *, connector: bool = False) -> None:
         return
     detail = stored.get("detail")
     if connector:
-        detail = connector_service.chat_error_detail(detail, stored.get("error_code"))
+        detail = connector_service.chat_error_detail(
+            detail, stored.get("error_code"), key_refused=key_refused)
     raise HTTPException(
         status_code=stored["status_code"],
         detail=detail,
@@ -339,7 +340,9 @@ async def chat_with_agent(
                     "execution_id": admission.execution_id,
                 },
             )
-        _raise_if_stored_error(admission.snapshot, connector=connector)
+        _raise_if_stored_error(
+            admission.snapshot, connector=connector,
+            key_refused=connector_service.key_refused_on_runtime(current_user, _runtime))
         replayed = (admission.snapshot
                     or {"execution": {"task_execution_id": admission.execution_id}})
         if connector:
@@ -423,7 +426,8 @@ async def chat_with_agent(
         detail = e.detail
         if connector:
             detail = connector_service.chat_error_detail(
-                detail, (e.headers or {}).get(ERROR_CODE_HEADER))
+                detail, (e.headers or {}).get(ERROR_CODE_HEADER),
+                key_refused=connector_service.key_refused_on_runtime(current_user, _runtime))
         raise HTTPException(status_code=e.status_code, detail=detail, headers=e.headers)
     # ent#1105: a named project that passed the check but was not recorded is
     # answered `project_attribution: "failed"`, never a silent success.

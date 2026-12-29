@@ -3,7 +3,7 @@
        shared with. Nothing is rendered in a build without a sign-in module. -->
   <BaseCard v-if="signIn" data-testid="share-address">
     <h4 class="text-sm font-medium text-gray-900 dark:text-white">Share this address</h4>
-    <p :class="HELP_CLASS">{{ why || BODY }}</p>
+    <p :class="HELP_CLASS">{{ why || body }}</p>
 
     <ul v-if="!why" class="mt-3 space-y-3">
       <li v-for="(address, i) in signIn.addresses" :key="address" data-testid="share-address-row">
@@ -36,6 +36,7 @@ import BaseCard from '../base/BaseCard.vue'
 import InlineError from '../InlineError.vue'
 import { HELP_CLASS } from '../base/fieldClasses'
 import { copyToClipboard } from '../../utils/clipboard'
+import { shareRefusedOn } from '../../utils/connectorRuntime'
 
 const BODY = 'People this agent is shared with can add this address in Claude and sign in with their own account. No key is needed.'
 // The main address comes first; the second is the one an administrator added
@@ -47,6 +48,16 @@ const props = defineProps({
   signIn: { type: Object, default: null },
   // `ConnectorStatus.external_access`: { enabled }.
   externalAccess: { type: Object, default: () => ({ enabled: false }) },
+  // The agent's runtime: on Gemini CLI, Codex and OpenCode a person the agent
+  // is only shared with is refused, so the body names who it works for.
+  runtime: { type: String, default: '' },
+})
+
+const body = computed(() => {
+  const label = shareRefusedOn(props.runtime)
+  if (!label) return BODY
+  return 'You and admins can add this address in Claude and sign in with your own account. No key is needed. ' +
+    `This agent runs on ${label}, where a share alone is not enough: people it is only shared with are refused.`
 })
 
 /** Why there is no address to share, or '' when there is one. */

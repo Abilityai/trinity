@@ -156,14 +156,18 @@ def _folders(entry: dict) -> list:
 # ---- the container's copy ---------------------------------------------------------------------
 
 async def _in_container(agent_name: str, *args: str) -> dict:
-    """Run the vendored module in the agent's container as root. Answers its
+    return await run_in_container(agent_name, CONTAINER_COMMAND, *args)
+
+
+async def run_in_container(agent_name: str, command: list, *args: str) -> dict:
+    """Run a vendored module in the agent's container as root. Answers its
     JSON, `{"supported": False}` for an image without it, or `{"failed": True}`."""
     try:
         result = await execute_command_in_container(
-            container_name=f"agent-{agent_name}", command=CONTAINER_COMMAND + list(args),
+            container_name=f"agent-{agent_name}", command=command + list(args),
             timeout=EXEC_TIMEOUT_S, user="root")
     except Exception as e:  # noqa: BLE001
-        logger.warning("allowed commands: exec in %s failed: %s", agent_name, e)
+        logger.warning("exec of %s in %s failed: %s", command[-1], agent_name, e)
         return {"failed": True}
     output = str(result.get("output") or "")
     if result.get("exit_code") == 2 and "[Errno 2]" in output:

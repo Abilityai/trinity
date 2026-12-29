@@ -13,6 +13,7 @@ Responsibilities:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import logging
@@ -30,7 +31,7 @@ import docker.errors
 from fastapi import HTTPException
 
 from database import db
-from services import idempotency_service
+from services import denied_access, denied_access_service, idempotency_service, turn_tier_service
 from services.docker_service import get_agent_container
 from services.docker_utils import container_get_archive
 from services.settings_service import get_public_chat_url
@@ -498,6 +499,29 @@ def _visibility(agent_name: str, audience: TurnAudience) -> tuple:
     return None, None
 
 
+_KEPT_BY_OWNER = "Only the agent's owner may share this file."
+
+
+async def _refuse_kept_by_owner(agent_name: str, container_path: str) -> None:
+    """403 for a file the owner keeps for themselves (trinity-enterprise#1636)
+    while a turn held to that runs. Which turns run is the platform's record,
+    never what the call says. The publish folder is the agent's to fill, so the
+    container is asked where the path leads and whether the file has another
+    name; no answer refuses."""
+    kept = await asyncio.to_thread(denied_access_service.agent_list, db, agent_name)
+    if not kept.paths or not await asyncio.to_thread(turn_tier_service.running_turn_is_bound, db, agent_name):
+        return
+    if not denied_access.named(kept.paths, container_path):
+        from services import command_allow_list_service
+        answer = await command_allow_list_service.run_in_container(
+            agent_name, denied_access_service.CONTAINER_COMMAND, "holds",
+            denied_access.to_header(kept.paths), container_path)
+        if answer.get("holds") is False:
+            return
+    logger.warning("[shared-files] refused, kept by the owner: agent=%s", agent_name)
+    raise HTTPException(status_code=403, detail=f"DENIED_ACCESS: {_KEPT_BY_OWNER}")
+
+
 async def create_share(
     agent_name: str,
     filename: str,
@@ -539,6 +563,8 @@ async def create_share(
 
     # --- path ---
     container_path = validate_publish_path(filename)
+    if actor_is_agent:
+        await _refuse_kept_by_owner(agent_name, container_path)
 
     # --- audience (ent#549) — BEFORE the container read. That await is the
     # slow step, and the turn's row can leave `running` while it is in flight.

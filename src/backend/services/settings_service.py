@@ -1145,7 +1145,7 @@ def get_opencode_provider_env() -> dict:
 OPENCODE_PROVIDER_ENV_KEYS = ('OPENROUTER_API_KEY', 'OPENCODE_DEFAULT_PROVIDER_BASE_URL')
 
 
-def apply_opencode_provider_env(env_vars: dict, runtime) -> None:
+def apply_opencode_provider_env(env_vars: dict, runtime, agent_name=None) -> None:
     """Re-derive the platform provider tier into ``env_vars`` — OpenCode only.
 
     The single writer for create (``crud._build_base_env``) and both rebuild
@@ -1153,6 +1153,11 @@ def apply_opencode_provider_env(env_vars: dict, runtime) -> None:
     platform setting. Any other runtime returns WITHOUT touching
     ``env_vars``: a Claude agent's container env is byte-identical with or
     without this feature, and must not grow a second provider's key.
+
+    trinity-enterprise#1385: also the agent owner's own provider address
+    (``agent_opencode_provider_service``), the only place an OpenCode agent's
+    provider address comes from, since its ``.env`` cannot set one.
+    ``agent_name`` defaults to the env's ``AGENT_NAME``.
     """
     if (runtime or '').strip().lower() != 'opencode':
         return
@@ -1165,6 +1170,11 @@ def apply_opencode_provider_env(env_vars: dict, runtime) -> None:
     for key in OPENCODE_PROVIDER_ENV_KEYS:
         env_vars.pop(key, None)
     env_vars.update(get_opencode_provider_env())
+    # Lazy: the service imports `database`, which harnesses that load this
+    # module beside a stand-in may not provide.
+    from services import agent_opencode_provider_service
+    agent_opencode_provider_service.apply_container_env(
+        env_vars, agent_name or env_vars.get('AGENT_NAME'))
 
 
 def apply_gemini_api_key_env(env_vars: dict, runtime) -> None:
