@@ -72,7 +72,8 @@ _LOGIN_FILES_FILTER = "grep -xF " + " ".join(f"-e {shlex.quote(p)}" for p in _CO
 # ignore rules say. The agent server's twin is `routers/git.py::_keep_codex_logins_out`.
 # No double quotes, `$` or backslash: it is spliced into `bash -c "cd <dir> && <cmd>"`.
 _KEEP_LOGIN_FILES_OUT = (
-    "git rm -r -f -q --cached --sparse --ignore-unmatch -- " + " ".join(_CODEX_LOGIN_FILES)
+    "git -c core.hooksPath=/dev/null rm -r -f -q --cached --sparse --ignore-unmatch -- "
+    + " ".join(_CODEX_LOGIN_FILES)
 )
 
 # abilityai/trinity-enterprise#1373: the folders the platform writes uploaded

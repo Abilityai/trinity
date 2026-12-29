@@ -71,7 +71,7 @@ def _set_up(world, run=None):  # noqa: F811
 
 
 def _takes_logins_out(command):
-    return isinstance(command, str) and "git rm" in command and LOGINS[0] in command
+    return isinstance(command, str) and gs.personal_files._KEEP_LOGIN_FILES_OUT in command
 
 
 def _pushed(world, branch):  # noqa: F811
@@ -97,6 +97,26 @@ def test_the_first_commit_holds_no_login_file(world, tmp_path, folder_rules, his
         assert AUTHORED <= _pushed(world, branch)
     for rel in LOGINS:
         assert (world.home / rel).read_text() == LIVE
+
+
+def test_taking_them_out_runs_no_repository_hook(world):  # noqa: F811
+    """The command turns hooks off itself: here it runs without the environment
+    the set-up passes to each step, in a repository whose hooks are live."""
+    world.repo({"README.md": "x\n"})
+    world.bare("acme/agent")
+    _agent_files(world, "!auth.json\n!.credentials.json\n")
+    ran = []
+
+    async def without_the_environment(container_name, command, timeout=60, **kwargs):
+        if _takes_logins_out(command):
+            ran.append(command)
+            kwargs.pop("environment", None)
+        return await world.exec(container_name, command, timeout, **kwargs)
+
+    result = _set_up(world, without_the_environment)
+    assert result.success, result
+    assert len(ran) == 1 and world.ran() == []
+    assert not _pushed(world, "main") & set(LOGINS)
 
 
 def test_a_login_written_while_git_sync_is_set_up(world):  # noqa: F811
