@@ -133,9 +133,10 @@ No dedicated UI components. This feature is consumed entirely through the MCP to
 - Missing fields left as-is (no error)
 
 ### Permission Model (lines 200-211)
-- On `create_event_subscription`: subscriber agent must have `agent_permissions` entry allowing it to call the source agent
+- On `create_event_subscription`: subscriber agent must have `agent_permissions` entry allowing it to call the source agent, and the subscriber's owner must be able to open the source (trinity#4577)
 - Self-subscription (subscriber == source) always allowed
-- Check via `db.is_agent_permitted(subscriber, source)`
+- Check via `db.is_agent_permitted(subscriber, source)` and `db.owner_can_use_edge(subscriber, source)`; a missing source, no edge and an unusable edge all get the same 403
+- At every delivery (`event_dispatch_service._subscription_still_permitted`, ent#739) the same two checks run again, fail closed, and a refused delivery keeps the subscription — restoring the edge or the owner's access resumes it
 
 ### Agent Deletion Cleanup
 - `src/backend/routers/agents.py:380-384` -- deletes all subscriptions where agent is subscriber OR source
@@ -227,7 +228,7 @@ No dedicated UI components. This feature is consumed entirely through the MCP to
 | Error Case | HTTP Status | Message |
 |------------|-------------|---------|
 | Source agent not found | 400 | `Source agent '{name}' not found` |
-| No permission to source | 403 | `Agent '{name}' does not have permission to communicate with '{source}'` |
+| No permission to source, source missing, or the subscriber's owner cannot open it (one uniform answer, #186, trinity#4577) | 403 | `Agent '{name}' can't subscribe to '{source}': it needs permission to call it, and its owner needs access to it. Check the Permissions tab.` |
 | Invalid event_type format | 400 | `event_type must be a dot-separated identifier` |
 | Duplicate subscription | 409 | `Subscription already exists for {sub} -> {source}:{type}` |
 | Subscription not found | 404 | `Event subscription not found` |
