@@ -32,7 +32,8 @@ files in `CODEX_LOGIN_FILES`, which the agent server never commits whatever the
 ignore rules say, are kept also where no rule ignores them, and where the
 repository gains one of its own (abilityai/trinity-enterprise#1901). A file that
 is still in the index is not held, a login file included: Git treats it as any
-tracked file.
+tracked file. Nor is an ignored file whose own path becomes a folder, or whose
+folder becomes a file or a link, in the repository.
 
 Fails CLOSED. A file that cannot be held stops the operation (`HoldError`)
 before Git runs. A file that cannot be put back stays in the hold, the caller

@@ -99,6 +99,34 @@ def test_the_first_commit_holds_no_login_file(world, tmp_path, folder_rules, his
         assert (world.home / rel).read_text() == LIVE
 
 
+def test_a_file_marked_skip_worktree(world):  # noqa: F811
+    """The home is a repository that tracks them. `git rm` passes over a marked
+    file unless told otherwise."""
+    world.repo({"README.md": "x\n", **dict.fromkeys(LOGINS, LIVE)})
+    _git(["-c", "core.hooksPath=/dev/null", "update-index", "--skip-worktree", *LOGINS], world.home, world.env)
+    world.bare("acme/agent")
+    _agent_files(world, None)
+
+    result = _set_up(world)
+
+    assert result.success, result
+    assert not _pushed(world, "main") & set(LOGINS)
+    assert all((world.home / rel).read_text() == LIVE for rel in LOGINS)
+
+
+def test_a_folder_of_that_name_does_not_stop_the_set_up(world):  # noqa: F811
+    world.bare("acme/agent")
+    _write(world.home, "work.md", "x\n")
+    _write(world.home, f"{LOGINS[0]}/notes.md", "x\n")
+    _write(world.home, ".codex/.gitignore", "!auth.json\n")
+
+    result = _set_up(world)
+
+    assert result.success, result
+    pushed = _pushed(world, "main")
+    assert "work.md" in pushed and not [p for p in pushed if p.startswith(LOGINS[0])]
+
+
 def test_taking_them_out_runs_no_repository_hook(world):  # noqa: F811
     """The command turns hooks off itself: here it runs without the environment
     the set-up passes to each step, in a repository whose hooks are live."""
