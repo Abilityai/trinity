@@ -25,7 +25,9 @@ from fastapi.responses import JSONResponse
 from ..models import GitSyncRequest, GitPullRequest
 from ..utils.git_conflict import classify_conflict
 from ..utils.registered_run import GIT_NO_AUTO_MAINTENANCE, GIT_NO_HOOKS, run_registered
-from ..utils.untracked_guard import HoldError, keep_untracked_files, recover_held_files
+from ..utils.untracked_guard import (
+    CODEX_LOGIN_FILES, HoldError, keep_untracked_files, recover_held_files,
+)
 from .files import _read_persistent_state
 from .snapshot import build_snapshot, restore_from_tar
 
@@ -1017,6 +1019,37 @@ def _guard_container_only_settings(home_dir: Path) -> Optional[str]:
     return action
 
 
+def _keep_codex_logins_out(home_dir: Path) -> None:
+    """Take Codex's login files out of the index, so the next commit holds none,
+    whatever the ignore rules say (abilityai/trinity-enterprise#1901).
+
+    Runs after staging. Index only: the files on the agent stay as they are. One
+    that HEAD holds leaves with the next commit, and is logged; its earlier
+    copies stay in the history. `--sparse` also takes one marked skip-worktree.
+    Raises when Git fails, so the caller does not commit.
+    """
+    staged = run_registered(
+        ["git", "ls-files", "--", *CODEX_LOGIN_FILES],
+        cwd=str(home_dir), timeout=10, check=True,
+    )
+    if not staged.stdout:
+        return
+    run_registered(
+        ["git", "rm", "-r", "-f", "-q", "--cached", "--sparse", "--ignore-unmatch",
+         "--", *CODEX_LOGIN_FILES],
+        cwd=str(home_dir), timeout=10, check=True,
+    )
+    committed = run_registered(
+        ["git", "ls-tree", "-r", "--name-only", "HEAD", "--", *CODEX_LOGIN_FILES],
+        cwd=str(home_dir), timeout=10,
+    ).stdout.splitlines()
+    if committed:
+        logger.warning(
+            "git: the next commit takes out %s; earlier copies stay in the history",
+            ", ".join(committed),
+        )
+
+
 def _has_staged_changes(porcelain: str) -> bool:
     """True when `git status --porcelain` shows a STAGED entry. Untracked
     (`??`) and unstaged-only (` M`) lines do not count — a guarded-out
@@ -1640,6 +1673,7 @@ def _run_auto_sync_once(home_dir: Path) -> Dict:
                 ["git", "add", "-A"], cwd=str(home_dir), timeout=30, check=True,
             )
             _guard_container_only_settings(home_dir)
+            _keep_codex_logins_out(home_dir)
 
             # Is there anything to commit? check=True: a swept/killed status
             # (rc −9, empty stdout) must fail the cycle loudly, not be
@@ -2560,6 +2594,7 @@ async def sync_to_github(request: GitSyncRequest):
         # ent#708: whichever way it was staged, a settings file carrying
         # container paths or credential-bearing keys never reaches the remote.
         _guard_container_only_settings(home_dir)
+        _keep_codex_logins_out(home_dir)
 
         # Check if there's anything to commit
         status_result = subprocess.run(
@@ -3143,6 +3178,7 @@ def reset_to_main_preserve_state_impl(
     # container paths or credential-bearing keys (from the tree or the
     # preserved snapshot) never reaches it.
     _guard_container_only_settings(home_dir)
+    _keep_codex_logins_out(home_dir)
     commit_res = _git(
         ["commit", "-m", "Adopt main baseline, preserve state", "--allow-empty"],
         home_dir,

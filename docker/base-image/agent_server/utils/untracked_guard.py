@@ -26,7 +26,9 @@ aside in the agent's backup folder. A hard reset also gets the paths that are ig
 files no commit ever held do not become untracked ones.
 
 By STATE, not by name: whatever the platform, a Push or the agent untracked is
-covered, also under an ignore rule added tomorrow.
+covered, also under an ignore rule added tomorrow. One exception, by name: the
+files in `CODEX_LOGIN_FILES`, which no commit may hold whatever the ignore rules
+say, are kept also where no rule ignores them (abilityai/trinity-enterprise#1901).
 
 Fails CLOSED. A file that cannot be held stops the operation (`HoldError`)
 before Git runs. A file that cannot be put back stays in the hold, the caller
@@ -50,6 +52,11 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Set
 from .registered_run import run_registered
 
 logger = logging.getLogger(__name__)
+
+# Codex's login files in the CLI's default folder. `routers/git.py` takes them out
+# of the index after it stages. Equal to the backend's
+# `personal_files._CODEX_LOGIN_FILES` (parity-tested).
+CODEX_LOGIN_FILES = (".codex/auth.json", ".codex/.credentials.json")
 
 HOLD_DIR_NAME = "trinity-held-files"
 # Inside it: the files, and what to do with them. The list is written first and
@@ -196,6 +203,12 @@ def _hold(home_dir: Path, root: Path, refs: Iterable[str], reset: bool) -> None:
     on_disk = sorted(p for p in in_targets | ours if _is_file(home_dir / p))
     # `-o -i`: on disk, not in the index, and ignored.
     wanted = _among(home_dir, ("-o", "-i"), on_disk)
+    # A login file no rule ignores: Git refuses to write over one, and the
+    # `git clean` after a reset deletes one.
+    not_ignored = _among(home_dir, ("-o",), [
+        p for p in CODEX_LOGIN_FILES
+        if _is_file(home_dir / p) and (reset or p in in_targets | ours)])
+    wanted += not_ignored
     # `!! path`, a directory once and with a trailing slash when a rule covers it.
     ignored = [entry[3:] for entry in _paths(
         home_dir, "status", "--porcelain", "-z", "--no-renames", "--ignored=matching",
@@ -215,7 +228,7 @@ def _hold(home_dir: Path, root: Path, refs: Iterable[str], reset: bool) -> None:
     # A local commit that ADDED the file is replayed onto a tree without it, and
     # Git refuses to write over an existing file there. The hold has it by now.
     for rel in wanted:
-        if rel not in in_targets:
+        if rel not in in_targets or rel in not_ignored:
             (home_dir / rel).unlink()
 
 

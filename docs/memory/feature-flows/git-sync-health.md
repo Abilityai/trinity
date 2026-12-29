@@ -551,6 +551,16 @@ refuses them. A user who wrote the exact line `.claude/settings.json` in their
 own region loses it too; they can re-add a differently spelled rule such as
 `/.claude/settings.json`.
 
+**Codex's login files** (`.codex/auth.json`, `.codex/.credentials.json`;
+trinity-enterprise#1901) are kept out by name, not by content. In the first three paths of the
+table above, `routers/git.py::_keep_codex_logins_out` runs right after the settings guard and
+takes both out of the index, whatever the ignore rules say. Index only. A committed copy leaves
+with that commit, one line goes to the agent's log, and earlier copies stay in the history. If
+Git fails, there is no commit. `keep_untracked_files` keeps both files by name through a
+rebase, a pull and a reset, also where no rule ignores them: Git refuses to write over such a
+file, and the `git clean` of a force reset deletes it. The owner's notice still comes from the
+backend's untrack at a start and at a Push, not from here.
+
 ### 1d. Pull cycle — origin reaches the agent (trinity-enterprise#703)
 
 Invariant **G3**: human and fleet work reaches the agent within a bound. Before
