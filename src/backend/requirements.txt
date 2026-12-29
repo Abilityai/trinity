@@ -43,7 +43,7 @@ bcrypt==4.2.1
 # arrives as a plain form field, not a file, so an `UploadFile` endpoint answers
 # 422 for it. A part that carries `filename=` (what browsers, curl and httpx
 # send) is still a file.
-python-multipart==0.0.34
+python-multipart==0.0.37
 websockets==14.1
 redis==5.2.1
 httpx==0.28.1
@@ -136,7 +136,7 @@ Pillow==13.0.0
 # are absent, so an instance that upgrades code without rebuilding the image
 # (#1814) gets a clear message instead of a 500.
 openpyxl==3.1.5
-reportlab==4.2.5
+reportlab==5.2.0
 google-genai==1.63.0
 slack_sdk[socket-mode]==3.41.0
 # 3.14.5 clears the eleven High and six other advisories fixed in 3.14.4.
