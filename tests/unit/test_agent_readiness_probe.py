@@ -62,6 +62,7 @@ def wait_for_agent_ready(monkeypatch):
             validate_base_image=None,
             check_shared_folder_mounts_match=None,
             consumed_shared_folders=None,  # added to lifecycle.py import (shared-folder mount mode)
+            shared_folders_kept_on_unknown=None,  # added to lifecycle.py import (#5380)
             check_api_key_env_matches=None,
             check_github_pat_env_matches=None,
             check_resource_limits_match=None,
@@ -99,6 +100,17 @@ def wait_for_agent_ready(monkeypatch):
     monkeypatch.setitem(sys.modules, "services.agent_service.read_only",
                         types.SimpleNamespace(inject_read_only_hooks=None,
                                               remove_read_only_hooks=None))
+    # These three import `database` / `docker_service` / `docker_utils` themselves.
+    # Left real, whichever of them no earlier test had loaded was imported here for
+    # the first time, against the stubs above: an ImportError when a stub lacks a
+    # name it wants (this file run alone), else a module left in sys.modules with
+    # `db = None` for every later test (#5380).
+    monkeypatch.setitem(sys.modules, "services.agent_service.file_sharing",
+                        types.SimpleNamespace(check_public_folder_mount_matches=None))
+    monkeypatch.setitem(sys.modules, "services.agent_service.folder_volumes",
+                        types.SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "services.agent_run_state",
+                        types.SimpleNamespace(marks_starting=lambda fn: fn))
 
     spec = importlib.util.spec_from_file_location(
         "services.agent_service.lifecycle", src_path,
