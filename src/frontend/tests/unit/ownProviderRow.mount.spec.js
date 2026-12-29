@@ -257,6 +257,9 @@ describe('OwnProviderRow', () => {
       await q('own-provider-form').trigger('submit')
       await flushPromises()
       expect(describedBy('own-provider-kind')).toContain('Pick one of these providers.')
+      // it was about that provider: picking another clears it
+      await q('own-provider-kind').setValue('google-vertex')
+      expect(wrapper.text()).not.toContain('Pick one of these providers.')
     })
 
     it('Remove says what happens to an account, not that turns are refused for an address', async () => {

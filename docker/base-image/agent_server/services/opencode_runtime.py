@@ -2037,8 +2037,7 @@ class OpenCodeRuntime(AgentRuntime):
         # trinity-enterprise#1914: the account, project, region or instance of
         # this turn's provider is the owner's or the container's. Only on a turn
         # that uses the provider: the agent's own tools read the same names.
-        provider_id = None if source is not None else model_provider(
-            model=model or self.get_default_model(), env=env)
+        provider_id = model_provider(model=model, env=env)
         held = hold_env_names(env, *account_env_names(provider_id))
         # trinity-enterprise#1385: read once per attempt, so the per-turn file,
         # the env and the top layer cannot disagree if it is toggled mid-turn.

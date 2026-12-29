@@ -252,6 +252,13 @@ def test_an_account_the_list_no_longer_has_writes_nothing(stored):  # noqa: F811
     assert _written(base) == base and _matches(base) is True
 
 
+@pytest.mark.parametrize("settings", [{"region": 5}, ["eu-central-1"], None])
+def test_a_stored_row_of_another_shape_reads_as_none(settings):
+    from db.agent_settings.opencode_provider import _parse
+
+    assert _parse(json.dumps({"id": "amazon-bedrock", "settings": settings})) is None
+
+
 def test_a_managed_source_and_another_runtime_are_untouched(stored):  # noqa: F811
     from services import model_source_provider
     from services.settings_service import apply_opencode_provider_env

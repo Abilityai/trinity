@@ -220,6 +220,11 @@ async def test_the_refusal_names_only_what_has_no_value(agent):
     assert "CLOUDFLARE_ACCOUNT_ID" not in detail
     assert _A not in detail and _B not in detail
 
+    # a value nobody gave is not in it either: OpenCode has a default for it
+    agent.env(GOOGLE_CLOUD_PROJECT=_B)
+    detail = await agent.refused("google-vertex/gemini-2.5-flash-lite")
+    assert "no project set" in detail and "location" not in detail
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider_id", [pid for pid, (_m, values) in _PROVIDERS.items() if not values[0][0]])
