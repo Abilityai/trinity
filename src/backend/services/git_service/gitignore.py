@@ -618,20 +618,23 @@ def _build_rm_cached_ignored_command(git_dir: str) -> str:
         q(f":!{path.rstrip('/')}") for path in _TRINITY_AUTHORED_PATHS
     )
     listed = f'git ls-files -ci --exclude-standard -- . {exempt} "$@"'
+    # ent#1901. `-f`: Git otherwise refuses a file staged and then changed.
+    rm = "git -c core.hooksPath=/dev/null --literal-pathspecs rm --cached -f --quiet"
+    logins = " ".join(map(q, personal_files._CODEX_LOGIN_FILES))
     script = (
         f"cd {q(git_dir)} && "
         f"if {personal_files._untrack_guard_probe(_SETTINGS_GUARD_PROBE_PATH)}; "
-        f"then set --; {personal_files._unfreeze_command()}; "
+        # `--sparse` takes out a file with the skip-worktree flag too. Without the
+        # guard that flag is what keeps the live file: only the logins leave then.
+        f"then sparse=--sparse; set --; {personal_files._unfreeze_command()}; "
         # A freeze that failed must not keep a credential in the index.
-        f"else set -- {personal_files._specs('exclude,glob')}; "
+        f"else sparse=; set -- {personal_files._specs('exclude,glob')}; "
         f"{personal_files._freeze_command()} || :; fi && "
         f"ignored=$({listed}) && "
-        '{ [ -z "$ignored" ] || '
-        f'git ls-files -ci -z --exclude-standard -- . {exempt} "$@" | '
-        # ent#1901. `-f`: Git otherwise refuses a file staged and then changed.
-        # `--sparse`: it otherwise passes over one with the skip-worktree flag.
-        # The report asks the index, not this exit code: a long list is several calls.
-        "xargs -0 git -c core.hooksPath=/dev/null rm --cached -f --quiet --sparse -r --; :; } && "
+        # The report asks the index, not these exit codes: a long list is several calls.
+        '{ [ -z "$ignored" ] || { '
+        f'git ls-files -ci -z --exclude-standard -- . {exempt} "$@" | xargs -0 {rm} $sparse -r --; '
+        f"git ls-files -ci -z --exclude-standard -- {logins} | xargs -0 -r {rm} --sparse --; }}; :; }} && "
         f"{gitignore_sweep._removed_report_command(listed)} && "
         "{ git ls-files --others --exclude-standard | "
         f"head -n {gitignore_sweep._SWEEP_PROBE_LINE_CAP + 1} | "
