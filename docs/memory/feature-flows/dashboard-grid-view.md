@@ -824,11 +824,40 @@ arrowheads, `arrangeByDept`, `tidyByDept`, `newcomerOrigin`, `deptSlot` hash
 palette, `isOrgTag`) → `composables/useOrgOverlay.js` (all org state +
 gestures: connect-port drag with live pill, drop-to-assign re-validated at
 drop, zone-header block move with rAF throttling + drop-time re-validation,
-canvas toast with Undo, New-department assign mode) → `FleetGrid.vue`
+canvas toast with Undo, New-department assign mode, zone-header remove mode)
+→ `FleetGrid.vue`
 (template layers: zones under wires under tiles; canvas-space panels) +
 `AgentTile.vue` (dept ribbon via `--gv-dept-N` slot vars, light 600 / dark
 400). Tag writes go through the **network store** (atomic `PUT /tags`
 set-list; refetch-on-failure; `{previous, next}` returned for Undo).
+
+**Assign and remove modes (#5325).** *New dept* arms `assignMode =
+{dept, added}`: a plain click (no movement) or Enter on a focused tile calls
+`assignModeClick`, which skips an agent already carrying `dept-<name>`, an
+info tile, and an agent whose write is still in flight, so `added` — the
+banner's "N so far" and the closing toast — counts different agents, not
+clicks. A department zone's header carries **Remove agents**
+(`data-testid="zone-remove"`, not on read-only bootstrap zones), which arms
+`removeMode = {dept}` (the two modes and the New-dept popover exclude each
+other; Done, Esc or the same button again ends it — it is a toggle with
+`aria-pressed`, its hit area 24px tall at 100% zoom). A click or Enter on a
+member calls `removeModeClick` → `networkStore.removeDept` (drops that one
+`dept-*` tag, keeps the rest; same owner-gated `PUT /tags`). If the tile still
+sits inside the zone's box (a member from the middle of the hull),
+`gridOrg.cellOutOfZone` names the nearest free cell outside every zone box,
+searched from just below the box in the tile's own column, and
+`fleetGrid.moveTile` puts it there — only that tile moves; an edge member the
+shrunk box no longer covers stays put, and an automatic (unsaved) board is
+left to re-arrange itself. Toast with Undo restores the tags
+(`setAgentTags(name, previous)`) and the old cell when it is still free; when
+no member is left on the board the toast says its zone is gone and the mode
+ends. While it is armed `removeMembers` marks members `.removable` (dashed
+`--gv-red` outline on hover/focus, also its focus ring, 3:1 on the canvas) and
+every other tile `.outside` (opacity .45) — the styling changes no geometry. A drag stays only a
+move: the zone is a hull that follows its members, so a tile has no
+"outside" to be dragged to. **Group by dept** calls
+`arrangeByDept(agents, meta, layout)`, so the info tiles keep their cells and
+the department blocks flow around them.
 
 **Backend flow.** `routers/tags.py`: org namespaces are human-only
 (`_guard_org_namespace` rejects agent principals — #1578 pattern; the
@@ -849,6 +878,9 @@ hull; roster changes cancel all in-flight org gestures; spacing contract
 
 **Testing.** `src/frontend/tests/unit/gridOrg.spec.js` +
 `gridLayout.spec.js` (vitest, `npm run test:unit`, wired into
-frontend-build.yml); `tests/unit/test_305_org_tag_integrity.py` (rename
+frontend-build.yml); `fleetGridDepartments5325.mount.spec.js` (the real
+FleetGrid: assign count, remove mode with Undo, a removed tile leaving the
+zone box and Undo putting it back, the button as a toggle, drag never removes,
+Group by dept around info tiles); `tests/unit/test_305_org_tag_integrity.py` (rename
 collision, purge sweep, namespace guard); e2e smoke in
 `src/frontend/e2e/grid-org-overlay.spec.js`.

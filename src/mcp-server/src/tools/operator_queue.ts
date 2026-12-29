@@ -42,6 +42,7 @@ import { ApiError, TrinityClient, operatorQueueListTarget } from "../client.js";
 import { SOMETHING_ELSE } from "../types.js";
 import type { McpAuthContext, OperatorAskCreate } from "../types.js";
 import { ACT_AS_PARAM_DESCRIPTION, accessDenied, actingClient, HUMAN_ONLY_KEYS_NOT_SHOWN, humanOnlyToolAccess, resolveActingAgent } from "../access.js";
+import { toolFailed } from "../audit.js";
 
 /**
  * Pure helper: keep only items whose agent is in the allowed set. Used to gate
@@ -159,7 +160,7 @@ const askOperatorParameters = z.object({
     ])
     .optional()
     .describe(
-      "Who should answer: primary (your owner — it also shows in their Workspace; the default for approval and question) or operator (the platform's operators; the default for alert). approver and viewer are refused with role_unassigned until someone fills them. approver: it reaches the seated approvers who can open you, and is refused with role_cannot_open_agent when none of them can (ask your owner or an admin to make sure you are shared with them and that they can sign in, or try again when the message says the platform could not check; do not send the approval to someone else instead); only a person seated as approver can answer (anyone else is refused with not_addressee). An approval to primary, where seats are assigned, can be answered only by the person it waits on: your seated primary, or your owner when nobody is (anyone else is refused with not_addressee); questions and alerts to primary stay open. A role several people fill reaches every one of them: the first answer wins. " +
+      "Who should answer: primary (your owner — it also shows in their Workspace; the default for approval and question) or operator (the platform's operators; the default for alert). approver and viewer are refused with role_unassigned until someone fills them. approver: it reaches the seated approvers who can open you, and is refused with role_cannot_open_agent when none of them can (ask your owner or an admin to make sure you are shared with them and that they can sign in, or try again when the message says the platform could not check; do not send the approval to someone else instead); only a person seated as approver can answer (anyone else is refused with not_addressee). An approval to primary, where seats are assigned, can be answered only by the person it waits on: your seated primary, or when nobody is, your owner, or your approvers when the owner cannot answer (anyone else is refused with not_addressee); it is refused and nothing is filed when nobody could answer it: role_unassigned (a primary person or an approver must be assigned in your Access tab), role_cannot_open_agent (you must be shared with your primary) or role_unavailable with status 503 (the platform could not check: try again later). A refused approval is not an approval: do not take the action. Questions and alerts to primary stay open. A role several people fill reaches every one of them: the first answer wins. " +
         "Or role:<id> — a canon role on your own roster, reaching every person seated in it who can open you; refused by name with role_unavailable (the assignments module is absent, has no answer for the role or could not answer: address primary or operator), role_unassigned (no person fills the role; an agent holding its seat does not) or role_cannot_open_agent (nobody seated can open you: ask your owner or an admin to make sure you are shared with them and that they can sign in, or try again when the message says the platform could not check). " +
         "Or project — from a chat or room turn on a project you work on, reaching that project's steward, else its creator, even if they cannot open you; only they can answer; refused by name with project_unavailable (not on this install), not_in_project_turn (this turn is not on such a project) or project_unreachable (nobody on it can be reached): address primary or operator instead. " +
         "A person's yes in a chat with you never answers an ask: they answer it on its card, or, for an approval put to a seat they hold, with /approvals in their private Telegram chat with your bot.",
@@ -468,14 +469,14 @@ export function createOperatorQueueTools(
           } catch (error) {
             const cause = error instanceof Error ? error.message : String(error);
             console.error(`[list_operator_queue] permissions read failed for '${caller}': ${cause}`);
-            return JSON.stringify({
+            return toolFailed(context, {
               error: "permissions_unavailable",
               cause,
               retryable: true,
               fix:
                 "Retry the broad listing. A read scoped to agent_name=<you> covers only your own " +
                 "items and cannot tell you whether a peer already asked.",
-            }, null, 2);
+            });
           }
         }
 
@@ -495,14 +496,14 @@ export function createOperatorQueueTools(
         if (allowed) {
           const bytes = Buffer.byteLength(operatorQueueListTarget(listParams), "utf8");
           if (allowed.size > AGENT_NAMES_MAX || bytes > REQUEST_TARGET_MAX_BYTES) {
-            return JSON.stringify({
+            return toolFailed(context, {
               error: "permit_set_too_large",
               cause:
                 `${allowed.size} agents (${bytes}-byte request); the limit is ` +
                 `${AGENT_NAMES_MAX} agents and ${REQUEST_TARGET_MAX_BYTES} bytes`,
               retryable: false,
               fix: "read per agent with agent_name=<name>",
-            }, null, 2);
+            });
           }
         }
 
@@ -538,7 +539,7 @@ export function createOperatorQueueTools(
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
           console.error(`[list_operator_queue] error: ${msg}`);
-          return JSON.stringify({ error: msg }, null, 2);
+          return toolFailed(context, { error: msg });
         }
       },
     },
@@ -578,7 +579,7 @@ export function createOperatorQueueTools(
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
           console.error(`[get_operator_queue_item] error: ${msg}`);
-          return JSON.stringify({ error: msg }, null, 2);
+          return toolFailed(context, { error: msg });
         }
 
         // MCP-layer agent_permissions gate: the backend returned this item under
@@ -648,7 +649,7 @@ export function createOperatorQueueTools(
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
           console.error(`[get_my_ask] error: ${msg}`);
-          return JSON.stringify({ error: msg }, null, 2);
+          return toolFailed(context, { error: msg });
         }
       },
     },
@@ -729,7 +730,7 @@ export function createOperatorQueueTools(
         } catch (error) {
           const refusal = askRefusal(error);
           console.error(`[ask_operator] refused: ${String(refusal.code ?? refusal.error)}`);
-          return JSON.stringify(refusal, null, 2);
+          return toolFailed(context, refusal);
         }
       },
     },
@@ -834,7 +835,7 @@ export function createOperatorQueueTools(
         } catch (error) {
           const refusal = askRefusal(error);
           console.error(`[ask_for_credential] refused: ${String(refusal.code ?? refusal.error)}`);
-          return JSON.stringify(refusal, null, 2);
+          return toolFailed(context, refusal);
         }
       },
     },
@@ -882,12 +883,13 @@ export function createOperatorQueueTools(
         // keys (`extra="forbid"`), and the row's state is the backend's to set.
         const apiClient = actingClient(getClient(authContext), authContext, agentName);
         try {
-          const receipt = await apiClient.withdrawAsk(agentName, params.request_id, { reason: params.reason });
+          const receipt = await apiClient.withdrawAsk(
+            agentName, params.request_id, { reason: params.reason }, authContext?.executionId);
           return JSON.stringify(receipt, null, 2);
         } catch (error) {
           const refusal = askRefusal(error);
           console.error(`[withdraw_ask] refused: ${String(refusal.code ?? refusal.error)}`);
-          return JSON.stringify(refusal, null, 2);
+          return toolFailed(context, refusal);
         }
       },
     },
@@ -960,7 +962,7 @@ export function createOperatorQueueTools(
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
           console.error(`[respond_to_operator_queue] lookup error: ${msg}`);
-          return JSON.stringify({ error: msg }, null, 2);
+          return toolFailed(context, { error: msg });
         }
 
         // Same MCP-layer agent_permissions gate as the read tools — the backend
@@ -992,7 +994,7 @@ export function createOperatorQueueTools(
           // (additive — callers reading `error` are unaffected).
           const refusal = askRefusal(error);
           const { success: _success, error: _error, ...named } = refusal;
-          return JSON.stringify({ error: msg, ...named }, null, 2);
+          return toolFailed(context, { error: msg, ...named });
         }
       },
     },

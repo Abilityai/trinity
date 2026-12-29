@@ -94,7 +94,9 @@ const agentSession = (agentName: string) =>
   ({ scope: "agent", agentName, userId: "u1", keyId: "k1", keyName: "kn", mcpApiKey: "trinity_mcp_test" }) as any;
 
 const EDGE_REASON = (a: string, b: string) =>
-  `Permission denied: Agent '${a}' is not permitted to communicate with '${b}'. Configure permissions in the Trinity UI.`;
+  `Permission denied: Agent '${a}' is not permitted to communicate with '${b}'. ` +
+  `Ask an operator to check this agent's permission to call '${b}' and its owner's access to '${b}'. ` +
+  `A missing agent and one you cannot reach get the same answer.`;
 
 describe("#2807 a returned denial is audited as a refusal", () => {
   let rows: AuditRow[];

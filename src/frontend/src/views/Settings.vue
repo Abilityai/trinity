@@ -342,8 +342,10 @@
           </div>
 
           <!-- #3825: change the admin's password in the app. Only an account
-               that has a password (has_password) renders it. -->
+               that has a password (has_password) renders it. #1930: the admin account
+               set up without one (can_set_first_password) is offered "Set a password". -->
           <ChangePasswordPanel v-if="activeTab === 'general' && authStore.user?.has_password" class="mb-6" />
+          <ChangePasswordPanel v-else-if="activeTab === 'general' && authStore.user?.can_set_first_password" first class="mb-6" />
 
           <div v-if="activeTab === 'general'" class="bg-white dark:bg-gray-800 shadow dark:shadow-gray-900 rounded-lg">
             <div class="px-6 py-4 border-b border-gray-200 dark:border-gray-700">
@@ -1857,6 +1859,9 @@ Example:
             </div>
           </div>
 
+          <!-- trinity-enterprise#1753: a second MCP address, for claude.ai -->
+          <ClaudeAddressPanel v-if="activeTab === 'mcp-keys' && isAdmin && enterpriseStore.isEntitled('mcp_sign_in')" />
+
           <!-- GitHub Templates Section (TMPL-001) -->
           <div v-if="activeTab === 'agents'" class="bg-white dark:bg-gray-800 shadow dark:shadow-gray-900 rounded-lg">
             <div class="px-6 py-4 border-b border-gray-200 dark:border-gray-700">
@@ -2389,6 +2394,7 @@ import OpenCodeProviderPanel from '../components/settings/OpenCodeProviderPanel.
 import DefaultRuntimePanel from '../components/settings/DefaultRuntimePanel.vue'
 import UserGitHubPatPanel from '../components/settings/UserGitHubPatPanel.vue'
 import ChangePasswordPanel from '../components/settings/ChangePasswordPanel.vue'
+import ClaudeAddressPanel from '../components/settings/ClaudeAddressPanel.vue'
 import PrivateAccessPanel from '../components/privateAccess/PrivateAccessPanel.vue'
 import AgentPermissionsMatrix from '../components/AgentPermissionsMatrix.vue'
 import SkillSourcesPanel from '../components/SkillSourcesPanel.vue'

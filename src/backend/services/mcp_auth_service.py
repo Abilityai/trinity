@@ -336,6 +336,16 @@ def resolve_accessible_agents(email: str) -> List[McpInlineAgent]:
     return out
 
 
+def accessible_agent_names(email: str) -> List[str]:
+    """The names ``resolve_accessible_agents`` would list, or an exception. That one
+    leaves out what it cannot read, which is right for a listing and wrong for a
+    choice: a person's only listed agent is used without asking."""
+    email = normalize_email(email)
+    if not email:
+        return []
+    return [agent for agent in db.list_connector_enabled_agents() if db.email_has_agent_access(agent, email)]
+
+
 def build_verify_response(user: dict, email: str) -> McpInlineVerifyResponse:
     """The success payload. Carries no credential — by design and by test."""
     return McpInlineVerifyResponse(

@@ -282,6 +282,20 @@ class TestWhoIsRefused:
         assert world.say(SEATED, f"/answer {code} 1") == [NOTHING]
         world.untouched(item)
 
+    def test_a_deactivated_account_that_the_door_match_let_through(self, world, monkeypatch):
+        """The account is read again here: a match that still names a
+        deactivated account shows it no card and records nothing."""
+        from adapters import message_router
+        item = world.ask()
+        code = world.code()
+        _run_sql("UPDATE users SET suspended_at='2026-01-01T00:00:00Z' WHERE id=:i",
+                 i=world.ids[SEATED])
+        monkeypatch.setattr(message_router, "matched_account_detail",
+                            lambda *a, **kw: (world.ids[SEATED], None))
+        for text in ("/approvals", f"/answer {code} 1"):
+            assert world.say(SEATED, text) == [NOTHING]
+        world.untouched(item)
+
     def test_the_wrong_seat(self, world):
         item = world.ask("approver")
         code = world.code()
@@ -311,12 +325,46 @@ class TestWhoIsRefused:
         assert not CODE.search("\n".join(replies)) and "1 waits for you in the Workspace" in replies[0]
         world.untouched(item)
 
+    def test_an_approver_standing_in_for_an_empty_primary_seat_answers(self, world):
+        """abilityai/trinity-enterprise#1630: the row stays `to: primary`; the
+        role that decides it is the approver's."""
+        world.provider.kinds["primary"] = []
+        _run_sql("UPDATE users SET email=NULL WHERE id=:i", i=world.ids[OWNER])
+        item = world.ask("primary")
+        code = world.code()
+        assert world.say(MATE, "/approvals") == [NOTHING]
+        world.untouched(item)
+        world.say(SEATED, f"/answer {code} 1")
+        row = world.row(item)
+        assert (row["to_role"], row["status"], row["response"]) == ("primary", "responded", "Approve")
+        assert row["responded_by_email"] == world.email[SEATED]
+
+    def test_an_approver_who_stood_in_and_was_removed_does_not(self, world):
+        world.provider.kinds["primary"] = []
+        _run_sql("UPDATE users SET email=NULL WHERE id=:i", i=world.ids[OWNER])
+        item = world.ask("primary")
+        code = world.code()
+        world.provider.kinds["approver"] = [world.email[MATE]]
+        assert world.say(SEATED, f"/answer {code} 1") == [NOTHING]
+        world.untouched(item)
+
     def test_a_group_chat(self, world):
         item = world.ask()
         code = world.code()
         reply = world.say(SEATED, f"/answer@askbot {code} 1", chat_type="group",
                           entities=[{"type": "bot_command", "offset": 0, "length": 14}])
         assert "private chat" in reply[0]
+        world.untouched(item)
+
+    def test_a_private_chat_that_is_not_the_senders_own(self, world):
+        """Refused by the door itself, before anybody is matched: the reply says
+        where the commands work, so a later check cannot be what refused."""
+        item = world.ask()
+        code = world.code()
+        elsewhere = {"id": 555, "type": "private"}
+        for text in ("/approvals", f"/answer {code} 1"):
+            reply = world.say(SEATED, text, chat=elsewhere)
+            assert len(reply) == 1 and "only in a private chat" in reply[0], reply
         world.untouched(item)
 
     def test_a_question_is_not_answered_here(self, world):
@@ -346,6 +394,12 @@ class TestCouldNotCheck:
         item = world.ask()
         code = world.code()
         world.provider.kinds["approver"] = RuntimeError("down")
+        self._refused(world, item, code)
+
+    def test_the_seat_provider_answers_nonsense(self, world):
+        item = world.ask()
+        code = world.code()
+        world.provider.people_for = lambda *_: {"emails": "not a list"}
         self._refused(world, item, code)
 
     def test_the_reach_lookup_fails(self, world, monkeypatch):
@@ -473,14 +527,15 @@ class TestTheCardShowsEverything:
 
     def test_a_line_break_cannot_pass_for_another_part_or_a_label(self, world):
         world.ask(title="Pay\n\nOptions\n1. Deny",
-                  proposal={"memo": "Q3\n2 of 2\namount: 50", "amount": "50000"})
+                  proposal={"memo": "Q3\n2 of 2\namount: USD 5", "amount": "USD 5000"})
         card = world.say(SEATED, "/approvals")[0]
         assert "<blockquote>Pay\n\nOptions\n1. Deny</blockquote>" in card
-        assert ("<b>Proposed action, 1 of 2</b>\n<blockquote>memo: Q3\n2 of 2\namount: 50</blockquote>"
+        assert ("<b>Proposed action, 1 of 2</b>\n<blockquote>memo: Q3\n2 of 2\namount: USD 5</blockquote>"
                 in card)
-        assert "<b>Proposed action, 2 of 2</b>\n<blockquote>amount: 50000</blockquote>" in card
+        assert "<b>Proposed action, 2 of 2</b>\n<blockquote>amount: USD 5000</blockquote>" in card
         outside = re.sub(r"<blockquote>.*?</blockquote>", "", card, flags=re.S)
-        assert "Deny\n" not in outside.split("<b>Options</b>")[0] and "50" not in outside.split("<b>Options")[0]
+        # "USD": the agent's name above ends in random hex, which can hold any digits.
+        assert "Deny\n" not in outside.split("<b>Options</b>")[0] and "USD" not in outside.split("<b>Options")[0]
 
     @pytest.mark.parametrize("over", [
         {"proposal": {"note": "x" * 4000}},
@@ -542,6 +597,20 @@ class TestTheAskMoved:
                  i=item["id"])
         assert "expired" in world.say(SEATED, f"/answer {code} 1")[0]
         assert world.row(item)["response"] is None
+
+    @pytest.mark.parametrize("change,says", [
+        ("status='responded', response='Deny'", "already answered"),
+        ("expires_at='2026-01-01T00:00:00Z'", "expired"),
+    ], ids=["answered", "past-its-deadline"])
+    def test_an_ended_ask_never_reaches_the_write(self, world, monkeypatch, change, says):
+        """The write refuses an ended ask too; the door does not lean on it."""
+        item = world.ask()
+        code = world.code()
+        _run_sql(f"UPDATE operator_queue SET {change} WHERE id=:i", i=item["id"])
+        writes = []
+        monkeypatch.setattr(world.ask_service, "answer", lambda row, **kw: writes.append(row["id"]))
+        assert says in world.say(SEATED, f"/answer {code} 1")[0]
+        assert writes == [] and world.mails == [] and world.agent_turns == []
 
     @pytest.mark.parametrize("stamped", [True, False], ids=["stamped", "unstamped"])
     def test_moved_between_the_check_and_the_write(self, world, monkeypatch, stamped):

@@ -161,7 +161,7 @@ def _agents_approval(row: Mapping[str, Any]) -> bool:
 
 def _decides(row: Mapping[str, Any], person: _Person) -> bool:
     answer = role_addressing.decides_detail(
-        row["agent_name"], row.get("to_role"), person.email, row.get("resolved_to"))
+        row["agent_name"], ask_service.deciding_role_of(row), person.email, row.get("resolved_to"))
     if answer is None:
         raise _Reply(COULD_NOT_CHECK)
     return answer

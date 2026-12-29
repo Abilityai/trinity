@@ -182,6 +182,12 @@ Must exclude secrets, instance-specific files, and large content.
 .gemini/settings.json
 .gemini/oauth_creds.json
 .gemini/installation_id
+.gemini/google_accounts.json
+.gemini/gemini-credentials.json
+.gemini/mcp-oauth-tokens.json
+.gemini/a2a-oauth-tokens.json
+.codex/auth.json
+.codex/.credentials.json
 credentials.json
 *.pem
 *.key
@@ -239,6 +245,15 @@ __pycache__/
 .claude/debug/
 .claude/sessions/
 .claude/shell-snapshots/
+# Conversations the runtimes keep (abilityai/trinity-enterprise#1845). GEMINI.md
+# and .gemini/commands/ stay committable; .gemini/tmp/ includes the Gemini CLI's
+# private project memory.
+.gemini/tmp/
+.gemini/history/
+.claude/history.jsonl
+.codex/sessions/
+.codex/history.jsonl
+.claude/projects/**/*.jsonl
 .claude/plugins/
 # .claude/settings.json is NOT ignored: it is your project settings and may be
 # committed (ent#708). Trinity keeps it out of a commit only when it carries
@@ -290,7 +305,7 @@ Every sync **rewrites** your `.gitignore` into three parts, in this order:
    ... YOUR rules, in the order you wrote them ...
 
 # >>> Trinity protected rules — managed; NOT overridable (...) >>>
-   ... credentials + platform-authored .trinity/ paths ...
+   ... credentials + stored conversations + platform-authored .trinity/ paths ...
 # <<< Trinity protected rules <<<
 ```
 
@@ -314,6 +329,17 @@ these win no matter what you write:
   `*.pem`, `*.key`, `.ssh/`) — an inert `!.env` or `!.ssh` that suddenly went live
   on an unattended 15-minute auto-sync would push a live secret (or an SSH private
   key) into your own repo, so the platform refuses;
+- the conversations the runtimes store (`.gemini/tmp/`, `.gemini/history/`,
+  `.codex/sessions/`, `.codex/history.jsonl`, `.claude/history.jsonl` and the
+  `.jsonl` files under `.claude/projects/`) — what people wrote to your agent. The
+  rest of `.claude/projects/` is an ordinary default. To sync Claude Code's memory
+  notes, and nothing else in there, write:
+
+  ```gitignore
+  !.claude/projects/
+  .claude/projects/*/*
+  !.claude/projects/*/memory/
+  ```
 - `.trinity/*` and the `!` re-includes for the paths the platform itself authors
   and reads back (`pre-check`, `post-check`, `pre-snapshot`, `setup.sh`,
   `persistent-processes.allow`, `brain-orb/`, `pipelines/`, `plugins.yaml`) — a
@@ -1456,6 +1482,8 @@ description: Summarize a pull request
 ```
 
 See [Agent Guardrails](user-docs/agents/agent-guardrails.md#6-shell-lines-in-skills-and-commands-are-off).
+
+> **On OpenCode agents** a skill run as a command (`/name`) is refused if its text, with its arguments put in, holds a `` !`…` `` line: OpenCode runs it before any guardrail check. Write `` ! `cmd` `` with a space when the line is an example, or have the skill tell the agent to run the command with its shell tool. A skill that names a file with `@` or has a colon in its name is refused on OpenCode for the same reason; have the skill tell the agent to read the file with its read tool. OpenCode looks the name up from the top folder of the agent's git repository, or from `/` when there is none; a folder is only listed, so `@dev` alone is not refused. Remaining limits on OpenCode: an MCP server set in the agent's workspace starts its own program, and the agent's `.env` can set where OpenCode exports telemetry traces.
 
 #### Description Best Practices
 

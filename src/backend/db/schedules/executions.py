@@ -50,11 +50,15 @@ def _short_error(error: Optional[str]) -> Optional[str]:
 
 class ExecutionRequester(NamedTuple):
     """Who a run is for (`get_execution_requester`). `source_mcp_key_id` is an
-    MCP key's id or a sign-in grant (`utils/sign_in_token.py`)."""
+    MCP key's id or a sign-in grant (`utils/sign_in_token.py`).
+    `triggered_by` is the label the platform wrote when it created the row;
+    the peer rule asks a registered run-grant provider only for a run whose
+    label it was registered for (`peer_skill_policy.granted_skills`)."""
     agent_name: str
     status: str
     source_agent_name: Optional[str]
     source_mcp_key_id: Optional[str]
+    triggered_by: Optional[str] = None
 
 
 # #378: Error-message marker written by cleanup_service._process_stale_slot_reclaims
@@ -477,6 +481,24 @@ class ScheduleExecutionsMixin:
                 )
             )
             return result.rowcount > 0
+
+    def list_execution_session_ids(self, agent_name: str) -> List[str]:
+        """Every session id an execution of this agent names. "Continue as Chat"
+        and a paid client can continue these on Codex, so the conversation sweep
+        keeps their files (trinity-enterprise#1845). The dispatch sentinels are
+        in the list too; the reader takes strict ids only."""
+        stmt = (
+            select(schedule_executions.c.claude_session_id)
+            .where(
+                and_(
+                    schedule_executions.c.agent_name == agent_name,
+                    schedule_executions.c.claude_session_id.isnot(None),
+                )
+            )
+            .distinct()
+        )
+        with get_engine().connect() as conn:
+            return [row["claude_session_id"] for row in conn.execute(stmt).mappings()]
 
     def resume_session_belongs_to_user(
         self, agent_name: str, claude_session_id: str, user_id: int
@@ -1049,18 +1071,17 @@ class ScheduleExecutionsMixin:
 
     def get_execution_requester(self, execution_id: str) -> Optional[ExecutionRequester]:
         """Who a run is for, as the platform wrote it, for the skill-gate
-        hook's peer check (abilityai/trinity-enterprise#925). Four columns,
+        hook's peer check (abilityai/trinity-enterprise#925). Five columns,
         never the row's response or log."""
         c = schedule_executions.c
-        stmt = select(c.agent_name, c.status, c.source_agent_name, c.source_mcp_key_id).where(
-            c.id == execution_id
-        )
+        stmt = select(c.agent_name, c.status, c.source_agent_name, c.source_mcp_key_id,
+                      c.triggered_by).where(c.id == execution_id)
         with get_engine().connect() as conn:
             row = conn.execute(stmt).first()
         if not row:
             return None
         return ExecutionRequester(row.agent_name, row.status, row.source_agent_name,
-                                  row.source_mcp_key_id)
+                                  row.source_mcp_key_id, row.triggered_by)
 
     def get_execution_failure_stamp(self, execution_id: str) -> Optional[tuple]:
         """`(status, error, completed_at)` of one execution, or None (#3245).

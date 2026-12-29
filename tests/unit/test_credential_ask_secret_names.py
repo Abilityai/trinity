@@ -479,6 +479,7 @@ _ENV_WRITER_MODULES = {
     "services/agent_mcp_key_service.py": "scan",
     "services/nevermined_delegation_service.py": "scan",
     "services/model_source_provider.py": "scan",
+    "services/agent_opencode_provider_service.py": "scan",  # writes OPENCODE_PROVIDER_<ID>_BASE_URL, an address (trinity-enterprise#1385)
     "services/settings_service.py": "its agent names are OPENCODE_PROVIDER_ENV_KEYS, read below",
     "services/template_service.py": "its agent names are _PLATFORM_INJECTED_EXACT, read below",
     "services/agent_env_patch.py": "the `.env` patch library; it writes the names its caller gives",

@@ -984,10 +984,13 @@ class PortalAgentPage(BaseModel):
     # (it works in full for them), False (their seat would, and the owner's
     # switch is off), None (anyone else, or unreadable: nothing is shown).
     works_in_full: Optional[bool] = None
-    # Beside `works_in_full: False` only: True (the agent takes this person's
-    # messages, without full work), False (it refuses them before the CLI
-    # starts), None (unreadable, or `works_in_full` is not False).
+    # Beside `works_in_full: False` or `owner_keeps: True`: True (the agent takes
+    # this person's messages), False (it refuses them before the CLI starts),
+    # None (unreadable, or neither holds).
     turn_runs: Optional[bool] = None
+    # trinity-enterprise#1636 — the agent's owner keeps some files or tools from
+    # this person. Never which ones. None: not a person, or unreadable.
+    owner_keeps: Optional[bool] = None
 
 
 class PortalAgentReport(BaseModel):

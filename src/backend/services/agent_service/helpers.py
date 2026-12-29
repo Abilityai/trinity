@@ -718,13 +718,18 @@ def consumed_shared_folders(agent_name: str, owner_username: Optional[str] = Non
     before the ownership row exists; everyone else reads the live owner, and an
     agent with no owner mounts nothing.
     """
-    if owner_username is None:
+    creating = owner_username is not None
+    if not creating:
         owner = db.get_agent_owner(agent_name)
         owner_username = owner.get("owner_username") if owner else None
     if not owner_username:
         return []
+    # The edge's owner bound (trinity#4577) reads the recorded owner, so the
+    # create path hands it the creator too.
+    sources = (db.get_available_shared_folders(agent_name, owner_username=owner_username)
+               if creating else db.get_available_shared_folders(agent_name))
     out = []
-    for source_agent in db.get_available_shared_folders(agent_name):
+    for source_agent in sources:
         mode = shared_folder_mount_mode(owner_username, source_agent)
         if mode:
             out.append((source_agent, mode))
@@ -956,9 +961,14 @@ def check_guardrails_env_matches(container, agent_name: str) -> bool:
         from services import command_allow_list_service as allow_list
         if not allow_list.container_holds(stored_config, running, container):
             return False
-        desired.pop(allow_list.acl.CONFIG_KEY, None)
+        # trinity-enterprise#1636: the same for what the owner keeps for themselves.
+        from services import denied_access_service as kept
+        if not kept.container_holds(stored_config, running, container):
+            return False
+        own = {allow_list.acl.CONFIG_KEY, kept.rules.CONFIG_KEY}
+        desired = {k: v for k, v in desired.items() if k not in own}
         if isinstance(running, dict):
-            running = {k: v for k, v in running.items() if k not in live and k != allow_list.acl.CONFIG_KEY}
+            running = {k: v for k, v in running.items() if k not in live and k not in own}
         return running == desired
     except (_json.JSONDecodeError, ValueError):
         return False
@@ -1047,8 +1057,9 @@ def check_agent_name_env_matches(container, agent_name: str) -> bool:
 
 def check_opencode_provider_env_matches(container) -> bool:
     """trinity-enterprise#1388: an OpenCode container carries the platform's
-    current OpenRouter key and default provider address. ``False`` (→ recreate)
-    when either differs from what ``apply_opencode_provider_env`` would write
+    current OpenRouter key and default provider address, and (trinity-enterprise#1385)
+    the owner's own provider address. ``False`` (→ recreate)
+    when any differs from what ``apply_opencode_provider_env`` would write
     now, a removed setting included.
 
     The two names reach a container only when it is created or recreated, so
@@ -1067,9 +1078,18 @@ def check_opencode_provider_env_matches(container) -> bool:
         # module must not need the two names.
         from services.settings_service import OPENCODE_PROVIDER_ENV_KEYS, get_opencode_provider_env
         expected = get_opencode_provider_env()
+        # trinity-enterprise#1385: the owner's own provider address too, so a
+        # saved or cleared one reaches the agent on its next cold start.
+        from services import agent_opencode_provider_service
+        agent_name = (config.get("Labels") or {}).get("trinity.agent-name") or env_dict.get("AGENT_NAME")
+        # On a managed model source the seam owns the provider and the setting
+        # is not written (`apply_opencode_provider_env`), so it cannot differ.
+        from services import model_source_provider
+        own_matches = model_source_provider.has_leftover(env_dict) or \
+            agent_opencode_provider_service.container_env_matches(env_dict, agent_name)
     except Exception:  # noqa: BLE001 — attrs absent or shaped differently, settings unreadable
         return True
-    return all(env_dict.get(key) == expected.get(key) for key in OPENCODE_PROVIDER_ENV_KEYS)
+    return own_matches and all(env_dict.get(key) == expected.get(key) for key in OPENCODE_PROVIDER_ENV_KEYS)
 
 
 def check_agent_mcp_key_matches(container, agent_name: str) -> bool:

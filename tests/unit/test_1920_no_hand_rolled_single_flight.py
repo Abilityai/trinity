@@ -85,6 +85,9 @@ _ALLOWED = {
     "trinity:telegram:update:{binding}:{update_id}, 24 h) — claimed once, never waited on, released or renewed; "
     "Telegram delivers in parallel and out of order, so each id is claimed instead of a <= watermark. A lost "
     "claim (Redis down) falls back to the watermark; not a single-flight lock",
+    "adapters/slack_sign_in.py": "per-message sign-in DEDUP claim (trinity-enterprise#1688: "
+    "slack_sign_in_seen:{team}:{channel}:{ts}, 2 h) — claimed once, never waited on, released or renewed; "
+    "Redis down refuses the sign-in, so a lost claim answers nothing twice; not a single-flight lock",
     "services/subscription_auto_switch.py": "once-per-window NOTIFICATION dedupe markers for the SUB-003 walk (#3470: "
     "agent:api_key_route:, agent:pool_exhausted_notice:) — nothing waits on, releases or renews them, and a lost "
     "marker costs one repeated notice, never a correctness failure; not a single-flight lock",

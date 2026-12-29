@@ -47,6 +47,7 @@ from routers.auth import router as auth_router
 from routers.terms import router as terms_router  # trinity-enterprise#1107 terms of use
 from routers.agents import router as agents_router, set_websocket_manager as set_agents_ws_manager, set_filtered_websocket_manager as set_agents_filtered_ws_manager
 from routers.agent_config import router as agent_config_router
+from routers.agent_opencode_provider import router as agent_opencode_provider_router
 from routers.agent_data import router as agent_data_router
 from routers.agent_files import router as agent_files_router
 from routers.metric_points import router as metric_points_router
@@ -59,6 +60,7 @@ from routers.credentials import router as credentials_router
 from routers.templates import router as templates_router
 from routers.sharing import router as sharing_router, set_websocket_manager as set_sharing_ws_manager
 from routers.mcp_keys import router as mcp_keys_router
+from routers.mcp_connect import router as mcp_connect_router  # ent#1912
 from routers.chat import router as chat_router
 from services.chat_persistence_service import set_websocket_manager as set_chat_persistence_ws_manager
 from services.chat_execution_service import set_websocket_manager as set_chat_execution_ws_manager
@@ -878,7 +880,7 @@ async def _start_capacity_and_canary() -> None:
 
 
 async def _schedule_watch_loops() -> None:
-    """Heartbeat watch (#307) and the lifespan-resumed monitoring loop (#1121).
+    """Heartbeat watch (#307) and the monitoring supervisor (#1121, #4893).
 
     Startup phase 8 of 12 (#1028). Extracted VERBATIM from the
     former 580-line `lifespan`; the body below is unchanged. Ordering between
@@ -908,27 +910,23 @@ async def _schedule_watch_loops() -> None:
             logger.error(f"Error starting heartbeat watch loop: {e}")
     asyncio.create_task(_start_heartbeat_watch_delayed())
 
-    # MON-001 / #1121: resume the authoritative 30s fleet-monitoring loop from
-    # its persisted setting. Previously the loop was only ever started by an
-    # admin hitting POST /api/monitoring/enable, so every backend restart
-    # silently killed it and left it off until a human re-enabled it. We now
-    # read the persisted `monitoring_config` (single source of truth, default
-    # OFF) and start the loop only when enabled — so the choice survives
-    # restarts. Staggered +12s to keep boot snappy and offset from the other
-    # delayed loops.
+    # MON-001 / #1121 / #4893: start this worker's fleet-monitoring supervisor
+    # whatever the saved setting says. It reads `monitoring_config` (single
+    # source of truth, default OFF) every cycle and probes only while it is on
+    # (and only the #1464 lease holder does). So an enable, disable or interval
+    # change saved by any worker, or by the generic settings route, reaches
+    # every worker within one cycle; a failed first read is retried on the next
+    # cycle instead of leaving monitoring off until the next restart; and the
+    # supervisor logs the saved state it found. Staggered +12s to keep boot
+    # snappy and offset from the other delayed loops.
     async def _start_monitoring_delayed():
         await asyncio.sleep(12)
         try:
-            from routers.monitoring import load_persisted_monitoring_config
-            from services.monitoring_service import start_monitoring_service
-            config = load_persisted_monitoring_config()
-            if config.enabled:
-                await start_monitoring_service(config)
-                logger.info("Monitoring service resumed from persisted config (enabled)")
-            else:
-                logger.info("Monitoring service not started (persisted setting disabled / default off)")
+            from services import monitoring_service
+            await monitoring_service.start_monitoring_service()
+            logger.info("Monitoring supervisor started (follows the saved setting each cycle)")
         except Exception as e:
-            logger.error(f"Error resuming monitoring service: {e}")
+            logger.error(f"Error starting monitoring supervisor: {e}")
     asyncio.create_task(_start_monitoring_delayed())
 
     # #4483: fleet base-image check — one alert naming the running agents still
@@ -1535,6 +1533,7 @@ app.include_router(auth_router)
 app.include_router(terms_router)  # trinity-enterprise#1107: /api/terms/*
 app.include_router(agents_router)
 app.include_router(agent_config_router)
+app.include_router(agent_opencode_provider_router)  # trinity-enterprise#1385: the owner's own OpenCode provider
 app.include_router(agent_data_router)  # #1169: data export/import
 app.include_router(agent_files_router)
 # trinity-enterprise#478. Registered beside agent_files_router and ahead of the
@@ -1550,6 +1549,7 @@ app.include_router(credentials_router)
 app.include_router(templates_router)
 app.include_router(sharing_router)
 app.include_router(mcp_keys_router)
+app.include_router(mcp_connect_router)  # ent#1912: one-time connect codes
 app.include_router(chat_router)
 app.include_router(sessions_router)  # SESSION_TAB_2026-04 Phase 2 — gated on is_session_tab_enabled()
 app.include_router(fan_out_router)
@@ -2285,6 +2285,7 @@ async def get_current_user_info(current_user: User = Depends(get_current_user)):
     """Get current user information."""
     from database import db
     from utils.admin_identity import is_usable_password_hash
+    from services import password_service
     user_data = db.get_user_by_username(current_user.username)
     if user_data:
         return {
@@ -2296,8 +2297,12 @@ async def get_current_user_info(current_user: User = Depends(get_current_user)):
             # #3825: whether this account can change a password in Settings —
             # a boolean only, never the hash. Email-only accounts have none.
             "has_password": is_usable_password_hash(user_data.get("password")),
+            # #1930: only the admin account set up without a password may set
+            # a first one; other email-only accounts get no panel.
+            "can_set_first_password": password_service.first_password_offered(user_data),
         }
-    return {"username": current_user.username, "role": current_user.role, "has_password": False}
+    return {"username": current_user.username, "role": current_user.role,
+            "has_password": False, "can_set_first_password": False}
 
 
 if __name__ == "__main__":

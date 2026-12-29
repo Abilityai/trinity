@@ -22,12 +22,13 @@ the public repo and the entitlement gate was dropped front and back. Part B
 | Auth fence | `src/backend/dependencies.py` | `_enforce_connector_scope` / `_reject_connector_principal` — edition-agnostic (already OSS) |
 | UI | `components/ConnectorChannelPanel.vue` + `ExposedToolsPanel.vue` | in Settings › Integrations (`IntegrationsPane.vue`, ent#340), un-gated (#118). Copy says "skills" since trinity-enterprise#754 ("Exposed skills", "its skills become tools"); `exposed_playbooks`, `list_playbooks` and `run_playbook` keep their names. Each row is two lines (trinity-enterprise#584): the checkbox, the full `/name` on one line and its badges, then the description on one line, both cut with … and whole on hover, "No description yet" in italic |
 | UI (2nd surface) | `components/McpExposedPanel.vue` "Connect an external client" section | #1575: one-click **Copy connection config** on the #846 Expose-via-MCP panel (Settings tab), shown when `mcp_exposed` is on. Reuses the SAME connector endpoints (`GET/POST/DELETE /connector[/key]`) + `ExposedToolsPanel` picker — mint-or-reuse the scoped key, copy the `.mcp.json` (with the live key embedded, via `utils/clipboard.copyToClipboard`), regenerate/revoke. No new backend/key/endpoint. Copy-once secret: an existing key re-copies the placeholder config and offers "Regenerate & copy" for a fresh live key |
+| UI (runtime) | `utils/connectorRuntime.js` | An OpenCode agent refuses every visitor's turn whatever the visitor switch says (`turn_scope.require_owner_tier`, reason `visitor_cannot_run_on_runtime`), and a connector key's turn is a visitor's, the owner's own key included. Both panels above take the agent's `runtime` (`AgentDetail` → `IntegrationsPane`) and on `opencode` show the note `connectorKeyRefusedNote` in place of the visitor note: keys do not work here, and the owner or an admin uses the agent from an outside app as themselves (signing in where the instance offers it, else their own MCP API key). The controls that make or hand out a key are disabled with the reason (`Generate connector key`, `Regenerate`, `Copy connection config`, `Copy config`, `Regenerate & copy`); `Revoke`, the connector switch and the address stay. `ShareAddress.vue` (`shareRefusedOn`) says on Gemini CLI, Codex and OpenCode that the owner and admins can sign in and that a share alone is not enough there (a share-only person is refused by `turn_scope.require_owner_tier`; owner and admin are owner tier), and the revoke notice names only them. The refusal lives in the agent image, so there is no backend field to read: the runtime is the key. Tests: `connectorChannelPanel.mount.spec.js`, `mcpExposedPanelExternalAccess.spec.js`, `channelsPane.mount.spec.js`, `shareAddress.mount.spec.js` |
 
 ## Endpoints (all under `/api/agents`)
 
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
-| GET | `/{name}/connector` | `OwnedAgentByName` | Owner status: enabled, allow-list, `has_key`, `key_prefix`, `mcp_url`, snippets (placeholder key) |
+| GET | `/{name}/connector` | `OwnedAgentByName` | Owner status: enabled, allow-list, `has_key`, `key_prefix`, `mcp_url`, snippets (placeholder key), `sign_in` (the addresses where a person can sign in; `null` without a sign-in provider) |
 | PUT | `/{name}/connector` | `require_person` + `OwnedAgentByName` | Set enable + `exposed_playbooks` (or `expose_all_playbooks` to clear the allow-list) |
 | POST | `/{name}/connector/key` | `require_interactive` + `OwnedAgentByName` | Mint/regenerate the scoped key — **secret returned once**; auto-enables; snippets embed the real key. Atomic delete-old + insert-new (single-active-key invariant) |
 | DELETE | `/{name}/connector/key` | `require_person` + `OwnedAgentByName` | Revoke all connector-scoped keys (idempotent) |
@@ -39,8 +40,18 @@ the public repo and the entitlement gate was dropped front and back. Part B
 - **Scoped key**: a row in the OSS `mcp_api_keys` table with `scope='connector'`,
   `agent_name` bound. Generated/hashed via `McpKeyOperations` so
   `validate_mcp_api_key` recognizes it. The OSS auth fence fences a connector key
-  to exactly `POST /{agent}/chat` + `GET /{agent}/connector/playbooks` — it cannot
-  reach owner ops or any other agent.
+  to exactly `POST /{agent}/chat` + `GET /{agent}/connector/playbooks`, `/receipt` and
+  `/result` — it cannot reach owner ops or any other agent.
+- **One switch, with or without a key (trinity-enterprise#1753).** `enabled` turns the
+  connector on for everybody: people who sign in (Part E) and holders of a key. The panel
+  shows it, the address to share and the skill list whether or not a key exists, and
+  revoking the key leaves the connector on and says so. Off refuses a key on every route it
+  has, the chat included (`connector_service.refuse_key_while_off`, 403
+  `Connector is disabled for this agent`); a sign-in gets the uniform 404 of its fence.
+- **An agent that is not up has a name (trinity-enterprise#1753).** The chat route and the
+  playbook list set `X-Trinity-Error-Code: agent_not_running` or `agent_starting`, with the
+  status, body and `Retry-After` they had. A 503 alone is also a run that started and
+  failed.
 - **Allow-list** (`enterprise_connectors.exposed_playbooks`, JSON array; NULL ⇒ all
   `user_invocable`): `resolve_exposed_playbooks` drops `user_invocable:false`
   unconditionally (even if explicitly listed); `automation:gated` is passed through
@@ -66,6 +77,10 @@ Alembic `0006_mcp_connector` is neutralized to a no-op (its descendant
 An external user on the agent's `agent_sharing` allow-list signs in from their MCP
 client with the 6-digit email code and uses the connector **without a pre-minted
 key**. Flag-gated `MCP_INLINE_AUTH_ENABLED`, **default OFF**. Requirements: `docs/memory/requirements/mcp.md` §7.6.
+
+**Being replaced by Part E** where a sign-in provider is registered. An address that offers
+sign-in answers a call without a credential with the browser sign-in, so this one never
+opens there; the panel says so and shows no keyless setup for such an address.
 
 ```
 MCP client (no key in config)
@@ -412,7 +427,13 @@ the upgrade stay in the minting user's session.
   `X-Trinity-Execution-Id`, `Retry-After`). Its body is the code, one fixed sentence, and the
   retry hint when the turn gave one. A refused turn (`turn_refused`: the visitor switch is
   off on a runtime that cannot limit a turn) answers *This agent isn't taking conversations from connected apps right now. Please contact its owner.* instead (#5227);
-  a person signed in from an app gets the same answer.
+  a person signed in from an app gets the same answer. A connector key on an OpenCode agent,
+  which refuses every key's turn whatever the switch says (trinity-enterprise#1382), answers
+  *This agent doesn't take conversations through a connector key. If it is yours, or you are
+  an admin, connect with your own account instead of the key: sign in from this app, or use
+  your own MCP API key.* Decided by `connector_service.key_refused_on_runtime` from the
+  principal (a bound key, not a sign-in) and the agent's runtime the route already read, never
+  from the refusal's text; on a replay too.
 - **The request is an allow-list too** (`connector_service.CHAT_REQUEST_FIELDS`): the message
   and the wait the connector tools send with every call. `model`, `project_id` and `wake`
   are refused, and so is a field the request model gains later, until it is named.
@@ -430,3 +451,32 @@ the upgrade stay in the minting user's session.
 **Tests.** `tests/unit/test_ent1681_connector_chat_answer.py` (the route, driven with its
 three service calls replaced: fresh, replayed, receipt, failed, refused fields, the other
 principals), `src/mcp-server/src/connector.test.ts` (the tools).
+
+## Part E — a person signed in to the MCP server (trinity-enterprise#1753)
+
+One address, `/mcp`, for every agent the person can use. Rules: requirements `mcp.md` §7.9.
+
+```
+app → POST /mcp (Bearer <sign-in token>)        server.ts authenticate
+  │  POST /api/mcp/validate                      whose token; the scope `oauth`
+  ▼
+list_playbooks / run_playbook / ask / get_result tools/connector.ts  resolveAgent
+  │  agent named      → used as it is; the backend decides
+  │  not named        → POST /api/mcp/validate?agents=1, read now, never remembered
+  │                     none → said so · one → used · several → named, to choose from
+  ▼
+the four connector routes                        dependencies → mcp_sign_in_gate.enforce_routes
+  │  connector off, not shared, no such agent → one 404 `sign_in_no_access`
+  ▼
+answer                                           signInRefusal(err, starts)
+     each named refusal is one sentence. "Try again" is said only where nothing can have
+     run; a run that may have started asks the person to check first.
+```
+
+The owner's side is `components/connector/ShareAddress.vue` on the connector panel, fed by
+`ConnectorStatus.sign_in` and `external_access`.
+
+Tests: `src/mcp-server/src/connector-sign-in.test.ts`,
+`tests/unit/test_ent1753_sign_in_part_two.py`, `test_ent1753_agent_not_running.py`,
+`test_ent1753_connector_off.py`, `src/frontend/tests/unit/connectorChannelPanel.mount.spec.js`,
+`shareAddress.mount.spec.js`.

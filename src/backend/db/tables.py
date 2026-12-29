@@ -149,6 +149,7 @@ agent_ownership = Table(
     Column("spawned_by_key_id", Text),             # trinity-enterprise#69 Part 2: parent MCP key id (stable identity)
     Column("volume_base_name", Text),              # #1664: data-volume identity (NULL = agent_name); frozen at rename
     Column("display_label", Text),                 # ent#181: human-facing name (NULL = render agent_name); slug never moves
+    Column("opencode_provider", Text),             # trinity-enterprise#1385: the owner's own OpenCode provider, JSON {id, base_url} (NULL = none); no key
 )
 
 agent_sharing = Table(
@@ -1401,6 +1402,15 @@ slack_pending_verifications = Table(
     Column("state", Text),
 )
 
+slack_sign_ins = Table(
+    "slack_sign_ins",
+    metadata,
+    Column("team_id", Text, primary_key=True),
+    Column("slack_user_id", Text, primary_key=True),
+    Column("verified_email", Text, nullable=False),
+    Column("verified_at", Text, nullable=False),
+)
+
 slack_workspaces = Table(
     "slack_workspaces",
     metadata,
@@ -1681,6 +1691,10 @@ operator_queue = Table(
     # answering door names itself (`ask_service.Actor.via`). NULL: not answered,
     # or answered before the column. Read back only as a label.
     Column("answered_via", Text),
+    # abilityai/trinity-enterprise#1632: whose turn the agent ended its own ask in
+    # (withdraw or replace), written in the same UPDATE as the ending:
+    # "user:<id>" | "schedule:<id>" | "nobody" | NULL (not known). Person view only.
+    Column("ended_for", Text),
     Index(
         "uq_operator_queue_pending_subject",
         "agent_name", "subject",

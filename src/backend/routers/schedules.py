@@ -269,14 +269,43 @@ class _ScheduleView:
         # #4902: what the fire answer needs about the agent, read once per
         # request and off the event loop (`load_fire_facts`).
         self.fire_facts: Optional[schedule_fire_state.AgentFireFacts] = None
+        # abilityai/trinity-enterprise#1401: whether this caller may try to
+        # turn result mail on for themselves. The same for every schedule, so
+        # read once, in `load_fire_facts`'s thread. False until read.
+        self._user = current_user
+        self.can_email_results = False
+        # #4969: this instance answered that it cannot deliver, so an emailed
+        # schedule's mail does not go. From the same single check. False until
+        # read, and when the check could not answer.
+        self.cannot_deliver = False
 
     async def load_fire_facts(self, agent_name: str, schedules=()) -> None:
         """Read autonomy, the container, the sync freeze and each delivery
         address once, in a worker thread: db and Docker reads never run on
         the event loop (#4902, #4674)."""
         emails = [getattr(s, "deliver_to_workspace_email", None) for s in schedules]
-        self.fire_facts = await asyncio.to_thread(
-            schedule_fire_state.read_agent_facts, agent_name, emails)
+        emailed = any(getattr(s, "email_results_user_id", None) is not None for s in schedules)
+        self.fire_facts, (self.can_email_results, self.cannot_deliver) = await asyncio.to_thread(
+            self._read_facts, agent_name, emails, emailed)
+
+    def _read_facts(self, agent_name: str, emails: list, emailed: bool):
+        return schedule_fire_state.read_agent_facts(agent_name, emails), self.email_facts(emailed)
+
+    def email_facts(self, emailed: bool) -> tuple[bool, bool]:
+        """(`can_email_results`, `cannot_deliver`) from ONE delivery check,
+        asked only when an answer needs it: an emailed schedule in the
+        response, or a person who could be offered a start.
+
+        The offer is a person at the owner tier (the email-me route's own
+        gates), with an address, on an instance that can deliver:
+        `schedule_result_email.may_start`'s rule, failing closed. "Cannot
+        deliver" needs a real no (#4969). Reads settings: call it off the
+        event loop."""
+        may_offer = self.owner_tier_person and schedule_result_email.has_own_address(self._user)
+        if not (may_offer or emailed):
+            return False, False
+        answer = schedule_result_email.delivery_answer()
+        return (may_offer and schedule_result_email.may_start(self._user, answer)), answer is False
 
     def fire_fields(self, enabled: bool, next_run_at, deliver_to: Optional[str] = None) -> dict:
         """`will_fire`, `held_by`, `will_fire_reason`, and the `next_run_at`
@@ -409,6 +438,8 @@ def _schedule_response(schedule, agent_name: str, current_user: User,
         view = _ScheduleView(agent_name, current_user)
         view.fire_facts = schedule_fire_state.read_agent_facts(
             agent_name, [getattr(schedule, "deliver_to_workspace_email", None)])
+        view.can_email_results, view.cannot_deliver = view.email_facts(
+            getattr(schedule, "email_results_user_id", None) is not None)
     run_tier = view.run_tier_fields(schedule, agent_name)
     row = schedule.model_dump()
     return ScheduleResponse(
@@ -429,6 +460,11 @@ def _schedule_response(schedule, agent_name: str, current_user: User,
         email_results=getattr(schedule, "email_results_user_id", None) is not None,
         email_results_to_me=(getattr(schedule, "email_results_user_id", None) is not None
                              and schedule.email_results_user_id == view.viewer_id),
+        # ent#1401: whether this caller may try to turn it on for themselves.
+        can_email_results=view.can_email_results,
+        # #4969: emailed, on an instance that cannot deliver: no mail goes.
+        email_results_undeliverable=(getattr(schedule, "email_results_user_id", None) is not None
+                                     and view.cannot_deliver),
         **run_tier,
     )
 
@@ -454,7 +490,11 @@ async def _refuse_if_it_could_never_run(name: str, schedule, view: _ScheduleView
     except Exception as exc:  # noqa: BLE001 - the read fields show it as not computed
         logger.warning("[#4281] could not rate a schedule on %s before enabling it: %s", name, exc)
         return
-    if rated.tier == turn_tier_service.OWNER:
+    # trinity-enterprise#1636: a creator who is not the owner is held to what the
+    # owner keeps for themselves, which those runtimes cannot do either.
+    kept = rated.tier == turn_tier_service.OWNER and await asyncio.to_thread(
+        turn_tier_service.held_to_a_list, db, name, rated.tier, rated.kind)
+    if rated.tier == turn_tier_service.OWNER and not kept:
         return
     from services.docker_utils import agent_runtime_async
     from services.agent_service.helpers import CLAUDE_RUNTIME_NAMES
@@ -469,6 +509,10 @@ async def _refuse_if_it_could_never_run(name: str, schedule, view: _ScheduleView
         detail={
             "code": _CANNOT_RUN_ON_RUNTIME,
             "message": (
+                f"The agent's owner keeps some of its files or tools for themselves, and this agent runs "
+                f"on {runtime}, which cannot keep this schedule's runs away from them, so they would never "
+                f"start. {way_out}"
+            ) if kept else (
                 f"This schedule's runs would have the access of a person the agent is shared with, "
                 f"and this agent runs on {runtime}, which cannot hold a run to that access, so they "
                 f"would never start. {way_out}"

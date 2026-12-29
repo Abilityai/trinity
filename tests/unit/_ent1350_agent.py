@@ -106,7 +106,7 @@ class Registry:
 
 
 class Container:
-    def __init__(self, monkeypatch, tmp_path, baseline, *, dotenv=""):
+    def __init__(self, monkeypatch, tmp_path, baseline, *, dotenv="", real_guard=False):
         self.mp = monkeypatch
         self.calls = []
         self.registry = Registry()
@@ -142,6 +142,8 @@ class Container:
                             lambda extra=None, **kw: build(extra, env_file=self.env_file, **kw))
         monkeypatch.setattr(rt, "refused_env_names",
                             lambda: execution_env.refused_env_names(self.env_file))
+        monkeypatch.setattr(rt, "refused_env_set",
+                            lambda: execution_env.refused_env_set(self.env_file))
         monkeypatch.setattr(rt, "_AGENT_HOME", str(self.home))
         monkeypatch.setattr(rt, "_opencode_root", lambda: str(self.root))
         monkeypatch.setattr(rt, "_shared_config_dir", lambda: str(self.root / "config" / "opencode"))
@@ -150,6 +152,13 @@ class Container:
         monkeypatch.setattr(rt, "apply_mcp_config", lambda config: None)
         monkeypatch.setattr(rt, "_load_guardrails", lambda: self.guardrails)
         monkeypatch.setattr(rt, "_is_read_only", lambda: self.read_only)
+        if not real_guard:
+            # trinity-enterprise#1382: the fake child runs no guard plugin, so
+            # the bridge reads intact and each attempt's marker as written
+            # (the liveness checks: test_ent1382_opencode_guard_liveness.py).
+            # A real-binary caller keeps both checks and runs the image's guard.
+            monkeypatch.setattr(rt, "guard_files_state", lambda *a, **k: "ok")
+            monkeypatch.setattr(rt, "guard_marker_state", lambda *a, **k: "loaded")
         monkeypatch.setattr(rt, "load_workspace_commands", lambda home=None: {})
         monkeypatch.setattr(rt, "get_process_registry", lambda: self.registry)
         monkeypatch.setattr(rt, "_capture_pgid", lambda p: 4242)
@@ -211,6 +220,14 @@ def normalised(container) -> dict:
         return value
 
     call = container.last
+    # trinity-enterprise#1382: each attempt's guard nonce is new.
+    nonce = call["env"].get(opencode_runtime.GUARD_NONCE_ENV)
+    if nonce:
+        inner = fix
+
+        def fix(value):
+            return inner(value).replace(nonce, "<guard-nonce>")
+
     return {
         "cmd": [fix(part) for part in call["cmd"]],
         "env": {k: fix(v) for k, v in sorted(call["env"].items())},

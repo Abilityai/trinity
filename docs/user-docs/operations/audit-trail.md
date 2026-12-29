@@ -56,7 +56,7 @@ An MCP tool that refuses a call — for example `chat_with_agent`, `fan_out` or 
   "tool": "chat_with_agent",
   "duration_ms": 32,
   "success": false,
-  "error": "Permission denied: Agent 'agent-a' is not permitted to communicate with 'agent-b'. Configure permissions in the Trinity UI.",
+  "error": "Permission denied: Agent 'agent-a' is not permitted to communicate with 'agent-b'. Ask an operator to check this agent's permission to call 'agent-b' and its owner's access to 'agent-b'. A missing agent and one you cannot reach get the same answer.",
   "denied": true
 }
 ```

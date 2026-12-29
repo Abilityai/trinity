@@ -129,6 +129,12 @@ _ALLOWED_USES = {
         "id does not exist yet would carry no owner and could never be reclaimed "
         "by the #1581 sweep, so the create path must make it exist; the id is the "
         "same write-once value the label tier above already mints (ent#545)",
+    ("services/mcp_connect_service.py", "_minted_installation_id",
+     "get_or_create_installation_id"):
+        "issuing a one-time connect code (ent#1912) — a signed-in POST; the "
+        "code carries a tag derived from the id, and the tag must still match "
+        "when the code is traded, so issuing is where the id must come to exist. "
+        "The unauthenticated exchange reads it with get_installation_id()",
     ("services/telemetry_sharing_service.py", "set_consent",
      "get_or_mint_sharing_id"):
         "opting IN mints the egress id (opting out deletes it in the same "

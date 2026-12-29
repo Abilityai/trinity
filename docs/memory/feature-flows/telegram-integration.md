@@ -1147,7 +1147,9 @@ telegram_webhook._process_update            secret header (constant time), dedup
             └─ worker thread (anyio, so the sink's audit and wake reach the host loop)
                  ├─ message_router.matched_account_detail → turn_tier_service.door_match_detail
                  ├─ db.list_operator_queue_items(this agent, addressed to this person)
-                 ├─ role_addressing.decides_detail       yes / no / None = could not check
+                 ├─ role_addressing.decides_detail       yes / no / None = could not check;
+                 │    asked of ask_service.deciding_role_of(row): `approver` when the seated
+                 │    approvers stand in for an empty primary seat
                  └─ ask_service.answer(compare_address=True, Actor.via="channel:telegram")
                       └─ respond_to_item: compare-and-set on pending + deadline + address,
                          writes answered_via in the same UPDATE

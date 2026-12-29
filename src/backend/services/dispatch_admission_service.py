@@ -43,6 +43,7 @@ from services.capacity_manager import (
 from services import pull_pilot
 from services.slot_service import SLOT_TTL_BUFFER
 from utils.helpers import parse_iso_timestamp
+from utils.person_label import recorded_email
 from services.task_execution_service import dispatch_breaker_active
 from services.platform_audit_service import platform_audit_service, AuditEventType
 from services.activity_service import activity_service
@@ -438,7 +439,7 @@ async def admit_chat_request(
         # prompt beside the request.
         context_text=skill_gate_service.requester_context_text(
             mcp_key_name=getattr(current_user, "mcp_key_name", None),
-            source_email=None if connector_key else current_user.email or current_user.username),
+            source_email=None if connector_key else recorded_email(current_user)),
         requester=skill_gate_service.requester_from_principal(
             current_user, source_agent=x_source_agent, execution_id=x_trinity_execution_id),
         triggered_by=gate_trigger,
@@ -448,13 +449,14 @@ async def admit_chat_request(
                 triggered_by=gate_trigger,
                 model=request.model,
                 source_user_id=turn_tier_service.turn_origin_user_id(db, current_user),
-                source_user_email=turn_tier_service.turn_origin_email(db, current_user, current_user.email or current_user.username),
+                source_user_email=turn_tier_service.turn_origin_email(db, current_user, recorded_email(current_user)),
                 source_agent_name=x_source_agent,
                 source_mcp_key_id=getattr(current_user, "mcp_key_id", None),
                 source_mcp_key_name=getattr(current_user, "mcp_key_name", None),
                 chain_depth=chain_depth,
                 continues_execution_id=turn_tier_service.turn_origin_execution_id(db, current_user),
             ),
+            **skill_gate_service.frozen_wake(request),
             # ent#1105: a held request keeps the project it would have run for.
             **skill_gate_service.frozen_project(
                 agent_name=name, principal=current_user,
@@ -541,7 +543,7 @@ async def admit_chat_request(
             source_agent=x_source_agent,
             # #5227: the queued item names nobody for a connector key, as its row does.
             source_user_id=None if connector_key else str(current_user.id),
-            source_user_email=None if connector_key else current_user.email or current_user.username,
+            source_user_email=None if connector_key else recorded_email(current_user),
             message=request.message,
         )
         queue_result = (
