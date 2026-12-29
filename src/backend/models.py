@@ -342,13 +342,22 @@ class AgentLabelUpdate(BaseModel):
 class AgentOpenCodeProviderUpdate(BaseModel):
     """PUT body — the owner's own model provider for an OpenCode agent
     (trinity-enterprise#1385): the provider id (the part before ``/`` in the
-    agent's model id) and its endpoint's address. Checked by
+    agent's model id) and either its endpoint's address or, for one of
+    OpenCode's built-in providers (trinity-enterprise#1914), the account,
+    project, region or instance to use there. Exactly one of the two. Checked by
     ``agent_opencode_provider_service.validate``; unknown fields are rejected.
     No key: that stays the agent's own credential."""
     model_config = ConfigDict(extra="forbid")
 
     id: str = Field(max_length=200)
-    base_url: str = Field(max_length=2000)
+    base_url: Optional[str] = Field(default=None, max_length=2000)
+    settings: Optional[Dict[str, Annotated[str, Field(max_length=2000)]]] = Field(default=None, max_length=10)
+
+    @model_validator(mode="after")
+    def _one_shape(self):
+        if (self.base_url is None) == (self.settings is None):
+            raise ValueError("send either base_url or settings")
+        return self
 
 
 class AgentStatus(BaseModel):

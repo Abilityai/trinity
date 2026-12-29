@@ -129,6 +129,7 @@ Architecture: [agent-runtime.md](../architecture/agent-runtime.md#agent-runtimes
 | `ollama/…` | `OPENCODE_PROVIDER_OLLAMA_BASE_URL` in the container env (the owner's own provider named `ollama`) > platform `opencode_default_provider_base_url` > the container's default gateway | `/v1` appended; the turn's model is always declared |
 | `<id>/…` (any) | `OPENCODE_PROVIDER_<ID>_BASE_URL` in the container env, written from the owner's own provider setting; `_API_KEY`, `_MODELS` also from `.env` | `<ID>` is lower-cased into the provider id; only the pre-seeded `@ai-sdk/openai-compatible` driver is accepted |
 | `anthropic/…`, `openai/…` | the provider's own key in `.env` | models.dev providers |
+| `azure/…`, `amazon-bedrock/…`, `google-vertex/…`, … | the provider's own key in `.env`; its account, project, region or instance from the owner's setting or the container (below) | models.dev providers |
 
 The provider block is computed **per turn** from the spawn env (the agent `.env`
 over the container baseline, #1999), so a changed key or model list in `.env`
@@ -153,7 +154,30 @@ replaces every address name in the container env with
 `OPENCODE_PROVIDER_<ID>_BASE_URL`; `helpers.check_opencode_provider_env_matches`
 makes a cold start recreate a container that does not match. In the container the
 agent server takes that name from the baseline (`.env` cannot set it), and the
-per-turn provider block points the turn there with the key from `.env`. An operator's own `provider.<id>` in `opencode.json` wins on
+per-turn provider block points the turn there with the key from `.env`.
+
+**A built-in provider's account** (trinity-enterprise#1914): the same row, route
+and column take `{id, settings}` for a provider in
+`agent_opencode_provider_service.ACCOUNT_PROVIDERS`; the row draws its fields
+from the read's `builtin_providers`. The container gets one
+`OPENCODE_PROVIDER_<ID>_<FIELD>` per value. In the agent server, on a turn whose
+model is on a provider of `opencode_provider.BUILTIN_ACCOUNTS`:
+
+1. `execution_env.hold_env_names` sets every variable OpenCode reads for that
+   provider's account back to the container's value, or leaves it out, and
+   records the ones `.env` had set for the owner's ignored-names list;
+2. `apply_provider_account` writes the owner's value under all of a value's
+   names, or refuses the turn with a 400 that names the variable and the setting
+   when `.env` alone had it;
+3. `check_sources` refuses the turn when `auth.json`'s entry for that provider
+   names an account;
+4. `apply_provider_config` puts the Azure key on an Azure provider, so all of
+   its drivers are called with it.
+
+A turn on any other provider keeps the names for the agent's own tools. A
+provider the owner gave an address skips the refusals in 2 and 3.
+
+An operator's own `provider.<id>` in `opencode.json` wins on
 `npm`/`options`; model lists are unioned.
 
 **Images** (Abilityai/lilu#660). The pinned binary accepts an image only on a
@@ -508,6 +532,7 @@ golden captured before the change. The rest: `test_ent1350_agent_*.py`, and
 - `tests/unit/test_lilu257_opencode_runtime.py` — parse, errors, stdin delivery, env-delivered controls
 - `tests/unit/test_lilu257_opencode_provider.py` — provider grammar, OpenRouter refusal
 - `tests/unit/test_ent1385_opencode_authority.py` — top layer, refusals, deny-turn settings, the program-start inventory
+- `tests/unit/test_ent1914_provider_account.py`, `test_ent1914_owner_provider_account.py` — a built-in provider's account: held per turn, refused by name, the owner's setting; `test_ent1914_opencode_real_binary.py` — where a real turn on each provider goes, and the catalog's address names
 - `tests/unit/test_ent1384_opencode_turn_scope.py` — a shared person's and a visitor's turn refused before the spawn, the visitor whatever `visitor_shell` says
 - `tests/unit/test_ent1382_opencode_shell_line_warning.py` — the early warning names exactly what a run refuses (one rule), listing and `/health` on OpenCode only
 - `tests/unit/test_ent1387_opencode_real_binary.py` — the pinned binary itself: a chat, a headless and a playbook turn with their reported tokens and cost, a model that never answers or stops half way (504 inside the budget), no snapshot store anywhere (with a control that finds one when snapshots are on), no session-title call; skipped without the binary, failed instead with `TRINITY_REQUIRE_OPENCODE_BIN=1`

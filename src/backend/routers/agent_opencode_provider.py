@@ -6,7 +6,8 @@ or an admin, as a person: ``OwnedAgentByName`` answers a user the agent is
 only shared with exactly as for an agent that does not exist (the uniform
 404), and ``require_person`` refuses the agent's own key, a connector key and
 the system key. The agent must not be the one that decides where its own model
-calls go. Logic lives in ``services/agent_opencode_provider_service.py``.
+calls go, nor at which account of a built-in provider
+(trinity-enterprise#1914). Logic lives in ``services/agent_opencode_provider_service.py``.
 """
 import asyncio
 import logging
@@ -40,11 +41,15 @@ def _runtime_and_running(agent_name: str) -> tuple:
 
 
 def _body(agent_name: str, provider, *, runtime, running: bool) -> dict:
+    # Both names are about an address of the owner's own; a built-in provider
+    # keeps its own key names (`builtin_providers[].credentials`).
+    address_id = provider["id"] if provider and "base_url" in provider else None
     return {
         "agent_name": agent_name,
         "provider": provider,
-        "env_name": owner_provider.env_name(provider["id"]) if provider else None,
-        "key_env_name": owner_provider.key_env_name(provider["id"]) if provider else None,
+        "env_name": owner_provider.env_name(address_id) if address_id else None,
+        "key_env_name": owner_provider.key_env_name(address_id) if address_id else None,
+        "builtin_providers": owner_provider.builtin_providers(),
         "applies": (runtime or "").strip().lower() == "opencode",
         "running": running,
     }
@@ -88,7 +93,7 @@ async def set_agent_opencode_provider(
             "message": "Only an agent on the OpenCode runtime uses its own model provider.",
         })
     try:
-        provider = owner_provider.validate(body.id, body.base_url)
+        provider = owner_provider.validate(body.id, body.base_url, body.settings)
     except owner_provider.OpenCodeProviderRefused as exc:
         raise HTTPException(status_code=400, detail={
             "code": "opencode_provider_refused", "field": exc.field, "message": exc.message,

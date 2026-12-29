@@ -125,7 +125,7 @@ from .error_classifier import (
     model_source_refusal_detail,
 )
 from . import execution_env
-from .execution_env import build_execution_env, refused_env_names, refused_env_set
+from .execution_env import build_execution_env, hold_env_names, refused_env_names, refused_env_set
 from .opencode_authority import (
     AGENT_FALLBACK_MARKER,
     check_sources,
@@ -146,6 +146,8 @@ from .opencode_provider import (
     OPENAI_COMPATIBLE_NPM,
     ManagedSource,
     OpenCodeProviderConfigError,
+    account_env_names,
+    apply_provider_account,
     apply_provider_config,
     build_managed_provider,
     managed_source,
@@ -154,6 +156,7 @@ from .opencode_provider import (
     require_ollama_base_url,
     require_openrouter_key,
     require_provider_address,
+    uses_builtin_account,
 )
 from .process_registry import get_process_registry
 from . import turn_scope
@@ -2031,12 +2034,18 @@ class OpenCodeRuntime(AgentRuntime):
         })
         if stand_in is not None and source is not None:
             env[ENV_SOURCE_API_KEY] = stand_in[1]  # the check's key, never the source's
+        # trinity-enterprise#1914: the account, project, region or instance of
+        # this turn's provider is the owner's or the container's. Only on a turn
+        # that uses the provider: the agent's own tools read the same names.
+        provider_id = None if source is not None else model_provider(
+            model=model or self.get_default_model(), env=env)
+        held = hold_env_names(env, *account_env_names(provider_id))
         # trinity-enterprise#1385: read once per attempt, so the per-turn file,
         # the env and the top layer cannot disagree if it is toggled mid-turn.
         read_only = _is_read_only()
         disallowed_tools = merged_disallowed_tools(_load_guardrails())
         ignored = turn_notice(
-            refused_env_names(),
+            [*sorted(held), *refused_env_names()],
             shared_config_ignored_keys(os.path.join(_shared_config_dir(), "opencode.json")),
         )
         if ignored:
@@ -2044,6 +2053,7 @@ class OpenCodeRuntime(AgentRuntime):
         require_ollama_base_url(model, env=env)
         if source is None:  # a managed turn has its own address, whatever `.env` holds
             require_provider_address(model, env=env, refused=refused_env_set())
+        apply_provider_account(provider_id, env, held)
         # `openrouter/…` with no key anywhere is refused by name here — never
         # left for OpenCode to answer with an opaque ref, and never run on
         # another provider's credentials.
@@ -2092,6 +2102,7 @@ class OpenCodeRuntime(AgentRuntime):
             command_template=(commands.get(command_name) or {}).get("template") if command_name else None,
             command_args=prompt if command_name else None,
             platform_commands=commands,
+            account_provider=provider_id if uses_builtin_account(provider_id, env) else None,
         )
 
         # trinity-enterprise#1382: a turn whose guard bridge is not intact is
