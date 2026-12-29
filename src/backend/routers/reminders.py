@@ -1,3 +1,4 @@
+# mcp: reminders.ts (set_reminder, list_reminders, cancel_reminder)
 """
 Agent self-reminder API (#1296).
 
