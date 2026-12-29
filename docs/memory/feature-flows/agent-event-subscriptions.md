@@ -137,6 +137,19 @@ No dedicated UI components. This feature is consumed entirely through the MCP to
 - Self-subscription (subscriber == source) always allowed
 - Check via `db.is_agent_permitted(subscriber, source)`
 
+### Attention Events and the Wildcard Source (#4962)
+Three more **system-emitted** types, emitted only when a subscription matches (the #1578 rule), each from one chokepoint, through `event_dispatch_service.spawn_attention_event` → `emit_attention_event` (fail-open):
+
+| Event | Chokepoint | Payload (identifiers and enums only) | Vouched (ent#614) |
+|---|---|---|---|
+| `agent.ask.raised` | `ask_service.raise_ask` (`raised_by="agent"`, not a quiet repeat); `operator_queue_service/ingest.py` (a newly ingested file-channel entry) | `request_id, type, priority, channel` | yes |
+| `agent.alert.raised` | `platform_alerts.observe` when the create returns `created` and the row is not about a person | `request_id, kind, priority` | no |
+| `agent.notification.sent` | `POST /api/notifications` under an agent key; `MonitoringAlertService._broadcast_alert` | `notification_id, notification_type, priority, category` (category only as a short token) | route: yes; monitoring: no |
+
+**Re-announcing an open alert (`agent.alert.persisting`).** A later reading of an open platform alert only bumps `context.seen_count` / `last_seen_at` on the same pending row (`db.create_platform_operator_queue_item` → `_touch`, outcome `updated`), so `agent.alert.raised` fires once. `platform_alerts.observe` emits `agent.alert.persisting` (not vouched) on an `updated` outcome when `persisting_due(created_at, previous_last_seen_at, last_seen_at, renotify_after())` holds: the reading lands in a later whole multiple of the window after the row's first reading than the reading before it did. `_touch` returns `previous_last_seen_at` from the row it locked, so the decision needs no column, no cache and no second read, and two workers' readings (serialized by the per-agent create lock) cannot both cross one boundary. Window: ops setting `platform_alert_renotify_hours` (default 6, validated 0–8760, `0` = off; an unreadable value falls back to 6, never to off), edited in Settings → Access (`components/settings/PlatformAlertRenotifySetting.vue`). A row a person or the platform ended is never touched again, so the re-announce stops at acknowledge or clear; a recurrence after that is a new row and `agent.alert.raised`. Payload `request_id, kind, priority, seen_count, first_seen_at, last_seen_at`; a row about a person is never announced. A distinct type rather than `agent.alert.raised` with a `repeat` flag, because subscriptions match the exact type: existing `raised` subscribers (whose prompts assume a new row) see no change, a subscriber opts in to repeats, and the type is inert until someone subscribes. Notifications are not deduplicated (one row per send; monitoring re-sends after its cooldown and emits `agent.notification.sent` again), so they get no persisting type.
+
+A subscription may name `source_agent: "*"` for a system-emitted type only (`SYSTEM_EVENT_TYPES`; any other type → 400 on create and PUT). `find_matching_subscriptions` returns it for any source but the subscriber itself, and `trigger_subscription` delivers it only while the subscriber holds the `agent_permissions` edge to **that event's** source (`_wildcard_delivery_permitted`, fail-closed). No create-time edge check: there is no single source to check. The three namespaces join `agent.task.*` as reserved (no emit, no self-subscription), and every delivery of a reserved type carries the #1578 recursion-break tag. Requirement: `requirements/roadmap.md` §17.2b.
+
 ### Agent Deletion Cleanup
 - `src/backend/routers/agents.py:380-384` -- deletes all subscriptions where agent is subscriber OR source
 
@@ -291,6 +304,8 @@ No dedicated UI components. This feature is consumed entirely through the MCP to
 
 | File | Covers |
 |------|--------|
+| `tests/unit/test_4962_alert_persisting.py` | #4962: `agent.alert.persisting` — the window decision (`persisting_due`), the `platform_alert_renotify_hours` setting (default, bounds, `0` = off, unreadable → default), the seam on a mocked store, end to end on the real store (recurs → once per window → cleared → a new row is `raised` again), and subscribing to the type |
+| `tests/unit/test_4962_attention_events.py` | #4962: the attention emit helper (gated, fail-open, unknown types refused), wildcard matching on the real SQLite (never the subscriber's own event), wildcard delivery over the event source's edge (fail-closed, system types only), the router's wildcard and reserved-namespace rules, and each chokepoint (ask sink, file-channel ingest, platform alerts, notifications route, monitoring) |
 | `tests/unit/test_ent713_events_access_scope.py` | `GET /api/events` access scoping with real users, ownership and sharing rows: owned + shared visibility, uniform 403 on a targeted inaccessible / nonexistent / soft-deleted-shared agent, admin unrestricted, empty `source_agent`, and the DB `IN` filter with `limit` applied after it (trinity-enterprise#713) |
 
 ## Related Flows

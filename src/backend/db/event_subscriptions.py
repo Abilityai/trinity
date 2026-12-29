@@ -23,6 +23,12 @@ from .tables import agent_event_subscriptions, agent_events
 from db_models import EventSubscription, EventSubscriptionCreate, AgentEvent
 from utils.helpers import utc_now_iso
 
+# #4962: a subscription's source may be this wildcard, for a system-emitted
+# event type only (enforced by the router). It matches the event of any agent
+# except the subscriber itself; delivery then requires the subscriber's edge to
+# that event's source (services/event_dispatch_service.py).
+ANY_SOURCE_AGENT = "*"
+
 
 class DuplicateEventSubscription(Exception):
     """A (subscriber_agent, source_agent, event_type) subscription already exists."""
@@ -199,7 +205,11 @@ class EventSubscriptionOperations:
         source_agent: str,
         event_type: str
     ) -> List[EventSubscription]:
-        """Find enabled subscriptions that match a source agent and event type."""
+        """Find enabled subscriptions that match a source agent and event type.
+
+        Includes wildcard-source subscriptions (#4962) for this type, except the
+        source agent's own: an agent is never woken by its own event.
+        """
         t = agent_event_subscriptions
         stmt = select(
             t.c.id, t.c.subscriber_agent, t.c.source_agent, t.c.event_type,
@@ -207,7 +217,13 @@ class EventSubscriptionOperations:
             t.c.created_by,
         ).where(
             and_(
-                t.c.source_agent == source_agent,
+                or_(
+                    t.c.source_agent == source_agent,
+                    and_(
+                        t.c.source_agent == ANY_SOURCE_AGENT,
+                        t.c.subscriber_agent != source_agent,
+                    ),
+                ),
                 t.c.event_type == event_type,
                 t.c.enabled == 1,
             )

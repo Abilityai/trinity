@@ -12,6 +12,7 @@ from models import DismissAllRequest
 
 from database import db
 from dependencies import get_current_user, AuthorizedAgent, assert_agent_access
+from services import event_dispatch_service
 from services.tool_access_guard import assert_tool_allowed
 from services.agent_service import get_accessible_agents
 from services.platform_audit_service import platform_audit_service, AuditEventType
@@ -118,6 +119,14 @@ async def create_notification(
 
     # Broadcast the notification
     await _broadcast_notification(notification)
+
+    # #4962: wake whoever watches this agent — only for an agent's own key (a
+    # user key files under its username, which names no agent).
+    if current_user.agent_name:
+        event_dispatch_service.spawn_attention_event(
+            agent_name, event_dispatch_service.NOTIFICATION_SENT_EVENT,
+            event_dispatch_service.notification_event_payload(notification),
+            agent_originated=True)
 
     return notification
 

@@ -83,6 +83,26 @@ Subscriptions wake an *agent*. Independently of them, a job that started from a 
 
 An ordinary turn that already answered inline is never reported a second time. Each finished job reports at most once, and a report is never sent to a conversation the work was not started from. The Workspace does not push the report while you watch: it is there on the next load or chat switch.
 
+## Recurring Alerts (system-emitted)
+
+The platform files one alert per open condition (a failing sync, agents on an old base image, and the like). While the condition keeps recurring, the alert is not filed again: its card shows "seen N times · last seen …". So `agent.alert.raised` fires once, when the alert is first filed.
+
+To hear about an alert that stays open, subscribe to `agent.alert.persisting`. Trinity emits it for an alert that is still open and still recurring once it has been open for the re-notify window, and again after each further multiple of the window. It stops once a person acknowledges the alert or the platform clears it. If the condition comes back after that, a new alert is filed and `agent.alert.raised` fires again.
+
+- **Window.** Operator setting `platform_alert_renotify_hours` (default 6, 0–8760, `0` turns it off), set in **Settings → Access** or with `PUT /api/settings/ops/config`. Windows are counted from when the alert was first filed. Each event needs a reading of the condition inside a new window, so a condition the platform checks less often than the window gives at most one event per check.
+- **Payload.** `{{payload.request_id}}` (the same alert as its `agent.alert.raised`), `{{payload.kind}}`, `{{payload.priority}}`, `{{payload.seen_count}}`, `{{payload.first_seen_at}}`, `{{payload.last_seen_at}}`. No alert text: read the alert with `get_operator_queue_item`.
+- **Same rules as the other platform events.** Agents cannot emit it or self-subscribe to it. `source_agent: "*"` works for it. Every delivery spends the hourly dispatch cap.
+
+```
+subscribe_to_event(
+  source_agent="*",
+  event_type="agent.alert.persisting",
+  target_message="Alert {{payload.request_id}} ({{payload.kind}}) on its agent is still open after {{payload.seen_count}} readings"
+)
+```
+
+Notifications are not deduplicated (each one is stored separately), so they have no persisting event.
+
 ## For Agents
 
 ### MCP Tools
