@@ -361,6 +361,7 @@
                     :visible-tab-ids="visibleTabIds"
                     :notify="showNotification"
                     :is-system="!!agent.is_system"
+                    :runtime="agent.runtime || ''"
                     @navigate-tab="handleOverviewNavigate"
                   />
                   <StoragePane
