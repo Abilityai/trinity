@@ -70,10 +70,10 @@ updates:
                    "mkdocstrings", "mike", "pytest-asyncio"]
       # Pinned exactly in tests/requirements-test.txt too: the bump needs a hand edit there.
       test-parity:
-        patterns: ["python-multipart", "python-jose", "openpyxl", "reportlab"]
+        patterns: ["python-multipart", "openpyxl", "reportlab"]
       patch-and-minor:
         update-types: [patch, minor]
-        exclude-patterns: ["python-multipart", "python-jose", "openpyxl", "reportlab", "cryptography", "grpcio", "opentelemetry-*", "fastembed", "onnxruntime",
+        exclude-patterns: ["python-multipart", "openpyxl", "reportlab", "cryptography", "grpcio", "opentelemetry-*", "fastembed", "onnxruntime",
                            "numpy", "tokenizers", "huggingface-hub", "payments-py", "a2a-sdk", "mcp",
                            "python-socketio", "pyjwt", "jsonschema", "websocket-client",
                            "helicone-helpers", "black", "mkdocs", "mkdocs-material", "mkdocstrings",
@@ -184,7 +184,10 @@ updates:
     # Python's own 3.x step is semver-MINOR to Dependabot, so the rule above
     # never caught it: #2477 and #3092 were the same 3.13 -> 3.14 migration
     # arriving as a "minor" base-image bump. Other images' minors still flow;
-    # the Python minor moves only by deliberate issue work.
+    # the Python minor moves only by deliberate issue work. The rule names no
+    # version, so it holds whichever minor the Dockerfiles pin and needs no edit
+    # when that pin moves (#2998); tests/unit/test_2998_dependabot_python_minor.py
+    # fails if it is dropped, or widened to hide other images' updates.
     ignore:
       - dependency-name: "*"
         update-types:

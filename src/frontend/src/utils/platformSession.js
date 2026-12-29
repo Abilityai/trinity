@@ -440,7 +440,8 @@ export function reactToPlatformUnauthorized(error, {
  * A sibling tab changed `localStorage`. Converge on what it holds now.
  *
  * The `storage` event does NOT fire in the tab that made the change, so this is
- * purely "somebody else did something". Neither branch navigates: a background
+ * purely "somebody else did something". Neither branch navigates (an open
+ * Workspace that changed hands does: `startOverForNewPerson`): a background
  * tab pushing `/login` is the noise this issue reports; the visible tab converges
  * through the router guard and its next request, both of which read the state
  * the store actions set.
@@ -466,4 +467,34 @@ export function reactToStorageEvent(event, {
   }
   applySessionEndedElsewhere()
   return 'ended'
+}
+
+/**
+ * Another tab signed in as SOMEONE ELSE while this one had the Workspace open
+ * (trinity-enterprise#1621). Its chat list, the open chat and the name in the
+ * footer are the first person's and live in the shell, so the tab starts over
+ * with a full load. At the Workspace root, as after a sign-out: the address may
+ * name a chat of the first person's. Their unsent drafts are stored under their
+ * own address and stay for them.
+ *
+ * Workspace pages only; a platform page keeps converging in place. Never in a
+ * client's own tab, which does not run on the platform session. A load needs
+ * the stored profile beside the token (`initializeAuth`), and a sign-in can
+ * store it later, so it is read first when it is missing.
+ *
+ * @returns {Promise<boolean>} whether the tab starts over
+ */
+export async function startOverForNewPerson({
+  personReplaced = false,
+  clientSession = false,
+  path = '',
+  readUser = readStoredUser,
+  refreshProfile,
+  goTo,
+}) {
+  if (!personReplaced || clientSession || !isWorkspacePath(path)) return false
+  if (!readUser()) await refreshProfile()
+  if (!readUser()) return false
+  goTo('/workspace')
+  return true
 }

@@ -212,6 +212,7 @@ broadcast site
    │ manager.broadcast(str|dict)  or  filtered_manager.broadcast_filtered(dict)
    ▼
 EventBus.publish(event, scope)
+   │ thin_event(payload)   # a turn, watchdog or share event becomes a trigger (below)
    │ wraps into envelope: {payload, scope, agent_name}
    │ put_nowait onto self._outbound (asyncio.Queue, cap 10_000)
    ▼
@@ -228,7 +229,7 @@ StreamDispatcher._reader_loop (single background task per process)
    │ updates self._last_stream_id
    ▼
 StreamDispatcher._fanout(entry_id, fields)
-   │ deserialize
+   │ deserialize, thin_event(payload)   # again: another worker may have written the entry
    │ scope == "control" → control handler (live_connections.handle_control), return
    │ inject _eid into payload
    ▼
@@ -257,8 +258,12 @@ _catchup(client_id, slot, last_event_id, catchup_max)
    │ if gap > REPLAY_GAP_LIMIT (5000) → queue resync_required("gap_too_large")
    │ else XRANGE(STREAM_KEY, min="(<id>", max=catchup_max, count=5001)
    │ check for trim race: if oldest_id > last_event_id → resync_required("trimmed")
-   ▼ for each entry matching scope/access → put_nowait onto slot.queue
+   ▼ for each entry: thin_event(payload), then matching scope/access → put_nowait onto slot.queue
 ```
+
+### 3a. Events are triggers (trinity-enterprise#1856)
+
+`thin_event` is applied at the three points marked above (and where the activity event is built), so an event has the same shape live and replayed, whoever wrote the entry and whenever. It keeps identifiers only for `agent_activity`, `agent_collaboration`, `watchdog_recovery` and `agent_shared` / `agent_unshared`; every other event passes whole. A `scope=control` entry is for the workers, never for a client: it is not cut, on the way in or before the worker's handler. An entry whose payload is not a JSON object is not an event (`publish` always stores an object): nothing of it is delivered. The field lists and the reason are in `docs/memory/architecture/integrations.md` → Events are triggers. Entries stored before the upgrade still hold the old fields in Redis until MAXLEN trims them, and are cut when delivered or replayed.
 
 ### 4. Frontend lastEventId contract
 - **Set**: on every incoming message with `_eid`, store in module-scoped var

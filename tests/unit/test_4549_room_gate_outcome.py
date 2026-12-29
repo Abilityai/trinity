@@ -687,8 +687,12 @@ def test_the_terminal_report_does_not_wait_for_the_mention_chain(env):
     async def _go():
         env.block = asyncio.Event()
         out = await asyncio.wait_for(_GATE.report_completion_on_terminal(eid), timeout=5)
-        for _ in range(50):          # let the post land and the woken turn start
-            await asyncio.sleep(0)
+        # Let the post land and the woken turn start. The wake reads who the turn is
+        # for on a worker thread, so the turn starts after a wall-clock wait, not after
+        # a count of loop turns: wait for it, bounded.
+        deadline = asyncio.get_running_loop().time() + 5
+        while not env.turns and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.01)
         started = [t["agent_name"] for t in env.turns]
         env.block.set()
         return out, started

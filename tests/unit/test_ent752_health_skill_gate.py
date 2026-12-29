@@ -56,7 +56,7 @@ def test_health_reports_the_field():
     body = asyncio.run(info.health_check())
     assert body["skill_gate_hook"] == info._skill_gate_hook()
     assert body["skill_gate_hook"] in {"ok", "missing", "not_root_owned", "writable",
-                                       "unsupported_runtime"}
+                                       "unsupported_runtime", "not_loaded"}
 
 
 @pytest.mark.parametrize("which", ["reg", "boot", "module"])
@@ -97,6 +97,19 @@ def test_every_spelling_of_the_claude_runtime_is_checked(files, monkeypatch, run
 def test_a_runtime_without_hooks_says_so(files, monkeypatch, runtime):
     monkeypatch.setattr(agent_state, "agent_runtime", runtime)
     assert info._skill_gate_hook() == "unsupported_runtime"
+
+
+def test_opencode_reports_its_guard_bridge(files, monkeypatch):
+    """trinity-enterprise#1382: OpenCode runs the hook through the guard
+    bridge, so the bridge's files are what this field checks."""
+    from agent_server.services import opencode_runtime
+
+    monkeypatch.setattr(agent_state, "agent_runtime", "opencode")
+    seen = []
+    monkeypatch.setattr(opencode_runtime, "guard_files_state", lambda paths: seen.append(paths) or "writable")
+    assert info._skill_gate_hook() == "writable"
+    assert seen == [opencode_runtime.GUARD_BASE_FILES + opencode_runtime.GUARD_SKILL_FILES]
+    assert {"/opt/trinity/hooks/skill-gate.py", "/opt/trinity/hooks/_skill_gate.py"} <= set(seen[0])
 
 
 def test_the_paths_are_where_the_image_installs_them():

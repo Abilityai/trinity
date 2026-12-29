@@ -80,6 +80,15 @@ function debugLog(...args: any[]) {
   }
 }
 
+function namedCode(body: string): string | undefined {
+  try {
+    const detail = (JSON.parse(body) as { detail?: { code?: unknown; error?: unknown } } | null)?.detail;
+    return [detail?.code, detail?.error].find((v): v is string => typeof v === "string" && v.length > 0);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Typed error thrown by `request()` on a non-2xx response (#905). Carries the
  * HTTP status and the conflict-classification headers the git endpoints set
@@ -110,6 +119,13 @@ export class ApiError extends Error {
    * `already_running` 409 names the run in flight in `X-Execution-Id`.
    */
   readonly executionId?: string;
+  /**
+   * The backend's own name for this refusal, when it gave one: the
+   * `X-Trinity-Error-Code` header, else `detail.code` or `detail.error`. A
+   * status alone does not say whether anything ran
+   * (abilityai/trinity-enterprise#1753).
+   */
+  readonly code?: string;
 
   constructor(status: number, body: string, headers?: Headers) {
     super(`API error (${status}): ${body}`);
@@ -119,6 +135,7 @@ export class ApiError extends Error {
     this.conflictType = headers?.get("X-Conflict-Type") ?? undefined;
     this.conflictClass = headers?.get("X-Conflict-Class") ?? undefined;
     this.executionId = headers?.get("X-Execution-Id") || undefined;
+    this.code = headers?.get("X-Trinity-Error-Code") || namedCode(body);
   }
 }
 
@@ -159,6 +176,8 @@ export type ConnectorResultRead =
 
 /** The code the result-read route answers for a run that is not the caller's. */
 export const RUN_NOT_FOUND_CODE = "run_not_found";
+/** The door's "no access" to a person signed in from an app: `mcp_sign_in_gate.NO_ACCESS`. */
+export const NO_ACCESS_CODE = "sign_in_no_access";
 
 /**
  * The operator floor's refusal (trinity-enterprise#837): a Workspace-only
@@ -419,13 +438,16 @@ function isRequestInProgress(body: string): boolean {
   }
 }
 
+/** A run was asked for and has no id yet; the same call again reads and starts nothing. */
+export class NoRunIdYet extends Error {}
+
 /**
  * trinity-enterprise#1412: the same connector call is in flight and its run
  * has no id yet (the moment between the claim and the run's row). Nothing to
  * point at, so say what to do, in the words the tool uses when its own wait ends.
  */
 function stillStartingError(agent: string): Error {
-  return new Error(
+  return new NoRunIdYet(
     `The same request to "${agent}" is still starting. ` +
       "Call this tool again with the same arguments: that reads this request and starts no second run."
   );
@@ -806,7 +828,9 @@ export async function readConnectorResult(response: Response, agent: string): Pr
       return { kind: "unavailable" };
     }
   }
-  throw new Error(`Result read failed (${response.status}).`);
+  const failed = new ApiError(response.status, text, response.headers);
+  failed.message = `Result read failed (${response.status}).`;
+  throw failed;
 }
 
 /** One agent's git sync health on fleet health (trinity-enterprise#707). */
@@ -1138,6 +1162,17 @@ export class TrinityClient {
       "GET",
       `/api/agents/${encodeURIComponent(name)}/info`
     );
+  }
+
+  /**
+   * The names of the agents a person signed in from an app may use now
+   * (abilityai/trinity-enterprise#1753). Asked when a call names none; the
+   * backend checks each call itself, so this list only offers.
+   */
+  async getSignInAgents(): Promise<string[]> {
+    const answer = await this.request<{ agents?: unknown }>("POST", "/api/mcp/validate?agents=1");
+    if (!Array.isArray(answer?.agents)) throw new Error("The backend did not say which agents");
+    return answer.agents.filter((name): name is string => typeof name === "string");
   }
 
   /**
@@ -1728,7 +1763,7 @@ export class TrinityClient {
         debugLog(`[chat] chain-depth refusal on '${name}' (depth ${refusal.depth} > ${refusal.max_depth}) (#2806)`);
         return refusal;
       }
-      throw new Error(`API error (${response.status}): ${error}`);
+      throw new ApiError(response.status, error, response.headers);
     }
 
     // #3245: a 200 replay of a stored snapshot says so.
@@ -2863,20 +2898,28 @@ export class TrinityClient {
       // the backend validates the address against the agent's roster and
       // resolves the chat itself.
       audience_email?: string;
-      to?: "primary" | "approver" | "viewer" | "operator";
+      to?: string;
       execution_id?: string;
-    }
+    },
+    // trinity-enterprise#1853: the publishing turn as the platform saw it
+    // (#2392), as for `raiseAsk`. A delivery to a role's seat needs it.
+    turn?: string
   ): Promise<{
     id: string;
     agent_name: string;
     report_type: string;
     title: string;
     created_at: string;
+    delivery?: string | null;
+    delivery_reason?: string | null;
   }> {
     return this.request(
       "POST",
       `/api/agents/${encodeURIComponent(agentName)}/reports`,
-      data
+      data,
+      false,
+      undefined,
+      turn ? { "X-Trinity-Execution-Id": turn } : undefined
     );
   }
 
@@ -3167,12 +3210,19 @@ export class TrinityClient {
    * 200 with the receipt (`status: "withdrawn"`, or `"replayed"` when this
    * agent already withdrew it). A refusal (404 ask_not_found / 409 ask_ended /
    * 422 invalid_reason) is thrown as an ApiError carrying the named code.
+   * `turn` is the withdrawing turn (#2392), as for `raiseAsk`: the resolved card
+   * says whose turn it was (abilityai/trinity-enterprise#1632).
    */
-  async withdrawAsk(agentName: string, requestId: string, body: OperatorAskWithdraw): Promise<OperatorAskReceipt> {
+  async withdrawAsk(
+    agentName: string, requestId: string, body: OperatorAskWithdraw, turn?: string,
+  ): Promise<OperatorAskReceipt> {
     return this.request<OperatorAskReceipt>(
       "POST",
       `/api/agents/${encodeURIComponent(agentName)}/operator-queue/${encodeURIComponent(requestId)}/withdraw`,
       body,
+      false,
+      undefined,
+      turn ? { "X-Trinity-Execution-Id": turn } : undefined,
     );
   }
 
@@ -3240,7 +3290,7 @@ export class TrinityClient {
     agentName: string,
     data: {
       recipient_email?: string;
-      to?: "primary" | "approver" | "viewer";
+      to?: string;
       text: string;
       channel?: "auto" | "telegram" | "slack" | "web";
       reply_to_thread?: boolean;
@@ -3248,17 +3298,24 @@ export class TrinityClient {
       dedup_label?: string;
       idempotency_key?: string;
       idempotency_ttl?: number;
-    }
+    },
+    // trinity-enterprise#1853: the sending turn, as for `createReport`.
+    turn?: string
   ): Promise<{
     success: boolean;
     channel: string;
     message_id?: string;
     error?: string;
+    delivery?: string;
+    delivery_reason?: string;
   }> {
     return this.request(
       "POST",
       `/api/agents/${encodeURIComponent(agentName)}/messages`,
-      data
+      data,
+      false,
+      undefined,
+      turn ? { "X-Trinity-Execution-Id": turn } : undefined
     );
   }
 
@@ -3829,7 +3886,9 @@ export class TrinityClient {
    * Get fleet-wide health status
    */
   async getFleetHealth(): Promise<{
+    // #4893: the saved monitoring setting; the notice is set only while it is off.
     enabled: boolean;
+    monitoring_notice?: string | null;
     last_check_at: string | null;
     // #3950: a stored reading older than this reads `unknown`.
     stale_after_seconds?: number | null;
@@ -3849,6 +3908,7 @@ export class TrinityClient {
       runtime_available?: boolean;
       last_check_at?: string;
       issues: string[];
+      reading_note?: string | null; // #4893: not an issue
       // trinity-enterprise#707: null when the agent has no git binding.
       sync?: FleetAgentSync | null;
     }>;
@@ -3877,6 +3937,9 @@ export class TrinityClient {
     aggregate_status: string;
     last_check_at: string | null;
     stale_after_seconds?: number | null; // #3950
+    monitoring_enabled?: boolean | null; // #4893
+    monitoring_notice?: string | null; // #4893
+    reading_note?: string | null; // #4893: not an issue
     docker?: {
       agent_name: string;
       container_status: string;
@@ -3909,6 +3972,8 @@ export class TrinityClient {
     recent_alerts: unknown[];
     uptime_percent_24h?: number;
     avg_latency_24h_ms?: number;
+    checks_24h?: number | null; // #4893: checks behind uptime_percent_24h
+    latency_samples_24h?: number | null; // #4893: checks behind avg_latency_24h_ms
     // ent#479: informational declared-metric freshness. `null` means the store
     // could not be read, NOT that the agent declared nothing.
     metrics?: {
@@ -3929,13 +3994,15 @@ export class TrinityClient {
   }
 
   /**
-   * Trigger an immediate health check for an agent (admin only)
+   * Trigger an immediate health check for an agent the caller can access
    */
   async triggerAgentHealthCheck(agentName: string): Promise<{
     agent_name: string;
     aggregate_status: string;
     last_check_at: string | null;
     issues: string[];
+    monitoring_enabled?: boolean | null; // #4893
+    monitoring_notice?: string | null; // #4893
   }> {
     return this.request(
       "POST",

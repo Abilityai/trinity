@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 logger = logging.getLogger(__name__)
 
 from models import (
+    github_pat_charset_error,
     ResendKeyRequest,
     A2AOutboundEndpointUpsert,
     AgentDefaultAccessPolicyUpdate,
@@ -448,10 +449,9 @@ async def update_github_pat(
         # Validate format
         key = body.api_key.strip()
         if not (key.startswith('ghp_') or key.startswith('github_pat_')):
-            raise HTTPException(
-                status_code=400,
-                detail="Invalid token format. GitHub PATs start with 'ghp_' or 'github_pat_'"
-            )
+            raise HTTPException(status_code=400, detail="Invalid token format. GitHub PATs start with 'ghp_' or 'github_pat_'")
+        if (refusal := github_pat_charset_error(key)):  # ent#1149: a line break or control character
+            raise HTTPException(status_code=400, detail=refusal)
 
         # Store in settings
         set_secret_setting('github_pat', key)
@@ -548,10 +548,9 @@ async def test_github_pat(
 
         # Validate format first
         if not (key.startswith('ghp_') or key.startswith('github_pat_')):
-            return {
-                "valid": False,
-                "error": "Invalid format. GitHub PATs start with 'ghp_' or 'github_pat_'"
-            }
+            return {"valid": False, "error": "Invalid format. GitHub PATs start with 'ghp_' or 'github_pat_'"}
+        if (refusal := github_pat_charset_error(key)):  # ent#1149: refused before any request
+            return {"valid": False, "error": refusal}
 
         # Make a lightweight API call to test the token
         # Using the user endpoint which is simple and doesn't create any resources

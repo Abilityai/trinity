@@ -1,5 +1,5 @@
 <template>
-  <div class="p-6">
+  <div data-analytics-block class="p-6">
     <div
       ref="logsContainer"
       @scroll="handleLogsScroll"

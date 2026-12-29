@@ -1,0 +1,155 @@
+{
+  "version": "1.2.3",
+  "date": "2026-12-22",
+  "mode": "daily",
+  "scope": "diff",
+  "branch": "fix/1856-event-stream-no-turn-text",
+  "merge_base": "3411f1378",
+  "issue": "abilityai/trinity-enterprise#1856",
+  "counts_as_full_run": false,
+  "docker_available": true,
+  "docker_note": "not used: no image was built and no stack was started in this run",
+  "phases_run": [
+    0,
+    1,
+    2,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14
+  ],
+  "phases_skipped_no_overlap": [
+    3
+  ],
+  "stack_cve_quicklist": [
+    {
+      "component": "Starlette (BadHost)",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Vite",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Vitest",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "axios",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Redis image",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Claude Code in the base image",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "runc / Docker host",
+      "verdict": "no overlap with the diff"
+    },
+    {
+      "component": "Node CLIs in the base image",
+      "verdict": "no overlap with the diff"
+    }
+  ],
+  "attack_surface": {
+    "endpoints_added": 0,
+    "mcp_tools_added": 0,
+    "websocket_channels_added": 0,
+    "agent_context_ingress_added": 0,
+    "behaviour_change": "the two live event streams deliver less: an agent_activity, agent_collaboration, watchdog_recovery or share event is cut to identifiers on the way into the stream and on both ways out; the Dashboard timeline reads the text over HTTP"
+  },
+  "accepted_by_ruling": [],
+  "findings": [
+    {
+      "id": 1,
+      "severity": "MEDIUM",
+      "confidence": 8,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "state": "fixed on branch",
+      "category": "identifier-that-is-a-key-on-another-door",
+      "owasp_2025": "A01",
+      "asi": "ASI07",
+      "llm": null,
+      "phase": 9,
+      "file": "src/backend/services/event_bus.py",
+      "title": "the event kept the execution id of a run a public link started; an open link's own routes answer for the link plus that id with no sign-in",
+      "exploit": "a person an agent is shared with listens on a stream; a visitor chats on the agent's open public link; the event carries the run's id and triggered_by public; with the link's address the listener asks the link's status route for that id with no sign-in and reads the visitor's answer, follows its live transcript or stops the turn"
+    },
+    {
+      "id": 2,
+      "severity": "LOW",
+      "confidence": 9,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "state": "fixed on branch (wording)",
+      "category": "doc-claims-a-control-that-is-not-there",
+      "owasp_2025": "A09",
+      "asi": null,
+      "llm": null,
+      "phase": 9,
+      "file": "docs/memory/architecture/integrations.md",
+      "title": "the new text said the HTTP routes already narrow every caller the stream reaches; an agent's key outside a turn reads every row of an agent it may reach",
+      "exploit": "none by itself: a reader of the document would rely on a narrowing that the key tier does not have"
+    },
+    {
+      "id": 3,
+      "severity": "LOW",
+      "confidence": 8,
+      "status": "VERIFIED",
+      "evidence": "SUPPORTED",
+      "state": "open, predates the diff, recorded in security.md 5d",
+      "category": "event-names-an-agent-outside-the-roster",
+      "owasp_2025": "A01",
+      "asi": "ASI07",
+      "llm": null,
+      "phase": 9,
+      "file": "src/backend/services/event_bus.py",
+      "title": "/ws/events decides delivery on the event's one agent name, so an event about agent A that names agent B reaches a connection that sees A and not B",
+      "exploit": "a key that may see agent A listens on /ws/events; when agent B calls A, the event on A names B in details.source_agent: the listener learns that B exists and works with A, and no text"
+    }
+  ],
+  "hypotheses": [],
+  "coverage_gaps": [
+    "no stack was started: two real sockets, a real visitor on an open link and the Dashboard in a browser are left to the check on a running instance",
+    "no image was built, and no dependency scanner ran, because no dependency changed",
+    "the audit host's own failures (packages missing from its environment, pin-parity tests, one macOS sed difference) are the same on a copy of the base; the pull request's CI regression diff is the authority for them"
+  ],
+  "supply_chain_summary": {
+    "scanner": "none (no dependency, lockfile or image base change in the diff)"
+  },
+  "checks": {
+    "mutations": "29 hand changes in the backend and 15 in the frontend, each turning at least one test red; every file restored from a copy and compared byte for byte. The frontend spec is also red on the base store (12 of 17).",
+    "tests": "106 backend tests through the real ActivityService, EventBus.publish, fan-out and replay over an in-memory stream, with slots from the two doors' own identity resolvers on a seeded database; 19 frontend tests",
+    "pinned_guards": "369 files in one process: 16,252 passed, 89 failed, 78 setup errors. The 89 failing ids are the same on an untouched copy of the base, none is on the branch only; the 78 setup errors are tests that start the whole app in a subprocess, which stops at an import this host's environment lacks (opentelemetry.exporter).",
+    "after_this_run": "one frontend change added: the live handler draws a timeline bar only for what the timeline read keeps; a display filter over fields the event already carries, no new data and no new request; 11 more hand changes, all red, and 16 more store tests",
+    "after_this_run_2": "the review of the pull request found one more sender of finding 1's id: the event that records a stop (execution_cancelled) carries the stopped run's id under the stopper's trigger; fixed on the branch: an execution id goes only on chat_start, agent_collaboration and self_task events, every other type sends none, and a census of every track_activity call fails on a new producer; proved through the stop's own producer, 11 hand changes, all red; an event that names no trigger sends no id either, 6 hand changes, all red; finding 2 describes the base this run used, dev has since narrowed an agent's key over HTTP by whose key it is"
+  },
+  "filter_stats": {
+    "candidates": 5,
+    "reported": 3,
+    "dropped": 2,
+    "dropped_note": "two hardening items below the confidence gate (a non-object stream entry, a control entry cut before the scope check): no path from a producer; both fixed on the branch anyway"
+  },
+  "totals": {
+    "critical": 0,
+    "high": 0,
+    "medium": 1,
+    "low": 2,
+    "open": 1,
+    "fixed_on_branch": 2
+  },
+  "verifier": "two independent fresh-context reads (one structural, one security) of the diff and the invariants, not the producer's conclusions; finding 1 confirmed in the code of the public routes before the fix",
+  "trend": "Diff run: no trend."
+}

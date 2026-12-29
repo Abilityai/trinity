@@ -311,9 +311,10 @@ async def update_opencode_default_base_url(
     """Set the platform default Ollama base URL for OpenCode agents.
 
     Admin-only. Injected as `OPENCODE_DEFAULT_PROVIDER_BASE_URL`; the agent
-    side uses it for `ollama/…` turns when the agent declares no
-    `OPENCODE_PROVIDER_OLLAMA_BASE_URL` / `OPENCODE_OLLAMA_BASE_URL` of its
-    own, and before the derived container gateway. An empty value clears it.
+    side uses it for `ollama/…` turns when its container environment carries
+    no `OPENCODE_PROVIDER_OLLAMA_BASE_URL` / `OPENCODE_OLLAMA_BASE_URL` (those
+    names are not taken from the agent's `.env`, trinity-enterprise#1385), and
+    before the derived container gateway. An empty value clears it.
     """
     assert_admin(current_user)
     value = (base_url or '').strip()
@@ -346,7 +347,9 @@ async def connect_model_source(
     only if it answered and has the model; otherwise 400 `model_source_refused`
     names the field and the reason, and nothing is stored. On an instance with
     no Claude credential, new agents then default to OpenCode, which is what
-    runs on either source.
+    runs on either source. Agents that already run on OpenCode take the saved
+    model as their default and get the key or address when they are stopped
+    and started: `opencode_agents` is how many (null when Docker could not say).
     """
     assert_admin(current_user)
     try:

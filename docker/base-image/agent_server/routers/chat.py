@@ -460,7 +460,7 @@ def _model_surface(runtime: str) -> dict:
         }
     return {
         "available_models": _CLAUDE_ALIASES,
-        "note": "Claude model aliases (Anthropic API): each resolves to the current generation of its family — today sonnet (Sonnet 5.5), opus (Opus 5.5), haiku (Haiku 5.5), fable (Fable 5.2). Add [1m] suffix for the 1M extended-context beta (e.g. sonnet[1m]).",
+        "note": "Claude model aliases (Anthropic API): each resolves to the current generation of its family — today sonnet (Sonnet 5.6), opus (Opus 5.6), haiku (Haiku 5.5), fable (Fable 5.2). Add [1m] suffix for the 1M extended-context beta (e.g. sonnet[1m]).",
         "validate": lambda m: None if (
             m in ["sonnet", "opus", "haiku", "fable",
                   "sonnet[1m]", "opus[1m]", "haiku[1m]", "fable[1m]"]

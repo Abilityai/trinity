@@ -65,8 +65,12 @@ _FIXTURES = _HERE / "fixtures" / "ent787"
 # from the 2.1.281 binary (hook spawn `_F`, prefix gate `Yt?n9(Yt,Pt):Pt`,
 # Bash-tool `if(gt)`); on 2.1.322 (#4528) each was re-checked by running it in
 # the image against a stub API, with 2.1.281 beside it, not by re-reading the
-# binary, so the symbol names above are still 2.1.281's.
-_CLI_VERIFIED = "2.1.322"
+# binary, so the symbol names above are still 2.1.281's. Re-checked the same
+# way on 2.1.355 (#5403), with 2.1.322 beside it: every item reads the same,
+# including the Monitor tool's command reaching the Bash hooks. New on 2.1.355:
+# when a managed hook fails open (exit 1, crash, timeout, spawn failure),
+# `claude -p` prints a warning on stderr that the session continued without it.
+_CLI_VERIFIED = "2.1.355"
 
 ROOT_READ_ONLY_CONFIG = "/opt/trinity/read-only-config.json"
 LEGACY_READ_ONLY_CONFIG = "/home/developer/.trinity/read-only-config.json"

@@ -95,12 +95,16 @@ def _db(monkeypatch):
 
 
 @pytest.mark.parametrize("run", [None, "", "manual", "e-owner", "e-sched"])
-def test_an_owner_turn_or_no_turn_keeps_the_full_view(run):
+def test_an_owner_turn_or_no_turn_keeps_the_full_view(monkeypatch, run):
     principal = _key(run)
     assert dep.acting_turn_user_id(principal) is None
     assert dep.agent_viewer_tier(principal, AGENT) == dep.VIEWER_KEY
     assert dep.viewer_row_scope(principal, AGENT) is None
-    assert helpers.viewer_own_rows(principal) == (None, None)
+    # trinity-enterprise#1844: the fleet lists read `(None, None)` here, every row
+    # of every agent in the key's reach. Now the key's owner's rows, in full on
+    # its own agent (and on the agents its owner is the recorded owner of).
+    monkeypatch.setitem(helpers.viewer_own_rows.__globals__, "get_accessible_agents", lambda u: [])
+    assert helpers.viewer_own_rows(principal) == (OWNER_ID, [AGENT])
 
 
 def test_a_shared_persons_turn_sees_that_persons_rows_only():

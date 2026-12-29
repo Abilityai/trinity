@@ -129,7 +129,10 @@ def test_reachable_set_is_what_the_two_queueing_producers_can_actually_emit():
     # same way.
     # trinity-enterprise#1102: `caller_wake` — the delegation-ending wake —
     # is dispatched by `caller_wake_service` through the same adapter.
-    adapter_served = {"a2a", "operator_response", "operator_ending", "caller_wake"}
+    # abilityai/trinity-enterprise#1766: a skill run on the shared runner is
+    # dispatched through the same adapter, its caller waiting for the result.
+    adapter_served = {"a2a", "operator_response", "operator_ending", "caller_wake",
+                      "skill_run"}
     # #4105: `skill_gate_service` wakes the requester through `execute_task`
     # and ignores the result, so nothing reads the dispatch's return value.
     # trinity-enterprise#1236: the project steward wake is the same shape — the

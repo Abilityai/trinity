@@ -1,7 +1,7 @@
 /**
  * ent#1101 — external MCP access is off by default on a fresh install.
  *
- * Two leaves, no fastmcp dependency:
+ * Three leaves, no fastmcp dependency:
  *
  *  - `classifyPeer`: a socket peer is ON-BOX when it is loopback or inside the
  *    agent network (`trinity-agent-network`, 172.28.0.0/16) but NOT that
@@ -10,6 +10,10 @@
  *    ingress /24 (nginx, cloudflared), every other bridge gateway, 172.29/16,
  *    public addresses, IPv6 ULAs (IPv6-enabled daemons are unsupported for
  *    the gate and read as off-box), and a socket that is already gone.
+ *
+ *  - `edgeHeader`: the address alone trusts how a tunnel route is set up, so
+ *    a request that carries one of Cloudflare's request headers is OFF-BOX
+ *    even from an on-box address. Presence only, and it can only restrict.
  *
  *  - `ExternalAccessGate`: the backend is the SOLE resolver of the switch
  *    (Settings row → `MCP_EXTERNAL_ACCESS` env opt-in → default off); this
@@ -48,6 +52,24 @@ export function classifyPeer(remoteAddress: string | undefined): PeerClass {
   if ((n >>> 24) === 127) return "on-box";
   if (addr === AGENT_NETWORK_GATEWAY) return "off-box";
   return ((n & SUBNET_MASK) >>> 0) === ipv4ToInt(SUBNET_BASE) ? "on-box" : "off-box";
+}
+
+/**
+ * Request headers Cloudflare adds on the way to an origin, lower case as node
+ * reports them. Any one marks a request that came through Cloudflare. One
+ * alone can be absent (a Cloudflare setting removes the visitor address), so
+ * the set is three.
+ */
+export const EDGE_HEADERS = ["cf-connecting-ip", "cf-ray", "cdn-loop"] as const;
+
+/**
+ * The name of the first Cloudflare header a request carries, by presence
+ * alone. No value is read: a caller can send any of them, so the answer may
+ * only restrict (session-front.ts turns an on-box peer into an off-box one
+ * with it, never the reverse).
+ */
+export function edgeHeader(headers: Record<string, unknown>): string | undefined {
+  return EDGE_HEADERS.find((name) => headers[name] !== undefined);
 }
 
 export type Verdict =

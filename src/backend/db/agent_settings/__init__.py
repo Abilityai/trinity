@@ -13,6 +13,7 @@ Each module provides a mixin class that AgentOperations inherits from:
 - McpExposureMixin: Per-agent MCP-exposure toggle (#846)
 - OperatorResumeMixin: Per-agent respond→resume opt-in (ent#329)
 - A2AExposureMixin: Per-agent A2A inbound-server exposure toggle (ent#157)
+- OpenCodeProviderMixin: The owner's own OpenCode model provider (trinity-enterprise#1385)
 """
 
 from .sharing import SharingMixin
@@ -31,6 +32,7 @@ from .memory import MemoryOptOutMixin
 from .a2a_exposure import A2AExposureMixin
 from .tts import TtsMixin
 from .ephemeral import EphemeralMixin
+from .opencode_provider import OpenCodeProviderMixin
 
 __all__ = [
     'SharingMixin',
@@ -48,4 +50,5 @@ __all__ = [
     'A2AExposureMixin',
     'TtsMixin',
     'EphemeralMixin',
+    'OpenCodeProviderMixin',
 ]

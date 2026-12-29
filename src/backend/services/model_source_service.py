@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from database import db
-from services import platform_keys_service, runtime_catalog
+from services import docker_service, platform_keys_service, runtime_catalog
 from services.settings_service import (
     OPENCODE_BASE_URL_SETTING,
     PLATFORM_DEFAULT_MODEL_OPENCODE_KEY,
@@ -102,8 +102,10 @@ async def _check_openrouter(key: str, model: str) -> None:
 
 # --- a local or other OpenAI-compatible endpoint ------------------------------
 
-def _endpoint_root(raw: str) -> str:
-    """The address as it is saved: scheme, host and path, nothing else."""
+def endpoint_root(raw: str) -> str:
+    """The address as it is saved: scheme, host and path, nothing else. Also the
+    check for an OpenCode agent owner's own provider address
+    (`agent_opencode_provider_service`, trinity-enterprise#1385)."""
     value = (raw or "").strip().rstrip("/")
     example = "for example http://192.168.1.20:11434"
     try:
@@ -166,7 +168,7 @@ async def _check_local(root: str, model: str) -> None:
     if status in (401, 403):
         raise ModelSourceRefused(
             "base_url", "That endpoint asks for a key, and setup can only use one that doesn't. Use an OpenRouter key instead, "
-                        "or finish setup another way and add the endpoint to an agent's own credentials.")
+                        "or finish setup another way.")
     if status != 200:
         raise ModelSourceRefused(
             "base_url", "Something answered at that address, but not an OpenAI-compatible model server. "
@@ -197,7 +199,27 @@ def _save(model: str, *, api_key: Optional[str] = None, base_url: Optional[str] 
         "default_runtime": runtime_catalog.get_default_runtime(),
         "default_runtime_changed": changed,
         "model_source": runtime_catalog.model_source(),
+        "opencode_agents": _existing_opencode_agents(),
     }
+
+
+def _existing_opencode_agents() -> Optional[int]:
+    """How many agents already run on OpenCode, or None when Docker cannot say.
+
+    The default model saved above is read on every turn that names no model
+    of its own, so these agents move to it. The key or address reaches a
+    container only when it is created or recreated, and a stop and start
+    recreates one whose values differ (`check_opencode_provider_env_matches`).
+    Until then they ask for the new model with the old settings. The answer
+    carries the count so the person who saved is told. Stopped agents count.
+    """
+    try:
+        runtimes = docker_service.agent_container_runtimes()
+    except Exception:  # noqa: BLE001 — a count for a notice; the save already happened
+        return None
+    if runtimes is None:
+        return None
+    return sum(1 for runtime in runtimes.values() if runtime == "opencode")
 
 
 async def connect_openrouter(api_key: str, model: str) -> dict:
@@ -210,7 +232,7 @@ async def connect_openrouter(api_key: str, model: str) -> dict:
 
 
 async def connect_local(base_url: str, model: str) -> dict:
-    root = _endpoint_root(base_url)
+    root = endpoint_root(base_url)
     bare = _bare_model(model, "ollama", "qwen3.6:27b")
     await _check_local(root, bare)
     return await asyncio.to_thread(_save, f"ollama/{bare}", base_url=root)

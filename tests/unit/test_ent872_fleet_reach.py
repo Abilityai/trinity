@@ -800,6 +800,9 @@ _ALLOW = {
         "reads the role of an apply member's recorded OWNER (a username from the ownership row) to "
         "predict whether that owner can open a member the run creates; selects no fleet, and the "
         "apply route is require_person (trinity#4985)",
+    ("services/turn_tier_service.py", "_is_admin"):
+        "asks whether the PERSON on a run's row is an admin, to take the role away from a turn their "
+        "agent sent; selects no fleet (trinity-enterprise#1857)",
     ("services/ws_identity_service.py", "resolve_ws_identity"):
         "a /ws ticket subject is a person (the ticket route is require_person)",
     ("services/guardrail_event_service.py", "fleet_agent_names"):
