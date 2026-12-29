@@ -7,7 +7,11 @@
  *     saved value and reports a pending restart only when the backend says so;
  *   - a named refusal lands under the field it is about and keeps the form;
  *   - Remove goes through the confirm, then clears and reports;
- *   - a failed first read says so and offers Try again, never "None".
+ *   - a failed first read says so and offers Try again, never "None";
+ *   - a built-in provider's account (trinity-enterprise#1914): picking one in
+ *     the list swaps the form for that provider's own fields, Save sends
+ *     `{id, settings}` and nothing of the other shape, and a saved account opens
+ *     on its own form.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
@@ -29,6 +33,12 @@ import { useAgentsStore } from '../../src/stores/agents'
 import { useAgentRestartStore } from '../../src/stores/agentRestart'
 
 const SAVED = { id: 'lmstudio', base_url: 'http://192.0.2.10:1234/v1' }
+const field = (name, label, required = true) => ({ name, label, required, placeholder: `my-${name}` })
+const BUILTIN = [
+  { id: 'amazon-bedrock', label: 'Amazon Bedrock', credentials: 'AWS_BEARER_TOKEN_BEDROCK', fields: [field('region', 'Region')] },
+  { id: 'google-vertex', label: 'Google Vertex AI', credentials: 'GOOGLE_APPLICATION_CREDENTIALS', fields: [field('project', 'Project'), field('location', 'Location', false)] },
+]
+const VERTEX = { id: 'google-vertex', settings: { project: 'my-project', location: 'europe-west1' } }
 let wrapper
 let store
 let restart
@@ -157,5 +167,105 @@ describe('OwnProviderRow', () => {
     expect(store.clearOpenCodeProvider).toHaveBeenCalledWith('alpha')
     expect(q('own-provider-none').text()).toBe('None')
     expect(restart.report).toHaveBeenCalledWith('alpha', 'own-provider', 'Model provider', true)
+  })
+
+  describe('a built-in provider', () => {
+    const openForm = async (provider = null) => {
+      await open(async () => ({ provider, builtin_providers: BUILTIN }))
+      await flushPromises()
+      await q('own-provider-edit').trigger('click')
+    }
+
+    it('starts on the endpoint form and lists the built-in providers after it', async () => {
+      await openForm()
+      const options = q('own-provider-kind').findAll('option').map((o) => o.text())
+      expect(options).toEqual(['OpenAI-compatible endpoint', 'Amazon Bedrock', 'Google Vertex AI'])
+      expect(q('own-provider-id').exists()).toBe(true)
+    })
+
+    it('swaps in the picked provider\'s fields and says where its key goes', async () => {
+      await openForm()
+      await q('own-provider-kind').setValue('google-vertex')
+      expect(q('own-provider-id').exists()).toBe(false)
+      expect(q('own-provider-url').exists()).toBe(false)
+      expect(q('own-provider-field-project').exists()).toBe(true)
+      expect(wrapper.text()).toContain('Location (optional)')
+      expect(wrapper.text()).toContain('GOOGLE_APPLICATION_CREDENTIALS')
+      expect(wrapper.text()).toContain('google-vertex/')
+      expect(wrapper.text()).not.toContain('OPENCODE_PROVIDER_')
+      await q('own-provider-kind').setValue('')
+      expect(q('own-provider-id').exists()).toBe(true)
+    })
+
+    it('saves only the filled fields, trimmed, and no address', async () => {
+      await openForm()
+      await q('own-provider-id').setValue('lmstudio')
+      await q('own-provider-url').setValue('http://192.0.2.10:1234/v1')
+      await q('own-provider-kind').setValue('google-vertex')
+      expect(q('own-provider-save').attributes('disabled')).toBeDefined()
+      await q('own-provider-field-location').setValue('  ')
+      expect(q('own-provider-save').attributes('disabled')).toBeDefined()
+      await q('own-provider-field-project').setValue(' my-project ')
+      expect(q('own-provider-save').attributes('disabled')).toBeUndefined()
+      store.setOpenCodeProvider.mockResolvedValue({ provider: VERTEX, builtin_providers: BUILTIN, restart_required: true })
+      await q('own-provider-form').trigger('submit')
+      await flushPromises()
+      expect(store.setOpenCodeProvider).toHaveBeenCalledWith('alpha', { id: 'google-vertex', settings: { project: 'my-project' } })
+      expect(q('own-provider-value').text()).toBe('google-vertex → my-project, europe-west1')
+      expect(restart.report).toHaveBeenCalledWith('alpha', 'own-provider', 'Model provider', true)
+    })
+
+    it('a value typed for one provider is not carried to another', async () => {
+      const both = [BUILTIN[1], { ...BUILTIN[1], id: 'google-vertex-anthropic', label: 'Vertex (Anthropic)' }]
+      await open(async () => ({ provider: null, builtin_providers: both }))
+      await flushPromises()
+      await q('own-provider-edit').trigger('click')
+      await q('own-provider-kind').setValue('google-vertex')
+      await q('own-provider-field-project').setValue('my-project')
+      await q('own-provider-kind').setValue('google-vertex-anthropic')
+      expect(q('own-provider-field-project').element.value).toBe('')
+    })
+
+    it('a saved account opens on its own form with its values', async () => {
+      await openForm(VERTEX)
+      expect(q('own-provider-kind').element.value).toBe('google-vertex')
+      expect(q('own-provider-field-project').element.value).toBe('my-project')
+      expect(q('own-provider-field-location').element.value).toBe('europe-west1')
+      // going to the endpoint form does not offer the built-in id as a name
+      await q('own-provider-kind').setValue('')
+      expect(q('own-provider-id').element.value).toBe('')
+    })
+
+    it('a refusal lands under the field it is about', async () => {
+      await openForm()
+      await q('own-provider-kind').setValue('google-vertex')
+      await q('own-provider-field-project').setValue('a/b')
+      store.setOpenCodeProvider.mockRejectedValue(refusal('project', 'Write the project on its own.'))
+      await q('own-provider-form').trigger('submit')
+      await flushPromises()
+      expect(describedBy('own-provider-field-project')).toContain('Write the project on its own.')
+      expect(q('own-provider-form').exists()).toBe(true)
+      await q('own-provider-kind').setValue('amazon-bedrock')
+      expect(wrapper.text()).not.toContain('Write the project on its own.')
+    })
+
+    it('a refusal about the provider itself shows under the list', async () => {
+      await openForm()
+      await q('own-provider-kind').setValue('amazon-bedrock')
+      await q('own-provider-field-region').setValue('eu-central-1')
+      store.setOpenCodeProvider.mockRejectedValue(refusal('id', 'Pick one of these providers.'))
+      await q('own-provider-form').trigger('submit')
+      await flushPromises()
+      expect(describedBy('own-provider-kind')).toContain('Pick one of these providers.')
+    })
+
+    it('Remove says what happens to an account, not that turns are refused for an address', async () => {
+      await open(async () => ({ provider: VERTEX, builtin_providers: BUILTIN }))
+      await flushPromises()
+      await q('own-provider-remove').trigger('click')
+      await flushPromises()
+      expect(document.body.textContent).toContain('no longer use these values')
+      expect(document.body.textContent).not.toContain('are refused until a provider is set again')
+    })
   })
 })
