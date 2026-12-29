@@ -34,6 +34,7 @@ from agent_server.services import opencode_runtime
 from agent_server.services.opencode_runtime import OpenCodeRuntime
 from unit.test_lilu257_opencode_runtime import (  # noqa: F401 — autouse fixture
     _an_owners_turn,
+    _guard_bridge_intact,
     _install_fake_subprocess,
     _step,
     _write_skill_tree,

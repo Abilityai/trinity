@@ -442,7 +442,7 @@ describe("#1752 a person past their chat limit", () => {
   const WORDS = "Too many messages to this agent. Try again in 42 seconds.";
   const signedIn = (): McpAuthContext => ({
     userId: "ana@example.com", keyName: "claude.ai", keyId: "signin:" + "a".repeat(32),
-    agentName: "agent-1", scope: "oauth", mcpApiKey: "trinity_sit_a_" + "a".repeat(32) + "_" + "A".repeat(43),
+    scope: "oauth", mcpApiKey: "trinity_sit_a_" + "a".repeat(32) + "_" + "A".repeat(43),
   } as McpAuthContext);
 
   /** The real client against a backend that answers every chat with `answer`. */
@@ -460,7 +460,7 @@ describe("#1752 a person past their chat limit", () => {
     }) as typeof fetch;
     try {
       const tools = createConnectorTools(new RealClient("http://backend.test"), true);
-      const args = tool === "ask" ? { message: "hi" } : { name: "report" };
+      const args = { agent: "agent-1", ...(tool === "ask" ? { message: "hi" } : { name: "report" }) };
       const first = JSON.parse(await (tools[tool] as any).execute(args, { session: signedIn() }));
       const second = JSON.parse(await (tools[tool] as any).execute(args, { session: signedIn() }));
       return { first, second, keys };
@@ -498,11 +498,13 @@ describe("#1752 a person past their chat limit", () => {
     });
   });
 
-  it("a 429 that does not carry the name keeps the cautious answer (#3244)", async () => {
+  it("a 429 that does not carry the name keeps the cautious answer (#3244), without naming operator tools", async () => {
     const { first } = await refusedWith(() => new Response(JSON.stringify({ detail: WORDS }), {
       status: 429, headers: { "content-type": "application/json", "retry-after": "42" },
     }));
-    assert.equal(first.status, "rate_limited");
-    assert.match(first.message, /may have started/);
+    assert.deepEqual(first, {
+      error: "run_failed", agent: "agent-1",
+      message: "The run did not finish. It may have done part of the work, so check before you ask again.",
+    });
   });
 });

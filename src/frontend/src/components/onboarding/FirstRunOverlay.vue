@@ -289,8 +289,10 @@ const nextLabel = ref('')
 const closeConsequence = computed(() => {
   const claude = steps.value.find((s) => s.key === 'claude')
   const idle = claude && states.value.claude !== 'done'
-    ? 'Your agents stay idle until you connect a model in Settings → Integrations. '
+    ? 'Your agents stay idle until you connect a model. '
     : ''
+  // One door for every source: an OpenRouter key or a local address saved in
+  // Settings → Integrations does not also make OpenCode the default runtime.
   return `${idle}Anything you have not done stays where each step said — and Settings → General → Re-run setup brings this back.`
 })
 

@@ -19,7 +19,11 @@ role is the seat this agent serves FOR THIS VIEWER
 viewer's own seat on it, else its primary's — the same answer the agent is
 given in its prompt. `x-role.role` / `x-role.seat` are no longer read; a
 template that still says `x-role: sales-lead` while the Access tab says Head
-of Sales showed two truths on one screen. `seat_source` says where the seat
+of Sales showed two truths on one screen. A role named there is SAID, not
+ignored without a word: `template_role_unread` is true when the template
+declares one, as a mapping (`x-role: {role: <id>}`) or plain (`x-role: <id>`),
+and the card tells a signed-in platform reader the seat on record is what counts. The declared
+text itself never reaches the card. `seat_source` says where the seat
 came from (holds | person | primary | none). No seat → `role.error = no_seat`,
 and supporting objectives still show. The viewer's relationship is the
 provider's `kinds_for` (ent#638's optional method).
@@ -34,7 +38,7 @@ operator's remediation sentences, objective file paths and `owner: role:<id>`
 stay on the operator door (the #78 auth-path invariant), and a finding crosses
 as its code.
 
-Every read is fail-soft and NAMED: no seat, no canon and no `x-role` → no card; an unreadable or
+Every read is fail-soft and NAMED: no seat, no canon and no `x-role` (neither form) → no card; an unreadable or
 unparseable role file → `role.error`, never an empty role; a stopped agent →
 `unavailable: agent_stopped`; objectives that could not be read →
 `objectives_error`, never an empty list dressed as "this agent has none".
@@ -102,6 +106,19 @@ def _text(v: Any, cap: int = MAX_TEXT) -> Optional[str]:
 def _safe_id(v: Any) -> Optional[str]:
     s = _text(v, 64)
     return s if s and _ID_RE.match(s) else None
+
+
+def template_declares_role(raw_xrole: Any) -> bool:
+    """Does `template.yaml` name a role under `x-role`, in either form?
+
+    The mapping form is `x-role: {role: <id>}`; the plain form is
+    `x-role: <id>`. Neither is read as the role (the seat on record is), so the
+    card says so. A mapping with no `role` (only `status`, say) declares none,
+    and a non-text scalar (`x-role: true`) is not a role.
+    """
+    if isinstance(raw_xrole, dict):
+        return _text(raw_xrole.get("role")) is not None
+    return isinstance(raw_xrole, str) and _text(raw_xrole) is not None
 
 
 def parse_iso(ts: Any) -> Optional[datetime]:
@@ -414,11 +431,15 @@ async def build_role_card(agent_name: str, email: str, *, is_platform: bool,
 
     client = get_agent_client(agent_name)
     template, terr = await _read_yaml(client, "template.yaml")
-    xrole = template.get("x-role") if isinstance(template, dict) else None
-    xrole = xrole if isinstance(xrole, dict) else {}
+    raw_xrole = template.get("x-role") if isinstance(template, dict) else None
+    xrole = raw_xrole if isinstance(raw_xrole, dict) else {}
+    # A role named under `x-role` is not read; the card says so (both forms).
+    # Platform viewers only: an external client can do nothing about the
+    # template, so it gets no line, and no card for the plain form alone.
+    template_role = is_platform and template_declares_role(raw_xrole)
     has_canon = isinstance(template, dict) and isinstance(template.get("x-canon"), dict)
     served = _served_seat(agent_name, email)
-    if not (served["role_id"] or has_canon or xrole):
+    if not (served["role_id"] or has_canon or xrole or template_role):
         # No seat, no canon, no role declared → no card (AC 5). An unreadable
         # template with no seat on record is the same answer: nothing to show.
         return {"agent_name": agent_name, "role": None}
@@ -436,6 +457,7 @@ async def build_role_card(agent_name: str, email: str, *, is_platform: bool,
             "error": None,
         },
         "seat_source": served["source"],
+        "template_role_unread": template_role,
         "objectives": [],
         "objectives_error": None,
         "objectives_partial": False,
@@ -452,7 +474,8 @@ async def build_role_card(agent_name: str, email: str, *, is_platform: bool,
         card["role"]["error"] = "canon_path_invalid"
         return card
     if not role_id:
-        # No seat on record (or one that is not a valid id): say so on the role,
+        # No seat on record (or one whose id is not a valid role id — the id
+        # comes from the record, never from the template): say so on the role,
         # and still read the objectives — supporting work shows without a seat
         # (ent#812), and the join names the same `no_seat`.
         card["role"]["error"] = "role_id_invalid" if served["role_id"] else "no_seat"

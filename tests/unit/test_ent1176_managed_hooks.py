@@ -241,6 +241,7 @@ def test_a_call_with_no_execution_id_is_no_platform_turn(home, monkeypatch):
 
 @pytest.mark.parametrize("tier, shell, kind", [
     ("owner", True, None),
+    ("owner", True, "seat"),             # a seated person's turn (trinity-enterprise#1621)
     ("share", True, "visitor"),          # visitor_shell on: the turn already holds the shell
 ])
 def test_turns_that_hold_the_shell_run(home, monkeypatch, tier, shell, kind):

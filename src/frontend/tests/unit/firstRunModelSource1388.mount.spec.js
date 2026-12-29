@@ -88,7 +88,18 @@ describe('the model step', () => {
     const line = wrapper.find(at('first-run-claude-connected')).text()
     expect(line).toContain('New agents run on OpenCode with openrouter/anthropic/claude-sonnet-5')
     expect(line).toContain('stay idle unless you also connect Claude')
+    expect(line).not.toContain('already on OpenCode')
     expect(wrapper.html()).not.toContain(KEY)
+  })
+
+  it('tells the admin about the agents already on OpenCode after a save', async () => {
+    await openTab('OpenRouter')
+    api.put.mockResolvedValueOnce({ data: { ...SAVED, opencode_agents: 2 } })
+    await type('first-run-source-key', KEY)
+    await submit('openrouter')
+
+    const line = wrapper.find(at('first-run-claude-connected')).text()
+    expect(line).toContain('default for the 2 agents already on OpenCode. Restart them so the new key or address reaches them.')
   })
 
   it('connects a local model by address, and sends no key', async () => {
@@ -198,7 +209,11 @@ describe('"Finish later" warns about idle agents only with no source', () => {
   }
 
   it('warns when nothing is connected', async () => {
-    expect(await consequence(null)).toContain('Your agents stay idle until you connect a model')
+    const message = await consequence(null)
+    expect(message).toContain('Your agents stay idle until you connect a model')
+    // An OpenRouter key or a local address saved there does not finish setup.
+    expect(message).not.toContain('Settings → Integrations')
+    expect(message).toContain('Settings → General → Re-run setup')
   })
   it('does not when OpenRouter is', async () => {
     const message = await consequence('openrouter')

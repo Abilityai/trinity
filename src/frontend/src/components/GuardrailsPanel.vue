@@ -82,14 +82,14 @@
             @update:model-value="setVisitorShell"
           />
           <p :class="HELP_CLASS">
-            On: conversations from channels and public links can use the shell, and a Gemini or
-            Codex agent answers them. The shell reaches everything the agent can, so leave this
+            On: conversations from channels, public links and connector keys can use the shell,
+            and a Gemini or Codex agent answers them. The shell reaches everything the agent can, so leave this
             off unless you trust those visitors with the agent. Off (the default for new
             agents): they get answers without running commands. A visitor's conversation cannot
             set up schedules, loops, reminders, events or event subscriptions, but with the shell
             a visitor can leave work behind that sets them up after the conversation ends. People
             you share the agent with never run commands{{ seatsAvailable ? ', except people seated on it (below)' : '' }}.
-            Applies to the next message.
+            Applies to the next message. <span v-if="visitorRefusedOnRuntime" data-testid="guardrails-visitor-opencode-note">{{ OPENCODE_VISITOR_NOTE }}</span>
           </p>
         </div>
 
@@ -107,14 +107,22 @@
           />
           <p :class="HELP_CLASS">
             On: people seated on this agent as primary, approver or collaborator can have it run
-            commands, its own playbooks and the tools you added, also on a Gemini or Codex agent
-            and when another agent calls it during their turn. A viewer seat gives none of this.
+            commands, its own playbooks and the tools you added, also on a Gemini, Codex or OpenCode
+            agent and when another agent calls it during their turn. A viewer seat gives none of this.
             During their turn the agent still cannot use Trinity to change its settings,
-            credentials, instructions or sharing, or to set up schedules, loops and reminders. The
+            credentials, instructions or sharing, or to set up loops and reminders. It can set up a
+            schedule for them on this agent; the schedule is theirs and ends with the seat. The
             shell reaches everything the agent can: its own files, which it can also edit (its
             instructions and .env included), and the agent's own key, so on means you trust these
-            people with what the agent can reach. Off: they get answers without running commands,
-            like anyone else you share the agent with. Applies to the next message.
+            people with what the agent can reach. Off: they get what anyone else you
+            share the agent with gets: answers, with no commands but those you allow for everyone.
+            A Gemini, Codex or OpenCode agent refuses their messages. Applies to the next message.
+          </p>
+          <!-- trinity-enterprise#1621: the one way the reach goes past the
+               agent itself; its own paragraph, no warning colour. -->
+          <p :class="HELP_CLASS">
+            A Trinity user key in an agent's environment gives every seated person with reach that
+            key's role on the whole instance; keep only the agent's own key there.
           </p>
         </div>
       </form>
@@ -142,6 +150,12 @@ const props = defineProps({
   embedded: {
     type: Boolean,
     default: false
+  },
+  // abilityai/trinity-enterprise#1818: the agent's runtime, for the visitor
+  // switch's OpenCode sentence. Empty when the caller does not know it.
+  runtime: {
+    type: String,
+    default: ''
   }
 })
 
@@ -170,6 +184,16 @@ const stored = ref({})
 // and the backend reads a missing value as off too).
 const visitorShell = ref(false)
 const savingVisitor = ref(false)
+// abilityai/trinity-enterprise#1818: OpenCode refuses every visitor's turn
+// before it starts, whatever the switch says (`turn_scope.require_owner_tier`,
+// reason `visitor_cannot_run_on_runtime`): its guard bridge does not run the
+// turn guard that holds file tools to a visitor's paths. The switch still
+// saves; its description says it has no effect there.
+const OPENCODE_VISITOR_NOTE = "This agent runs on OpenCode, which cannot hold a visitor's " +
+  "conversation to what a visitor may use, so it refuses every channel and public-link " +
+  "visitor's message whatever this switch says. Switch the agent to Claude Code to take " +
+  'these conversations.'
+const visitorRefusedOnRuntime = computed(() => String(props.runtime || '').toLowerCase() === 'opencode')
 // trinity-enterprise#1318: people are seated on agents by an optional module.
 // Absent means on; the stored key is `primary_reach`.
 const seatsAvailable = computed(() => enterprise.isEntitled('assignments'))

@@ -1,5 +1,5 @@
 """The owner stands in for an unassigned primary — one shared rule for the
-addressing surfaces, and never for the skill gate
+addressing surfaces, and never for a requester's own gated skill
 (abilityai/trinity-enterprise#1134, ruling 1 of 2026-11-07).
 
 `role_addressing.resolve` keeps the ent#606 rule: a provider that answers
@@ -106,12 +106,17 @@ def test_resolve_still_says_nobody_fills_primary(ra):
     assert not getattr(r, "stood_in", False)
 
 
-def test_a_gated_skill_approved_by_primary_still_refuses(ra):
-    from services import skill_gate_service
+def test_a_gated_skill_asks_the_owner_but_never_about_their_own_request(ra, monkeypatch):
+    """abilityai/trinity-enterprise#1630: the owner stands in at a gate too, and
+    never approves what they asked for themselves."""
+    from services import skill_gate_service as sgs
 
-    _provide({"primary": []})
-    with pytest.raises(skill_gate_service.SkillGateRefused) as exc:
-        skill_gate_service._approvers(AGENT, "primary")
+    monkeypatch.setattr(sgs, "_can_open", lambda agent, email: True)
+    _provide({"primary": [], "approver": []})
+    assert sgs._approvers(AGENT, "primary") == [OWNER]
+    mine = sgs.Requester(kind="person", key="person:o", email=OWNER, is_person=True)
+    with pytest.raises(sgs.SkillGateRefused) as exc:
+        sgs._approvers(AGENT, "primary", mine)
     assert exc.value.code == "role_unassigned"
 
 

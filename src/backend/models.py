@@ -14,6 +14,7 @@ from enum import Enum
 
 from utils.helpers import parse_iso_timestamp, to_utc_iso
 from utils.addressee import normalize_addressee_email
+from utils.role_id import parse_role_id
 from db_models import WebFileUpload  # noqa: F401 — re-exported for router imports
 from db_models import SubscriptionCredential
 from db_models import AgentShare
@@ -48,16 +49,26 @@ _PAT_SAFE_RE = re.compile(r"^[\x21-\x7E]+$")
 def _validate_pat_secret(v: SecretStr) -> SecretStr:
     """Strip surrounding whitespace and reject a header-unsafe GitHub token."""
     raw = v.get_secret_value().strip()
+    if (refusal := github_pat_charset_error(raw)):
+        raise ValueError(refusal)
+    return SecretStr(raw)
+
+
+def github_pat_charset_error(value: str) -> Optional[str]:
+    """The refusal message for ``value`` as a GitHub token, or None when it
+    passes: for a route that answers a refusal in its own shape (ent#1149).
+    Each message is fixed text, chosen here rather than read off an exception,
+    and never echoes the value — that is the leak this guard exists to prevent."""
+    raw = value.strip()
     if not raw:
-        raise ValueError("github_pat must not be empty")
+        return "github_pat must not be empty"
     if not _PAT_SAFE_RE.match(raw):
-        # Never echo the value — that is the leak this guard exists to prevent.
-        raise ValueError(
+        return (
             "github_pat contains characters that are not valid in a GitHub "
             "token (whitespace, line breaks or control characters). Copy the "
             "token again without surrounding whitespace."
         )
-    return SecretStr(raw)
+    return None
 
 
 class ForkToOwnRequest(BaseModel):
@@ -328,6 +339,18 @@ class AgentLabelUpdate(BaseModel):
         return normalize_display_label(v)
 
 
+class AgentOpenCodeProviderUpdate(BaseModel):
+    """PUT body — the owner's own model provider for an OpenCode agent
+    (trinity-enterprise#1385): the provider id (the part before ``/`` in the
+    agent's model id) and its endpoint's address. Checked by
+    ``agent_opencode_provider_service.validate``; unknown fields are rejected.
+    No key: that stays the agent's own credential."""
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(max_length=200)
+    base_url: str = Field(max_length=2000)
+
+
 class AgentStatus(BaseModel):
     """Status of an agent container. (#2104: no `type` — the taxonomy is retired.)"""
     name: str
@@ -361,6 +384,10 @@ class AgentStatus(BaseModel):
     # label. None = unknown (created before the label, rebuilt by
     # recreate_missing_container, or the system agent) — never a default.
     kind: Optional[Literal["agent", "deployment"]] = None
+    # #5118: the container was rebuilt with nothing on record saying which
+    # runtime it had, so `runtime` is a guess. Read from its label, so it holds
+    # however the agent was started.
+    runtime_assumed: bool = False
 
     class Config:
         json_encoders = {
@@ -462,6 +489,40 @@ class SubscriptionHeadroomHistory(BaseModel):
     bucket: str          # "hour" | "day"
     buckets: List[HeadroomHistoryBucket] = []
     coverage_pct: float = 0.0
+
+
+class AgentHealthBucket(BaseModel):
+    """One UTC clock-hour of an agent's network checks (#4686).
+
+    `checks` counts checks that measured reachability and `reachable` those
+    that found the agent. `latency_samples` is how many carried a latency (a
+    failed check carries none), and `avg_latency_ms` their mean — a coarser
+    roll-up weights latency by `latency_samples`, never by `checks`.
+    """
+    bucket_start: str
+    checks: int = 0
+    reachable: int = 0
+    latency_samples: int = 0
+    avg_latency_ms: Optional[float] = None
+
+
+class AgentHealthBuckets(BaseModel):
+    """An agent's reachability and latency over `[window_start, window_end]` (#4686).
+
+    Dense and oldest first: every clock-hour the window touches, `hours + 1`
+    buckets with a partial first and last. An hour with no checks is
+    `checks: 0` and renders as "no checks recorded", never as down: monitoring
+    may have been off, and hours older than the install's health-check
+    retention are empty too.
+    """
+    agent_name: str
+    check_type: str = "network"
+    hours: int
+    bucket_seconds: int = 3600
+    window_start: str
+    window_end: str
+    checks: int = 0
+    buckets: List[AgentHealthBucket] = []
 
 
 class User(BaseModel):
@@ -1078,6 +1139,17 @@ def _validate_audience_email(v: Optional[str]) -> Optional[str]:
     return email
 
 
+def _role_address(v: Optional[str], words: tuple) -> Optional[str]:
+    """One of ``words``, or a canon role id ``role:<id>`` lower-cased
+    (trinity-enterprise#1853)."""
+    if v is None or v in words:
+        return v
+    role_id = parse_role_id(v)
+    if role_id is None:
+        raise ValueError(f"must be one of {', '.join(words)}, or role:<id>")
+    return f"role:{role_id}"
+
+
 class ReportCreate(BaseModel):
     """Request body for an agent publishing a structured report (#918).
 
@@ -1100,12 +1172,18 @@ class ReportCreate(BaseModel):
     # the agent's assignments (`services/role_addressing`), never a person the
     # agent picks. Mutually exclusive with `audience_email`, which stays accepted
     # (deprecated) for two releases. Neither = operator-only, as before.
-    to: Optional[Literal["primary", "approver", "viewer", "operator"]] = None
+    # trinity-enterprise#1853: or a canon role id, ``role:<id>``.
+    to: Optional[str] = Field(None, max_length=128)
     # The turn the agent is publishing from. Used ONLY to resolve which
     # Workspace chat the deliverable card belongs in, server-side — the session
     # is never accepted from the agent, or a report could be posted into a
     # conversation the agent was never part of.
     execution_id: Optional[str] = Field(None, max_length=128)
+
+    @field_validator("to")
+    @classmethod
+    def _check_to(cls, v: Optional[str]) -> Optional[str]:
+        return _role_address(v, ("primary", "approver", "viewer", "operator"))
 
     @field_validator("audience_email")
     @classmethod
@@ -1210,6 +1288,15 @@ class Report(ReportSummary):
     """Detail-response model — full row including the decoded ``payload``."""
     user_id: Optional[int] = None
     payload: Dict
+
+
+class ReportCreated(Report):
+    """The answer to a publish. ``delivery`` is set only for a report an agent
+    receives through its seat (trinity-enterprise#1853): ``started``,
+    ``queued``, ``waiting_for_approval`` or ``not_delivered`` with
+    ``delivery_reason``. The report is stored in every case."""
+    delivery: Optional[str] = None
+    delivery_reason: Optional[str] = None
 
 
 class FleetReportStats(BaseModel):
@@ -2661,6 +2748,16 @@ class McpExternalAccessStatus(BaseModel):
     source: str = "default"
 
 
+class ConnectorSignIn(BaseModel):
+    """Where a person this agent is shared with can sign in from an app
+    (trinity-enterprise#1753). `readable` False: it cannot be said right now.
+    `opens_browser`: a call without a key to the status's own `mcp_url` gets the
+    browser sign-in, so a setup without a key does not work there."""
+    addresses: List[str] = Field(default_factory=list)
+    readable: bool = True
+    opens_browser: bool = False
+
+
 class ConnectorStatus(BaseModel):
     """Response for GET .../connector (owner view)."""
     agent_name: str
@@ -2679,6 +2776,8 @@ class ConnectorStatus(BaseModel):
     # trinity-enterprise#1101: when off, the connection config above does not
     # answer from outside the box — the UI says so instead of offering it.
     external_access: McpExternalAccessStatus = Field(default_factory=McpExternalAccessStatus)
+    # None in a build without a sign-in module: the panel then says nothing about it.
+    sign_in: Optional[ConnectorSignIn] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
 
@@ -4459,12 +4558,14 @@ class SendMessageRequest(IntentKeyFields):
             "Must be in agent_sharing with allow_proactive=1."
         ),
     )
-    to: Optional[Literal["primary", "approver", "viewer"]] = Field(
+    to: Optional[str] = Field(
         default=None,
+        max_length=128,
         description=(
-            "The role to message (ent#606): primary | approver | viewer. The platform "
-            "resolves the person. `operator` is not a message recipient — raise an "
-            "ask of type alert instead."
+            "The role to message (ent#606): primary | approver | viewer, or a canon role "
+            "`role:<id>`. The platform resolves who receives it: the person in the role, or, "
+            "for `role:<id>` with no person, the agent that holds the seat. `operator` is not "
+            "a message recipient — raise an ask of type alert instead."
         ),
     )
     text: str = Field(
@@ -4499,6 +4600,11 @@ class SendMessageRequest(IntentKeyFields):
         ),
     )
 
+    @field_validator("to")
+    @classmethod
+    def _check_to(cls, v: Optional[str]) -> Optional[str]:
+        return _role_address(v, ("primary", "approver", "viewer"))
+
     @model_validator(mode="after")
     def _one_address(self):
         if bool(self.to) == bool(self.recipient_email):
@@ -4525,7 +4631,10 @@ class SendMessageResponse(BaseModel):
     first_execution_id: Optional[str] = None
     # trinity-enterprise#1221: set only for a Workspace delivery —
     # "workspace_inbox" = in their conversation, nothing notifies them.
+    # trinity-enterprise#1853: or, for the agent that holds a role's seat,
+    # started | queued | waiting_for_approval | not_delivered (+ the reason).
     delivery: Optional[str] = None
+    delivery_reason: Optional[str] = None
 
 
 class ProactiveShareUpdate(BaseModel):
@@ -4737,6 +4846,9 @@ class SkillGateApproverStatus(BaseModel):
     # trinity-enterprise#881: why it reaches nobody — `unfilled` (nobody fills
     # it) | `not_shared` (its people can't open the agent) — or null.
     unreachable: Optional[str] = None
+    # trinity-enterprise#1630: who approves while nobody holds the primary seat
+    # (`owner` | `approver`), or null.
+    stood_in: Optional[str] = None
 
 
 class SkillGateMapResponse(BaseModel):
@@ -4749,7 +4861,8 @@ class SkillGateMapResponse(BaseModel):
     reach and whether the caller fills it. `hook` is the in-agent gate check's
     state (`ok`, `missing`, `not_root_owned`, `writable`, `unsupported_runtime`,
     `skipped` — Claude Code is not applying the managed hooks,
-    trinity-enterprise#1176 — `predates` or `unknown`), read only on `?probe=true` by a person who may
+    trinity-enterprise#1176 — `not_loaded` — an OpenCode turn's guard did not
+    load, trinity-enterprise#1382 — `predates` or `unknown`), read only on `?probe=true` by a person who may
     manage the agent's skills; null otherwise."""
     agent_name: str
     gates: List[SkillGateEntry]
@@ -4952,6 +5065,19 @@ class ScheduleResponse(BaseModel):
     # schedule card: a dropped mail is never silent.
     email_results_error: Optional[str] = None
     email_results_error_at: Optional[str] = None
+    # abilityai/trinity-enterprise#1401: whether THIS caller may try to turn
+    # result mail on for themselves here: a person at the owner tier, with an
+    # address, on an instance that can deliver (`schedule_result_email.may_start`,
+    # the rule the email-me route refuses by). An affordance, never authorization,
+    # and not a promise: the send can still be refused, and the route checks
+    # everything again. Never an address. Defaults False, like the other
+    # `can_*` fields: a response built without it offers nothing.
+    can_email_results: bool = False
+    # #4969: emailed, on an instance that cannot deliver right now (the console
+    # provider and no available relay), so no mail goes until a provider is set
+    # up; the setting is kept. Instance-level, the same for every viewer, and
+    # never an address. False when the check could not answer: it claims nothing.
+    email_results_undeliverable: bool = False
     # ent#875: whether THIS caller may mint, rotate, revoke or read the schedule's
     # webhook (its creator, the agent owner, an admin). Computed server-side by
     # both checks the webhook routes enforce — the principal rule (a person, or an
@@ -5394,8 +5520,10 @@ class SetAdminPasswordRequest(BaseModel):
     operator-profile fields (company/name/role/use_case) stay optional and are
     only forwarded to the hosted intake endpoint when `consent_updates` is true.
     """
-    password: str = Field(..., max_length=128)
-    confirm_password: str = Field(..., max_length=128)
+    # #1930: may be left out only when the setup claim is bound to an email and
+    # sign-in by an emailed code is available; the handler enforces that.
+    password: Optional[str] = Field(None, max_length=128)
+    confirm_password: Optional[str] = Field(None, max_length=128)
     # Required admin email — sign-in identity. Shape validated in the handler so
     # a typo / blank value yields a clean 400 (a missing field yields a 422).
     # #3004: under ADMIN_PASSWORD_SOURCE=instance-id the handler accepts a blank
@@ -5590,6 +5718,13 @@ class ChangePasswordRequest(BaseModel):
     revoke_api_keys: bool = False
 
 
+class SetFirstPasswordRequest(BaseModel):
+    """`PUT /api/users/me/first-password` (#1930): a first password for an
+    account that has none. No current password exists to give, so the route
+    asks for a fresh session from an emailed code instead."""
+    new_password: str = Field(..., max_length=1024)
+
+
 class ChangePasswordResponse(BaseModel):
     """A fresh session token for the caller: every OTHER session of the account
     is signed out by the change; MCP API keys are not sessions (see below). `other_sessions_signed_out` is False when the
@@ -5605,6 +5740,8 @@ class ChangePasswordResponse(BaseModel):
     api_keys_active: int = 0
     # Sign-ins from apps ended by this change; null when they could not be ended.
     apps_disconnected: Optional[int] = 0
+    # trinity-enterprise#1753: sign-ins from apps that still work; None when unknown.
+    apps_connected: Optional[int] = 0
 
 
 class UpdateMyEmailRequest(BaseModel):
@@ -7015,3 +7152,15 @@ class AccessCandidate(BaseModel):
 class AgentInviteResult(BaseModel):
     email: str
     sent: bool = True
+
+
+class McpConnectExchangeRequest(BaseModel):
+    """ent#1912 — a coding agent trades a one-time connect code for a key.
+
+    Both fields are typed loosely on purpose: the handler validates them and
+    refuses by name, so a bad value never reaches FastAPI's 422, whose body
+    echoes the input back. Any other field (a ``scope``, an owner) is ignored:
+    what the exchange mints is fixed by the server.
+    """
+    code: Any = None
+    computer_name: Any = None

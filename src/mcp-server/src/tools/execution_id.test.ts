@@ -7,7 +7,13 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 
-import { parseExecutionIdHeader, resolveExecutionId } from "./execution_id.js";
+import {
+  classifyExecutionIdHeader,
+  noteMalformedExecutionIdHeader,
+  parseExecutionIdHeader,
+  resetMalformedWarningForTests,
+  resolveExecutionId,
+} from "./execution_id.js";
 import { createMessageTools } from "./messages.js";
 import { createFileTools } from "./files.js";
 import { createVoiceReplyTools } from "./voice.js";
@@ -110,5 +116,59 @@ describe("#2392 effect tools forward the header value over a conflicting param",
     const out = JSON.parse(await tool.execute({ text: "hi" }, session()));
     assert.equal(out.delivered, false);
     assert.equal(sent.length, 1);
+  });
+});
+
+describe("#5459 malformed X-Trinity-Execution-Id is logged once", () => {
+  const withWarnSpy = (fn: (calls: string[]) => void) => {
+    const calls: string[] = [];
+    const original = console.warn;
+    console.warn = (...args: unknown[]) => { calls.push(args.map(String).join(" ")); };
+    try { fn(calls); } finally { console.warn = original; }
+  };
+
+  it("classifies absent, ok and malformed values", () => {
+    assert.equal(classifyExecutionIdHeader(undefined), "absent");
+    assert.equal(classifyExecutionIdHeader("exec-1"), "ok");
+    assert.equal(classifyExecutionIdHeader("manual"), "ok");
+    assert.equal(classifyExecutionIdHeader(" exec-1 "), "ok");
+    for (const bad of ["${TRINITY_EXECUTION_ID:-manual}", "{env:X}", "", "   ", "a".repeat(129)]) {
+      assert.equal(classifyExecutionIdHeader(bad), "malformed", JSON.stringify(bad));
+    }
+  });
+
+  it("warns once per process, naming the agent and the shape but never the value", () => {
+    resetMalformedWarningForTests();
+    withWarnSpy((calls) => {
+      noteMalformedExecutionIdHeader("${TRINITY_EXECUTION_ID:-manual}", "atlas");
+      noteMalformedExecutionIdHeader("{env:TRINITY_EXECUTION_ID}", "beta");
+      assert.equal(calls.length, 1);
+      assert.match(calls[0], /agent=atlas/);
+      assert.match(calls[0], /shape=placeholder/);
+      assert.ok(!calls[0].includes("TRINITY_EXECUTION_ID"), calls[0]);
+    });
+  });
+
+  it("names the env-reference and empty shapes, and unknown agents", () => {
+    for (const [value, shape] of [["{env:SECRET}", "env-reference"], ["  ", "empty"], ["tok en", "other"]]) {
+      resetMalformedWarningForTests();
+      withWarnSpy((calls) => {
+        noteMalformedExecutionIdHeader(value, undefined);
+        assert.equal(calls.length, 1);
+        assert.match(calls[0], new RegExp(`shape=${shape}`));
+        assert.match(calls[0], /agent=unknown/);
+        if (value.trim()) assert.ok(!calls[0].includes(value), calls[0]);
+      });
+    }
+  });
+
+  it("never warns for an absent or valid header", () => {
+    resetMalformedWarningForTests();
+    withWarnSpy((calls) => {
+      noteMalformedExecutionIdHeader(undefined, "atlas");
+      noteMalformedExecutionIdHeader("exec-1", "atlas");
+      noteMalformedExecutionIdHeader("manual", "atlas");
+      assert.equal(calls.length, 0);
+    });
   });
 });

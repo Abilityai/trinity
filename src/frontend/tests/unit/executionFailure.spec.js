@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   failureCodeFromSummary,
+  failureTextForPerson,
   failuresTileState,
   stripFailureCode,
   triggerLabel,
@@ -226,5 +227,32 @@ describe('failuresTileState — the green ✓ needs POSITIVE evidence', () => {
 
   it('defaults to loading when called with nothing', () => {
     expect(failuresTileState().state).toBe('loading')
+  })
+})
+
+// trinity-enterprise#1865 — a managed model source's refusal is a sentence
+// written for the owner ("credits are used up until …"). Its `[code]` marker is
+// how the platform files it, not something to show: no raw code chip, no tag.
+describe('a refusal written for the owner shows as its sentence', () => {
+  const SENTENCE = "This instance's credits are used up until 00:00 UTC on 2026-12-23."
+
+  it('gets no raw code chip on the Recent failures tile', () => {
+    expect(failureCodeFromSummary(`[model_source_refused] ${SENTENCE}`)).toBeNull()
+    expect(stripFailureCode(`[model_source_refused] ${SENTENCE}`)).toBe(SENTENCE)
+  })
+
+  it('keeps the chip for every other code', () => {
+    expect(failureCodeFromSummary('[auth] token rejected')).toBe('auth')
+  })
+
+  it('reads as the sentence in the Chat tab', () => {
+    expect(failureTextForPerson(`[model_source_refused] ${SENTENCE}`)).toBe(SENTENCE)
+  })
+
+  it('leaves every other failure as it was', () => {
+    expect(failureTextForPerson('[auth] token rejected')).toBe('[auth] token rejected')
+    expect(failureTextForPerson('Timed out after 3600s')).toBe('Timed out after 3600s')
+    expect(failureTextForPerson('')).toBe('')
+    expect(failureTextForPerson(null)).toBe('')
   })
 })

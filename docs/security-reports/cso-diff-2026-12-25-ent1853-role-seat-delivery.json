@@ -1,0 +1,46 @@
+{
+  "version": "1.2.3",
+  "date": "2026-12-25",
+  "mode": "daily",
+  "scope": "diff",
+  "counts_as_full_run": false,
+  "branch": "feature/1853-seat-address-reaches-agent",
+  "base": "b9977ae94",
+  "phases_run": [
+    0,
+    1,
+    2,
+    6,
+    7,
+    9,
+    10,
+    12,
+    13,
+    14
+  ],
+  "stack_cve_quicklist": [],
+  "attack_surface": {
+    "new_endpoints": 0,
+    "new_mcp_tools": 0,
+    "changed_agent_callable_routes": 2,
+    "new_agent_context_ingress": 1
+  },
+  "findings": [],
+  "hypotheses": [],
+  "coverage_gaps": [
+    "no live agent run",
+    "phases 3, 4, 5 and 8 have no overlap with the diff",
+    "stack CVE quicklist not re-evaluated: no pin changed"
+  ],
+  "supply_chain_summary": {
+    "scanner": null,
+    "reason": "no dependency change"
+  },
+  "totals": {
+    "critical": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0
+  },
+  "trend": "first run on this branch"
+}

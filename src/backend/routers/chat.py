@@ -28,7 +28,9 @@ from dependencies import (
     resolve_source_agent,
     ops_write_route,
     acting_turn_reach,
+    own_dispatch_reach,
     row_is_acting_turns,
+    row_is_own_agents_dispatch,
     row_is_viewers,
     viewer_row_scope,
 )
@@ -59,6 +61,7 @@ from services.chat_execution_service import ERROR_CODE_HEADER
 from services.execution_envelope import TaskExecutionErrorCode
 from database import db
 from utils.helpers import utc_now_iso
+from db.chat import CONNECTOR_RECORD
 from db.write_params import ExecutionResult
 from services.platform_audit_service import platform_audit_service, AuditEventType
 
@@ -161,7 +164,7 @@ def _raise_circuit_open_503(agent_name: str, execution_id, exc: CircuitOpen) -> 
     )
 
 
-def _raise_if_stored_error(snapshot, *, connector: bool = False) -> None:
+def _raise_if_stored_error(snapshot, *, connector: bool = False, key_refused: bool = False) -> None:
     """#3993: a replay of a key whose run ended in a terminal error (a turn
     limit, #3988) answers that error again, with its code, and never runs the
     task a second time. ``connector`` (trinity-enterprise#1681): a connector key
@@ -171,7 +174,8 @@ def _raise_if_stored_error(snapshot, *, connector: bool = False) -> None:
         return
     detail = stored.get("detail")
     if connector:
-        detail = connector_service.chat_error_detail(detail, stored.get("error_code"))
+        detail = connector_service.chat_error_detail(
+            detail, stored.get("error_code"), key_refused=key_refused)
     raise HTTPException(
         status_code=stored["status_code"],
         detail=detail,
@@ -244,6 +248,7 @@ async def chat_with_agent(
     # field, any claim, slot or row.
     connector = connector_service.is_connector_principal(current_user)
     if connector:
+        connector_service.refuse_key_while_off(current_user, name)
         refused = connector_service.refused_chat_fields(request)
         if refused:
             raise HTTPException(
@@ -253,7 +258,12 @@ async def chat_with_agent(
     check_requested_project(request, current_user, name)
     container = get_agent_container(name)
     if not container:
-        raise HTTPException(status_code=404, detail="Agent not found")
+        # No container either way: a stopped agent whose container is gone, or one
+        # between remove and create.
+        raise HTTPException(status_code=404, detail="Agent not found",
+                            headers={ERROR_CODE_HEADER: (
+                                agent_run_state.STARTING_CODE if agent_run_state.is_starting(name)
+                                else agent_run_state.NOT_RUNNING_CODE)})
 
     if container.status != "running":
         # #4891: the one refusal every work-starting path answers — stopped,
@@ -261,7 +271,8 @@ async def chat_with_agent(
         _refusal = agent_run_state.run_state(name, container)
         raise HTTPException(status_code=503,
                             detail=_refusal.detail or agent_run_state.not_running_detail(name, container.status),
-                            headers=_refusal.headers or None)
+                            headers={**(_refusal.headers or {}),
+                                     ERROR_CODE_HEADER: agent_run_state.refusal_code(_refusal)})
 
     # #2796: shape-check the caller-supplied model BEFORE the admission gate —
     # `admit_chat_request` begins the idempotency claim, and a request refused
@@ -270,10 +281,13 @@ async def chat_with_agent(
     # and the dispatch payload cannot disagree about the value.
     # Abilityai/lilu#652: runtime-aware — an OpenCode agent takes `provider/model`.
     try:
+        _runtime = get_agent_runtime(name)
         request.model = model_source_provider.validate_dispatch(
-            name, request.model, get_agent_runtime(name),
+            name, request.model, _runtime,
             owner_tier=lambda: _owner_tier_person(current_user, name),
         )
+        # abilityai/trinity-enterprise#1893: the container still carries the source.
+        await model_source_provider.check_turn(name, _runtime)
     except InvalidModelError as e:
         raise HTTPException(status_code=422, detail=str(e))
 
@@ -326,7 +340,9 @@ async def chat_with_agent(
                     "execution_id": admission.execution_id,
                 },
             )
-        _raise_if_stored_error(admission.snapshot, connector=connector)
+        _raise_if_stored_error(
+            admission.snapshot, connector=connector,
+            key_refused=connector_service.key_refused_on_runtime(current_user, _runtime))
         replayed = (admission.snapshot
                     or {"execution": {"task_execution_id": admission.execution_id}})
         if connector:
@@ -410,7 +426,8 @@ async def chat_with_agent(
         detail = e.detail
         if connector:
             detail = connector_service.chat_error_detail(
-                detail, (e.headers or {}).get(ERROR_CODE_HEADER))
+                detail, (e.headers or {}).get(ERROR_CODE_HEADER),
+                key_refused=connector_service.key_refused_on_runtime(current_user, _runtime))
         raise HTTPException(status_code=e.status_code, detail=detail, headers=e.headers)
     # ent#1105: a named project that passed the check but was not recorded is
     # answered `project_attribution: "failed"`, never a silent success.
@@ -480,6 +497,16 @@ async def execute_parallel_task(
                             detail=_refusal.detail or agent_run_state.not_running_detail(name, container.status),
                             headers=_refusal.headers or None)
 
+    # An agent's key has its owner's conversations only in the owner's own turn.
+    # In any other a task still runs, and saves into nobody's chat. Asked once.
+    whose = current_user.id
+    if (request.save_to_session or request.create_new_session or request.inject_result
+            or request.chat_session_id or request.resume_session_id):
+        whose = await asyncio.to_thread(dependencies.conversation_user_id, current_user)
+    if whose != current_user.id:
+        request.save_to_session = request.create_new_session = request.inject_result = False
+        request.chat_session_id = None
+
     # EXEC-023 (#1672): validate + authorize a resume target before it becomes
     # `claude --resume <id>` (or `codex resume <id>`) in the container.
     # resume_session_id arrives from a user-editable URL query param (ExecutionDetail
@@ -524,7 +551,7 @@ async def execute_parallel_task(
         # session is the caller's. One run of theirs is not enough: the plain
         # chat route gave every caller a run under one shared conversation.
         if not _sees_every_user(current_user) and not db.resume_session_belongs_to_user(
-            name, rid, current_user.id
+            name, rid, whose
         ):
             raise HTTPException(status_code=404, detail="Session not found.")
 
@@ -534,10 +561,13 @@ async def execute_parallel_task(
     # the timeout below.
     # Abilityai/lilu#652: runtime-aware — an OpenCode agent takes `provider/model`.
     try:
+        _runtime = get_agent_runtime(name)
         request.model = model_source_provider.validate_dispatch(
-            name, request.model, get_agent_runtime(name),
+            name, request.model, _runtime,
             owner_tier=lambda: _owner_tier_person(current_user, name),
         )
+        # abilityai/trinity-enterprise#1893: the container still carries the source.
+        await model_source_provider.check_turn(name, _runtime)
     except InvalidModelError as e:
         raise HTTPException(status_code=422, detail=str(e))
 
@@ -627,7 +657,8 @@ async def get_agent_chat_history(
         raise HTTPException(status_code=404, detail="Agent not found")
 
     if is_pull_pilot_agent(name):
-        sessions = db.get_agent_chat_sessions(name, user_id=current_user.id, status="active")
+        whose = await asyncio.to_thread(dependencies.conversation_user_id, current_user)
+        sessions = db.get_agent_chat_sessions(name, user_id=whose, status="active")
         if not sessions:
             return []
         return [
@@ -676,6 +707,8 @@ async def reset_agent_chat_history(
     trinity-enterprise#1837: those ids are every person's own `/chat`
     conversation on a push agent too, so the clear ends them as well.
     """
+    # The conversation it clears holds every user's turns together.
+    assert_not_share_viewer(current_user, name)
     container = get_agent_container(name)
     if not container:
         raise HTTPException(status_code=404, detail="Agent not found")
@@ -1079,7 +1112,7 @@ async def get_persistent_chat_history(
     if user_filter or not _sees_every_user(current_user):
         # For non-admins, always filter to their own messages unless they're the owner
         # (Owner check would require checking agent_ownership table)
-        user_id_filter = current_user.id
+        user_id_filter = await asyncio.to_thread(dependencies.conversation_user_id, current_user)
 
     messages = db.get_agent_chat_history(
         agent_name=name,
@@ -1122,14 +1155,16 @@ async def get_agent_chat_sessions(
     Non-admin users only see their own sessions.
 
     Parameters:
-    - status: Filter by session status ('active' or 'closed')
+    - status: Filter by session status ('active' or 'closed'). 'connector' lists the
+      records of the agent's connector keys (#5227), which no other list shows.
     """
     container = get_agent_container(name)
     if not container:
         raise HTTPException(status_code=404, detail="Agent not found")
 
     # Non-admins only see their own sessions
-    user_id_filter = None if _sees_every_user(current_user) else current_user.id
+    user_id_filter = (None if _sees_every_user(current_user)
+                      else await asyncio.to_thread(dependencies.conversation_user_id, current_user))
 
     sessions = db.get_agent_chat_sessions(
         agent_name=name,
@@ -1144,24 +1179,35 @@ async def get_agent_chat_sessions(
     }
 
 
+async def _assert_has_conversations(current_user: User) -> None:
+    """The 404 of a chat that does not exist, for an agent's key outside its
+    owner's own turn: before the lookup, so every id answers alike."""
+    if await asyncio.to_thread(dependencies.conversation_user_id, current_user) != current_user.id:
+        raise HTTPException(status_code=404, detail="Chat session not found")
+
+
 @router.get("/{name}/chat/sessions/{session_id}")
 async def get_chat_session_detail(
     session_id: str,
     limit: int = 100,
     name: str = Depends(get_authorized_agent),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
+    status: str = None,
 ):
     """
     Get detailed information about a specific chat session, including all messages.
 
     Parameters:
     - limit: Maximum number of messages to return (default 100)
+    - status: 'connector' opens a connector key's record (#5227), which is a 404 without it
     """
     container = get_agent_container(name)
     if not container:
         raise HTTPException(status_code=404, detail="Agent not found")
 
-    session = db.get_chat_session(session_id)
+    await _assert_has_conversations(current_user)
+    connector_record = status == CONNECTOR_RECORD
+    session = db.get_chat_session(session_id, connector_record=connector_record)
     if not session:
         raise HTTPException(status_code=404, detail="Chat session not found")
 
@@ -1172,7 +1218,7 @@ async def get_chat_session_detail(
     # Non-admins can only see their own sessions
     assert_owns_or_admin(current_user, session.user_id, detail="You don't have access to this session")
 
-    messages = db.get_chat_messages(session_id, limit=limit)
+    messages = db.get_chat_messages(session_id, limit=limit, connector_record=connector_record)
 
     return {
         "session": session.model_dump(),
@@ -1192,6 +1238,7 @@ async def close_chat_session(
     if not container:
         raise HTTPException(status_code=404, detail="Agent not found")
 
+    await _assert_has_conversations(current_user)
     session = db.get_chat_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Chat session not found")
@@ -1406,12 +1453,16 @@ async def stream_execution_log(
         # also streams that turn's own row and the runs it started. Checked
         # once, when the stream opens.
         reach = acting_turn_reach(current_user, scope)
+        # trinity-enterprise#1844: and a run the key's own agent dispatched
+        # here with this key. Also decided before the row.
+        own = own_dispatch_reach(current_user, name, scope)
         _row = db.get_execution(execution_id)
         if (
             not _row
             or getattr(_row, "agent_name", None) != name
             or not (row_is_viewers(scope, getattr(_row, "source_user_id", None))
-                    or row_is_acting_turns(reach, _row, live=True))
+                    or row_is_acting_turns(reach, _row, live=True)
+                    or row_is_own_agents_dispatch(own, _row, live=True))
         ):
             raise HTTPException(status_code=404, detail="Execution not found")
 

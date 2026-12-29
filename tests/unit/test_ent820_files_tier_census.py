@@ -169,6 +169,8 @@ ROWS = [
     (".docker/config.json", policy.READ, None, policy.OWNER_TIER, policy.PERSON_REQUIRED),
     (".config/gh/hosts.yml", policy.READ, None, policy.OWNER_TIER, policy.PERSON_REQUIRED),
     (".gemini/oauth_creds.json", policy.READ, None, policy.OWNER_TIER, policy.PERSON_REQUIRED),
+    (".codex/auth.json", policy.READ, None, policy.OWNER_TIER, policy.PERSON_REQUIRED),
+    (".codex/.credentials.json", policy.READ, None, policy.OWNER_TIER, policy.PERSON_REQUIRED),
     ("CLAUDE.md", policy.READ, None, None, None),
     ("/home/developer", policy.LIST, None, None, None),
     ("workspace", policy.LIST, None, None, None),
@@ -232,6 +234,9 @@ def agent(monkeypatch):
     import dependencies
     monkeypatch.setattr(files.db, "can_user_access_agent", lambda u, a: True)
     monkeypatch.setattr(files, "agent_may_reach", lambda u, a, **kw: True)
+    # The tier asks the shared gate's reach too (trinity-enterprise#1844): the
+    # key here may call the agent it names.
+    monkeypatch.setattr(dependencies.db, "is_agent_permitted", lambda s, t: True)
     for mod in (files.db, dependencies.db):
         monkeypatch.setattr(mod, "can_user_share_agent", lambda u, a: u in (OWNER, ADMIN))
         monkeypatch.setattr(mod, "get_agent_owner", lambda a: {"owner_username": OWNER})

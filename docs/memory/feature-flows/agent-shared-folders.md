@@ -347,7 +347,7 @@ class SharedFolderInfo(BaseModel):
 
 ### Volume Naming
 
-- Shared volume: `agent-{name}-shared`
+- Shared volume: `agent-{name}-shared`. A renamed agent keeps the volume it had, so never build this name for an existing agent: use `folder_volumes.folder_volume` (#1669). Files a rename left in another volume are named in `older_volumes` on the folders and file-sharing reads, for whoever manages the agent; the panels show them as a warning
 - Mount path (expose): `/home/developer/shared-out`
 - Mount path (consume): `/home/developer/shared-in/{source_agent}`
 

@@ -128,28 +128,28 @@ class TestWhoARoomTurnNames:
     def test_a_signed_in_person_is_named_by_user_id(self):
         from shared_sessions import service
 
-        assert service._turn_person(_user(MATE_ID), MATE_EMAIL) == (MATE_ID, MATE_EMAIL)
+        assert service._turn_person(_user(MATE_ID), MATE_EMAIL, AGENT) == (MATE_ID, MATE_EMAIL)
 
     def test_an_account_with_no_email_is_still_named(self):
         """The `ADMIN_PASSWORD` admin has no email; the id is the record."""
         from shared_sessions import service
 
         admin = SimpleNamespace(id=ADMIN_ID, username="admin", role="admin", email=None)
-        assert service._turn_person(admin, None) == (ADMIN_ID, None)
+        assert service._turn_person(admin, None, AGENT) == (ADMIN_ID, None)
 
     def test_a_workspace_participant_is_named_by_verified_email_only(self):
         from shared_sessions import service
 
         principal = SimpleNamespace(email="client@example.org", is_platform=False, is_portal=True)
-        assert service._turn_person(principal, "client@example.org") == (None, "client@example.org")
+        assert service._turn_person(principal, "client@example.org", AGENT) == (None, "client@example.org")
 
     def test_the_engine_s_waker_names_only_a_seated_answerer(self):
         from shared_sessions import service
 
         seated = service.Waker(kind="ask", identity=AGENT, email=OWNER_EMAIL)
         nobody = service.Waker(kind="ask", identity=AGENT)
-        assert service._turn_person(seated, OWNER_EMAIL) == (None, OWNER_EMAIL)
-        assert service._turn_person(nobody, None) == (None, None)
+        assert service._turn_person(seated, OWNER_EMAIL, AGENT) == (None, OWNER_EMAIL)
+        assert service._turn_person(nobody, None, AGENT) == (None, None)
 
     def test_an_agent_s_own_key_names_the_person_of_its_turn_not_its_owner(self, monkeypatch):
         """An agent key resolves to the agent's OWNER. A post it makes while
@@ -160,7 +160,7 @@ class TestWhoARoomTurnNames:
         world = World(executions={"run-1": _room_row(user_id=MATE_ID)})
         monkeypatch.setattr(database, "db", world)
         key = _user(OWNER_ID, agent_name=AGENT, mcp_scope="agent", _acting_execution_id="run-1")
-        assert service._turn_person(key, OWNER_EMAIL) == (MATE_ID, MATE_EMAIL)
+        assert service._turn_person(key, OWNER_EMAIL, AGENT) == (MATE_ID, MATE_EMAIL)
 
     def test_an_agent_s_key_in_a_turn_that_names_nobody_names_nobody(self, monkeypatch):
         import database
@@ -169,7 +169,7 @@ class TestWhoARoomTurnNames:
         world = World(executions={"run-1": _room_row()})
         monkeypatch.setattr(database, "db", world)
         key = _user(OWNER_ID, agent_name=AGENT, mcp_scope="agent", _acting_execution_id="run-1")
-        assert service._turn_person(key, OWNER_EMAIL) == (None, None)
+        assert service._turn_person(key, OWNER_EMAIL, AGENT) == (None, None)
 
     def test_a_failed_lookup_names_nobody(self, monkeypatch):
         import database
@@ -179,7 +179,7 @@ class TestWhoARoomTurnNames:
                       fail_after={"get_execution": 0})
         monkeypatch.setattr(database, "db", world)
         key = _user(OWNER_ID, agent_name=AGENT, mcp_scope="agent", _acting_execution_id="run-1")
-        assert service._turn_person(key, OWNER_EMAIL) == (None, None)
+        assert service._turn_person(key, OWNER_EMAIL, AGENT) == (None, None)
 
 
 # ---------------------------------------------------------------------------

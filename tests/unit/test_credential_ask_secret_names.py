@@ -251,7 +251,7 @@ def test_every_name_in_a_program_s_own_namespace_is_reserved(name, runtime):
 #: image fails `test_the_inventory_is_read_from_the_versions_the_image_pins`
 #: until the inventory is read again from the new version.
 _INVENTORY_VERSIONS = {
-    "claude-code": "2.1.322", "gemini-cli": "0.62.0", "codex": "0.147.0", "opencode": "1.18.32",
+    "claude-code": "2.1.355", "gemini-cli": "0.62.0", "codex": "0.147.0", "opencode": "1.18.32",
 }
 
 #: Secret-shaped names the programs the image installs read to choose their
@@ -479,6 +479,7 @@ _ENV_WRITER_MODULES = {
     "services/agent_mcp_key_service.py": "scan",
     "services/nevermined_delegation_service.py": "scan",
     "services/model_source_provider.py": "scan",
+    "services/agent_opencode_provider_service.py": "scan",  # writes OPENCODE_PROVIDER_<ID>_BASE_URL, an address (trinity-enterprise#1385)
     "services/settings_service.py": "its agent names are OPENCODE_PROVIDER_ENV_KEYS, read below",
     "services/template_service.py": "its agent names are _PLATFORM_INJECTED_EXACT, read below",
     "services/agent_env_patch.py": "the `.env` patch library; it writes the names its caller gives",

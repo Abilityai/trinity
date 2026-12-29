@@ -92,13 +92,13 @@ class TestALegIsOneSeed:
             "(#2462)"
         )
 
-    def test_the_leg_still_runs_both_sides(self, workflow):
-        """Guards the guard: a leg that dropped one side would satisfy every
-        timing assertion here and produce a diff against nothing."""
-        run = _uncommented(_job(workflow, "test"))
-        assert "junit-base-pr" in run and "junit-head-pr" in run
-        assert "git switch --detach origin/dev" in run
-        assert "git switch --detach \"$MERGE_SHA\"" in run
+    def test_both_sides_are_still_run(self, workflow):
+        """Guards the guard: a sweep that dropped one side would satisfy every
+        timing assertion here and produce a diff against nothing. Since the
+        base runs once per seed, the two sides are two jobs: `base` writes the
+        base JUnit and `test` the head JUnit."""
+        assert "junit-base-${{ matrix.seed }}.xml" in _uncommented(_job(workflow, "base"))
+        assert "junit-head-pr" in _uncommented(_job(workflow, "test"))
 
 
 class TestTheSuiteCanFinish:
@@ -129,9 +129,9 @@ class TestTheSuiteCanFinish:
         caps = re.findall(r"^\s*timeout-minutes:\s*(\d+)", job, re.MULTILINE)
         assert caps, "the test job lost its timeout-minutes"
         cap = int(caps[0])
-        # ~22 min of measured work per leg (two ~9-min parallel suites plus
-        # full-history checkout, merge and install). Below ~40 there is no room
-        # for the runner variance actually measured on this repo (1.94x).
+        # One parallel suite per leg since the base runs once per seed: 20-31
+        # minutes measured in December 2026, plus checkout, merge and install.
+        # Below ~40 a slow runner reaches the cap on one suite alone.
         assert 40 <= cap <= 90, f"test job cap is {cap}m — see the derivation in the workflow"
 
 
@@ -145,9 +145,14 @@ class TestOneDefinitionOfTheSeedSet:
         body = _uncommented(workflow)
         declarations = re.findall(r"NIGHTLY_SEEDS:\s*'([^']*)'", body)
         assert len(declarations) == 1, f"expected one seed declaration, found {declarations}"
+        # One exception: `verdict` downloads each base run by its exact name,
+        # one step per seed, and that name carries the seed beside `base`'s
+        # per-seed output. Those steps are pinned to NIGHTLY_SEEDS by
+        # test_nightly_base_once_per_seed.py, so they cannot drift from it.
         stray = [
             line for line in body.splitlines()
-            if re.search(r"\b(12345|67890|99999)\b", line)
+            if any(f"needs.base.outputs.sha256_{s}" not in line
+                   for s in re.findall(r"\b(12345|67890|99999)\b", line))
             and "NIGHTLY_SEEDS" not in line
         ]
         assert stray == [], f"seed literals outside the single declaration: {stray}"

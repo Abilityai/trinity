@@ -11,8 +11,8 @@ API endpoints for agent chat, voice, streaming, and public chat access.
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/agents/{name}/chat` | POST | Send message (stream-json output); accepts `files` attachments (see below) |
-| `/api/agents/{name}/chat/sessions` | GET | List sessions |
-| `/api/agents/{name}/chat/sessions/{id}` | GET | Session with messages |
+| `/api/agents/{name}/chat/sessions` | GET | List sessions. `?status=connector` lists the conversations held through connector keys you created, which no other list shows |
+| `/api/agents/{name}/chat/sessions/{id}` | GET | Session with messages. Add `?status=connector` to open a connector key's conversations |
 | `/api/agents/{name}/chat/sessions/{id}/close` | POST | Close session |
 | `/api/agents/{name}/chat/history/persistent` | GET | Persistent history |
 | `/api/agents/{name}/chat/history` | GET | The agent's current `/chat` conversation |
@@ -33,6 +33,15 @@ API endpoints for agent chat, voice, streaming, and public chat access.
 - **A fresh conversation each time**: every other turn. A turn through a connector key, a turn another agent starts for someone other than the owner, and a turn that names nobody.
 
 The `session` numbers in the answer (cost, context size, message count) are those of the turn itself unless the turn ran in the agent's own conversation.
+
+On an agent that still runs an older base image, a turn that is not in the agent's own conversation starts fresh each time on Gemini CLI and Codex. When Trinity cannot keep such a turn apart from the agent's own conversation, it does not run it. The answer says why, and the `X-Trinity-Error-Code` header carries the code:
+
+| Status | Code | What to do |
+|--------|------|------------|
+| 409 | `agent_image_outdated` | The agent's image is from a 0.9 release. Its owner updates the base image, then stops and starts the agent. |
+| 502 | `isolation_check_failed` | Trinity could not check what the agent supports. Try again in a moment. |
+
+The owner's own turns are not affected, with one exception: a skill that requires approval and that the owner approves for themselves runs outside the agent's own conversation, so it is checked too. On an agent with a 0.9 image it gets the 409 above.
 
 `POST /task` with `resume_session_id` ("Continue as Chat") resumes a conversation only when every run of the agent that used it was yours; an admin signed in may resume any.
 

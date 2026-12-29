@@ -265,12 +265,41 @@ describe('PortalAgentRole (mounted)', () => {
 
   it('an agent with no seat on record says so, and still lists the work it supports (ent#812)', async () => {
     const sentence = 'This agent neither holds a seat nor serves someone who holds one, so it owns no objective yet.'
-    const none = await mountWith(card({ objectives: [], objectives_error: null, finding_codes: ['no_seat'] }))
+    const none = await mountWith(card({ seat_source: 'primary', objectives: [], objectives_error: null, finding_codes: ['no_seat'] }))
     expect(none.get('[data-testid="portal-role-no-seat"]').text()).toBe(sentence)
     expect(none.find('[data-testid="portal-role-objectives-error"]').exists()).toBe(false)   // not a failed read
-    const supporting = await mountWith(card({ finding_codes: ['no_seat'] }))
+    const supporting = await mountWith(card({ seat_source: 'primary', finding_codes: ['no_seat'] }))
     expect(supporting.get('[data-testid="portal-role-no-seat"]').text()).toBe(sentence)
     expect(supporting.findAll('[data-testid="portal-role-objective"]')).toHaveLength(1)
+  })
+
+  it("a viewer's own seat that owns nothing for the agent tells one story, not two (#3661)", async () => {
+    const yours = 'This seat is yours. The agent works for nobody seated in it, so it owns no objective for it yet.'
+    const w = await mountWith(card({ seat_source: 'person', relationship: 'approver', objectives: [], finding_codes: ['no_seat'] }))
+    expect(w.get('[data-testid="portal-role-seat-source"]').text()).toBe('Your seat on this agent')
+    expect(w.get('[data-testid="portal-role-no-seat"]').text()).toBe(yours)
+    expect(w.text()).not.toContain('neither holds a seat')
+
+    // No role on the card from the viewer's seat: the sentence it always had.
+    const nobody = await mountWith(card({
+      seat_source: 'none', objectives: [], finding_codes: ['no_seat'],
+      role: { id: null, title: null, error: 'no_seat', path: null },
+    }))
+    expect(nobody.get('[data-testid="portal-role-error"]').text()).toContain('neither holds a seat')
+    expect(nobody.text()).not.toContain('This seat is yours')
+
+    // The viewer's own seat with an id that is not a valid role id: no role is
+    // on the card, so nothing says "this seat" about a seat it cannot show.
+    const invalid = await mountWith(card({
+      seat_source: 'person', objectives: [], finding_codes: ['no_seat'],
+      role: { id: null, title: null, error: 'role_id_invalid', path: null },
+    }))
+    expect(invalid.get('[data-testid="portal-role-no-seat"]').text()).toContain('neither holds a seat')
+    expect(invalid.text()).not.toContain('This seat is yours')
+
+    // A seat that owns objectives says neither.
+    const owning = await mountWith(card({ seat_source: 'person' }))
+    expect(owning.find('[data-testid="portal-role-no-seat"]').exists()).toBe(false)
   })
 
   it('a list with objective files that failed to read says it may be incomplete', async () => {
@@ -326,6 +355,42 @@ describe('PortalAgentRole (mounted)', () => {
     expect(w.get('[data-testid="portal-role-error"]').text()).toBe(sentence)
     expect(w.find('[data-testid="portal-role-no-seat"]').exists()).toBe(false)
     expect(w.findAll('[data-testid="portal-role-objective"]').length).toBe(1)
+  })
+
+  it('says when template.yaml declares a role under x-role that is not read, and stays quiet otherwise', async () => {
+    const sentence = 'template.yaml declares a role under x-role. Trinity does not read it: the seat on record is what counts.'
+    const declared = await mountWith(card({ template_role_unread: true }))
+    const line = declared.get('[data-testid="portal-role-template-unread"]')
+    expect(line.text()).toBe(sentence)
+    // Neutral ink with both theme halves: a fact about the template, not a fault.
+    expect(line.classes()).toEqual(expect.arrayContaining(['text-gray-500', 'dark:text-gray-400']))
+    expect(line.classes().some((c) => c.includes('status-'))).toBe(false)
+    // The role on the card is still the seat on record.
+    expect(declared.get('[data-testid="portal-role-title"]').text()).toBe('Sales Lead')
+
+    const plain = await mountWith(card({ template_role_unread: false }))
+    expect(plain.find('[data-testid="portal-role-template-unread"]').exists()).toBe(false)
+    const older = await mountWith(card())      // a backend that predates the field
+    expect(older.find('[data-testid="portal-role-template-unread"]').exists()).toBe(false)
+  })
+
+  it('a template role with no seat on record shows both lines: no seat, and why the template does not count', async () => {
+    const w = await mountWith(card({
+      template_role_unread: true, seat_source: 'none', finding_codes: ['no_seat'], objectives: [],
+      role: { id: null, title: null, error: 'no_seat', path: null },
+    }))
+    expect(w.get('[data-testid="portal-role-error"]').text()).toContain('neither holds a seat')
+    expect(w.get('[data-testid="portal-role-template-unread"]').text()).toContain('the seat on record is what counts')
+  })
+
+  it('an invalid role id is about the seat on record, never template.yaml', async () => {
+    const w = await mountWith(card({
+      seat_source: 'primary', objectives: [],
+      role: { id: null, title: null, error: 'role_id_invalid', path: null },
+    }))
+    const text = w.get('[data-testid="portal-role-error"]').text()
+    expect(text).toBe("The seat on record for this agent is not a valid role id, so its role file can't be read. The agent's owner or an admin can record the seat again.")
+    expect(text).not.toContain('template.yaml')
   })
 
   it('a stopped agent says the files live in the container', async () => {

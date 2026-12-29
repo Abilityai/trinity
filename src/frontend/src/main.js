@@ -7,9 +7,10 @@ import App from './App.vue'
 import './style.css'
 import { useAuthStore } from './stores/auth'
 import { useClientPortalStore } from './stores/clientPortal'
+import { useProductAnalyticsStore } from './stores/productAnalytics'
 import {
   applyRequestCredential, fullPathForVerdict, notifyPlatformUnauthorized, pathForVerdict,
-  reactToPlatformUnauthorized, reactToStorageEvent, setPlatformUnauthorizedHandler,
+  reactToPlatformUnauthorized, reactToStorageEvent, setPlatformUnauthorizedHandler, startOverForNewPerson,
 } from './utils/platformSession'
 import { installConsoleBuffer } from './utils/consoleBuffer'
 import { reconnectWebSocket } from './utils/websocket'
@@ -32,6 +33,10 @@ app.use(router)
 // Initialize auth state from localStorage/cookies on app startup
 const authStore = useAuthStore()
 authStore.initializeAuth()
+
+// trinity-enterprise#1872: product analytics follows the signed-in person; inert
+// unless the private module answers that it runs on this instance.
+useProductAnalyticsStore().bind()
 
 // #2261 — workspace requests run on their own axios instance now
 // (`stores/clientPortal.js`), so the global 401 interceptor below no longer sees
@@ -151,6 +156,15 @@ window.addEventListener('storage', (event) => {
     storage: localStorage,
     adoptStoredSession: () => authStore.adoptStoredSession(),
     applySessionEndedElsewhere: () => authStore.applySessionEndedElsewhere(),
+  })
+  // trinity-enterprise#1621 — a Workspace open for someone else starts over.
+  const portalStore = useClientPortalStore()
+  startOverForNewPerson({
+    personReplaced: authStore.personReplaced,
+    clientSession: !!portalStore.portalToken || !!portalStore.platformFallbackSuppressed,
+    path: window.location.pathname,
+    refreshProfile: () => authStore.fetchUserProfile(),
+    goTo: (path) => window.location.replace(path),
   })
 })
 

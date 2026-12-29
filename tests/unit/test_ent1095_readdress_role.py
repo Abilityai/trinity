@@ -462,13 +462,18 @@ class TestFences:
         approval = _gate_approval(agent, [people["carol"]], to_role="approver")
 
         provider.roles["approver"] = []
-        assert _readdress(agent, "approver") == {"readdressed": 0, "unchanged": 2}
+        assert _readdress(agent, "approver") == {"readdressed": 1, "unchanged": 1}
 
-        for ask_id in (ask, approval):
-            row = _row(real_db, ask_id)
-            assert row["resolved_to"] == [people["carol"]]
-            assert _svc().may_end(row, _actor(people["bob"])) is False
-            assert _svc().may_end(row, _actor(people["carol"])) is True
+        row = _row(real_db, ask)
+        assert row["resolved_to"] == [people["carol"]]
+        assert _svc().may_end(row, _actor(people["bob"])) is False
+        assert _svc().may_end(row, _actor(people["carol"])) is True
+        # A gate approval is fenced whoever it names, so it leaves the removed
+        # person and waits for nobody (abilityai/trinity-enterprise#1630).
+        row = _row(real_db, approval)
+        assert not row["resolved_to"]
+        for name in ("bob", "carol"):
+            assert _svc().may_end(row, _actor(people[name])) is False
 
     def test_the_primitive_is_generic_over_the_role(self, real_db, agent, people, provider):
         provider.roles["approver"] = [people["carol"]]
@@ -503,16 +508,21 @@ class TestFences:
         assert _row(real_db, approval)["addressed_to_email"] == people["bob"]
         assert _row(real_db, ask)["resolved_to"] == [people["bob"], people["carol"]]
 
-    def test_a_gate_approval_nobody_seated_can_open_is_left_as_it_was(
+    def test_a_gate_approval_leaves_the_removed_primary_even_when_the_next_cannot_open(
             self, real_db, agent, people, provider, monkeypatch):
+        """Changed on purpose (abilityai/trinity-enterprise#1630): the row used
+        to stay with the person taken out of the seat, who could then still
+        release the skill."""
         from services import skill_gate_service as sgs
         provider.roles["primary"] = [people["alice"]]
         approval = _gate_approval(agent, [people["alice"]])
 
         provider.roles["primary"] = [people["bob"]]
         monkeypatch.setattr(sgs, "_can_open", lambda a, e: False)
-        assert _readdress(agent) == {"readdressed": 0, "unchanged": 1}
-        assert _row(real_db, approval)["resolved_to"] == [people["alice"]]
+        assert _readdress(agent) == {"readdressed": 1, "unchanged": 0}
+        row = _row(real_db, approval)
+        assert row["resolved_to"] == [people["bob"]]
+        assert _svc().may_end(row, _actor(people["alice"])) is False
 
     def test_a_credential_row_keeps_exactly_one_reader(self, real_db, agent, people, provider):
         """R2 / ent#1066: a secret field has one reader. Two primaries, or
@@ -707,11 +717,11 @@ def test_the_trigger_literal_is_discovered_by_the_ws_guard():
     spec.loader.exec_module(module)
     _broadcast_payloads = module._broadcast_payloads
 
-    _, start = inspect.getsourcelines(svc.readdress_role)
-    end = start + len(inspect.getsource(svc.readdress_role).splitlines())
+    _, start = inspect.getsourcelines(svc._readdress_rows)
+    end = start + len(inspect.getsource(svc._readdress_rows).splitlines())
     hits = [(rel, event, keying, keys, line) for rel, event, keying, keys, line in _broadcast_payloads()
             if rel == "services/ask_service.py" and start <= line < end]
-    assert hits, "no /ws payload literal found inside readdress_role"
+    assert hits, "no /ws payload literal found inside _readdress_rows"
     (rel, event, keying, keys, line), = hits
     assert event == "operator_queue_new"
     # Proven agent-keyed: `agent_name` is a `str` parameter here (ent#1341).

@@ -56,6 +56,12 @@ KEY_TAIL = "T" * 24 + "keytailZ"
 SPLIT_KEY = "sk-ant-api03-" + "K" * 24 + "\n" + KEY_TAIL
 PAT_TAIL = "Q" * 24 + "pattailZ"
 SPLIT_PAT = "ghp_" + "P" * 36 + "\n" + PAT_TAIL
+# The GitHub-token routes refuse a token with whitespace or a control character
+# on save and on test (abilityai/trinity-enterprise#1149), so SPLIT_PAT never
+# reaches their handlers' later steps. CUT_PAT is a token they accept (printable
+# ASCII) whose renderings still differ from its text: every str and bytes repr
+# doubles the backslash, and the backslash cuts it into two pieces.
+CUT_PAT = "ghp_" + "P" * 36 + "\\" + PAT_TAIL
 TOKEN_TAIL = "O" * 24 + "subtailZ"
 SPLIT_SUB_TOKEN = "sk-ant-oat01-" + "S" * 24 + "\n" + TOKEN_TAIL
 _REAL_ASYNC_CLIENT = httpx.AsyncClient
@@ -601,20 +607,43 @@ def test_anthropic_key_with_a_line_break_logs_no_part_of_the_key(cr, local_httpx
     _assert_traceback_logged(caplog, "Error testing key")
 
 
-def test_github_pat_with_a_line_break_logs_no_part_of_the_pat(cr, local_httpx, caplog):
+def _planted_header_error(value: str) -> Exception:
+    """The error h11 raises for an illegal header value, built for a value httpx
+    would send: the same `Illegal header value b'...'` text, quoting `value` as
+    bytes. (The routes now refuse every value that raises it for real.)"""
+    return httpx.LocalProtocolError(f"Illegal header value {value.encode()!r}")
+
+
+def test_github_pat_with_a_line_break_is_refused_and_logs_no_part_of_the_pat(cr, local_httpx, caplog):
+    """Refused by the charset check before any request (ent#1149): the answer
+    is the validator's fixed message and nothing names the token."""
     caplog.set_level(logging.WARNING)
     out = _run(cr.test_github_pat(
         body=cr.ApiKeyTest(api_key=SPLIT_PAT), request=_request(), current_user=_admin()))
     assert out["valid"] is False
-    _assert_clean(_blob(out), SPLIT_PAT, cls="LocalProtocolError")
-    _assert_logged(caplog, SPLIT_PAT, detail="Illegal header value")
+    assert "not valid in a GitHub token" in out["error"]
+    text = _blob(out) + _log_text(caplog)
+    assert not [p for p in _pieces(SPLIT_PAT) if p in text]
+
+
+def test_github_pat_test_header_error_logs_no_part_of_the_pat(cr, monkeypatch, caplog):
+    """The test route's masking, kept: a header error that quotes the held
+    token as bytes (its backslash doubled) is masked whole and in pieces."""
+    exc = _planted_header_error(f"Bearer {CUT_PAT}")
+    monkeypatch.setattr(cr.httpx, "AsyncClient", _RaisingHttpx(exc))
+    caplog.set_level(logging.WARNING)
+    out = _run(cr.test_github_pat(
+        body=cr.ApiKeyTest(api_key=CUT_PAT), request=_request(), current_user=_admin()))
+    assert out["valid"] is False
+    _assert_clean(_blob(out), CUT_PAT, cls="LocalProtocolError")
+    _assert_logged(caplog, CUT_PAT, detail="Illegal header value")
     _assert_traceback_logged(caplog, "Error testing token")
 
 
 def test_github_pat_propagation_header_error_logs_no_part_of_the_pat(cr, monkeypatch, caplog):
     monkeypatch.setattr(cr, "set_secret_setting", lambda k, v: None)
     prop = _live("services.github_pat_propagation_service")
-    exc = _real_header_error("Authorization", f"Bearer {SPLIT_PAT.strip()}")
+    exc = _planted_header_error(f"Bearer {CUT_PAT}")
 
     async def _boom(key):
         raise exc
@@ -623,11 +652,11 @@ def test_github_pat_propagation_header_error_logs_no_part_of_the_pat(cr, monkeyp
     caplog.set_level(logging.WARNING)
 
     out = _run(cr.update_github_pat(
-        body=cr.ApiKeyUpdate(api_key=SPLIT_PAT), request=_request(), current_user=_admin()))
+        body=cr.ApiKeyUpdate(api_key=CUT_PAT), request=_request(), current_user=_admin()))
 
     assert out["success"] is True and out["propagation"]["error"]
-    _assert_clean(_blob(out), SPLIT_PAT, cls="LocalProtocolError")
-    _assert_logged(caplog, SPLIT_PAT, detail="Illegal header value")
+    _assert_clean(_blob(out), CUT_PAT, cls="LocalProtocolError")
+    _assert_logged(caplog, CUT_PAT, detail="Illegal header value")
 
 
 def test_a_short_held_value_does_not_garble_the_log(cr, monkeypatch, caplog):
@@ -715,9 +744,9 @@ def _case_delete_anthropic(cr, monkeypatch):
 
 
 def _case_update_github(cr, monkeypatch):
-    monkeypatch.setattr(cr, "set_secret_setting", _raise_with(SPLIT_PAT))
-    body = cr.ApiKeyUpdate(api_key=SPLIT_PAT)
-    return cr.update_github_pat(body=body, request=_request(), current_user=_admin()), SPLIT_PAT, "Failed to update GitHub PAT"
+    monkeypatch.setattr(cr, "set_secret_setting", _raise_with(CUT_PAT))
+    body = cr.ApiKeyUpdate(api_key=CUT_PAT)
+    return cr.update_github_pat(body=body, request=_request(), current_user=_admin()), CUT_PAT, "Failed to update GitHub PAT"
 
 
 def _case_delete_github(cr, monkeypatch):

@@ -182,6 +182,7 @@ def test_admitted_full_endpoint_path_succeeds():
          patch.object(_CE, "activity_service",
                       MagicMock(track_activity=AsyncMock(return_value="act1"),
                                 complete_activity=AsyncMock())), \
+         patch.object(_CE.chat_isolation, "form_for", AsyncMock(return_value="chat")), \
          patch.object(_CE, "agent_post_with_retry", AsyncMock(return_value=resp)) as post, \
          patch.object(_CE, "compose_system_prompt", return_value="sys"), \
          patch.object(_CE, "is_execution_context_enabled", return_value=False):
@@ -209,6 +210,7 @@ def test_slot_and_row_share_one_execution_id():
          patch.object(_CE, "activity_service",
                       MagicMock(track_activity=AsyncMock(return_value="act1"),
                                 complete_activity=AsyncMock())), \
+         patch.object(_CE.chat_isolation, "form_for", AsyncMock(return_value="chat")), \
          patch.object(_CE, "agent_post_with_retry", AsyncMock(return_value=resp)), \
          patch.object(_CE, "compose_system_prompt", return_value="sys"), \
          patch.object(_CE, "is_execution_context_enabled", return_value=False):

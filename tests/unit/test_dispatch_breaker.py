@@ -130,9 +130,28 @@ class TestRecordOutcomeRouting:
 
 class TestFailOpen:
     def test_fakeredis_no_lua_fails_open(self):
-        """fakeredis has no EVALSHA → every Lua op fails open: allow=True,
-        record→noop, retry_after=0, to_dict closed-default. Never raises."""
-        b = DispatchBreaker("fo", redis_client=fakeredis.FakeStrictRedis(decode_responses=True))
+        """A Redis that cannot run Lua → every Lua op fails open: allow=True,
+        record→noop, retry_after=0, to_dict closed-default. Never raises.
+
+        The no-Lua condition is forced here rather than assumed: fakeredis
+        runs scripts whenever `lupa` is installed (tests/requirements-test.txt
+        carries it, ent#1912), so the script commands are made to answer
+        exactly what a lupa-less fakeredis answered — `ResponseError: unknown
+        command 'evalsha'` (and `'script'` for SCRIPT LOAD)."""
+        import redis as _r
+
+        client = fakeredis.FakeStrictRedis(decode_responses=True)
+
+        def no_lua(name):
+            def _raise(*_a, **_k):
+                raise _r.exceptions.ResponseError(
+                    f"unknown command '{name}', with args beginning with: ")
+            return _raise
+
+        client.evalsha = no_lua("evalsha")
+        client.eval = no_lua("eval")
+        client.script_load = no_lua("script")
+        b = DispatchBreaker("fo", redis_client=client)
         assert b.allow_dispatch() is True
         assert b.record_outcome("auth").changed is False
         # 3 AUTH should NOT open (Lua never ran) — proves fail-open is total.

@@ -24,7 +24,15 @@
           </p>
           <!-- The stated total (principle 28): the section counts scroll with
                the box, this does not. Reserved, so a read landing moves nothing. -->
-          <p class="mt-1 h-5 text-[12.5px] leading-5 tabular-nums text-gray-500 dark:text-gray-400" data-testid="skills-tab-total">{{ totalLine }}</p>
+          <p class="mt-1 h-5 text-[12.5px] leading-5 tabular-nums text-gray-500 dark:text-gray-400 truncate" data-testid="skills-tab-total">{{ totalLine }}<!--
+            trinity-enterprise#1382: skills the runtime will refuse to run, said
+            in the reserved total line, so the warning landing moves nothing.
+            --><span
+              v-if="refusedLine"
+              class="text-status-warning-700 dark:text-status-warning-400"
+              :title="refusedTitle"
+              data-testid="skills-run-refusal-warning"
+            >{{ totalLine ? ' · ' : '' }}{{ refusedLine }}</span></p>
         </div>
         <BaseInput
           v-model="filter"
@@ -353,7 +361,7 @@ import SkillDetailsModal from './SkillDetailsModal.vue'
 import { useSkillsStore } from '../../stores/skills'
 import { useSkillGatesStore } from '../../stores/skillGates'
 import { useRole } from '../../composables/useRole'
-import { buildSkillCards } from '../../utils/skillCards'
+import { buildSkillCards, RUN_REFUSALS } from '../../utils/skillCards'
 import { matchesQuery } from '../../utils/skillFilter'
 import { staleBannerMessage, viewState } from '../../utils/loadingState'
 import { apiErrorMessage } from '../../utils/apiError'
@@ -428,6 +436,18 @@ const totalLine = computed(() => {
   if (parts.length && filter.value.trim()) parts.push(`${ownCards.value.length + sharedCards.value.length} shown`)
   return parts.join(' · ')
 })
+
+// trinity-enterprise#1382: the cards a run would refuse (the agent server says
+// so on OpenCode only), counted over every card, not only the filtered ones.
+const refusedCards = computed(() => [...cards.value.own, ...cards.value.shared].filter((c) => c.runRefusal))
+const refusedLine = computed(() => {
+  const n = refusedCards.value.length
+  if (!n) return ''
+  return n === 1 ? "1 skill won't run on OpenCode" : `${n} skills won't run on OpenCode`
+})
+const refusedTitle = computed(() => (refusedCards.value.length
+  ? `${refusedCards.value.map((c) => `/${c.name}`).join(', ')}: ${RUN_REFUSALS[refusedCards.value[0].runRefusal].title}`
+  : undefined))
 
 // A new query starts at the first card.
 watch(filter, () => region.value?.scrollToTop())

@@ -26,9 +26,63 @@ export function agentColor(name) {
   return `hsl(${h}, 45%, 45%)`
 }
 
+// One user-perceived character at a time: a letter together with the marks
+// that belong to it, and never half of a surrogate pair.
+const graphemeSegmenter =
+  typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null
+function characters(word) {
+  if (graphemeSegmenter) return Array.from(graphemeSegmenter.segment(word), (s) => s.segment)
+  // Without Intl.Segmenter, an approximation: a character and the combining
+  // marks that follow it (a joiner is never a character of its own).
+  return word.match(/[^\p{M}\u200C\u200D]\p{M}*/gu) || []
+}
+// An initial stays one character: "ß" upper-cases to "SS", so it is kept as typed.
+// A Georgian letter is kept as typed too: its upper case is Mtavruli, the
+// all-caps title form, not how a word starts.
+function upperInitial(ch) {
+  if (/\p{Script=Georgian}/u.test(ch)) return ch
+  const up = ch.toUpperCase()
+  return characters(up).length === 1 ? up : ch
+}
+
+// Most vowel-killing signs are non-spacing marks; a few scripts (Tagalog,
+// Hanunoo, Balinese, Sundanese, Batak, Rejang, Javanese, Sharada, Khojki,
+// Grantha, Tulu-Tigalari, Takri, Dives Akuru, Kawi) use a spacing one. Any
+// other non-spacing mark at the end gets the same invisible separator, which
+// changes nothing on screen.
+// The last code point is tested on its own: a character class that holds a
+// code point above U+FFFF and is followed by "$" does not match in some engines.
+const SPACING_KILLERS = new Set([
+  0x1715, 0x1734, 0x1b44, 0x1baa, 0x1bf2, 0x1bf3, 0xa953, 0xa9c0,
+  0x111c0, 0x11235, 0x1134d, 0x113cf, 0x116b6, 0x1193d, 0x11f41,
+])
+function endsInKiller(ch) {
+  const last = Array.from(ch).pop() || ''
+  return /\p{Mn}/u.test(last) || SPACING_KILLERS.has(last.codePointAt(0))
+}
+
+// The tile's initials come from the display label (#4569), and a label can be in
+// any script (#5068): a word is a run of letters, digits and their combining
+// marks in any alphabet, not only A-Z and 0-9.
 export function initials(name) {
-  const p = (name || '?').replace(/[^A-Za-z0-9]+/g, ' ').trim().split(' ')
-  return ((p[0]?.[0] || '') + (p[1]?.[0] || p[0]?.[1] || '')).toUpperCase() || '?'
+  // A mark with no letter before it belongs to nothing: it never starts a word.
+  // The two joiners (U+200C, U+200D) sit inside a word in several scripts, so
+  // they do not end one. Thai and Lao store a vowel that is written before its
+  // consonant in front of it (เ ก for "เก"); an initial is the consonant, so
+  // those vowels are left out wherever they stand in the word.
+  // Emoji presentation and keycap marks are decoration, not part of a letter or
+  // digit: they end a word like any other symbol ("2" + keycap reads 2, as it
+  // always did). The Hangul fillers U+3164 and U+FFA0 are letters to Unicode
+  // but draw nothing, so they are spaces here: a label of fillers alone reads "?".
+  const words = String(name || '').normalize('NFC').replace(/[\uFE0E\uFE0F\p{Me}\u3164\uFFA0]/gu, ' ').split(/[^\p{L}\p{N}\p{M}\u200C\u200D]+/u)
+    .map((w) => w.replace(/\p{Logical_Order_Exception}/gu, '').replace(/^[\p{M}\u200C\u200D]+/u, '')).filter(Boolean)
+  const first = characters(words[0] || '')
+  const second = words[1] ? characters(words[1])[0] : first[1]
+  const picked = [first[0], second].filter(Boolean).map((ch) => upperInitial(ch.replace(/[\u200C\u200D]+$/u, '')))
+  // An initial that ends in a vowel-killing sign is a bare consonant (Kannada
+  // "ಪ್"), which would fuse with the next initial into a syllable the label does
+  // not contain. A zero-width non-joiner keeps the two apart.
+  return picked.join(picked.length === 2 && endsInKiller(picked[0]) ? '\u200C' : '') || '?'
 }
 
 // Group threads into Today / Yesterday / Previous 7 days / Older buckets, in a

@@ -275,7 +275,7 @@
           <h2 class="text-sm font-semibold text-gray-900 dark:text-white">Response Summary</h2>
         </div>
         <div class="p-4">
-          <div class="prose prose-sm dark:prose-invert max-w-none" v-html="renderedResponse"></div>
+          <div data-analytics-block class="prose prose-sm dark:prose-invert max-w-none" v-html="renderedResponse"></div>
         </div>
       </div>
 
@@ -296,7 +296,7 @@
       </div>
 
       <!-- Execution Log -->
-      <div class="bg-white dark:bg-gray-800 rounded-lg shadow">
+      <div data-analytics-block class="bg-white dark:bg-gray-800 rounded-lg shadow">
         <div class="px-4 py-3 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between">
           <div class="flex items-center space-x-3">
             <h2 class="text-sm font-semibold text-gray-900 dark:text-white">Execution Transcript</h2>

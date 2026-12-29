@@ -70,10 +70,15 @@ PATH_ALIAS_PATTERNS = (
     "/proc/*",
     "/dev/*",
 )
-# Trinity-managed copies that may hold credentials (write-denied as TRINITY).
+# Trinity-managed copies that may hold credentials, and the records the agent
+# server keeps of its runs (trinity-enterprise#1863): owner tier to read,
+# write-denied as TRINITY.
 TRINITY_CREDENTIAL_COPY_PATTERNS = (
     ".trinity/git-credential",
     ".trinity/backup/*",
+    ".trinity/retained-results/*",
+    ".trinity/pending-results/*",
+    ".trinity/pending-pull-results/*",
 )
 # Secret file classes: owner tier to read, writable like any file.
 SECRET_FILE_CLASS_PATTERNS = (
@@ -84,13 +89,21 @@ SECRET_FILE_CLASS_PATTERNS = (
     ".docker/config.json",
     ".config/gh/hosts.yml",
     ".gemini/oauth_creds.json",
+    ".codex/auth.json",
+    ".codex/.credentials.json",
     # Conversation history the runtimes keep on disk (ent#926): every person's
     # turns with the agent, so a share holder reads only their own through the
     # session routes. Project memory under `.claude/projects` stays readable.
     ".claude/projects/*.jsonl",
     ".claude/history.jsonl",
     ".codex/sessions/*",
-    ".gemini/tmp/*/chats/*",
+    ".codex/history.jsonl",
+    # The whole folder (trinity-enterprise#1845): saved tool outputs, prompt
+    # logs and plans hold the same text as `chats/`.
+    ".gemini/tmp/*",
+    # OpenCode's runtime folder, whole, as `.tmp/codex/*` is for Codex
+    # (trinity-enterprise#1863). RUNS_CODE_DIRS holds its writes below the owner.
+    ".tmp/opencode/*",
     # Tokens and shell history (ent#949): a registry `_authToken`, an upload
     # credential, a cloud-sync remote, a Terraform Cloud token, typed commands.
     ".npmrc",

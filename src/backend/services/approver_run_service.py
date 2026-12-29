@@ -321,7 +321,7 @@ def approver_for(db, row: Mapping[str, Any], user_id) -> Optional[Approver]:
     (`role_addressing.decides`: it was put to them, they fill that role now,
     they can open the agent). The email compared is the one on that account's
     own row, never the one on the ask. None for anyone else."""
-    from services import role_addressing
+    from services import ask_service, role_addressing
 
     agent = row.get("agent_name")
     person = T.owner_tier_person(db, agent, user_id)
@@ -330,7 +330,7 @@ def approver_for(db, row: Mapping[str, Any], user_id) -> Optional[Approver]:
     person = T.seated_tier_person(db, agent, user_id)
     if person is None:
         return None
-    if role_addressing.decides(agent, row.get("to_role"), _email_of(db, person), _put_to(row)):
+    if role_addressing.decides(agent, ask_service.deciding_role_of(row), _email_of(db, person), _put_to(row)):
         return Approver(person, fenced=True)
     return None
 
@@ -341,7 +341,7 @@ def decider_without_reach(db, row: Mapping[str, Any], user_id) -> bool:
     an unreadable setting or a hub member's own rule), so their yes will not
     run it (trinity-enterprise#1675, G8)? Asked only after `approver_for` said
     no. Never raises."""
-    from services import role_addressing
+    from services import ask_service, role_addressing
 
     person = T._int_or_none(user_id)
     if person is None:
@@ -351,7 +351,7 @@ def decider_without_reach(db, row: Mapping[str, Any], user_id) -> bool:
         if not user or user.get("suspended_at"):
             return False
         return (T.seat_reach_off(db, row.get("agent_name"), person)
-                and role_addressing.decides(row.get("agent_name"), row.get("to_role"),
+                and role_addressing.decides(row.get("agent_name"), ask_service.deciding_role_of(row),
                                             user.get("email"), _put_to(row)))
     except Exception:  # noqa: BLE001 - a notice and an audit reason, never a lift
         return False
@@ -964,7 +964,7 @@ def _card_notice(db, row, *, viewer_id, viewer_email) -> Optional[Dict[str, Any]
     if who is None:
         # G8: a plain approval this viewer would run, but for the owner's switch.
         if (_ask_reason(row) is None and _put_to_viewer(row, viewer_email)
-                and _viewer_without_reach(agent, viewer_id, row.get("to_role"))):
+                and _viewer_without_reach(agent, viewer_id, ask_service.deciding_role_of(row))):
             if not _wake_on(agent):
                 return {"code": NO_WAKE, "reach": NO_REACH}
             return {"code": LIMITED, "reason": ANSWERER_WITHOUT_ACCESS, "reach": NO_REACH}
@@ -1039,7 +1039,9 @@ def viewer_approver(row: Mapping[str, Any], viewer_id: Any,
 def seated_viewer_approver(row: Mapping[str, Any], viewer_id: Any) -> Optional[Approver]:
     """The seated half of `viewer_approver`, for a caller that has already
     asked the owner's check (the gate card)."""
-    seat = _viewer_seat(row.get("agent_name"), viewer_id, row.get("to_role"))
+    from services import ask_service
+
+    seat = _viewer_seat(row.get("agent_name"), viewer_id, ask_service.deciding_role_of(row))
     if seat is None or seat[1] not in {p.strip().lower() for p in _put_to(row)}:
         return None
     return Approver(seat[0], fenced=True)

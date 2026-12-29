@@ -25,7 +25,8 @@ Signal precedence, strongest first:
 
 1. ``X-Trinity-Error-Code`` — the backend's own ``TaskExecutionErrorCode`` for
    the failure (#2889 emits it on every sync ``/chat``/``/task`` 4xx/5xx it
-   classifies). ``network`` is the only value that means "never reached";
+   classifies). ``network`` means "never reached", ``agent_not_running`` and
+   ``agent_starting`` "not up";
    ``capacity`` (emitted by the three admission-refusal sites since #2919) is
    the only value that means "refused before any model turn".
 2. ``X-Circuit-Open`` — the dispatch breaker (#526) fed by prior AUTH failures.
@@ -67,6 +68,10 @@ CIRCUIT_OPEN_HEADER = "X-Circuit-Open"
 
 # The header value that means "the agent server was never reached".
 NETWORK_CODE = "network"
+
+# The names of an agent that is not up (abilityai/trinity-enterprise#1753,
+# `agent_run_state`): nothing ran, which the body alone used to say.
+NOT_UP_CODES = frozenset({"agent_not_running", "agent_starting"})
 
 # The header value that means "admission refused before any model turn"
 # (#2919 makes the three CapacityFull producers emit it; the body vocabulary
@@ -189,7 +194,7 @@ def classify_unavailable(response: Any) -> Verdict:
     code = headers.get(ERROR_CODE_HEADER) if hasattr(headers, "get") else None
     if isinstance(code, str) and code:
         code = code.strip().lower()
-        return Verdict(readiness=(code == NETWORK_CODE), code=code, evidence=evidence, status=status)
+        return Verdict(readiness=(code == NETWORK_CODE or code in NOT_UP_CODES), code=code, evidence=evidence, status=status)
 
     circuit = headers.get(CIRCUIT_OPEN_HEADER) if hasattr(headers, "get") else None
     if isinstance(circuit, str) and circuit.lower() == "true":
