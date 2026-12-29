@@ -28,6 +28,7 @@ Thank you to the people who reported security issues to us responsibly:
 - feruap
 - aicensus
 - Vyom Kulshrestha, Dovel Labs
+- Alex Furman
 
 ## Security Design
 
