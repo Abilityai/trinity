@@ -3345,7 +3345,8 @@ def assert_own_agent(
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
 
-def assert_agent_owner(current_user: User, agent_name: str, *, detail: str = "Not authorized") -> None:
+def assert_agent_owner(current_user: User, agent_name: str, *, detail: str = "Not authorized",
+                       asks_the_list: bool = False) -> None:
     """Imperative agent owner gate — 403 unless the caller owns ``agent_name``
     (``db.can_user_share_agent``; owner-or-admin).
 
@@ -3353,6 +3354,7 @@ def assert_agent_owner(current_user: User, agent_name: str, *, detail: str = "No
     ``is_system`` guard that ``can_user_delete_agent`` (``db/agents.py``) does —
     a delete path must keep using the delete predicate, never this helper. Runs
     the connector owner-op fence first (connectors can never own).
+    ``asks_the_list``: see ``restricted_agent_turn``.
     """
     _enforce_connector_scope(current_user, agent_name, owner_op=True)
     if not (db.can_user_share_agent(current_user.username, agent_name)
@@ -3360,7 +3362,7 @@ def assert_agent_owner(current_user: User, agent_name: str, *, detail: str = "No
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
     # ent#926: an agent's key resolves to its owner, so an owner check inside a
     # handler (a force-reset pull) would pass it in a shared person's turn.
-    if restricted_agent_turn(current_user):
+    if restricted_agent_turn(current_user, asks_the_list=asks_the_list):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail=_turn_refusal_detail(current_user, "owner_tier"))
 
@@ -3456,8 +3458,9 @@ def acting_turn_user_id(current_user: User) -> Optional[int]:
       * not an agent key                                   -> None;
       * an id that is not one of the key's agent's executions -> `NO_ROWS_USER_ID`;
       * the header names a `share` turn, or a seated person's
-        (`turn_tier_service.held_to_person`, trinity-enterprise#1318) -> that
-        turn's person, provided no other person's such turn is running
+        (trinity-enterprise#1318), or while the owner keeps files or tools a
+        turn held to that list (trinity-enterprise#1636;
+        `turn_tier_service.reads_as_person`) -> that turn's person, provided no other person's such turn is running
         (otherwise `NO_ROWS_USER_ID`);
       * otherwise (no header, `manual`, an `owner`-tier turn): no share turn
         running -> None (the full view); exactly one person's -> that person;
@@ -3485,7 +3488,7 @@ def _acting_turn_narrowing(current_user: User, held=None) -> Tuple[Optional[int]
     `turn_tier_service.READ_NARROWED_CODES`, None for the full view.
 
     `held` is another rule for which turns narrow, over `turn_actor`'s answer
-    (`conversation_user_id`); without it, `held_to_person`.
+    (`conversation_user_id`); without it, `reads_as_person`.
 
     What the code can tell a caller about a turn id it chooses to send:
 
@@ -3519,8 +3522,9 @@ def _acting_turn_narrowing(current_user: User, held=None) -> Tuple[Optional[int]
                              else turn_tier_service.READ_NARROWED_UNVERIFIED)
             if tier == turn_tier_service.UNKNOWN:
                 return NO_ROWS_USER_ID, not_this_turn
-            # A share turn, or a seated person's (trinity-enterprise#1318).
-            if turn_tier_service.held_to_person(tier, kind) if held is None else held(actor):
+            # A share turn, a seated person's (trinity-enterprise#1318), or one
+            # held to the owner's list (trinity-enterprise#1636).
+            if turn_tier_service.reads_as_person(db, agent, tier, kind) if held is None else held(actor):
                 person = turn_tier_service.turn_person(db, agent, execution)
                 code = (turn_tier_service.READ_NARROWED_TURN_PERSON
                         if getattr(execution, "status", None) == TaskExecutionStatus.RUNNING
@@ -3593,15 +3597,24 @@ OWNER_TIER_TURN_REFUSED_RUNNING_TURN = (
     _SHARE_TURN_RUNNING + "do what only the agent's owner may do. Try again after that "
     "turn ends."
 )
+# trinity-enterprise#1636: only the owner's list is why. True whichever turn asks.
+OWNER_TIER_TURN_REFUSED_LIST = (
+    "This agent's owner keeps some of its files or tools for themselves, and a turn that "
+    "is not the owner's is running on it. Until that turn ends, no run on the agent can do "
+    "what only the agent's owner may do. Ask the agent's owner to do it."
+)
 
 
-def _restricts(standing_work: bool):
+def _restricts(standing_work: bool, asks_the_list: bool = False):
     from services import turn_tier_service
-    return (turn_tier_service.restricts_standing_work if standing_work
-            else turn_tier_service.restricts_owner_tier)
+    if standing_work:
+        return turn_tier_service.may_not_leave_standing_work
+    return (turn_tier_service.restricts_owner_tier if asks_the_list
+            else turn_tier_service.may_not_act_as_owner)
 
 
-def restricted_agent_turn(principal, *, standing_work: bool = False) -> bool:
+def restricted_agent_turn(principal, *, standing_work: bool = False,
+                          asks_the_list: bool = False) -> bool:
     """Whether `principal` is an agent key acting in a turn the platform rates
     below the owner (the shell's line: a shared person always, a visitor when
     the owner turned `visitor_shell` off, an unknown or foreign turn always),
@@ -3610,7 +3623,13 @@ def restricted_agent_turn(principal, *, standing_work: bool = False) -> bool:
     trinity-enterprise#1318). With `standing_work`, the line for work that later
     runs as the owner: any turn that is not the owner's, a visitor's whatever
     the switch says (abilityai/trinity-enterprise#1624), and a seated person's
-    (`turn_tier_service.restricts_standing_work`).
+    (`turn_tier_service.may_not_leave_standing_work`, which adds every turn held
+    to the owner's list of files and tools, trinity-enterprise#1636).
+
+    While the owner keeps such a list, every turn held to it is restricted here
+    too (`turn_tier_service.may_not_act_as_owner`): a member's, a delegated one,
+    and a visitor's with the shell. Not with `asks_the_list`, for the door that
+    asks the list about the very file it hands out (`share_file`).
 
     The turn header can only narrow: a call that omits it (a shell `curl` with
     the agent's key) or names an owner turn is still restricted while any
@@ -3623,11 +3642,11 @@ def restricted_agent_turn(principal, *, standing_work: bool = False) -> bool:
         return False
     from services import turn_tier_service
     acting = turn_tier_service.acting_turn(db, principal)
-    if acting is not None and _restricts(standing_work)(db, agent, acting[0], acting[1]):
+    if acting is not None and _restricts(standing_work, asks_the_list)(db, agent, acting[0], acting[1]):
         return True
     if standing_work:
         return turn_tier_service.running_turn_restricts_standing_work(db, agent)
-    return turn_tier_service.running_turn_restricts(db, agent)
+    return turn_tier_service.running_turn_restricts(db, agent, asks_the_list=asks_the_list)
 
 
 def _refused_by_another_turn(principal, *, standing_work: bool = False) -> bool:
@@ -3660,6 +3679,12 @@ def _turn_refusal_detail(principal, refused: str):
         if _refused_by_another_turn(principal, standing_work=True):
             return {"code": STANDING_WORK_TURN_RUNNING_CODE, "message": STANDING_WORK_REFUSED_RUNNING_TURN}
         return {"code": STANDING_WORK_REFUSED_CODE, "message": STANDING_WORK_REFUSED}
+    # The list is read too: a turn that ended since the refusal leaves nothing
+    # that restricts, and an agent without a list is not told it has one.
+    from services import denied_access_service
+    if (denied_access_service.agent_list(db, principal.agent_name).active
+            and not restricted_agent_turn(principal, asks_the_list=True)):
+        return OWNER_TIER_TURN_REFUSED_LIST
     another = _refused_by_another_turn(principal)
     return OWNER_TIER_TURN_REFUSED_RUNNING_TURN if another else OWNER_TIER_TURN_REFUSED
 
@@ -3682,7 +3707,8 @@ def _enforce_standing_work_fence(request, principal: User) -> None:
         if person is not None:
             principal._seat_turn_person = person
             return
-    if not restricted_agent_turn(principal, standing_work=refused == "standing_work"):
+    if not restricted_agent_turn(principal, standing_work=refused == "standing_work",
+                                 asks_the_list=route_tier_service.asks_the_list(method, request)):
         return
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                         detail=_turn_refusal_detail(principal, refused))
@@ -3847,7 +3873,8 @@ def _conversation_person(acting, person, rated) -> Optional[int]:
     (`turn_tier_service.persons_conversation_turn`). Columns
     already read; no lookup."""
     from services import turn_tier_service
-    if acting is None or acting[1] not in (turn_tier_service.PERSON, turn_tier_service.SEAT):
+    if acting is None or acting[1] not in (turn_tier_service.PERSON, turn_tier_service.SEAT,
+                                           turn_tier_service.MEMBER):
         return None
     who = acting[2]
     if not (isinstance(who, int) and not isinstance(who, bool) and who > 0) or who != person:
@@ -3867,8 +3894,9 @@ def acting_turn_reach(
 ) -> Optional[ActingTurnReach]:
     """`ActingTurnReach(the key's agent, the acting turn's id, its link, its
     person)` for an agent key acting in a RUNNING share-tier turn of its own
-    agent, or a seated person's (`turn_tier_service.held_to_person`), else None
-    (#4173, #4818, trinity-enterprise#1318).
+    agent, or another turn whose reads are a person's
+    (`turn_tier_service.reads_as_person`), else None (#4173, #4818,
+    trinity-enterprise#1318, #1636).
 
     While an agent runs a turn for a shared person or a visitor its key reads as
     that person (`viewer_row_scope`), which left the turn unable to read its own
@@ -3965,7 +3993,7 @@ def acting_turn_reach(
         acting = turn_tier_service.acting_turn(db, current_user)
         # A share turn, or a seated person's, whose reads are narrowed the same
         # way (trinity-enterprise#1318). The owner's own turn opens nothing.
-        if acting is None or not turn_tier_service.held_to_person(acting[0], acting[1]):
+        if acting is None or not turn_tier_service.reads_as_person(db, agent, acting[0], acting[1]):
             return None
         rated = None
         if link != run:
@@ -3974,7 +4002,7 @@ def acting_turn_reach(
             # a missing row or another agent's rates `unknown`.
             root = db.get_turn_attribution(link)
             root_tier, root_kind, _ = turn_tier_service.turn_actor(db, agent, execution=root)
-            if not turn_tier_service.held_to_person(root_tier, root_kind):
+            if not turn_tier_service.reads_as_person(db, agent, root_tier, root_kind):
                 return None
             rated = root
         # Gate 1 ruling: the person must match. `running_share_people` holds

@@ -30,7 +30,9 @@ The table is read against the code, not trusted:
 The table also drives the auth entry point at runtime
 (``services/route_tier_service.py``): an agent's key in a restricted turn is
 refused every ``owner`` row and every ``standing_work`` row. ``restricted_turn``
-on an owner row lets that key through, and must say why.
+on an owner row lets that key through, and must say why. ``asks_the_list`` keeps
+an owner row open to a turn held only by the owner's list of files and tools
+(trinity-enterprise#1636), because the route asks that list itself.
 
 Static (AST, stdlib only) on purpose: importing the assembled app in the unit
 island is skipped in whole-directory runs, which would make this guard decorative.
@@ -462,6 +464,8 @@ def test_runtime_flags_are_well_formed():
             assert row["tier"] == "owner", f"{key}: restricted_turn only loosens an owner row"
             assert row["restricted_turn"].startswith("allow: ") and len(row["restricted_turn"]) >= 30, (
                 f"{key}: say why an agent's key may use it in a shared person's turn")
+    assert {key for key, row in TABLE.items() if "asks_the_list" in row} == {
+        "agent_files.py::share_agent_file"}, "the route must ask the owner's list about what it hands out"
 
 
 def test_standing_work_routes_that_name_no_agent_are_live():

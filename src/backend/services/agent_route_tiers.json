@@ -209,6 +209,11 @@
   "path": "/api/agents/{agent_name}/timeout",
   "tier": "owner"
  },
+ "agent_config.py::clear_agent_denied_access": {
+  "method": "DELETE",
+  "path": "/api/agents/{agent_name}/denied-access",
+  "tier": "owner"
+ },
  "agent_config.py::set_agent_tool_access": {
   "method": "PUT",
   "path": "/api/agents/{agent_name}/tool-access",
@@ -451,7 +456,8 @@
  "agent_files.py::share_agent_file": {
   "method": "POST",
   "path": "/api/agents/{agent_name}/shared-files",
-  "tier": "owner"
+  "tier": "owner",
+  "asks_the_list": "allow: create_share asks the owner's list about the very file (trinity-enterprise#1636)"
  },
  "agent_files.py::update_agent_file_endpoint": {
   "method": "PUT",

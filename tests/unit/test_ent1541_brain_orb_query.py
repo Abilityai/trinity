@@ -217,8 +217,11 @@ def route(monkeypatch):
     # Override the dependencies the ROUTE itself holds: another test's module
     # eviction can leave `dependencies` re-imported under a different identity.
     (search,) = [r for r in bo.router.routes if r.path.endswith("/brain-orb/tool")]
-    (authorized,) = search.dependant.dependencies
+    authorized, caller = search.dependant.dependencies
     app.dependency_overrides[authorized.call] = lambda: "kb"
+    app.dependency_overrides[caller.call] = lambda: types.SimpleNamespace(id=1)
+    # Who is refused while the owner keeps files: `test_ent1636_brain_orb.py`.
+    monkeypatch.setattr(bo.turn_tier_service, "paths_kept_from_caller", lambda *a: ())
     sent = AsyncMock(return_value=types.SimpleNamespace(status_code=200, content=b'{"results": []}'))
     monkeypatch.setattr(bo, "_agent_request", sent)
     return types.SimpleNamespace(client=TestClient(app), sent=sent)
