@@ -32,6 +32,7 @@ import { z } from "zod";
 import { TrinityClient, ApiError } from "../client.js";
 import type { McpAuthContext } from "../types.js";
 import { accessDenied, type DenyCallContext } from "../access.js";
+import { toolFailed } from "../audit.js";
 
 export const ASSISTANT_SCOPES: ReadonlySet<string> = new Set(["user"]);
 const canAccess = (auth: any): boolean => ASSISTANT_SCOPES.has(auth?.scope ?? "");
@@ -203,7 +204,7 @@ export function createAssistantTools(
               });
             return JSON.stringify({ success: true, ...answer }, null, 2);
           } catch (e) {
-            return JSON.stringify(refusal(e), null, 2);
+            return toolFailed(context, refusal(e));
           }
         }
         if (params.code !== undefined && (params.message || !params.conversation_id)) {
@@ -261,7 +262,7 @@ export function createAssistantTools(
             allowance: answer.allowance ?? null,
           }, null, 2);
         } catch (e) {
-          return JSON.stringify(refusal(e), null, 2);
+          return toolFailed(context, refusal(e));
         }
       },
     },

@@ -8,6 +8,7 @@
 import { z } from "zod";
 import { TrinityClient } from "../client.js";
 import type { McpAuthContext } from "../types.js";
+import { toolFailed } from "../audit.js";
 
 /**
  * Create tag management tools with the given client
@@ -102,13 +103,13 @@ export function createTagTools(
         // Validate tag format
         const normalized = tag.toLowerCase().trim();
         if (!normalized) {
-          return JSON.stringify({ error: "Tag cannot be empty" }, null, 2);
+          return toolFailed(context, { error: "Tag cannot be empty" });
         }
         if (normalized.length > 50) {
-          return JSON.stringify({ error: "Tag too long (max 50 characters)" }, null, 2);
+          return toolFailed(context, { error: "Tag too long (max 50 characters)" });
         }
         if (!/^[a-z0-9-]+$/.test(normalized)) {
-          return JSON.stringify({ error: "Tags can only contain lowercase letters, numbers, and hyphens" }, null, 2);
+          return toolFailed(context, { error: "Tags can only contain lowercase letters, numbers, and hyphens" });
         }
 
         console.log(`[tag_agent] Adding tag '${normalized}' to agent '${agent_name}'`);

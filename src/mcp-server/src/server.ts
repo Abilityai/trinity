@@ -52,7 +52,7 @@ import { createAssignmentTools } from "./tools/assignments.js";
 import { createPermissionTools } from "./tools/permissions.js";
 import { createMemberProgressTools } from "./tools/member_progress.js"; // ent#1175
 import { createAssistantTools } from "./tools/assistant.js"; // ent#1424
-import { configureAudit, logSessionRevival, withAudit } from "./audit.js";
+import { configureAudit, logSessionRevival, withAudit, withOutcome } from "./audit.js";
 import { revivalRequests } from "./session-front.js";
 import { installLogRedaction } from "./log-redaction.js";
 import { configureSignInProof, withSignInProof } from "./sign-in-proof.js";
@@ -723,7 +723,8 @@ export async function createServer(config: ServerConfig = {}) {
         : tool.execute;
     const wrapped: any = {
       ...tool,
-      execute: withAudit(tool.name, execute, auditTargetId),
+      // ent#1760: a call that did not work says so on its result, not only in the audit row.
+      execute: withOutcome(withAudit(tool.name, execute, auditTargetId)),
     };
     // ent#46: per-auth tool visibility. FastMCP filters the advertised tool
     // list per session by canAccess(authContext). A tool's own canAccess (if

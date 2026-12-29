@@ -175,6 +175,34 @@ function scriptBadge(name, file) {
     title: `Runs ${file} directly, with no model (capped at 120 s)`, testid: `skill-script-${name}` }
 }
 
+/**
+ * trinity-enterprise#1382 — why this agent's runtime refuses a run of a skill,
+ * said before anyone runs it. The agent server sets `run_refusal` on OpenCode
+ * only (`shell_line`: OpenCode runs a shell line before the model starts, with
+ * no guardrail check). Run stays offered: the refusal at run time is the
+ * authority, and it names the same fix.
+ */
+export const RUN_REFUSALS = Object.freeze({
+  shell_line: {
+    label: "won't run on OpenCode",
+    title: 'This skill has a shell line (!`…`), which OpenCode would run before the model starts, '
+      + 'with no guardrail check, so running it on this agent is refused. If the text is an example, '
+      + 'write it with a space (! `cmd`); otherwise have the skill tell the agent to run the command '
+      + 'with its shell tool.',
+  },
+})
+
+/** The refusal code a listed skill carries, when this tab knows it, else null. */
+export function runRefusalOf(entry) {
+  const code = entry?.run_refusal
+  return typeof code === 'string' && RUN_REFUSALS[code] ? code : null
+}
+
+function runRefusalBadge(name, code) {
+  return { label: RUN_REFUSALS[code].label, variant: 'warning', dot: true,
+    title: RUN_REFUSALS[code].title, testid: `skill-run-refusal-${name}` }
+}
+
 export function buildSkillCards({
   agentList = [], agentListState = 'idle', running = false,
   assigned = [], library = [], conflictNames = new Set(), injectionResults = {},
@@ -219,8 +247,11 @@ export function buildSkillCards({
     const gate = findGate(name, liveEntry ? skillDir(liveEntry) : '')
     const userInvocable = (liveEntry?.user_invocable ?? entry?.user_invocable) !== false
     const recommended = entry?.approval === 'recommended' || liveEntry?.approval === 'recommended'
+    // Only the copy that runs: with the agent's own copy running, its Own card says it.
+    const runRefusal = ownCopyRuns ? null : runRefusalOf(liveEntry)
 
     const badges = []
+    if (runRefusal) badges.push(runRefusalBadge(name, runRefusal))
     if (entry?.deprecated) {
       badges.push({ label: 'deprecated', variant: 'warning', title: DEPRECATED_TITLE, testid: `skill-deprecated-assigned-${name}` })
     }
@@ -260,7 +291,7 @@ export function buildSkillCards({
       argumentHint: liveEntry?.argument_hint ?? null,
       version: entry?.version || null,
       mode: modeChip(entry?.automation ?? liveEntry?.automation),
-      badges, note, conflict, setOnly, viaSets, warnings, injection: result,
+      badges, note, conflict, setOnly, viaSets, warnings, injection: result, runRefusal,
       deprecated: Boolean(entry?.deprecated), supersededBy: entry?.superseded_by || null,
       orphan: !entry,
       // An existing gate is changed or cleared under the key it is stored on
@@ -297,7 +328,10 @@ export function buildSkillCards({
     const leftover = assignmentsKnown && s.source === 'platform' && !isAssigned
     const gate = findGate(s.name, skillDir(s))
     const userInvocable = s.user_invocable !== false
+    const runRefusal = runRefusalOf(s)
     const badges = []
+    // First after the mode chip: the own card has one badge line, and this is the fact to act on.
+    if (runRefusal) badges.push(runRefusalBadge(s.name, runRefusal))
     if (leftover) {
       badges.push({ label: 'from library', variant: 'neutral',
         title: 'Delivered by the library but no longer assigned; the next sync removes it' })
@@ -308,7 +342,7 @@ export function buildSkillCards({
     own.push({
       id: `own:${s.name}`, section: 'own', name: s.name, dir: skillDir(s),
       description: s.description ?? null, argumentHint: s.argument_hint ?? null,
-      mode: modeChip(s.automation), badges, note: null, leftover,
+      mode: modeChip(s.automation), badges, note: null, leftover, runRefusal,
       gateKey, gate, gateLine: gateLineFor({ gate, kinds, recommended: s.approval === 'recommended', showApproval }),
       run: runVerdict({ running, inLive: true, liveState, userInvocable, ownCopyRuns: false, gated: Boolean(gate) }),
       canEditRun: userInvocable,

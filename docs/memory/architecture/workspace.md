@@ -367,7 +367,12 @@ start checks: `false` on Gemini CLI, Codex and OpenCode, and on Claude Code whil
 reports the hooks `skipped`. The runtime is read strictly (`read_agent_runtime`, never the
 `claude-code` fallback). A stopped or silent Claude Code agent, or an unreadable container, is
 `null`, and the block then says only that the owner turned full work off. The two reads run
-only for a reader whose `works_in_full` is `false`.
+only for a reader whose `works_in_full` is `false`, or whose `owner_keeps` is `true`.
+`owner_keeps` (trinity-enterprise#1636) says that the agent's owner keeps some files or tools
+from this reader, a client with no account included, and never which: `true` / `false`, or
+`null` for a principal that is not a person and for a read that fails. With it the block shows
+for a shared person too, and no longer says that a seat reaches the agent's secrets. On a
+runtime that cannot hold a turn to a list `turn_runs` is `false`, and the block says only that.
 
 **Briefing hint grid is bounded (#2101):** with no connector allow-list configured every
 `user_invocable` skill becomes a "Things you can ask" card, so the hint set is belted

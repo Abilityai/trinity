@@ -3,15 +3,22 @@
     #3825 — change the signed-in account's password. Rendered by Settings only
     for an account that has one (`/api/users/me` → has_password): email-only
     accounts sign in with a code and have nothing to change here.
+    #1930: with `first`, the same panel sets a FIRST password for an account
+    that has none (set up without one). There is no current password to give;
+    the server asks for an email-code session at most 10 minutes old instead.
   -->
   <BaseCard data-testid="change-password-panel">
-    <h2 class="text-lg font-medium text-gray-900 dark:text-white">Password</h2>
-    <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+    <h2 class="text-lg font-medium text-gray-900 dark:text-white">{{ first ? 'Set a password' : 'Password' }}</h2>
+    <p v-if="first" class="mt-1 text-sm text-gray-500 dark:text-gray-400" data-testid="first-password-intro">
+      You sign in with a code from your email. Set a password to sign in with it too — within 10 minutes of signing in with a code.
+    </p>
+    <p v-else class="mt-1 text-sm text-gray-500 dark:text-gray-400">
       Change the password you sign in with. Every other signed-in session is signed out; this one stays.
     </p>
 
     <form class="mt-4 max-w-md space-y-3" @submit.prevent="submit">
       <BaseInput
+        v-if="!first"
         v-model="current"
         type="password"
         label="Current password"
@@ -40,7 +47,7 @@
         data-testid="confirm-password"
       />
 
-      <label class="flex items-start gap-2 text-sm text-gray-700 dark:text-gray-300">
+      <label v-if="!first" class="flex items-start gap-2 text-sm text-gray-700 dark:text-gray-300">
         <input
           v-model="revokeKeys"
           type="checkbox"
@@ -63,13 +70,13 @@
           type="submit"
           :disabled="!canSubmit"
           :loading="saving"
-          loading-label="Changing…"
+          :loading-label="first ? 'Setting…' : 'Changing…'"
           data-testid="change-password-submit"
         >
-          Change password
+          {{ first ? 'Set password' : 'Change password' }}
         </BaseButton>
         <span v-if="done" class="text-sm text-status-success-700 dark:text-status-success-400" data-testid="change-password-done">
-          Password changed.
+          {{ first ? 'Password set.' : 'Password changed.' }}
         </span>
       </div>
 
@@ -142,6 +149,11 @@ import { useEnterpriseStore } from '../../stores/enterprise'
 
 const MIN_LENGTH = 12
 
+const props = defineProps({
+  // #1930: set a first password on an account that has none.
+  first: { type: Boolean, default: false },
+})
+
 const auth = useAuthStore()
 const enterprise = useEnterpriseStore()
 const current = ref('')
@@ -171,7 +183,7 @@ const fieldErrors = computed(() => ({
 
 const canSubmit = computed(() =>
   !saving.value
-  && current.value !== ''
+  && (props.first || current.value !== '')
   && next.value.length >= MIN_LENGTH
   && confirm.value === next.value,
 )
@@ -181,6 +193,8 @@ const MESSAGES = {
   too_many_attempts: 'Too many wrong current passwords. Wait 15 minutes, then try again.',
   password_unchanged: 'The new password is the same as the current one. Choose a different one.',
   no_password: 'This account signs in with an emailed code and has no password to change.',
+  password_exists: 'This account already has a password. Reload the page to change it.',
+  session_not_fresh: 'Sign out, sign in again with a code from your email, then set the password within 10 minutes.',
 }
 
 async function submit() {
@@ -191,7 +205,9 @@ async function submit() {
   serverErrors.next = ''
   done.value = null
   try {
-    done.value = await auth.changePassword(current.value, next.value, revokeKeys.value)
+    done.value = props.first
+      ? await auth.setFirstPassword(next.value)
+      : await auth.changePassword(current.value, next.value, revokeKeys.value)
     current.value = ''
     next.value = ''
     confirm.value = ''

@@ -50,6 +50,7 @@ EVENT_HOOKS = (
     "turn_tier_guard",
     "skill_gate",
     "output_scanner",
+    "opencode_guard",
 )
 _HOOK_BY_SCRIPT = {
     "bash-guardrail.py": "bash_guardrail",
@@ -58,6 +59,9 @@ _HOOK_BY_SCRIPT = {
     "turn-tier-guard.py": "turn_tier_guard",
     "skill-gate.py": "skill_gate",
     "output-scanner.py": "output_scanner",
+    # trinity-enterprise#1382: the OpenCode bridge's own refusals, and the
+    # agent server's record of a turn whose guard did not load.
+    "opencode-bridge.py": "opencode_guard",
 }
 # Legacy event name -> kind. Anything absent (skill_gate_allow, turn_tier_owner,
 # credential_pattern_in_output, ...) is kind null: kept in the spool for local

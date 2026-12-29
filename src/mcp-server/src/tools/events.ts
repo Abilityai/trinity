@@ -11,6 +11,7 @@
 import { z } from "zod";
 import { TrinityClient, depthRefusalFromError } from "../client.js";
 import type { McpAuthContext } from "../types.js";
+import { toolFailed } from "../audit.js";
 
 /**
  * Create event tools with the given client
@@ -86,7 +87,7 @@ export function createEventTools(
         } catch (error) {
           // #2973: a chain-depth refusal is a result to stop on, not an error.
           const refusal = depthRefusalFromError(error, `event:${params.event_type.trim()}`);
-          if (refusal) return JSON.stringify(refusal, null, 2);
+          if (refusal) return toolFailed(context, { ...refusal });
           const errorMessage = error instanceof Error ? error.message : String(error);
           console.error(`[emit_event] Error: ${errorMessage}`);
           return JSON.stringify({ success: false, error: errorMessage }, null, 2);
@@ -103,7 +104,8 @@ export function createEventTools(
         "Subscribe to events from another agent. " +
         "When the source agent emits a matching event, you will automatically receive a task " +
         "with the target_message (payload fields interpolated). " +
-        "Requires permission to communicate with the source agent. " +
+        "Requires permission to communicate with the source agent, and your owner must be able to open it " +
+        "(otherwise the subscription is refused, and an existing one is not delivered). " +
         "Use {{payload.field}} placeholders in target_message to include event data. " +
         "TIP: subscribe to a source agent's backend-emitted 'agent.task.completed' / 'agent.task.failed' events " +
         "(#1578) to be woken with an automatic report-back task when its execution finishes — instead of polling " +

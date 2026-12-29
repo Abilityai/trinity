@@ -339,6 +339,18 @@ class AgentLabelUpdate(BaseModel):
         return normalize_display_label(v)
 
 
+class AgentOpenCodeProviderUpdate(BaseModel):
+    """PUT body — the owner's own model provider for an OpenCode agent
+    (trinity-enterprise#1385): the provider id (the part before ``/`` in the
+    agent's model id) and its endpoint's address. Checked by
+    ``agent_opencode_provider_service.validate``; unknown fields are rejected.
+    No key: that stays the agent's own credential."""
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(max_length=200)
+    base_url: str = Field(max_length=2000)
+
+
 class AgentStatus(BaseModel):
     """Status of an agent container. (#2104: no `type` — the taxonomy is retired.)"""
     name: str
@@ -4849,7 +4861,8 @@ class SkillGateMapResponse(BaseModel):
     reach and whether the caller fills it. `hook` is the in-agent gate check's
     state (`ok`, `missing`, `not_root_owned`, `writable`, `unsupported_runtime`,
     `skipped` — Claude Code is not applying the managed hooks,
-    trinity-enterprise#1176 — `predates` or `unknown`), read only on `?probe=true` by a person who may
+    trinity-enterprise#1176 — `not_loaded` — an OpenCode turn's guard did not
+    load, trinity-enterprise#1382 — `predates` or `unknown`), read only on `?probe=true` by a person who may
     manage the agent's skills; null otherwise."""
     agent_name: str
     gates: List[SkillGateEntry]
@@ -5054,12 +5067,17 @@ class ScheduleResponse(BaseModel):
     email_results_error_at: Optional[str] = None
     # abilityai/trinity-enterprise#1401: whether THIS caller may try to turn
     # result mail on for themselves here: a person at the owner tier, with an
-    # address, on an instance that can deliver (`schedule_result_email.can_start`,
+    # address, on an instance that can deliver (`schedule_result_email.may_start`,
     # the rule the email-me route refuses by). An affordance, never authorization,
     # and not a promise: the send can still be refused, and the route checks
     # everything again. Never an address. Defaults False, like the other
     # `can_*` fields: a response built without it offers nothing.
     can_email_results: bool = False
+    # #4969: emailed, on an instance that cannot deliver right now (the console
+    # provider and no available relay), so no mail goes until a provider is set
+    # up; the setting is kept. Instance-level, the same for every viewer, and
+    # never an address. False when the check could not answer: it claims nothing.
+    email_results_undeliverable: bool = False
     # ent#875: whether THIS caller may mint, rotate, revoke or read the schedule's
     # webhook (its creator, the agent owner, an admin). Computed server-side by
     # both checks the webhook routes enforce — the principal rule (a person, or an
@@ -5502,8 +5520,10 @@ class SetAdminPasswordRequest(BaseModel):
     operator-profile fields (company/name/role/use_case) stay optional and are
     only forwarded to the hosted intake endpoint when `consent_updates` is true.
     """
-    password: str = Field(..., max_length=128)
-    confirm_password: str = Field(..., max_length=128)
+    # #1930: may be left out only when the setup claim is bound to an email and
+    # sign-in by an emailed code is available; the handler enforces that.
+    password: Optional[str] = Field(None, max_length=128)
+    confirm_password: Optional[str] = Field(None, max_length=128)
     # Required admin email — sign-in identity. Shape validated in the handler so
     # a typo / blank value yields a clean 400 (a missing field yields a 422).
     # #3004: under ADMIN_PASSWORD_SOURCE=instance-id the handler accepts a blank
@@ -5696,6 +5716,13 @@ class ChangePasswordRequest(BaseModel):
     # portal delegate scopes; never an agent's own key) and end their sign-ins from
     # apps (trinity-enterprise#1752). Opt-in: keys drive integrations.
     revoke_api_keys: bool = False
+
+
+class SetFirstPasswordRequest(BaseModel):
+    """`PUT /api/users/me/first-password` (#1930): a first password for an
+    account that has none. No current password exists to give, so the route
+    asks for a fresh session from an emailed code instead."""
+    new_password: str = Field(..., max_length=1024)
 
 
 class ChangePasswordResponse(BaseModel):
@@ -7125,3 +7152,15 @@ class AccessCandidate(BaseModel):
 class AgentInviteResult(BaseModel):
     email: str
     sent: bool = True
+
+
+class McpConnectExchangeRequest(BaseModel):
+    """ent#1912 — a coding agent trades a one-time connect code for a key.
+
+    Both fields are typed loosely on purpose: the handler validates them and
+    refuses by name, so a bad value never reaches FastAPI's 422, whose body
+    echoes the input back. Any other field (a ``scope``, an owner) is ignored:
+    what the exchange mints is fixed by the server.
+    """
+    code: Any = None
+    computer_name: Any = None

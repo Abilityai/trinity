@@ -157,7 +157,9 @@ def test_a_failed_freeze_does_not_keep_a_credential_in(world, platform, tmp_path
     _git(agent, "commit", "-q", "-m", "an old commit")
     shim = tmp_path / "bin" / "git"
     shim.parent.mkdir()
-    shim.write_text(f'#!/bin/sh\n[ "$1" = update-index ] && exit 128\nexec {shutil.which("git")} "$@"\n')
+    # The verb may follow a `-c` option (trinity-enterprise#1770).
+    shim.write_text('#!/bin/sh\nfor a in "$@"; do [ "$a" = update-index ] && exit 128; done\n'
+                    f'exec {shutil.which("git")} "$@"\n')
     shim.chmod(0o755)
     with monkeypatch.context() as m:
         m.setenv("PATH", f"{shim.parent}{os.pathsep}{os.environ['PATH']}")

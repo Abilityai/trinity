@@ -28,9 +28,11 @@ Where your instance offers it, an app such as Claude, Claude Code, VS Code or Cu
 
 You then have four tools: list an agent's skills, run a skill, ask, and read the result of a long run. They work on the agents you can already use in Trinity whose connector is on. With one such agent you do not have to name it; with several, say which one.
 
-You get these tools on an agent you own, on one shared with your email address, and on every agent if you are an administrator. Being seated on an agent without a share gives none, as in the web app.
+You get these tools on an agent you own, on one shared with your email address, and on every agent if you are an administrator. Being seated on an agent without a share gives none, as in the web app. On a Gemini CLI, Codex or OpenCode agent a share alone is not enough: the agent refuses the messages of a person it is only shared with, and **Share this address** says so. Its owner and admins are not refused.
 
 As an owner, open the agent's **Settings → Integrations → MCP Connector**, turn **Connector on** and copy the address under **Share this address**. Nobody gains access by having the address: the agent has to be shared with them. **Off** stops everybody, signed in or with a connector key.
+
+On an OpenCode agent a connector key does not work, not even the owner's own: OpenCode refuses every conversation that comes through a key. The panel says so and does not offer to make one (**Generate connector key** and **Regenerate** are disabled; **Revoke** still removes a key made earlier). The owner and admins reach such an agent from an outside app as themselves: by signing in, or with their own MCP API key. Somebody the agent is only shared with is refused there. Whoever still uses a key on such an agent is told that it does not take conversations through a key, and that its owner or an admin connects with their own account instead.
 
 Sign-in needs external MCP access to be on and an `https` address. If the panel shows no **Share this address**, your instance does not offer sign-in; use a key.
 
@@ -78,6 +80,39 @@ Add Trinity as an MCP server in your Claude Code configuration:
 Either URL answers an outside client only while **External MCP access** is on — see below. A fresh install, local development included, starts with it off: turn it on once before Claude Code on your laptop connects.
 
 The URL Trinity advertises — in the MCP Keys page's connection snippet and in an exposed agent's **Copy connection config** — is auto-detected from the request. A request that came through a proxy (the bundled frontend always sends `X-Forwarded-Proto`; a Cloudflare Tunnel does too) gets `<origin>/mcp`, with no `:8080`, whatever the scheme — the frontend serves `/mcp` on the same origin. A request that reached the backend directly gets the raw port: `http://127.0.0.1:8080/mcp` when `MCP_BIND_ADDRESS` is set (the port answers only on that address), otherwise `http://<host>:8080/mcp`. If you run your own proxy, configure it to send `X-Forwarded-Proto` (see [Public Access](../guides/deploying/public-access.md#tls-is-terminated-outside-trinity)). When the detected URL is still wrong, an admin sets the real one under **Settings → MCP Keys → MCP Server URL** (it must end in `/mcp`); `Auto-detect` there shows what would be advertised otherwise.
+
+### Connect my computer
+
+The quickest way to connect the coding agent on your own computer (Claude Code or any agent with a shell). No key to copy and no plugin needed.
+
+1. In Trinity, open **Settings → MCP Keys** and press **Connect my computer**.
+2. Copy the line the dialog shows and paste it into your coding agent. The line holds a one-time code and points the agent to this instance's instructions (`/api/mcp/connect/instructions`).
+3. The agent runs one script that trades the code for a key, saves it in its own MCP settings (file mode `0600`) and prints only `connected`. It never shows you the key. In Claude Code, restart it or run `/mcp` to load the Trinity tools.
+
+**What it creates.** One MCP key of the **Standard** (`user`) scope. It belongs to **you, the person who pressed the button**, acts with your role, and is named after the computer. It shows in your key list under **Settings → MCP Keys**. Connecting the same computer again makes a new key and leaves the old one.
+
+**Revoking it.** Open **Settings → MCP Keys**, find the key named after the computer, and revoke it. The agent on that computer is refused from its next call. Nothing else is affected.
+
+**The code.** It works once, within 10 minutes, and only on the instance that issued it. Pressing **Get a new code** replaces the previous one. Signing out of the browser session that issued it ends it too.
+
+The dialog explains what stands in the way, before it offers a line:
+
+- **Outside access is off.** An admin turns on External MCP access (below); anyone else asks an admin.
+- **Your account cannot connect its own computer yet.** Workspace-only accounts cannot.
+- **A private instance.** Your computer needs Tailscale on and signed in to your network.
+
+If the agent reports a refusal:
+
+| Refusal | Meaning |
+|---|---|
+| `connect_code_expired` / `connect_code_used` / `connect_code_replaced` / `connect_code_unknown` | The code no longer works. Press **Get a new code** and paste the new line. |
+| `connect_code_revoked` | The session that issued the code was signed out, or your account changed. Sign in and press the button again. |
+| `connect_code_other_instance` | The code came from a different Trinity. |
+| `connect_code_malformed` | The code was cut or mistyped. Copy the whole line again. |
+| `computer_name_invalid` | The computer name is empty, too long, or has a character not allowed. |
+| `external_mcp_access_off` | Outside access is off; an admin turns it on. |
+| `connect_rate_limited` | Too many tries; wait a few minutes. |
+| `connect_unavailable` / `connect_failed` | Try again shortly with a new code. |
 
 ### External MCP Access
 
@@ -157,7 +192,7 @@ An owner can publish an agent as its own first-class MCP tool. Under the agent's
 - The tool behaves exactly like `chat_with_agent` with the agent name pre-filled, including idempotency and timeout handling.
 - Exposure publishes the *tool*, not access: callers still need ownership or a share to actually chat with the agent.
 - While exposure is on, the same panel shows **Connect an external client**: **Copy connection config** mints (or reuses) a connector-scoped key for this agent and copies a ready-to-paste `.mcp.json`. An existing key is never shown again — **Regenerate & copy** embeds a fresh one.
-- **Whoever holds the connection key is a visitor.** The key is one shared secret, so Trinity cannot tell who is using it and never treats its holder as you, even when you minted it. A conversation through the key gets answers. It runs commands only while the agent's **Channel and public visitors may run commands** switch is on (off for new agents), it never sets up schedules, loops, reminders, events or event subscriptions, and it never opens the files only the owner may open. A Gemini, Codex or OpenCode agent answers it only while that switch is on. To work with the agent with your own access, connect as yourself: with your own MCP API key, or by signing in from your MCP client. See [Agent Guardrails](../agents/agent-guardrails.md#visitors-and-the-shell).
+- **Whoever holds the connection key is a visitor.** The key is one shared secret, so Trinity cannot tell who is using it and never treats its holder as you, even when you minted it. A conversation through the key gets answers. It runs commands only while the agent's **Channel and public visitors may run commands** switch is on (off for new agents), it never sets up schedules, loops, reminders, events or event subscriptions, and it never opens the files only the owner may open. A Gemini or Codex agent answers it only while that switch is on, and an OpenCode agent refuses it whatever the switch says, as it refuses every visitor. To work with the agent with your own access, connect as yourself: with your own MCP API key, or by signing in from your MCP client. On an OpenCode agent that is the way to reach it from an outside tool, unless the agent runs on Claude Code instead. See [Agent Guardrails](../agents/agent-guardrails.md#visitors-and-the-shell).
 - Each `ask` through a connector key starts a fresh conversation. To keep one conversation across several steps, connect as yourself.
 
 | Endpoint | Method | Description |

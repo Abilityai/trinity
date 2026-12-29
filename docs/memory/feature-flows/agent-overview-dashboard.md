@@ -220,6 +220,7 @@ Raw `triggered_by` → user-facing buckets, in Python (not a SQL `CASE`):
 
 - **Headline + facts**: `GET /api/monitoring/agents/{name}` (`AgentHealthDetail`)
   — `aggregate_status`, `uptime_percent_24h`, `avg_latency_24h_ms`,
+  `checks_24h`, `latency_samples_24h`,
   `docker.restart_count` / `oom_killed`, `circuit_breaker.open`.
 - **Strip** (#4686): the hourly aggregate over the last 7 days. `healthBlocks`
   rolls the 169 dense hourly buckets into 28 blocks of 6 hours from the newest
@@ -233,6 +234,14 @@ Raw `triggered_by` → user-facing buckets, in Python (not a SQL `CASE`):
   server's `window_end`, which a skewed clock would misread), in place (the
   strip stays up). When 28 does not divide the hours, the oldest blocks are
   one hour longer.
+- **How many checks, while monitoring is off** (#4893): the 24h figures then
+  often come from one manual check, so their labels say how many ("reachable ·
+  1 check in the last 24h"). The counts are `checks_24h` and
+  `latency_samples_24h` on the health read itself, taken by the same query as
+  the figures, so no second read is made. They are never summed from the week's
+  buckets: those are whole clock hours, and the one that 24 hours ago falls in
+  holds checks from both sides of the cut. Without the counts the labels keep
+  their usual wording.
 - **Nothing recorded**: only when the detail has no 24h figures *and* the
   history is empty does the card say so; an admin gets the link to
   Operations › Health, anyone else is told an admin can turn it on (#1409).
