@@ -137,6 +137,17 @@ No dedicated UI components. This feature is consumed entirely through the MCP to
 - Self-subscription (subscriber == source) always allowed
 - Check via `db.is_agent_permitted(subscriber, source)`
 
+### Attention Events and the Wildcard Source (#4962)
+Three more **system-emitted** types, emitted only when a subscription matches (the #1578 rule), each from one chokepoint, through `event_dispatch_service.spawn_attention_event` → `emit_attention_event` (fail-open):
+
+| Event | Chokepoint | Payload (identifiers and enums only) | Vouched (ent#614) |
+|---|---|---|---|
+| `agent.ask.raised` | `ask_service.raise_ask` (`raised_by="agent"`, not a quiet repeat); `operator_queue_service/ingest.py` (a newly ingested file-channel entry) | `request_id, type, priority, channel` | yes |
+| `agent.alert.raised` | `platform_alerts.observe` when the create returns `created` and the row is not about a person | `request_id, kind, priority` | no |
+| `agent.notification.sent` | `POST /api/notifications` under an agent key; `MonitoringAlertService._broadcast_alert` | `notification_id, notification_type, priority, category` (category only as a short token) | route: yes; monitoring: no |
+
+A subscription may name `source_agent: "*"` for a system-emitted type only (`SYSTEM_EVENT_TYPES`; any other type → 400 on create and PUT). `find_matching_subscriptions` returns it for any source but the subscriber itself, and `trigger_subscription` delivers it only while the subscriber holds the `agent_permissions` edge to **that event's** source (`_wildcard_delivery_permitted`, fail-closed). No create-time edge check: there is no single source to check. The three namespaces join `agent.task.*` as reserved (no emit, no self-subscription), and every delivery of a reserved type carries the #1578 recursion-break tag. Requirement: `requirements/roadmap.md` §17.2b.
+
 ### Agent Deletion Cleanup
 - `src/backend/routers/agents.py:380-384` -- deletes all subscriptions where agent is subscriber OR source
 
@@ -291,6 +302,7 @@ No dedicated UI components. This feature is consumed entirely through the MCP to
 
 | File | Covers |
 |------|--------|
+| `tests/unit/test_4962_attention_events.py` | #4962: the attention emit helper (gated, fail-open, unknown types refused), wildcard matching on the real SQLite (never the subscriber's own event), wildcard delivery over the event source's edge (fail-closed, system types only), the router's wildcard and reserved-namespace rules, and each chokepoint (ask sink, file-channel ingest, platform alerts, notifications route, monitoring) |
 | `tests/unit/test_ent713_events_access_scope.py` | `GET /api/events` access scoping with real users, ownership and sharing rows: owned + shared visibility, uniform 403 on a targeted inaccessible / nonexistent / soft-deleted-shared agent, admin unrestricted, empty `source_agent`, and the DB `IN` filter with `limit` applied after it (trinity-enterprise#713) |
 
 ## Related Flows
