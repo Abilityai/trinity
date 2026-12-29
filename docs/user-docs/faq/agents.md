@@ -232,7 +232,7 @@ Because the Claude Code CLI reported that the turn ended in an error. Trinity re
 
 ## Do guardrails and read-only mode protect agents on every runtime?
 
-Not equally. The guardrail hooks and read-only mode are Claude Code tool hooks. Codex enforces read-only mode through its own sandbox, OpenCode enforces read-only mode and the agent's disallowed tools through its own permissions and runs no guardrail hooks, and Gemini CLI turns pass through neither. Credential redaction applies to every runtime, because the backend scrubs execution output whatever produced it. The turn limit is enforced on Claude Code, and on OpenCode for tasks but not for chat; on Gemini and Codex the execution timeout bounds the run. See [Agent Guardrails](../agents/agent-guardrails.md).
+Not equally. The guardrail hooks and read-only mode are Claude Code tool hooks. OpenCode runs the same guardrail hooks through a Trinity plugin and enforces read-only mode and the agent's disallowed tools through its own permissions, Codex enforces read-only mode through its own sandbox and runs no guardrail hooks, and Gemini CLI turns pass through neither. Credential redaction applies to every runtime, because the backend scrubs execution output whatever produced it. The turn limit is enforced on Claude Code, and on OpenCode for tasks but not for chat; on Gemini and Codex the execution timeout bounds the run. See [Agent Guardrails](../agents/agent-guardrails.md).
 
 ## Why did the Canvas tab jump to a different canvas while I was reading?
 

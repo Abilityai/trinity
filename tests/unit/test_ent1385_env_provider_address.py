@@ -252,6 +252,9 @@ def turn(monkeypatch, tmp_path):
     monkeypatch.setattr(opencode_runtime, "_drain_bounded",
                         lambda process, out_t, err_t, grace=3, **k: (out_t.join(grace), err_t.join(grace)))
     monkeypatch.setattr(opencode_runtime, "_terminate_process_group", lambda process, **k: None)
+    # trinity-enterprise#1382: the image's guard files are not on this host,
+    # and the fake process below writes the marker the guard plugin would.
+    monkeypatch.setattr(opencode_runtime, "guard_files_state", lambda *a, **k: "ok")
     # No route file: an Ollama turn with no address anywhere has no gateway to fall back to.
     monkeypatch.setattr(opencode_provider, "PROC_NET_ROUTE", str(tmp_path / "no-route"))
 
@@ -259,6 +262,9 @@ def turn(monkeypatch, tmp_path):
         env = dict(k.get("env") or {})
         with open(os.path.join(env["XDG_CONFIG_HOME"], "opencode", "opencode.json"), encoding="utf-8") as fh:
             raw = fh.read()
+        with open(os.path.join(env["XDG_CONFIG_HOME"], opencode_runtime.GUARD_MARKER_NAME), "w",
+                  encoding="utf-8") as fh:
+            json.dump({"nonce": env.get(opencode_runtime.GUARD_NONCE_ENV, ""), "state": "loaded"}, fh)
         calls.append({"config": json.loads(raw), "top": json.loads(env["OPENCODE_CONFIG_CONTENT"]),
                       "env": env})
         return _Proc()

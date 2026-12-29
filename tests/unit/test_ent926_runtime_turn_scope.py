@@ -364,6 +364,42 @@ def test_the_may_run_answer_is_a_strict_true(platform, body, expected):
         platform.reply = (200, {"tier": "owner"})
 
 
+@pytest.mark.parametrize("may_run", [True, False])
+def test_a_runtime_that_refuses_visitors_names_why(monkeypatch, may_run):
+    """trinity-enterprise#1382: `refuse_visitors` (OpenCode) refuses a visitor's
+    turn whatever the platform's shell answer, with its own reason; Gemini CLI
+    and Codex do not pass it, so their visitors keep following the switch."""
+    monkeypatch.setattr(turn_scope, "_agent_name", lambda: "agent-a")
+
+    async def answer(agent, run):
+        return "share", may_run, "visitor", None
+    monkeypatch.setattr(turn_scope, "fetch_turn", answer)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(turn_scope.require_owner_tier("OpenCode", "exec-1", refuse_visitors=True))
+    assert exc.value.status_code == 403
+    assert exc.value.detail["reason"] == turn_scope.VISITOR_NOT_FENCED
+    assert exc.value.detail["error_code"] == turn_scope.ERROR_CODE
+    assert "OpenCode" in exc.value.detail["message"]
+
+
+@pytest.mark.parametrize("tier,kind", [("owner", None), ("owner", "member"), ("share", "person")])
+def test_refusing_visitors_leaves_every_other_answer_as_it_was(monkeypatch, tier, kind):
+    """Only a visitor's answer changes: the owner's turn still runs, and a shared
+    person's refusal keeps its own text and carries no visitor reason."""
+    monkeypatch.setattr(turn_scope, "_agent_name", lambda: "agent-a")
+
+    async def answer(agent, run):
+        return tier, tier == "owner", kind, None
+    monkeypatch.setattr(turn_scope, "fetch_turn", answer)
+    if tier == "owner":
+        asyncio.run(turn_scope.require_owner_tier("OpenCode", "exec-1", refuse_visitors=True))
+        return
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(turn_scope.require_owner_tier("OpenCode", "exec-1", refuse_visitors=True))
+    assert "reason" not in exc.value.detail
+    assert exc.value.detail["message"] == turn_scope.REFUSED.format(runtime="OpenCode")
+
+
 def test_a_visitor_the_owner_limited_is_told_so_not_called_a_shared_person(monkeypatch):
     with pytest.raises(HTTPException) as exc:
         _require(monkeypatch, "share", may_run=False, kind="visitor")
