@@ -445,6 +445,7 @@ _BUILTIN_PROVIDER_KEYS = {
     "SNOWFLAKE_CORTEX_PAT": "shown on the settings page (`ACCOUNT_PROVIDERS`)",
     "CLOUDFLARE_API_TOKEN": "shown on the settings page (`ACCOUNT_PROVIDERS`)",
     "GITLAB_TOKEN": "shown on the settings page (`ACCOUNT_PROVIDERS`)",
+    "GOOGLE_VERTEX_API_KEY": "a name the image leaves out of a Vertex turn; not shown",
 }
 
 
@@ -538,7 +539,8 @@ def test_the_provider_keys_listed_are_shown_and_never_written_into_an_agent():
     from services import agent_opencode_provider_service as owner_provider
     shown = {name for account in owner_provider.ACCOUNT_PROVIDERS.values()
              for name in _SECRET_SHAPED.findall(account.credentials)}
-    assert set(_BUILTIN_PROVIDER_KEYS) == {n for n in shown if n not in _ORDINARY_CREDENTIALS_SHOWN}
+    assert set(_BUILTIN_PROVIDER_KEYS) - {"GOOGLE_VERTEX_API_KEY"} == shown - _ORDINARY_CREDENTIALS_SHOWN
+    assert "GOOGLE_VERTEX_API_KEY" in _image_names()
     assert not [name for name in shown if owner_provider.is_address_name(name)]
 
 

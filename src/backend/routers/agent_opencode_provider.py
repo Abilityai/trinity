@@ -106,8 +106,10 @@ async def set_agent_opencode_provider(
 
 @router.delete("/{agent_name}/opencode-provider", dependencies=[Depends(require_person)])
 async def clear_agent_opencode_provider(agent_name: OwnedAgentByName, current_user: CurrentUser):
-    """Remove the agent's own provider. Its turns on that provider are refused,
-    by name, from the next cold start on."""
+    """Remove the agent's own provider, from the next cold start on. With no
+    address its turns there are refused by name; with no account they use the
+    container's value or the provider's default, and are refused when only the
+    agent's `.env` has one."""
     runtime, running = await asyncio.to_thread(_runtime_and_running, agent_name)
     previous = await asyncio.to_thread(owner_provider.get, agent_name)
     if not await asyncio.to_thread(db.set_agent_opencode_provider, agent_name, None):

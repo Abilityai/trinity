@@ -351,10 +351,10 @@ class AgentOpenCodeProviderUpdate(BaseModel):
 
     id: str = Field(max_length=200)
     base_url: Optional[str] = Field(default=None, max_length=2000)
-    settings: Optional[Dict[str, Annotated[str, Field(max_length=2000)]]] = Field(default=None, max_length=10)
+    settings: Optional[Dict[str, Annotated[str, Field(max_length=2000)]]] = None
 
     @model_validator(mode="after")
-    def _one_shape(self):
+    def _one_shape(self) -> "AgentOpenCodeProviderUpdate":
         if (self.base_url is None) == (self.settings is None):
             raise ValueError("send either base_url or settings")
         return self

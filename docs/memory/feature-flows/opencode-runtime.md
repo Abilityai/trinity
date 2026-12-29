@@ -165,12 +165,17 @@ model is on a provider of `opencode_provider.BUILTIN_ACCOUNTS`:
 
 1. `execution_env.hold_env_names` sets every variable OpenCode reads for that
    provider's account back to the container's value, or leaves it out, and
-   records the ones `.env` had set for the owner's ignored-names list;
+   records the ones `.env` had set for the owner's ignored-names list. On an
+   Azure turn it leaves out `ANTHROPIC_API_KEY`, for the agent's tools too, and
+   on any turn the address form's `_API_KEY` and `_MODELS` lines of a provider
+   whose account the owner set (`address_form_lines`);
 2. `apply_provider_account` writes the owner's value under all of a value's
    names, or refuses the turn with a 400 that names the variable and the setting
-   when `.env` alone had it;
+   when `.env` alone had it. `GOOGLE_VERTEX_API_KEY`, with which OpenCode calls
+   Gemini at an address that names no project, is held the same way and refused
+   when it was the only Google credential;
 3. `check_sources` refuses the turn when `auth.json`'s entry for that provider
-   names an account;
+   names an account, or for `google-vertex` holds a key;
 4. `apply_provider_config` puts the Azure key on an Azure provider, so all of
    its drivers are called with it.
 

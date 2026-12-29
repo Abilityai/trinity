@@ -95,7 +95,9 @@ re-check each fact on the new version:
 * the Anthropic and OpenAI SDKs read ``ANTHROPIC_BASE_URL`` /
   ``OPENAI_BASE_URL`` when no ``baseURL`` option is set;
 * an auth entry's ``metadata`` (``AUTH_ACCOUNT_KEYS``) or ``accountId`` can name
-  the account of the Azure, Snowflake and Cloudflare providers;
+  the account of the Azure, Snowflake and Cloudflare providers, and a key in the
+  ``google-vertex`` entry is used as ``GOOGLE_VERTEX_API_KEY`` is
+  (``placeless_keys``);
 * a new session's first step asks the built-in ``title`` agent for a title
   (``session/prompt.ts``), with a model call of its own, unless a config sets
   that agent's ``disable``, which removes it (``agent/agent.ts``).
@@ -114,11 +116,13 @@ from typing import Dict, Iterable, List, Mapping, Optional
 
 from ..utils.registered_run import GIT_NO_HOOKS
 from .opencode_provider import (
+    BUILTIN_ACCOUNTS,
     ENV_OPENROUTER_API_KEY,
     OPENROUTER_PROVIDER_ID,
     OpenCodeProviderConfigError,
     account_step,
     model_provider,
+    placeless_key_step,
     provider_env_name,
 )
 
@@ -176,8 +180,8 @@ PROGRAM_STARTS: Mapping[str, str] = {
     "util/archive.ts": "only for downloads that are off",
     "plugin/provider/amazon-bedrock.ts": "only on a turn whose model is on Bedrock; its region is held "
                                          "(BUILTIN_ACCOUNTS), its credential chain is not",
-    "plugin/provider/google-vertex.ts": "only on a turn whose model is on Vertex; its project and location are "
-                                        "held (BUILTIN_ACCOUNTS), its credential chain is not",
+    "plugin/provider/google-vertex.ts": "only on a turn whose model is on Vertex; its project, location and API "
+                                        "key are held (BUILTIN_ACCOUNTS), its credential chain is not",
     "plugin/provider/sap-ai-core.ts": "only on a turn whose model is on SAP AI Core; its deployment and resource "
                                       "group are held (BUILTIN_ACCOUNTS), its service key is not",
     "plugin/provider/dynamic.ts": "held: every driver Trinity lets through is bundled into OpenCode",
@@ -975,6 +979,12 @@ def _check_auth(data_dir: str, account_provider: Optional[str] = None) -> None:
     entry = stored.get(account_provider)
     if not isinstance(entry, dict):
         return
+    if BUILTIN_ACCOUNTS[account_provider].placeless_keys and entry.get("key"):
+        _refuse(
+            label,
+            f"holds a key for the provider {_shown(account_provider)}",
+            f"Remove that entry. {placeless_key_step(account_provider)}",
+        )
     metadata = entry.get("metadata")
     named = [entry.get("accountId")]
     if isinstance(metadata, dict):

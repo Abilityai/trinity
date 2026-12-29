@@ -268,6 +268,8 @@ describe('OwnProviderRow', () => {
       await q('own-provider-remove').trigger('click')
       await flushPromises()
       expect(document.body.textContent).toContain('no longer use these values')
+      expect(document.body.textContent).toContain("the container's own value")
+      expect(document.body.textContent).toContain("only the agent's .env has a value, they are refused")
       expect(document.body.textContent).not.toContain('are refused until a provider is set again')
     })
   })

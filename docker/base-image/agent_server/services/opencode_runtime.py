@@ -147,6 +147,7 @@ from .opencode_provider import (
     ManagedSource,
     OpenCodeProviderConfigError,
     account_env_names,
+    address_form_lines,
     apply_provider_account,
     apply_provider_config,
     build_managed_provider,
@@ -2038,7 +2039,8 @@ class OpenCodeRuntime(AgentRuntime):
         # this turn's provider is the owner's or the container's. Only on a turn
         # that uses the provider: the agent's own tools read the same names.
         provider_id = model_provider(model=model, env=env)
-        held = hold_env_names(env, *account_env_names(provider_id))
+        names, left_out = account_env_names(provider_id)
+        held = hold_env_names(env, names, (*left_out, *address_form_lines(env)))
         # trinity-enterprise#1385: read once per attempt, so the per-turn file,
         # the env and the top layer cannot disagree if it is toggled mid-turn.
         read_only = _is_read_only()

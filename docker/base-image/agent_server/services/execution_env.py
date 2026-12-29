@@ -901,16 +901,16 @@ def hold_env_names(
     the container's own value, or leave it out when the container has none; and
     leave every name in ``drop`` out (trinity-enterprise#1914).
 
-    Returns the ``names`` `.env` had given another value, and records every
-    name of `.env` this left out. Read from ``env`` itself, so the file cannot
-    change between the two."""
+    Returns every name `.env` had given a value that this left out, and
+    records it. Read from ``env`` itself, so the file cannot change between
+    the two."""
     from_file = set()
     dropped = frozenset(drop)
     for name in (*names, *dropped):
         own = INITIAL_ENV.get(name)
         if name in env and env[name] != own:
             _note_refused(name, exact=True)
-            if name not in dropped and env[name].strip():
+            if env[name].strip():
                 from_file.add(name)
         if own is None or name in dropped:
             env.pop(name, None)

@@ -155,7 +155,7 @@ const complete = computed(() => (account.value
 const removeMessage = computed(() => {
   const turns = `After its next stop and start, the agent's turns on ${provider.value ? provider.value.id : 'this provider'}/…`
   return provider.value?.settings
-    ? `${turns} no longer use these values. They run on the provider's own default, or fail if it has none.`
+    ? `${turns} no longer use these values. They use the container's own value, or else the provider's default, and fail if there is neither. If only the agent's .env has a value, they are refused.`
     : `${turns} are refused until a provider is set again.`
 })
 

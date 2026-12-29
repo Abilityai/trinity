@@ -142,7 +142,8 @@ class _Proxy:
 
 @pytest.fixture
 def agent(monkeypatch, tmp_path, opencode_bin):
-    """``run(model, container=, env=)`` -> the requests one real turn made."""
+    """``run(model, container=, env=, auth=)`` -> the requests one real turn
+    made; ``run.reason`` is what that turn ended with."""
     cert_file, key_file = _throwaway_key(tmp_path)
     proxy = _Proxy(cert_file, key_file)
     home, root, env_file = tmp_path / "home", tmp_path / "root", tmp_path / "dot.env"
@@ -200,12 +201,18 @@ def agent(monkeypatch, tmp_path, opencode_bin):
     command = runtime._build_command
     monkeypatch.setattr(runtime, "_build_command", lambda **k: [opencode_bin, *command(**k)[1:]])
 
-    async def run(model, *, container, env):
-        monkeypatch.setattr(execution_env, "INITIAL_ENV", {**baseline, **container})
+    async def run(model, *, container, env, auth=None):
+        """``None`` in ``container`` takes a name of the baseline away."""
+        values = {**baseline, **container}
+        monkeypatch.setattr(execution_env, "INITIAL_ENV", {k: v for k, v in values.items() if v is not None})
+        if auth:
+            (root / "data" / "opencode").mkdir(parents=True)
+            (root / "data" / "opencode" / "auth.json").write_text(json.dumps(auth))
         env_file.write_text("".join(f"{execution_env.format_env_line(k, v)}\n" for k, v in env.items()))
         # The proxy answers 401, so the turn itself always fails.
-        with pytest.raises(HTTPException):
+        with pytest.raises(HTTPException) as failed:
             await runtime.execute_headless("Reply with ok", model=model, timeout_seconds=90)
+        run.reason = str(failed.value.detail)
         return proxy.requests
 
     yield run
@@ -273,6 +280,40 @@ async def test_a_real_turn_goes_to_the_owners_or_the_containers_account(agent, m
         assert all("/projects/own/" in path for _h, path, _head in called)
     if model.startswith("cloudflare"):
         assert all(path.startswith("/v1/own/own-gateway") for _h, path, _head in called)
+
+
+_OWN_VERTEX = {"OPENCODE_PROVIDER_GOOGLE_VERTEX_PROJECT": "own",
+               "OPENCODE_PROVIDER_GOOGLE_VERTEX_LOCATION": "us-east5"}
+_GEMINI = "google-vertex/gemini-2.5-flash-lite"
+
+
+@pytest.mark.asyncio
+async def test_a_vertex_key_in_the_file_does_not_move_a_real_turn(agent):
+    requests = await agent(_GEMINI, container=_OWN_VERTEX, env={"GOOGLE_VERTEX_API_KEY": "vertex-key"})
+    called = [(host, path) for host, path, _head in requests if host != "oauth2.googleapis.com"]
+    assert called and all(host == "us-east5-aiplatform.googleapis.com" and "/projects/own/" in path
+                          for host, path in called), called
+    assert not any("vertex-key" in head for _h, _p, head in requests)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("container, env, auth, named", [
+    ({"GOOGLE_APPLICATION_CREDENTIALS": None}, {"GOOGLE_VERTEX_API_KEY": "vertex-key"}, None,
+     "GOOGLE_VERTEX_API_KEY"),
+    ({}, {}, {"google-vertex": {"type": "api", "key": "vertex-key"}}, "auth.json"),
+], ids=["only-credential", "sign-in-file"])
+async def test_a_vertex_key_that_would_decide_the_address_starts_no_real_turn(agent, container, env, auth, named):
+    requests = await agent(_GEMINI, container={**_OWN_VERTEX, **container}, env=env, auth=auth)
+    assert requests == []
+    assert named in agent.reason and "GOOGLE_APPLICATION_CREDENTIALS" in agent.reason
+
+
+@pytest.mark.asyncio
+async def test_a_real_azure_turn_runs_beside_an_address_forms_key(agent):
+    requests = await agent("azure/gpt-5-nano", container={"OPENCODE_PROVIDER_AZURE_RESOURCE": "own"},
+                           env={**_AZURE, "OPENCODE_PROVIDER_AZURE_API_KEY": "address-key"})
+    assert {host for host, _path, _head in requests} == {"own.openai.azure.com"}
+    assert not any("address-key" in head for _h, _p, head in requests)
 
 
 def test_every_name_the_built_in_catalog_builds_an_address_from_is_held(opencode_bin):
