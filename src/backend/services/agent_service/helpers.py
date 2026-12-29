@@ -879,8 +879,10 @@ async def check_shared_folder_mounts_match(container, agent_name: str, *, strict
             if strict:
                 raise
             try:
-                kept = {db.get_shared_mount_path(source)
-                        for source, _ in shared_folders_kept_on_unknown(agent_name, mounts)}
+                # Off the loop: the permission and Expose reads (#4674).
+                kept = await asyncio.to_thread(lambda: {
+                    db.get_shared_mount_path(source)
+                    for source, _ in shared_folders_kept_on_unknown(agent_name, mounts)})
             except Exception as read_error:  # noqa: BLE001 — an unknown is not drift
                 logger.warning(
                     "[#5380] shared-folder owner bound for %s could not be read (%s: %s), "
