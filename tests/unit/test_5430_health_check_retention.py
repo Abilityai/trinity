@@ -252,10 +252,8 @@ def test_a_fresh_install_has_nothing_to_prune_or_refuse(db, sweep, delete_histor
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("rows,pending", [(5, False), (6, True)])
-def test_a_refused_health_check_sweep_is_offered_for_approval(
-    db, monkeypatch, rows, pending
-):
+@pytest.fixture
+def retention_status(db, monkeypatch):
     guard = importlib.import_module("services.retention_guard")
     settings = importlib.import_module("services.settings_service")
     retention = importlib.import_module("routers.settings.retention")
@@ -263,11 +261,64 @@ def test_a_refused_health_check_sweep_is_offered_for_approval(
         monkeypatch.setattr(module, "db", db)
     monkeypatch.setattr(guard, "FLOOR_HEALTH_CHECKS", 5)
     db.set_setting(_KEY, "14")
-    _seed("expired", days_old=15, count=rows)
     admin = SimpleNamespace(role="admin", mcp_scope=None, agent_name=None,
                             connector_agent=None, username="admin")
-    body = asyncio.run(retention.get_retention_status(current_user=admin))
+    return lambda: asyncio.run(retention.get_retention_status(current_user=admin))
+
+
+@pytest.mark.parametrize("rows,pending", [(5, False), (6, True)])
+def test_a_refused_health_check_sweep_is_offered_for_approval(
+    retention_status, rows, pending
+):
+    _seed("expired", days_old=15, count=rows)
+    body = retention_status()
     entry = {p["key"]: p for p in body["pending_acknowledgements"]}.get(_KEY)
     assert (entry is not None) is pending
     if pending:
         assert (entry["window_days"], entry["candidate_count"]) == (14, 6)
+
+
+# ---------------------------------------------------------------------------
+# Off the event loop: the count and the delete can touch a whole threshold's rows
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def health_check_calls(db, monkeypatch):
+    """Each count or delete of health checks, and whether it ran on an event loop."""
+    on_loop = []
+
+    def _spy(name):
+        real = getattr(type(db), name)
+
+        def _recorded(self, *args, **kwargs):
+            try:
+                asyncio.get_running_loop()
+                on_loop.append((name, True))
+            except RuntimeError:
+                on_loop.append((name, False))
+            return real(self, *args, **kwargs)
+
+        monkeypatch.setattr(type(db), name, _recorded)
+
+    _spy("count_health_check_candidates")
+    _spy("cleanup_old_health_records")
+    return on_loop
+
+
+def test_a_manual_delete_does_not_block_the_event_loop(
+    db, delete_history, health_check_calls
+):
+    _seed("old", days_old=20, count=2)
+    assert delete_history(14).json()["deleted_records"] == 2
+    assert health_check_calls == [
+        ("count_health_check_candidates", False),
+        ("cleanup_old_health_records", False),
+    ]
+
+
+def test_the_retention_page_does_not_count_on_the_event_loop(
+    retention_status, health_check_calls
+):
+    retention_status()
+    assert health_check_calls == [("count_health_check_candidates", False)]

@@ -867,7 +867,7 @@ async def trigger_cleanup(
 
 
 @router.delete("/history")
-async def cleanup_health_history(
+def cleanup_health_history(
     days: int = Query(7, ge=1, le=90),
     current_user: User = Depends(require_admin)
 ):
@@ -877,6 +877,9 @@ async def cleanup_health_history(
     Admin only. Deletes records older than specified days. Behind the same
     mass-deletion guard as the retention sweep (#5430): a delete it refuses is a
     409 and removes nothing.
+
+    A plain `def`, so FastAPI runs it in its threadpool: the count and the delete
+    can touch a whole threshold's worth of rows (#4674).
     """
     from services.cleanup_service import (
         HealthHistoryDeleteRefused,

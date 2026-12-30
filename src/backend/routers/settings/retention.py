@@ -324,8 +324,9 @@ async def get_retention_status(
         _window = _ops_int(_key)
         if _window <= 0:
             continue  # sweep disabled → nothing to prune, nothing to approve
-        _verdict = _guard_evaluate(
-            _key, _window,
+        # Off the event loop: a count may walk a whole floor's rows (#4674).
+        _verdict = await asyncio.to_thread(
+            _guard_evaluate, _key, _window,
             lambda limit, _cf=_count_fn, _w=_window: _cf(_w, limit),
             floor=_floor,
         )
