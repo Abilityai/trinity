@@ -807,6 +807,30 @@ def test_a_finished_run_and_another_agents_are_not_named(desk):
     assert _one(desk, foreign, foreign).status_code == 404
 
 
+@pytest.mark.parametrize("name", TURNS)
+def test_the_own_status_names_no_person_and_no_cost(desk, name):
+    from sqlalchemy import text
+    from db.engine import get_engine
+    run = _live(desk, "owner", source_user_email=desk.mail["owner"])
+    with get_engine().begin() as conn:
+        conn.execute(text("UPDATE schedule_executions SET cost = 0.5 WHERE id = :run"), {"run": run})
+    row = db.get_execution(run)
+    assert row.status == "running" and row.source_user_id == desk.ids["owner"] and row.cost
+    _turn(desk, name)
+    answer = _one(desk, run, run)
+    assert answer.status_code == 200
+    assert {field for field, value in answer.json().items() if value} <= OWN_STATUS_FIELDS
+    assert desk.mail["owner"] not in answer.text
+
+
+@pytest.mark.parametrize("name", TURNS)
+def test_the_own_status_opens_on_the_runs_own_agent_only(desk, name):
+    _, retry = _retried(desk)
+    _turn(desk, name)
+    assert _one(desk, retry, retry).status_code == 200
+    assert _one(desk, retry, retry, desk.callee).status_code == 404
+
+
 def test_only_a_narrowed_agents_key_names_its_own_run(desk, monkeypatch):
     turn = _turn(desk, "owner")
     _turn(desk, "member")
