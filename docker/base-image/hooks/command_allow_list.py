@@ -812,7 +812,8 @@ TOOL_NOT_CHECKED = "not_checked"
 
 def held_link_targets(home: str, held, seconds: Optional[float] = None) -> Optional[tuple]:
     """Where every link in the home whose name is held (`held(name)`) really
-    leads, as absolute paths; `.git` is not walked, nor any link followed.
+    leads, as absolute paths; `.git` is not walked, nor any link followed, nor
+    a folder whose name is held (a write in it is refused by that name).
     None when the walk ran out of time or met a folder it could not read: then
     nothing below the owner is written (never open on a guess)."""
     limit = TOOL_LOADED_SECONDS if seconds is None else seconds
@@ -828,6 +829,7 @@ def held_link_targets(home: str, held, seconds: Optional[float] = None) -> Optio
                 path = os.path.join(folder, name)
                 if os.path.islink(path):
                     found.append(os.path.realpath(path))
+        dirs[:] = [d for d in dirs if not held(d)]
     if failed or time.monotonic() > deadline:
         return None
     return tuple(found)

@@ -166,3 +166,32 @@ def test_a_held_folder_link_holds_what_is_under_its_target(world):
     (home / "app/node_modules").symlink_to(home / "vendor/nm")
     targets = acl.held_link_targets(str(home), world.policy.is_code_loader)
     assert acl.tool_loaded_rule(str(home / "vendor/nm/x/index.js"), targets) == acl.TOOL_LINK_TARGET
+
+
+def test_the_walk_does_not_enter_a_held_folder(world):
+    """A write inside a held folder is refused by its name, so the walk does not
+    open it: an unreadable `node_modules` does not fail the walk, and a held
+    link at the top of it is still found."""
+    acl, home = world.acl, world.home
+    (home / "shared2").mkdir()
+    (home / "app2/node_modules/pkg").mkdir(parents=True)
+    (home / "app2/node_modules/pkg/index.js").write_text("x")
+    (home / "app2/Makefile").symlink_to(home / "shared2")
+    locked = home / "app2/node_modules"
+    locked.chmod(0)
+    try:
+        targets = acl.held_link_targets(str(home), world.policy.is_code_loader)
+    finally:
+        locked.chmod(0o755)
+    assert targets is not None
+    assert str(home / "shared2") in targets
+
+
+def test_an_unreadable_free_folder_still_fails_the_walk(world):
+    acl, home = world.acl, world.home
+    (home / "private/x").mkdir(parents=True)
+    (home / "private").chmod(0)
+    try:
+        assert acl.held_link_targets(str(home), world.policy.is_code_loader) is None
+    finally:
+        (home / "private").chmod(0o755)
