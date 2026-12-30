@@ -360,7 +360,7 @@ def test_health_does_not_count_from_a_file_it_did_not_check(home, monkeypatch, o
         path.write_text(big, encoding="utf-8")
 
     swapped = _swap_after_the_check(monkeypatch, path, swap)
-    assert asyncio.run(info.health_check())["shell_line_commands"] is None
+    assert opencode_runtime.shell_line_count() is None
     assert swapped
     assert asyncio.run(info.health_check())["shell_line_commands"] is None
 
