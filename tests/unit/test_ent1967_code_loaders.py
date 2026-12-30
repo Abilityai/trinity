@@ -195,3 +195,29 @@ def test_tool_configs_and_shadowing_modules_are_held(policy, name):
         assert not policy.decide(policy.SHARE, policy.WRITE, path).allowed, path
         assert not policy.decide(policy.KEY, policy.WRITE, path).allowed, path
         assert policy.decide(policy.OWNER, policy.WRITE, path).allowed, path
+
+
+_PASS_NAMES = [
+    ".config/pip/pip.conf", ".pip/pip.conf", "uv.toml", ".config/uv/uv.toml", ".python-version",
+    ".python-versions", "poetry.toml", ".config/pypoetry/config.toml", "tox.toml", "toxfile.py",
+    ".condarc", "condarc", ".mambarc", "hatch_build.py", ".pnpmfile.mjs", ".yarn/releases/yarn.cjs",
+    ".pnp.cjs", ".pnp.loader.mjs", ".corepack.env", ".bunfig.toml", "docker-bake.hcl",
+    "docker-bake.json", "docker-bake.override.hcl", ".docker/config.json",
+    ".docker/cli-plugins/docker-x1", "gems.rb", "gems.locked", "Gemfile.lock", ".bundle/config",
+    "rust-toolchain", "rust-toolchain.toml", "main.go", "vendor/modules.txt", ".config/go/env",
+    "CMakeCache.txt", "gradle.properties", ".gradle/init.d/x1.gradle", ".m2/settings.xml",
+    ".config/direnv/direnvrc", "mise.dev.toml", ".mise.dev.toml", ".config/mise/config.toml",
+    "mise/config.toml", "mise-tasks/build", ".mise-tasks/build", ".pre-commit-config.yml",
+    ".gdbearlyinit", ".config/gdb/gdbinit", ".config/tmux/tmux.conf", ".config/lesskey", ".less",
+    ".dir-locals-2.el", ".emacs", ".emacs.d/init.el", ".config/emacs/init.el",
+    ".cache/node-gyp/22.0.0/include/node/common.gypi",
+]
+
+
+@pytest.mark.parametrize("name", _PASS_NAMES)
+def test_files_each_tool_reads_by_its_own_documentation_are_held(policy, name):
+    for place in ("", "proj/"):
+        path = f"{HOME}/{place}{name}"
+        assert not policy.decide(policy.SHARE, policy.WRITE, path).allowed, path
+        assert not policy.decide(policy.KEY, policy.WRITE, path).allowed, path
+        assert policy.decide(policy.OWNER, policy.WRITE, path).allowed, path

@@ -253,6 +253,20 @@ def test_go_test_runs_a_test_file(tree, tmp_path):
     _held("proj/go.mod")
 
 
+def test_go_test_runs_init_in_a_file_that_is_not_a_test(tree, tmp_path):
+    go = _tool("go")
+    root, marker = tree
+    (root / "go.mod").write_text("module x1\n\ngo 1.21\n")
+    (root / "x1_test.go").write_text('package x1\nimport "testing"\nfunc TestX(t *testing.T) {}\n')
+    (root / "helper.go").write_text(
+        f'package x1\nimport "os"\nfunc init() {{ os.WriteFile("{marker}", []byte("x"), 0644) }}\n')
+    _run([go, "test", "./..."], root, env={"GOFLAGS": "-mod=mod", "GOCACHE": str(tmp_path / "gocache"),
+                                           "GOPATH": str(tmp_path / "gopath"), "GOTOOLCHAIN": "local"},
+         timeout=300)
+    assert marker.exists()
+    _held("proj/helper.go")
+
+
 def test_docker_reads_a_dockerfile(tmp_path):
     """A build reads `Dockerfile` from the folder it is given: an instruction no
     image needs pulling for is rejected by name. Needs a reachable daemon."""
