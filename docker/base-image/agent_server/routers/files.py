@@ -491,7 +491,46 @@ def _mutation_target(path: str, verb: str, tier: Optional[str] = None, denied: t
     _refuse_class_change(named, target, verb)
     _refuse_command_folder(target, verb, tier)
     _refuse_run_folder(named, target, verb, tier)
+    _refuse_tool_loaded(target, verb, tier)
     return target, named
+
+
+def _refuse_tool_loaded(target: Path, verb: str, tier: Optional[str]) -> None:
+    """Build and test files take the owner tier to change
+    (abilityai/trinity-enterprise#1967). The path policy holds their names
+    (`CODE_LOADERS`), here too as resolved; two more things only the disk shows are held here for a
+    caller below the owner: an existing file with an execute bit (an overwrite
+    keeps its mode, so it stays a program), and a file that a link with a held
+    name, in its own folder or a folder above it in the home, leads to
+    (`Makefile -> build/rules`). No tier is the platform's own writer or the
+    owner."""
+    if tier is None or tier == _policy.OWNER:
+        return
+    if verb in (_policy.WRITE, _policy.DELETE) and _policy.is_code_loader(target.name):
+        raise HTTPException(status_code=403, detail=dict(_RUN_FILES_REFUSAL))
+    if verb != _policy.WRITE:
+        return
+    try:
+        found = os.lstat(target)
+    except OSError:
+        found = None
+    if found is not None and stat_mod.S_ISREG(found.st_mode) and found.st_mode & 0o111:
+        raise HTTPException(status_code=403, detail=dict(_RUN_FILES_REFUSAL))
+    home = Path(_home_str()).resolve()
+    real = os.path.realpath(target)
+    folder = target.parent
+    while True:
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            entries = []
+        for entry in entries:
+            if (entry.is_symlink() and _policy.is_code_loader(entry.name)
+                    and os.path.realpath(entry.path) == real):
+                raise HTTPException(status_code=403, detail=dict(_RUN_FILES_REFUSAL))
+        if folder == home or home not in folder.parents:
+            return
+        folder = folder.parent
 
 
 def _walk_dir_nofollow(rel_parts, *, create: bool = False, base: Optional[Path] = None) -> int:

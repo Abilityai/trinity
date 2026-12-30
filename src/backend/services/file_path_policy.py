@@ -267,7 +267,7 @@ NO_TREE_CODE = {
                  "expect", "unbuffer", "flock", "parallel", "find", "awk", "gawk", "mawk",
                  "nawk", "sed", "busybox", "chroot", "unshare", "nsenter", "systemd-run", "at",
                  "crontab", "tar", "man", "more", "ed", "nano", "kubectl")},
-    "ssh": "reads its settings from `.ssh`, a credential path no tier below the owner writes",
+    "ssh": "reads its settings from `.ssh`, a path no tier below the owner writes",
     "git": "its settings files are RUNS_CODE_FILES / `.config/git`, its metadata protected",
     "vi": "reads a folder `.exrc` only with `exrc` set, off by default",
     "vim": "reads a folder `.exrc` / `.vimrc` only with `exrc` set, off by default",
