@@ -5580,6 +5580,17 @@ async def portal_upload_document(agent_name: str, email: str, filename: str, dat
         raise ClientPortalError(400, "Invalid filename")
     if named != safe and listing is None:
         # An adjusted name is only chosen against an inbox that could be listed.
+        from services import file_path_policy
+
+        if file_path_policy.is_code_loader(safe):
+            # A name a build or test tool loads is saved as `<name>.upload`
+            # (abilityai/trinity-enterprise#1967): say so, and why it waits.
+            raise ClientPortalError(
+                409,
+                f"'{safe}' is a file name the agent's build and test tools load, so it is "
+                f"saved as '{safe}.upload'. Your files for this agent could not be read just "
+                "now to place it — try again in a moment.",
+            )
         raise ClientPortalError(502, "Could not deliver the file — the agent may be offline. Try again.")
     safe = named
     tar_buf = io.BytesIO()
