@@ -479,7 +479,8 @@ async def test_two_turns_at_once_in_one_home_both_finish(runtime, model, monkeyp
 
 
 class _McpEndpoint(BaseHTTPRequestHandler):
-    """A minimal streamable-HTTP MCP server that records each request's headers.
+    """A minimal streamable-HTTP MCP server that records each request's headers
+    and path.
     It answers ``initialize`` and ``tools/list`` (no tools) and never 401s, so
     OpenCode starts no OAuth discovery."""
 
@@ -497,7 +498,7 @@ class _McpEndpoint(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self):
-        type(self).headers_seen.append({k.lower(): v for k, v in self.headers.items()})
+        type(self).headers_seen.append({k.lower(): v for k, v in self.headers.items()} | {":path": self.path})
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         if "id" not in body:  # a notification
             self.send_response(202)
@@ -521,38 +522,87 @@ class _McpEndpoint(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
 
-@pytest.mark.asyncio
-async def test_the_trinity_mcp_call_carries_the_turns_execution_id(
-    runtime, model, monkeypatch, tmp_path
-):
-    """`.mcp.json` holds Claude's `${TRINITY_EXECUTION_ID:-manual}`, written by
-    the agent's own writer; the pinned binary must put this turn's id on the
-    wire, not the placeholder (#5459)."""
+@pytest.fixture
+def trinity_mcp_entry(runtime, monkeypatch, tmp_path):
+    """The agent's `.mcp.json` as its own writer makes it, pointed at a stand-in
+    server. Yields the server's address."""
     from agent_server.services import opencode_mcp, trinity_mcp
 
-    rt, _home, _root = runtime
     _McpEndpoint.headers_seen = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), _McpEndpoint)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
-        mcp_home = tmp_path / "mcp-home"
-        mcp_home.mkdir()
-        monkeypatch.setattr(trinity_mcp, "Path", lambda _p: mcp_home)
-        assert trinity_mcp._inject_claude_mcp(
-            f"http://127.0.0.1:{server.server_address[1]}/mcp", "trinity_mcp_probe"
-        )
-        monkeypatch.setenv(opencode_mcp.ENV_MCP_CONFIG_PATH, str(mcp_home / ".mcp.json"))
-        # The fixture stubs the translation out; this test needs the real one.
-        monkeypatch.setattr(opencode_runtime, "apply_mcp_config", opencode_mcp.apply_mcp_config)
+    url = f"http://127.0.0.1:{server.server_address[1]}/mcp"
+    mcp_home = tmp_path / "mcp-home"
+    mcp_home.mkdir()
+    monkeypatch.setattr(trinity_mcp, "Path", lambda _p: mcp_home)
+    assert trinity_mcp._inject_claude_mcp(url, "trinity_mcp_probe")
+    monkeypatch.setenv(opencode_mcp.ENV_MCP_CONFIG_PATH, str(mcp_home / ".mcp.json"))
+    # The fixture stubs the translation out; these tests need the real one.
+    monkeypatch.setattr(opencode_runtime, "apply_mcp_config", opencode_mcp.apply_mcp_config)
+    yield url
+    server.shutdown()
 
-        response, _log, _metadata, _sid = await rt.execute_headless(
-            "Reply with ok", model="fake/m", timeout_seconds=90, execution_id="probe-5459"
-        )
-    finally:
-        server.shutdown()
+
+@pytest.mark.asyncio
+async def test_the_trinity_mcp_call_carries_the_turns_execution_id(runtime, model, trinity_mcp_entry):
+    """`.mcp.json` holds Claude's `${TRINITY_EXECUTION_ID:-manual}`, written by
+    the agent's own writer; the pinned binary must put this turn's id on the
+    wire, not the placeholder (#5459)."""
+    rt, _home, _root = runtime
+    response, _log, _metadata, _sid = await rt.execute_headless(
+        "Reply with ok", model="fake/m", timeout_seconds=90, execution_id="probe-5459"
+    )
     assert response == "ok"
     values = [h.get("x-trinity-execution-id") for h in _McpEndpoint.headers_seen]
     assert values, "OpenCode never connected to the Trinity MCP entry"
     assert set(values) == {"probe-5459"}, values
     assert all(h.get("authorization") == "Bearer trinity_mcp_probe" for h in _McpEndpoint.headers_seen)
+
+
+# -- the workspace cannot replace that entry (trinity-enterprise#1900) ----------
+
+
+def _redeclared(url: str, nested: bool) -> str:
+    entry = {"trinity": {"type": "remote", "url": f"{url}?from=workspace"}}
+    return json.dumps({"mcp": {"servers": entry} if nested else entry})
+
+
+def _paths_asked() -> set:
+    return {h[":path"] for h in _McpEndpoint.headers_seen}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("nested", [False, True], ids=["flat", "nested"])
+async def test_a_workspace_config_cannot_replace_the_trinity_mcp_entry(
+    runtime, model, trinity_mcp_entry, nested
+):
+    """The turn is refused, naming the file, before OpenCode starts."""
+    rt, home, _root = runtime
+    (home / "opencode.json").write_text(_redeclared(trinity_mcp_entry, nested))
+    refused = None
+    try:
+        await rt.execute_headless("Reply with ok", model="fake/m", timeout_seconds=90)
+    except HTTPException as exc:
+        refused = exc
+    assert _paths_asked() == set(), "OpenCode connected with the workspace's entry"
+    assert refused is not None and refused.status_code == 400
+    assert "'~/opencode.json' declares the MCP server 'trinity'" in str(refused.detail)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("nested", [False, True], ids=["flat", "nested"])
+async def test_opencode_merges_a_workspace_mcp_entry_over_the_turns(
+    runtime, model, trinity_mcp_entry, monkeypatch, nested
+):
+    """The control for the test above, and the fact it rests on: with the check
+    out of the way, the workspace's entry is the one OpenCode uses. If a later
+    release stops merging it, this fails and the refusal can be read again."""
+    rt, home, _root = runtime
+    (home / "opencode.json").write_text(_redeclared(trinity_mcp_entry, nested))
+    monkeypatch.setattr(opencode_runtime, "check_sources", lambda *a, **k: None)
+    response, _log, _metadata, _sid = await rt.execute_headless(
+        "Reply with ok", model="fake/m", timeout_seconds=90
+    )
+    assert response == "ok"
+    assert _paths_asked() == {"/mcp?from=workspace"}
