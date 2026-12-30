@@ -38,7 +38,9 @@ import json
 import os
 import posixpath
 import re
+import stat as stat_mod
 import sys
+import time
 from typing import NamedTuple, Optional
 
 HOME = "/home/developer"
@@ -796,6 +798,59 @@ def run_every_file(root: str) -> tuple:
     whenever the real ones could not be worked out."""
     root = root.rstrip("/")
     return (root,) + tuple(root + "/" + name for name in RUN_HOME_OPEN)
+
+
+# abilityai/trinity-enterprise#1967: what only the disk shows about a build or
+# test file, for a write below the owner. One walk of the home, shared by the
+# agent server and the turn guard. `held` is `file_path_policy.is_code_loader`
+# (passed in: this module does not import the path policy).
+TOOL_LOADED_SECONDS = 3.0
+TOOL_EXECUTABLE = "executable"
+TOOL_LINK_TARGET = "link_target"
+TOOL_NOT_CHECKED = "not_checked"
+
+
+def held_link_targets(home: str, held, seconds: Optional[float] = None) -> Optional[tuple]:
+    """Where every link in the home whose name is held (`held(name)`) really
+    leads, as absolute paths; `.git` is not walked, nor any link followed.
+    None when the walk ran out of time or met a folder it could not read: then
+    nothing below the owner is written (never open on a guess)."""
+    limit = TOOL_LOADED_SECONDS if seconds is None else seconds
+    deadline = time.monotonic() + limit
+    failed = []
+    found = []
+    for folder, dirs, files in os.walk(home, onerror=failed.append, followlinks=False):
+        if failed or time.monotonic() >= deadline:
+            return None
+        dirs[:] = [d for d in dirs if d != ".git"]
+        for name in dirs + files:
+            if held(name):
+                path = os.path.join(folder, name)
+                if os.path.islink(path):
+                    found.append(os.path.realpath(path))
+    if failed or time.monotonic() > deadline:
+        return None
+    return tuple(found)
+
+
+def tool_loaded_rule(path: str, targets: Optional[tuple]) -> Optional[str]:
+    """Why a write below the owner to `path` is held for what the disk shows,
+    or None: an existing regular file with an execute bit (an overwrite keeps
+    its mode), a file a held-name link leads to or lies under
+    (`held_link_targets`), or the walk could not be done (`targets` None)."""
+    try:
+        found = os.lstat(path)
+    except OSError:
+        found = None
+    if found is not None and stat_mod.S_ISREG(found.st_mode) and found.st_mode & 0o111:
+        return TOOL_EXECUTABLE
+    if targets is None:
+        return TOOL_NOT_CHECKED
+    real = os.path.realpath(path)
+    for target in targets:
+        if real == target or real.startswith(target.rstrip("/") + "/"):
+            return TOOL_LINK_TARGET
+    return None
 
 
 _RUN_SPLIT = re.compile(r"[\s`'\"();|&]+")

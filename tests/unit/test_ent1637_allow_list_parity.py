@@ -29,4 +29,4 @@ def test_it_imports_nothing_from_either_tree():
     """Pure stdlib: the hook runs it under `python3 -I -S`, the agent server by file path."""
     imports = [line.split()[1].split(".")[0] for line in _BACKEND.read_text().splitlines()
                if line.startswith(("import ", "from "))]
-    assert set(imports) <= {"hashlib", "json", "os", "posixpath", "re", "sys", "typing"}, imports
+    assert set(imports) <= {"hashlib", "json", "os", "posixpath", "re", "stat", "sys", "time", "typing"}, imports

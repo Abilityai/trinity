@@ -136,3 +136,26 @@ def test_a_held_folder_or_pattern_name_is_saved_inert(name):
     saved = upload_service.upload_name("/home/developer/uploads/s1", name)
     assert saved == f"{name}.upload"
     assert policy.decide(policy.SHARE, policy.WRITE, f"/home/developer/uploads/s1/{saved}").allowed
+
+
+@pytest.mark.parametrize("tier", ["share", "key"])
+def test_a_link_in_another_folder_holds_its_target(agent, tier):
+    (agent.base / "shared").mkdir()
+    (agent.base / "shared/rules").write_text("all:\n\ttrue\n")
+    (agent.base / "other").mkdir()
+    (agent.base / "other/Makefile").symlink_to(agent.base / "shared/rules")
+    assert _put(agent, "shared/rules", tier).status_code == 403
+    assert _put(agent, "shared/rules").status_code == 200
+
+
+def test_a_folder_the_walk_cannot_read_refuses_below_the_owner(agent):
+    locked = agent.base / "locked"
+    locked.mkdir()
+    os.chmod(locked, 0)
+    try:
+        if os.access(locked, os.R_OK):
+            pytest.skip("running as a user that reads any folder")
+        assert _put(agent, "notes/a.md", "share").status_code == 403
+        assert _put(agent, "notes/a.md").status_code == 200
+    finally:
+        os.chmod(locked, 0o755)
