@@ -159,3 +159,23 @@ def test_a_folder_the_walk_cannot_read_refuses_below_the_owner(agent):
         assert _put(agent, "notes/a.md").status_code == 200
     finally:
         os.chmod(locked, 0o755)
+
+
+# ---- what a caller is told, and the rule its refusal is logged under ---------------------------
+
+@pytest.mark.parametrize("tier", ["share", "key"])
+@pytest.mark.parametrize("rel", ["Makefile", "proj/build/rules", "proj/run-me"])
+def test_the_agent_server_refuses_under_its_own_rule(agent, tier, rel):
+    r = _put(agent, rel, tier)
+    assert r.status_code == 403
+    detail = r.json()["detail"]
+    assert detail["code"] == "tool_loaded_file"
+    assert detail["message"].startswith("Only the agent's owner or an admin can change this.")
+
+
+def test_a_key_is_told_who_can_change_a_build_file():
+    from services.agent_service import files as backend_files
+    detail = backend_files._tier_refusal_detail(policy.PROTECTED, "proj/package.json")
+    assert detail["message"] == backend_files._SHARE_TIER_MESSAGE
+    other = backend_files._tier_refusal_detail(policy.PROTECTED, ".env")
+    assert other["message"].startswith("Cannot change protected path")

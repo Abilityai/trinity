@@ -5,6 +5,7 @@ Handles file listing, download, preview, and delete for agent workspaces.
 """
 import asyncio
 import logging
+import posixpath
 
 import httpx
 from fastapi import HTTPException, Request
@@ -269,8 +270,11 @@ _WRITE_POLICY_PROBE_CACHE: dict = {}
 # them but the `scripts` folder, so a write below the owner tier waits for the
 # restart there, a person's and a key's alike. Asked for as the whole line that applies the rule
 # in `_mutation_target` (`grep -E`), so the name standing in a comment or a
-# string does not answer for it.
-_RUN_FOLDER_PROBE_PATTERN = r"^    _refuse_run_folder\(named, target, verb, tier\)$"
+# string does not answer for it. abilityai/trinity-enterprise#1967: the same
+# marker asks for the line after it, which applies the build and test file
+# holds (`_refuse_tool_loaded`); an image carrying it carries the run-folder
+# line too, and an image from before it waits for the restart the same way.
+_RUN_FOLDER_PROBE_PATTERN = r"^    _refuse_tool_loaded\(target, verb, tier\)$"
 _RUN_FOLDER_PROBE_CACHE: dict = {}
 
 
@@ -492,6 +496,9 @@ def _tier_refusal_detail(code: str, path: str, rule: str = "") -> dict:
         return {"code": code, "message": _LOCK_MESSAGES[rule], "path": _normalize_user_path(path)}
     if code == _policy.OWNER_TIER:
         return {"code": code, "message": _SHARE_TIER_MESSAGE, "path": _normalize_user_path(path)}
+    if _policy.is_code_loader_path(posixpath.relpath(_normalize_user_path(path), _policy.HOME)):
+        # A build or test file (trinity-enterprise#1967): a key is told who can.
+        return {"code": code, "message": _SHARE_TIER_MESSAGE, "path": _normalize_user_path(path)}
     return {"code": code, "message": f"Cannot change protected path: {path}",
             "path": _normalize_user_path(path)}
 
@@ -503,7 +510,11 @@ def _tier_refusal_detail(code: str, path: str, rule: str = "") -> dict:
 # server can see (it works them out from the agent's own text and its template);
 # audited under their own rule.
 _RUN_FOLDER_RULE = "run_folder"
-_AGENT_SIDE_REFUSALS = (_COMMAND_FOLDER_RULE, _HIDDEN_PATH_RULE, "hard_linked_file", _RUN_FOLDER_RULE)
+# trinity-enterprise#1967: build and test files the agent server holds by what
+# the disk shows (an executable file, a held name's link target).
+_TOOL_LOADED_RULE = "tool_loaded_file"
+_AGENT_SIDE_REFUSALS = (_COMMAND_FOLDER_RULE, _HIDDEN_PATH_RULE, "hard_linked_file", _RUN_FOLDER_RULE,
+                        _TOOL_LOADED_RULE)
 _RUN_FOLDERS_MAX = 1000
 
 
@@ -525,6 +536,9 @@ async def _audit_agent_refusal(action, response, request, current_user, agent_na
         if detail.get("cause") is not None:
             extra["cause"] = _run_cause(detail.get("cause"))
         await _audit_mutation(f"{action}_refused", request, current_user, agent_name, path, 403, tier, **extra)
+    elif code == _TOOL_LOADED_RULE:
+        await _audit_mutation(f"{action}_refused", request, current_user, agent_name, path, 403,
+                              tier, code=code, rule=_TOOL_LOADED_RULE)
     elif code in _AGENT_SIDE_REFUSALS:
         await _audit_mutation(f"{action}_refused", request, current_user, agent_name, path, 403,
                               tier, code=code, rule=code if code in _LOCK_MESSAGES else _COMMAND_FOLDER_RULE)

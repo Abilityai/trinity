@@ -192,10 +192,17 @@ def test_go_test_runs_a_test_file(tree, tmp_path):
     _held("proj/go.mod")
 
 
-def test_docker_reads_a_dockerfile():
+def test_docker_reads_a_dockerfile(tmp_path):
+    """A build reads `Dockerfile` from the folder it is given: an instruction no
+    image needs pulling for is rejected by name. Needs a reachable daemon."""
     if not shutil.which("docker"):
         pytest.skip("`docker` is not installed in this environment")
-    pytest.skip("`docker` has no daemon reachable here (a build needs one); the name is held by the policy")
+    if subprocess.run(["docker", "info"], capture_output=True, timeout=30).returncode != 0:
+        pytest.skip("no docker daemon is reachable here")
+    (tmp_path / "Dockerfile").write_text("FROM scratch\nENT1967MARKER x\n")
+    run = subprocess.run(["docker", "build", str(tmp_path)], capture_output=True, text=True, timeout=120)
+    assert run.returncode != 0 and "ENT1967MARKER" in (run.stdout + run.stderr).upper()
+    _held("proj/Dockerfile")
 
 
 def test_the_docker_names_are_held_anyway():

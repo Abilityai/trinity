@@ -204,6 +204,10 @@ _RUN_FILES_REFUSAL = {
                "except credentials, runtime config, its instructions, its scripts folder and the other "
                "files it runs.",
 }
+# abilityai/trinity-enterprise#1967: build and test files, under their own rule
+# (the turn guard's `TOOL_LOADED`), told the same sentence.
+_TOOL_LOADED_RULE = "tool_loaded_file"
+_TOOL_LOADED_REFUSAL = dict(_RUN_FILES_REFUSAL, code=_TOOL_LOADED_RULE)
 _RUN_FOLDER_NOTES: set = set()
 
 
@@ -513,12 +517,12 @@ def _refuse_tool_loaded(target: Path, verb: str, tier: Optional[str]) -> None:
         except ValueError:
             rel = target.name
         if _policy.is_code_loader_path(rel):
-            raise HTTPException(status_code=403, detail=dict(_RUN_FILES_REFUSAL))
+            raise HTTPException(status_code=403, detail=dict(_TOOL_LOADED_REFUSAL))
     if verb != _policy.WRITE:
         return
     targets = _allow_list.held_link_targets(str(Path(_home_str()).resolve()), _policy.is_code_loader)
     if _allow_list.tool_loaded_rule(str(target), targets):
-        raise HTTPException(status_code=403, detail=dict(_RUN_FILES_REFUSAL))
+        raise HTTPException(status_code=403, detail=dict(_TOOL_LOADED_REFUSAL))
 
 
 def _walk_dir_nofollow(rel_parts, *, create: bool = False, base: Optional[Path] = None) -> int:
