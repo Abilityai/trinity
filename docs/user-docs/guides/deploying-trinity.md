@@ -157,8 +157,10 @@ It installs Docker, Caddy with a certificate for the instance's IP, and the host
 # View backend logs (hosted installs: add -f docker-compose.hosted.yml)
 docker compose logs -f backend
 
-# Rebuild platform services after code changes (source installs only)
+# Rebuild platform services after code changes and start the new images
+# (source installs only; on a server add the -f files it was started with to both)
 docker compose build --no-cache backend frontend mcp-server scheduler
+docker compose up -d
 ```
 
 > **Do not use `docker compose down`** to stop a running instance — it destroys the agent network. Agent containers are created with Docker's `unless-stopped` restart policy, so after a `down` every agent sits in a restart loop against a network that no longer exists. Use `./scripts/deploy/stop.sh` (which runs `docker compose stop`) instead. If it already happened: `docker rm -f` the stale agent containers and start them again from the UI — their workspace volumes are untouched.
@@ -185,12 +187,14 @@ git pull origin main
 # 3. Rebuild platform services (NOT the base image — separate step)
 docker compose build --no-cache backend frontend mcp-server scheduler
 
-# 4. Restart platform services
-docker compose restart backend frontend mcp-server scheduler
+# 4. Start the new images (`restart` would keep the old ones)
+docker compose up -d
 
 # 5. Verify health
 ./scripts/deploy/verify-platform.sh
 ```
+
+On a server that runs `docker-compose.prod.yml`, steps 3 and 4 need the `-f` files the install was started with, the enterprise overlay included — see [Upgrading → Step 4](deploying/upgrading.md#step-4-start-the-new-images).
 
 **Hosted (pull-only) install**
 
@@ -200,7 +204,7 @@ git fetch --tags && git checkout v0.9.1    # keep compose files + config in step
 ./scripts/deploy/start.sh --hosted         # re-pulls the platform images AND the agent base image
 ```
 
-To roll back: restore the DB backup → check out the previous commit or set the previous tag → rebuild (source) or re-run `start.sh --hosted` (hosted) → restart.
+To roll back: restore the DB backup → check out the previous commit or set the previous tag → rebuild and `docker compose up -d` (source) or re-run `start.sh --hosted` (hosted).
 
 ## Health Verification
 

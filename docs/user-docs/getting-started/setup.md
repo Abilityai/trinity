@@ -165,8 +165,9 @@ Seeded agents appear on the Dashboard as soon as they exist; closing first-run s
 # Start all services
 ./scripts/deploy/start.sh
 
-# Rebuild services after code changes
+# Rebuild services after code changes and start the new images
 docker compose build --no-cache backend frontend mcp-server scheduler
+docker compose up -d
 
 # View backend logs
 docker compose logs -f backend

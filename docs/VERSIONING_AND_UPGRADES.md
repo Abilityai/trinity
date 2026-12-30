@@ -78,7 +78,9 @@ Run `./scripts/deploy/update.sh` on the host (or `trinity update`). It detects t
 install shape, preflights, backs up the database, updates, rebuilds what changed
 and verifies the published URL, with `--rollback` to undo. The procedures below
 describe what happens underneath; see
-[Upgrading](user-docs/guides/deploying/upgrading.md) for the full walkthrough.
+[Upgrading](user-docs/guides/deploying/upgrading.md) for the full walkthrough. On a
+production install, add the `-f` files it was started with to every
+`docker compose` command below.
 
 ## Upgrade Categories
 
@@ -89,7 +91,7 @@ describe what happens underneath; see
 **Upgrade Process**:
 ```bash
 git pull origin main
-docker compose pull
+docker compose build --no-cache backend frontend mcp-server scheduler
 docker compose up -d
 ```
 
@@ -110,8 +112,8 @@ git pull origin main
 # 3. Rebuild base image (if changed)
 ./scripts/deploy/build-base-image.sh
 
-# 4. Restart services
-docker compose down
+# 4. Rebuild the platform images and start them
+docker compose build --no-cache backend frontend mcp-server scheduler
 docker compose up -d
 
 # 5. Verify
@@ -185,8 +187,9 @@ echo "GOOGLE_API_KEY=your-key" >> .env
 # 3. Rebuild base image
 ./scripts/deploy/build-base-image.sh
 
-# 4. Restart backend
-docker compose restart backend
+# 4. Rebuild the platform images and start them
+docker compose build --no-cache backend frontend mcp-server scheduler
+docker compose up -d
 
 # 5. Verify
 curl http://localhost:8000/health
@@ -209,7 +212,8 @@ curl http://localhost:8000/health
 # If issues occur
 git checkout v0.8.0  # Previous version
 ./scripts/deploy/build-base-image.sh
-docker compose restart backend
+docker compose build --no-cache backend frontend mcp-server scheduler
+docker compose up -d
 ```
 
 ---
@@ -247,6 +251,7 @@ Always have a rollback plan:
 ```bash
 # Quick rollback (config/code only)
 git checkout <previous-tag>
+docker compose build --no-cache backend frontend mcp-server scheduler
 docker compose up -d
 
 # Full rollback (including data)

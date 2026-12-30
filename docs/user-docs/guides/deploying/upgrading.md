@@ -173,21 +173,44 @@ Do not substitute a bare `docker compose -f docker-compose.hosted.yml pull`: the
 
 On a Marketplace Droplet or a droplet made by the DigitalOcean install script, where the admin was created in the browser, `.env` carries a blank `ADMIN_PASSWORD` with `ADMIN_PASSWORD_SOURCE=browser`; the re-run honours that marker and never generates a password over the one you chose. Setting a real `ADMIN_PASSWORD` in `.env` before the re-run is the deliberate way to reset it.
 
-### Step 4: Restart Platform Services
+### Step 4: Start the New Images
 
-> **Use `docker compose restart`, not `down/up`.** `docker compose down` removes the `trinity-agent-network`, which orphans every running agent container — they keep running but lose their network and have to be removed and recreated. `restart` preserves both the agents and the network. The only times to use `down` are: (1) intentional full teardown, (2) recovering from a corrupted compose state.
+Use `up -d`. It replaces the containers whose image or configuration changed and leaves agent containers and the `trinity-agent-network` in place. Do not use `restart` here: it starts the same containers again, so all four services stay on the images from before the build.
+
+> **Never use `docker compose down` for an upgrade.** With no agent running it deletes the `trinity-agent-network`, and an agent container made on the old network cannot start again until it is removed and recreated. The only times to use `down` are: (1) intentional full teardown, (2) recovering from a corrupted compose state.
 
 ```bash
 # Development
-docker compose restart backend frontend mcp-server scheduler
+docker compose up -d
 
 # Production
-docker compose -f docker-compose.prod.yml restart backend frontend mcp-server scheduler
+docker compose -f docker-compose.prod.yml up -d
+
+# Production with the enterprise overlay
+docker compose -f docker-compose.prod.yml -f docker-compose.prod.enterprise.yml up -d
 ```
 
-Services restart in parallel. The backend typically takes 10–20 seconds to become healthy.
+**Name the same compose files the install was started with.** `up -d` applies exactly the files you name, so leaving out the enterprise overlay starts the backend without the enterprise code. To see which files the running backend uses:
+
+```bash
+docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' trinity-backend
+```
+
+The other three services start after the backend. The backend typically takes 10–20 seconds to become healthy.
 
 ### Step 5: Verify
+
+**Check that every service runs the image you built** (source installs):
+
+```bash
+for s in backend frontend mcp-server scheduler; do
+  running=$(docker inspect -f '{{.Image}}' trinity-$s)
+  built=$(docker image inspect -f '{{.Id}}' "$(docker inspect -f '{{.Config.Image}}' trinity-$s)")
+  [ "$running" = "$built" ] && echo "$s: new image" || echo "$s: OLD image"
+done
+```
+
+`OLD image` means that container was not replaced: repeat Step 4.
 
 Run the six-probe verification list:
 
@@ -358,12 +381,13 @@ git checkout v0.9.0
 
 **A hosted install on the bundled PostgreSQL cannot roll back to v0.9.5 or earlier.** Those releases' `docker-compose.hosted.yml` has no `postgres` service, so the backend would start without its database. The data stays in the `trinity_postgres-data` volume; roll forward again instead. An install that stayed on SQLite (`DATABASE_URL=` empty) rolls back normally. To restore a PostgreSQL backup, see [Backup and Restore](backup-and-restore.md).
 
-### 4. Rebuild and restart
+### 4. Rebuild and start
 
 ```bash
 # Source install
+# (production: add the same -f files as in Step 4 to both commands)
 docker compose build --no-cache backend frontend mcp-server scheduler
-docker compose restart backend frontend mcp-server scheduler
+docker compose up -d
 
 # Hosted install — re-pulls the previous images and starts the stack
 ./scripts/deploy/start.sh --hosted
