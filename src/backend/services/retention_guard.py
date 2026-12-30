@@ -109,6 +109,15 @@ FLOOR_SCHEDULES = 100
 # to the table keeps the refusal for what it is meant to catch — a window an
 # operator just narrowed, where a year of points expires at once.
 FLOOR_METRIC_POINTS = 100_000
+# #5430: health checks have the metric points' problem. Every probe pass writes 4
+# rows per agent, by default every 30 seconds: 40 rows per agent leave the window
+# in each 5-minute cycle, so the default floor refuses every cycle from 26 agents
+# up, and refuses the first sweep after about 13 minutes of downtime on a
+# 10-agent fleet. An unguarded prune in the monitoring loop used to hide that.
+# 100k rows is about 21 hours of downtime for 10 agents and 4 hours for 50, and
+# less than one expired day of a 10-agent fleet, so a narrowed window still
+# refuses there.
+FLOOR_HEALTH_CHECKS = 100_000
 
 
 @dataclass(frozen=True)

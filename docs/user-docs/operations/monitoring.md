@@ -143,6 +143,8 @@ The approval is:
 
 Agent-purge sweeps always require an acknowledgement because every one destroys data volumes.
 
+The health-check sweep uses a larger threshold (100,000 rows). Every agent ages about 40 checks out of the window per cycle at the default interval, so at 1,000 a larger fleet, or an instance that was down for a while, would stop for approval in normal operation.
+
 #### Metric points: window and daily quota
 
 Two knobs govern recorded metric points: the retention window `metrics_retention_days` (default 365) and the write quota `metrics_daily_point_cap` — how many points one agent may record per UTC day (default 100,000; `0` = unlimited). Unlike the other windows, both can come from the environment: `METRICS_RETENTION_DAYS` and `METRICS_DAILY_POINT_CAP` (left commented out in `.env.example`). A saved value wins over the variable, and the variable wins over the default. `GET /api/settings/retention` reports the quota under `quotas.metrics_daily_point_cap` with its `value` and `source` (`db-row`, `env`, or `code-default`).

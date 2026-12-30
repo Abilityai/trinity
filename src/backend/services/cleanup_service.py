@@ -1657,9 +1657,12 @@ class CleanupService:
 
         if hc_days > 0:
             try:
+                from services.retention_guard import FLOOR_HEALTH_CHECKS
+
                 if _guard_allows(
                     "health_check_retention_days", "agent_health_checks", hc_days,
                     lambda limit: db.count_health_check_candidates(hc_days, limit),
+                    floor=FLOOR_HEALTH_CHECKS,
                 ):
                     pruned = db.cleanup_old_health_records(
                         days=hc_days,

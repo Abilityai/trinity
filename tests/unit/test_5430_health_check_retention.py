@@ -108,3 +108,59 @@ def test_monitoring_does_not_prune_what_the_guard_has_not_seen(db, monitoring_cy
     _seed("expired", days_old=15, count=3)
     monitoring_cycle()
     assert _left("expired") == 3
+
+
+# ---------------------------------------------------------------------------
+# The retention sweep, now the table's only scheduled pruner
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def sweep(db, monkeypatch):
+    """One run of the real retention sweep behind the real guard; returns rows deleted."""
+    cleanup = importlib.import_module("services.cleanup_service")
+    guard = importlib.import_module("services.retention_guard")
+    monkeypatch.setattr(cleanup, "db", db)
+    monkeypatch.setattr(guard, "db", db)
+    guard.reset_transition_memo()
+    service = cleanup.CleanupService()
+
+    def _sweep():
+        report = cleanup.CleanupReport()
+        service._sweep_retention_772(report)
+        return report.health_checks_pruned
+
+    yield _sweep
+    guard.reset_transition_memo()
+
+
+# Four rows per agent per probe pass, one pass every 30 s.
+_ROWS_PER_AGENT_PER_HOUR = 4 * 2 * 60
+
+
+def test_the_sweep_catches_up_after_a_restart_without_an_approval(db, sweep):
+    """Ten agents, backend down for half an hour: 2400 rows expired meanwhile."""
+    db.set_setting(_KEY, "14")
+    expired = 10 * _ROWS_PER_AGENT_PER_HOUR // 2
+    _seed("expired", days_old=15, count=expired)
+    _seed("kept", days_old=13, count=3)
+    assert sweep() == expired
+    assert _left("expired") == 0 and _left("kept") == 3
+
+
+def test_the_sweep_refuses_a_mass_deletion_until_it_is_approved(db, sweep, monkeypatch):
+    guard = importlib.import_module("services.retention_guard")
+    monkeypatch.setattr(guard, "FLOOR_HEALTH_CHECKS", 5)
+    db.set_setting(_KEY, "14")
+    _seed("expired", days_old=15, count=6)
+    assert sweep() == 0
+    assert _left("expired") == 6
+    guard.record_acknowledgement(_KEY, 14)
+    assert sweep() == 6
+
+
+def test_the_floor_absorbs_an_overnight_stop_but_not_a_lost_day():
+    """Ten agents: twelve hours of downtime passes, one extra expired day does not."""
+    guard = importlib.import_module("services.retention_guard")
+    ten_agents_hour = 10 * _ROWS_PER_AGENT_PER_HOUR
+    assert 12 * ten_agents_hour <= guard.FLOOR_HEALTH_CHECKS < 24 * ten_agents_hour
