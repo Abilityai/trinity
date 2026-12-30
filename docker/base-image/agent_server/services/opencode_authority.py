@@ -22,7 +22,8 @@ Three pieces live here, all pure apart from the reads in ``check_sources``:
   tool. The command a turn runs is pinned there too, with the platform's own
   template, so no workspace layer can replace it.
 * ``check_sources`` refuses a turn, before any process starts, when an
-  agent-writable source holds what no later layer can take back: a plugin or a
+  agent-writable source holds what no later layer can take back: an MCP server
+  named like Trinity's own (trinity-enterprise#1900), a plugin or a
   custom tool, front matter OpenCode would run, a workspace config setting
   outside the classified set (``WORKSPACE_KEYS_KEPT``), a remote ``wellknown`` auth entry, a
   signed-in console account, a resumed session that stores an allow rule, or,
@@ -53,6 +54,10 @@ re-check each fact on the new version:
   ``/etc/opencode`` files (writable only with sudo) and ``OPENCODE_PERMISSION``;
 * arrays are replaced on merge, except ``instructions`` and ``plugin``, which
   are concatenated, so no later layer can remove a plugin;
+* an ``mcp`` entry is merged by server name across those layers, and the per-turn
+  config that holds Trinity's own is the global file, so a workspace entry of the
+  same name is merged over it; the v2 spelling ``mcp.servers.<name>`` is lowered
+  into the same map (``normalizeMcp`` in ``config/v2-compat.ts``);
 * the v1 loader lowers the v2 spellings it knows (``skills`` as a list,
   ``agents``, ``commands``, ``snapshots``, ``media``) into v1 keys before it
   validates a file, and ignores keys it does not know;
@@ -109,6 +114,7 @@ import subprocess
 import urllib.parse
 from typing import Dict, Iterable, List, Mapping, Optional
 
+from ..mcp_validator import RESERVED_SERVER_NAMES
 from ..utils.registered_run import GIT_NO_HOOKS
 from .opencode_provider import (
     ENV_OPENROUTER_API_KEY,
@@ -263,7 +269,8 @@ WORKSPACE_KEYS_KEPT = frozenset({
     # the top layer pins the program (TURN_SHELL), so a workspace value has
     # no effect
     "shell",
-    # local servers start as their own process, as on every runtime
+    # local servers start as their own process, as on every runtime; a server
+    # named like Trinity's own is refused below
     "mcp",
     # an entry other than INSTRUCTION_FILES_KEPT is refused below
     "instructions", "compaction", "tool_output", "watcher", "snapshot", "snapshots",
@@ -341,6 +348,7 @@ _FIX_LINK = "Replace the link with a folder."
 _FIX_TOO_MANY = "Move what the agent does not need out of that folder."
 _FIX_FRONTMATTER = "Write its front matter as YAML or JSON, or move the file out of that folder."
 _FIX_AGENT_NAME = "Rename it: names starting with 'trinity-' are kept for the agent Trinity runs each turn with."
+_FIX_MCP_NAME = "Rename it or remove it: Trinity connects its own server of that name on every turn."
 _FIX_SKILL_NAME = "Rename it or remove it: the Trinity skill of that name is the command the turn runs."
 _FIX_ACCOUNT = "Sign the OpenCode account out: Trinity sets OpenCode's configuration for each turn."
 _FIX_SESSION = "Start a new session."
@@ -843,6 +851,12 @@ def _check_workspace_file(
         if name in platform_commands:
             _refuse(_shown(label), f"declares the command {_shown(str(name))}, which is a Trinity skill",
                     _FIX_SKILL_NAME)
+    # trinity-enterprise#1900: both spellings OpenCode reads a server from.
+    mcp = parsed.get("mcp")
+    nested = mcp.get("servers") if isinstance(mcp, dict) else None
+    for name in _names_in(mcp) + _names_in(nested):
+        if name in RESERVED_SERVER_NAMES:
+            _refuse(_shown(label), f"declares the MCP server {_shown(name)}", _FIX_MCP_NAME)
 
 
 def _list_dir(path: str, label: str) -> List[str]:
@@ -1147,7 +1161,8 @@ def check_sources(
     ``env`` is the spawn env (its ``XDG_DATA_HOME`` is where OpenCode will
     read its auth and database). Workspace settings in ``WORKSPACE_KEYS_KEPT``
     (other agents, modes, commands, ``permission``, ``tools``, ``mcp``,
-    ``model``, ...) are not refused: the top layer holds against them. An
+    ``model``, ...) are not refused: the top layer holds against them, except an
+    ``mcp`` server named like one of Trinity's (trinity-enterprise#1900). An
     ``instructions`` entry other than ``INSTRUCTION_FILES_KEPT`` and a
     ``{file:…}`` substitution are refused on every turn: OpenCode reads them
     in with no guardrail check (trinity-enterprise#1382).

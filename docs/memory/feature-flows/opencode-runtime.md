@@ -238,8 +238,8 @@ golden captured before the change. The rest: `test_ent1350_agent_*.py`, and
   OpenCode reports the fallback. Before the spawn, `check_sources` refuses the
   turn, naming the file and the fix, when an agent-writable source holds what no
   later layer can take back (a workspace setting outside the kept set, a plugin
-  or custom tool, front matter that is not YAML or JSON, a signed-in account, a
-  resumed session that stores allow rules, and, on every turn, what OpenCode
+  or custom tool, an MCP server named `trinity`, front matter that is not YAML
+  or JSON, a signed-in account, a resumed session that stores allow rules, and, on every turn, what OpenCode
   would run or read with no tool call and so no hook: a command's shell line,
   a file it names with `@` (from the worktree: the git repository's top
   folder, or `/` outside one; a folder is only listed and runs), a colon in its name, a workspace `instructions`
@@ -454,8 +454,9 @@ golden captured before the change. The rest: `test_ent1350_agent_*.py`, and
   `X-Trinity-Denied-Tools` header the agent server puts on the Trinity MCP entry
   of every turn's config (`opencode_mcp.apply_trinity_denied_header`, from the
   turn's own deny list). A marked key with no list from the backend is refused
-  every tool. A workspace `opencode.json` may redeclare the `mcp` entry without
-  the header; the backend's list still applies. A refusal writes an audit row
+  every tool. A workspace OpenCode config that declares a server named `trinity`
+  refuses the turn (`check_sources`), and the backend's list applies whatever
+  the header says. A refusal writes an audit row
   under the real tool's name with `denied: true`.
 - **Records.** The agent server records a `trinity_call_tool` call as
   `trinity_<tool>` with its `arguments` as the input
