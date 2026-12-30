@@ -49,6 +49,18 @@
       "description": "The channel tool list is a visitor's. Through the real message router and the real adapters' identity code (the #1625 harness): the owner or an admin on Telegram or WhatsApp after /login, or on Slack after signing in from a direct message, gets no list and rates owner with the shell; a seated person gets no list and rates (owner, seat); a shared person gets no list, rates a shared person and still has no shell while the owner's visitor_shell is on (a visitor's turn then has it). An unmatched Telegram sender, a stranger with a login but no access, a Slack sender known by the profile address only (even the owner), a signed-in owner in a Slack channel and a group message get the channel list and rate visitor. Over every case the list is attached exactly when the rating says visitor, and the router's trigger is one the rating reads the match on."
     },
     {
+      "file": "unit/test_ent1396_opencode_allowed_tools.py",
+      "feature": "trinity-enterprise#1396",
+      "added": "2026-12-23",
+      "categories": [
+        "agent-server",
+        "security",
+        "opencode",
+        "unit"
+      ],
+      "description": "An OpenCode run's allowed-tools list holds the turn to those tools. Through the real execute_headless with a fake opencode process, the OPENCODE_CONFIG_CONTENT turn agent's permission is the guard's * gate, a ** catch-all deny, then an allow per listed tool's OpenCode id (webfetch, read, trinity_send_voice_reply) in that order, and a shell-less listed turn gets GIT_ALLOW_PROTOCOL=none; an unlisted turn is unchanged; a read-only deny still wins over a listed Write/Bash; task is never allowed; a named Trinity tool does not open trinity_call_tool while the whole mcp__trinity server allows trinity_*; Write and Edit share the edit permission; a list with no OpenCode tool gives none; /health reports allowed_tools as config. The real binary is in test_lilu257_opencode_runtime.py (test_real_binary_an_allow_list_*)."
+    },
+    {
       "file": "unit/test_ent1396_allowed_tools_enforced.py",
       "feature": "trinity-enterprise#1396",
       "added": "2026-12-23",
@@ -13796,6 +13808,51 @@
         "security"
       ],
       "description": "The connect-code exchange's reusable step in services/mcp_connect_service.py, driven at the service with a stand-in store and audit log: complete_exchange re-checks the person, mints exactly one key named after the computer and writes connect_code_exchange then key_create with the audit source it is given and no secret; the description it is given is the one stored, and without one the default KEY_DESCRIPTION is; a suspended person is refused with nothing minted; a failed mint is connect_failed. issue_code with replace_live=False leaves the person's live code and pointer in place and both codes spend; the default still replaces."
+    },
+    {
+      "file": "../src/frontend/tests/unit/helpWidgetReportPath1729.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1729",
+      "added": "2026-12-23",
+      "categories": [
+        "frontend",
+        "unit",
+        "security"
+      ],
+      "description": "Mounts the Help widget over a fake intake. A title with a heading mark, a markdown link, an image and a tag is shown on the review screen and sent as one plain line keeping only the words; a title that is only markup is refused on the form. A Bug or Feature answer with no issue link reads Sent to the Trinity team and says a person reads it before anything is made public, with no GitHub link; a repeat reads Already received; an answer with an issue link still shows it; Feedback is unchanged. A 429 that carries whole positive limit and window_hours names them; one without them, or with values that are not whole and positive, says no more reports can be sent right now and does not blame this instance."
+    },
+    {
+      "file": "../src/frontend/tests/unit/scrubPlainTitle1729.spec.js",
+      "feature": "abilityai/trinity-enterprise#1729",
+      "added": "2026-12-23",
+      "categories": [
+        "frontend",
+        "unit",
+        "security"
+      ],
+      "description": "utils/scrub.js plainTitle, the one-plain-line rule for a report title that the intake applies too: CR, LF, tab, Unicode line and paragraph separators and other control characters become a space; leading heading marks (repeated too) are dropped while a heading after a line break stays plain text; inline links, images, a link around an image and reference links keep only their text; angle brackets are dropped; only-markup leaves an empty string; non-strings give ''; the scrubber's redaction marker survives."
+    },
+    {
+      "file": "../src/frontend/tests/unit/inAppReportNotice1729.spec.js",
+      "feature": "abilityai/trinity-enterprise#1729",
+      "added": "2026-12-23",
+      "categories": [
+        "frontend",
+        "unit",
+        "security",
+        "infrastructure"
+      ],
+      "description": "Runs scripts/ci/in-app-report-notice.js with a fake GitHub client. An in-app issue with no priority gets status-incubating; one with a priority, one already held and a non-widget issue are left alone, and a non-widget issue is not counted. Two in-app issues in a day tell no one; the third within 24 hours from the same author is assigned to the maintainer, and the issue that brought the count to three is the one assigned even when the list lags; a window already told is not told again; older issues, other authors, pull requests and unlabelled issues do not count, closed ones do; with the maintainer variable unset or not a login, or an assignment GitHub did not apply, the run fails; the issue title and body are never written anywhere."
+    },
+    {
+      "file": "unit/test_ent1729_in_app_report_workflow.py",
+      "feature": "abilityai/trinity-enterprise#1729",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "security",
+        "infrastructure"
+      ],
+      "description": "Static guards on .github/workflows/in-app-report-notice.yml: runs only on issues opened and only for source:in-app issues; the token reads contents and writes issues and no job widens it; every action is pinned to a full commit SHA; no run step and no secret; nothing from the event reaches a script or env, whose only value is the IN_APP_REPORT_NOTIFY variable; the checkout keeps no credentials and fetches only the script; the script step loads the tested module, and the module's code never reads an issue's title or body."
     }
   ]
 }

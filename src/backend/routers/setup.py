@@ -686,9 +686,9 @@ async def set_admin_password(
         )
         response["token_type"] = "bearer"
         # The row an emailed-code sign-in writes (`_complete_email_login`),
-        # its `method` naming setup. `log()` writes the database
-        # synchronously, so it runs in a worker thread, off the event loop.
-        await asyncio.to_thread(asyncio.run, platform_audit_service.log(
+        # its `method` naming setup, awaited the way both sign-in routes
+        # await it (#1950).
+        await platform_audit_service.log(
             event_type=AuditEventType.AUTHENTICATION,
             event_action="login_success",
             source="api",
@@ -698,5 +698,5 @@ async def set_admin_password(
             endpoint=request.scope["path"],
             request_id=getattr(request.state, "request_id", None),
             details={"method": "setup", "email": normalized_email},
-        ))
+        )
     return response
