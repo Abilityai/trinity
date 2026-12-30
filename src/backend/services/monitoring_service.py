@@ -1428,11 +1428,9 @@ class MonitoringService:
             int((time.monotonic() - cycle_start) * 1000),
         )
 
-        # Cleanup old records periodically (every hour)
-        # This is a simple implementation; could be more sophisticated
-        import random
-        if random.random() < 0.03:  # ~1 in 33 cycles (every ~15 min at 30s interval)
-            db.cleanup_old_health_records(days=7)
+        # #5430: nothing is pruned here. `agent_health_checks` has one pruner,
+        # `cleanup_service._sweep_retention_772`, which honours
+        # `health_check_retention_days` and the #1644 blast-radius guard.
 
 
 # Global service instance
