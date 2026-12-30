@@ -1,6 +1,7 @@
 """A response computed under a narrowed view says so (trinity-enterprise#978).
 
-While a shared person's or a visitor's turn runs on an agent, every request
+While a turn for a person (shared, seated, a member's, delegated) or a visitor
+runs on an agent, every request
 made with the agent's key reads executions narrowed to that person
 (`dependencies.acting_turn_user_id`): the platform cannot tell which process
 sent a request, so it fails closed. The cost is accepted (operator ruling
