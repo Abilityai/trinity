@@ -27,7 +27,7 @@
         <p :class="HELP_CLASS">Off: nobody can use this agent through its connector{{ canSignIn ? ', signed in or with a connector key' : '' }}.</p>
       </div>
 
-      <ShareAddress :sign-in="status.sign_in" :external-access="status.external_access" />
+      <ShareAddress :sign-in="status.sign_in" :external-access="status.external_access" :runtime="runtime" />
 
       <!-- Exposed-playbooks picker: a standalone component (trinity-enterprise#55)
            shared by the client-sharing channels. Shown while the connector is
@@ -36,6 +36,14 @@
 
       <!-- The key -->
       <div class="p-4 bg-gray-50 dark:bg-gray-900/50 rounded-lg border border-gray-200 dark:border-gray-700">
+        <!-- An OpenCode agent refuses every conversation that comes through a
+             key, so it is said before one is made, and none is made. -->
+        <p
+          v-if="keyRefused"
+          :id="refusedNoteId"
+          data-testid="connector-key-runtime-note"
+          :class="[REFUSED_CALLOUT, 'mb-3']"
+        >{{ refusedNote }}</p>
         <div v-if="status.has_key" class="flex flex-wrap items-center justify-between gap-2">
           <div>
             <p class="text-sm font-medium text-gray-900 dark:text-white">
@@ -44,7 +52,9 @@
             <p class="text-xs text-gray-500 dark:text-gray-400">The full key is shown only once, at generation.</p>
           </div>
           <div class="flex items-center gap-2">
-            <button type="button" @click="regenerateKey" :disabled="busy"
+            <button type="button" @click="regenerateKey" :disabled="busy || keyRefused"
+              :title="keyRefused ? KEY_REFUSED_REASON : undefined"
+              :aria-describedby="keyRefused ? refusedNoteId : undefined"
               class="px-3 py-1.5 text-sm font-medium rounded-md text-white bg-action-primary-600 hover:bg-action-primary-700 disabled:opacity-50">
               Regenerate
             </button>
@@ -55,22 +65,26 @@
           </div>
         </div>
         <template v-else>
-          <p class="text-sm text-gray-700 dark:text-gray-200 mb-3">
+          <p v-if="!keyRefused" class="text-sm text-gray-700 dark:text-gray-200 mb-3">
             No connector key yet. Generate one to get copy-paste setup instructions for each client.
           </p>
           <button
             type="button"
             @click="regenerateKey"
-            :disabled="busy"
+            :disabled="busy || keyRefused"
+            :title="keyRefused ? KEY_REFUSED_REASON : undefined"
+            :aria-describedby="keyRefused ? refusedNoteId : undefined"
             class="inline-flex items-center px-4 py-2 text-sm font-medium rounded-md text-white bg-action-primary-600 hover:bg-action-primary-700 disabled:opacity-50"
           >{{ busy ? 'Generating…' : 'Generate connector key' }}</button>
         </template>
-        <p v-if="canSignIn" :class="[HELP_CLASS, 'mt-3']">For scripts and tools that cannot sign in.</p>
-        <p :class="[HELP_CLASS, { 'mt-3': !canSignIn }]" data-testid="connector-key-visitor-note">
-          Whoever uses this key is a visitor: answers, and commands only while
-          <strong>Channel and public visitors may run commands</strong> is on in Guardrails.
-          It never acts as you. To use your own access, connect as yourself.
-        </p>
+        <template v-if="!keyRefused">
+          <p v-if="canSignIn" :class="[HELP_CLASS, 'mt-3']">For scripts and tools that cannot sign in.</p>
+          <p :class="[HELP_CLASS, { 'mt-3': !canSignIn }]" data-testid="connector-key-visitor-note">
+            Whoever uses this key is a visitor: answers, and commands only while
+            <strong>Channel and public visitors may run commands</strong> is on in Guardrails.
+            It never acts as you. To use your own access, connect as yourself.
+          </p>
+        </template>
       </div>
 
       <!-- One-time secret + per-client snippets (after generate/regenerate) -->
@@ -151,16 +165,20 @@
 </template>
 
 <script setup>
-import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
+import { computed, ref, onMounted, onUnmounted, useId, watch } from 'vue'
 import api from '../api'
 import { copyToClipboard } from '../utils/clipboard'
 import ExposedToolsPanel from './ExposedToolsPanel.vue'
 import BaseToggle from './base/BaseToggle.vue'
 import ShareAddress from './connector/ShareAddress.vue'
 import { HELP_CLASS } from './base/fieldClasses'
+import { connectorKeyRefused, connectorKeyRefusedNote, KEY_REFUSED_REASON, REFUSED_CALLOUT, shareRefusedOn } from '../utils/connectorRuntime'
 
 const props = defineProps({
   agentName: { type: String, required: true },
+  // The agent's runtime. On OpenCode a connector key never runs a turn, so the
+  // panel says so and makes no key. Empty when the caller does not know it.
+  runtime: { type: String, default: '' },
 })
 
 const loading = ref(true)
@@ -179,6 +197,10 @@ const canSignIn = computed(() => !!status.value.sign_in || !!status.value.inline
 // An address that offers sign-in answers a call without a key with the browser
 // sign-in, so the no-key config for that address would never open the chat one.
 const keylessWorks = computed(() => !status.value.sign_in?.opens_browser)
+
+const keyRefused = computed(() => connectorKeyRefused(props.runtime))
+const refusedNote = computed(() => connectorKeyRefusedNote({ canSignIn: canSignIn.value }))
+const refusedNoteId = `connector-key-runtime-note-${useId()}`
 
 const notify = (text, isError = false) => {
   message.value = text
@@ -232,9 +254,11 @@ const revokeKey = async () => {
 const revokedMessage = () => {
   const { enabled, sign_in, external_access } = status.value
   if (!enabled) return 'Connector key revoked.'
-  return external_access?.enabled && sign_in?.addresses?.length
-    ? 'Connector key revoked. The connector is still on: people this agent is shared with can sign in.'
-    : 'Connector key revoked. The connector is still on.'
+  if (!(external_access?.enabled && sign_in?.addresses?.length)) return 'Connector key revoked. The connector is still on.'
+  // On Gemini CLI, Codex and OpenCode a share alone is refused.
+  return shareRefusedOn(props.runtime)
+    ? 'Connector key revoked. The connector is still on: you and admins can sign in.'
+    : 'Connector key revoked. The connector is still on: people this agent is shared with can sign in.'
 }
 
 const setEnabled = async (enabled) => {

@@ -35,7 +35,7 @@ describe('agentCoverage', () => {
   it('an unknown runtime is the platform default, Claude Code', () => {
     expect(runtimeHasHooks(undefined)).toBe(true)
     expect(runtimeHasHooks('CLAUDE-CODE')).toBe(true)
-    expect(HOOKED_RUNTIMES).toEqual(['claude-code', 'claude'])
+    expect(HOOKED_RUNTIMES).toEqual(['claude-code', 'claude', 'opencode'])
   })
 })
 

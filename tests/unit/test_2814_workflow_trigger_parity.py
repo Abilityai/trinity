@@ -117,6 +117,11 @@ ACCEPTED_UNTIL_RELEASE: dict[tuple[str, str], str] = {
     #
     # Pruned at the v1.1.0 release cut (2026-12-11, #5187): the
     # sync-docs-to-vertex `schedule` row is declared on `main` now.
+    ("in-app-report-notice.yml", "issues"): (
+        "new workflow (abilityai/trinity-enterprise#1729): holds unread in-app "
+        "issues and tells a maintainer of a burst once the file reaches `main` "
+        "at the next release cut"
+    ),
 }
 
 

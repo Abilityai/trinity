@@ -89,7 +89,7 @@
             set up schedules, loops, reminders, events or event subscriptions, but with the shell
             a visitor can leave work behind that sets them up after the conversation ends. People
             you share the agent with never run commands{{ seatsAvailable ? ', except people seated on it (below)' : '' }}.
-            Applies to the next message.
+            Applies to the next message. <span v-if="visitorRefusedOnRuntime" data-testid="guardrails-visitor-opencode-note">{{ OPENCODE_VISITOR_NOTE }}</span>
           </p>
         </div>
 
@@ -150,6 +150,12 @@ const props = defineProps({
   embedded: {
     type: Boolean,
     default: false
+  },
+  // abilityai/trinity-enterprise#1818: the agent's runtime, for the visitor
+  // switch's OpenCode sentence. Empty when the caller does not know it.
+  runtime: {
+    type: String,
+    default: ''
   }
 })
 
@@ -178,6 +184,16 @@ const stored = ref({})
 // and the backend reads a missing value as off too).
 const visitorShell = ref(false)
 const savingVisitor = ref(false)
+// abilityai/trinity-enterprise#1818: OpenCode refuses every visitor's turn
+// before it starts, whatever the switch says (`turn_scope.require_owner_tier`,
+// reason `visitor_cannot_run_on_runtime`): its guard bridge does not run the
+// turn guard that holds file tools to a visitor's paths. The switch still
+// saves; its description says it has no effect there.
+const OPENCODE_VISITOR_NOTE = "This agent runs on OpenCode, which cannot hold a visitor's " +
+  "conversation to what a visitor may use, so it refuses every channel and public-link " +
+  "visitor's message whatever this switch says. Switch the agent to Claude Code to take " +
+  'these conversations.'
+const visitorRefusedOnRuntime = computed(() => String(props.runtime || '').toLowerCase() === 'opencode')
 // trinity-enterprise#1318: people are seated on agents by an optional module.
 // Absent means on; the stored key is `primary_reach`.
 const seatsAvailable = computed(() => enterprise.isEntitled('assignments'))

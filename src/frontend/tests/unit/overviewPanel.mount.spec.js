@@ -703,6 +703,29 @@ describe('the week-long health strip (#4686)', () => {
   })
 })
 
+describe('how many checks the 24h figures come from, while monitoring is off (#4893)', () => {
+  const health = (monitoring_enabled) => ({
+    agent_name: NAME, aggregate_status: 'healthy', monitoring_enabled, uptime_percent_24h: 100, avg_latency_24h_ms: 40,
+    checks_24h: 2, latency_samples_24h: 2, last_check_at: new Date(Date.now() - 2 * H).toISOString(),
+  })
+
+  it('the count comes with the health read, not from the week', async () => {
+    routes = { ...activeAgent(), [`/api/monitoring/agents/${NAME}`]: health(false) }
+    const wrapper = await mountPanel()
+    expect(t(wrapper, 'overview-health').text()).toContain('reachable · 2 checks in the last 24h')
+  })
+
+  // The panel's half of `e2e/agent-detail-request-dedupe.spec.js`, with its rule:
+  // a route is one endpoint whatever its query, except the operator queue's.
+  it.each([['off', false], ['on', true]])('one mount reads no endpoint twice while monitoring is %s', async (_, enabled) => {
+    routes = { ...activeAgent(), [`/api/monitoring/agents/${NAME}`]: health(enabled) }
+    await mountPanel()
+    const reads = axios.get.mock.calls.map(([url, config]) => (url === '/api/operator-queue' ? url + JSON.stringify(config.params) : url))
+    expect(reads).toContain(`/api/monitoring/agents/${NAME}/history/buckets`)
+    expect(reads.filter((url, i) => reads.indexOf(url) !== i)).toEqual([])
+  })
+})
+
 describe('sections on their own', () => {
   it('health: an admin is offered the switch, anyone else is told who has it', async () => {
     const base = { state: 'ready', health: null, historyLoaded: true, buckets: null, sync: null }
