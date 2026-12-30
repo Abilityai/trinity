@@ -136,7 +136,8 @@ def test_the_controls_map_names_every_control_with_enum_values_only(opencode):
     # Read-only's and the guardrail denies are deny rules on the turn's own
     # agent, which the agent's own OpenCode settings cannot re-allow.
     assert controls["read_only"] == controls["disallowed_tools"] == "config"
-    assert controls["allowed_tools"] == controls["max_turns_chat"] == "not_enforced"
+    assert controls["allowed_tools"] == "config"  # trinity-enterprise#1396
+    assert controls["max_turns_chat"] == "not_enforced"
     # `shell_line_commands`: a count, test_ent1382_opencode_shell_line_warning.py.
     # `runtime_start_check`: OpenCode's container-start check
     # (trinity-enterprise#1387, test_ent1387_opencode_start_check.py).

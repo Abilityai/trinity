@@ -38,6 +38,16 @@ off, an agent-written hook answering "allow" and a cached server-managed
 settings payload (one policy key, or ``disableAllHooks: true``) did not lift a
 deny. Not run: a login whose server-managed settings are fetched live.
 
+OpenCode: the turn's own primary agent (the top config layer, whose rules
+OpenCode evaluates after every config file, last match wins) gets a catch-all
+``"**": "deny"`` after the guard's ``"*"`` gate, then ``allow`` for each listed
+tool's OpenCode id (``opencode_allow_ids``), then the turn's own denies. The
+guard plugin lifts only the ``"*"`` rule, so the catch-all stays. ``task`` is
+never allowed under a list (a subagent does not inherit the turn agent's
+rules), and ``call_tool`` / ``find_tools`` of the Trinity server only when the
+list gives the whole ``mcp__trinity`` server, because ``call_tool`` reaches
+every Trinity tool by name.
+
 Codex and Gemini CLI cannot confine a headless run to a list of tools here
 (Codex exec has no per-tool switch; Gemini's ``--allowed-tools`` only
 pre-approves, under ``--yolo``), so a run that carries a list is refused before
@@ -50,6 +60,8 @@ from dataclasses import dataclass
 from typing import Dict, FrozenSet, List, Optional, Tuple
 
 from fastapi import HTTPException
+
+from ._runtime_config import OPENCODE_TOOL_IDS, _opencode_sanitize
 
 MCP_PREFIX = "mcp__"
 
@@ -196,3 +208,33 @@ def refuse_if_listed(allowed_tools: Optional[List[str]], runtime: str) -> None:
     if parse(allowed_tools) is None:
         return
     raise HTTPException(status_code=403, detail=refusal(runtime))
+
+
+# OpenCode folds these into the one `edit` permission, as it does itself.
+_OPENCODE_EDIT_IDS = ("write", "patch")
+# Never allowed under a list: a subagent runs without the turn agent's rules.
+_OPENCODE_NEVER_ALLOWED = ("task",)
+
+
+def opencode_allow_ids(allow: AllowList) -> List[str]:
+    """The OpenCode permission ids a list allows, order-stable.
+
+    A built-in maps through ``OPENCODE_TOOL_IDS`` (a name with no OpenCode tool
+    grants nothing); ``mcp__<server>__<tool>`` -> ``<server>_<tool>`` at the
+    first separator; a whole server -> ``<server>_*``."""
+    ids: List[str] = []
+
+    def add(tool_id: str) -> None:
+        tool_id = "edit" if tool_id in _OPENCODE_EDIT_IDS else tool_id
+        if tool_id and tool_id not in _OPENCODE_NEVER_ALLOWED and tool_id not in ids:
+            ids.append(tool_id)
+
+    for name in allow.builtins:
+        for tool_id in OPENCODE_TOOL_IDS.get(name, ()):
+            add(tool_id)
+    for name in sorted(allow.mcp_tools):
+        server, _, tool = name[len(MCP_PREFIX):].partition("__")
+        add(f"{_opencode_sanitize(server)}_{_opencode_sanitize(tool)}")
+    for server in sorted(allow.mcp_servers):
+        add(f"{_opencode_sanitize(server)}_*")
+    return ids
