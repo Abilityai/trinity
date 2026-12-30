@@ -874,9 +874,32 @@ async def cleanup_health_history(
     """
     Delete old health check records.
 
-    Admin only. Deletes records older than specified days.
+    Admin only. Deletes records older than specified days. Behind the same
+    mass-deletion guard as the retention sweep (#5430): a delete it refuses is a
+    409 and removes nothing.
     """
-    deleted = db.cleanup_old_health_records(days)
+    from services.cleanup_service import (
+        HealthHistoryDeleteRefused,
+        delete_health_history,
+    )
+
+    try:
+        deleted = delete_health_history(days)
+    except HealthHistoryDeleteRefused as refused:
+        verdict = refused.verdict
+        if verdict.reason == "over_threshold":
+            detail = (
+                f"Nothing was deleted: more than {verdict.threshold} health checks "
+                f"are older than {days} days, which needs an approval. Set "
+                f"health_check_retention_days to {days}, then approve the deletion "
+                "with POST /api/settings/retention/acknowledge."
+            )
+        else:
+            detail = (
+                "Nothing was deleted: the number of health checks to delete could "
+                f"not be confirmed ({verdict.reason})."
+            )
+        raise HTTPException(status_code=409, detail=detail) from refused
     return {
         "status": "success",
         "deleted_records": deleted,

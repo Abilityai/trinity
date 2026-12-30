@@ -164,3 +164,71 @@ def test_the_floor_absorbs_an_overnight_stop_but_not_a_lost_day():
     guard = importlib.import_module("services.retention_guard")
     ten_agents_hour = 10 * _ROWS_PER_AGENT_PER_HOUR
     assert 12 * ten_agents_hour <= guard.FLOOR_HEALTH_CHECKS < 24 * ten_agents_hour
+
+
+# ---------------------------------------------------------------------------
+# DELETE /api/monitoring/history
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def delete_history(db, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    cleanup = importlib.import_module("services.cleanup_service")
+    guard = importlib.import_module("services.retention_guard")
+    router = importlib.import_module("routers.monitoring")
+    for module in (cleanup, guard, router):
+        monkeypatch.setattr(module, "db", db)
+    monkeypatch.setattr(guard, "FLOOR_HEALTH_CHECKS", 5)
+    app = FastAPI()
+    app.include_router(router.router)
+    app.dependency_overrides[router.require_admin] = lambda: SimpleNamespace(role="admin")
+    client = TestClient(app)
+    return lambda days: client.delete("/api/monitoring/history", params={"days": days})
+
+
+def test_a_manual_delete_over_the_floor_is_refused(db, delete_history):
+    db.set_setting(_KEY, "30")
+    _seed("old", days_old=20, count=6)
+    response = delete_history(14)
+    assert response.status_code == 409
+    assert "Nothing was deleted" in response.json()["detail"]
+    assert _left("old") == 6
+
+
+def test_a_manual_delete_under_the_floor_still_works(db, delete_history):
+    _seed("old", days_old=20, count=5)
+    _seed("new", days_old=1, count=2)
+    response = delete_history(14)
+    assert response.status_code == 200
+    assert response.json()["deleted_records"] == 5
+    assert _left("old") == 0 and _left("new") == 2
+
+
+def test_an_approved_manual_delete_runs_once(db, delete_history):
+    guard = importlib.import_module("services.retention_guard")
+    guard.record_acknowledgement(_KEY, 14)
+    _seed("old", days_old=20, count=6)
+    assert delete_history(14).json()["deleted_records"] == 6
+    _seed("again", days_old=20, count=6)
+    assert delete_history(14).status_code == 409
+    assert _left("again") == 6
+
+
+def test_a_manual_delete_whose_count_fails_removes_nothing(db, delete_history, monkeypatch):
+    monkeypatch.setattr(
+        type(db), "count_health_check_candidates", lambda self, days, limit: -1
+    )
+    _seed("old", days_old=20, count=2)
+    assert delete_history(14).status_code == 409
+    assert _left("old") == 2
+
+
+def test_a_fresh_install_has_nothing_to_prune_or_refuse(db, sweep, delete_history):
+    """No setting row, no approval, no checks yet: both paths answer quietly."""
+    assert _hscalar("SELECT COUNT(*) FROM system_settings WHERE key = :k", k=_KEY) == 0
+    assert sweep() == 0
+    response = delete_history(7)
+    assert response.status_code == 200 and response.json()["deleted_records"] == 0

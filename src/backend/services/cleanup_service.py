@@ -751,6 +751,43 @@ def _after_guarded_prune(setting_key: str) -> None:
         )
 
 
+def delete_health_history(days: int) -> int:
+    """Delete health checks older than `days` for an admin's explicit request (#5430).
+
+    Same #1644 guard and floor as the scheduled sweep, but not `_guard_allows`:
+    `days` is the caller's number, not the window in force, so a refusal here must
+    not raise (nor a pass here end) the sweep's own standing alarm. The caller is
+    told directly instead.
+
+    Raises:
+        HealthHistoryDeleteRefused: the guard refused; nothing was deleted.
+    """
+    from services import retention_guard
+
+    key = "health_check_retention_days"
+    verdict = retention_guard.evaluate(
+        key, days,
+        lambda limit: db.count_health_check_candidates(days, limit),
+        floor=retention_guard.FLOOR_HEALTH_CHECKS,
+    )
+    if not verdict.allowed:
+        raise HealthHistoryDeleteRefused(verdict)
+    deleted = db.cleanup_old_health_records(
+        days=days, chunk_size=RETENTION_CHUNK_SIZE_PER_CYCLE
+    )
+    if verdict.reason == "acknowledged":
+        _after_guarded_prune(key)
+    return deleted
+
+
+class HealthHistoryDeleteRefused(Exception):
+    """The blast-radius guard refused a manual health-history delete (#5430)."""
+
+    def __init__(self, verdict):
+        super().__init__(verdict.reason)
+        self.verdict = verdict
+
+
 def log_effective_retention_windows() -> None:
     """Log each retention window and WHERE IT CAME FROM, before any sweep (#1638).
 
