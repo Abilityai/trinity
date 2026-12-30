@@ -3,7 +3,7 @@
 `file_path_policy.CODE_LOADERS` maps each build, test and package launcher to
 the file names it loads from the folder it starts in. Every name in the map,
 at the top of the home and at any depth, is RUNS_CODE: below the owner (a
-share holder, an agent or other key) it may not be written, deleted, made a
+share holder, an agent or another caller) it may not be written, deleted, made a
 folder of, or be the destination of a rename. The owner may.
 
 Run over all three vendored copies of the policy (backend, agent server,
