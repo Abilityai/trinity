@@ -4202,6 +4202,33 @@ def row_is_persons_earlier_run(reach: Optional[ActingTurnReach], row) -> bool:
     return True
 
 
+def names_its_own_running_turn(current_user: User, execution_id: str, scope: Optional[int]) -> bool:
+    """Whether an agent's key, its reads narrowed, asks for the very run its call
+    is part of, RUNNING on its agent, while no turn held to its person runs
+    there (`running_share_people`). In practice the owner's own run beside a
+    member's or a delegated turn: those two open their own row by
+    `acting_turn_reach`.
+
+    It opens the run's status and the run it retries, no text
+    (`routers/schedules.py::OWN_RUN_STATUS_FIELDS`), on the detail read only:
+    the MCP server reads there whether the calling run is a retry, so that a
+    retry repeats no delegation. The header is what the caller chose to send, so
+    the full row stays closed: another turn that learnt the id would read the
+    owner's work. Beside a shared person's, a seated one's or a visitor's turn
+    nothing opens, as before. Decided before the row is read. Fails closed."""
+    agent = getattr(current_user, "agent_name", None)
+    if (scope is None or getattr(current_user, "mcp_scope", None) != "agent" or not agent
+            or getattr(current_user, "_acting_execution_id", None) != execution_id):
+        return False
+    from services import turn_tier_service
+    try:
+        return bool(turn_tier_service.continuation_origin(db, agent, execution_id)
+                    and not turn_tier_service.running_share_people(db, agent))
+    except Exception:  # noqa: BLE001 — fail closed: an unreadable answer opens nothing
+        logger.warning("the calling run's own row could not be decided", exc_info=True)
+        return False
+
+
 class OwnDispatchReach(NamedTuple):
     """What an agent's key may also open by id on an agent of another owner
     (`own_dispatch_reach`): a run its own agent dispatched there with this very

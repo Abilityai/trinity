@@ -179,6 +179,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, Iterable, NamedTuple, Optional, Tuple
 
 from config import CHAT_LINK_MATCH_MAX_AGE_DAYS, PORTAL_SOURCE_CHANNEL, ROOM_SOURCE_CHANNEL
+from utils import request_memo
 from utils.helpers import parse_iso_timestamp
 from utils.person_label import recorded_email
 from utils.sign_in_token import is_sign_in_grant
@@ -1821,6 +1822,14 @@ def _rated_rows(db, agent_name: str, rows):
         yield row, hit
 
 
+@request_memo.memoized
+def _running_turns(db, agent_name: str) -> list:
+    """`[(row, turn_actor(row))]` of every RUNNING turn on `agent_name`. Read and
+    rated once inside a `request_memo.scope()`: one read by id asks it for the
+    scope, the reach and the person's view. Do not change what it returns."""
+    return list(_rated_rows(db, agent_name, db.get_running_turn_attribution(agent_name)))
+
+
 def held_beyond_its_reads(db, agent_name: str, actor) -> bool:
     """Is a turn of this `turn_actor` answer held to its person beyond its reads
     of runs: a share-tier turn, a seated person's (`held_to_person`), and while
@@ -1851,8 +1860,7 @@ def only_their_own_conversation_runs(db, agent_name: str) -> bool:
     (`persons_conversation_turn`, of the turn it is rated as)? From the ledger,
     like `running_reads_people`: a room's turn is rated for the person who
     wrote, and every participant reads its reply. False with none running."""
-    rows = [row for row, actor in _rated_rows(db, agent_name, db.get_running_turn_attribution(agent_name))
-            if reads_as_person(actor[0], actor[1])]
+    rows = [row for row, actor in _running_turns(db, agent_name) if reads_as_person(actor[0], actor[1])]
     return bool(rows) and all(persons_conversation_turn(rated_turn(db, agent_name, row)) for row in rows)
 
 
@@ -1860,7 +1868,7 @@ def running_people(db, agent_name: str, held) -> set:
     """`running_share_people` for the RUNNING turns whose `turn_actor` answer
     `held` picks."""
     return {turn_person(db, agent_name, row)
-            for row, actor in _rated_rows(db, agent_name, db.get_running_turn_attribution(agent_name))
+            for row, actor in _running_turns(db, agent_name)
             if held(actor)}
 
 

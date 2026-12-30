@@ -27,7 +27,7 @@ from test_agent_key_conversations import (  # noqa: E402,F401 - fixtures
 
 import dependencies  # noqa: E402
 from database import db  # noqa: E402
-from db.write_params import ExecutionResult, TaskExecutionFields  # noqa: E402
+from db.write_params import ExecutionResult, ExecutionSource, TaskExecutionFields  # noqa: E402
 from db_models import McpApiKeyCreate, ScheduleCreate, UserCreate  # noqa: E402
 from routers import activities, agents, chat, executions, fan_out, schedules  # noqa: E402
 from services import turn_tier_service as T  # noqa: E402
@@ -77,7 +77,7 @@ def desk(rooms, monkeypatch):  # noqa: F811
         return (run in listed(turn, agent, token=token), get(f"{at}/{run}", turn, token).status_code,
                 get(f"{at}/{run}/log", turn, token).status_code, 200 if past else stream.status_code)
 
-    return SimpleNamespace(**vars(r), callee=callee, get=get, listed=listed, reads=reads)
+    return SimpleNamespace(**{**vars(r), "client": client}, callee=callee, get=get, listed=listed, reads=reads)
 
 
 def _finish(run):
@@ -255,7 +255,8 @@ def test_the_owners_run_beside_such_a_turn_reads_narrowed_until_it_ends(desk, na
     owners, before = _turn(desk, "owner"), _finish(_run_of(desk, "chat", "owner"))
     assert desk.reads(before, owners) == FULL
     turn = _turn(desk, name)
-    assert desk.reads(before, owners) == NONE and desk.reads(owners, owners) == NONE
+    assert desk.reads(before, owners) == NONE
+    assert desk.reads(owners, owners) == (False, 200, 404, 404)  # its own status only (section 11)
     marked = desk.get(f"/api/agents/{desk.agent}/executions", owners)
     assert marked.headers[NARROWED] == "running_turn"
     _finish(turn)
@@ -608,3 +609,255 @@ def test_the_refusal_does_not_promise_what_waiting_cannot_give(desk, container):
     _turn(desk, "member")
     for agent in (theirs, desk.callee):  # the turn runs on the key's own agent, not on these
         assert _shared_state(desk, None, agent) == dependencies.SHARED_STATE_OWNER_TIER_DETAIL
+
+
+# ---------------------------------------------------------------------------
+# 9. A schedule the agent triggers in such a turn
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def trigger(desk, monkeypatch):
+    """The real trigger route; the scheduler's answer is the row its own writer
+    leaves: the run's person and agent as sent, and no link to a turn."""
+    sent = []
+
+    class Scheduler:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def post(self, url, json=None, timeout=None):
+            sent.append(json)
+            schedule = db.get_schedule(url.split("/")[-2])
+            run = db.create_schedule_execution(
+                schedule.id, schedule.agent_name, "PROMPT", triggered_by="manual", source=ExecutionSource(
+                    **{key: json[key] for key in ("source_user_id", "source_user_email", "source_agent_name",
+                                                  "source_mcp_key_id", "source_mcp_key_name")}))
+            db.update_execution_status(run.id, "running")
+            return SimpleNamespace(status_code=200, text="", json=lambda: {
+                "execution_id": run.id, "schedule_name": schedule.name, "agent_name": schedule.agent_name})
+
+    monkeypatch.setattr(schedules.httpx, "AsyncClient", Scheduler)
+    monkeypatch.setattr(schedules.agent_run_state, "stopped_refusal", lambda name: None)
+
+    def start(schedule, turn=None):
+        answer = desk.client.post(f"/api/agents/{desk.agent}/schedules/{schedule}/trigger", headers={
+            "Authorization": f"Bearer {desk.key}", **({TURN: turn} if turn else {})})
+        assert answer.status_code == 200, answer.text
+        return answer
+
+    return SimpleNamespace(start=start, sent=sent)
+
+
+@pytest.mark.parametrize("name", TURNS)
+def test_the_answer_to_a_trigger_says_the_run_is_outside_the_view(desk, trigger, name):
+    """The run starts, and while the turn runs it is in no list and does not
+    open by id, so the answer that names it carries the marker."""
+    schedule, turn = _schedule(desk), _turn(desk, name)
+    answer = trigger.start(schedule, turn)
+    run = answer.json()["execution_id"]
+    assert "continues_execution_id" not in trigger.sent[0]
+    assert desk.reads(run, turn) == NONE
+    assert run not in desk.listed(turn, query="&include_started_by_turn=true")
+    assert answer.headers[NARROWED] == "turn_person"
+    _finish(turn)
+    assert desk.reads(run) == FULL
+    later = _turn(desk, name)
+    assert desk.reads(run, later) == NONE
+
+
+def test_the_answer_to_a_trigger_in_the_owners_own_turn_is_not_marked(desk, trigger):
+    schedule, turn = _schedule(desk), _turn(desk, "owner")
+    answer = trigger.start(schedule, turn)
+    assert NARROWED not in answer.headers and desk.reads(answer.json()["execution_id"], turn) == FULL
+
+
+def test_a_trigger_beside_such_a_turn_is_marked_until_it_ends(desk, trigger):
+    schedule, owners, beside = _schedule(desk), _turn(desk, "owner"), _turn(desk, "member")
+    answer = trigger.start(schedule, owners)
+    assert answer.headers[NARROWED] == "running_turn"
+    _finish(beside)
+    assert desk.reads(answer.json()["execution_id"], owners) == FULL
+
+
+# ---------------------------------------------------------------------------
+# 10. A schedule's webhook in such a turn
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def manages(desk):
+    db.grant_agent_capability(desk.agent, "schedules.manage", desk.mail["owner"])
+    return desk
+
+
+def _webhook(d, schedule, turn=None, method="POST"):
+    return d.client.request(method, f"/api/agents/{d.agent}/schedules/{schedule}/webhook", headers={
+        "Authorization": f"Bearer {d.key}", **({TURN: turn} if turn else {})})
+
+
+def _shown(d, schedule, turn=None):
+    rows = d.get(f"/api/agents/{d.agent}/schedules", turn).json()
+    return next(row["can_manage_webhook"] for row in rows if row["id"] == schedule)
+
+
+def test_the_webhook_of_the_members_own_schedule_is_theirs(manages):
+    own, turn = _schedule(manages, "member"), _turn(manages, "member")
+    assert _shown(manages, own, turn) is True
+    minted = _webhook(manages, own, turn)
+    assert minted.status_code == 200, minted.text
+    assert _webhook(manages, own, turn, "GET").json()["webhook_url"] == minted.json()["webhook_url"]
+
+
+@pytest.mark.parametrize("name, whose", [
+    ("member", "owner"), ("member", "shared"), ("delegated", "owner"), ("delegated", "member")])
+def test_the_webhook_of_somebody_elses_schedule_is_not(manages, name, whose):
+    schedule, turn = _schedule(manages, whose), _turn(manages, name)
+    assert _shown(manages, schedule, turn) is False
+    for method in ("POST", "GET", "DELETE"):
+        refused = _webhook(manages, schedule, turn, method)
+        assert (refused.status_code, refused.json()["detail"]["code"]) == (403, "webhook_owner_or_creator")
+    assert db.get_webhook_status(schedule)["has_token"] is False
+
+
+@pytest.mark.parametrize("whose", ("owner", "member"))
+def test_in_the_owners_own_turn_every_webhook_is_managed_as_before(manages, whose):
+    schedule, turn = _schedule(manages, whose), _turn(manages, "owner")
+    assert _shown(manages, schedule, turn) is True and _webhook(manages, schedule, turn).status_code == 200
+
+
+def test_two_peoples_turns_manage_nobodys_webhook(manages):
+    own, turn = _schedule(manages, "member"), _turn(manages, "member")
+    _turn(manages, "delegated")
+    assert _webhook(manages, own, turn).status_code == 403
+
+
+@pytest.mark.parametrize("name", ("seated", "shared", "visitor"))
+def test_a_turn_that_may_not_set_up_standing_work_gains_no_webhook(manages, name):
+    own = _schedule(manages, "seated" if name == "visitor" else name)
+    turn = _turn(manages, name)
+    refused = _webhook(manages, own, turn)
+    assert refused.status_code == 403 and refused.json()["detail"]["code"] != "webhook_owner_or_creator"
+    assert db.get_webhook_status(own)["has_token"] is False
+
+
+# ---------------------------------------------------------------------------
+# 11. The owner's own run beside such a turn: its own status
+# ---------------------------------------------------------------------------
+
+OWN_STATUS_FIELDS = STATUS_FIELDS | {"retry_of_execution_id"}
+
+
+def _retried(d):
+    """A scheduled run of the owner's that is retried: (attempt 1, the retry, RUNNING)."""
+    first, schedule = _scheduled(d)
+    retry = db.create_schedule_execution(schedule, d.agent, "PROMPT", triggered_by="retry").id
+    from sqlalchemy import text
+    from db.engine import get_engine
+    with get_engine().begin() as conn:
+        conn.execute(text("UPDATE schedule_executions SET retry_of_execution_id = :first, status = 'running' "
+                          "WHERE id = :retry"), {"first": first, "retry": retry})
+    return first, retry
+
+
+def _one(d, run, turn, agent=None, suffix=""):
+    return d.get(f"/api/agents/{agent or d.agent}/executions/{run}{suffix}", turn)
+
+
+@pytest.mark.parametrize("name", TURNS)
+def test_the_owners_run_keeps_its_own_status_and_what_it_retries(desk, name):
+    first, retry = _retried(desk)
+    _turn(desk, name)
+    answer = _one(desk, retry, retry)
+    assert answer.status_code == 200 and answer.headers[NARROWED] == "running_turn"
+    assert {field for field, value in answer.json().items() if value} <= OWN_STATUS_FIELDS
+    assert (answer.json()["id"], answer.json()["retry_of_execution_id"]) == (retry, first)
+
+
+@pytest.mark.parametrize("name", TURNS)
+def test_nothing_else_opens_for_the_owners_run(desk, name):
+    first, retry = _retried(desk)
+    second, before = _turn(desk, "owner"), _finish(_run_of(desk, "chat", "owner"))
+    turn = _turn(desk, name)
+    for run in (second, before, first):
+        assert _one(desk, run, retry).status_code == 404
+    for suffix in ("/log", "/stream"):
+        assert _one(desk, retry, retry, suffix=suffix).status_code == 404
+    assert retry not in desk.listed(retry)
+    # The person's turn does not open it by its own name, nor does a call that names none.
+    assert _one(desk, retry, turn).status_code == _one(desk, retry, None).status_code == 404
+
+
+@pytest.mark.parametrize("beside", ("shared", "seated", "visitor"))
+def test_beside_a_turn_held_to_its_person_the_owners_run_stays_closed(desk, beside):
+    """As before this rule: those turns narrowed it already."""
+    _, retry = _retried(desk)
+    _turn(desk, "member"), _turn(desk, beside)
+    assert _one(desk, retry, retry).status_code == 404
+
+
+def test_a_finished_run_and_another_agents_are_not_named(desk):
+    first, retry = _retried(desk)
+    foreign = _started(desk, None, "owner", desk.callee)
+    db.update_execution_status(foreign, "running")
+    _turn(desk, "member")
+    assert _one(desk, first, first).status_code == 404
+    assert _one(desk, foreign, foreign, desk.callee).status_code == 404
+    assert _one(desk, foreign, foreign).status_code == 404
+
+
+def test_only_a_narrowed_agents_key_names_its_own_run(desk, monkeypatch):
+    turn = _turn(desk, "owner")
+    _turn(desk, "member")
+
+    def asks(mcp_scope="agent", scope=1, run=turn):
+        who = SimpleNamespace(mcp_scope=mcp_scope, agent_name=desk.agent, _acting_execution_id=turn)
+        return dependencies.names_its_own_running_turn(who, run, scope)
+
+    assert asks() is True
+    assert not any((asks(mcp_scope="user"), asks(scope=None), asks(run="another")))
+
+    def broken(*_a):
+        raise RuntimeError("no ledger")
+
+    monkeypatch.setattr(T, "running_share_people", broken)
+    assert asks() is False
+
+
+# ---------------------------------------------------------------------------
+# 12. What a read costs while turns run
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def statements(db_backend):  # noqa: F811
+    from sqlalchemy import event
+    from db.engine import get_engine
+    seen, engine = [], get_engine()
+
+    def note(_conn, _cursor, statement, *_a):
+        seen.append(statement)
+
+    event.listen(engine, "before_cursor_execute", note)
+    yield seen
+    event.remove(engine, "before_cursor_execute", note)
+
+
+@pytest.mark.parametrize("name", ("member", "owner"))
+@pytest.mark.parametrize("path", (
+    "executions/{run}", "executions/{run}/log", "executions/{run}/stream", "executions?include_started_by_turn=true",
+    "schedules/{schedule}/executions", "fan-out/{batch}"))
+def test_one_read_reads_and_rates_the_running_turns_once(desk, monkeypatch, statements, name, path):
+    turn, schedule = _turn(desk, name), _schedule(desk)
+    batch = "fo_" + "A" * 16
+    _started(desk, turn, "member", fan_out_id=batch)
+    for _ in range(3):
+        _live(desk, "member"), _live(desk, "member", "agent", source_agent_name=desk.caller), _live(desk, "owner")
+    reads, real = [], db.get_running_turn_attribution
+    monkeypatch.setattr(db, "get_running_turn_attribution", lambda *a, **k: reads.append(a) or real(*a, **k))
+    desk.get(f"/api/agents/{desk.agent}/executions", turn)
+    reads.clear(), statements.clear()
+    desk.get(f"/api/agents/{desk.agent}/{path.format(run=turn, schedule=schedule, batch=batch)}", turn)
+    assert len(reads) == 1
+    # Ten turns run: the person's part costs a few lookups, not another rating of every turn.
+    assert len(statements) <= 50, len(statements)

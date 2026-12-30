@@ -29,7 +29,9 @@ export const READ_NARROWED_MESSAGES: Record<string, string> = {
     "This answer is narrowed to the person this turn is for: it shows at most the runs that " +
     "person started and the reminders they set; a scheduled run, where it is listed, shows its " +
     "status and times only and does not open by id. Others are left out, and read as not found " +
-    "by id. This turn's own run and the runs it started stay readable by id.",
+    "by id. This turn's own run and the runs it started stay readable by id, except a schedule's: " +
+    "a schedule this turn triggered did start, and its run reads as not found until this turn ends " +
+    "(and in this person's later turns), so do not trigger it again.",
   running_turn:
     "This answer is narrowed because a turn for another person or a visitor is running on this " +
     "agent: it shows at most that person's runs and reminders (none for a visitor); a scheduled " +
@@ -60,6 +62,18 @@ export function readNarrowing(): ReadNarrowing | undefined {
 export function narrowedField(): { narrowed?: ReadNarrowing } {
   const narrowed = readNarrowing();
   return narrowed ? { narrowed } : {};
+}
+
+/**
+ * What a trigger's answer adds when the run is outside the caller's view: a
+ * schedule's run is not recorded as started by the turn, so its id reads as not
+ * found and no list shows it. "" for the full view.
+ */
+export function triggeredRunNote(): string {
+  return readNarrowing()
+    ? " For now this run reads as not found by id and is in no list, because this agent's key does not " +
+      "see every run right now. That does not mean it failed or never ran: do not trigger it again."
+    : "";
 }
 
 /** One sentence for the description of a tool that shows the field. */

@@ -62,6 +62,7 @@ from services.chat_signals import (
 from services.chat_execution_service import ERROR_CODE_HEADER
 from services.execution_envelope import TaskExecutionErrorCode
 from database import db
+from utils import request_memo
 from utils.helpers import utc_now_iso
 from db.chat import CONNECTOR_RECORD
 from db.write_params import ExecutionResult
@@ -1449,8 +1450,8 @@ async def stream_execution_log(
     # ent#875: a share holder streams only a turn they started — the row must be
     # this agent's and theirs; anything else is the uniform "not found". The
     # check precedes the stream, so nothing of another person's turn is read.
-    scope = viewer_row_scope(current_user, name)
-    if scope is not None:
+    with request_memo.scope():  # one memo for the decision: see get_execution
+        scope = viewer_row_scope(current_user, name)
         # #4173: an agent key acting in a shared person's or a visitor's turn
         # also streams that turn's own row and the runs it started. Checked
         # once, when the stream opens.
@@ -1459,6 +1460,7 @@ async def stream_execution_log(
         # here with this key. Also decided before the row.
         own = own_dispatch_reach(current_user, name, scope)
         view = acting_person_view(current_user, name, scope)
+    if scope is not None:
         _row = db.get_execution(execution_id)
         if (
             not _row

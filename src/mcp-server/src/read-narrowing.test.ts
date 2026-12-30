@@ -242,6 +242,54 @@ describe("ent#978 a narrowed read is shown as narrowed", () => {
     assert.deepEqual(narrowedField(), {});
   });
 
+  // ---- a triggered schedule --------------------------------------------------------------
+
+  const trigger = () => call(schedules().triggerAgentSchedule, { agent_name: "atlas", schedule_id: "s1" });
+
+  it("trigger_agent_schedule: a run outside the view was started, and is not to be started again", async () => {
+    for (const code of ["turn_person", "running_turn"]) {
+      answer = () => ({ body: { status: "triggered", execution_id: "e-new" }, narrowed: code });
+      const { out } = await trigger();
+      assert.deepEqual([out.status, out.execution_id, out.narrowed.code], ["triggered", "e-new", code]);
+      assert.match(out.message, /started with ID 'e-new'/);
+      assert.match(out.message, /not found/);
+      assert.match(out.message, /do not trigger it again/);
+    }
+  });
+
+  it("trigger_agent_schedule: with no id to follow, a narrowed answer does not send the agent to a list", async () => {
+    answer = () => ({ body: { status: "triggered" }, narrowed: "turn_person" });
+    const { out } = await trigger();
+    assert.equal(out.execution_id, null);
+    assert.match(out.message, /do not trigger it again/);
+    assert.doesNotMatch(out.message, /list_recent_executions/);
+  });
+
+  it("trigger_agent_schedule: a run in flight outside the view is not to be followed", async () => {
+    for (const body of [{ detail: "Schedule is already executing", execution_id: "e-old" },
+                        { detail: "Schedule is already executing" }]) {
+      answer = () => ({ status: 409, body, narrowed: "turn_person" });
+      const { out } = await trigger();
+      assert.deepEqual([out.status, out.narrowed.code], ["already_running", "turn_person"]);
+      assert.match(out.message, /no new run was started/);
+      assert.match(out.message, /not found/);
+      // A cron run is listed by status in a member's turn: never "in no list" here.
+      assert.doesNotMatch(out.message, /Follow the run|Poll|in no list/);
+    }
+  });
+
+  it("trigger_agent_schedule: the full view's answer is unchanged", async () => {
+    answer = () => ({ body: { status: "triggered", execution_id: "e-new" } });
+    const { out } = await trigger();
+    assert.deepEqual(out, { status: "triggered", schedule_id: "s1", execution_id: "e-new",
+      message: "Schedule triggered. Execution started with ID 'e-new'." });
+  });
+
+  it("the turn's own marker says a schedule it triggered did start", () => {
+    assert.match(READ_NARROWED_MESSAGES.turn_person, /schedule this turn triggered did start/);
+    assert.match(READ_NARROWED_MESSAGES.turn_person, /do not trigger it again/);
+  });
+
   it("every code the backend sends has its own wording", () => {
     assert.deepEqual(Object.keys(READ_NARROWED_MESSAGES).sort(), ["running_turn", "turn_person", "unverified"]);
     for (const text of Object.values(READ_NARROWED_MESSAGES)) assert.ok(text.length > 40);
