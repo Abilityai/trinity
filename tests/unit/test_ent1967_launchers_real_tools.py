@@ -152,6 +152,16 @@ def test_pytest_runs_a_planted_bytecode_cache(tree):
     _held("proj/mod.pyo")
 
 
+@pytest.mark.parametrize("rel", ["pytest.py", "pytest/__init__.py"])
+def test_python_m_pytest_imports_a_module_of_that_name_from_its_folder(tree, rel):
+    root, marker = tree
+    (root / rel).parent.mkdir(parents=True, exist_ok=True)
+    (root / rel).write_text(_py_sentinel(marker))
+    _run([sys.executable, "-m", "pytest", "-q"], root)
+    assert marker.exists()
+    _held(f"proj/{rel}")
+
+
 # ---- pip -------------------------------------------------------------------------------------
 
 def _pip_install(root, *args):

@@ -171,3 +171,27 @@ def test_a_write_that_makes_a_held_parent_folder_is_refused(policy, rel):
                                   "app.test.js.upload", "node_modules.upload", "jest.config.js.upload"])
 def test_ordinary_and_inert_names_stay_writable(policy, name):
     assert policy.decide(policy.SHARE, policy.WRITE, f"{HOME}/proj/{name}").allowed, name
+
+
+_TOOL_CONFIGS = [
+    ".mocharc.js", ".mocharc.yml", ".mocharc.json", ".babelrc", ".babelrc.json", ".babelrc.mjs",
+    "playwright.config.ts", "playwright-ct.config.ts", "karma.conf.js", "rollup.config.mjs",
+    "postcss.config.js", ".postcssrc", ".postcssrc.json", "tailwind.config.ts", ".prettierrc",
+    ".prettierrc.cjs", "prettier.config.js", ".lintstagedrc", ".lintstagedrc.mjs",
+    "lint-staged.config.js", "ava.config.js", "cypress.config.ts", "cypress.json",
+    "vitest.workspace.ts", "Pipfile", "Pipfile.lock", "hatch.toml", "go.work",
+    "requirements/base.txt", "requirements/dev.txt", "sitecustomize.py", "usercustomize.py",
+    "pytest.py", "pip.py", "tox.py", "nox.py", "build.py", "setuptools/__init__.py",
+    "pytest/__init__.py", "pip/__main__.py", "setuptools", "pytest", "pip",
+]
+
+
+@pytest.mark.parametrize("name", _TOOL_CONFIGS)
+def test_tool_configs_and_shadowing_modules_are_held(policy, name):
+    """Configuration files the node and python tools read from the folder they
+    start in, and modules `python -m <tool>` imports from that folder first."""
+    for place in ("", "proj/", "a/b/"):
+        path = f"{HOME}/{place}{name}"
+        assert not policy.decide(policy.SHARE, policy.WRITE, path).allowed, path
+        assert not policy.decide(policy.KEY, policy.WRITE, path).allowed, path
+        assert policy.decide(policy.OWNER, policy.WRITE, path).allowed, path
