@@ -506,8 +506,13 @@ def _refuse_tool_loaded(target: Path, verb: str, tier: Optional[str]) -> None:
     owner."""
     if tier is None or tier == _policy.OWNER:
         return
-    if verb in (_policy.WRITE, _policy.DELETE) and _policy.is_code_loader(target.name):
-        raise HTTPException(status_code=403, detail=dict(_RUN_FILES_REFUSAL))
+    if verb in (_policy.WRITE, _policy.DELETE):
+        try:
+            rel = target.relative_to(Path(_home_str()).resolve()).as_posix()
+        except ValueError:
+            rel = target.name
+        if _policy.is_code_loader_path(rel):
+            raise HTTPException(status_code=403, detail=dict(_RUN_FILES_REFUSAL))
     if verb != _policy.WRITE:
         return
     try:

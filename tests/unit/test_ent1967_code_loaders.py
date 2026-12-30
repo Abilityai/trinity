@@ -102,7 +102,8 @@ def test_suffix_entry_is_empty_until_decided(policy):
 
 def test_globs_and_names_are_the_map():
     names = {n for v in _BACKEND.CODE_LOADERS.values() for n in v}
-    assert set(_BACKEND.CODE_LOADER_NAMES) | set(_BACKEND.CODE_LOADER_GLOBS) == names
+    assert (set(_BACKEND.CODE_LOADER_NAMES) | set(_BACKEND.CODE_LOADER_GLOBS)
+            | set(_BACKEND.CODE_LOADER_PATHS)) == names
     for g in _BACKEND.CODE_LOADER_GLOBS:
         assert fnmatch.fnmatchcase(_concrete(g), g)
 
@@ -122,3 +123,51 @@ def test_classification_fails_for_a_new_unclassified_launcher(monkeypatch):
     monkeypatch.setattr(command_allow_list, "LAUNCHERS", command_allow_list.LAUNCHERS + ("newtool",))
     with pytest.raises(AssertionError, match="newtool"):
         test_every_launcher_is_mapped_or_has_a_reason()
+
+
+# ---- folders the mapped tools load code from, and the names added after review -----------------
+
+_HELD_FOLDERS = ("node_modules", ".venv", "venv", "site-packages", ".cargo", ".husky", "buildSrc",
+                 "rakelib", ".mvn", "gradle/wrapper", "__tests__")
+
+
+@pytest.mark.parametrize("folder", _HELD_FOLDERS)
+@pytest.mark.parametrize("inside", ["x.js", "lib/python3.13/site-packages/x1.pth", "bin/tool"])
+@pytest.mark.parametrize("place", ["", "proj/", "a/b/"])
+def test_a_file_in_a_held_folder_is_owner_tier(policy, folder, inside, place):
+    path = f"{HOME}/{place}{folder}/{inside}"
+    for verb in (policy.WRITE, policy.DELETE):
+        assert not policy.decide(policy.SHARE, verb, path).allowed, path
+        assert not policy.decide(policy.KEY, verb, path).allowed, path
+        assert policy.decide(policy.OWNER, verb, path).allowed, path
+
+
+@pytest.mark.parametrize("folder", _HELD_FOLDERS)
+def test_a_held_folder_is_not_made_below_the_owner(policy, folder):
+    assert not policy.decide(policy.SHARE, policy.WRITE, f"{HOME}/proj/{folder}").allowed
+
+
+@pytest.mark.parametrize("name", [
+    "__init__.py", "pytest.toml", ".pytest.toml", "compose.override.yaml", "compose.override.yml",
+    "docker-compose.override.yml", "docker-compose.override.yaml", "jest.config.js",
+    "vitest.config.ts", "vite.config.mjs", "eslint.config.js", ".eslintrc.js", ".eslintrc.cjs",
+    "babel.config.js", ".babelrc.js", "webpack.config.js", "next.config.mjs", "app.test.js",
+    "Button.spec.tsx", "taskfile.yml", "Taskfile.dist.yml", "Taskfile.dist.yaml",
+    "mise.local.toml", ".mise.local.toml", ".mise/config.toml", ".config/mise.toml",
+    "Rakefile.rb", "deploy.rake", "CMakePresets.json", "CMakeUserPresets.json", "gradlew",
+    "init.gradle", "gradle-wrapper.properties", "mvnw", ".mvn/extensions.xml"])
+def test_the_names_added_after_review_are_held(policy, name):
+    for place in ("", "proj/"):
+        assert not policy.decide(policy.SHARE, policy.WRITE, f"{HOME}/{place}{name}").allowed, name
+
+
+@pytest.mark.parametrize("rel", ["proj/conftest.py/x", "proj/Makefile/inner.txt",
+                                 "proj/node_modules/x/index.js"])
+def test_a_write_that_makes_a_held_parent_folder_is_refused(policy, rel):
+    assert not policy.decide(policy.SHARE, policy.WRITE, f"{HOME}/{rel}").allowed
+
+
+@pytest.mark.parametrize("name", ["notes.md", "contest.py", "testing.md", "venvs.txt", "modules.txt",
+                                  "app.test.js.upload", "node_modules.upload", "jest.config.js.upload"])
+def test_ordinary_and_inert_names_stay_writable(policy, name):
+    assert policy.decide(policy.SHARE, policy.WRITE, f"{HOME}/proj/{name}").allowed, name

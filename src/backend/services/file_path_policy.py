@@ -218,19 +218,27 @@ RUN_FOLDERS = ("scripts",)
 # its reason (`tests/unit/test_ent1967_code_loaders.py`).
 CODE_LOADERS = {
     "make": ("Makefile", "GNUmakefile", "makefile", "*.mk"),
-    "pytest": ("conftest.py", "pytest.ini", "tox.ini", "setup.cfg", "pyproject.toml",
-               "test_*.py", "*_test.py"),
-    "pip": ("setup.py", "setup.cfg", "pyproject.toml", "requirements*.txt", "constraints*.txt"),
+    "pytest": ("conftest.py", "pytest.ini", "pytest.toml", ".pytest.toml", "tox.ini", "setup.cfg",
+               "pyproject.toml", "test_*.py", "*_test.py", "__init__.py"),
+    "pip": ("setup.py", "setup.cfg", "pyproject.toml", "requirements*.txt", "constraints*.txt",
+            ".venv", "venv", "site-packages"),
     "pipx": ("setup.py", "setup.cfg", "pyproject.toml"),
-    "uv": ("setup.py", "setup.cfg", "pyproject.toml", "uv.lock", "requirements*.txt"),
+    "uv": ("setup.py", "setup.cfg", "pyproject.toml", "uv.lock", "requirements*.txt", ".venv",
+           "venv", "site-packages"),
     "uvx": ("setup.py", "setup.cfg", "pyproject.toml"),
-    "poetry": ("pyproject.toml", "poetry.lock", "build.py"),
+    "poetry": ("pyproject.toml", "poetry.lock", "build.py", ".venv", "venv", "site-packages"),
     "conda": ("environment.yml", "environment.yaml", "requirements*.txt"),
     "mamba": ("environment.yml", "environment.yaml", "requirements*.txt"),
     "tox": ("tox.ini", "setup.py", "setup.cfg", "pyproject.toml"),
     "nox": ("noxfile.py",),
-    "npm": ("package.json", "package-lock.json", "npm-shrinkwrap.json", ".npmrc"),
-    "npx": ("package.json", ".npmrc"),
+    "npm": ("package.json", "package-lock.json", "npm-shrinkwrap.json", ".npmrc", "node_modules",
+            ".husky", "jest.config.*", "vitest.config.*", "vite.config.*", "eslint.config.*",
+            ".eslintrc.js", ".eslintrc.cjs", "babel.config.*", ".babelrc.js", ".babelrc.cjs",
+            "webpack.config.*", "next.config.*", "*.test.*", "*.spec.*", "__tests__"),
+    "npx": ("package.json", ".npmrc", "node_modules", "jest.config.*", "vitest.config.*",
+            "vite.config.*", "eslint.config.*", ".eslintrc.js", ".eslintrc.cjs", "babel.config.*",
+            ".babelrc.js", ".babelrc.cjs", "webpack.config.*", "next.config.*", "*.test.*",
+            "*.spec.*", "__tests__"),
     "pnpm": ("package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".pnpmfile.cjs", ".npmrc"),
     "pnpx": ("package.json", ".npmrc"),
     "yarn": ("package.json", "yarn.lock", ".yarnrc", ".yarnrc.yml"),
@@ -238,19 +246,24 @@ CODE_LOADERS = {
     "corepack": ("package.json",),
     "bunx": ("package.json", "bunfig.toml"),
     "docker": ("Dockerfile", "Containerfile", "*.Dockerfile", "compose.yaml", "compose.yml",
-               "docker-compose.yml", "docker-compose.yaml"),
+               "docker-compose.yml", "docker-compose.yaml", "compose.override.yaml",
+               "compose.override.yml", "docker-compose.override.yml", "docker-compose.override.yaml"),
     "podman": ("Dockerfile", "Containerfile", "*.Dockerfile", "compose.yaml", "compose.yml",
-               "docker-compose.yml", "docker-compose.yaml"),
+               "docker-compose.yml", "docker-compose.yaml", "compose.override.yaml",
+               "compose.override.yml", "docker-compose.override.yml", "docker-compose.override.yaml"),
     "just": ("justfile", "Justfile", ".justfile"),
-    "rake": ("Rakefile", "rakefile", "Gemfile"),
-    "cargo": ("Cargo.toml", "build.rs"),
+    "rake": ("Rakefile", "rakefile", "Rakefile.rb", "rakefile.rb", "*.rake", "rakelib", "Gemfile"),
+    "cargo": ("Cargo.toml", "build.rs", ".cargo"),
     "go": ("go.mod", "*_test.go"),
-    "cmake": ("CMakeLists.txt", "*.cmake"),
-    "gradle": ("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"),
-    "mvn": ("pom.xml",),
-    "task": ("Taskfile.yml", "Taskfile.yaml"),
+    "cmake": ("CMakeLists.txt", "*.cmake", "CMakePresets.json", "CMakeUserPresets.json"),
+    "gradle": ("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts",
+               "gradlew", "init.gradle", "gradle-wrapper.properties", "buildSrc", "gradle/wrapper"),
+    "mvn": ("pom.xml", "mvnw", ".mvn"),
+    "task": ("Taskfile.yml", "Taskfile.yaml", "taskfile.yml", "taskfile.yaml", "Taskfile.dist.yml",
+             "Taskfile.dist.yaml", "taskfile.dist.yml", "taskfile.dist.yaml"),
     "direnv": (".envrc",),
-    "mise": (".mise.toml", "mise.toml", ".tool-versions"),
+    "mise": (".mise.toml", "mise.toml", ".tool-versions", "mise.local.toml", ".mise.local.toml",
+             ".mise/config.toml", ".config/mise.toml"),
     "pre-commit": (".pre-commit-config.yaml",),
     "gdb": (".gdbinit",),
     "tmux": (".tmux.conf",),
@@ -276,16 +289,38 @@ NO_TREE_CODE = {
 # Loaded by suffix at any depth: none yet. One later entry holds every file a
 # test run or a build imports by module name.
 CODE_SUFFIXES = ()
-CODE_LOADER_NAMES = frozenset(n for names in CODE_LOADERS.values() for n in names if "*" not in n)
-CODE_LOADER_GLOBS = tuple(sorted({n for names in CODE_LOADERS.values() for n in names if "*" in n}))
+CODE_LOADER_NAMES = frozenset(n for names in CODE_LOADERS.values() for n in names
+                              if "*" not in n and "/" not in n)
+CODE_LOADER_GLOBS = tuple(sorted({n for names in CODE_LOADERS.values() for n in names
+                                  if "*" in n and "/" not in n}))
+# Two or more folder levels (`gradle/wrapper`), matched as whole components at any depth.
+CODE_LOADER_PATHS = tuple(sorted({n for names in CODE_LOADERS.values() for n in names if "/" in n}))
+# The name an upload of a held name is saved under (`<name>.upload`): no tool
+# loads it, though a pattern such as `*.test.*` would match it.
+INERT_UPLOAD_SUFFIX = ".upload"
 
 
 def is_code_loader(name: str) -> bool:
     """Does a build, test or package tool load a file called `name` (a bare
-    file name) from its working tree?"""
+    file name, or a folder of that name) from its working tree?"""
+    if name.endswith(INERT_UPLOAD_SUFFIX):
+        return False
     return (name in CODE_LOADER_NAMES
             or any(fnmatch.fnmatchcase(name, g) for g in CODE_LOADER_GLOBS)
             or bool(CODE_SUFFIXES and name.endswith(CODE_SUFFIXES)))
+
+
+def is_code_loader_path(rel: str) -> bool:
+    """Is any component of `rel` (relative to the home) a held name or one of
+    the held folders, or does it hold a `CODE_LOADER_PATHS` sequence? A file
+    inside `node_modules` is loaded as surely as `package.json`, and a write
+    that would make a parent folder of a held name is held as the
+    folder-create route is."""
+    parts = [p for p in rel.split("/") if p]
+    if any(is_code_loader(p) for p in parts):
+        return True
+    joined = "/" + "/".join(parts) + "/"
+    return any(f"/{seq}/" in joined for seq in CODE_LOADER_PATHS)
 
 # The agent server's platform floor: what its routes never write or delete,
 # for every caller, the platform included (it cannot tell callers apart). By
@@ -574,7 +609,7 @@ def classes(path: str, home: str = HOME, *, include_ancestors: bool = False,
         found.add(SKILLS)
     if rel in RUNS_CODE_FILES or any(_under(rel, d) for d in RUNS_CODE_DIRS + RUN_FOLDERS):
         found.add(RUNS_CODE)
-    if rel and is_code_loader(posixpath.basename(rel)):
+    if rel and is_code_loader_path(rel):
         found.add(RUNS_CODE)
     if include_ancestors:
         above = (lambda target: rel == "" or target.startswith(rel + "/"))

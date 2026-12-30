@@ -129,3 +129,10 @@ def test_a_real_pytest_in_the_home_does_not_load_an_uploaded_conftest(tmp_path):
 def test_the_policy_holds_the_name_the_upload_is_saved_under_open():
     assert not policy.decide(policy.SHARE, policy.WRITE, "/home/developer/uploads/s1/conftest.py").allowed
     assert policy.decide(policy.SHARE, policy.WRITE, "/home/developer/uploads/s1/conftest.py.upload").allowed
+
+
+@pytest.mark.parametrize("name", ["node_modules", "app.test.js", "jest.config.js", "__init__.py"])
+def test_a_held_folder_or_pattern_name_is_saved_inert(name):
+    saved = upload_service.upload_name("/home/developer/uploads/s1", name)
+    assert saved == f"{name}.upload"
+    assert policy.decide(policy.SHARE, policy.WRITE, f"/home/developer/uploads/s1/{saved}").allowed

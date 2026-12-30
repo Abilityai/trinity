@@ -201,7 +201,7 @@ def test_a_scan_that_fails_holds_every_file(world, monkeypatch, capsys):
 def test_a_script_in_the_home_leaves_a_shared_turn_uploads_and_the_temp_folder(world, monkeypatch, capsys):
     (world.home / ".claude/skills/report/SKILL.md").write_text("Run `python3 main.py`.\n")
     (world.home / "main.py").write_text("print('ok')\n")
-    for rel in ("main.py", "helper.py", "notes/a.md", "venv/bin/activate"):
+    for rel in ("main.py", "helper.py", "notes/a.md", "pkgs/bin/activate"):
         code, said, asked = write(world, monkeypatch, capsys, rel)
         assert code == 2 and asked, rel
     assert world.acl.run_cause_text("home_script") in said and last_deny(world)["cause"] == "home_script"

@@ -221,10 +221,10 @@ def test_a_scan_that_fails_holds_every_file(agent, monkeypatch):
 @pytest.mark.parametrize("tier", ["share", "key"])
 def test_a_script_in_the_home_leaves_uploads_and_the_temp_folder(agent, tier):
     (agent.base / ".claude/skills/report/SKILL.md").write_text("Run `python3 main.py`.\n")
-    for rel in ("main.py", "helper.py", "venv/bin/activate"):
+    for rel in ("main.py", "helper.py", "pkgs/bin/activate"):
         (agent.base / rel).parent.mkdir(parents=True, exist_ok=True)
         (agent.base / rel).write_text("old")
-    for rel in ("main.py", "helper.py", "venv/bin/activate", "venv/lib/new.py", "notes/a.md"):
+    for rel in ("main.py", "helper.py", "pkgs/bin/activate", "pkgs/lib/new.py", "notes/a.md"):
         r = _put(agent, rel, tier)
         assert _is_run_refusal(r) and r.json()["detail"]["cause"] == "home_script", rel
     assert (agent.base / "helper.py").read_text() == "old"
