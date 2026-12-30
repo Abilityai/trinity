@@ -20,7 +20,7 @@ import http from 'node:http'
 import { createHash } from 'node:crypto'
 import { execFileSync, spawn } from 'node:child_process'
 import {
-  cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync,
+  cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -89,10 +89,14 @@ afterAll(async () => {
 
 afterEach(() => { registryUp = true })
 
+// `npm run test:unit` puts this repo's node_modules/.bin on PATH. The container has
+// no second `vite` to fall back to when its own folder is empty.
+const PATH = process.env.PATH.split(':').filter((dir) => !dir.endsWith('node_modules/.bin')).join(':')
+
 /** The environment docker-compose.yml gives the service, and nothing of the host's npm. */
 function containerEnv(home) {
   return {
-    PATH: process.env.PATH,
+    PATH,
     HOME: home,
     DOCKER_ENV: 'true',
     npm_config_fetch_retries: '0',
@@ -150,7 +154,7 @@ const start = (box, env = {}) =>
 /** A folder for PATH whose `npm ci` runs these shell lines; every other npm call is the real one. */
 function npmWhere(ci) {
   const dir = mkdtempSync(join(scratch, 'bin-'))
-  const npm = execFileSync('sh', ['-c', 'command -v npm'], { encoding: 'utf8' }).trim()
+  const npm = execFileSync('sh', ['-c', 'command -v npm'], { encoding: 'utf8', env: { PATH } }).trim()
   writeFileSync(join(dir, 'npm'), `#!/bin/sh\nNPM="${npm}"\nif [ "$1" = ci ]; then ${ci}; fi\nexec "$NPM" "$@"\n`, { mode: 0o755 })
   return dir
 }
@@ -212,13 +216,27 @@ describe('the dev frontend container runs the packages of its lockfile', () => {
     expect(up.code).toBe(0)
   }, 60_000)
 
+  it('or does not start, when npm refuses the install and leaves the old packages in place', async () => {
+    const box = await build(OLD)
+    checkOut(box.app, NEW)
+    const manifest = JSON.parse(readFileSync(join(box.app, 'package.json'), 'utf8'))
+    manifest.devDependencies.vite = '3.0.0' // not what the lockfile says
+    writeFileSync(join(box.app, 'package.json'), JSON.stringify(manifest))
+
+    const { code, out } = await start(box)
+    expect(existsSync(join(box.app, 'node_modules', '.bin', 'vite'))).toBe(true)
+    expect(out).toContain('[deps] npm ci failed')
+    expect(out).not.toContain('RUNNING vite')
+    expect(code).not.toBe(0)
+  }, 60_000)
+
   it('after an install that stopped halfway, also when the checkout goes back', async () => {
     const box = await build(OLD)
     checkOut(box.app, NEW)
 
     // An `npm ci` that is cut off after it began to empty node_modules.
     const shim = npmWhere('rm -rf node_modules/vite; exit 1')
-    const cut = await start(box, { PATH: `${shim}:${process.env.PATH}` })
+    const cut = await start(box, { PATH: `${shim}:${PATH}` })
     expect(cut.code).not.toBe(0)
     expect(cut.out).not.toContain('RUNNING vite')
 
@@ -239,7 +257,7 @@ describe('the dev frontend container runs the packages of its lockfile', () => {
     const shim = npmWhere(
       'cp other-lock.json package-lock.json; cp other-package.json package.json; "$NPM" "$@"; exit $?',
     )
-    const moved = await start(box, { PATH: `${shim}:${process.env.PATH}` })
+    const moved = await start(box, { PATH: `${shim}:${PATH}` })
     expect(moved.code).not.toBe(0)
     expect(moved.out).not.toContain('RUNNING vite')
 
