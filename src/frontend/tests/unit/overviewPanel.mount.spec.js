@@ -738,8 +738,8 @@ describe('the week-long health strip (#4686)', () => {
     routes = activeAgent()
     failing = new Set([`/api/monitoring/agents/${NAME}`, '/history/buckets'])
     const wrapper = await mountPanel()
-    await vi.advanceTimersByTimeAsync(30000)
-    expect(bucketReads()).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(11 * 60000)
+    expect(bucketReads()).toHaveLength(1) // no tick asks for a week never shown
     failing = new Set()
     await t(wrapper, 'overview-health').find('button').trigger('click')
     await flushPromises()
