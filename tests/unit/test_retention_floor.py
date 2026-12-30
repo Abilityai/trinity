@@ -146,6 +146,7 @@ def _call_retention(
     # the guard, which fail-closes and lands the metrics sweep in
     # `blocked_sweeps` — noise in every assertion in this file.
     db.count_metric_points_candidates.return_value = 0
+    db.count_health_check_candidates.return_value = 0  # #5430
     ent = MagicMock()
     ent.is_entitled.return_value = entitled
 

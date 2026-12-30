@@ -68,6 +68,7 @@ def _call(*, entitled=False, rows=None, env=None):
     db.count_soft_deleted_agents_past_retention.return_value = 0
     db.count_soft_deleted_schedules_past_retention.return_value = 0
     db.count_metric_points_candidates.return_value = 0
+    db.count_health_check_candidates.return_value = 0  # #5430
     ent = MagicMock()
     ent.is_entitled.return_value = entitled
 

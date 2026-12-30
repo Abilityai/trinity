@@ -209,12 +209,25 @@ def test_a_manual_delete_under_the_floor_still_works(db, delete_history):
 
 def test_an_approved_manual_delete_runs_once(db, delete_history):
     guard = importlib.import_module("services.retention_guard")
+    db.set_setting(_KEY, "14")
     guard.record_acknowledgement(_KEY, 14)
     _seed("old", days_old=20, count=6)
     assert delete_history(14).json()["deleted_records"] == 6
     _seed("again", days_old=20, count=6)
     assert delete_history(14).status_code == 409
     assert _left("again") == 6
+
+
+@pytest.mark.parametrize("window_now", ["30", "0"])
+def test_an_approval_for_a_window_no_longer_in_force_does_not_count(
+    db, delete_history, window_now
+):
+    guard = importlib.import_module("services.retention_guard")
+    guard.record_acknowledgement(_KEY, 14)
+    db.set_setting(_KEY, window_now)
+    _seed("old", days_old=20, count=6)
+    assert delete_history(14).status_code == 409
+    assert _left("old") == 6
 
 
 def test_a_manual_delete_whose_count_fails_removes_nothing(db, delete_history, monkeypatch):
@@ -232,3 +245,29 @@ def test_a_fresh_install_has_nothing_to_prune_or_refuse(db, sweep, delete_histor
     assert sweep() == 0
     response = delete_history(7)
     assert response.status_code == 200 and response.json()["deleted_records"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Settings → Retention: the approval the refusal asks for
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("rows,pending", [(5, False), (6, True)])
+def test_a_refused_health_check_sweep_is_offered_for_approval(
+    db, monkeypatch, rows, pending
+):
+    guard = importlib.import_module("services.retention_guard")
+    settings = importlib.import_module("services.settings_service")
+    retention = importlib.import_module("routers.settings.retention")
+    for module in (guard, settings, retention):
+        monkeypatch.setattr(module, "db", db)
+    monkeypatch.setattr(guard, "FLOOR_HEALTH_CHECKS", 5)
+    db.set_setting(_KEY, "14")
+    _seed("expired", days_old=15, count=rows)
+    admin = SimpleNamespace(role="admin", mcp_scope=None, agent_name=None,
+                            connector_agent=None, username="admin")
+    body = asyncio.run(retention.get_retention_status(current_user=admin))
+    entry = {p["key"]: p for p in body["pending_acknowledgements"]}.get(_KEY)
+    assert (entry is not None) is pending
+    if pending:
+        assert (entry["window_days"], entry["candidate_count"]) == (14, 6)

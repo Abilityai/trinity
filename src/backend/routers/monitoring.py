@@ -892,7 +892,7 @@ async def cleanup_health_history(
                 f"Nothing was deleted: more than {verdict.threshold} health checks "
                 f"are older than {days} days, which needs an approval. Set "
                 f"health_check_retention_days to {days}, then approve the deletion "
-                "with POST /api/settings/retention/acknowledge."
+                "in Settings → Retention."
             )
         else:
             detail = (

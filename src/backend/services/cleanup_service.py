@@ -16,7 +16,7 @@ import json
 import logging
 import re
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Optional, Dict, List
 
@@ -770,6 +770,11 @@ def delete_health_history(days: int) -> int:
         lambda limit: db.count_health_check_candidates(days, limit),
         floor=retention_guard.FLOOR_HEALTH_CHECKS,
     )
+    if verdict.reason == "acknowledged" and days != _read_retention_settings()[2]:
+        # The approval was given while `days` was the window in force, and nothing
+        # clears it when the window moves. The sweep never matches such a leftover;
+        # this caller names its own `days`, so it has to check.
+        verdict = replace(verdict, allowed=False, reason="over_threshold")
     if not verdict.allowed:
         raise HealthHistoryDeleteRefused(verdict)
     deleted = db.cleanup_old_health_records(

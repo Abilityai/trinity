@@ -284,6 +284,7 @@ async def get_retention_status(
     from services.retention_guard import (
         MAX_ROWS_PER_SWEEP,
         FLOOR_AGENTS,
+        FLOOR_HEALTH_CHECKS,
         FLOOR_METRIC_POINTS,
         FLOOR_SCHEDULES,
         evaluate as _guard_evaluate,
@@ -293,10 +294,9 @@ async def get_retention_status(
     # panel can offer an approve control. We re-run the guard live (the exact
     # logic + count fns cleanup_service uses) rather than reading stale state or
     # coupling to the operator queue — the result is always fresh and cannot
-    # show a "pending" that's already been acknowledged or pruned. Only the two
-    # low-floor, irreversible sweeps are ack-gated in practice; the agent purge
-    # (floor 0) is the one #1581 depends on. `limit` is bounded to floor+1, so
-    # each check counts at most a handful of rows.
+    # show a "pending" that's already been acknowledged or pruned. The agent
+    # purge (floor 0) is the one #1581 depends on. `limit` is bounded to floor+1,
+    # so each check counts at most that many rows.
     _ack_sweeps = (
         ("agent_soft_delete_retention_days",
          "Soft-deleted agents (this destroys each agent's workspace/public/shared Docker volumes — irreversible)",
@@ -312,6 +312,11 @@ async def get_retention_status(
         ("metrics_retention_days",
          "Recorded metric points",
          FLOOR_METRIC_POINTS, db.count_metric_points_candidates),
+        # #5430: nothing else prunes this table any more, so a refusal after a
+        # narrowed window waits for an approval, as it does for metric points.
+        ("health_check_retention_days",
+         "Health checks",
+         FLOOR_HEALTH_CHECKS, db.count_health_check_candidates),
     )
     pending_acknowledgements = []
     blocked_sweeps = []
@@ -389,8 +394,8 @@ async def get_retention_status(
         # #1833: sweeps the guard is refusing for a reason this panel cannot
         # offer an approve control for (the count failed / could not be
         # interpreted / was a negative error sentinel, or the ack lookup itself
-        # failed). Blocked, not pending. SCOPE: the same two ack-gated sweeps
-        # `_ack_sweeps` re-runs above — the other six windows are not evaluated
+        # failed). Blocked, not pending. SCOPE: the same sweeps
+        # `_ack_sweeps` re-runs above — the other windows are not evaluated
         # here at all, so a refusal on those reaches an operator only through the
         # durable operator-queue alarm `cleanup_service` raises.
         "blocked_sweeps": blocked_sweeps,
