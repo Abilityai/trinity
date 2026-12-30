@@ -205,6 +205,8 @@ export interface ToolOutcome {
    * records the reason it is given, as it always has.
    */
   reason: string;
+  /** #4250: a `failed` call that may still have made its change. Marked `unsure` on the result. */
+  unknown?: true;
 }
 
 /**

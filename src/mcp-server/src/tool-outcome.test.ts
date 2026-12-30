@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
+import { accessDenied } from "./access.js";
 import { isFailureEnvelope, toolFailed, toolUnsure, withOutcome, type ToolCallContext } from "./audit.js";
 import { anonymousOnly, connectorOrAnonymous, connectorOrSignedIn, createServer } from "./server.js";
 
@@ -271,6 +272,15 @@ describe("ent#1760 which outcome a result carries", () => {
       return toolFailed(c, { error: "Refused." });
     });
     assert.equal(outcomeOf(r), "failed");
+  });
+  it("#4250 a failure stamped outcomeUnknown is unsure on the result; a denial stamped first still wins", async () => {
+    const unknown = await run(async (_p, c) => toolFailed(c, { success: false }, "HTTP 504", { outcomeUnknown: true }));
+    assert.equal(outcomeOf(unknown), "unsure");
+    const denied = await run(async (_p, c) => {
+      accessDenied(c, { success: false }, "HTTP 403");
+      return toolFailed(c, { success: false }, "HTTP 504", { outcomeUnknown: true });
+    });
+    assert.equal(outcomeOf(denied), "denied");
   });
   it("an unmarked {success: false} answer is failed, and an unmarked answer carries nothing", async () => {
     assert.equal(outcomeOf(await run(async () => JSON.stringify({ success: false, error: "no" }))), "failed");
