@@ -208,10 +208,10 @@ RUN git config --system gc.auto 0 && \
 # what actually upgrades the CLI. `MODEL_CATALOG[*].min_claude_code`
 # (src/backend/services/model_catalog.py) must not exceed this value;
 # tests/unit/test_3012_claude_code_pin.py fails the build when it does.
-# Moving it also fails five tests that record the release the hook, output
-# scanner, telemetry and skill-shell facts were checked on (ent#752, ent#165,
-# ent#787, ent#1093, ent#1492): re-check, then move those markers in the same
-# change.
+# Moving it also fails six tests that record the release the hook, output
+# scanner, telemetry, skill-shell and offered-tool facts were checked on
+# (ent#752, ent#165, ent#787, ent#1093, ent#1492, #2468): re-check, then move
+# those markers in the same change.
 ARG CLAUDE_CODE_VERSION=2.1.355
 RUN set -eu; \
     npm install -g --include=optional --no-ignore-scripts --foreground-scripts \

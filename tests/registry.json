@@ -5619,7 +5619,7 @@
         "prompt",
         "regression"
       ],
-      "description": "#2468 headless tool audit: PLATFORM_DENIED_TOOLS family (11 tools measured on claude 2.1.235) + PLATFORM_KEPT_TOOLS data + AUDIT_CLI_VERSION; every denied name has a recorded reason with verbatim description fragments; DENIED ∪ KEPT exactly covers the measured init list; CORE_TOOLS never-denied guard; guardrails merge/dedupe (AC 5); reverse vocabulary guard (prompt family paragraph ⊆ deny tuple); 'Nothing survives the end of your turn' counterweight registered always-tier, survives every tier/runtime, quotes the Bash promise, stays truthful about waited subagents and names the foreground wait idiom."
+      "description": "#2468 headless tool audit: PLATFORM_DENIED_TOOLS family (11 tools, last measured on claude 2.1.355) + PLATFORM_KEPT_TOOLS data + AUDIT_CLI_VERSION, which must equal the CLI version the image pins; every denied name has a recorded reason with verbatim description fragments; DENIED ∪ KEPT exactly covers the measured init list plus the names recorded as conditional; CORE_TOOLS never-denied guard; guardrails merge/dedupe (AC 5); reverse vocabulary guard (prompt family paragraph ⊆ deny tuple); 'Nothing survives the end of your turn' counterweight registered always-tier, survives every tier/runtime, quotes the Bash promise, stays truthful about waited subagents and names the foreground wait idiom."
     },
     {
       "file": "unit/test_2391_scheduled_pull_reach.py",
