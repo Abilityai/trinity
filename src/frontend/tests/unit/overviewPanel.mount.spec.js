@@ -701,6 +701,51 @@ describe('the week-long health strip (#4686)', () => {
     expect(bucketReads()).toHaveLength(1)
     expect(drawn(wrapper)).toBe(28)
   })
+
+  // #5429: only a success used to restart the ten minutes, so one failed re-read
+  // was followed by another week-long read on every 30 s tick.
+  it.each([
+    ['in step with the server', 0],
+    ['30 days ahead of the server', 30 * 24 * H],
+  ])('a failed re-read waits before the next one, with the browser clock %s', async (_, ahead) => {
+    vi.useFakeTimers({ now: new Date('2026-11-20T09:40:00Z') })
+    routes = activeAgent()
+    routes['/history/buckets'] = () => week({ end: Date.now() - ahead, fill: () => UP })
+    const wrapper = await mountPanel()
+    failing = new Set(['/history/buckets'])
+    await vi.advanceTimersByTimeAsync(10.5 * 60000) // aged: re-read, and it fails
+    expect(bucketReads()).toHaveLength(2)
+
+    await vi.advanceTimersByTimeAsync(30000) // the next tick
+    expect(bucketReads()).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(9 * 60000) // 9.5 min after the failure
+    expect(bucketReads()).toHaveLength(2)
+    expect(drawn(wrapper)).toBe(28) // the last good week is still up
+    expect(t(wrapper, 'overview-health-history-failed').exists()).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(60000) // 10.5 min: asked again, fails again
+    expect(bucketReads()).toHaveLength(3)
+    failing = new Set()
+    await vi.advanceTimersByTimeAsync(9.5 * 60000)
+    expect(bucketReads()).toHaveLength(3) // every failure waits, not only the first
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(bucketReads()).toHaveLength(4) // and the reads go on once it answers
+    expect(useAgentOverviewStore().sources.history.error).toBe(null)
+  })
+
+  it("a first load that failed is left to the section's own retry, which does not wait", async () => {
+    vi.useFakeTimers()
+    routes = activeAgent()
+    failing = new Set([`/api/monitoring/agents/${NAME}`, '/history/buckets'])
+    const wrapper = await mountPanel()
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(bucketReads()).toHaveLength(1)
+    failing = new Set()
+    await t(wrapper, 'overview-health').find('button').trigger('click')
+    await flushPromises()
+    expect(bucketReads()).toHaveLength(2)
+    expect(drawn(wrapper)).toBe(28)
+  })
 })
 
 describe('how many checks the 24h figures come from, while monitoring is off (#4893)', () => {
