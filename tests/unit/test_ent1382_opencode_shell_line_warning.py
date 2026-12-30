@@ -207,7 +207,7 @@ def test_on_opencode_health_counts_none_as_zero(tmp_path, monkeypatch, opencode_
 def test_health_that_cannot_count_says_so_and_still_answers(
     home, monkeypatch, opencode_health
 ):
-    def broken(home=None):
+    def broken(home=None, checked=None):
         raise OSError("unreadable")
 
     monkeypatch.setattr(opencode_runtime, "shell_line_commands", broken)
@@ -219,9 +219,9 @@ def _counting_reads(monkeypatch) -> list:
     reads = []
     real = opencode_runtime._command_entry
 
-    def reading(path):
+    def reading(path, checked=None):
         reads.append(path)
-        return real(path)
+        return real(path, checked)
 
     monkeypatch.setattr(opencode_runtime, "_command_entry", reading)
     return reads
@@ -287,7 +287,7 @@ def test_health_does_not_open_a_skill_file_that_is_not_a_regular_file(
     monkeypatch.setattr(opencode_runtime, "_AGENT_HOME", str(tmp_path))
     reads = []
     # Recorded, never opened: a read of the FIFO would hang this test.
-    monkeypatch.setattr(opencode_runtime, "_command_entry", lambda path: reads.append(path))
+    monkeypatch.setattr(opencode_runtime, "_command_entry", lambda path, checked=None: reads.append(path))
     body = asyncio.run(info.health_check())
     assert body["status"] == "healthy" and body["shell_line_commands"] is None
     assert reads == []
