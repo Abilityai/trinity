@@ -21,9 +21,13 @@ tree via the `agent_server` namespace shim installed by `tests/unit/conftest.py`
 from __future__ import annotations
 
 import logging
+import os
+import threading
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from agent_server.routers import skills as skills_mod
 from agent_server.routers.skills import (
@@ -31,6 +35,7 @@ from agent_server.routers.skills import (
     normalize_allowed_tools,
     scan_skills_directory,
 )
+from agent_server.state import agent_state
 
 
 @pytest.fixture(autouse=True)
@@ -231,7 +236,7 @@ def test_path_outside_home_does_not_crash_the_scan(tmp_path):
 
 def test_unreadable_skill_still_yields_minimal_record(tmp_path):
     (tmp_path / "broken").mkdir()
-    (tmp_path / "broken" / "SKILL.md").mkdir()  # exists, but read_text raises
+    (tmp_path / "broken" / "SKILL.md").write_bytes(b"\xff\xfe\x00")  # not UTF-8
     skill = _only(scan_skills_directory(tmp_path))
     assert skill.name == "broken"
     assert skill.description is None
@@ -285,3 +290,96 @@ def test_healthy_skill_emits_no_warning(tmp_path, caplog):
     with caplog.at_level(logging.WARNING, logger=skills_mod.logger.name):
         scan_skills_directory(tmp_path)
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+# ---------------------------------------------------------------------------
+# A SKILL.md that is not a regular file is no skill, and never holds the server
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def skills_home(tmp_path, monkeypatch):
+    """A home folder with one normal skill, served by the real route."""
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(agent_state, "agent_runtime", "claude-code")
+    skills_dir = tmp_path / ".claude" / "skills"
+    skills_dir.mkdir(parents=True)
+    _write_skill(skills_dir, "brief", "name: brief\ndescription: Write the brief")
+    return skills_dir
+
+
+def _get_skills(fifo: Path) -> dict:
+    """`GET /api/skills`, keyed by name. Fails, and lets the blocked read of
+    `fifo` go, when the request does not come back."""
+    app = FastAPI()
+    app.include_router(skills_mod.router)
+    box = []
+    worker = threading.Thread(
+        target=lambda: box.append(TestClient(app).get("/api/skills")), daemon=True
+    )
+    worker.start()
+    worker.join(5)
+    if worker.is_alive():
+        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        worker.join(5)
+        pytest.fail("GET /api/skills blocked on a FIFO")
+    assert box and box[0].status_code == 200
+    return {skill["name"]: skill for skill in box[0].json()["skills"]}
+
+
+@pytest.mark.parametrize("kind", ["fifo", "link to a fifo", "folder"])
+def test_the_list_skips_a_skill_md_that_is_not_a_regular_file(skills_home, tmp_path, kind):
+    skill_md = skills_home / "piped" / "SKILL.md"
+    skill_md.parent.mkdir()
+    if kind == "fifo":
+        os.mkfifo(skill_md)
+    elif kind == "folder":
+        skill_md.mkdir()
+    else:
+        os.mkfifo(tmp_path / "pipe")
+        skill_md.symlink_to(tmp_path / "pipe")
+    listed = _get_skills(skill_md)
+    assert set(listed) == {"brief"}
+    assert listed["brief"]["description"] == "Write the brief"
+
+
+def test_a_skill_md_swapped_for_a_fifo_after_the_check_is_skipped(skills_home, monkeypatch):
+    """The agent can replace the file at any moment, so what it is gets decided
+    on the open file, not only on its path."""
+    skill_md = _write_skill(skills_home, "swapped", "description: d")
+    real = os.stat
+    swapped = []
+
+    def stat_then_swap(target, *args, **kwargs):
+        found = real(target, *args, **kwargs)
+        if str(target) == str(skill_md) and not swapped:
+            swapped.append(target)
+            skill_md.unlink()
+            os.mkfifo(skill_md)
+        return found
+
+    monkeypatch.setattr(os, "stat", stat_then_swap)
+    listed = _get_skills(skill_md)
+    assert swapped
+    assert set(listed) == {"brief"}
+
+
+def test_a_link_to_a_regular_skill_md_is_still_listed(skills_home, tmp_path):
+    target = tmp_path / "shared.md"
+    target.write_text("---\ndescription: Shared text\n---\n", encoding="utf-8")
+    (skills_home / "linked").mkdir()
+    (skills_home / "linked" / "SKILL.md").symlink_to(target)
+    (linked,) = [s for s in scan_skills_directory(skills_home) if s.dir == "linked"]
+    assert linked.description == "Shared text"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file of any mode")
+def test_a_skill_md_it_may_not_open_keeps_its_name_only_record(skills_home):
+    skill_md = _write_skill(skills_home, "locked", "description: d")
+    skill_md.chmod(0)
+    try:
+        listed = {s.name: s for s in scan_skills_directory(skills_home)}
+    finally:
+        skill_md.chmod(0o600)
+    assert set(listed) == {"brief", "locked"}
+    assert listed["locked"].description is None
