@@ -209,6 +209,83 @@ RUNS_CODE_PATHS = ("/app", "/app/*")
 # (`run_folder_targets`) take the owner tier to change. By name: it holds
 # before the folder exists too.
 RUN_FOLDERS = ("scripts",)
+# Build, test and package tools load code from the folder they start in, by
+# file name: each launcher here, and the names it loads. Build and test files
+# take the owner tier to change: the union is matched on the file name at any
+# depth (as `INSTRUCTION_FILE_NAMES` is), case-sensitive, a folder of that name
+# included. This map is the source of truth; every name in
+# `command_allow_list.LAUNCHERS` is either a key here or in `NO_TREE_CODE` with
+# its reason (`tests/unit/test_ent1967_code_loaders.py`).
+CODE_LOADERS = {
+    "make": ("Makefile", "GNUmakefile", "makefile", "*.mk"),
+    "pytest": ("conftest.py", "pytest.ini", "tox.ini", "setup.cfg", "pyproject.toml",
+               "test_*.py", "*_test.py"),
+    "pip": ("setup.py", "setup.cfg", "pyproject.toml", "requirements*.txt", "constraints*.txt"),
+    "pipx": ("setup.py", "setup.cfg", "pyproject.toml"),
+    "uv": ("setup.py", "setup.cfg", "pyproject.toml", "uv.lock", "requirements*.txt"),
+    "uvx": ("setup.py", "setup.cfg", "pyproject.toml"),
+    "poetry": ("pyproject.toml", "poetry.lock", "build.py"),
+    "conda": ("environment.yml", "environment.yaml", "requirements*.txt"),
+    "mamba": ("environment.yml", "environment.yaml", "requirements*.txt"),
+    "tox": ("tox.ini", "setup.py", "setup.cfg", "pyproject.toml"),
+    "nox": ("noxfile.py",),
+    "npm": ("package.json", "package-lock.json", "npm-shrinkwrap.json", ".npmrc"),
+    "npx": ("package.json", ".npmrc"),
+    "pnpm": ("package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".pnpmfile.cjs", ".npmrc"),
+    "pnpx": ("package.json", ".npmrc"),
+    "yarn": ("package.json", "yarn.lock", ".yarnrc", ".yarnrc.yml"),
+    "yarnpkg": ("package.json", "yarn.lock", ".yarnrc", ".yarnrc.yml"),
+    "corepack": ("package.json",),
+    "bunx": ("package.json", "bunfig.toml"),
+    "docker": ("Dockerfile", "Containerfile", "*.Dockerfile", "compose.yaml", "compose.yml",
+               "docker-compose.yml", "docker-compose.yaml"),
+    "podman": ("Dockerfile", "Containerfile", "*.Dockerfile", "compose.yaml", "compose.yml",
+               "docker-compose.yml", "docker-compose.yaml"),
+    "just": ("justfile", "Justfile", ".justfile"),
+    "rake": ("Rakefile", "rakefile", "Gemfile"),
+    "cargo": ("Cargo.toml", "build.rs"),
+    "go": ("go.mod", "*_test.go"),
+    "cmake": ("CMakeLists.txt", "*.cmake"),
+    "gradle": ("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"),
+    "mvn": ("pom.xml",),
+    "task": ("Taskfile.yml", "Taskfile.yaml"),
+    "direnv": (".envrc",),
+    "mise": (".mise.toml", "mise.toml", ".tool-versions"),
+    "pre-commit": (".pre-commit-config.yaml",),
+    "gdb": (".gdbinit",),
+    "tmux": (".tmux.conf",),
+    "screen": (".screenrc",),
+    "less": (".lesskey",),
+    "emacs": (".dir-locals.el",),
+}
+# Launchers in `command_allow_list.LAUNCHERS` that load no code from the folder
+# they start in by a file name, each with the reason.
+NO_TREE_CODE = {
+    **{n: "runs the program it is given, reads no file of its own from the folder"
+       for n in ("env", "sudo", "su", "doas", "xargs", "nohup", "setsid", "timeout", "nice",
+                 "ionice", "chrt", "stdbuf", "time", "watch", "strace", "ltrace", "script",
+                 "expect", "unbuffer", "flock", "parallel", "find", "awk", "gawk", "mawk",
+                 "nawk", "sed", "busybox", "chroot", "unshare", "nsenter", "systemd-run", "at",
+                 "crontab", "tar", "man", "more", "ed", "nano", "kubectl")},
+    "ssh": "reads its settings from `.ssh`, a credential path no tier below the owner writes",
+    "git": "its settings files are RUNS_CODE_FILES / `.config/git`, its metadata protected",
+    "vi": "reads a folder `.exrc` only with `exrc` set, off by default",
+    "vim": "reads a folder `.exrc` / `.vimrc` only with `exrc` set, off by default",
+    "nvim": "reads a folder `.nvim.lua` / `.exrc` only with `exrc` set and the file trusted",
+}
+# Loaded by suffix at any depth: none yet. One later entry holds every file a
+# test run or a build imports by module name.
+CODE_SUFFIXES = ()
+CODE_LOADER_NAMES = frozenset(n for names in CODE_LOADERS.values() for n in names if "*" not in n)
+CODE_LOADER_GLOBS = tuple(sorted({n for names in CODE_LOADERS.values() for n in names if "*" in n}))
+
+
+def is_code_loader(name: str) -> bool:
+    """Does a build, test or package tool load a file called `name` (a bare
+    file name) from its working tree?"""
+    return (name in CODE_LOADER_NAMES
+            or any(fnmatch.fnmatchcase(name, g) for g in CODE_LOADER_GLOBS)
+            or bool(CODE_SUFFIXES and name.endswith(CODE_SUFFIXES)))
 
 # The agent server's platform floor: what its routes never write or delete,
 # for every caller, the platform included (it cannot tell callers apart). By
@@ -496,6 +573,8 @@ def classes(path: str, home: str = HOME, *, include_ancestors: bool = False,
     if skills:
         found.add(SKILLS)
     if rel in RUNS_CODE_FILES or any(_under(rel, d) for d in RUNS_CODE_DIRS + RUN_FOLDERS):
+        found.add(RUNS_CODE)
+    if rel and is_code_loader(posixpath.basename(rel)):
         found.add(RUNS_CODE)
     if include_ancestors:
         above = (lambda target: rel == "" or target.startswith(rel + "/"))

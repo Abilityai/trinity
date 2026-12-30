@@ -1,0 +1,124 @@
+"""Build and test files take the owner tier to change (trinity-enterprise#1967).
+
+`file_path_policy.CODE_LOADERS` maps each build, test and package launcher to
+the file names it loads from the folder it starts in. Every name in the map,
+at the top of the home and at any depth, is RUNS_CODE: below the owner (a
+share holder, an agent or other key) it may not be written, deleted, made a
+folder of, or be the destination of a rename. The owner may.
+
+Run over all three vendored copies of the policy (backend, agent server,
+hook), so a copy that drifts fails here as well as in the parity test.
+
+`LAUNCHERS` classification: every launcher the command allow-list knows is
+either a key of `CODE_LOADERS` or listed in `NO_TREE_CODE` with a reason, so
+a launcher added there without a decision fails this file.
+"""
+from __future__ import annotations
+
+import fnmatch
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+from services import command_allow_list
+
+_ROOT = Path(__file__).resolve().parents[2]
+_COPIES = {
+    "backend": _ROOT / "src/backend/services/file_path_policy.py",
+    "agent_server": _ROOT / "docker/base-image/agent_server/file_path_policy.py",
+    "hooks": _ROOT / "docker/base-image/hooks/file_path_policy.py",
+}
+HOME = "/home/developer"
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(f"_fpp_1967_{name}", str(path))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+POLICIES = {name: _load(name, path) for name, path in _COPIES.items()}
+_BACKEND = POLICIES["backend"]
+
+
+def _concrete(pattern: str) -> str:
+    """A file name the pattern matches."""
+    return pattern.replace("*", "x1")
+
+
+_CASES = sorted({(launcher, _concrete(n)) for launcher, names in _BACKEND.CODE_LOADERS.items()
+                 for n in names})
+_PLACES = ("", "project/", "a/b/tests/", "uploads/")
+
+
+@pytest.fixture(params=sorted(POLICIES), ids=sorted(POLICIES))
+def policy(request):
+    return POLICIES[request.param]
+
+
+@pytest.mark.parametrize("launcher,name", _CASES, ids=[f"{l}:{n}" for l, n in _CASES])
+@pytest.mark.parametrize("place", _PLACES, ids=["top", "nested", "deep", "uploads"])
+def test_mapped_name_is_owner_tier_to_write_and_delete(policy, launcher, name, place):
+    path = f"{HOME}/{place}{name}"
+    assert policy.RUNS_CODE in policy.classes(path)
+    for verb in (policy.WRITE, policy.DELETE):
+        share = policy.decide(policy.SHARE, verb, path)
+        key = policy.decide(policy.KEY, verb, path)
+        assert (share.allowed, share.code) == (False, policy.OWNER_TIER), (launcher, verb, path)
+        assert (key.allowed, key.code) == (False, policy.PROTECTED), (launcher, verb, path)
+        assert policy.decide(policy.OWNER, verb, path).allowed, (launcher, verb, path)
+
+
+@pytest.mark.parametrize("name", ["conftest.py", "Makefile", "setup.py", "test_x1.py"])
+def test_a_folder_under_a_held_name_is_refused(policy, name):
+    # The Files API creates a folder with a WRITE on its path.
+    for tier in (policy.SHARE, policy.KEY):
+        assert not policy.restricted_verbs(tier, f"{HOME}/w/{name}", is_dir=True) == [], name
+        assert not policy.decide(tier, policy.WRITE, f"{HOME}/w/{name}").allowed
+
+
+def test_rename_destination_is_a_write_on_a_held_name(policy):
+    # A rename is a DELETE of the source and a WRITE of the destination.
+    src, dst = f"{HOME}/notes/build.txt", f"{HOME}/notes/Makefile"
+    assert policy.decide(policy.SHARE, policy.DELETE, src).allowed
+    assert not policy.decide(policy.SHARE, policy.WRITE, dst).allowed
+    assert not policy.decide(policy.KEY, policy.WRITE, dst).allowed
+
+
+@pytest.mark.parametrize("name", ["notes.md", "data.json", "report.csv", "helper.py",
+                                  "Makefile.upload", "conftest.py.upload", "makefile.txt",
+                                  "contest.py", "attest_x.py"])
+def test_other_names_stay_writable_below_the_owner(policy, name):
+    for place in ("", "project/"):
+        assert policy.decide(policy.SHARE, policy.WRITE, f"{HOME}/{place}{name}").allowed, name
+
+
+def test_suffix_entry_is_empty_until_decided(policy):
+    assert policy.CODE_SUFFIXES == ()
+    assert not policy.is_code_loader("module.py")
+
+
+def test_globs_and_names_are_the_map():
+    names = {n for v in _BACKEND.CODE_LOADERS.values() for n in v}
+    assert set(_BACKEND.CODE_LOADER_NAMES) | set(_BACKEND.CODE_LOADER_GLOBS) == names
+    for g in _BACKEND.CODE_LOADER_GLOBS:
+        assert fnmatch.fnmatchcase(_concrete(g), g)
+
+
+def test_every_launcher_is_mapped_or_has_a_reason():
+    mapped = set(_BACKEND.CODE_LOADERS)
+    reasons = _BACKEND.NO_TREE_CODE
+    assert not mapped & set(reasons), "a launcher is both mapped and listed as loading nothing"
+    unclassified = [n for n in command_allow_list.LAUNCHERS if n not in mapped and n not in reasons]
+    assert unclassified == [], (
+        f"LAUNCHERS names with no decision: {unclassified}. Map each to the file names it loads "
+        "in file_path_policy.CODE_LOADERS, or list it in NO_TREE_CODE with its reason.")
+    assert all(isinstance(r, str) and r.strip() for r in reasons.values())
+
+
+def test_classification_fails_for_a_new_unclassified_launcher(monkeypatch):
+    monkeypatch.setattr(command_allow_list, "LAUNCHERS", command_allow_list.LAUNCHERS + ("newtool",))
+    with pytest.raises(AssertionError, match="newtool"):
+        test_every_launcher_is_mapped_or_has_a_reason()

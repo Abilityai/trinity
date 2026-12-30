@@ -120,7 +120,7 @@ def test_the_owner_and_the_platforms_own_writers_are_not_held(agent, tier):
 @pytest.mark.parametrize("tier", ["share", "key"])
 def test_every_other_file_is_changed_as_before(agent, tier):
     assert _put(agent, "notes/a.md", tier).status_code == 200
-    assert _put(agent, "sites/a/package.json", tier).status_code == 200
+    assert _put(agent, "sites/a/data.json", tier).status_code == 200
     assert _mkdir(agent, "notes/sub", tier).status_code == 200
     assert _delete(agent, "notes/a.md", tier).status_code == 200
 
@@ -128,7 +128,7 @@ def test_every_other_file_is_changed_as_before(agent, tier):
 def test_with_no_script_named_the_same_folder_is_ordinary(agent):
     (agent.base / ".claude/skills/report/SKILL.md").write_text("Read the notes and answer.\n")
     assert _put(agent, "ops/report.py", "share").status_code == 200
-    assert _put(agent, "package.json", "key").status_code == 200
+    assert _put(agent, "data.json", "key").status_code == 200
 
 
 @pytest.mark.parametrize("tier", ["share", "key"])
