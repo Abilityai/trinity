@@ -13816,6 +13816,16 @@
         "infrastructure"
       ],
       "description": "Static guards on .github/workflows/in-app-report-notice.yml: runs only on issues opened and only for source:in-app issues; the token reads contents and writes issues and no job widens it; every action is pinned to a full commit SHA; no run step and no secret; nothing from the event reaches a script or env, whose only value is the IN_APP_REPORT_NOTIFY variable; the checkout keeps no credentials and fetches only the script; the script step loads the tested module, and the module's code never reads an issue's title or body."
+    },
+    {
+      "file": "unit/test_5356_resume_account_switch.py",
+      "feature": "#5356",
+      "added": "2026-12-30",
+      "categories": [
+        "agent-server",
+        "unit"
+      ],
+      "description": "A chat, a person's chat and a task continue a conversation on another subscription, on the platform API key and back, against a stand-in claude that stops the way Claude Code's changelog describes unless --allow-account-switch is passed; only a resume carries the flag, a control run without it stops, and the image pins a release that knows the flag."
     }
   ]
 }

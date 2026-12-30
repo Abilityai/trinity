@@ -58,6 +58,20 @@ def turn_settings_args(file_mentions: bool = False, deny_rules=()) -> tuple:
         settings["permissions"] = {"deny": list(deny_rules)}
     return flag, json.dumps(settings)
 
+# #5356: a turn runs on the credential the platform picked for it, so a
+# conversation can continue on another subscription, or on the platform's API key,
+# than the one it started on. Claude Code is starting to stop such a resume in
+# `-p` (since 2.1.341 between accounts, since 2.1.348 from a subscription to an API
+# key). This flag is the opt-out its changelog names for both; the environment
+# variable is named for the first only. 2.1.322 does not know the flag.
+ALLOW_ACCOUNT_SWITCH = "--allow-account-switch"
+
+
+def resume_args(session_id: str) -> tuple:
+    """The arguments that continue Claude Code session ``session_id``."""
+    return ("--resume", session_id, ALLOW_ACCOUNT_SWITCH)
+
+
 # trinity-enterprise#1512: what a task stopped by the agent's own turn limit
 # tells a person, in plain words, with the one step that helps. Said by every
 # runtime that enforces the limit (Claude Code, OpenCode). No number in it: the
