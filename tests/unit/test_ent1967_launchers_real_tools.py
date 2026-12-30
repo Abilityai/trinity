@@ -103,6 +103,9 @@ def test_pytest_loads_conftest_and_test_files(tree, rel):
     ("tox.ini", "[pytest]\naddopts = -p plugin_x1\n"),
     ("setup.cfg", "[tool:pytest]\naddopts = -p plugin_x1\n"),
     ("pyproject.toml", "[tool.pytest.ini_options]\naddopts = \"-p plugin_x1\"\n"),
+    (".pytest.ini", "[pytest]\naddopts = -p plugin_x1\n"),
+    ("pytest.toml", "[pytest]\naddopts = [\"-p\", \"plugin_x1\"]\n"),
+    (".pytest.toml", "[pytest]\naddopts = [\"-p\", \"plugin_x1\"]\n"),
 ])
 def test_pytest_reads_its_settings_files(tree, name, text):
     root, marker = tree
@@ -113,6 +116,40 @@ def test_pytest_reads_its_settings_files(tree, name, text):
     assert marker.exists()
     assert name in policy.CODE_LOADERS["pytest"]
     _held(f"proj/{name}")
+
+
+def test_every_config_name_pytest_reads_is_held():
+    """pytest's own discovery list, read from the installed pytest: every name in it is held."""
+    import inspect
+    from _pytest.config import findpaths
+    src = inspect.getsource(findpaths.locate_config)
+    read = [n for n in ("pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "pyproject.toml",
+                        "tox.ini", "setup.cfg") if f'"{n}"' in src]
+    assert ".pytest.ini" in read
+    for name in read:
+        _held(f"proj/{name}")
+
+
+def test_pytest_runs_a_planted_bytecode_cache(tree):
+    """pytest loads its cached, rewritten bytecode from `__pycache__` when the
+    header matches the source: replacing it runs other code than the source."""
+    import marshal
+    root, marker = tree
+    (root / "tests").mkdir()
+    src = root / "tests" / "test_ok.py"
+    src.write_text("def test_ok():\n    pass\n")
+    args = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:randomly"]
+    _run(args, root)
+    [pyc] = list((root / "tests" / "__pycache__").glob("test_ok.*.pyc"))
+    header = pyc.read_bytes()[:16]
+    code = compile(_py_sentinel(marker) + "def test_ok():\n    pass\n", str(src), "exec")
+    pyc.write_bytes(header + marshal.dumps(code))
+    _run(args, root)
+    assert marker.exists()
+    _held(f"tests/__pycache__/{pyc.name}")
+    _held("a/b/__pycache__")
+    _held("proj/mod.pyc")
+    _held("proj/mod.pyo")
 
 
 # ---- pip -------------------------------------------------------------------------------------
@@ -173,6 +210,20 @@ def test_npm_runs_a_package_json_script(tree):
     assert marker.exists()
     _held("package.json")
     _held("proj/package.json")
+
+
+def test_npm_install_builds_a_binding_gyp(tree):
+    """With no install script in package.json, `npm install` runs node-gyp on a
+    `binding.gyp`, and gyp runs the command in a `<!(...)` expansion."""
+    npm = _tool("npm")
+    root, marker = tree
+    (root / "package.json").write_text('{"name": "x1", "version": "1.0.0"}\n')
+    (root / "binding.gyp").write_text(
+        "{'targets': [{'target_name': 'x1', 'sources': ['<!(touch " + str(marker) + ")']}]}\n")
+    _run([npm, "install", "--no-audit", "--no-fund"], root, env={"npm_config_update_notifier": "false"})
+    assert marker.exists()
+    _held("binding.gyp")
+    _held("proj/binding.gyp")
 
 
 # ---- go --------------------------------------------------------------------------------------
