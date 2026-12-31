@@ -5,7 +5,7 @@
  * Found in the v1.0.5 release testing: on the default local install, Settings →
  * MCP Keys advertised `http://backend:8080/mcp`, and a schedule's webhook URL
  * read `http://backend:8000/api/webhooks/<token>`. The backend builds both from
- * the request's Host, as it must behind the production nginx (`Host $host`).
+ * the request's Host, as it must behind the production nginx, which keeps it.
  * The rule had `changeOrigin: true`, which replaces the browser's Host with the
  * target's — `backend:8000` in Docker. The `/a2a/` rule keeps the Host for the
  * same reason.

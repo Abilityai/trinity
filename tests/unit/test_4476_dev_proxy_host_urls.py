@@ -6,7 +6,7 @@ MCP Keys advertised `http://backend:8080/mcp`, and a schedule's webhook URL read
 `http://backend:8000/api/webhooks/<token>`. The backend builds both from the
 request's Host (`routers/settings/mcp_url.py::_get_default_mcp_url`,
 `utils/public_url.py::public_base_url`), as it must behind the production nginx,
-which sends `Host $host`. The dev server's `/api/` proxy rule replaced the
+which keeps it. The dev server's `/api/` proxy rule replaced the
 browser's Host with the container name; it now keeps it, and
 `src/frontend/tests/unit/viteApiProxyHost.spec.js` sends requests through the
 real rule to prove it. This file pins the other half: given the Host that rule
