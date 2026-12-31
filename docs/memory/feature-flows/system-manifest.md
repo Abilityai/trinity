@@ -1592,7 +1592,7 @@ All tools support MCP API key authentication when `requireApiKey=true` in server
       });
       return JSON.stringify(response, null, 2);      // every 2xx, verbatim
     } catch (error) {
-      return deployFailure(error, context);          // #4027
+      return deployFailure(error, context, !dry_run); // #4027, #4250
     }
   }
 }
@@ -1608,6 +1608,12 @@ way, and anything else as `{success: false, http_status, detail}`. A 403 is stam
 `denied` through `accessDenied`; every other failure is stamped `failed` through
 `audit.ts::toolFailed` (`HTTP 500: status 'failed'`). A missing API key or a lost
 connection, which carry no HTTP status, still throw.
+
+A real run whose 5xx cannot say whether members were created (a proxy's 502/504, the
+backend's catch-all 500) also carries `outcome_unknown: true` and a `note` that says to
+run a dry run before deploying again, and is marked `unsure` on the result; its audit row
+stays `success: false` (#4250). The `failed` report, a `strict` abort (its `created[]`
+names the members), every 4xx and a dry run keep their shape.
 
 #### apply_system
 The reconcile verb (trinity-enterprise#695), proxying `POST /api/systems/apply`. A NEW tool

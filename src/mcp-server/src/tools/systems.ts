@@ -292,6 +292,28 @@ function bodyAsResult(
   return { envelope, auditReason: httpAuditReason(status, body) };
 }
 
+/** #4250: create mode is not idempotent, so the safe next step is to look, never to resend. */
+const DEPLOY_UNKNOWN_NOTE =
+  "This answer does not say whether the deploy ran: members may already have been created, and it may "
+  + "still be running. Do NOT deploy again yet: deploy is create-only and would add suffixed copies "
+  + "(`<name>_2`) of members that exist. Run deploy_system with dry_run: true first: a warning that an "
+  + "agent already exists means that member's name is taken, most likely by this deploy. A deploy that is "
+  + "still running can add members after that check, so allow it time to finish.";
+
+/**
+ * Whether a non-2xx deploy answer leaves it open that members were created (#4250).
+ *
+ * Every 5xx does, whatever its body (a proxy's page, the backend's catch-all
+ * 500), except the two that say what was created: the `failed` report (a 500,
+ * nothing created, ent#125) and a `strict` abort, whose `detail.created` names
+ * the members. A 4xx is a refusal and never does.
+ */
+function deployOutcomeUnknown(status: number, { body, isObject, detail }: ErrorBody): boolean {
+  if (status < 500) return false;
+  if (status === 500 && isObject && (body as { status?: unknown }).status === "failed") return false;
+  return !Array.isArray((detail as { created?: unknown } | null | undefined)?.created);
+}
+
 /**
  * Map a deploy failure onto the result the caller reads (#4027).
  *
@@ -303,17 +325,33 @@ function bodyAsResult(
  * refusal, stamped `denied` through `accessDenied` exactly as the thrown 403
  * it replaces was; everything else is stamped `failed` through `toolFailed`.
  *
+ * A real run whose answer cannot say whether members were created also carries
+ * `outcome_unknown: true` and a `note` (#4250, `deployOutcomeUnknown`), and is
+ * marked `unsure` on the result. Its audit row is still a failure.
+ *
  * No HTTP status at all (a missing API key, a lost connection) still throws,
  * as it always has: those are not deploy results.
  */
-function deployFailure(error: unknown, context: DenyCallContext | undefined): string {
+function deployFailure(
+  error: unknown,
+  context: DenyCallContext | undefined,
+  sentRealRun = false
+): string {
   if (!(error instanceof ApiError)) {
     throw error;
   }
-  const { envelope, auditReason } = bodyAsResult(error.status, readErrorBody(error));
-  return error.status === 403
-    ? accessDenied(context, envelope, auditReason)
-    : toolFailed(context, envelope, auditReason);
+  const errorBody = readErrorBody(error);
+  const { envelope, auditReason } = bodyAsResult(error.status, errorBody);
+  if (error.status === 403) return accessDenied(context, envelope, auditReason);
+  if (sentRealRun && deployOutcomeUnknown(error.status, errorBody)) {
+    return toolFailed(
+      context,
+      { ...envelope, outcome_unknown: true, note: DEPLOY_UNKNOWN_NOTE },
+      `${auditReason} (real run, outcome unknown)`,
+      { outcomeUnknown: true }
+    );
+  }
+  return toolFailed(context, envelope, auditReason);
 }
 
 /**
@@ -368,7 +406,8 @@ export function createSystemTools(
         "Pass strict: true to restore abort-on-first-error. " +
         "A `failed` deploy (no member created) comes back as that report with `http_status: 500` and " +
         "`success: false`; any other result without `status` (e.g. a 400 manifest error, a 403, a `strict` abort) " +
-        "has `success: false`, `http_status` and the backend's `detail` when it sent one.",
+        "has `success: false`, `http_status` and the backend's `detail` when it sent one. " +
+        "`outcome_unknown: true` means members may exist: follow `note`, do not redeploy.",
       parameters: z.object({
         manifest: z
           .string()
@@ -445,7 +484,7 @@ export function createSystemTools(
           return systemAnswer(context, response);
         } catch (error) {
           // A `failed` deploy is a 500 whose body IS the report (#4027).
-          return deployFailure(error, context);
+          return deployFailure(error, context, !dry_run);
         }
       },
     },

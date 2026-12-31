@@ -29,7 +29,8 @@
  *    every 2xx result are byte-identical to create mode as ent#695 froze it
  *    (AC6), but a non-2xx answer (the 500 `failed` report above all) is a
  *    RETURNED result stamped like apply's, never a thrown error. A missing key
- *    and a dropped connection still throw.
+ *    and a dropped connection still throw. A 5xx that cannot say whether members
+ *    were created says so (`outcome_unknown`, #4250).
  *
  * Harness: a real `createServer` in key mode, a real MCP client over the
  * streamable-HTTP transport presenting a person's USER-scoped key (apply's
@@ -60,6 +61,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createServer } from "../server.js";
 import { createSystemTools } from "./systems.js";
 import { TOOL_ACCESS_POLICY, policyFor } from "../access.js";
+import { OUTCOME_META_KEY } from "../audit.js";
 import { TrinityClient } from "../client.js";
 
 type McpServer = Awaited<ReturnType<typeof createServer>>["server"];
@@ -279,7 +281,7 @@ describe("ent#695 apply_system through the registered tool (real transport, key 
     // Drain BEFORE parsing, so a non-JSON result never leaves this call's row in flight.
     const row = await auditRowAt(at, tool, key);
     const text: string = r.content.map((c: any) => c.text).join("\n");
-    return { text, isError: r.isError === true, row };
+    return { text, isError: r.isError === true, outcome: r._meta?.[OUTCOME_META_KEY], row };
   };
 
   /** A client holding a person's own user-scoped key, over the real HTTP transport. */
@@ -705,7 +707,6 @@ describe("ent#695 apply_system through the registered tool (real transport, key 
       ["an exhausted 401 (key mode cannot re-authenticate)", 401, { detail: "Invalid or expired API key" }, "HTTP 401: Invalid or expired API key"],
       ["a 422 validation error", 422, VALIDATION_422, "HTTP 422"],
       ["a strict abort, with the members it created first", 404, STRICT_ABORT, "HTTP 404"],
-      ["an unexpected 500 that is not a report", 500, { detail: "Deployment failed: boom" }, "HTTP 500: Deployment failed: boom"],
     ] as const) {
       it(`${label}: the body comes back AS the result with http_status and success: false, not a denial`, async () => {
         resetDeploy(jsonReply(status, body));
@@ -729,26 +730,79 @@ describe("ent#695 apply_system through the registered tool (real transport, key 
       await s.client.close();
     });
 
-    const html = "<html><body><h1>502 Bad Gateway</h1></body></html>";
-    for (const [label, reply, detail] of [
-      ["a non-JSON body", { status: 502, body: html, contentType: "text/html" } as Reply, html],
-      ["a JSON string", jsonReply(502, "upstream unavailable"), "upstream unavailable"],
-      ["a JSON array", jsonReply(502, ["upstream", "unavailable"]), ["upstream", "unavailable"]],
-      ["JSON null", jsonReply(500, null), null],
-    ] as const) {
-      it(`${label}: {success: false, http_status, detail}, the raw value never on the audit row`, async () => {
+    // #4250: an answer that cannot say whether members were created must not read as a clean failure.
+    const html = "<html><body><h1>504 Gateway Time-out</h1></body></html>";
+    const CATCH_ALL = { detail: "Deployment failed (OperationalError — details in backend logs)" };
+    const UNKNOWN: Array<[string, Reply, Record<string, unknown>, string]> = [
+      ["a proxy's HTML 502", { status: 502, body: html, contentType: "text/html" }, { detail: html }, "HTTP 502"],
+      ["a proxy's HTML 504", { status: 504, body: html, contentType: "text/html" }, { detail: html }, "HTTP 504"],
+      ["an empty 502", { status: 502, body: "", contentType: "text/plain" }, { detail: "" }, "HTTP 502"],
+      ["a gateway's JSON 504", jsonReply(504, { message: "Endpoint request timed out" }), { message: "Endpoint request timed out" }, "HTTP 504"],
+      ["a `status: failed` body that is not the backend's 500", jsonReply(502, { status: "failed" }), { status: "failed" }, "HTTP 502: status 'failed'"],
+      ["the backend's catch-all 500", jsonReply(500, CATCH_ALL), CATCH_ALL, "HTTP 500: Deployment failed (OperationalError — details in backend logs)"],
+      ["a JSON string", jsonReply(502, "upstream unavailable"), { detail: "upstream unavailable" }, "HTTP 502"],
+      ["a JSON array", jsonReply(502, ["upstream", "unavailable"]), { detail: ["upstream", "unavailable"] }, "HTTP 502"],
+      ["JSON null", jsonReply(500, null), { detail: null }, "HTTP 500"],
+    ];
+    for (const [i, [label, reply, body, reason]] of UNKNOWN.entries()) {
+      it(`#4250 ${label}: outcome_unknown with a note, marked unsure, audited as a failure without the raw body`, async () => {
         resetDeploy(reply);
-        const s = await session(`deploy-detail-${label.replace(/\W+/g, "-")}`);
-        const { text, isError, row } = await s.call("deploy_system", { manifest: MANIFEST, dry_run: false });
+        const s = await session(`deploy-unknown-${i}`);
+        const { text, isError, outcome, row } = await s.call("deploy_system", { manifest: MANIFEST, dry_run: false });
 
         assert.equal(isError, false);
-        assert.deepEqual(parsed(text), { success: false, http_status: reply.status, detail });
+        const { note, ...rest } = parsed(text);
+        assert.deepEqual(rest, { ...body, success: false, http_status: reply.status, outcome_unknown: true });
+        assert.match(note, /Do NOT deploy again yet/);
+        assert.match(note, /dry_run: true/);
+        assert.equal(outcome, "unsure", "a client that acts on the marker must not read a clean failure");
         assert.equal(row.details.success, false);
-        assert.equal(row.details.error, `HTTP ${reply.status}`);
+        assert.equal(row.details.error, `${reason} (real run, outcome unknown)`);
         assert.equal(row.details.denied, undefined);
         await s.client.close();
       });
     }
+
+    it("#4250 an omitted dry_run is a real run", async () => {
+      resetDeploy(UNKNOWN[1][1]);
+      const s = await session("deploy-unknown-default");
+      const { text, outcome } = await s.call("deploy_system", { manifest: MANIFEST });
+      assert.equal(parsed(text).outcome_unknown, true);
+      assert.equal(outcome, "unsure");
+      await s.client.close();
+    });
+
+    // The answers that DO say what happened keep their shape and stay `failed`.
+    const KNOWN: Array<[string, Reply, Record<string, unknown>, Record<string, unknown>]> = [
+      ["a `failed` report (nothing created)", jsonReply(500, FAILED_DEPLOY), {}, FAILED_DEPLOY],
+      ["a strict abort that names the created members", jsonReply(500, STRICT_ABORT), { strict: true }, STRICT_ABORT],
+      ["a strict abort that created none", jsonReply(503, { detail: { ...STRICT_ABORT.detail, created: [] } }), { strict: true }, { detail: { ...STRICT_ABORT.detail, created: [] } }],
+      ["a 400", jsonReply(400, { detail: "bad manifest" }), {}, { detail: "bad manifest" }],
+      ["a proxy's HTML 413", { status: 413, body: html, contentType: "text/html" }, {}, { detail: html }],
+      ["a dry run's 504 (a dry run creates nothing)", { status: 504, body: html, contentType: "text/html" }, { dry_run: true }, { detail: html }],
+    ];
+    for (const [i, [label, reply, args, body]] of KNOWN.entries()) {
+      it(`#4250 ${label}: no outcome_unknown and no note, still marked failed`, async () => {
+        resetDeploy(reply);
+        const s = await session(`deploy-known-${i}`);
+        const { text, outcome, row } = await s.call("deploy_system", { manifest: MANIFEST, ...args });
+        assert.deepEqual(parsed(text), { ...body, success: false, http_status: reply.status });
+        assert.equal(outcome, "failed");
+        assert.equal(row.details.success, false);
+        assert.doesNotMatch(row.details.error, /outcome unknown/);
+        await s.client.close();
+      });
+    }
+
+    it("#4250 on ONE session, an unknown 504 then a 400: the unsure mark does not outlive its call", async () => {
+      const s = await session("deploy-unknown-sequence");
+      resetDeploy(UNKNOWN[1][1]);
+      const a = await s.call("deploy_system", { manifest: MANIFEST });
+      resetDeploy(jsonReply(400, { detail: "bad manifest" }));
+      const b = await s.call("deploy_system", { manifest: MANIFEST });
+      assert.deepEqual([a.outcome, b.outcome], ["unsure", "failed"]);
+      await s.client.close();
+    });
 
     for (const [label, body] of [
       ["deployed", { status: "deployed", system_name: "acme", agents_created: ["acme-worker"], prompt_updated: true, warnings: [] }],

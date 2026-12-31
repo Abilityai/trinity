@@ -105,12 +105,15 @@ const nonEmpty = (v: unknown): v is string => typeof v === "string" && v.length 
  *   empty `error`, which would leave a failure row with no reason. Pass a SHORT
  *   `auditReason` (`HTTP 409: status 'refused'`) rather than letting a
  *   paragraph of caller guidance land on the row.
+ * - `outcomeUnknown` (#4250): the call failed, but the change may have been made.
+ *   The row still reads `success: false`; the result is marked `unsure`.
  * - Never stamp `context.session`: it is shared by every call on the session.
  */
 export function toolFailed(
   context: ToolCallContext | undefined,
   envelope: Record<string, unknown>,
-  auditReason?: string
+  auditReason?: string,
+  { outcomeUnknown = false }: { outcomeUnknown?: boolean } = {}
 ): string {
   if (context && context.outcome?.kind !== "denied") {
     const reason = nonEmpty(auditReason)
@@ -118,7 +121,7 @@ export function toolFailed(
       : nonEmpty(envelope.error)
         ? envelope.error
         : FAILED_FALLBACK_REASON;
-    context.outcome = { kind: "failed", reason };
+    context.outcome = { kind: "failed", reason, ...(outcomeUnknown ? { unknown: true } : {}) };
   }
   return JSON.stringify(envelope, null, 2);
 }
@@ -165,7 +168,8 @@ export function withOutcome<T>(
     if (typeof result !== "string") return result;
     // A stamp wins, then the tool's own `unsure`, then the net: a body that reads `success: false` in an
     // answer the tool called unsure (some of it landed) is still unsure, never a refusal.
-    const kind = ctx.outcome?.kind ?? (ctx.unsure ? "unsure" : isFailureEnvelope(result) ? "failed" : undefined);
+    const stamped = ctx.outcome?.unknown ? "unsure" : ctx.outcome?.kind;
+    const kind = stamped ?? (ctx.unsure ? "unsure" : isFailureEnvelope(result) ? "failed" : undefined);
     if (!kind) return result;
     return { content: [{ type: "text", text: result }], _meta: { [OUTCOME_META_KEY]: kind } };
   };
