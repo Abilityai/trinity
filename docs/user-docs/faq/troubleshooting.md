@@ -116,7 +116,7 @@ The generic settings route refuses to store a secret in the clear. Platform cred
 
 ## My agent's context is at 90%+ / it hit the context limit
 
-High context usage (warning above 75%, critical above 90%) means the conversation history is close to the model's window. In a resuming Workspace conversation the agent auto-compacts on its own at roughly 85% — it summarizes the history mid-turn, which adds a couple of minutes to that turn and is normal; after several compacts, response quality degrades. When that happens, start a **new chat**: you get a fresh transcript, a fresh cost bucket, and an agent with clean working memory. On the stateless Chat tab, use its reset option or restart the agent container. See [Continuous Conversations](../agents/agent-session.md).
+High context usage (warning above 75%, critical above 90%) means the conversation history is close to the model's window. In a resuming Workspace conversation a Claude Code agent auto-compacts on its own before that (at roughly 375K tokens on a 1M window, about 85% of a 200K window) — it summarizes the history mid-turn, which adds a couple of minutes to that turn and is normal; after several compacts, response quality degrades. When that happens, start a **new chat**: you get a fresh transcript, a fresh cost bucket, and an agent with clean working memory. On the stateless Chat tab, use its reset option or restart the agent container. See [Continuous Conversations](../agents/agent-session.md).
 
 ## I'm getting rate-limit or auth errors from Claude mid-run
 

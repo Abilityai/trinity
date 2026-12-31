@@ -13886,6 +13886,16 @@
         "unit"
       ],
       "description": "The backend's trailing-slash redirect carries the scheme the visitor used. Through main.app with its middleware: with X-Forwarded-Proto https the Location is https, with the host, port, IPv6 brackets and query kept; with no header, http or any other value it is as before; a redirect a route chose (the Slack callback, to a configured address on the same host) is untouched. A request that does not say https, a WebSocket and the lifespan pass through with the same scope, receive and send."
+    },
+    {
+      "file": "unit/test_5356_resume_account_switch.py",
+      "feature": "#5356",
+      "added": "2026-12-30",
+      "categories": [
+        "agent-server",
+        "unit"
+      ],
+      "description": "A chat, a person's chat and a task continue a conversation on another subscription, on the platform API key and back, against a stand-in claude that stops the way Claude Code's changelog describes unless --allow-account-switch is passed; only a resume carries the flag, a control run without it stops, and the image pins a release that knows the flag."
     }
   ]
 }

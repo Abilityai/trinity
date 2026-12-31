@@ -4,7 +4,9 @@ Skills listing endpoint for agent playbooks.
 Scans .claude/skills/ directory for SKILL.md files, parses YAML frontmatter,
 and returns skill metadata for the Playbooks tab in the Trinity UI.
 """
+import os
 import re
+import stat
 import logging
 from pathlib import Path
 from typing import Optional, Dict, Any, List
@@ -355,6 +357,23 @@ def _approval(skill_md: Path, frontmatter: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def _open_without_waiting(path: str, flags: int) -> int:
+    return os.open(path, flags | os.O_NONBLOCK)
+
+
+def _read_skill_md(skill_md: Path) -> Optional[str]:
+    """The file's text, or None when what was opened is not a regular file.
+
+    The scan runs on the server's event loop and the agent can replace the file
+    at any moment, so it is opened without waiting (a FIFO would hold the open
+    until someone writes) and checked on the open descriptor, not on its path.
+    """
+    with open(skill_md, encoding='utf-8', opener=_open_without_waiting) as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            return None
+        return f.read()
+
+
 def scan_skills_directory(skills_dir: Path) -> List[SkillInfo]:
     """
     Scan a skills directory for subdirectories containing SKILL.md files.
@@ -386,11 +405,13 @@ def scan_skills_directory(skills_dir: Path) -> List[SkillInfo]:
             continue
 
         skill_md = entry / "SKILL.md"
-        if not skill_md.exists():
+        if not skill_md.is_file():
             continue
 
         try:
-            content = skill_md.read_text(encoding='utf-8')
+            content = _read_skill_md(skill_md)
+            if content is None:
+                continue
             frontmatter = parse_yaml_frontmatter(content)
 
             # Each field is normalized on its own (#2850): a value the record
