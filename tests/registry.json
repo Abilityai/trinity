@@ -13829,6 +13829,71 @@
         "infrastructure"
       ],
       "description": "Static guards on .github/workflows/in-app-report-notice.yml: runs only on issues opened and only for source:in-app issues; the token reads contents and writes issues and no job widens it; every action is pinned to a full commit SHA; no run step and no secret; nothing from the event reaches a script or env, whose only value is the IN_APP_REPORT_NOTIFY variable; the checkout keeps no credentials and fetches only the script; the script step loads the tested module, and the module's code never reads an issue's title or body."
+    },
+    {
+      "file": "unit/test_ent1967_build_files_disk.py",
+      "feature": "abilityai/trinity-enterprise#1967",
+      "added": "2026-12-30",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files"
+      ],
+      "description": "abilityai/trinity-enterprise#1967: the agent server's Files routes on a real disk: a held build or test name, an executable file and a held-name link's target are refused below the owner (tool_loaded_file), the owner changes them, an unreadable folder refuses; uploads of a held name are saved as <name>.upload; a real pytest does not load an uploaded conftest; a key is told who can change a build file."
+    },
+    {
+      "file": "unit/test_ent1967_code_loaders.py",
+      "feature": "abilityai/trinity-enterprise#1967",
+      "added": "2026-12-30",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files"
+      ],
+      "description": "abilityai/trinity-enterprise#1967: file_path_policy.CODE_LOADERS: every command_allow_list.LAUNCHERS name is mapped or in NO_TREE_CODE with a reason; held names and folders at any depth, gradle/wrapper as a sequence, a .upload name never held; the three vendored copies agree."
+    },
+    {
+      "file": "unit/test_ent1967_launchers_real_tools.py",
+      "feature": "abilityai/trinity-enterprise#1967",
+      "added": "2026-12-30",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files"
+      ],
+      "description": "abilityai/trinity-enterprise#1967: each mapped launcher, run for real where installed, loads the build and test files its map row names (conditional skip when the tool is absent)."
+    },
+    {
+      "file": "unit/test_ent1967_tool_loaded_hook.py",
+      "feature": "abilityai/trinity-enterprise#1967",
+      "added": "2026-12-30",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files"
+      ],
+      "description": "abilityai/trinity-enterprise#1967: the turn guard holds the build and test names, executable files and held-name link targets for the file tools in a turn below the owner, through the walk shared with the agent server; a walk that times out refuses."
+    },
+    {
+      "file": "unit/test_ent1967_portal_upload_held_name.py",
+      "feature": "abilityai/trinity-enterprise#1967",
+      "added": "2026-12-30",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files"
+      ],
+      "description": "abilityai/trinity-enterprise#1967: a Workspace upload of a held build or test file name is saved as <name>.upload, and answers 409 naming that name, not 502, when the inbox cannot be listed."
     }
   ]
 }

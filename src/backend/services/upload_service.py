@@ -99,7 +99,8 @@ def upload_name(dest_dir: str, name: str, taken=frozenset()) -> Optional[str]:
     Every upload writer (chat, sessions, public links, channels, Workspace
     documents) asks this, so one rule names every upload: the path policy, at
     the share tier, for whoever uploads. `name` is tried first; if the policy
-    does not allow it there, `<stem>-upload.<ext>`. Each is made unique against
+    does not allow it there, `<stem>-upload.<ext>` (`<name>.upload` for a name
+    a build or test tool loads, `file_path_policy.is_code_loader`). Each is made unique against
     `taken` before the policy is asked, so the name returned is exactly the
     name that was checked. None when neither is allowed, or when `name` is not
     one plain file name.
@@ -108,6 +109,11 @@ def upload_name(dest_dir: str, name: str, taken=frozenset()) -> Optional[str]:
         return None
     stem, dot, ext = name.rpartition(".")
     adjusted = f"{stem}-upload.{ext}" if dot and stem else f"{name}-upload"
+    if file_path_policy.is_code_loader(name):
+        # A build or test tool loads this name from any folder it walks
+        # (abilityai/trinity-enterprise#1967): `<name>.upload` keeps the
+        # content and a name no tool loads; `test_x-upload.py` would not.
+        adjusted = f"{name}.upload"
     for base in (name, adjusted):
         candidate = _unique(_fit(base), taken)
         if file_path_policy.decide(

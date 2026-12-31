@@ -374,6 +374,15 @@ This is on top of the top-level `scripts` folder, which the policy holds by name
 | Hold, Files routes | `agent_server/routers/files.py::_refuse_run_folder` | Share and key tiers: 403 `run_folder` on PUT, mkdir and DELETE, after the `scripts` check in the same function; see `file-browser.md`. |
 | Show | `agent_service/files._listed_run_folders` → `_project_tree(..., runs)` | The Files tab's marks, from the agent server's list answer (patterns included; the folder of a listed file a name pattern holds is added by the agent server). No `restricted_rule`: the tab shows the share sentence, and `run_hold.message` after it when the whole home is held. |
 
+### Build and test files (abilityai/trinity-enterprise#1967)
+
+| Step | Where | What |
+|------|-------|------|
+| Map | `file_path_policy.CODE_LOADERS` / `NO_TREE_CODE` (vendored ×3) | Launcher → names it loads; `is_code_loader_path` holds a name or folder at any depth (`RUNS_CODE`). |
+| Hold, file tools | `hooks/turn-tier-guard.py` | `decide` holds the names; below the owner, `command_allow_list.tool_loaded_rule` with one `held_link_targets` walk per turn refuses an executable overwrite or a held-name link target (`tool_loaded_file`); a walk that times out or meets an unreadable folder refuses. |
+| Hold, Files routes | `agent_server/routers/files.py::_refuse_tool_loaded` | Same helper, after `_refuse_run_folder`; 403 `tool_loaded_file`. |
+| Uploads | `upload_service.upload_name` | A held name is saved as `<name>.upload`. |
+
 ## A run's allow list (`allowed_tools`, trinity-enterprise#1396)
 
 An allow list is the other direction from `disallowed_tools`: the tools a run may use and no others. It is set per run, never per agent: a schedule, loop, reminder or fan-out an owner narrowed, a frozen skill-gate approval, and a channel turn from a visitor (`channel_allowed_tools`, plus `Read` for a file and the voice-reply tool, `architecture/integrations.md`). A channel sender matched to an account carries no list: their role on the agent decides what the turn may use.

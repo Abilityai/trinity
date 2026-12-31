@@ -222,6 +222,9 @@ LISTED_ENTRY_MAX = 160
 COMMAND_LOCK = "allowed_command_folder"
 HIDDEN_LOCK = "allowed_command_hidden_path"
 HARD_LINKED = "hard_linked_file"
+# abilityai/trinity-enterprise#1967: an existing executable file, or the file a
+# link with a build or test file's name leads to (`command_allow_list.tool_loaded_rule`).
+TOOL_LOADED = "tool_loaded_file"
 COMMAND_FOLDER_OWNER_ONLY = (
     "A command the owner allows for everyone depends on this, so only the owner changes it. "
     "Ask the agent's owner."
@@ -1203,7 +1206,20 @@ def main() -> None:
                 # While a list or a `scripts` folder exists, every such file;
                 # otherwise one whose other name is held, by name or as a run folder.
                 refused.append((verb, path, HARD_LINKED))
+            elif tool in WRITE_TOOLS and tool_loaded(path):
+                # What only the disk shows: one walk of the home per call,
+                # shared with the agent server; a walk that cannot be done holds.
+                refused.append((verb, path, TOOL_LOADED))
         return refused
+
+    def tool_loaded(path: str) -> bool:
+        walker = local["acl"]
+        if "tool_targets" not in local:
+            local["tool_targets"] = walker.held_link_targets(os.path.realpath(HOME), policy.is_code_loader)
+        rule = walker.tool_loaded_rule(path, local["tool_targets"])
+        if rule == walker.TOOL_NOT_CHECKED:
+            log_event("tool_loaded_unknown", path=path)
+        return rule is not None
 
     def held_whole() -> list:
         # Out of time: every path of this call is held, as in a home whose

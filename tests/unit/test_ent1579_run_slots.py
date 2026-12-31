@@ -361,7 +361,7 @@ def test_the_settings_the_platform_puts_in_every_home_hold_nothing(home):
     put(home, ".claude/settings.json", json.dumps(SEEDED))
     (home / ".claude/skills/report").rmdir()
     assert acl.run_hold(str(home)) == ((), None)
-    assert share_may(home, "abilityai/x.md") and share_may(home, "package.json") and share_may(home, "bin/x")
+    assert share_may(home, "abilityai/x.md") and share_may(home, "data.json") and share_may(home, "bin/x")
 
 
 def test_a_marketplace_in_a_folder_of_the_home_is_held(home):

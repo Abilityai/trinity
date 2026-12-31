@@ -204,6 +204,10 @@ _RUN_FILES_REFUSAL = {
                "except credentials, runtime config, its instructions, its scripts folder and the other "
                "files it runs.",
 }
+# abilityai/trinity-enterprise#1967: build and test files, under their own rule
+# (the turn guard's `TOOL_LOADED`), told the same sentence.
+_TOOL_LOADED_RULE = "tool_loaded_file"
+_TOOL_LOADED_REFUSAL = dict(_RUN_FILES_REFUSAL, code=_TOOL_LOADED_RULE)
 _RUN_FOLDER_NOTES: set = set()
 
 
@@ -491,7 +495,34 @@ def _mutation_target(path: str, verb: str, tier: Optional[str] = None, denied: t
     _refuse_class_change(named, target, verb)
     _refuse_command_folder(target, verb, tier)
     _refuse_run_folder(named, target, verb, tier)
+    _refuse_tool_loaded(target, verb, tier)
     return target, named
+
+
+def _refuse_tool_loaded(target: Path, verb: str, tier: Optional[str]) -> None:
+    """Build and test files take the owner tier to change
+    (abilityai/trinity-enterprise#1967). The path policy holds their names
+    (`CODE_LOADERS`), here too as resolved; two more things only the disk shows are held here for a
+    caller below the owner: an existing file with an execute bit (an overwrite
+    keeps its mode, so it stays a program), and a file that a link with a held
+    name, anywhere in the home, leads to (`Makefile -> build/rules`). Both
+    through `command_allow_list.tool_loaded_rule`, as the turn guard asks; a
+    walk that cannot be done refuses. No tier is the platform's own writer or
+    the owner."""
+    if tier is None or tier == _policy.OWNER:
+        return
+    if verb in (_policy.WRITE, _policy.DELETE):
+        try:
+            rel = target.relative_to(Path(_home_str()).resolve()).as_posix()
+        except ValueError:
+            rel = target.name
+        if _policy.is_code_loader_path(rel):
+            raise HTTPException(status_code=403, detail=dict(_TOOL_LOADED_REFUSAL))
+    if verb != _policy.WRITE:
+        return
+    targets = _allow_list.held_link_targets(str(Path(_home_str()).resolve()), _policy.is_code_loader)
+    if _allow_list.tool_loaded_rule(str(target), targets):
+        raise HTTPException(status_code=403, detail=dict(_TOOL_LOADED_REFUSAL))
 
 
 def _walk_dir_nofollow(rel_parts, *, create: bool = False, base: Optional[Path] = None) -> int:

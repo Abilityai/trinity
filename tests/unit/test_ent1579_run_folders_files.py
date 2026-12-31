@@ -120,7 +120,7 @@ def test_the_owner_and_the_platforms_own_writers_are_not_held(agent, tier):
 @pytest.mark.parametrize("tier", ["share", "key"])
 def test_every_other_file_is_changed_as_before(agent, tier):
     assert _put(agent, "notes/a.md", tier).status_code == 200
-    assert _put(agent, "sites/a/package.json", tier).status_code == 200
+    assert _put(agent, "sites/a/data.json", tier).status_code == 200
     assert _mkdir(agent, "notes/sub", tier).status_code == 200
     assert _delete(agent, "notes/a.md", tier).status_code == 200
 
@@ -128,7 +128,7 @@ def test_every_other_file_is_changed_as_before(agent, tier):
 def test_with_no_script_named_the_same_folder_is_ordinary(agent):
     (agent.base / ".claude/skills/report/SKILL.md").write_text("Read the notes and answer.\n")
     assert _put(agent, "ops/report.py", "share").status_code == 200
-    assert _put(agent, "package.json", "key").status_code == 200
+    assert _put(agent, "data.json", "key").status_code == 200
 
 
 @pytest.mark.parametrize("tier", ["share", "key"])
@@ -221,10 +221,10 @@ def test_a_scan_that_fails_holds_every_file(agent, monkeypatch):
 @pytest.mark.parametrize("tier", ["share", "key"])
 def test_a_script_in_the_home_leaves_uploads_and_the_temp_folder(agent, tier):
     (agent.base / ".claude/skills/report/SKILL.md").write_text("Run `python3 main.py`.\n")
-    for rel in ("main.py", "helper.py", "venv/bin/activate"):
+    for rel in ("main.py", "helper.py", "pkgs/bin/activate"):
         (agent.base / rel).parent.mkdir(parents=True, exist_ok=True)
         (agent.base / rel).write_text("old")
-    for rel in ("main.py", "helper.py", "venv/bin/activate", "venv/lib/new.py", "notes/a.md"):
+    for rel in ("main.py", "helper.py", "pkgs/bin/activate", "pkgs/lib/new.py", "notes/a.md"):
         r = _put(agent, rel, tier)
         assert _is_run_refusal(r) and r.json()["detail"]["cause"] == "home_script", rel
     assert (agent.base / "helper.py").read_text() == "old"
@@ -442,6 +442,18 @@ def test_a_key_does_not_change_files_on_an_image_from_before_this_rule(backend, 
     assert not backend.calls
 
 
+@pytest.mark.parametrize("tier", [policy.SHARE, policy.KEY])
+def test_an_image_from_before_the_build_file_holds_waits_for_the_restart(backend, tier):
+    """trinity-enterprise#1967 reuses this marker: an image that applies the
+    run-folder rule but not the build and test file holds answers no."""
+    backend.tier = tier
+    backend.tokens = {"_open_for_read", "_walk_dir_nofollow",
+                      r"^    _refuse_run_folder\(named, target, verb, tier\)$"}
+    with pytest.raises(HTTPException) as exc:
+        _write("notes/a.md")
+    assert exc.value.detail["code"] == "agent_restart_required" and not backend.calls
+
+
 def test_a_key_still_passes_the_older_link_check_and_its_row_says_so(backend):
     """What stood before this rule: an image that has it but not the link check
     lets a key through with a marked row."""
@@ -474,12 +486,15 @@ def test_the_image_probe_asks_for_the_rule_as_code(backend, tmp_path):
     src = _ROUTER.read_text()
     pattern = files._RUN_FOLDER_PROBE_PATTERN
     assert _grep(pattern, src, tmp_path) == 0                                       # the shipped router
-    call = "    _refuse_run_folder(named, target, verb, tier)\n"
-    assert src.count(call) == 1
+    # The marker is the line after the run-folder rule (trinity-enterprise#1967
+    # reuses it): an image that carries it applies both.
+    run = "    _refuse_run_folder(named, target, verb, tier)\n"
+    call = "    _refuse_tool_loaded(target, verb, tier)\n"
+    assert src.count(run) == 1 and src.count(call) == 1 and src.index(run) < src.index(call)
     assert _grep(pattern, src.replace(call, ""), tmp_path) == 1                     # the rule not applied
-    assert _grep(pattern, src.replace(call, "    # _refuse_run_folder(named, target, verb, tier)\n"), tmp_path) == 1
-    assert _grep(pattern, "# _refuse_run_folder(named, target, verb, tier)\n"
-                          'NOTE = "_refuse_run_folder"\n', tmp_path) == 1
+    assert _grep(pattern, src.replace(call, "    # _refuse_tool_loaded(target, verb, tier)\n"), tmp_path) == 1
+    assert _grep(pattern, "# _refuse_tool_loaded(target, verb, tier)\n"
+                          'NOTE = "_refuse_tool_loaded"\n', tmp_path) == 1
 
 
 @pytest.mark.parametrize("tier", [policy.SHARE, policy.KEY, policy.OWNER])

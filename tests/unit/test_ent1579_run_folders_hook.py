@@ -107,7 +107,7 @@ def last_deny(w):
 @pytest.mark.parametrize("tool", ["Write", "Edit", "MultiEdit", "NotebookEdit"])
 @pytest.mark.parametrize("rel", ["ops/report.py", "ops/helper.py", "ops/lib/util.py",
                                  "notes/l/report.py",              # a link into the folder
-                                 "package.json", "bin/tool"])
+                                 "bin/tool"])
 def test_a_shared_turn_does_not_change_a_run_folder(world, monkeypatch, capsys, tool, rel):
     code, said, asked = write(world, monkeypatch, capsys, rel, tool=tool)
     assert code == 2 and asked
@@ -141,7 +141,7 @@ def test_an_unanswered_check_refuses(world, monkeypatch, capsys):
     assert code == 2 and world.hook.COULD_NOT_CHECK in said
 
 
-@pytest.mark.parametrize("rel", ["notes/a.md", "notes/new.md", "sites/a/package.json", "uploads/brief.txt"])
+@pytest.mark.parametrize("rel", ["notes/a.md", "notes/new.md", "sites/a/data.json", "uploads/brief.txt"])
 def test_a_path_outside_every_run_folder_costs_no_lookup(world, monkeypatch, capsys, rel):
     code, _, asked = write(world, monkeypatch, capsys, rel)
     assert code == 0 and not asked
@@ -159,9 +159,9 @@ def test_with_no_script_named_the_same_folder_is_ordinary(world, monkeypatch, ca
 
 
 def test_a_folder_the_template_declares_is_held(world, monkeypatch, capsys):
-    assert write(world, monkeypatch, capsys, "sites/a/package.json")[0] == 0
+    assert write(world, monkeypatch, capsys, "sites/a/data.json")[0] == 0
     (world.home / "template.yaml").write_text("name: a\nruns: [sites/]\n")
-    code, said, asked = write(world, monkeypatch, capsys, "sites/a/package.json")
+    code, said, asked = write(world, monkeypatch, capsys, "sites/a/data.json")
     assert code == 2 and asked and world.hook.OWNER_ONLY in said
     assert write(world, monkeypatch, capsys, "sites/b/app/page.tsx")[0] == 2
     assert write(world, monkeypatch, capsys, "notes/a.md")[0] == 0
@@ -201,7 +201,7 @@ def test_a_scan_that_fails_holds_every_file(world, monkeypatch, capsys):
 def test_a_script_in_the_home_leaves_a_shared_turn_uploads_and_the_temp_folder(world, monkeypatch, capsys):
     (world.home / ".claude/skills/report/SKILL.md").write_text("Run `python3 main.py`.\n")
     (world.home / "main.py").write_text("print('ok')\n")
-    for rel in ("main.py", "helper.py", "notes/a.md", "venv/bin/activate"):
+    for rel in ("main.py", "helper.py", "notes/a.md", "pkgs/bin/activate"):
         code, said, asked = write(world, monkeypatch, capsys, rel)
         assert code == 2 and asked, rel
     assert world.acl.run_cause_text("home_script") in said and last_deny(world)["cause"] == "home_script"
