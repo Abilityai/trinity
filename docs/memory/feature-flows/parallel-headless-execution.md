@@ -639,10 +639,12 @@ Tests: `tests/unit/test_1870_completed_turn_recovery.py` (81, driven off a commi
 run. A turn that fans out to background subagents ends its first segment with an
 announcement ("I'll wait for the notification"), then stays alive to await each
 `<task-notification>`, then emits the real answer as a later segment — measured 3–5
-result lines per fan-out. The CLI does this deliberately: background subagents and
-workflows are **exempt** from the ~5s grace it gives a background *shell*, "because
-their result is part of the final output" (official headless docs), bounded by its
-own `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` (10 min default).
+result lines per fan-out. The CLI does this deliberately, "because their result is
+part of the final output" (official headless docs), bounded by its own
+`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` (10 min default). Since 2.1.292 it waits for a
+background *command* too, which it used to kill ~5s after the result; that wait is
+bounded by the command's own limit (10 min, or the `timeout` the model passes, 2 h at
+most), not by the ceiling.
 
 #970's early-completion branch predates that. It set `result_seen` on **any** result
 line under the comment "the result line is the definitive end of a `claude --print`
@@ -696,14 +698,19 @@ backstop, so the gate can defer the kill but never remove it.
 
 Four properties are load-bearing:
 
-- **Denylist, not allowlist.** `_NON_WAITED_BG_TASK_TYPES = {local_bash, local_shell}`;
-  everything else gates. A background shell must never hold the finalize — the CLI kills
-  it after ~5s (measured 5.09s) rather than waiting, and gating on one is #970's original
-  problem domain (a lingering child holding the pipe). The direction matters because the
-  failures are asymmetric: an allowlist that has not heard of a future waited type (a
-  workflow) restores #2127 for it *silently*, while a denylist's miss costs a bounded
-  extra wait. Unknown types are counted and logged once so the vocabulary is learned from
-  production rather than guessed.
+- **Every type in the ledger gates**, one the runner has never heard of included. The
+  failures are asymmetric: a type wrongly ignored restores #2127 for it *silently*, while
+  one wrongly held costs a bounded extra wait. Unknown types are logged once so the
+  vocabulary is learned from production rather than guessed.
+- **A background command gates too (#5547).** `local_bash` was left out while the CLI
+  killed it ~5s after the result. Left out on a CLI that waits, a command silent for 300s
+  was killed by Trinity and "I started it, I will report back" stored as the answer
+  (measured: a 330s command, cut off at 300.5s; with the gate it finishes and the later
+  answer is stored). A command that never ends does not hold the slot for the whole
+  budget, because the CLI stops it at its own limit and gives the model a turn. If the
+  task's timeout comes first the run ends as a 504, as it does for a subagent or a
+  foreground command. On an older CLI nothing is held: it empties the ledger when it kills
+  the command, then exits (measured on 2.1.235). A pending wakeup is not in the ledger.
 - **A malformed ledger counts 0**, degrading to the pre-#2127 behaviour. Treating an
   unreadable signal as "still busy" would invent a hang class that never existed.
 - **The ledger read takes `task_type` only** — never `description`/`prompt` (the
@@ -746,7 +753,7 @@ populated.
 > reachable* one.
 
 Requires a base-image rebuild plus a cold agent recreate to take effect (#1809).
-Tests: `tests/unit/test_2127_background_task_gate.py` (34) — the wait-loop tests replay
+Tests: `tests/unit/test_2127_background_task_gate.py` — the wait-loop tests replay
 both measured shapes and assert the **end state**, each verified to fail without its half
 of the gate: the fan-out-still-running stream (late `RESULTS:` answer survives instead of
 the placeholder) against the ledger half, and the ledger-empty-while-composing stream
@@ -758,10 +765,12 @@ assert the same behaviour through the real resolver.
 
 ## The Kill the Gate Correctly Does Not Cover (#2467)
 
-The #2127 gate governs what happens while the CLI is **still alive**. A background
-*shell* takes the other exit: the CLI finishes the turn on its own
-(`terminal_reason: "completed"`, `is_error: false`), waits ~5s, kills the task, and
-reports the kill in its own stdout — three system events after the `result` line:
+The #2127 gate governs what happens while the CLI is **still alive**. On Claude Code
+before 2.1.292 a background *command* takes the other exit: the CLI finishes the turn on
+its own (`terminal_reason: "completed"`, `is_error: false`), waits ~5s, kills the task,
+and reports the kill in its own stdout — three system events after the `result` line. A
+newer CLI sends the same events for a command still running when the process ends, such as
+one a background subagent started:
 
 ```json
 {"type":"system","subtype":"background_tasks_changed","tasks":[]}
@@ -769,8 +778,8 @@ reports the kill in its own stdout — three system events after the `result` li
 {"type":"system","subtype":"task_notification","task_id":"…","status":"stopped","output_file":"…"}
 ```
 
-Nothing about the gate is wrong here — `local_bash` is on the denylist by sound
-design (see above) and the process exited normally, so early-finalize never ran.
+Nothing about the gate is wrong here — the process exited normally, so early-finalize
+never ran.
 The defect was pure reporting: the stored row was a clean `success` whose response
 was the model's announcement ("…waiting for the completion notification"), and the
 kill existed only as raw bytes inside `execution_log`.
@@ -781,18 +790,26 @@ called from `apply_result` — see
 already ride `execution_log` on every deployed agent image — deriving there needs no
 base-image rebuild (the #1741 precedent), and this file's machinery stays
 byte-identical, pinned by `tests/unit/test_2467_bg_kill_agent_negative_controls.py`:
-the #2127 marker stays scoped to waited types, no agent-side notice fires for a
-killed shell, and the ledger-widening "fix" is proven inert (the first event above —
-the ledger draining to `[]` **before** exit — is why any snapshot-keyed counter
-reads 0 at finalize regardless of the denylist).
+the #2127 marker stays off, no agent-side notice fires for a killed command, and
+counting commands in the ledger does not reveal the kill (the first event above — the
+ledger draining to `[]` **before** exit — is why any snapshot-keyed counter reads 0 at
+finalize).
+
+**A stop the model knew about is not lost work (#5547).** The CLI sends the same events
+when the model calls `TaskStop` and when a command reaches its own time limit. The scan
+leaves out a task with a successful `TaskStop` call, and one of the main conversation's
+own tasks stopped after an answer and followed by another. A command that dies with the
+subagent that started it (`parent_task_id` in its ledger entry) stays flagged: nobody is
+told. So does a stop at the limit during the first answer, because an older CLI does not
+name the parent and the two look the same there.
 
 Two shapes, one record: `was_backgrounded_by` distinguishes a task the model
 backgrounded deliberately (`requested`) from a FOREGROUND command the harness
 auto-promoted at its tool timeout (`tool_timeout`, from the mid-call
 `task_updated {"is_backgrounded": true}` patch) — the second is always an incident,
 work the model was counting on. Both tool results promise *"You will be notified
-when it completes"*, a promise `--print` structurally cannot keep; removing the
-mechanism that talks the model into the plan is the sibling issue #2468.
+when it completes"*, a promise `--print` keeps only within the limits above; what the
+prompt tells the model about it is the sibling issue #2468.
 
 | Aspect | Chat (Sequential) | Task (Parallel) |
 |--------|-------------------|-----------------|
