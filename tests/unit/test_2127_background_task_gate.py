@@ -20,9 +20,10 @@ The kill lands <=t+39.82s, i.e. after the placeholder and before the answer.
 
 The fix pairs `result_seen` with the CLI's own in-flight ledger
 (`system/background_tasks_changed`, whose `tasks` array is a full snapshot) and
-defers the finalize while work the CLI waits for is still listed. Background
-*shells* (`local_bash`) are excluded: the CLI grants them only a ~5s grace and
-kills them, so waiting on one would re-open #970's original problem domain.
+defers the finalize while work the CLI waits for is still listed. Since Claude
+Code 2.1.292 that includes background *commands* (`local_bash`), which the CLI
+used to kill ~5s after the result (#5547): it waits for the command, stops it
+itself at the command's own time limit, and gives the model another turn.
 
 Assertions here are on **end state** (which answer survives), not on the
 mechanism — `docs/memory/learnings.md` (2026-07-21) records that a test which
@@ -159,19 +160,17 @@ class TestCountWaitedBgTasks:
         msg = json.loads(_bg("local_agent", "local_agent"))
         assert he._count_waited_bg_tasks(msg) == 2
 
-    def test_background_shell_is_not_waited_for(self):
-        """`claude -p` kills a background shell ~5s after the result rather than
-        waiting for it (measured 5.09s), so it must never hold the finalize."""
-        msg = json.loads(_bg("local_bash"))
-        assert he._count_waited_bg_tasks(msg) == 0
+    def test_counts_background_commands(self):
+        """#5547: the CLI waits for a background command since 2.1.292."""
+        assert he._count_waited_bg_tasks(json.loads(_bg("local_bash"))) == 1
 
-    def test_mixed_counts_only_the_waited_ones(self):
-        msg = json.loads(_bg("local_bash", "local_agent", "local_shell"))
-        assert he._count_waited_bg_tasks(msg) == 1
+    def test_mixed_counts_all(self):
+        msg = json.loads(_bg("local_bash", "local_agent", "local_bash"))
+        assert he._count_waited_bg_tasks(msg) == 3
 
     def test_unknown_type_counts_as_waited(self):
-        """Denylist, not allowlist: an unrecognised type (a future workflow)
-        must gate, because failing the other way silently restores #2127."""
+        """An unrecognised type (a future kind of task) must gate, because
+        failing the other way silently restores #2127."""
         msg = json.loads(_bg("some_future_workflow"))
         assert he._count_waited_bg_tasks(msg) == 1
 
@@ -244,23 +243,56 @@ class TestWaitLoopGate:
         assert term.called
         assert any("finalizing early" in r.getMessage() for r in caplog.records)
 
-    def test_background_shell_does_not_hold_the_finalize(self, patched_loop):
-        """A lingering `local_bash` is #970's original problem domain — the CLI
-        does not wait for it, and neither may we."""
+    def test_answer_after_a_silent_background_command_survives(self, patched_loop):
+        """#5547: the command is silent for longer than the idle ceiling (0.2s
+        here, 300s in production) and the CLI is waiting for it. Ending the run
+        there killed the command and stored the announcement as the answer."""
+        monkeypatch, _term = patched_loop
+        _install_popen(monkeypatch, _FakePopen([
+            _bg("local_bash"),
+            _result("I started the build, I will report back."),
+            (0.8, _bg()),                             # the command exits
+            _result("The build passed."),             # the CLI's next turn
+        ], never_exits=True))
+        ctx = _ctx(effective_timeout=10)
+
+        he._run_headless_subprocess(ctx)
+
+        assert ctx.response_parts == ["The build passed."]
+        assert ctx.return_code == 0
+
+    def test_command_pending_at_the_deadline_is_a_timeout(self, patched_loop):
+        """#5547: the run's own timeout is the limit, and it ends the run the
+        way it does for a subagent or a foreground command: a failure that says
+        so, never a success whose answer is "I started it"."""
+        monkeypatch, _term = patched_loop
+        _install_popen(monkeypatch, _FakePopen([
+            _bg("local_bash"),
+            _result("I started the build, I will report back."),
+        ], never_exits=True))
+        ctx = _ctx(effective_timeout=0.6)             # 3x the idle ceiling
+
+        with pytest.raises(subprocess.TimeoutExpired):
+            he._run_headless_subprocess(ctx)
+        assert ctx.termination_reason == "max_duration"
+
+    def test_quiet_stream_after_the_command_still_finalizes(self, patched_loop):
+        """#970 preserved: once the command has left the ledger, a process that
+        lingers in silence is ended at the idle ceiling as before. An older CLI
+        that kills the command empties the ledger too, so it takes this path."""
         monkeypatch, term = patched_loop
         _install_popen(monkeypatch, _FakePopen([
             _bg("local_bash"),
-            _result("server started"),
+            _result("done"),
+            _bg(),
         ], never_exits=True))
         ctx = _ctx(effective_timeout=10)
 
         start = time.monotonic()
         he._run_headless_subprocess(ctx)
-        elapsed = time.monotonic() - start
 
+        assert time.monotonic() - start < 5.0
         assert ctx.return_code == 0
-        assert ctx.waited_bg_tasks == 0
-        assert elapsed < 2.0, "a background shell must not defer the finalize"
         assert term.called
 
     def test_pending_forever_still_bounded_by_the_budget(self, patched_loop):
