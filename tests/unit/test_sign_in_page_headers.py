@@ -56,7 +56,7 @@ def test_nginx_hands_the_sign_in_to_the_backend_with_no_header_of_its_own(prefix
     assert block, f"no location for {prefix}"
     lines = [line.strip() for line in block.group(1).splitlines() if line.strip()]
     assert "proxy_pass http://trinity-backend:8000;" in lines
-    assert "proxy_set_header Host $host;" in lines, "the backend offers sign-in by host"
+    assert "proxy_set_header Host $host$client_port;" in lines, "the backend offers sign-in by host"
     assert "proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;" in lines
     assert "proxy_set_header X-Forwarded-Proto $fwd_proto;" in lines
     assert [line for line in lines if line.startswith(("add_header", "include"))] == [
