@@ -34,7 +34,9 @@ from models import (
     WebhookStatusResponse,
 )
 from dependencies import (
+    acting_person_view,
     acting_turn_reach,
+    names_its_own_running_turn,
     own_dispatch_reach,
     acting_turn_user_id,
     agent_may_reach,
@@ -51,6 +53,7 @@ from dependencies import (
     VIEWER_OWNER,
     VIEWER_SHARE,
     row_is_acting_turns,
+    row_is_persons_workspace_turn,
     row_is_own_agents_dispatch,
     row_is_persons_earlier_run,
     row_is_viewers,
@@ -65,6 +68,7 @@ from dependencies import (
     resolve_source_agent,
 )
 from database import db, Schedule, ScheduleCreate, ScheduleExecution
+from db.schedules.executions import SCHEDULED_RUN_STATUS_FIELDS
 from services import (
     dispatch_admission_service,
     schedule_fire_state,
@@ -210,7 +214,15 @@ def _enforce_timeout_below_agent_cap(agent_name: str, requested_seconds: int) ->
         )
 
 
-def _can_manage_webhook(schedule, agent_name: str, current_user: User, viewer_tier: Optional[str] = None) -> bool:
+def _viewer_id(current_user) -> Optional[int]:
+    """Who the caller is here: the person an agent's key acts for in their turn
+    (`acting_turn_user_id`), else the caller."""
+    acting = acting_turn_user_id(current_user)
+    return acting if acting is not None else getattr(current_user, "id", None)
+
+
+def _can_manage_webhook(schedule, agent_name: str, current_user: User, viewer_tier: Optional[str] = None,
+                        viewer_id: Optional[int] = None) -> bool:
     """The share-tier half of who may mint, rotate, revoke or read a schedule's
     webhook (ent#875).
 
@@ -222,13 +234,15 @@ def _can_manage_webhook(schedule, agent_name: str, current_user: User, viewer_ti
     (trinity-enterprise#719: a person, or an agent key holding the grant on an
     agent its owner owns; the system key is refused). A share holder needs to
     be the creator (`agent_schedules.owner_id`). A schedule with no recorded
-    creator is the owner's alone. `viewer_tier` is the caller's
-    `agent_viewer_tier`, when the request already computed it."""
+    creator is the owner's alone. An agent's key in a person's turn is compared
+    as that person (`_viewer_id`), like the rest of what it reads there.
+    `viewer_tier` and `viewer_id` are the caller's `agent_viewer_tier` and
+    `_viewer_id`, when the request already computed them."""
     if _is_agent_third_party(current_user, getattr(schedule, "deliver_to_workspace_email", None)):
         return False
     if (viewer_tier if viewer_tier is not None else agent_viewer_tier(current_user, agent_name)) != VIEWER_SHARE:
         return True
-    uid = getattr(current_user, "id", None)
+    uid = viewer_id if viewer_id is not None else _viewer_id(current_user)
     owner_id = getattr(schedule, "owner_id", None)
     return isinstance(uid, int) and owner_id is not None and owner_id == uid
 
@@ -255,9 +269,7 @@ class _ScheduleView:
     def __init__(self, agent_name: str, current_user: User):
         self.tier = agent_viewer_tier(current_user, agent_name)
         self.admits_webhook = person_or_capability_admits(current_user, "schedules.manage", agent_name)
-        # Who "you" is: the person an agent key is acting for, else the caller.
-        acting = acting_turn_user_id(current_user)
-        self.viewer_id = acting if acting is not None else getattr(current_user, "id", None)
+        self.viewer_id = _viewer_id(current_user)
         # The creator is named to the owner tier and to a key at the key tier,
         # not to a share holder (#4281). An agent key reads as share in a shared
         # person's turn (ent#926) and on an agent its owner does not own
@@ -451,7 +463,8 @@ def _schedule_response(schedule, agent_name: str, current_user: User,
         },
         can_manage_webhook=(
             view.admits_webhook
-            and _can_manage_webhook(schedule, agent_name, current_user, viewer_tier=view.tier)
+            and _can_manage_webhook(schedule, agent_name, current_user,
+                                    viewer_tier=view.tier, viewer_id=view.viewer_id)
         ),
         can_take_over=view.can_take_over(schedule, run_tier),
         run_now_lifts=view.run_now_lifts(schedule, agent_name),
@@ -1294,6 +1307,12 @@ async def trigger_schedule(
     if reviewed_lift:
         source_payload["reviewed_by_user_id"] = current_user.id
 
+    # The run records the key's owner and no link to the turn it was triggered in,
+    # so while the key's reads are a person's it is outside them. Asked for the
+    # marker alone (`X-Trinity-Read-Narrowed`): the answer that names the run says
+    # so, and the agent does not take "not found" for a run that never started.
+    await asyncio.to_thread(acting_turn_user_id, current_user)
+
     # Call dedicated scheduler service for manual trigger
     # The scheduler handles locking, activity tracking, and execution
     try:
@@ -1544,7 +1563,7 @@ async def generate_webhook(
     # #4281: a share holder is allowed here as the schedule's creator, so the
     # write is bound to that: a mint authorized just before a take-over cannot
     # leave a live URL on a schedule whose runs now have owner tier.
-    as_creator = current_user.id if agent_viewer_tier(current_user, name) == VIEWER_SHARE else None
+    as_creator = _viewer_id(current_user) if agent_viewer_tier(current_user, name) == VIEWER_SHARE else None
     token = db.generate_webhook_token(schedule_id, creator_id=as_creator)
     if not token and as_creator is not None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=dict(_WEBHOOK_FORBIDDEN_DETAIL))
@@ -1733,7 +1752,8 @@ async def get_schedule_executions(
 
     A share holder sees only the runs they started (trinity-enterprise#875),
     plus — on a schedule they created — its cron and webhook runs, which carry
-    no user; the owner, an admin and agent keys see every run."""
+    no user; the owner, an admin and agent keys see every run. An agent key in a
+    member's turn also lists the scheduled runs, by status and times only."""
     schedule = db.get_schedule(schedule_id)
     if not schedule or schedule.agent_name != name:
         raise HTTPException(
@@ -1741,14 +1761,31 @@ async def get_schedule_executions(
             detail="Schedule not found"
         )
 
-    scope = viewer_row_scope(current_user, name)
+    with request_memo.scope():
+        scope = viewer_row_scope(current_user, name)
+        created = getattr(schedule, "owner_id", None) == scope
+        by_status = (None if scope is None or created
+                     else acting_person_view(current_user, name, scope).scheduled_runs_for)
     if scope is None:
         executions = db.get_schedule_executions(schedule_id, limit=limit)
         return [ExecutionResponse(**e.model_dump()) for e in executions]
     executions = db.get_schedule_executions(
-        schedule_id, limit=limit, source_user_id=scope,
-        include_unattributed=getattr(schedule, "owner_id", None) == scope)
-    return [_as_listed_for_share_holder(e, scope) for e in executions]
+        schedule_id, limit=limit, source_user_id=scope, include_unattributed=created,
+        **({"scheduled_runs_for": by_status} if by_status else {}))
+    return [_as_listed_for_share_holder(e, scope)
+            if not by_status or row_is_viewers(scope, e.source_user_id)
+            else _status_only(e, SCHEDULED_RUN_STATUS_FIELDS) for e in executions]
+
+
+# What the owner's run reads of its own row while a member's or a delegated turn
+# runs (`names_its_own_running_turn`): its status, and the run it retries, by which
+# the MCP server knows a retry's delegation from a new one. An allowlist.
+OWN_RUN_STATUS_FIELDS = SCHEDULED_RUN_STATUS_FIELDS + ("retry_of_execution_id",)
+
+
+def _status_only(execution, fields) -> ExecutionResponse:
+    row = execution.model_dump()
+    return ExecutionResponse(message="", response=None, error=None, **{field: row[field] for field in fields})
 
 
 # Who started a run and with which credential. A run that carries no person is
@@ -1771,8 +1808,13 @@ async def get_agent_executions(
     name: AuthorizedAgent,
     limit: int = 50,
     current_user: User = Depends(get_current_user),
+    include_started_by_turn: bool = False,
 ):
     """Get execution summaries for an agent - optimized for list views.
+
+    `include_started_by_turn` adds, to an agent key's narrowed list only, the
+    runs here that its turn started or its own key dispatched: rows it already
+    opens by id. It never removes one and changes no other caller's list.
 
     Returns lightweight ExecutionSummary objects that exclude large text fields:
     - response, error, tool_calls, execution_log
@@ -1789,14 +1831,28 @@ async def get_agent_executions(
     # trinity-enterprise#875: a share holder's list is their own executions,
     # filtered in SQL before the LIMIT. The kwarg is passed only when it applies,
     # so the owner's and an agent key's call is byte-for-byte the old one.
-    scope = viewer_row_scope(current_user, name)
+    more = {}
+    with request_memo.scope():  # one memo for the decision: see get_execution
+        scope = viewer_row_scope(current_user, name)
+        view = acting_person_view(current_user, name, scope)
+        if view.workspace_email:
+            more["workspace_email"] = view.workspace_email
+        if view.scheduled_runs_for:
+            more["scheduled_runs_for"] = view.scheduled_runs_for
+        if scope is not None and include_started_by_turn:
+            reach = acting_turn_reach(current_user, scope)
+            if reach is not None:
+                more["started_by"] = (reach.agent, reach.link)
+            own = own_dispatch_reach(current_user, name, scope)
+            if own is not None:
+                more["dispatched_with"] = (own.agent, own.key_id)
     if scope is None:
         executions = db.get_agent_executions_summary(name, limit=limit)
     else:
-        executions = db.get_agent_executions_summary(name, limit=limit, source_user_id=scope)
+        executions = db.get_agent_executions_summary(name, limit=limit, source_user_id=scope, **more)
     # trinity-enterprise#754: "ran without approval" — one batch read for the page.
     flags = skill_gate_map_service.self_approved_flags(
-        name, [e.get("id") for e in executions], current_user)
+        name, [e.get("id") for e in executions if not e.get("status_only")], current_user)
     for e in executions:
         e["gate_self_approved"], e["gate_self_approved_by_viewer"] = flags.get(e.get("id"), (False, False))
     return executions
@@ -1830,19 +1886,24 @@ async def get_execution(
     # trinity-enterprise#978: the view is decided BEFORE the row is read, so an
     # id that does not exist and a row outside the view cost the same lookups
     # and carry the same narrowed-read marker.
-    scope = viewer_row_scope(current_user, name)
-    # #4173: an agent key acting in a shared person's or a visitor's turn also
-    # reads that turn's own row and the runs it started. Decided here, before
-    # the row, for the same reason as the scope.
-    reach = acting_turn_reach(current_user, scope)
-    # trinity-enterprise#1844: an agent's key narrowed by the tier rule also
-    # reads a run its own agent dispatched here with this key. Before the row too.
-    own = own_dispatch_reach(current_user, name, scope)
+    # One memo for the decision: the running turns are read and rated once.
+    with request_memo.scope():
+        scope = viewer_row_scope(current_user, name)
+        # #4173: an agent key acting in a shared person's or a visitor's turn also
+        # reads that turn's own row and the runs it started. Decided here, before
+        # the row, for the same reason as the scope.
+        reach = acting_turn_reach(current_user, scope)
+        # trinity-enterprise#1844: an agent's key narrowed by the tier rule also
+        # reads a run its own agent dispatched here with this key. Before the row too.
+        own = own_dispatch_reach(current_user, name, scope)
+        view = acting_person_view(current_user, name, scope)  # before the row too
+        own_status = names_its_own_running_turn(current_user, execution_id, scope)
     execution = db.get_execution(execution_id)
     in_full = bool(
         execution
         and execution.agent_name == name
         and (row_is_viewers(scope, execution.source_user_id)
+             or row_is_persons_workspace_turn(view, execution)
              or row_is_acting_turns(reach, execution)
              or row_is_own_agents_dispatch(own, execution))
     )
@@ -1855,6 +1916,8 @@ async def get_execution(
         and execution.agent_name == name
         and row_is_persons_earlier_run(reach, execution)
     )
+    if not (in_full or result_only) and own_status and execution and execution.agent_name == name:
+        return _status_only(execution, OWN_RUN_STATUS_FIELDS)
     if not (in_full or result_only):
         # ent#875: a row that is not the share holder's answers the same 404 as
         # an id that does not exist, so it cannot be told apart from one.
@@ -1888,14 +1951,17 @@ async def get_execution_log(
     Returns the raw Claude Code execution transcript as JSON array.
     This includes all tool calls, thinking, and responses.
     """
-    scope = viewer_row_scope(current_user, name)  # before the row: see get_execution
-    reach = acting_turn_reach(current_user, scope)  # #4173, also before the row
-    own = own_dispatch_reach(current_user, name, scope)  # trinity-enterprise#1844, before the row
+    with request_memo.scope():  # before the row, and one memo: see get_execution
+        scope = viewer_row_scope(current_user, name)
+        reach = acting_turn_reach(current_user, scope)  # #4173
+        own = own_dispatch_reach(current_user, name, scope)  # trinity-enterprise#1844
+        view = acting_person_view(current_user, name, scope)
     execution = db.get_execution(execution_id)
     if (
         not execution
         or execution.agent_name != name
         or not (row_is_viewers(scope, execution.source_user_id)
+                or row_is_persons_workspace_turn(view, execution)
                 or row_is_acting_turns(reach, execution)
                 or row_is_own_agents_dispatch(own, execution))
     ):

@@ -122,7 +122,8 @@ delegation was for (``turn_origin_user_id`` at dispatch), so the wake carries
 that person when they are owner tier on the delegator, and nobody otherwise:
 
 * the owner's own work (the agent's owner, an admin, a provider-rated member)
-  wakes as an owner turn and reads at the full view;
+  wakes as an owner turn; the owner's reads at the full view, a member's reads
+  that member's runs (`turn_tier_service.reads_as_person`);
 * a person the delegator is only shared with, a person seated on it (rated
   owner but held to that person, trinity-enterprise#1318), a person who cannot
   open it at all (a hub's member, whose delegating turn ran ``delegated``),
@@ -502,8 +503,9 @@ def _standing_person(caller: str, row) -> Optional[int]:
     except Exception:  # noqa: BLE001 — never raise on the billed terminal path
         logger.debug("ent#1216: standing unreadable for %s", caller)
         return None
-    # Owner tier, and not held to the person: a seated person's turn is rated
-    # owner and reads narrowed (trinity-enterprise#1318), so it wakes as before.
+    # Owner tier, and not held to the person: a seated person's wake carries
+    # nobody, as before (trinity-enterprise#1318). A member's carries the member,
+    # and reads that member's runs.
     if tier != turn_tier_service.OWNER or turn_tier_service.held_to_person(tier, kind):
         return None
     return person

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -29,6 +30,7 @@ import dependencies  # noqa: E402
 from database import db  # noqa: E402
 from db_models import McpApiKeyCreate  # noqa: E402
 from routers import reminders  # noqa: E402
+from services import turn_tier_service  # noqa: E402
 from utils.read_narrowing import HEADER as NARROWED, ReadNarrowedMiddleware  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -241,6 +243,19 @@ def test_in_a_turn_that_may_set_one_the_agent_works_with_every_reminder(r):
         assert NARROWED not in answer.headers, turn
         for reminder_id in (made.json()["id"], _reminder(r, "shared")):
             assert _cancel(r, headers, reminder_id).status_code == 200, turn
+
+
+def test_while_the_owner_keeps_a_list_a_member_turn_works_with_the_members_reminders(r, monkeypatch):
+    """Such a turn may not set a reminder, and neither may a delegated one: its
+    person cannot open the agent, so not even one they set before is listed."""
+    before = _reminder(r, "outsider")
+    monkeypatch.setattr(turn_tier_service, "_denied_list", lambda _db, _agent: SimpleNamespace(active=True))
+    for turn, headers in _each_turn(r, {turn: OTHERS[turn] for turn in ("member", "delegated")}):
+        whose = {"member"} if turn.startswith("member") else set()
+        answer = _list(r, headers)
+        assert _listed(answer) == whose and answer.headers.get(NARROWED), turn
+        for reminder_id in (r.set["owner"], before):
+            assert _cancel(r, headers, reminder_id).status_code == 404, turn
 
 
 # ---------------------------------------------------------------------------
