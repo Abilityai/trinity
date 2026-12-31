@@ -169,6 +169,32 @@ def _pending(n, start=0):
 
 
 # ---------------------------------------------------------------------------
+# 0. The live trigger of an ingested item (trinity-enterprise#1856)
+# ---------------------------------------------------------------------------
+
+def test_an_ingested_item_is_announced_by_its_ids_only(monkeypatch):
+    """`operator_queue_new` goes to every `/ws` client that may see the agent.
+    It carries the item's id and the agent, as the ask path's does; the title
+    the agent wrote is read from `GET /api/operator-queue`."""
+    db = _fake_db()
+    svc = _wire(monkeypatch, db, [{
+        "id": "req-1", "status": "pending", "type": "approval", "priority": "high",
+        "title": "codeword-title", "question": "codeword-question",
+        "created_at": "2026-12-22T10:00:00Z"}])
+    ws = MagicMock()
+    ws.broadcast = AsyncMock()
+    monkeypatch.setattr(oqs, "_websocket_manager", ws)
+
+    asyncio.run(svc._sync_agent("a"))
+
+    assert len(_created_agent_items(db)) == 1
+    sent = [json.loads(c.args[0]) for c in ws.broadcast.await_args_list]
+    assert [e for e in sent if e["type"] == "operator_queue_new"] == [
+        {"type": "operator_queue_new", "data": {"id": "req-1", "agent_name": "a"}}]
+    assert "codeword" not in json.dumps(sent)
+
+
+# ---------------------------------------------------------------------------
 # 1. Depth cap (primary bound)
 # ---------------------------------------------------------------------------
 

@@ -64,18 +64,96 @@ Architecture: [agent-runtime.md](../architecture/agent-runtime.md#agent-runtimes
    Session tab resumes via `resume_session_id`, and the #1083 async 202 path is
    open (`async_dispatch=True`).
 
+## Container-start check (trinity-enterprise#1387)
+
+1. **Start.** `main.py` calls `opencode_start_check.schedule_start_check(app)`;
+   on OpenCode (and only when `runtime_available`) the startup handler sets
+   `runtime_start_check: checking` and starts a task that waits out the orphan
+   sweep's boot grace (`orphan_sweeper._startup_delay_seconds()`, 90 s) and
+   then calls `run_check()`. The wait is there because the turn's cleanup
+   sweeps the container (`utils/orphan_sweep`) while `startup.sh` may still be
+   running boot steps.
+2. **Stand-in.** `run_check` serves an endpoint on `127.0.0.1:<free port>`
+   (`_StandIn`) that streams one word chosen for this check, behind a key
+   chosen for this check (`Authorization: Bearer` or `x-api-key`): OpenAI-
+   compatible chat completions, and Anthropic Messages on `/messages`. It calls
+   `execute_headless(..., stand_in=(base URL, key))` with no execution id, so
+   the ent#1384 turn-scope gate reads it as no platform turn and nothing
+   outside the runtime reaches `_execute_opencode`.
+   - Agent with its own provider: the model is `trinity_start_check/reply`,
+     and the runtime declares that provider from the stand-in
+     (`_stand_in_provider_env`), set after the agent's `.env`; the turn's own
+     fixed names still win.
+   - Agent on a managed model source (`model_source_marked()`): no model is
+     sent, so the turn runs at the agent's own level on the `managed` provider,
+     the only model such an agent may run. The runtime puts the stand-in's
+     address in place of the source's, drops the source's headers, and sets the
+     check's key as `TRINITY_MODEL_SOURCE_API_KEY` in that spawn's env. A turn
+     sent afterwards reads the source from the container baseline as before.
+3. **Turn.** `execute_headless` runs as for any task turn (`_execute_with_stall_retry`
+   → `_execute_opencode`): the agent's workspace,
+   state folder, `.mcp.json`, guardrails and read-only mode, the authority
+   checks, platform instructions through the sealed descriptor and an
+   Execution Context block, the image's provider seed copied into the turn's
+   config folder and an existing `~/.opencode` settled
+   (`_settle_plugin_install`), so OpenCode starts no plugin install during the
+   turn (FR-8f), the pinned binary, the stall watchdog. The stall
+   window is the one a real turn on this agent gets
+   (`check_window_seconds()`: `OPENCODE_STALL_TIMEOUT_SEC`, 300 s, never more
+   than the agent's turn timeout), plus `AFTER_FIRST_OUTPUT_SEC` (60 s) to
+   finish, never more than the turn timeout.
+   The check's time leaves less than `_MIN_RETRY_BUDGET_SEC` after a stall,
+   so a stalled check turn is not relaunched.
+4. **Verdict.** `ok` when the response is the stand-in's random word;
+   `stalled` on a 504; `refused` on a 400 (a provider, model or source
+   refusal before OpenCode starts) or the 500 for instructions that could not
+   be sealed (`INSTRUCTIONS_UNAVAILABLE_DETAIL`); `failed` otherwise (a
+   stand-in that cannot start included). Logged as
+   `[OpenCode] start check: …`. One sample on the state folder `startup.sh`
+   has just cleared; what it does not exercise is listed in
+   [runtimes.md FR-8g](../requirements/runtimes.md).
+5. **Health.** `/health` → `runtime_start_check` (OpenCode only).
+   `monitoring_service.check_business_health` reads it into
+   `BusinessHealthCheck.runtime_start_check`, and `aggregate_health` returns
+   `unhealthy` with the fixed reason in `RUNTIME_START_CHECK_ISSUES` for
+   `stalled`, `failed` and `refused`. The reason is the agent's health issue in
+   `GET /api/monitoring/agents/{name}` (anyone who can see the agent), on the
+   admin-only Health tab and in status-change alerts; the agent Overview shows
+   the verdict only.
+
 ## Model sources
 
 | Prefix | Configured by | Notes |
 |---|---|---|
 | `openrouter/…` | `OPENROUTER_API_KEY` in the agent `.env`, else the platform `openrouter_api_key` setting | Built-in provider, no block needed. No key anywhere → refused before the subprocess |
-| `ollama/…` | `OPENCODE_PROVIDER_OLLAMA_BASE_URL` (alias `OPENCODE_OLLAMA_BASE_URL`) > platform `opencode_default_provider_base_url` > the container's default gateway | `/v1` appended; the turn's model is always declared |
-| `<id>/…` (any) | `OPENCODE_PROVIDER_<ID>_BASE_URL`, `_API_KEY`, `_MODELS`, `_NPM` | `<ID>` is lower-cased into the provider id; only the pre-seeded `@ai-sdk/openai-compatible` driver is accepted |
+| `ollama/…` | `OPENCODE_PROVIDER_OLLAMA_BASE_URL` in the container env (the owner's own provider named `ollama`) > platform `opencode_default_provider_base_url` > the container's default gateway | `/v1` appended; the turn's model is always declared |
+| `<id>/…` (any) | `OPENCODE_PROVIDER_<ID>_BASE_URL` in the container env, written from the owner's own provider setting; `_API_KEY`, `_MODELS` also from `.env` | `<ID>` is lower-cased into the provider id; only the pre-seeded `@ai-sdk/openai-compatible` driver is accepted |
 | `anthropic/…`, `openai/…` | the provider's own key in `.env` | models.dev providers |
 
 The provider block is computed **per turn** from the spawn env (the agent `.env`
-over the container baseline, #1999), so a changed `.env` applies on the next turn
-with no restart. An operator's own `provider.<id>` in `opencode.json` wins on
+over the container baseline, #1999), so a changed key or model list in `.env`
+applies on the next turn with no restart. A provider's address and driver
+(`_BASE_URL`, `_NPM`, `OPENCODE_OLLAMA_BASE_URL`) are refused from `.env`
+(`execution_env.RUNTIME_ENV_ALLOW` keeps only the settings that are not an
+address, trinity-enterprise#1385), so only the container env sets them, and a
+provider declared in `.env` with no address the platform takes fails the turn
+with a 400 that says so (`opencode_provider.ADDRESS_NOT_FROM_ENV`). So does a
+turn on a provider whose only line in `.env` is the ignored address
+(`require_provider_address`). `openrouter/…` has its own address: an ignored
+`OPENCODE_PROVIDER_OPENROUTER_BASE_URL` leaves the turn on OpenRouter itself.
+
+**The owner's own provider** (trinity-enterprise#1385):
+`OwnProviderRow.vue` (Settings → General, OpenCode agents, owner or admin) →
+`stores/agents.js::setOpenCodeProvider` → `PUT /api/agents/{name}/opencode-provider`
+(`routers/agent_opencode_provider.py`, `OwnedAgentByName` + `require_person`) →
+`services/agent_opencode_provider_service.py::validate` →
+`db.set_agent_opencode_provider` (`agent_ownership.opencode_provider`, `{id, base_url}`,
+no key). On the next create or recreate `settings_service.apply_opencode_provider_env`
+replaces every address name in the container env with
+`OPENCODE_PROVIDER_<ID>_BASE_URL`; `helpers.check_opencode_provider_env_matches`
+makes a cold start recreate a container that does not match. In the container the
+agent server takes that name from the baseline (`.env` cannot set it), and the
+per-turn provider block points the turn there with the key from `.env`. An operator's own `provider.<id>` in `opencode.json` wins on
 `npm`/`options`; model lists are unioned.
 
 **Images** (Abilityai/lilu#660). The pinned binary accepts an image only on a
@@ -151,27 +229,123 @@ golden captured before the change. The rest: `test_ent1350_agent_*.py`, and
   (`OPENCODE_MODELS_PATH=/dev/null`, no catalog fetch), the running command's
   platform template, and a fresh `trinity-<random>` primary agent that carries
   the turn's denies (guardrail `disallowed_tools` and read-only), so a workspace
-  agent or `permission` block cannot re-open a denied tool. `--agent` names that
+  agent or `permission` block cannot re-open a denied tool. A run that carries
+  an allow list (trinity-enterprise#1396) also gets `"**": "deny"` after the
+  guard's `"*"` gate and an `allow` per listed tool's OpenCode id ahead of
+  those denies (`tool_allowlist.opencode_allow_ids`); the plugin lifts only the
+  gate. `--agent` names that
   agent; if OpenCode falls back to another agent, the turn is stopped as soon as
   OpenCode reports the fallback. Before the spawn, `check_sources` refuses the
   turn, naming the file and the fix, when an agent-writable source holds what no
   later layer can take back (a workspace setting outside the kept set, a plugin
-  or custom tool, front matter that is not YAML or JSON, a signed-in account, a
-  resumed session that stores allow rules, a command shell block while the shell
-  is denied, a file or web address read for the turn while reads or fetches are
-  denied). No turn takes OpenCode snapshots (trinity-enterprise#1387: a
+  or custom tool, an MCP server named `trinity`, front matter that is not YAML
+  or JSON, a signed-in account, a resumed session that stores allow rules, and, on every turn, what OpenCode
+  would run or read with no tool call and so no hook: a command's shell line,
+  a file it names with `@` (from the worktree: the git repository's top
+  folder, or `/` outside one; a folder is only listed and runs), a colon in its name, a workspace `instructions`
+  entry other than `AGENTS.md` / `CLAUDE.md` / `CONTEXT.md`, a `{file:…}`
+  substitution). The top layer also pins the shell program (`TURN_SHELL`,
+  `/bin/bash`), so neither a workspace `shell` nor `$SHELL` picks the program
+  a checked command runs in. It reads the workspace, OpenCode's auth and database, never the
+  per-turn config folder, so the guard's own `plugin:` entry there is not a
+  refusal. No turn takes OpenCode snapshots (trinity-enterprise#1387: a
   snapshot hashed and copied every untracked workspace file before the first
   model call, so the silent window before a turn's first output grew with the
   workspace), and none asks OpenCode for a session title: the top layer
   disables OpenCode's `title` agent, whose call ran on a model the owner did
   not choose and was missing from the turn's reported cost (FR-8e). On a turn
-  that denies a tool, OpenCode installs no package from
-  git, and while the shell is denied its git calls get
-  no transport; its file search runs the image's `/usr/bin/rg`. The programs
-  OpenCode starts on its own are held only as far as they were checked
-  (`PROGRAM_STARTS`, read by hand from the pinned source and not known to be
-  complete). Refusals and kept settings are listed in
+  that denies a tool, OpenCode installs no package from git, and while the shell is denied its git calls get
+  no transport; its file search runs the image's `/usr/bin/rg`. The guard's
+  `"*": "deny"` on the same agent (below) is not one of those denies: it is
+  lifted on every turn whose guard loads. The programs OpenCode starts on its own are held only as far as
+  they were checked (`PROGRAM_STARTS`, read by hand from the pinned source and
+  not known to be complete). Refusals and kept settings are listed in
   `docs/user-docs/agents/agent-runtimes.md`.
+- **The guardrail hooks run through the guard bridge (trinity-enterprise#1382).**
+  The per-turn config's only `plugin:` entry is the root-owned
+  `/opt/trinity/opencode-guard/index.js` (a `plugin:` in the shared
+  `opencode.json` does not reach the turn, and one in a workspace config refuses
+  it). Its `tool.execute.before`/`after`
+  hooks and its messages transform pipe each call to
+  `/opt/trinity/hooks/opencode-bridge.py`, which maps OpenCode's tool ids and
+  argument names onto the Claude hook input and `exec`s the same root-owned
+  hook Claude Code runs: `bash-guardrail.py`, `file-guardrail.py` (`edit`,
+  `write`, every `apply_patch` target), `skill-gate.py` (`skill`) and
+  `output-scanner.py` (after a call, and on a failed call's error text). A tool
+  id the bridge has no row for is refused by name. Flow:
+  [agent-guardrails.md](agent-guardrails.md#opencode-guard-bridge-trinity-enterprise1382).
+  With any plugin configured, OpenCode installs `@opencode-ai/plugin` into the
+  config directory unless it is declared and locked there, so the image's
+  root-owned provider seed (`/opt/trinity/opencode`) carries it at the binary's
+  version, and each turn's config folder is copied from that seed, so a turn on
+  this image fetches nothing for it. An agent on an older image runs no bridge
+  until it is recreated on this one.
+- **No guard, no tools (liveness).** The turn agent's first rule is
+  `"*": "deny"` (`top_layer`'s `gate`, ahead of the turn's own denies), so a turn
+  starts with no tool offered. OpenCode 1.18.32 builds an agent's rules as its
+  defaults, then the config `permission` (the workspace's, with `tools` turned
+  into rules ahead of it), then the agent's own, and a tool is offered only when
+  the last rule that matches it is not a `*` deny
+  (`packages/opencode/src/agent/agent.ts`, `config/config.ts`,
+  `permission/index.ts`); so no workspace `permission` or `tools` allow gets
+  past the gate, which a config-level `"*"` did not hold (a workspace
+  `{"*": "allow", "bash": "allow"}` re-opened bash; measured). Only the
+  plugin's `config` hook lifts it: it reads the agent's name from
+  `TRINITY_TURN_AGENT` (set after `.env` is read, like the nonce), requires a
+  `trinity-` name whose agent carries the gate, needs every bridge file
+  root-owned and unwritable, and then deletes that one rule from that agent.
+  OpenCode runs plugin `config` hooks before anything reads the agents
+  (`project/bootstrap.ts`), and the change reaches the turn (measured). The
+  plugin touches no config `permission`, so an owner's own `"*": "deny"` in a
+  workspace config still holds, and the read-only and guardrail denies stay.
+  A plugin that does not find the agent or its gate lifts nothing and writes
+  `turn_agent_missing`. A broken
+  bridge refuses the turn before the spawn; after the child exits, a turn whose
+  plugin did not write this attempt's `loaded` marker
+  (`$XDG_CONFIG_HOME/trinity-guard-loaded`, matched against a fresh
+  `TRINITY_GUARD_NONCE` set after `.env` is read) ends with a 500 whose
+  `metadata.error_code` is `guardrails_not_loaded`, one `opencode_guard` event
+  and `/health` `not_loaded`, once the turn started (a `step_start`) or
+  OpenCode exited 0. A non-zero exit before the first step made no model
+  request, so no tool was offered: it is classified as OpenCode's own failure,
+  with its stderr in the detail and the log (a broken config file is one),
+  and `/health` keeps what the last turn showed. A 500 is redelivered
+  by no push, callback or pull path; the code rides in `metadata` because the
+  pull boundary rejects an `error_code` outside its taxonomy. A started turn
+  that the timeout or the turn limit ends keeps its 504 or 422, and a missing
+  marker is still recorded: the same event and `/health` `not_loaded`.
+- **A visitor's turn is refused (trinity-enterprise#1382).** The bridge runs
+  the guardrail hooks but not `turn-tier-guard.py` (exempt on OpenCode), so
+  nothing holds a turn's file tools to one person's paths. Both entry points
+  (`execute`, `execute_headless`) call
+  `turn_scope.require_owner_tier(RUNTIME_LABEL, execution_id, refuse_visitors=True)`
+  before anything else: a share turn of kind `visitor` is refused with 403
+  `turn_refused`, `reason: visitor_cannot_run_on_runtime`
+  (`turn_scope.REFUSED_VISITOR_NOT_FENCED`), whatever the platform's `shell`
+  answer (the agent's `visitor_shell` switch) says. The sentence keeps the
+  phrase `public_chat_service._TURN_REFUSED_MARKERS` recognises, so a
+  public-link visitor reads the usual *This agent isn't taking conversations
+  from public links right now*. A shared person's turn, a seated person held
+  back and a schedule run keep their own refusals; Gemini CLI and Codex do not
+  pass the flag, so their visitors still follow the switch.
+- **A skill OpenCode will refuse is named before it runs (trinity-enterprise#1382).**
+  `opencode_authority.command_holds_shell_line(template, arguments)` is the one
+  rule (over `holds_shell_line`, OpenCode's own pattern): `check_sources`
+  refuses a run whose command text, arguments or built text hold a shell line,
+  and `opencode_runtime.shell_line_commands()` lists the commands that rule
+  refuses with empty arguments (so `!$ARGUMENTS` or `!$1` before a backtick,
+  which closes into a shell line when empty, is listed), over the same
+  `load_workspace_commands` map (a skill winning a
+  name clash with a `.claude/commands` file). On OpenCode only,
+  `routers/skills.py::_mark_run_refusals` sets `run_refusal: "shell_line"` on
+  each listed skill whose folder is in that list (the Skills tab's card badge
+  and stated total, [skills-tab.md](skills-tab.md)), and `/health` carries
+  `shell_line_commands` (`opencode_runtime.shell_line_count()`: a count,
+  `null` when it cannot be counted or past `SHELL_LINE_COUNT_MAX_FILES` /
+  `SHELL_LINE_COUNT_MAX_BYTES`, read again only when a file's size, change time
+  or inode changed; names stay off the unauthenticated endpoint). Run stays offered; the refusal at run
+  time is the authority and also catches a shell line the arguments bring
+  (arguments that fill such a placeholder leave none, and that run goes ahead).
 - **B2 — the prompt never travels in argv.** The message is written to stdin and
   stdin closed (the #3838 class on dev); `--` is kept, so a >128 KiB message no
   longer makes `Popen` raise `E2BIG`. A failed handoff (`BrokenPipeError`, child
@@ -280,8 +454,9 @@ golden captured before the change. The rest: `test_ent1350_agent_*.py`, and
   `X-Trinity-Denied-Tools` header the agent server puts on the Trinity MCP entry
   of every turn's config (`opencode_mcp.apply_trinity_denied_header`, from the
   turn's own deny list). A marked key with no list from the backend is refused
-  every tool. A workspace `opencode.json` may redeclare the `mcp` entry without
-  the header; the backend's list still applies. A refusal writes an audit row
+  every tool. A workspace OpenCode config that declares a server named `trinity`
+  refuses the turn (`check_sources`), and the backend's list applies whatever
+  the header says. A refusal writes an audit row
   under the real tool's name with `denied: true`.
 - **Records.** The agent server records a `trinity_call_tool` call as
   `trinity_<tool>` with its `arguments` as the input
@@ -338,6 +513,8 @@ golden captured before the change. The rest: `test_ent1350_agent_*.py`, and
 - `tests/unit/test_lilu257_opencode_runtime.py` — parse, errors, stdin delivery, env-delivered controls
 - `tests/unit/test_lilu257_opencode_provider.py` — provider grammar, OpenRouter refusal
 - `tests/unit/test_ent1385_opencode_authority.py` — top layer, refusals, deny-turn settings, the program-start inventory
+- `tests/unit/test_ent1384_opencode_turn_scope.py` — a shared person's and a visitor's turn refused before the spawn, the visitor whatever `visitor_shell` says
+- `tests/unit/test_ent1382_opencode_shell_line_warning.py` — the early warning names exactly what a run refuses (one rule), listing and `/health` on OpenCode only
 - `tests/unit/test_ent1387_opencode_real_binary.py` — the pinned binary itself: a chat, a headless and a playbook turn with their reported tokens and cost, a model that never answers or stops half way (504 inside the budget), no snapshot store anywhere (with a control that finds one when snapshots are on), no session-title call; skipped without the binary, failed instead with `TRINITY_REQUIRE_OPENCODE_BIN=1`
 - `tests/unit/test_lilu257_opencode_mcp_prompt.py` — MCP translation, platform prompt
 - `tests/unit/test_lilu257_opencode_backend_registration.py`, `test_lilu257_runtime_seam_hygiene.py`
@@ -369,5 +546,5 @@ Frontend: `stores/runtimes.js` is the one reader of both routes. `components/set
 ## Out of scope / open
 
 - The base image with the pinned binary is not yet built and published; agents need a base-image rebuild + recreate.
+- The guardrail hooks run on OpenCode (above), and the agent's own OpenCode settings can no longer offer a tool past the guard's gate or re-allow a read-only or denied tool. What OpenCode runs or reads with no tool call is refused on every turn (a command's shell line, its `@` files, a colon-named command, workspace `instructions` and `{file:…}`; a `task` prompt's `@` file by the bridge) and the shell program is pinned; each is measured on 1.18.32 with the check off and as shipped (`tests/unit/test_ent1382_opencode_unhooked_paths.py`). `/health` `guardrail_controls` reports the bridge-carried controls as `hook` (read-only and denied tools as `config`). Stated limits: a workspace MCP server starts its own program, and the agent's `.env` sets where traces are exported. Not changed: the default instruction files and skill files are read as written, symbolic links included. A schedule's or skill's allowed tools read `config`: the turn's own agent denies every tool outside the list. The chat-path turn cap reads `not_enforced`.
 - CI does not install the binary yet, so the real-binary tests are skipped there (abilityai/trinity-enterprise#1387).
-- Output and logs pass the in-container credential sanitizer, but Claude Code's guardrail hooks (Bash deny-list, credential-file protection) do not run on OpenCode.

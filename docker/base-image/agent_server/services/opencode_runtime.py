@@ -81,6 +81,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -103,6 +104,7 @@ from ..utils.credential_sanitizer import (
     sanitize_subprocess_line,
     sanitize_text,
 )
+from ..utils.orphan_sweep import spawn_guard
 from ..utils.subprocess_pgroup import EXECUTION_TAG_NAME
 from ._runtime_config import (
     _DEFAULT_EXECUTION_TIMEOUT_SEC,
@@ -123,7 +125,7 @@ from .error_classifier import (
     model_source_refusal_detail,
 )
 from . import execution_env
-from .execution_env import build_execution_env, refused_env_names
+from .execution_env import build_execution_env, refused_env_names, refused_env_set
 from .opencode_authority import (
     AGENT_FALLBACK_MARKER,
     check_sources,
@@ -141,6 +143,7 @@ from .opencode_provider import (
     ENV_SOURCE_API_KEY,
     ENV_SOURCE_MODEL,
     MANAGED_PROVIDER_ID,
+    OPENAI_COMPATIBLE_NPM,
     ManagedSource,
     OpenCodeProviderConfigError,
     apply_provider_config,
@@ -150,9 +153,10 @@ from .opencode_provider import (
     provider_env_name,
     require_ollama_base_url,
     require_openrouter_key,
+    require_provider_address,
 )
 from .process_registry import get_process_registry
-from . import turn_scope
+from . import tool_allowlist, turn_scope
 from .runtime_adapter import (
     AgentRuntime,
     RuntimeCapabilities,
@@ -184,6 +188,13 @@ _ROOT_READ_ONLY_CONFIG = Path("/opt/trinity/read-only-config.json")
 # weakref cleanup of the worker thread under load (#333). Executor SIZING is
 # explicitly out of scope here — that is #2436.
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="opencode-subproc")
+
+# #5383: the availability probe. Once `opencode --version` has answered, the
+# answer is kept for the life of the agent server: the binary is baked into the
+# image, and a probe on every turn is one more ~200 MB process starting beside
+# any run already going. A probe that did not answer is asked again next turn.
+_CLI_ANSWERED = False
+_PROBE_TIMEOUT_SEC = 5
 
 # OpenCode is model-agnostic: the window belongs to whatever `provider/model`
 # the agent is pinned to, not to the CLI. Resolved through the shared catalog,
@@ -427,12 +438,156 @@ def _shared_config_dir() -> str:
 # Privacy + determinism defaults, baked in rather than left to the CLI's own
 # (network-touching) defaults. `share: disabled` stops a turn from being
 # publishable to opencode's share service; autoupdate off keeps the pinned
-# binary pinned; no `plugin:` entries, so nothing is fetched at turn time.
+# binary pinned. The one `plugin:` entry is Trinity's guard (below), whose
+# dependency the image seeds into the root-owned `/opt/trinity/opencode`, which
+# every turn's config folder is copied from (`_COPY_FROM_SHARED`), so a turn
+# fetches nothing for it.
 _BASE_CONFIG: Dict[str, object] = {
     "$schema": "https://opencode.ai/config.json",
     "share": "disabled",
     "autoupdate": False,
 }
+
+# -- the guard bridge (trinity-enterprise#1382) -----------------------------
+# The root-owned plugin that runs the Claude guardrail hooks on OpenCode
+# (`opencode-guard/index.js` → `hooks/opencode-bridge.py`). Every file it needs;
+# the plugin checks the same list (`GUARD_FILES` there, unit-tested).
+GUARD_PLUGIN_DIR = "/opt/trinity/opencode-guard"
+GUARD_PLUGIN = GUARD_PLUGIN_DIR + "/index.js"
+GUARD_PLUGIN_ENTRY = "file://" + GUARD_PLUGIN
+GUARD_BRIDGE = "/opt/trinity/hooks/opencode-bridge.py"
+GUARD_BASE_FILES = (GUARD_PLUGIN_DIR, GUARD_PLUGIN, GUARD_BRIDGE, "/opt/trinity/hooks/lib.py")
+GUARD_HOOK_FILES = tuple(f"/opt/trinity/hooks/{name}" for name in (
+    "bash-guardrail.py", "file-guardrail.py", "output-scanner.py",
+))
+GUARD_SKILL_FILES = ("/opt/trinity/hooks/skill-gate.py", "/opt/trinity/hooks/_skill_gate.py")
+GUARD_FILES = GUARD_BASE_FILES + GUARD_HOOK_FILES + GUARD_SKILL_FILES
+# Written by the plugin's config hook into this turn's XDG_CONFIG_HOME, holding
+# this attempt's nonce and `loaded`, `bridge_missing` or `turn_agent_missing`.
+GUARD_MARKER_NAME = "trinity-guard-loaded"
+GUARD_NONCE_ENV = "TRINITY_GUARD_NONCE"
+# The name of this attempt's turn agent, whose gate the plugin lifts. Like the
+# nonce, set after `build_execution_env`, so no `.env` value reaches the plugin.
+GUARD_TURN_AGENT_ENV = "TRINITY_TURN_AGENT"
+# The liveness gate, first on the turn agent. The agent's rules are evaluated
+# after every config `permission` (and `tools`), so no config layer can offer
+# the model a tool until the plugin lifts this one rule.
+GUARD_GATE = {"*": "deny"}
+# What a marker other than `loaded` can say; anything else reads as
+# `bridge_missing`.
+_GUARD_MARKER_FAILURES = ("bridge_missing", "turn_agent_missing")
+GUARD_MARKER_MAX_BYTES = 4096
+GUARDRAILS_NOT_LOADED = "guardrails_not_loaded"
+GUARDRAILS_NOT_LOADED_MESSAGE = (
+    "Trinity's guardrails did not load for this OpenCode turn, so its answer "
+    "was not used."
+)
+# What the last turn showed, for `/health` (`not_loaded` until a turn loads it).
+_guard_turn_state: Dict[str, Optional[str]] = {"last": None}
+
+
+def apply_guard_plugin(config: Dict[str, object]) -> None:
+    """The guard is this turn's ONLY plugin entry: a `plugin:` in the
+    agent-writable shared `opencode.json` does not reach the turn. A workspace
+    `opencode.json` cannot remove it either."""
+    config["plugin"] = [GUARD_PLUGIN_ENTRY]
+
+
+def guard_files_state(paths=GUARD_FILES) -> str:
+    """`ok` | `missing` | `not_root_owned` | `writable` over the bridge's files:
+    the checks `/health` makes for the Claude registration (#3105)."""
+    stats = []
+    for path in paths:
+        try:
+            stats.append((path, os.stat(path)))
+        except OSError:
+            return "missing"
+    if any(st.st_uid != 0 for _path, st in stats):
+        return "not_root_owned"
+    if any(os.access(path, os.W_OK) for path, _st in stats):
+        return "writable"
+    return "ok"
+
+
+def guard_marker_state(turn_dir: str, nonce: str) -> str:
+    """`loaded` when the plugin wrote this attempt's marker with the bridge
+    intact and the turn agent's gate lifted; otherwise `missing`,
+    `wrong_nonce`, `bridge_missing` or `turn_agent_missing`."""
+    path = os.path.join(turn_dir, GUARD_MARKER_NAME)
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return "missing"
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            data = json.loads(fh.read(GUARD_MARKER_MAX_BYTES).decode("utf-8"))
+    except (OSError, ValueError):
+        return "missing"
+    if not isinstance(data, dict) or not nonce or data.get("nonce") != nonce:
+        return "wrong_nonce"
+    state = data.get("state")
+    if state == "loaded":
+        return "loaded"
+    return state if state in _GUARD_MARKER_FAILURES else "bridge_missing"
+
+
+def guard_turn_state() -> Optional[str]:
+    """`loaded`, `not_loaded`, or None before the first turn."""
+    return _guard_turn_state["last"]
+
+
+def _record_guard_not_loaded(execution_id: str, why: str) -> None:
+    """The status, the log line and the one event of a turn whose guard did
+    not load."""
+    _guard_turn_state["last"] = "not_loaded"
+    logger.error("[OpenCode] guardrails did not load (%s); turn failed (execution_id=%s)", why, execution_id)
+    _spool_guard_event(execution_id, why)
+
+
+def _record_ended_turn_guard(execution_id: str, turn_dir: str, nonce: str, started: bool) -> None:
+    """A turn the timeout or the turn limit ended keeps the 504 or 422 its
+    caller gets, but its guard is still recorded: a started turn without this
+    attempt's marker is a guard that did not load. Before the first step no
+    model request was made, so nothing is recorded."""
+    if not started:
+        return
+    marker = guard_marker_state(turn_dir, nonce)
+    if marker == "loaded":
+        _guard_turn_state["last"] = "loaded"
+    else:
+        _record_guard_not_loaded(execution_id, marker)
+
+
+def _guard_not_loaded(execution_id: str, why: str) -> HTTPException:
+    """Record a turn whose guard did not load, and the failure it ends with.
+
+    500 with the code in `metadata`: no push, callback or pull path redelivers
+    a 500, and the pull boundary rejects an `error_code` outside its taxonomy
+    (a rejected result would expire its lease and be delivered again)."""
+    _record_guard_not_loaded(execution_id, why)
+    return HTTPException(status_code=500, detail={
+        "message": GUARDRAILS_NOT_LOADED_MESSAGE,
+        "metadata": {"error_code": GUARDRAILS_NOT_LOADED, "error_type": GUARDRAILS_NOT_LOADED},
+    })
+
+
+def _spool_guard_event(execution_id: str, why: str) -> None:
+    """One `opencode_guard` record on the guardrails spool, in `hooks/lib.py`'s
+    versioned shape, so the forwarder ships it. Never raises."""
+    from ..guardrail_events import SPOOL_PATH
+
+    record = {
+        "ts": time.time(), "event": GUARDRAILS_NOT_LOADED, "v": 1, "event_id": str(uuid.uuid4()),
+        "kind": "hook_error", "hook": "opencode_guard", "code": GUARDRAILS_NOT_LOADED,
+        "reason": why, "execution_id": execution_id[:128] if execution_id else None,
+        "session_id": None, "tool_use_id": None,
+    }
+    try:
+        os.makedirs(os.path.dirname(SPOOL_PATH), exist_ok=True)
+        with open(SPOOL_PATH, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record) + "\n")
+    except Exception as exc:  # noqa: BLE001 — the turn's failure stands without it
+        logger.warning("[OpenCode] could not write the guard event: %s", exc)
 
 
 def _load_shared_config() -> Dict[str, object]:
@@ -816,6 +971,7 @@ def _prepare_turn_config(
     if read_only is None:
         read_only = _is_read_only()
     apply_tool_policy(config, read_only=read_only, disallowed_tools=disallowed_tools)
+    apply_guard_plugin(config)
     # trinity-enterprise#1859: the same list, for the tool `call_tool` names.
     apply_trinity_denied_header(config, disallowed_tools)
 
@@ -844,7 +1000,41 @@ _FRONTMATTER_RE = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)", re.DOTAL
 _DESCRIPTION_RE = re.compile(r"^description:[ \t]*(.+?)[ \t]*$", re.MULTILINE)
 
 
-def _command_entry(path: str) -> Optional[Dict[str, str]]:
+#: What :func:`shell_line_count` knew of each file when it checked it: size,
+#: change time and inode, or None for one it could not look at.
+_FileState = Tuple[int, int, int]
+_CheckedFiles = Dict[str, Optional[_FileState]]
+
+
+class _CommandFileChanged(Exception):
+    """A file is no longer the one its reader checked. Not an ``OSError``: an
+    unreadable file is skipped, this one makes the whole count unknown."""
+
+
+def _file_state(st: os.stat_result) -> _FileState:
+    return (st.st_size, st.st_mtime_ns, st.st_ino)
+
+
+def _read_command_file(path: str, checked: Optional[_CheckedFiles] = None) -> str:
+    """The text of one skill/command file, which the agent can replace at any
+    moment: it is opened without waiting, and what it is gets decided on the
+    descriptor it is then read through (#5439). ``OSError`` for anything but a
+    regular file; with *checked*, :class:`_CommandFileChanged` for a file that
+    is not the one checked."""
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    try:
+        st = os.fstat(fd)
+        if checked is not None and checked.get(path) != _file_state(st):
+            raise _CommandFileChanged(path)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(f"not a regular file: {path}")
+        with os.fdopen(fd, "r", encoding="utf-8", closefd=False) as fh:
+            return fh.read()
+    finally:
+        os.close(fd)
+
+
+def _command_entry(path: str, checked: Optional[_CheckedFiles] = None) -> Optional[Dict[str, str]]:
     """``{template, description}`` for one skill/command file, or None.
 
     Frontmatter is stripped from the template (it is Claude Code metadata, not
@@ -853,8 +1043,7 @@ def _command_entry(path: str) -> Optional[Dict[str, str]]:
     template — the Claude convention is that args follow the skill body.
     """
     try:
-        with open(path, "r", encoding="utf-8") as fh:
-            text = fh.read()
+        text = _read_command_file(path, checked)
     except (OSError, UnicodeDecodeError):
         return None
     description = ""
@@ -875,17 +1064,12 @@ def _command_entry(path: str) -> Optional[Dict[str, str]]:
     return entry
 
 
-def load_workspace_commands(home: Optional[str] = None) -> Dict[str, Dict[str, str]]:
-    """The agent's skills and commands as an OpenCode ``command`` map.
-
-    ``.claude/commands/<name>.md`` first, then ``.claude/skills/<name>/SKILL.md``
-    over it — the skill wins a name clash, matching the platform's skill
-    library being the managed source. Names that are not a plain command token
-    are skipped rather than sanitised, so a resolved name is always exactly
-    what the operator typed.
-    """
+def _workspace_command_files(home: Optional[str] = None) -> List[Tuple[str, str]]:
+    """``(name, path)`` for every file :func:`load_workspace_commands` reads, in
+    the order it reads them: ``.claude/commands/<name>.md``, then
+    ``.claude/skills/<name>/SKILL.md``."""
     base = os.path.join(home or _AGENT_HOME, ".claude")
-    commands: Dict[str, Dict[str, str]] = {}
+    files: List[Tuple[str, str]] = []
     commands_dir = os.path.join(base, "commands")
     skills_dir = os.path.join(base, "skills")
     try:
@@ -894,22 +1078,101 @@ def load_workspace_commands(home: Optional[str] = None) -> Dict[str, Dict[str, s
         command_files = []
     for filename in command_files:
         name, ext = os.path.splitext(filename)
-        if ext != ".md" or not _COMMAND_NAME_RE.match(name):
-            continue
-        entry = _command_entry(os.path.join(commands_dir, filename))
-        if entry:
-            commands[name] = entry
+        if ext == ".md" and _COMMAND_NAME_RE.match(name):
+            files.append((name, os.path.join(commands_dir, filename)))
     try:
         skill_names = sorted(os.listdir(skills_dir))
     except OSError:
         skill_names = []
     for name in skill_names:
-        if not _COMMAND_NAME_RE.match(name):
-            continue
-        entry = _command_entry(os.path.join(skills_dir, name, "SKILL.md"))
+        if _COMMAND_NAME_RE.match(name):
+            files.append((name, os.path.join(skills_dir, name, "SKILL.md")))
+    return files
+
+
+def load_workspace_commands(
+    home: Optional[str] = None, checked: Optional[_CheckedFiles] = None
+) -> Dict[str, Dict[str, str]]:
+    """The agent's skills and commands as an OpenCode ``command`` map.
+
+    ``.claude/commands/<name>.md`` first, then ``.claude/skills/<name>/SKILL.md``
+    over it — the skill wins a name clash, matching the platform's skill
+    library being the managed source. Names that are not a plain command token
+    are skipped rather than sanitised, so a resolved name is always exactly
+    what the operator typed. With *checked*, a file that is not the one checked
+    raises :class:`_CommandFileChanged`.
+    """
+    commands: Dict[str, Dict[str, str]] = {}
+    for name, path in _workspace_command_files(home):
+        entry = _command_entry(path, checked)
         if entry:
             commands[name] = entry
     return commands
+
+
+def shell_line_commands(
+    home: Optional[str] = None, checked: Optional[_CheckedFiles] = None
+) -> List[str]:
+    """The agent's commands a run with no arguments would refuse for a shell
+    line, sorted (trinity-enterprise#1382): the same map a turn resolves
+    ``/name`` from (``load_workspace_commands``, a skill winning a name clash)
+    and the same rule as the refusal
+    (``opencode_authority.command_holds_shell_line`` with empty arguments), so
+    the early warning names exactly what such a run refuses. A run's own
+    arguments can add a shell line (refused when it starts, not warned here),
+    or fill a placeholder so the text no longer closes into one."""
+    from . import opencode_authority
+
+    return sorted(
+        name for name, entry in load_workspace_commands(home, checked).items()
+        if opencode_authority.command_holds_shell_line(entry.get("template", ""), "")
+    )
+
+
+#: ``/health`` is polled and unauthenticated, so the count it reports
+#: (:func:`shell_line_count`) reads at most this many skill and command files,
+#: and this many bytes in all; past either it is unknown (``None``).
+SHELL_LINE_COUNT_MAX_FILES = 500
+SHELL_LINE_COUNT_MAX_BYTES = 8 << 20
+#: The last count, with the size, change time and inode of every file it read:
+#: a poll that finds them all unchanged reads none of them again.
+_shell_line_count_cache: Dict[str, object] = {}
+
+
+def shell_line_count(home: Optional[str] = None) -> Optional[int]:
+    """How many of the agent's commands :func:`shell_line_commands` names, for
+    ``/health``: ``None`` past :data:`SHELL_LINE_COUNT_MAX_FILES` or
+    :data:`SHELL_LINE_COUNT_MAX_BYTES`, when a file is not a regular file or is
+    replaced between this check and the read (#5439), and the last count while
+    no file has changed (trinity-enterprise#1382)."""
+    files = _workspace_command_files(home)
+    if len(files) > SHELL_LINE_COUNT_MAX_FILES:
+        return None
+    seen: _CheckedFiles = {}
+    total = 0
+    for _name, path in files:
+        try:
+            st = os.stat(path)
+        except OSError:
+            seen[path] = None
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            # A FIFO or device (a link to one included) would block the read.
+            return None
+        total += st.st_size
+        if total > SHELL_LINE_COUNT_MAX_BYTES:
+            return None
+        seen[path] = _file_state(st)
+    key = tuple(seen.items())
+    if _shell_line_count_cache.get("key") == key:
+        return _shell_line_count_cache["count"]  # type: ignore[return-value]
+    try:
+        count = len(shell_line_commands(home, seen))
+    except _CommandFileChanged:
+        return None
+    _shell_line_count_cache.clear()
+    _shell_line_count_cache.update(key=key, count=count)
+    return count
 
 
 def split_slash_command(prompt: Optional[str]) -> Optional[Tuple[str, str]]:
@@ -1640,13 +1903,56 @@ class OpenCodeRuntime(AgentRuntime):
         )
 
     def is_available(self) -> bool:
+        """Whether the ``opencode`` CLI is installed here.
+
+        #5383: only a missing binary or a version check that ran and failed
+        says no. A probe ended by a signal says nothing about the binary: the
+        orphan sweep of another run's drain SIGKILLed it, and the task was
+        refused "OpenCode CLI is not available" in a container that had it. The
+        probe is now spawned under the sweep's spawn guard and on the sweep
+        allowlist while it runs, so a sweep should not reach it; a signal or a
+        timeout is still read as "installed", as the Gemini probe reads a
+        timeout (#5155), and the turn's own spawn reports a real absence.
+        """
+        global _CLI_ANSWERED
+        if _CLI_ANSWERED:
+            return True
+        registry = get_process_registry()
         try:
-            result = subprocess.run(
-                ["opencode", "--version"], capture_output=True, text=True, timeout=5
-            )
-            return result.returncode == 0
-        except Exception:
+            with spawn_guard():
+                probe = subprocess.Popen(
+                    ["opencode", "--version"],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                try:
+                    registry.add_transient_pid(probe.pid, ttl_seconds=_PROBE_TIMEOUT_SEC + 5)
+                except Exception:  # noqa: BLE001 - fail open: the probe still runs
+                    logger.exception("[OpenCode] could not shield the version probe from the sweep")
+        except OSError:
             return False
+        try:
+            try:
+                probe.communicate(timeout=_PROBE_TIMEOUT_SEC)
+            except subprocess.TimeoutExpired:
+                probe.kill()
+                probe.communicate()
+                logger.warning(
+                    "[OpenCode] `opencode --version` did not answer within %ss; "
+                    "not read as a missing CLI", _PROBE_TIMEOUT_SEC,
+                )
+                return True
+        finally:
+            registry.remove_transient_pid(probe.pid)
+        if probe.returncode == 0:
+            _CLI_ANSWERED = True
+            return True
+        if probe.returncode < 0:
+            logger.warning(
+                "[OpenCode] `opencode --version` was ended by signal %s; "
+                "not read as a missing CLI", -probe.returncode,
+            )
+            return True
+        return False
 
     def get_default_model(self) -> str:
         if execution_env.model_source_managed():
@@ -1724,10 +2030,16 @@ class OpenCodeRuntime(AgentRuntime):
         concurrent_reader: bool = False,
         max_turns: Optional[int] = None,
         images: Optional[List[Dict]] = None,
+        allowed_tools: Optional[List[str]] = None,
+        stand_in: Optional[Tuple[str, str]] = None,
     ) -> Tuple[str, List[ExecutionLogEntry], ExecutionMetadata, List[Dict], Optional[str]]:
         execution_id = execution_id or str(uuid.uuid4())
         source = current_managed_source()
         if source is not None:
+            if stand_in is not None:
+                # trinity-enterprise#1387: the start check's turn, at the agent's
+                # own level, asks the check's stand-in in place of the source.
+                source = source._replace(base_url=stand_in[0], headers={})
             model = managed_turn_model(source, model)
         else:
             model = validate_provider_model(model)
@@ -1741,6 +2053,9 @@ class OpenCodeRuntime(AgentRuntime):
         # guards and the provider block read the same layers the child gets —
         # container baseline (platform settings) < `.env`. XDG_CONFIG_HOME is set once the turn dir exists.
         env = build_execution_env({
+            # trinity-enterprise#1387: the start check's stand-in, declared as the
+            # provider its model names, after `.env`.
+            **(_stand_in_provider_env(model, stand_in) if stand_in and source is None else {}),
             EXECUTION_TAG_NAME: execution_id,
             # Per-turn config carries this turn's `instructions:`; the other
             # three stay on the shared root so the model cache and the session
@@ -1756,6 +2071,8 @@ class OpenCodeRuntime(AgentRuntime):
             "OPENCODE_MODELS_PATH": os.devnull,
             "OPENCODE_DISABLE_MODELS_FETCH": "1",
         })
+        if stand_in is not None and source is not None:
+            env[ENV_SOURCE_API_KEY] = stand_in[1]  # the check's key, never the source's
         # trinity-enterprise#1385: read once per attempt, so the per-turn file,
         # the env and the top layer cannot disagree if it is toggled mid-turn.
         read_only = _is_read_only()
@@ -1767,6 +2084,8 @@ class OpenCodeRuntime(AgentRuntime):
         if ignored:
             logger.warning("[OpenCode] %s execution_id=%s", ignored, execution_id)
         require_ollama_base_url(model, env=env)
+        if source is None:  # a managed turn has its own address, whatever `.env` holds
+            require_provider_address(model, env=env, refused=refused_env_set())
         # `openrouter/…` with no key anywhere is refused by name here — never
         # left for OpenCode to answer with an opaque ref, and never run on
         # another provider's credentials.
@@ -1796,13 +2115,20 @@ class OpenCodeRuntime(AgentRuntime):
         # trinity-enterprise#1385: refuse, before anything starts, a turn whose
         # agent-writable sources hold what no later config layer can override.
         deny_ids = turn_deny_ids(read_only, map_disallowed_to_opencode(disallowed_tools)[0])
-        if deny_ids:
+        # trinity-enterprise#1396: a run's allow list, as the turn agent's
+        # allows behind a catch-all deny (`top_layer`).
+        allow = tool_allowlist.parse(allowed_tools)
+        allow_ids = tool_allowlist.opencode_allow_ids(allow) if allow is not None else None
+        if allow_ids is not None:
+            logger.info("[OpenCode] holding the run to its allow list: %s execution_id=%s",
+                        allow_ids, execution_id)
+        if deny_ids or allow_ids is not None:
             # OpenCode installs packages into its config folders as it starts.
             # On a turn that denies a tool, none of them comes from git.
             for name in [key for key in env if key.lower() == "npm_config_git"]:
                 del env[name]
             env["npm_config_git"] = _NO_PROGRAM
-        if "bash" in deny_ids:
+        if "bash" in deny_ids or (allow_ids is not None and "bash" not in allow_ids):
             # While the shell is denied, no git call OpenCode makes reaches a
             # remote: these override every git config scope.
             env["GIT_ALLOW_PROTOCOL"] = "none"
@@ -1814,11 +2140,14 @@ class OpenCodeRuntime(AgentRuntime):
             command_name=command_name,
             command_template=(commands.get(command_name) or {}).get("template") if command_name else None,
             command_args=prompt if command_name else None,
-            bash_denied="bash" in deny_ids,
-            read_denied="read" in deny_ids,
-            webfetch_denied="webfetch" in deny_ids,
             platform_commands=commands,
         )
+
+        # trinity-enterprise#1382: a turn whose guard bridge is not intact is
+        # refused before anything starts (the plugin would keep its tools off).
+        bridge_state = guard_files_state()
+        if bridge_state != "ok":
+            raise _guard_not_loaded(execution_id, f"bridge_{bridge_state}")
 
         refresh_agents_md()  # Abilityai/lilu#627: identity tracks CLAUDE.md per turn
         # #5156: the instruction text is the same on every turn of this agent
@@ -1857,6 +2186,10 @@ class OpenCodeRuntime(AgentRuntime):
             )
         else:
             env.pop("OPENCODE_PERMISSION", None)
+        # trinity-enterprise#1382: the nonce is this attempt's, set here so no
+        # `.env` value can supply it.
+        guard_nonce = uuid.uuid4().hex
+        env[GUARD_NONCE_ENV] = guard_nonce
         try:
             with open(
                 os.path.join(turn_dir, "opencode", "opencode.json"), "r", encoding="utf-8"
@@ -1868,6 +2201,10 @@ class OpenCodeRuntime(AgentRuntime):
         # to, set after `build_execution_env` so no `.env` value survives, and
         # this attempt's own primary agent, which carries the turn's denies.
         turn_agent = new_turn_agent_name()
+        # trinity-enterprise#1382: that agent also starts with the guard's `*`
+        # gate, which the plugin lifts only from the agent this env names,
+        # and only when it finds its bridge intact. A turn whose plugin did
+        # not load, or did not find this agent, is offered no tool.
         env["OPENCODE_CONFIG_CONTENT"] = top_layer_content(
             turn_agent=turn_agent,
             model=model or self.get_default_model(),
@@ -1877,7 +2214,10 @@ class OpenCodeRuntime(AgentRuntime):
             command_name=command_name,
             env=env,
             managed=managed,
+            gate=GUARD_GATE,
+            allow_ids=allow_ids,
         )
+        env[GUARD_TURN_AGENT_ENV] = turn_agent
         # Abilityai/lilu#660: an image the provider cannot receive is NOT
         # passed and the turn is NOT silently text-only — the model is told,
         # and the caller gets a warning plus a prepended sentence.
@@ -1952,26 +2292,30 @@ class OpenCodeRuntime(AgentRuntime):
                 )
                 _cleanup_turn_dir(turn_dir)
                 raise
-        try:
-            process = subprocess.Popen(
-                with_instructions_fd(cmd, instructions_fd),
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                bufsize=1,
-                start_new_session=True,
-                env=env,
-                pass_fds=(instructions_fd,) if instructions_fd is not None else (),
+        # #5383: spawned and registered under the sweep's spawn guard. Until the
+        # registry entry exists the new run is an unrecorded child of the agent
+        # server, which a sweep from another run's drain would SIGKILL.
+        with spawn_guard():
+            try:
+                process = subprocess.Popen(
+                    with_instructions_fd(cmd, instructions_fd),
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    bufsize=1,
+                    start_new_session=True,
+                    env=env,
+                    pass_fds=(instructions_fd,) if instructions_fd is not None else (),
+                )
+            finally:
+                # The child holds its own copy; the parent's is not needed.
+                if instructions_fd is not None:
+                    os.close(instructions_fd)
+            process_pgid = _capture_pgid(process)
+            registry.register(
+                execution_id, process, metadata={"type": "opencode", "pgid": process_pgid}
             )
-        finally:
-            # The child holds its own copy; the parent's is not needed.
-            if instructions_fd is not None:
-                os.close(instructions_fd)
-        process_pgid = _capture_pgid(process)
-        registry.register(
-            execution_id, process, metadata={"type": "opencode", "pgid": process_pgid}
-        )
         # The write precedes the try/finally that unregisters, so a failed
         # handoff (BrokenPipeError: the child died at startup) must end the
         # child and drop the registry entry itself before re-raising.
@@ -2200,11 +2544,13 @@ class OpenCodeRuntime(AgentRuntime):
                     ),
                 )
                 await loop.run_in_executor(None, _safe_close_pipes, process)
+                _record_ended_turn_guard(execution_id, turn_dir, guard_nonce, step_seen.is_set())
                 raise HTTPException(
                     status_code=504,
                     detail=f"OpenCode execution timed out after {timeout_seconds} seconds",
                 )
             except OpenCodeTurnLimitError:
+                _record_ended_turn_guard(execution_id, turn_dir, guard_nonce, step_seen.is_set())
                 metadata.error_type = "max_turns"
                 metadata.num_turns = state.step_count
                 raise HTTPException(
@@ -2221,6 +2567,7 @@ class OpenCodeRuntime(AgentRuntime):
                 # session, and a 504 raised at this depth would skip that.
                 raise
             except subprocess.TimeoutExpired:
+                _record_ended_turn_guard(execution_id, turn_dir, guard_nonce, step_seen.is_set())
                 raise HTTPException(
                     status_code=504,
                     detail=f"OpenCode execution timed out after {timeout_seconds} seconds",
@@ -2235,6 +2582,30 @@ class OpenCodeRuntime(AgentRuntime):
                         "which carries the turn's tool limits, so the turn was stopped."
                     ),
                 )
+
+            # trinity-enterprise#1382: the plugin's marker says whether the
+            # guard ran this attempt. Without it the guard did not run, so the
+            # turn's answer is not used.
+            marker = guard_marker_state(turn_dir, guard_nonce)
+            if marker == "loaded":
+                _guard_turn_state["last"] = "loaded"
+            elif return_code != 0 and not step_seen.is_set():
+                # OpenCode stopped before its first step, so before any model
+                # request and any tool. That is OpenCode's own failure (a
+                # broken config file is one), not a guard that did
+                # not load: it is classified below with OpenCode's own words,
+                # and the guard's status is left as the last turn showed it.
+                logger.warning(
+                    "[OpenCode] exited %s before its first step; guard marker %s "
+                    "(execution_id=%s)", return_code, marker, execution_id,
+                )
+            else:
+                if return_code != 0:
+                    logger.error(
+                        "[OpenCode] exit code %s: %s", return_code,
+                        (stderr_output or "").strip()[:2000] or "(no stderr)",
+                    )
+                raise _guard_not_loaded(execution_id, marker)
 
             if state.source_refusal is not None and (
                 return_code != 0 or finalize_response(state)[1] in _FAILED_FINALS
@@ -2418,7 +2789,9 @@ class OpenCodeRuntime(AgentRuntime):
         # reach, so it is refused before the CLI starts, as on Gemini CLI and
         # Codex (ent#926). The turn's tool policy (`apply_tool_policy`) is the
         # agent's read-only mode and guardrails, not a per-person fence.
-        await turn_scope.require_owner_tier(RUNTIME_LABEL, execution_id)
+        # trinity-enterprise#1382: a visitor's turn too, whatever
+        # `visitor_shell` says: the guard bridge runs no turn-tier fence.
+        await turn_scope.require_owner_tier(RUNTIME_LABEL, execution_id, refuse_visitors=True)
 
         guardrails = _load_guardrails()
         timeout_seconds = int(
@@ -2560,6 +2933,7 @@ class OpenCodeRuntime(AgentRuntime):
         resume_session_id: Optional[str] = None,
         persist_session: bool = False,
         images: Optional[List[Dict]] = None,
+        stand_in: Optional[Tuple[str, str]] = None,
     ) -> Tuple[str, List[ExecutionLogEntry], ExecutionMetadata, Optional[str]]:
         # A caller-less model falls back to the agent's configured
         # runtime_model (AGENT_RUNTIME_MODEL), then the runtime default — the
@@ -2585,13 +2959,9 @@ class OpenCodeRuntime(AgentRuntime):
         # reach, so it is refused before the CLI starts, as on Gemini CLI and
         # Codex (ent#926). The turn's tool policy (`apply_tool_policy`) is the
         # agent's read-only mode and guardrails, not a per-person fence.
-        await turn_scope.require_owner_tier(RUNTIME_LABEL, execution_id)
-        if allowed_tools:
-            logger.info(
-                "[OpenCode] allowed_tools=%s requested; per-tool gating lands in "
-                "step 3 of Abilityai/lilu#257 — not enforced by this build.",
-                allowed_tools,
-            )
+        # trinity-enterprise#1382: a visitor's turn too, whatever
+        # `visitor_shell` says: the guard bridge runs no turn-tier fence.
+        await turn_scope.require_owner_tier(RUNTIME_LABEL, execution_id, refuse_visitors=True)
         # GUARD-003 parity with the Claude headless path: caller value wins,
         # then guardrails, then the default. `opencode run` has no turn-cap
         # flag, so the cap is enforced by counting `step_start` events and
@@ -2610,6 +2980,8 @@ class OpenCodeRuntime(AgentRuntime):
                 concurrent_reader=True,
                 max_turns=max_turns,
                 images=images,
+                allowed_tools=allowed_tools,
+                stand_in=stand_in,
             )
         except OpenCodeModelShapeError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
@@ -2640,6 +3012,18 @@ class OpenCodeRuntime(AgentRuntime):
             raise HTTPException(status_code=500, detail=f"Task execution error: {type(exc).__name__}") from exc
 
         return response, log, metadata, session_id
+
+
+def _stand_in_provider_env(model: Optional[str], stand_in: Tuple[str, str]) -> Dict[str, str]:
+    """trinity-enterprise#1387: the provider ``model`` names, served by the start
+    check's stand-in (``(base URL, key)``) on an OpenAI-compatible endpoint."""
+    provider_id, _, model_id = (model or "").partition("/")
+    return {
+        provider_env_name(provider_id, "BASE_URL"): stand_in[0],
+        provider_env_name(provider_id, "API_KEY"): stand_in[1],
+        provider_env_name(provider_id, "NPM"): OPENAI_COMPATIBLE_NPM,
+        provider_env_name(provider_id, "MODELS"): model_id,
+    }
 
 
 def _empty_turn_detail(

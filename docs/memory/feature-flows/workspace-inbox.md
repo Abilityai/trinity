@@ -661,7 +661,9 @@ fence instead: the platform chose the addressee; the roster was never its fence.
   change and the new person's Main re-attached). An agent's `primary`
   approval is re-stamped with the seat that chose its new audience, so its
   answer fence follows the seat (trinity-enterprise#1629). Nobody filling `primary` →
-  NULL audience (the operators, as a fresh raise); an unfilled `approver` /
+  a question: NULL audience (the operators, as a fresh raise); an approval: the
+  owner when they can answer it, else it keeps its stamp with an empty audience
+  and waits for the next primary (trinity-enterprise#1630); an unfilled `approver` /
   `viewer` → rows untouched (ent#1053), and so is an `approver` seat nobody
   in it can open (#4501: an agent's `approver` ask records only the seated
   approvers who can open the agent, refused `role_cannot_open_agent` when none

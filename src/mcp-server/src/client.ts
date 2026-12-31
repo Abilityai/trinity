@@ -5,7 +5,7 @@
  */
 
 import { isSignInGrant } from "./sign-in-token.js";
-import { turnFetch } from "./turn-context.js";
+import { readNarrowingOf, turnFetch } from "./turn-context.js";
 import type {
   StartAgentResult,
   Agent,
@@ -80,6 +80,15 @@ function debugLog(...args: any[]) {
   }
 }
 
+function namedCode(body: string): string | undefined {
+  try {
+    const detail = (JSON.parse(body) as { detail?: { code?: unknown; error?: unknown } } | null)?.detail;
+    return [detail?.code, detail?.error].find((v): v is string => typeof v === "string" && v.length > 0);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Typed error thrown by `request()` on a non-2xx response (#905). Carries the
  * HTTP status and the conflict-classification headers the git endpoints set
@@ -110,6 +119,13 @@ export class ApiError extends Error {
    * `already_running` 409 names the run in flight in `X-Execution-Id`.
    */
   readonly executionId?: string;
+  /**
+   * The backend's own name for this refusal, when it gave one: the
+   * `X-Trinity-Error-Code` header, else `detail.code` or `detail.error`. A
+   * status alone does not say whether anything ran
+   * (abilityai/trinity-enterprise#1753).
+   */
+  readonly code?: string;
 
   constructor(status: number, body: string, headers?: Headers) {
     super(`API error (${status}): ${body}`);
@@ -119,6 +135,7 @@ export class ApiError extends Error {
     this.conflictType = headers?.get("X-Conflict-Type") ?? undefined;
     this.conflictClass = headers?.get("X-Conflict-Class") ?? undefined;
     this.executionId = headers?.get("X-Execution-Id") || undefined;
+    this.code = headers?.get("X-Trinity-Error-Code") || namedCode(body);
   }
 }
 
@@ -159,6 +176,8 @@ export type ConnectorResultRead =
 
 /** The code the result-read route answers for a run that is not the caller's. */
 export const RUN_NOT_FOUND_CODE = "run_not_found";
+/** The door's "no access" to a person signed in from an app: `mcp_sign_in_gate.NO_ACCESS`. */
+export const NO_ACCESS_CODE = "sign_in_no_access";
 
 /**
  * The operator floor's refusal (trinity-enterprise#837): a Workspace-only
@@ -401,6 +420,20 @@ export function pickRecentFanOut(
 }
 
 /**
+ * The error of a call whose wait ended and whose run was not found in a
+ * narrowed list. The run may be one the list leaves out, so this must not read
+ * as "nothing was started".
+ */
+function notFoundInNarrowedList(tool: string, agentName: string, waitedMs: number): string {
+  return (
+    `The wait for ${tool} on '${agentName}' ended (${waitedMs}ms) and its run was not found, but the list of ` +
+    `runs is narrowed for now, because a turn that is not the owner's is running on this agent. The work may ` +
+    `have started and may still be running. Do not send it again. When that turn has ended, read the list ` +
+    `again with list_recent_executions(agent_name="${agentName}").`
+  );
+}
+
+/**
  * #2661: pull `execution_id` out of a 409 idempotency-replay body.
  *
  * FastAPI serialises `HTTPException(detail={...})` as `{"detail": {...}}`, but
@@ -419,13 +452,16 @@ function isRequestInProgress(body: string): boolean {
   }
 }
 
+/** A run was asked for and has no id yet; the same call again reads and starts nothing. */
+export class NoRunIdYet extends Error {}
+
 /**
  * trinity-enterprise#1412: the same connector call is in flight and its run
  * has no id yet (the moment between the claim and the run's row). Nothing to
  * point at, so say what to do, in the words the tool uses when its own wait ends.
  */
 function stillStartingError(agent: string): Error {
-  return new Error(
+  return new NoRunIdYet(
     `The same request to "${agent}" is still starting. ` +
       "Call this tool again with the same arguments: that reads this request and starts no second run."
   );
@@ -806,7 +842,9 @@ export async function readConnectorResult(response: Response, agent: string): Pr
       return { kind: "unavailable" };
     }
   }
-  throw new Error(`Result read failed (${response.status}).`);
+  const failed = new ApiError(response.status, text, response.headers);
+  failed.message = `Result read failed (${response.status}).`;
+  throw failed;
 }
 
 /** One agent's git sync health on fleet health (trinity-enterprise#707). */
@@ -1138,6 +1176,17 @@ export class TrinityClient {
       "GET",
       `/api/agents/${encodeURIComponent(name)}/info`
     );
+  }
+
+  /**
+   * The names of the agents a person signed in from an app may use now
+   * (abilityai/trinity-enterprise#1753). Asked when a call names none; the
+   * backend checks each call itself, so this list only offers.
+   */
+  async getSignInAgents(): Promise<string[]> {
+    const answer = await this.request<{ agents?: unknown }>("POST", "/api/mcp/validate?agents=1");
+    if (!Array.isArray(answer?.agents)) throw new Error("The backend did not say which agents");
+    return answer.agents.filter((name): name is string => typeof name === "string");
   }
 
   /**
@@ -1630,7 +1679,7 @@ export class TrinityClient {
         // slow networks") and every candidate row is already older than the
         // window at abort time, so every receipt degrades to the no-match throw.
         // `message` identifies THIS call among an agent's concurrent rows.
-        const receipt = await this.findRecentMcpExecution(name, mcpKeyInfo?.keyId, {
+        const { found: receipt, narrowed } = await this.findRecentMcpExecution(name, mcpKeyInfo?.keyId, {
           triggers: CHAT_RECOVERY_TRIGGERS,
           message,
           windowMs: timeoutMs + 10_000,
@@ -1640,6 +1689,7 @@ export class TrinityClient {
           // one receipt in the delegation contract's words.
           return this.queuedTimeoutReceipt(name, receipt.id, timeoutMs);
         }
+        if (narrowed) throw new Error(notFoundInNarrowedList("chat_with_agent", name, timeoutMs));
         // No match found — rethrow with a hint so the caller knows to
         // check the dashboard before retrying.
         throw new Error(
@@ -1716,19 +1766,20 @@ export class TrinityClient {
       if (response.status === 504) {
         if (options?.recovery === "claim") throw new ChatWaitEnded(Date.now() - startTime);
         debugLog(`[chat] backend 504 after ${Date.now() - startTime}ms on '${name}'; attempting execution-id lookup (#3295)`);
-        const receipt = await this.findRecentMcpExecution(name, mcpKeyInfo?.keyId, {
+        const { found: receipt, narrowed } = await this.findRecentMcpExecution(name, mcpKeyInfo?.keyId, {
           triggers: CHAT_RECOVERY_TRIGGERS,
           message,
           windowMs: Date.now() - startTime + 10_000,
         });
         if (receipt) return this.queuedTimeoutReceipt(name, receipt.id, timeoutMs);
+        if (narrowed) throw new Error(notFoundInNarrowedList("chat_with_agent", name, Date.now() - startTime));
       }
       const refusal = parseDepthRefusal(response.status, error, name);
       if (refusal) {
         debugLog(`[chat] chain-depth refusal on '${name}' (depth ${refusal.depth} > ${refusal.max_depth}) (#2806)`);
         return refusal;
       }
-      throw new Error(`API error (${response.status}): ${error}`);
+      throw new ApiError(response.status, error, response.headers);
     }
 
     // #3245: a 200 replay of a stored snapshot says so.
@@ -1748,29 +1799,31 @@ export class TrinityClient {
    * `pickRecentMcpExecution`.
    *
    * Best-effort: any failure (executions endpoint unreachable, no rows,
-   * no match) returns `undefined` and the caller falls back to a clearer
-   * error message.
+   * no match) returns no `found` and the caller falls back to a clearer
+   * error message. `narrowed` says the list left runs out, so that message
+   * must not say that there is none (`notFoundInNarrowedList`).
    */
   private async findRecentMcpExecution(
     agentName: string,
     mcpKeyId?: string,
     opts: { triggers?: readonly string[]; message?: string; windowMs?: number } = {},
-  ): Promise<ScheduleExecution | undefined> {
+  ): Promise<{ found?: ScheduleExecution; narrowed: boolean }> {
     try {
       // #2661: 50, not 10. On the concurrent /task route one orchestrator burst
       // (or a fan-out) can push the row we want past a 10-row page, which reads
       // as "no execution" and throws instead of recovering.
-      const recent = await this.getRecentExecutionsForRecovery(agentName, 50);
-      return pickRecentMcpExecution(recent, {
+      const { runs, narrowed } = await this.getRecentExecutionsForRecovery(agentName, 50);
+      const found = pickRecentMcpExecution(runs, {
         mcpKeyId,
         now: Date.now(),
         triggers: opts.triggers,
         message: opts.message,
         windowMs: opts.windowMs,
       });
+      return { found, narrowed };
     } catch (err) {
       debugLog(`[chat] findRecentMcpExecution failed for '${agentName}': ${(err as Error)?.message}`);
-      return undefined;
+      return { narrowed: false };
     }
   }
 
@@ -1790,11 +1843,16 @@ export class TrinityClient {
    * Failing fast is correct rather than merely safe: no receipt degrades to the
    * pre-#914 behaviour, while a hung recovery degrades to worse-than-#914 (the
    * same opaque error, arriving later).
+   *
+   * `include_started_by_turn` adds the runs this turn started to a list the
+   * backend narrows to the turn's person, who may not be able to open the
+   * called agent. It adds only runs that already open by id, and changes no
+   * other caller's list; an older backend ignores it.
    */
   private async getRecentExecutionsForRecovery(
     agentName: string,
     limit: number,
-  ): Promise<ScheduleExecution[]> {
+  ): Promise<{ runs: ScheduleExecution[]; narrowed: boolean }> {
     if (!this.token) {
       throw new Error("Not authenticated.");
     }
@@ -1803,7 +1861,7 @@ export class TrinityClient {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await turnFetch(
-        `${this.baseUrl}/api/agents/${encodeURIComponent(agentName)}/executions?limit=${limit}`,
+        `${this.baseUrl}/api/agents/${encodeURIComponent(agentName)}/executions?limit=${limit}&include_started_by_turn=true`,
         {
           method: "GET",
           headers: { Authorization: `Bearer ${this.token}` },
@@ -1813,7 +1871,10 @@ export class TrinityClient {
       if (!response.ok) {
         throw new Error(`executions lookup failed: ${response.status}`);
       }
-      return (await response.json()) as ScheduleExecution[];
+      return {
+        runs: (await response.json()) as ScheduleExecution[],
+        narrowed: readNarrowingOf(response) !== undefined,
+      };
     } finally {
       clearTimeout(timer);
     }
@@ -1969,7 +2030,7 @@ export class TrinityClient {
         debugLog(
           `[task] client abort after ${Date.now() - startTime}ms on '${name}'; attempting execution-id lookup (#2661)`
         );
-        const receipt = await this.findRecentMcpExecution(name, mcpKeyInfo?.keyId, {
+        const { found: receipt, narrowed } = await this.findRecentMcpExecution(name, mcpKeyInfo?.keyId, {
           triggers: TASK_RECOVERY_TRIGGERS,
           message,
           windowMs: timeoutMs + 10_000,
@@ -1977,6 +2038,7 @@ export class TrinityClient {
         if (receipt) {
           return this.queuedTimeoutReceipt(name, receipt.id, timeoutMs);
         }
+        if (narrowed) throw new Error(notFoundInNarrowedList("chat_with_agent", name, timeoutMs));
         // No PROVABLE match. Deliberately not a guess: see
         // pickRecentMcpExecution's ambiguity note — a wrong execution_id makes
         // the caller poll and act on a foreign result, which is worse than the
@@ -2321,13 +2383,14 @@ export class TrinityClient {
         `[fanOut] client abort after ${Date.now() - startTime}ms on '${name}'; ` +
         `attempting fan_out_id lookup (#2670)`
       );
-      const batch = await this.findRecentFanOut(name, mcpKeyInfo?.keyId, {
+      const { found: batch, narrowed } = await this.findRecentFanOut(name, mcpKeyInfo?.keyId, {
         messages,
         windowMs: recoveryWindowMs,
       });
       if (batch) {
         return this.fanOutReceipt(name, batch, tasks.length, timeoutMs);
       }
+      if (narrowed) throw new Error(notFoundInNarrowedList("fan_out", name, timeoutMs));
       throw new Error(
         `MCP-server timeout on fan_out (${timeoutMs}ms) and no matching batch found on '${name}'. ` +
         `The tasks are probably still running — check list_recent_executions(agent_name="${name}") ` +
@@ -2406,18 +2469,19 @@ export class TrinityClient {
     agentName: string,
     mcpKeyId?: string,
     opts: { messages?: readonly string[]; windowMs?: number } = {},
-  ): Promise<{ fan_out_id: string; execution_ids: string[] } | undefined> {
+  ): Promise<{ found?: { fan_out_id: string; execution_ids: string[] }; narrowed: boolean }> {
     try {
-      const recent = await this.getRecentExecutionsForRecovery(agentName, 50);
-      return pickRecentFanOut(recent, {
+      const { runs, narrowed } = await this.getRecentExecutionsForRecovery(agentName, 50);
+      const found = pickRecentFanOut(runs, {
         mcpKeyId,
         now: Date.now(),
         messages: opts.messages,
         windowMs: opts.windowMs,
       });
+      return { found, narrowed };
     } catch (err) {
       debugLog(`[fanOut] findRecentFanOut failed for '${agentName}': ${(err as Error)?.message}`);
-      return undefined;
+      return { narrowed: false };
     }
   }
 
@@ -2863,20 +2927,28 @@ export class TrinityClient {
       // the backend validates the address against the agent's roster and
       // resolves the chat itself.
       audience_email?: string;
-      to?: "primary" | "approver" | "viewer" | "operator";
+      to?: string;
       execution_id?: string;
-    }
+    },
+    // trinity-enterprise#1853: the publishing turn as the platform saw it
+    // (#2392), as for `raiseAsk`. A delivery to a role's seat needs it.
+    turn?: string
   ): Promise<{
     id: string;
     agent_name: string;
     report_type: string;
     title: string;
     created_at: string;
+    delivery?: string | null;
+    delivery_reason?: string | null;
   }> {
     return this.request(
       "POST",
       `/api/agents/${encodeURIComponent(agentName)}/reports`,
-      data
+      data,
+      false,
+      undefined,
+      turn ? { "X-Trinity-Execution-Id": turn } : undefined
     );
   }
 
@@ -3167,12 +3239,19 @@ export class TrinityClient {
    * 200 with the receipt (`status: "withdrawn"`, or `"replayed"` when this
    * agent already withdrew it). A refusal (404 ask_not_found / 409 ask_ended /
    * 422 invalid_reason) is thrown as an ApiError carrying the named code.
+   * `turn` is the withdrawing turn (#2392), as for `raiseAsk`: the resolved card
+   * says whose turn it was (abilityai/trinity-enterprise#1632).
    */
-  async withdrawAsk(agentName: string, requestId: string, body: OperatorAskWithdraw): Promise<OperatorAskReceipt> {
+  async withdrawAsk(
+    agentName: string, requestId: string, body: OperatorAskWithdraw, turn?: string,
+  ): Promise<OperatorAskReceipt> {
     return this.request<OperatorAskReceipt>(
       "POST",
       `/api/agents/${encodeURIComponent(agentName)}/operator-queue/${encodeURIComponent(requestId)}/withdraw`,
       body,
+      false,
+      undefined,
+      turn ? { "X-Trinity-Execution-Id": turn } : undefined,
     );
   }
 
@@ -3240,7 +3319,7 @@ export class TrinityClient {
     agentName: string,
     data: {
       recipient_email?: string;
-      to?: "primary" | "approver" | "viewer";
+      to?: string;
       text: string;
       channel?: "auto" | "telegram" | "slack" | "web";
       reply_to_thread?: boolean;
@@ -3248,17 +3327,24 @@ export class TrinityClient {
       dedup_label?: string;
       idempotency_key?: string;
       idempotency_ttl?: number;
-    }
+    },
+    // trinity-enterprise#1853: the sending turn, as for `createReport`.
+    turn?: string
   ): Promise<{
     success: boolean;
     channel: string;
     message_id?: string;
     error?: string;
+    delivery?: string;
+    delivery_reason?: string;
   }> {
     return this.request(
       "POST",
       `/api/agents/${encodeURIComponent(agentName)}/messages`,
-      data
+      data,
+      false,
+      undefined,
+      turn ? { "X-Trinity-Execution-Id": turn } : undefined
     );
   }
 
@@ -3522,6 +3608,8 @@ export class TrinityClient {
       event_type: string;
       target_message: string;
       enabled: boolean;
+      // trinity#4986: present only for a caller who may manage the subscriber.
+      permission_block_reason?: string | null;
     }>;
   }> {
     return this.request(
@@ -3827,7 +3915,9 @@ export class TrinityClient {
    * Get fleet-wide health status
    */
   async getFleetHealth(): Promise<{
+    // #4893: the saved monitoring setting; the notice is set only while it is off.
     enabled: boolean;
+    monitoring_notice?: string | null;
     last_check_at: string | null;
     // #3950: a stored reading older than this reads `unknown`.
     stale_after_seconds?: number | null;
@@ -3847,6 +3937,7 @@ export class TrinityClient {
       runtime_available?: boolean;
       last_check_at?: string;
       issues: string[];
+      reading_note?: string | null; // #4893: not an issue
       // trinity-enterprise#707: null when the agent has no git binding.
       sync?: FleetAgentSync | null;
     }>;
@@ -3875,6 +3966,9 @@ export class TrinityClient {
     aggregate_status: string;
     last_check_at: string | null;
     stale_after_seconds?: number | null; // #3950
+    monitoring_enabled?: boolean | null; // #4893
+    monitoring_notice?: string | null; // #4893
+    reading_note?: string | null; // #4893: not an issue
     docker?: {
       agent_name: string;
       container_status: string;
@@ -3907,6 +4001,8 @@ export class TrinityClient {
     recent_alerts: unknown[];
     uptime_percent_24h?: number;
     avg_latency_24h_ms?: number;
+    checks_24h?: number | null; // #4893: checks behind uptime_percent_24h
+    latency_samples_24h?: number | null; // #4893: checks behind avg_latency_24h_ms
     // ent#479: informational declared-metric freshness. `null` means the store
     // could not be read, NOT that the agent declared nothing.
     metrics?: {
@@ -3927,13 +4023,15 @@ export class TrinityClient {
   }
 
   /**
-   * Trigger an immediate health check for an agent (admin only)
+   * Trigger an immediate health check for an agent the caller can access
    */
   async triggerAgentHealthCheck(agentName: string): Promise<{
     agent_name: string;
     aggregate_status: string;
     last_check_at: string | null;
     issues: string[];
+    monitoring_enabled?: boolean | null; // #4893
+    monitoring_notice?: string | null; // #4893
   }> {
     return this.request(
       "POST",

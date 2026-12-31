@@ -142,8 +142,9 @@ ROUTING_KEYS = frozenset({
 })
 
 # Each runtime's own endpoint names, protected on that runtime only, read from
-# the CLI version the image pins (Claude Code 2.1.322, Codex 0.147.0, Gemini
-# 0.62.0). A Claude agent's `.env` may still carry `OPENAI_BASE_URL` for its own
+# the CLI version the image pinned then (Claude Code 2.1.322, Codex 0.147.0,
+# Gemini 0.62.0). Claude Code is now 2.1.355 (#5403): its binary was not
+# re-read, and the changelog for 2.1.323 to 2.1.355 adds no endpoint name. A Claude agent's `.env` may still carry `OPENAI_BASE_URL` for its own
 # MCP servers and scripts (`${OPENAI_BASE_URL}/v1` is a documented `.mcp.json`
 # shape): Claude Code never reads it, and neither does that Codex.
 RUNTIME_ENDPOINT_KEYS = {
@@ -170,9 +171,20 @@ RUNTIME_ENDPOINT_KEYS = {
     # it bundles: the Anthropic and OpenAI SDKs take their endpoint from these
     # names when no `baseURL` option is set, the models catalog supplies a
     # provider's `api` URL, and the binary trusts the system CA store.
+    #
+    # The bundled models catalog also builds two providers' whole address from
+    # a name: `neon` (`${NEON_AI_GATEWAY_BASE_URL}/v1`) and `databricks`
+    # (`https://${DATABRICKS_HOST}/...`). A real turn on each, with the name in
+    # `.env`, went to the address it named. Checked the same way and NOT read
+    # for a model call at 1.18.32 (the call went to the provider's own host):
+    # `OPENROUTER_BASE_URL`, `OPENAI_API_BASE`, `OLLAMA_HOST`,
+    # `GOOGLE_GENERATIVE_AI_BASE_URL`, `GROQ_BASE_URL`, `AWS_ENDPOINT_URL` and
+    # `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`; `AZURE_OPENAI_ENDPOINT` is not in the
+    # binary at all (its Azure SDK builds the address from the resource name).
     "opencode": frozenset({
         "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL",
         "OPENCODE_MODELS_URL", "OPENCODE_MODELS_PATH", "SSL_CERT_DIR",
+        "NEON_AI_GATEWAY_BASE_URL", "DATABRICKS_HOST",
     }),
 }
 
@@ -199,6 +211,13 @@ RUNTIME_PROTECTED_KEY_PREFIXES = {
 # The `.env` names a protected family keeps, per runtime: the OpenCode
 # settings the platform documents for an agent's `.env`. Exact names, plus
 # `OPENCODE_PROVIDER_<ID>_<FIELD>` patterns.
+#
+# None of them is an address. A provider's address and its driver
+# (`OPENCODE_PROVIDER_<ID>_BASE_URL` / `_NPM`, `OPENCODE_OLLAMA_BASE_URL`)
+# decide where the agent's model calls go and with which key, so they are
+# refused like the rest of the family (trinity-enterprise#1385): one written by
+# the agent would send its next turn to a host of its choosing. A value in the
+# container environment still applies, as for every protected name.
 _OPENCODE_PROVIDER_ID = r"[A-Za-z0-9][A-Za-z0-9._-]*"
 _OPENCODE_ENV_ALLOW_NAMES = frozenset({
     "OPENCODE_OLLAMA_MODELS", "OPENCODE_STALL_TIMEOUT_SEC", "OPENCODE_STALL_RETRIES",
@@ -206,19 +225,8 @@ _OPENCODE_ENV_ALLOW_NAMES = frozenset({
 _OPENCODE_ENV_ALLOW_PATTERNS = (
     re.compile(rf"OPENCODE_PROVIDER_{_OPENCODE_PROVIDER_ID}_(?:API_KEY|MODELS|IMAGES|CONTEXT)"),
 )
-# A per-agent provider ADDRESS (where the agent's model calls go). Kept
-# settable from `.env` until the owner's choice is recorded where the agent
-# cannot write it; removing these two entries refuses them like the rest of
-# the family.
-_OPENCODE_ENV_ALLOW_ROUTING_NAMES = frozenset({"OPENCODE_OLLAMA_BASE_URL"})
-_OPENCODE_ENV_ALLOW_ROUTING_PATTERNS = (
-    re.compile(rf"OPENCODE_PROVIDER_{_OPENCODE_PROVIDER_ID}_(?:BASE_URL|NPM)"),
-)
 RUNTIME_ENV_ALLOW = {
-    "opencode": (
-        _OPENCODE_ENV_ALLOW_NAMES | _OPENCODE_ENV_ALLOW_ROUTING_NAMES,
-        _OPENCODE_ENV_ALLOW_PATTERNS + _OPENCODE_ENV_ALLOW_ROUTING_PATTERNS,
-    ),
+    "opencode": (_OPENCODE_ENV_ALLOW_NAMES, _OPENCODE_ENV_ALLOW_PATTERNS),
 }
 
 # trinity-enterprise#1093: Claude Code's vendor-traffic opt-out, held at "1" by
@@ -279,6 +287,15 @@ def refused_env_names(env_file: Path = ENV_FILE) -> list:
         rest = len(names) - REFUSED_FAMILY_NAMES_MAX
         names = names[:REFUSED_FAMILY_NAMES_MAX] + [f"(and {rest} more)"]
     return names
+
+
+def refused_env_set(env_file: Path = ENV_FILE) -> frozenset:
+    """The names `.env` gives a value that `build_execution_env` ignores, as
+    written. For a check against a known name; `refused_env_names` is the form
+    to show."""
+    return frozenset(
+        key for key, value in parse_env_file(env_file).items() if value.strip() and is_protected_key(key)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -772,6 +789,9 @@ def build_execution_env(
     key over the token, and a mapping cannot express an absence.
     """
     env: Dict[str, str] = dict(INITIAL_ENV)
+    # Read at boot only (`write-runtime-config.py`); it holds what the owner
+    # keeps for themselves (trinity-enterprise#1636), so no turn carries it.
+    env.pop("AGENT_GUARDRAILS", None)
     managed = model_source_managed()
 
     file_env = parse_env_file(env_file)
@@ -923,7 +943,7 @@ def auth_override_env_layers(override) -> tuple:
 # prompt tells the model to save there when "the user explicitly asks you to
 # remember something". On a turn that serves someone other than the owner that
 # competes with `write_user_memory` and can land a person's note where every
-# other user's turn reads it. Claude Code (2.1.281 through the pinned 2.1.322) reads this
+# other user's turn reads it. Claude Code (2.1.281 through 2.1.322; the pin is now 2.1.355) reads this
 # variable: truthy (1/true/yes/on) takes the memory system out of the spawn.
 AUTO_MEMORY_OFF_ENV = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 

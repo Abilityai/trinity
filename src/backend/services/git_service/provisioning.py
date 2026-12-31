@@ -39,7 +39,7 @@ logger = logging.getLogger(__name__)
 # ----------------------------------------------------------------------------
 
 
-from . import gitignore, remotes, token_scrub
+from . import gitignore, personal_files, remotes, token_scrub
 
 
 MAX_INSTANCE_ID_RETRIES = 5
@@ -586,7 +586,7 @@ async def initialize_git_in_container(
     for cmd, required in setup_commands:
         result = await execute_command_in_container(
             container_name=container_name,
-            command=f'bash -c "cd {git_dir} && {cmd}"',
+            command=f'bash -c "cd {git_dir} && {cmd}"', environment=gitignore.GIT_NO_HOOKS_ENV,
             timeout=GIT_INIT_STEP_TIMEOUT_S,
         )
         if result.get("timed_out"):
@@ -616,7 +616,7 @@ async def initialize_git_in_container(
         commit_commands = [
             'git reset origin/main',
             'git add .',
-            gitignore.CONTAINER_ONLY_SETTINGS_GUARD,  # ent#708
+            gitignore.CONTAINER_ONLY_SETTINGS_GUARD, personal_files._KEEP_LOGIN_FILES_OUT,  # ent#708, ent#1901
             'git commit -m "Initial commit from Trinity Agent" || echo "Nothing to commit"',
             # Always set upstream; no-op when there is nothing new to push.
             'git push -u origin main',
@@ -625,7 +625,7 @@ async def initialize_git_in_container(
         # Empty repo: force push creates the initial history.
         commit_commands = [
             'git add .',
-            gitignore.CONTAINER_ONLY_SETTINGS_GUARD,  # ent#708
+            gitignore.CONTAINER_ONLY_SETTINGS_GUARD, personal_files._KEEP_LOGIN_FILES_OUT,  # ent#708, ent#1901
             'git commit -m "Initial commit from Trinity Agent" || echo "Nothing to commit"',
             'git push -u origin main --force',
         ]
@@ -633,7 +633,7 @@ async def initialize_git_in_container(
     for cmd in commit_commands:
         result = await execute_command_in_container(
             container_name=container_name,
-            command=f'bash -c "cd {git_dir} && {cmd}"',
+            command=f'bash -c "cd {git_dir} && {cmd}"', environment=gitignore.GIT_NO_HOOKS_ENV,
             timeout=GIT_INIT_STEP_TIMEOUT_S,
         )
         if result.get("exit_code", 0) != 0:
@@ -659,7 +659,7 @@ async def initialize_git_in_container(
         for cmd in branch_commands:
             result = await execute_command_in_container(
                 container_name=container_name,
-                command=f'bash -c "cd {git_dir} && {cmd}"',
+                command=f'bash -c "cd {git_dir} && {cmd}"', environment=gitignore.GIT_NO_HOOKS_ENV,
                 timeout=GIT_INIT_STEP_TIMEOUT_S,
             )
             if result.get("exit_code", 0) != 0:
@@ -687,7 +687,7 @@ async def initialize_git_in_container(
         for cmd in branch_commands:
             result = await execute_command_in_container(
                 container_name=container_name,
-                command=f'bash -c "cd {git_dir} && {cmd}"',
+                command=f'bash -c "cd {git_dir} && {cmd}"', environment=gitignore.GIT_NO_HOOKS_ENV,
                 timeout=GIT_INIT_STEP_TIMEOUT_S
             )
             if result.get("exit_code", 0) != 0:

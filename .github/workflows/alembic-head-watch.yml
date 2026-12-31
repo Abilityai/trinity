@@ -141,7 +141,7 @@ jobs:
 
     steps:
       - name: Checkout dev (the PR's revision files are never checked out)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: dev
           # MUST be full history (#1941, third workflow to need this). With a
@@ -159,7 +159,7 @@ jobs:
         if: >-
           github.event_name == 'pull_request' &&
           github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 1
@@ -502,7 +502,7 @@ jobs:
         # because an empty output compares unequal to '0' and would run this
         # step after the baseline step failed.
         if: always() && steps.discover.outputs.has_prs == 'true'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
         env:
           # Dev's copy, except on the same-repo `pull_request` self-test — see
           # the header. Resolved once, by the baseline step.

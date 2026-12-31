@@ -96,6 +96,11 @@ class _Db:
     def is_agent_permitted(self, source, target):
         return (source, target) in self.grants
 
+    def owner_can_use_edge(self, source, target, owner_username=None):
+        # trinity#4577: one owner holds every agent in this store, as on an
+        # install where that owner wrote the grant — the bound passes.
+        return True
+
     def list_metric_definitions(self, name, include_retired=False):
         if self.raise_on_read:
             raise self.raise_on_read

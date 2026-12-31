@@ -232,8 +232,13 @@ async def test_live_fanout_cuts_a_members_payload_to_the_fields_the_workspace_re
     (received,) = _drain(member)
     assert received == {"type": "agent_activity", "agent_name": "shared",
                         "activity_state": "completed", "_eid": "1-1"}
+    # An operator's slot has no field cut of its own. What it receives is the
+    # event as every client gets it: a trigger, without the turn's text
+    # (trinity-enterprise#1856).
     (full,) = _drain(operator)
-    assert full["details"]["message_preview"] == "the owner's prompt"  # unchanged
+    assert full == {"type": "agent_activity", "agent_name": "shared",
+                    "activity_type": "chat_start", "activity_state": "completed",
+                    "action": "Completed: chat_start", "details": {}, "_eid": "1-1"}
 
 
 @pytest.mark.asyncio

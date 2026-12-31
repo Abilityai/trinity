@@ -82,6 +82,8 @@ from services.agent_service import (
     invalidate_context_stats_cache,
     # Autonomy (global view)
     get_all_autonomy_status_logic,
+    # Permissions (bulk edge read)
+    get_permission_edges_logic,
 )
 from utils.helpers import sanitize_agent_name, utc_now_iso
 
@@ -301,6 +303,7 @@ async def get_all_sync_health(
     unchanged. One shared query (`db.list_sync_health_rows`) replaces the
     per-table reads (still no N+1, #73).
     """
+    from routers import git as git_routes
     from services.sync_health_view import sync_view
 
     accessible = {a["name"] for a in get_accessible_agents(current_user)}
@@ -313,6 +316,9 @@ async def get_all_sync_health(
         config = (bound or {}).get("config")
         view = sync_view(row, config)
         row = row or {}
+        # trinity-enterprise#1636: git's own words can name a file the owner keeps.
+        if row.get("last_error_summary") and git_routes._kept_paths(current_user, name):
+            row = git_routes.without_git_text(row)
         entries.append({
             "agent_name": name,
             "auto_sync_enabled": bool((config or {}).get("auto_sync_enabled")),
@@ -460,19 +466,18 @@ async def get_all_permission_edges(
     current_user: User = Depends(get_current_user)
 ):
     """
-    Get all permission edges for dashboard graph visualization (bulk endpoint).
+    Get all permission edges (bulk endpoint, #359).
 
     Returns all agent-to-agent permission edges in a single query,
     filtered to only include edges where the user can access both agents.
+    An edge whose source the caller may manage also carries
+    `owner_has_access` (trinity#4984): false when the source's owner cannot
+    open the target, so the edge has no effect. A shared folder already
+    mounted from the target stays until the source restarts.
 
     This replaces N per-agent permission calls with 1 bulk call.
     """
-    # Get accessible agents once (not N times)
-    accessible = {a['name'] for a in get_accessible_agents(current_user)}
-    # Single DB query filtered at SQL level
-    edges = db.get_all_permission_edges(accessible)
-
-    return {"edges": edges}
+    return await asyncio.to_thread(get_permission_edges_logic, current_user)
 
 
 @router.get("/{agent_name}")
@@ -1926,7 +1931,8 @@ async def agent_execution_turn_tier(agent_name: str, execution_id: str, request:
     res = db.validate_mcp_api_key(auth_header[7:], track_usage=False)
     if not heartbeat_service.authorize_heartbeat(res, agent_name):
         raise HTTPException(status_code=403, detail="Turn tier requires the agent's own MCP key")
-    answer = turn_tier_service.turn_tier_answer(db, agent_name, execution_id)
+    # Every Claude turn asks once (abilityai/trinity-enterprise#1916): off the loop.
+    answer = await asyncio.to_thread(turn_tier_service.turn_tier_answer, db, agent_name, execution_id)
     if answer is None:
         raise HTTPException(status_code=404, detail="Execution not found")
     return answer

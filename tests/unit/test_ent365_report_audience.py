@@ -314,11 +314,15 @@ def test_the_create_response_reports_the_audience_it_stored():
     things depending on the route: populated on the detail read, always null on
     create. The MCP tool papered over it by echoing the caller's own argument.
     """
-    import inspect
+    from models import User
     from routers import reports as mod
-    src = inspect.getsource(mod.create_report)
-    assert "addressed_to_email" in src
-    assert 'projected["addressed_to"]' in src
+    row = {"id": "r1", "agent_name": "a", "report_type": "x.y", "title": "t", "payload": {},
+           "created_at": "2026-12-25T00:00:00Z", "addressed_to_email": "user@example.com"}
+    person = User(id=1, username="owner", role="operator")
+    assert mod._created(row, person).addressed_to == "user@example.com"
+    # ... and an agent's key does not read it back.
+    agent = User(id=1, username="owner", role="operator", agent_name="a", mcp_scope="agent")
+    assert mod._created(row, agent).addressed_to is None
 
 
 # ---------------------------------------------------------------------------

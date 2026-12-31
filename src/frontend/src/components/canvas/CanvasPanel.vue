@@ -1,5 +1,5 @@
 <template>
-  <div>
+  <div data-analytics-block>
     <!-- Empty state: never a blank panel (AC 6). The next action differs by
          viewer because a client cannot make an agent write a canvas, and
          offering them a tool call would be an instruction they cannot follow. -->

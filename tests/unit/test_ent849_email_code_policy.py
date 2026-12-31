@@ -364,6 +364,8 @@ class TestSlackRequireEmail:
         db.get_slack_workspace_bot_token.return_value = "xoxb-test"
         db.get_slack_connection_by_team.return_value = {"require_email": True, "link_id": "L1"}
         db.get_slack_user_verification.return_value = None
+        db.get_slack_sign_in.return_value = None
+        db.is_email_account_suspended.return_value = False
         db.get_slack_pending_verification.return_value = pending
         db.get_user_by_email.side_effect = lambda e: {"username": e} if e.startswith("m@") else None
         db.is_email_whitelisted.return_value = False

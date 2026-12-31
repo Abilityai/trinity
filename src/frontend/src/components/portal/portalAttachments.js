@@ -44,6 +44,9 @@ export function partitionAttachments(entries) {
   const dropped = []
   for (const entry of Array.isArray(entries) ? entries : []) {
     if (!entry || !entry.name) continue
+    // #3530: refused in the browser before any upload started — not a file of
+    // this message, so it is neither carried nor reported as a dropped upload.
+    if (entry.refused) continue
     if (attachmentState(entry) === 'sent' && entry.file) carried.push(entry)
     else dropped.push(entry)
   }

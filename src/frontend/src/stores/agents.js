@@ -4,6 +4,7 @@ import { useAuthStore } from './auth'
 import { agentDisplayName } from '../utils/agentName'
 import { dedupe } from '../utils/inflight'
 import api from '../api'
+import { track } from '../utils/productAnalytics'
 
 // ent#260 composition contract: with the Agents page retired, the Dashboard's
 // List panel (AgentListPanel.vue) runs on networkStore as its data spine and
@@ -222,6 +223,8 @@ export const useAgentsStore = defineStore('agents', {
         })
         // Don't push here - WebSocket 'agent_created' event handles adding to list
         // This prevents duplicate entries from race conditions
+        // trinity-enterprise#1872: counted on success; the list has not been told yet, hence + 1.
+        track('agent_created', { source: config?.template ? 'template' : 'blank', agent_count: this.agents.length + 1 })
         return response.data
       } catch (error) {
         this.error = error.response?.data?.detail || error.message
@@ -857,6 +860,31 @@ export const useAgentsStore = defineStore('agents', {
       return response.data
     },
 
+    // trinity-enterprise#1385: the owner's own OpenCode model provider.
+    async getOpenCodeProvider(name) {
+      const authStore = useAuthStore()
+      const response = await axios.get(`/api/agents/${name}/opencode-provider`, {
+        headers: authStore.authHeader
+      })
+      return response.data
+    },
+
+    async setOpenCodeProvider(name, provider) {
+      const authStore = useAuthStore()
+      const response = await axios.put(`/api/agents/${name}/opencode-provider`, provider, {
+        headers: authStore.authHeader
+      })
+      return response.data
+    },
+
+    async clearOpenCodeProvider(name) {
+      const authStore = useAuthStore()
+      const response = await axios.delete(`/api/agents/${name}/opencode-provider`, {
+        headers: authStore.authHeader
+      })
+      return response.data
+    },
+
     async listAgentFiles(name, path = '/home/developer', showHidden = false) {
       const authStore = useAuthStore()
       const response = await axios.get(`/api/agents/${name}/files`, {
@@ -1296,6 +1324,33 @@ export const useAgentsStore = defineStore('agents', {
     async setAllowedCommands(name, entries, seq) {
       const authStore = useAuthStore()
       const response = await axios.put(`/api/agents/${name}/allowed-commands`, { entries, seq }, {
+        headers: authStore.authHeader
+      })
+      return response.data
+    },
+
+    // What the owner keeps for themselves (trinity-enterprise#1636): files,
+    // folders and tools no other person's turn may use. Read and saved whole, as
+    // the list above. Removing it is a route of its own: it is always there.
+    async getDeniedAccess(name) {
+      const authStore = useAuthStore()
+      const response = await axios.get(`/api/agents/${name}/denied-access`, {
+        headers: authStore.authHeader
+      })
+      return response.data
+    },
+
+    async setDeniedAccess(name, { paths, tools }, seq) {
+      const authStore = useAuthStore()
+      const response = await axios.put(`/api/agents/${name}/denied-access`, { paths, tools, seq }, {
+        headers: authStore.authHeader
+      })
+      return response.data
+    },
+
+    async clearDeniedAccess(name) {
+      const authStore = useAuthStore()
+      const response = await axios.delete(`/api/agents/${name}/denied-access`, {
         headers: authStore.authHeader
       })
       return response.data

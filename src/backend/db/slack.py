@@ -28,6 +28,7 @@ from .tables import (
     slack_link_connections,
     slack_user_verifications,
     slack_pending_verifications,
+    slack_sign_ins,
     agent_public_links,
 )
 from utils.helpers import utc_now_iso
@@ -511,3 +512,33 @@ class SlackOperations:
             "expires_at": row["expires_at"],
             "state": row["state"]
         }
+
+    # =========================================================================
+    # Sign-ins by emailed code (abilityai/trinity-enterprise#1688)
+    # =========================================================================
+
+    def get_sign_in(self, team_id: str, slack_user_id: str) -> Optional[dict]:
+        """The address this Slack user confirmed with an emailed code, and when."""
+        stmt = select(slack_sign_ins.c.verified_email, slack_sign_ins.c.verified_at).where(
+            and_(slack_sign_ins.c.team_id == team_id, slack_sign_ins.c.slack_user_id == slack_user_id)
+        )
+        with get_engine().connect() as conn:
+            row = conn.execute(stmt).mappings().first()
+        return dict(row) if row else None
+
+    def set_sign_in(self, team_id: str, slack_user_id: str, verified_email: str) -> None:
+        """Record a redeemed code. Only a redeemer may call this: the address
+        names an account. Signing in again replaces the address and the time."""
+        values = {"verified_email": verified_email.strip().lower(), "verified_at": utc_now_iso()}
+        stmt = make_insert(slack_sign_ins).values(
+            team_id=team_id, slack_user_id=slack_user_id, **values
+        ).on_conflict_do_update(index_elements=["team_id", "slack_user_id"], set_=values)
+        with get_engine().begin() as conn:
+            conn.execute(stmt)
+
+    def delete_sign_in(self, team_id: str, slack_user_id: str) -> bool:
+        with get_engine().begin() as conn:
+            result = conn.execute(delete(slack_sign_ins).where(
+                and_(slack_sign_ins.c.team_id == team_id, slack_sign_ins.c.slack_user_id == slack_user_id)
+            ))
+            return result.rowcount > 0

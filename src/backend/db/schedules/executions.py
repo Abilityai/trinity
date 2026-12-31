@@ -6,10 +6,10 @@ from dataclasses import asdict
 from datetime import datetime
 from typing import NamedTuple, Optional, List, Dict, Tuple
 
-from sqlalchemy import select, insert, update, and_, func, or_
+from sqlalchemy import select, insert, update, and_, case, func, or_
 
 from ..engine import get_engine
-from ..query_helpers import latest_per_group, viewer_scope
+from ..query_helpers import latest_per_group, persons_workspace_turn, shared_scheduled_runs, viewer_scope
 from ..tables import (
     schedule_executions,
 )
@@ -34,6 +34,37 @@ _ERROR_HEAD_CHARS = 1000
 _SHORT_ERROR_MAX = 200
 
 
+# What a list says of a scheduled run that is listed by status and times only.
+# An allowlist: a column added to the list later stays out until it is named.
+SCHEDULED_RUN_STATUS_FIELDS = (
+    "id", "schedule_id", "agent_name", "status", "started_at", "completed_at", "duration_ms", "triggered_by",
+)
+
+
+def _or_started_by(mine, started_by: Optional[Tuple[str, str]], dispatched_with: Optional[Tuple[str, str]]):
+    """`mine`, widened by the runs a by-id read opens to the same caller. Each
+    pair counts only when both halves are non-empty strings: a missing link or
+    agent never means "IS NULL"."""
+    # #4173: what one turn started = (the dispatching agent, the link its
+    # dispatches record).
+    caller, link = started_by or (None, None)
+    if isinstance(caller, str) and caller and isinstance(link, str) and link:
+        mine = or_(mine, and_(
+            schedule_executions.c.continues_execution_id == link,
+            schedule_executions.c.source_agent_name == caller,
+        ))
+    # trinity-enterprise#1844: what one agent's key dispatched = (the agent, the
+    # key's id). A sign-in grant is no key's id (trinity-enterprise#1752).
+    agent, key_id = dispatched_with or (None, None)
+    if (isinstance(agent, str) and agent and isinstance(key_id, str) and key_id
+            and not is_sign_in_grant(key_id)):
+        mine = or_(mine, and_(
+            schedule_executions.c.source_agent_name == agent,
+            schedule_executions.c.source_mcp_key_id == key_id,
+        ))
+    return mine
+
+
 def _short_error(error: Optional[str]) -> Optional[str]:
     """The first non-empty line of an execution's error, cut to
     ``_SHORT_ERROR_MAX`` characters (ending in an ellipsis when cut); None
@@ -50,11 +81,15 @@ def _short_error(error: Optional[str]) -> Optional[str]:
 
 class ExecutionRequester(NamedTuple):
     """Who a run is for (`get_execution_requester`). `source_mcp_key_id` is an
-    MCP key's id or a sign-in grant (`utils/sign_in_token.py`)."""
+    MCP key's id or a sign-in grant (`utils/sign_in_token.py`).
+    `triggered_by` is the label the platform wrote when it created the row;
+    the peer rule asks a registered run-grant provider only for a run whose
+    label it was registered for (`peer_skill_policy.granted_skills`)."""
     agent_name: str
     status: str
     source_agent_name: Optional[str]
     source_mcp_key_id: Optional[str]
+    triggered_by: Optional[str] = None
 
 
 # #378: Error-message marker written by cleanup_service._process_stale_slot_reclaims
@@ -478,6 +513,24 @@ class ScheduleExecutionsMixin:
             )
             return result.rowcount > 0
 
+    def list_execution_session_ids(self, agent_name: str) -> List[str]:
+        """Every session id an execution of this agent names. "Continue as Chat"
+        and a paid client can continue these on Codex, so the conversation sweep
+        keeps their files (trinity-enterprise#1845). The dispatch sentinels are
+        in the list too; the reader takes strict ids only."""
+        stmt = (
+            select(schedule_executions.c.claude_session_id)
+            .where(
+                and_(
+                    schedule_executions.c.agent_name == agent_name,
+                    schedule_executions.c.claude_session_id.isnot(None),
+                )
+            )
+            .distinct()
+        )
+        with get_engine().connect() as conn:
+            return [row["claude_session_id"] for row in conn.execute(stmt).mappings()]
+
     def resume_session_belongs_to_user(
         self, agent_name: str, claude_session_id: str, user_id: int
     ) -> bool:
@@ -687,14 +740,17 @@ class ScheduleExecutionsMixin:
 
     def get_schedule_executions(
         self, schedule_id: str, limit: int = 50, *, source_user_id: Optional[int] = None,
-        include_unattributed: bool = False,
+        include_unattributed: bool = False, scheduled_runs_for: Optional[str] = None,
     ) -> List[ScheduleExecution]:
         """Get execution history for a schedule.
 
         `source_user_id` (trinity-enterprise#875): only that user's runs, before
         the LIMIT; a scheduled run carries no user and is not a share holder's —
         unless `include_unattributed`, which the router sets only when that user
-        CREATED the schedule: its cron and webhook runs (no user) are theirs."""
+        CREATED the schedule: its cron and webhook runs (no user) are theirs.
+        `scheduled_runs_for` (an email) adds the scheduled runs the Workspace
+        lists for that person (`query_helpers.shared_scheduled_runs`); the
+        router shows those by status and times only."""
         stmt = (
             select(schedule_executions)
             .where(schedule_executions.c.schedule_id == schedule_id)
@@ -705,6 +761,8 @@ class ScheduleExecutionsMixin:
             mine = schedule_executions.c.source_user_id == source_user_id
             if include_unattributed:
                 mine = or_(mine, schedule_executions.c.source_user_id.is_(None))
+            if scheduled_runs_for:
+                mine = or_(mine, shared_scheduled_runs(schedule_executions, scheduled_runs_for))
             stmt = stmt.where(mine)
         with get_engine().connect() as conn:
             return [
@@ -785,8 +843,19 @@ class ScheduleExecutionsMixin:
         scope_to_viewer: bool = False,
         viewer_email: Optional[str] = None,
         source_user_id: Optional[int] = None,
+        workspace_email: Optional[str] = None,
+        scheduled_runs_for: Optional[str] = None,
+        started_by: Optional[Tuple[str, str]] = None,
+        dispatched_with: Optional[Tuple[str, str]] = None,
     ) -> List[Dict]:
         """Get execution summaries for list view - excludes large text fields.
+
+        The last four only widen a read `source_user_id` narrows, in the same
+        WHERE: `workspace_email` adds that person's own Workspace turns,
+        `started_by` / `dispatched_with` the runs `get_fan_out_executions` names
+        so, and `scheduled_runs_for` (an email) the scheduled runs the Workspace
+        lists for that person. A row only that last one admits holds nothing but
+        `SCHEDULED_RUN_STATUS_FIELDS` and is marked `status_only`.
 
         `source_user_id` (trinity-enterprise#875) keeps only the executions that
         user started: a share holder's own turns. Like the other filters it is
@@ -867,11 +936,21 @@ class ScheduleExecutionsMixin:
         if scope_to_viewer:
             stmt = stmt.where(viewer_scope(schedule_executions, viewer_email))
         if source_user_id is not None:
-            stmt = stmt.where(schedule_executions.c.source_user_id == source_user_id)
+            mine = schedule_executions.c.source_user_id == source_user_id
+            if workspace_email:
+                mine = or_(mine, persons_workspace_turn(schedule_executions, workspace_email))
+            mine = _or_started_by(mine, started_by, dispatched_with)
+            if scheduled_runs_for:
+                stmt = stmt.add_columns(case((mine, 0), else_=1).label("status_only"))
+                mine = or_(mine, shared_scheduled_runs(schedule_executions, scheduled_runs_for))
+            stmt = stmt.where(mine)
         with get_engine().connect() as conn:
             rows = []
             for row in conn.execute(stmt).mappings():
                 d = dict(row)
+                if d.pop("status_only", 0):
+                    d = {**{field: d[field] for field in SCHEDULED_RUN_STATUS_FIELDS},
+                         "message": "", "status_only": True}
                 # #1474: normalize naive scheduler-written timestamps to UTC 'Z'
                 # so the ExecutionSummary response never serializes naive (the
                 # reported TasksPanel relative-time shift).
@@ -944,28 +1023,8 @@ class ScheduleExecutionsMixin:
         # trinity-enterprise#875: a share holder reads back only the rows they
         # dispatched (in the WHERE; the platform's own callers pass nothing).
         if source_user_id is not None:
-            mine = schedule_executions.c.source_user_id == source_user_id
-            # #4173: or the legs one turn started, `started_by` = (the
-            # dispatching agent, the link each leg records). It only widens a
-            # narrowed read, and a missing link never means "link IS NULL".
-            caller, link = started_by or (None, None)
-            if isinstance(caller, str) and caller and isinstance(link, str) and link:
-                mine = or_(mine, and_(
-                    schedule_executions.c.continues_execution_id == link,
-                    schedule_executions.c.source_agent_name == caller,
-                ))
-            # trinity-enterprise#1844: or the legs one agent's key dispatched,
-            # `dispatched_with` = (the agent, the key's id). Both must be
-            # non-empty: no agent is not "source agent IS NULL". A sign-in
-            # grant is no key's id (trinity-enterprise#1752).
-            agent, key_id = dispatched_with or (None, None)
-            if (isinstance(agent, str) and agent and isinstance(key_id, str) and key_id
-                    and not is_sign_in_grant(key_id)):
-                mine = or_(mine, and_(
-                    schedule_executions.c.source_agent_name == agent,
-                    schedule_executions.c.source_mcp_key_id == key_id,
-                ))
-            stmt = stmt.where(mine)
+            stmt = stmt.where(_or_started_by(
+                schedule_executions.c.source_user_id == source_user_id, started_by, dispatched_with))
         with get_engine().connect() as conn:
             rows = []
             for row in conn.execute(stmt).mappings():
@@ -1068,18 +1127,17 @@ class ScheduleExecutionsMixin:
 
     def get_execution_requester(self, execution_id: str) -> Optional[ExecutionRequester]:
         """Who a run is for, as the platform wrote it, for the skill-gate
-        hook's peer check (abilityai/trinity-enterprise#925). Four columns,
+        hook's peer check (abilityai/trinity-enterprise#925). Five columns,
         never the row's response or log."""
         c = schedule_executions.c
-        stmt = select(c.agent_name, c.status, c.source_agent_name, c.source_mcp_key_id).where(
-            c.id == execution_id
-        )
+        stmt = select(c.agent_name, c.status, c.source_agent_name, c.source_mcp_key_id,
+                      c.triggered_by).where(c.id == execution_id)
         with get_engine().connect() as conn:
             row = conn.execute(stmt).first()
         if not row:
             return None
         return ExecutionRequester(row.agent_name, row.status, row.source_agent_name,
-                                  row.source_mcp_key_id)
+                                  row.source_mcp_key_id, row.triggered_by)
 
     def get_execution_failure_stamp(self, execution_id: str) -> Optional[tuple]:
         """`(status, error, completed_at)` of one execution, or None (#3245).

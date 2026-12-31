@@ -112,10 +112,13 @@ def test_a_signed_in_persons_run_is_not_a_peers(world, key_table):
 
 
 def test_the_requester_read_is_by_name(world):
-    row = db.get_execution_requester(run_row(source_agent_name=W.REQ))
-    assert (row.agent_name, row.status, row.source_agent_name, row.source_mcp_key_id) == \
-        (W.FIN, "running", W.REQ, GRANT)
-    assert tuple(row) == (W.FIN, "running", W.REQ, GRANT)
+    """Each column lands on its own name, and the read is exactly these columns
+    (never the row's response or log). `triggered_by` (ent#1891) is the row's
+    own label, which the peer rule's run-grant seam reads."""
+    row = db.get_execution_requester(run_row(source_agent_name=W.REQ, triggered_by="agent"))
+    assert (row.agent_name, row.status, row.source_agent_name, row.source_mcp_key_id,
+            row.triggered_by) == (W.FIN, "running", W.REQ, GRANT, "agent")
+    assert tuple(row) == (W.FIN, "running", W.REQ, GRANT, "agent")
 
 
 # ---------------------------------------------------------------------------
@@ -167,7 +170,9 @@ def test_a_run_rates_the_same_with_a_grant_as_with_a_key(user_id):
         row = SimpleNamespace(**{c: None for c in tier.LEDGER_COLUMNS})
         row.id, row.agent_name, row.triggered_by = "r1", T.AGENT, "mcp"
         row.source_user_id, row.source_mcp_key_id = user_id, key_id
-        return tier.turn_actor(T.World(executions={"r1": row}), T.AGENT, execution=row)
+        world = T.World(executions={"r1": row})
+        world.get_mcp_key_scope = {"Zk3v9-QpX_1aBcDeFgHiJk": "user"}.get   # the person's own key
+        return tier.turn_actor(world, T.AGENT, execution=row)
 
     assert rated(GRANT) == rated("Zk3v9-QpX_1aBcDeFgHiJk")
 

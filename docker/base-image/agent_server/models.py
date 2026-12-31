@@ -126,8 +126,9 @@ class CompactEvent(BaseModel):
     """One Claude Code auto-compact event observed in the stream-json output.
 
     Claude Code emits ``{"type":"system","subtype":"compact_boundary"}`` mid-turn
-    when its conversation history reaches ~85% of the model window. The compact
-    summarizes ~170k tokens of history into a ~10k summary in place. Capturing
+    when its conversation history reaches the CLI's compaction point (about 375K
+    tokens on a 1M window since 2.1.334, ~85% of a 200K window). The compact
+    summarizes that history into a ~10k summary in place. Capturing
     these events gives users honest signal about session state beyond the
     silent latency cost.
     """

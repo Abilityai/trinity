@@ -130,7 +130,8 @@ def run(coro):
 def _shared_turn(agent, person=MATE_ID):
     """`person` is chatting with `agent`, which is only shared with them."""
     assert OWNERS[agent] != USERS[person]["username"], "their own agent would be an owner turn"
-    EXECUTIONS["e-shared"] = SimpleNamespace(agent_name=agent, source_user_id=person, triggered_by="user")
+    EXECUTIONS["e-shared"] = SimpleNamespace(
+        agent_name=agent, source_user_id=person, triggered_by="user", status="running")
     RUNNING[:] = [dict(agent_name=agent, source_user_id=person, triggered_by="user", id="e-shared")]
     return _key(agent, run="e-shared")
 
@@ -636,8 +637,8 @@ def _session_of(uid, agent=TARGET):
 @pytest.fixture
 def chat_session(monkeypatch):
     monkeypatch.setattr(chat, "get_agent_container", lambda n: SimpleNamespace(status="running"))
-    monkeypatch.setattr(chat.db, "get_chat_session", lambda sid: _session_of(MATE_ID))
-    monkeypatch.setattr(chat.db, "get_chat_messages", lambda sid, limit=100: [])
+    monkeypatch.setattr(chat.db, "get_chat_session", lambda sid, **_kw: _session_of(MATE_ID))
+    monkeypatch.setattr(chat.db, "get_chat_messages", lambda sid, limit=100, **_kw: [])
     monkeypatch.setattr(chat.db, "close_chat_session", lambda sid: True)
 
 

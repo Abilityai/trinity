@@ -139,6 +139,7 @@ def _reject_reserved_emit(event_type: str):
 @router.post(
     "/agents/{name}/event-subscriptions",
     response_model=EventSubscription,
+    response_model_exclude_unset=True,
     status_code=201,
 )
 async def create_event_subscription(
@@ -163,15 +164,21 @@ async def create_event_subscription(
     # source_agent can't be used as an existence oracle (#186). Self-subscription
     # is always allowed — the subscribing agent {name} is owner-validated by the
     # OwnedAgent dependency, so it necessarily exists.
+    # trinity#4577: the edge must also be usable — the subscriber's owner must
+    # be able to open the source — and that refusal is the same uniform 403.
     if name != data.source_agent:
         source_exists = db.get_agent_owner(data.source_agent) is not None
         is_permitted = db.is_agent_permitted(name, data.source_agent)
-        if not (source_exists and is_permitted):
+        allowed = source_exists and is_permitted
+        if allowed and not await asyncio.to_thread(db.owner_can_use_edge, name, data.source_agent):
+            allowed = False
+        if not allowed:
             raise HTTPException(
                 status_code=403,
                 detail=(
-                    f"Agent '{name}' does not have permission to communicate with "
-                    f"'{data.source_agent}'. Grant permission in the Permissions tab first."
+                    f"Agent '{name}' can't subscribe to '{data.source_agent}': it needs "
+                    f"permission to call it, and its owner needs access to it. "
+                    f"Check the Permissions tab."
                 ),
             )
 
@@ -201,12 +208,15 @@ async def create_event_subscription(
         f"[EVT-001] Created subscription {subscription.id}: "
         f"{name} subscribes to {data.source_agent}.{data.event_type}"
     )
+    await asyncio.to_thread(
+        event_dispatch_service.mark_permission_block_reasons, [subscription], current_user)
     return subscription
 
 
 @router.get(
     "/agents/{name}/event-subscriptions",
     response_model=EventSubscriptionList,
+    response_model_exclude_unset=True,
 )
 async def list_event_subscriptions(
     name: AuthorizedAgent,
@@ -216,12 +226,16 @@ async def list_event_subscriptions(
         "'source' (subscriptions others have to this agent's events), or 'both'",
     ),
     limit: int = Query(100, ge=1, le=500),
+    current_user: User = Depends(get_current_user),
 ):
     """
     List event subscriptions for an agent.
 
     Use direction='subscriber' to see what this agent subscribes to.
     Use direction='source' to see who subscribes to this agent's events.
+    A row whose subscribing agent the caller may manage carries
+    `permission_block_reason` (trinity#4986): why permissions refuse its
+    deliveries, or null when they do not.
     """
     if direction == "source":
         subs = db.list_event_subscriptions(source_agent=name, limit=limit)
@@ -239,12 +253,15 @@ async def list_event_subscriptions(
     else:
         subs = db.list_event_subscriptions(subscriber_agent=name, limit=limit)
 
+    subs = await asyncio.to_thread(
+        event_dispatch_service.mark_permission_block_reasons, subs, current_user)
     return EventSubscriptionList(count=len(subs), subscriptions=subs)
 
 
 @router.get(
     "/event-subscriptions/{subscription_id}",
     response_model=EventSubscription,
+    response_model_exclude_unset=True,
 )
 async def get_event_subscription(
     subscription_id: str,
@@ -258,12 +275,14 @@ async def get_event_subscription(
     # /api/agents/{name}/event-subscriptions and the owner-gated PUT/DELETE below),
     # so an authenticated caller can't read another tenant's subscription config.
     assert_agent_access(current_user, sub.subscriber_agent)
+    await asyncio.to_thread(event_dispatch_service.mark_permission_block_reasons, [sub], current_user)
     return sub
 
 
 @router.put(
     "/event-subscriptions/{subscription_id}",
     response_model=EventSubscription,
+    response_model_exclude_unset=True,
 )
 async def update_event_subscription(
     subscription_id: str,
@@ -303,6 +322,9 @@ async def update_event_subscription(
         target_message=data.target_message,
         enabled=data.enabled,
     )
+    if updated is not None:
+        await asyncio.to_thread(
+            event_dispatch_service.mark_permission_block_reasons, [updated], current_user)
     return updated
 
 

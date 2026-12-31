@@ -136,7 +136,7 @@
          (#2624) — it floats over the transcript rather than taking layout, so
          appearing and disappearing never reflows what is being read. -->
     <div class="relative flex-1 min-h-0 flex flex-col">
-    <div ref="scrollEl" class="flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 py-5" @scroll.passive="onTranscriptScroll">
+    <div ref="scrollEl" data-analytics-block class="flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 py-5" @scroll.passive="onTranscriptScroll">
       <div class="max-w-[var(--ws-message-max,64rem)] mx-auto space-y-6">
         <p v-if="loading" class="text-center text-sm text-gray-400">Loading…</p>
         <!-- trinity-enterprise#701: the room answered "not found" — the reader

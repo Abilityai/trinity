@@ -469,7 +469,7 @@ chat_with_agent({
 **When `parallel: false` (default)** *(updated 2025-12-30)*:
 - Calls `POST /api/agents/{name}/chat`
 - Uses execution queue (one at a time per agent)
-- Maintains conversation context by resuming a conversation by id (`--resume`, #2958; never a headless run's): the agent's own chat session for a turn that serves the owner, the caller's own for another person's direct turn, and a fresh one for every other turn (trinity-enterprise#1837, `requirements/auth.md` §2.11). A different effective model or a `DELETE /api/chat/history` starts a fresh session
+- Maintains conversation context by resuming a conversation by id (`--resume`, #2958; never a headless run's): the agent's own chat session for a turn that serves the owner, the caller's own for another person's direct turn, and a fresh one for every other turn (trinity-enterprise#1837, `requirements/auth.md` §2.11). An agent on an older base image that cannot keep such a turn apart gets it as a task, or the call is refused with the reason (409 `agent_image_outdated`, 502 `isolation_check_failed`; trinity-enterprise#1849). A different effective model or a `DELETE /api/chat/history` starts a fresh session
 - On a pull pilot (#3127) the turn is queued and claimed by the agent's worker. Context is per `chat_sessions` row (one per agent and user; an agent key resolves to its owner, so all of one owner's agents share it), resumed from `chat_sessions.cached_claude_session_id`. A second turn of the same session waits on the resume lock for up to one turn's lock TTL, then 429 `capacity`. A full backlog answers 429 `capacity`. `DELETE /api/chat/history` clears the cached ids; the Chat tab writes the same rows, so its "New chat" also starts a fresh MCP conversation
 - A turn that crosses the context limit can pay a one-off auto-compaction: recorded as `compact_metadata` on the row, summarised in the response's `execution.compaction`, and returned by `get_execution_result` (#2958)
 - Agent-to-agent calls (with `X-Source-Agent` header) now create `schedule_executions` record (visible in Tasks tab)
@@ -654,6 +654,7 @@ silent wrong data, strictly worse than the loud error it replaced.
 | Trigger set is **per call site** | `/chat` must not accept `self_task`: `/task` is unqueued, so such a row can be RUNNING while a `/chat` sits queued |
 | Window **derived** from the timeout (`+10s`) | A fixed 30s made raising the documented `MCP_CHAT_TIMEOUT_MS` knob a silent kill-switch for every receipt |
 | Recovery read separately bounded (`MCP_RECOVERY_TIMEOUT_MS`, no 401-reauth) | It spends what is left of the gateway budget; an unbounded lookup reproduces the `fetch failed` it exists to prevent |
+| No match in a **narrowed** list (`X-Trinity-Read-Narrowed` on the recovery read) ⇒ its own error text | The list leaves runs out, so "none found" is not known: the work may be running, and the text says not to send it again (`/chat`, `/task` and `fan_out`) |
 | `/task` recovers on `AbortError` **only** | A `TypeError` may mean the request never landed, and on this route a concurrent peer row is the normal state |
 
 **Retry guidance the tool description now states:** an *identical* re-send is

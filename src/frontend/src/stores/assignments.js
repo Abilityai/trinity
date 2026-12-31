@@ -25,6 +25,9 @@ export const useAssignmentsStore = defineStore('assignments', () => {
   // ent#817: the seats each agent's canon defines — agentName -> the
   // CanonRolesRead answer. Fail-soft: a failed read is a named reason.
   const canonRoles = ref({})
+  // trinity-enterprise#1630: who can answer each agent's approvals now —
+  // agentName -> the skill-gate map's `primary` row, or null when not read.
+  const answerers = ref({})
 
   function entry(agent) {
     if (!byAgent.value[agent]) {
@@ -47,11 +50,22 @@ export const useAssignmentsStore = defineStore('assignments', () => {
       e.hasLoaded = true
       e.error = null
       e.lastLoadedAt = Date.now()
+      loadAnswerer(agent)
     } catch (err) {
       // A failed REFRESH keeps the roster on screen; the section says it is stale.
       e.error = writeError(err, "Couldn't load who this agent serves.")
     }
     return e
+  }
+
+  /** trinity-enterprise#1630. Never throws: unread is null, and says nothing. */
+  async function loadAnswerer(agent) {
+    let row = null
+    try {
+      const { data } = await api.get(`/api/agents/${encodeURIComponent(agent)}/skill-gates`)
+      row = data?.approvers?.find((a) => a.kind === 'primary') || null
+    } catch { /* the section reads as it does without it */ }
+    answerers.value = { ...answerers.value, [agent]: row }
   }
 
   async function loadUsers() {
@@ -150,7 +164,7 @@ export const useAssignmentsStore = defineStore('assignments', () => {
   }
 
   return {
-    byAgent, users, usersLoaded, usersError, canonRoles, loadCanonRoles,
+    byAgent, users, usersLoaded, usersError, canonRoles, answerers, loadAnswerer, loadCanonRoles,
     entry, peek, load, loadUsers, fetchCandidates, add, setKind, remove, replacePrimary,
     setRole, setSeatHolder, clearSeatHolder,
   }

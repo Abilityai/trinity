@@ -518,9 +518,16 @@
             <!-- trinity-enterprise#1391: each run's result by email. Never the
                  address (the read does not carry it). "Stop emailing" is the
                  control the mail and the assistant card name. A mail that did
-                 not go says why here, so it is never dropped in silence. -->
+                 not go says why here, so it is never dropped in silence.
+                 trinity-enterprise#1401: a schedule that is not emailed offers
+                 to start when the server says this viewer may try
+                 (`can_email_results`: owner tier, a person, an address, an
+                 instance that can deliver); otherwise nothing is shown.
+                 #4969: an emailed schedule on an instance that cannot deliver
+                 (`email_results_undeliverable`) says no mail goes and never
+                 promises one; Stop and a stored note are unchanged. -->
             <div
-              v-if="schedule.email_results || schedule.email_results_error"
+              v-if="schedule.email_results || schedule.email_results_error || offersEmailStart(schedule)"
               class="mt-2 flex flex-col items-start gap-1.5 text-xs sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-3"
               data-testid="schedule-email-results"
             >
@@ -528,7 +535,8 @@
                 <svg class="w-3.5 h-3.5 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
                 </svg>
-                {{ schedule.email_results_to_me ? "Each run's result is emailed to you" : "Each run's result is emailed to the person who turned it on" }}
+                <template v-if="schedule.email_results_undeliverable">{{ schedule.email_results_to_me ? 'Result emails are on for you' : 'Result emails are on for the person who turned them on' }}</template>
+                <template v-else>{{ schedule.email_results_to_me ? "Each run's result is emailed to you" : "Each run's result is emailed to the person who turned it on" }}</template>
               </span>
               <BaseButton
                 v-if="schedule.email_results && ownerTier"
@@ -538,6 +546,37 @@
                 data-testid="schedule-email-stop"
                 @click="stopEmailing(schedule)"
               >Stop emailing</BaseButton>
+              <BaseButton
+                v-if="offersEmailStart(schedule)"
+                size="sm"
+                variant="secondary"
+                :loading="emailStartLoading.has(schedule.id)"
+                loading-label="Sending…"
+                data-testid="schedule-email-start"
+                @click="startEmailing(schedule)"
+              >Email each result to me</BaseButton>
+              <!-- Who gets it, before it is pressed, and what goes now; then
+                   the server's own sentence once it is on. One muted line. -->
+              <div
+                v-if="offersEmailStart(schedule) || emailReceipts[schedule.id]"
+                class="w-full text-gray-500 dark:text-gray-400 [overflow-wrap:anywhere]"
+              >
+                <p
+                  v-if="offersEmailStart(schedule)"
+                  data-testid="schedule-email-start-note"
+                >Will be sent to {{ authStore.userEmail || 'your own email address' }}. Its latest result goes now, or a confirmation if it has not finished a run yet.</p>
+                <p
+                  v-if="emailReceipts[schedule.id]"
+                  role="status"
+                  data-testid="schedule-email-receipt"
+                >{{ emailReceipts[schedule.id] }}</p>
+              </div>
+              <p
+                v-if="schedule.email_results && schedule.email_results_undeliverable"
+                class="w-full text-status-warning-700 dark:text-status-warning-400 [overflow-wrap:anywhere]"
+                role="status"
+                data-testid="schedule-email-undeliverable"
+              >No mail goes: this instance has no way to send email yet. An admin can set up an email provider in Settings.</p>
               <p
                 v-if="schedule.email_results_error"
                 class="w-full text-status-warning-700 dark:text-status-warning-400 [overflow-wrap:anywhere]"
@@ -1083,6 +1122,7 @@ import ScheduleTakeOverDialog from './ScheduleTakeOverDialog.vue'
 import ScheduleRunNowDialog from './ScheduleRunNowDialog.vue'
 import { runTierView, seatNote, doesNotRun, DOES_NOT_RUN_TITLE, warnsOnRunNow, takeOverRefusalText, runNowRefusalText } from '../utils/scheduleRunTier'
 import { apiErrorCode } from '../utils/apiError'
+import { track } from '../utils/productAnalytics'
 
 // Platform default model fetched from /api/settings/feature-flags (#831)
 const platformDefaultModel = ref('')
@@ -1501,6 +1541,8 @@ async function loadSchedules() {
     })
     if (seq !== loadSeq) return
     schedules.value = response.data
+    // #5431: a result mail that did not go is newer than the row's "on its way".
+    for (const row of response.data) if (row.email_results_error) clearEmailReceipt(row.id)
     loadError.value = ''
   } catch (error) {
     if (seq !== loadSeq) return
@@ -1572,6 +1614,7 @@ async function saveSchedule() {
         payload,
         { headers: authStore.authHeader }
       )
+      track('schedule_created', { schedule_count: schedules.value.length + 1 })  // trinity-enterprise#1872
     }
     // #1634: refresh BEFORE closing. With the list no longer unmounting during a
     // refetch, closing first leaves the stale row interactive — a click on its
@@ -1749,6 +1792,7 @@ async function switchSchedule(schedule) {
 const emailStopLoading = ref(new Set())
 async function stopEmailing(schedule) {
   emailStopLoading.value.add(schedule.id)
+  clearEmailReceipt(schedule.id)
   clearActionError()
   try {
     await axios.post(`/api/agents/${props.agentName}/schedules/${schedule.id}/email-me`, { enabled: false }, {
@@ -1759,6 +1803,70 @@ async function stopEmailing(schedule) {
     reportActionFailure(error, `stop emailing the results of "${schedule.name}"`)
   } finally {
     emailStopLoading.value.delete(schedule.id)
+  }
+}
+
+// trinity-enterprise#1401: start mailing this schedule's results to the
+// viewer. The server's verdict is the only gate (`can_email_results`), and
+// only for a schedule that is not emailed, so it never takes the mail away
+// from the person who turned it on. The row's state comes only from the list
+// read again afterwards; the server's own sentence shows under the row.
+const emailStartLoading = ref(new Set())
+// #5431: that sentence is a one-time confirmation. It goes after
+// EMAIL_RECEIPT_MS, or sooner when a list read shows a result mail that did
+// not go. The time is needed because nothing polls this list, and it is long
+// because the start can take 30 s, so the person may be looking elsewhere.
+// Any error in a read applied after the start is a later one: the server
+// clears the old note before it answers, and `loadSeq` drops earlier reads.
+const EMAIL_RECEIPT_MS = 30_000
+const emailReceipts = ref({})
+const emailReceiptTimers = new Map()
+// Per agent: a start still sending when the agent changes writes nothing
+// into the next agent's rows (bumped by the agentName watcher).
+let emailAgentSeq = 0
+function offersEmailStart(schedule) {
+  return !schedule.email_results && schedule.can_email_results === true
+}
+function showEmailReceipt(scheduleId, message) {
+  clearEmailReceipt(scheduleId)
+  emailReceipts.value = { ...emailReceipts.value, [scheduleId]: message }
+  emailReceiptTimers.set(scheduleId, setTimeout(() => clearEmailReceipt(scheduleId), EMAIL_RECEIPT_MS))
+}
+function clearAllEmailReceipts() {
+  for (const timer of emailReceiptTimers.values()) clearTimeout(timer)
+  emailReceiptTimers.clear()
+  emailReceipts.value = {}
+}
+function clearEmailReceipt(scheduleId) {
+  if (!(scheduleId in emailReceipts.value)) return
+  clearTimeout(emailReceiptTimers.get(scheduleId))
+  emailReceiptTimers.delete(scheduleId)
+  const rest = { ...emailReceipts.value }
+  delete rest[scheduleId]
+  emailReceipts.value = rest
+}
+async function startEmailing(schedule) {
+  if (emailStartLoading.value.has(schedule.id)) return
+  const seq = emailAgentSeq
+  emailStartLoading.value.add(schedule.id)
+  clearEmailReceipt(schedule.id)
+  clearActionError()
+  try {
+    // It can take up to 30 s: the server sends the first mail before it answers.
+    const response = await axios.post(`/api/agents/${props.agentName}/schedules/${schedule.id}/email-me`, { enabled: true }, {
+      headers: authStore.authHeader
+    })
+    if (seq !== emailAgentSeq) return
+    const message = response?.data?.message
+    if (typeof message === 'string' && message.trim()) {
+      showEmailReceipt(schedule.id, message)
+    }
+    await loadSchedules()
+  } catch (error) {
+    if (seq !== emailAgentSeq) return
+    reportActionFailure(error, `start emailing the results of "${schedule.name}"`)
+  } finally {
+    if (seq === emailAgentSeq) emailStartLoading.value.delete(schedule.id)
   }
 }
 
@@ -2162,6 +2270,10 @@ watch(() => props.agentName, () => {
   // #1926 state is per-agent too: a failed verb on agent A must not show as an
   // error banner under agent B. (loadError clears inside loadSchedules().)
   clearActionError()
+  // trinity-enterprise#1401: a start in flight and its sentence are per-agent.
+  emailAgentSeq++
+  emailStartLoading.value = new Set()
+  clearAllEmailReceipts()
   // #1927: execution-history state is per-agent too — and its 10s poll must not
   // keep hitting the previous agent's schedule id under the new agent's header.
   stopExecutionPolling()
@@ -2203,5 +2315,6 @@ onMounted(async () => {
 
 onUnmounted(() => {
   stopExecutionPolling()
+  clearAllEmailReceipts()
 })
 </script>

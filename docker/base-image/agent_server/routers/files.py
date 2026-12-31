@@ -13,10 +13,10 @@ import stat as stat_mod
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Annotated, Optional
 from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
 
@@ -70,6 +70,55 @@ def _load_allow_list():
 _allow_list = _load_allow_list()
 # The owner's allowed commands as this container holds them (root-owned).
 _ALLOW_LIST_PATH = _allow_list.LIST_PATH
+
+
+def _load_denied_access():
+    """The vendored rules for what the owner keeps for themselves
+    (trinity-enterprise#1636), loaded the same way and for the same reason."""
+    import importlib.util
+    import sys
+    name = "trinity_denied_access"
+    if name not in sys.modules:
+        source = Path(__file__).resolve().parent.parent / "denied_access.py"
+        spec = importlib.util.spec_from_file_location(name, str(source))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        sys.modules[name] = module
+    return sys.modules[name]
+
+
+_denied = _load_denied_access()
+# The paths the backend says this caller may not open. No header is the owner,
+# an admin or the platform's own call.
+DeniedPaths = Annotated[Optional[str], Header(alias=_denied.HEADER)]
+_DENIED_REFUSAL = {
+    "code": "denied_access",
+    "message": "Only the agent's owner or an admin may open this here.",
+}
+
+
+def _denied_places(header: Optional[str]) -> tuple:
+    """The listed places as they lie on this disk. A header that cannot be read
+    refuses the call."""
+    if header is None:
+        return ()
+    try:
+        return _denied.roots(_denied.from_header(header), _home_str())
+    except ValueError:
+        raise HTTPException(status_code=403, detail=dict(_DENIED_REFUSAL)) from None
+
+
+def _is_denied(places: tuple, path: str, *, above: bool = False, linked=False) -> bool:
+    return bool(places) and (_denied.held(places, path, above=above) or _denied.second_name(places, path, linked))
+
+
+def _refuse_denied(places: tuple, path: str, *, above: bool = False) -> None:
+    """403 when `path`, as named or as its links resolve, is a listed one, is
+    another name of one, or (with `above`) is a folder that holds one."""
+    if _is_denied(places, path, above=above):
+        raise HTTPException(status_code=403, detail=dict(_DENIED_REFUSAL))
+
+
 _COMMAND_FOLDER_REFUSAL = {
     "code": "allowed_command_folder",
     "message": "A command the owner allows for everyone depends on this, so only the owner or "
@@ -159,13 +208,18 @@ _RUN_FOLDER_NOTES: set = set()
 
 
 def _run_folders() -> tuple:
-    """(folders, cause): the folders this agent runs scripts from, as named
-    and as the files really lie (`command_allow_list.run_hold`), and why the
-    home itself is among them when it is. A cause that says the folders could
-    not be worked out comes with every file held, and is logged once."""
+    """(folders, cause, where): the folders this agent runs scripts from, as
+    named and as the files really lie (`command_allow_list.run_hold`), why the
+    home itself is among them when it is, and, for a `git_config` cause, the
+    file and the setting the git reading stopped at (the scan's `git_where`,
+    abilityai/trinity-enterprise#1770; None otherwise). A cause that says the
+    folders could not be worked out comes with every file held, and is logged
+    once."""
     home = _home_str()
+    where = None
     try:
         scan = _allow_list.run_scan(home)
+        where = scan.get("git_where")
         named, cause = _allow_list.run_hold(home, scan=scan)
         real, real_cause = _allow_list.run_hold(home, resolve=True, scan=scan)
         folders = set(named) | set(real)
@@ -177,10 +231,10 @@ def _run_folders() -> tuple:
     if note and note not in _RUN_FOLDER_NOTES:
         _RUN_FOLDER_NOTES.add(note)
         logger.warning("Below the owner tier this agent's home is held (%s)", note)
-    return tuple(sorted(folders)), cause
+    return tuple(sorted(folders)), cause, (where if cause == _allow_list.RUN_GIT_CONFIG else None)
 
 
-def _run_refusal(rated: str, verb: str, path: str, home: str, folders: tuple, cause) -> dict:
+def _run_refusal(rated: str, verb: str, path: str, home: str, folders: tuple, cause, where=None) -> dict:
     """The refusal for `path`, with the cause when it is the home's being held
     that refuses it and not a folder the agent's text or template names."""
     detail = dict(_RUN_FILES_REFUSAL)
@@ -189,7 +243,7 @@ def _run_refusal(rated: str, verb: str, path: str, home: str, folders: tuple, ca
     if cause and (cause in _allow_list.RUN_NOT_KNOWN
                   or _policy.decide(rated, verb, path, home, run_dirs=named).allowed):
         detail["cause"] = cause
-        detail["message"] += " " + _allow_list.run_cause_text(cause)
+        detail["message"] += " " + _allow_list.run_cause_text(cause, where)
     return detail
 
 
@@ -221,15 +275,15 @@ def _refuse_run_folder(named: str, target: Path, verb: str, tier: Optional[str])
     if tier is None or tier == _policy.OWNER:
         return
     home = _home_str()
-    folders, cause = _run_folders()
+    folders, cause, where = _run_folders()
     rated = tier if tier in (_policy.SHARE, _policy.KEY) else _policy.KEY
     if folders:
         for path in (named, str(target)):
             held = _allow_list.run_dirs_at(path, folders)
             if not _policy.decide(rated, verb, path, home, run_dirs=held).allowed:
-                raise HTTPException(status_code=403, detail=_run_refusal(rated, verb, path, home, held, cause))
+                raise HTTPException(status_code=403, detail=_run_refusal(rated, verb, path, home, held, cause, where))
     if verb == _policy.DELETE:
-        _refuse_held_below(target, rated, home, folders, cause)
+        _refuse_held_below(target, rated, home, folders, cause, where)
     if verb == _policy.WRITE:
         try:
             found = os.lstat(target)
@@ -245,7 +299,7 @@ def _refuse_run_folder(named: str, target: Path, verb: str, tier: Optional[str])
 _RUN_DELETE_LOOK_MAX = 20000
 
 
-def _refuse_held_below(target: Path, rated: str, home: str, folders: tuple, cause) -> None:
+def _refuse_held_below(target: Path, rated: str, home: str, folders: tuple, cause, where=None) -> None:
     """A folder's delete removes everything under it. Two things under it are
     known only by looking: a `.claude` folder (instructions at any depth, which
     the path of the folder above it does not show), and which folders a
@@ -270,7 +324,7 @@ def _refuse_held_below(target: Path, rated: str, home: str, folders: tuple, caus
                     or (patterns and not _policy.decide(rated, _policy.WRITE, path, home, run_dirs=patterns).allowed
                         and _policy.decide(rated, _policy.WRITE, path, home).allowed)):
                 raise HTTPException(status_code=403,
-                                    detail=_run_refusal(rated, _policy.DELETE, str(target), home, folders, cause))
+                                    detail=_run_refusal(rated, _policy.DELETE, str(target), home, folders, cause, where))
 
 
 # The most folders the list answer carries: what the backend takes before it
@@ -332,7 +386,7 @@ _LINK_REFUSAL = {
 _MAX_READ_BYTES = 100 * 1024 * 1024  # 100MB
 
 
-def _open_for_read(path: str, base: Optional[Path] = None) -> tuple[int, os.stat_result]:
+def _open_for_read(path: str, base: Optional[Path] = None, denied: tuple = ()) -> tuple[int, os.stat_result]:
     """Open a regular file under `base` for reading without following any link.
 
     The path is walked one component at a time with O_NOFOLLOW, each step
@@ -340,7 +394,8 @@ def _open_for_read(path: str, base: Optional[Path] = None) -> tuple[int, os.stat
     descriptor this returns: the file that was checked is the file that is
     read, and a path swapped for a link after the check cannot be read through.
     A path that is a link, or passes through one, is refused with 403
-    `resolved_path_mismatch`. Returns (fd, fstat); the caller owns fd.
+    `resolved_path_mismatch`, and one of the `denied` places with 403
+    `denied_access`. Returns (fd, fstat); the caller owns fd.
     """
     base = _HOME if base is None else base
     raw = path if path.startswith("/") else str(base / path)
@@ -348,6 +403,7 @@ def _open_for_read(path: str, base: Optional[Path] = None) -> tuple[int, os.stat
     lexical = Path("/" + os.path.normpath(raw).lstrip("/"))
     if not lexical.is_relative_to(base):
         raise HTTPException(status_code=403, detail="Access denied: only /home/developer accessible")
+    _refuse_denied(denied, str(lexical))
     parts = lexical.relative_to(base).parts
     fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
@@ -417,18 +473,20 @@ def _refuse_class_change(named: str, target: Path, verb: Optional[str] = None) -
         raise HTTPException(status_code=403, detail=dict(_LINK_REFUSAL))
 
 
-def _mutation_target(path: str, verb: str, tier: Optional[str] = None) -> tuple[Path, str]:
+def _mutation_target(path: str, verb: str, tier: Optional[str] = None, denied: tuple = ()) -> tuple[Path, str]:
     """(target, named) for PUT, mkdir and DELETE: the parent resolved, the
     final component NOT followed (a final link is acted on, or refused, as
     itself). Contained in the home and class-checked, and, for a caller the
     backend rates below the owner (`tier`), not inside a folder an allowed
-    command runs from nor one the agent runs scripts from."""
+    command runs from nor one the agent runs scripts from. Never one of the
+    `denied` places, nor, to delete, a folder that holds one."""
     named = _named_path(path)
     if not named:
         raise HTTPException(status_code=400, detail="Invalid path")
     lexical = Path(named)
     target = lexical.parent.resolve() / lexical.name
     _refuse_outside_home(target)
+    _refuse_denied(denied, str(target), above=verb == _policy.DELETE)
     _refuse_scripts_folder(target, verb, tier)
     _refuse_class_change(named, target, verb)
     _refuse_command_folder(target, verb, tier)
@@ -483,7 +541,7 @@ def _lstat_at(dir_fd: int, name: str) -> Optional[os.stat_result]:
 
 
 @router.get("/api/files")
-async def list_files(path: str = "/home/developer", show_hidden: bool = False):
+async def list_files(path: str = "/home/developer", show_hidden: bool = False, denied_paths: DeniedPaths = None):
     """
     List files in the workspace directory recursively.
     Only allows access to /home/developer for security.
@@ -501,7 +559,10 @@ async def list_files(path: str = "/home/developer", show_hidden: bool = False):
     named = _named_path(path) or str(allowed_base)
     requested_path = Path(named).resolve()
     _refuse_outside_home(requested_path)
+    denied = _denied_places(denied_paths)
+    _refuse_denied(denied, str(requested_path))
     _refuse_class_change(named, requested_path, _policy.LIST)
+    denied_links = _denied.second_names(denied) if denied else frozenset()
 
     if not requested_path.exists():
         raise HTTPException(status_code=404, detail=f"Path not found: {path}")
@@ -528,6 +589,8 @@ async def list_files(path: str = "/home/developer", show_hidden: bool = False):
             for item in dir_items:
                 # Skip hidden items unless show_hidden is True
                 if item.name.startswith('.') and not include_hidden:
+                    continue
+                if _is_denied(denied, str(item), linked=denied_links):
                     continue
                 if budget["left"] <= 0:
                     budget["truncated"] = True
@@ -579,7 +642,7 @@ async def list_files(path: str = "/home/developer", show_hidden: bool = False):
 
     try:
         tree_data = build_tree(requested_path, allowed_base, show_hidden)
-        run_folders, run_cause = _run_folders()
+        run_folders, run_cause, run_where = _run_folders()
         run_folders = _with_held_names(tree_data["children"], run_folders, allowed_base)
         # The folder a `scripts` link leads to is marked too, when it is in the home.
         roots = {_home_str().rstrip("/"), os.path.realpath(_home_str())}
@@ -599,6 +662,9 @@ async def list_files(path: str = "/home/developer", show_hidden: bool = False):
             # caller why the home is held when it is.
             "run_folders": list(run_folders),
             "run_hold": run_cause,
+            # trinity-enterprise#1770: the file and the setting a `git_config`
+            # cause names (never a value), None otherwise.
+            "run_hold_where": run_where,
         }
 
     except Exception as e:
@@ -607,7 +673,7 @@ async def list_files(path: str = "/home/developer", show_hidden: bool = False):
 
 
 @router.get("/api/files/download")
-async def download_file(path: str):
+async def download_file(path: str, denied_paths: DeniedPaths = None):
     """
     Download a file from the workspace.
     Only allows access to /home/developer for security.
@@ -616,7 +682,7 @@ async def download_file(path: str):
     Returns file content as plain text. Never follows a link (ent#819): the
     file is opened without following any link and that descriptor is read.
     """
-    fd, st = _open_for_read(path)
+    fd, st = _open_for_read(path, denied=_denied_places(denied_paths))
     with os.fdopen(fd, "rb") as f:
         if st.st_size > _MAX_READ_BYTES:
             raise HTTPException(
@@ -750,7 +816,7 @@ def _read_persistent_state() -> list[str]:
 
 
 @router.delete("/api/files")
-async def delete_file(path: str, tier: Optional[str] = None):
+async def delete_file(path: str, tier: Optional[str] = None, denied_paths: DeniedPaths = None):
     """
     Delete a file or directory from the workspace.
     Only allows access to /home/developer for security.
@@ -761,7 +827,7 @@ async def delete_file(path: str, tier: Optional[str] = None):
     is fd-based (`shutil.rmtree(dir_fd=...)`), so it does not follow a link
     swapped in mid-walk.
     """
-    target, _named = _mutation_target(path, _policy.DELETE, tier)
+    target, _named = _mutation_target(path, _policy.DELETE, tier, _denied_places(denied_paths))
 
     # Prevent deleting the base directory itself
     if target == _HOME.resolve():
@@ -820,7 +886,7 @@ def _inline_disposition(name: str) -> str:
 
 
 @router.get("/api/files/preview")
-async def preview_file(path: str):
+async def preview_file(path: str, denied_paths: DeniedPaths = None):
     """
     Get file with proper MIME type for preview.
     Supports images, videos, audio, PDFs, and text files.
@@ -830,7 +896,7 @@ async def preview_file(path: str):
     Never follows a link (ent#819): the file is opened without following any
     link and that descriptor is streamed, then closed.
     """
-    fd, st = _open_for_read(path)
+    fd, st = _open_for_read(path, denied=_denied_places(denied_paths))
     f = os.fdopen(fd, "rb")
     if st.st_size > _MAX_READ_BYTES:
         f.close()
@@ -985,6 +1051,7 @@ async def update_file(
     platform: bool = False,
     if_match: Optional[str] = None,
     tier: Optional[str] = None,
+    denied_paths: DeniedPaths = None,
 ):
     """
     Update or create a file's content in the workspace.
@@ -1014,7 +1081,7 @@ async def update_file(
     # Security: Only allow workspace access, by resolved-path containment
     # (#2915), and never through a link that changes the path's class
     # (ent#820). The final component is not followed: a link there is refused.
-    requested_path, _named = _mutation_target(path, _policy.WRITE, tier)
+    requested_path, _named = _mutation_target(path, _policy.WRITE, tier, _denied_places(denied_paths))
 
     # The home itself is a directory, not a file to write: a named 400, as
     # mkdir and DELETE answer, not the 500 its missing parent raised (ent#949).
@@ -1079,7 +1146,7 @@ async def update_file(
 
 
 @router.post("/api/files/mkdir")
-async def create_folder(path: str, tier: Optional[str] = None):
+async def create_folder(path: str, tier: Optional[str] = None, denied_paths: DeniedPaths = None):
     """
     Create a new directory in the workspace.
     Only allows access to /home/developer for security.
@@ -1099,7 +1166,7 @@ async def create_folder(path: str, tier: Optional[str] = None):
     # This also acts as the CWE-022 path-traversal barrier. Never through a
     # link that changes the path's class (ent#820). (CodeQL py/path-injection)
     allowed_base = _HOME.resolve()
-    requested_path, _named = _mutation_target(path, _policy.WRITE, tier)
+    requested_path, _named = _mutation_target(path, _policy.WRITE, tier, _denied_places(denied_paths))
 
     # Cannot create the home directory itself
     if requested_path == allowed_base:

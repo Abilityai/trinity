@@ -1,3 +1,4 @@
+# mcp: voip.ts (call_user → /voip/call); the binding routes → none, human-only (trinity-enterprise#719)
 """
 VoIP telephony router (VOIP-001, #1056 — Phase 1, outbound).
 
@@ -42,6 +43,7 @@ from services import turn_tier_service
 from services.settings_service import settings_service
 from services.voip_service import voip_service, normalize_e164
 from services.platform_audit_service import platform_audit_service, AuditEventType
+from utils.person_label import recorded_email
 
 logger = logging.getLogger(__name__)
 
@@ -214,7 +216,10 @@ async def place_voip_call(
     # to the agent's owner whichever turn it is acting in, so the call carries
     # the person of that turn, as every other route an agent's key dispatches
     # through does. The caller itself stays the accountable party below.
-    if turn_tier_service.turn_origin_is_unnamed_person(db, current_user):
+    # abilityai/trinity-enterprise#1857: nor for an admin whose agent handed
+    # this turn over. The call's own turns would be rated by the admin's role.
+    if (turn_tier_service.turn_origin_is_unnamed_person(db, current_user)
+            or turn_tier_service.turn_origin_drops_admin_role(db, current_user, agent_name)):
         idempotency_service.fail(idem)  # nothing dialed
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -223,7 +228,7 @@ async def place_voip_call(
                 "message": "A phone call cannot be placed from this turn.",
             },
         )
-    caller_email = current_user.email or current_user.username
+    caller_email = recorded_email(current_user)
 
     try:
         result = await voip_service.place_outbound_call(

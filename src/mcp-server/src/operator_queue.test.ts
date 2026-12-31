@@ -16,7 +16,7 @@ import {
   filterQueueItemsForAgentScope,
   createOperatorQueueTools,
 } from "./tools/operator_queue.js";
-import { ApiError, type TrinityClient } from "./client.js";
+import { ApiError, TrinityClient } from "./client.js";
 import { SOMETHING_ELSE } from "./types.js";
 import type { OperatorAskCreate } from "./types.js";
 
@@ -687,6 +687,26 @@ describe("trinity-enterprise#901 withdraw_ask", () => {
     assert.deepEqual(Object.keys((tool.parameters as any).shape).sort(), ["agent_name", "reason", "request_id"]);
   });
 
+  it("sends the withdrawing turn to the backend, and no header without one (trinity-enterprise#1632)", async () => {
+    const sent: Array<Record<string, string>> = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      sent.push(Object.fromEntries(new Headers(init?.headers).entries()));
+      return new Response(JSON.stringify({ status: "withdrawn" }), {
+        status: 200, headers: { "Content-Type": "application/json" } });
+    }) as typeof fetch;
+    try {
+      const tool = createOperatorQueueTools(new TrinityClient("http://backend", "key"), false).withdrawAsk;
+      const ctx = agentCtx("self");
+      await tool.execute({ request_id: "r-1", reason: "moot" },
+        { session: { ...ctx.session, executionId: "exec-9" } as any });
+      await tool.execute({ request_id: "r-1", reason: "moot" }, ctx);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    assert.deepEqual(sent.map((h) => h["x-trinity-execution-id"]), ["exec-9", undefined]);
+  });
+
   it("the system key withdraws as the agent it was minted for", async () => {
     const { fake, calls } = withdrawingClient();
     await makeWithdrawAsk(fake).execute(
@@ -782,10 +802,11 @@ describe("trinity-enterprise#1007 ask_operator to a canon role", () => {
 
   for (const [status, detail] of [
     [422, { code: "role_unavailable", message: "Canon roles cannot be addressed here.", role: "role:head-of-sales" }],
+    [503, { code: "role_unavailable", message: "Try again in a few minutes.", role: "primary" }],
     [422, { code: "role_unassigned", message: "Nobody fills Head of sales.", role: "role:head-of-sales" }],
     [422, { code: "role_cannot_open_agent", message: "They cannot open self.", role: "role:head-of-sales" }],
   ] as const) {
-    it(`a ${detail.code} refusal reaches the agent with the role, never a person`, async () => {
+    it(`a ${status} ${detail.code} refusal reaches the agent with the role, never a person`, async () => {
       const fake = {
         raiseAsk: async () => { throw new ApiError(status, JSON.stringify({ detail })); },
       } as Partial<TrinityClient>;

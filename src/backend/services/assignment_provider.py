@@ -57,16 +57,12 @@ produces the *wrong* answer without raising.
 from __future__ import annotations
 
 import logging
-import re
-from typing import Any, Dict, List, Mapping, Optional, Protocol
+from typing import Any, Dict, List, Mapping, Optional, Protocol, Tuple
+
+from utils.role_id import ROLE_ID_RE
 
 logger = logging.getLogger(__name__)
 
-#: A canon role id as a gate may name it (trinity-enterprise#848): the
-#: enterprise write-time `ROLE_ID_PATTERN` without its anchors — always matched
-#: with ``fullmatch`` (``re.match`` + ``$`` accepts a trailing newline). The
-#: MCP `set_skill_gate.approver` regex is this literal, case-insensitive.
-ROLE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 #: The most role ids one roster answer may carry (canon's own `MAX_ROLES`).
 MAX_APPROVER_ROLES = 100
 
@@ -154,6 +150,18 @@ class AssignmentProvider(Protocol):
     # through ``getattr`` by :func:`resolve_role_holder`; a provider that
     # predates it leaves the refusal worded as before.
     # def role_holder_for(self, agent_name: str, role_id: str) -> Optional[dict]: ...
+
+    # OPTIONAL (trinity-enterprise#1853): the AGENT that holds canon role
+    # ``role_id``, so a report or a message to the role can be delivered to it.
+    # ``{"agent": name}``, ``{"agent": agent_name}`` when the asking agent holds
+    # it itself, or ``{"agent": None}`` when none does; ``None`` for no answer.
+    # Unlike ``role_holder_for`` this NAMES the agent, whoever owns it: it is for
+    # the backend only, which checks that the sender may call it and never puts
+    # the name into a response. A delivery target, never a decider: it must not
+    # be added to the people of a role. Read through ``getattr`` by
+    # :func:`resolve_role_holder_agent`; a provider that predates it reads as "no
+    # agent holds the seat".
+    # def role_holder_agent_for(self, agent_name: str, role_id: str) -> Optional[dict]: ...
 
     # OPTIONAL (trinity-enterprise#1030): seat ``agent_name`` in canon role
     # ``role_id`` — the first WRITE on this seam, how a system manifest's
@@ -309,7 +317,7 @@ def _emails_from(answer: Any, method: str, agent_name: str, role: str) -> Option
     return out
 
 
-def resolve_role_people(agent_name: str, role: str) -> Optional[List[str]]:
+def resolve_role_people(agent_name: str, role: str, *, strict: bool = False) -> Optional[List[str]]:
     """The emails a registered provider says fill ``role`` on ``agent_name``, or
     ``None`` for no answer (trinity-enterprise#611).
 
@@ -318,23 +326,52 @@ def resolve_role_people(agent_name: str, role: str) -> Optional[List[str]]:
     malformed shape — because the caller's fallback is the same for all of them:
     the core defaults. An empty list is a real answer ("nobody fills it").
     Addresses are lower-cased, de-duplicated in order, and must look like one.
+
+    ``strict``: seats that could not be read raise here, for a caller that must
+    tell "nobody" from "could not check" (abilityai/trinity-enterprise#1631).
+    """
+    state, people = read_role_people(agent_name, role)
+    if strict and state == SEATS_UNREADABLE:
+        raise RuntimeError(f"the seats for {role} on {agent_name} could not be read")
+    return people
+
+
+#: What :func:`read_role_people` found out, beside the people.
+SEATS_ANSWERED = "answered"
+SEATS_NO_MODULE = "no_module"
+SEATS_UNREADABLE = "unreadable"
+
+
+def read_role_people(agent_name: str, role: str) -> Tuple[str, Optional[List[str]]]:
+    """:func:`resolve_role_people` with the reason kept
+    (trinity-enterprise#1630): ``(SEATS_ANSWERED, people)``, where ``[]`` is a
+    real "nobody fills it"; ``(SEATS_NO_MODULE, None)`` when nothing here keeps
+    seats (no provider, no ``people_for``, or an answer of ``None``: not
+    entitled); ``(SEATS_UNREADABLE, None)`` when the provider raised or its
+    answer is malformed. A caller that decides who may APPROVE must not read an
+    outage as "no seats are kept here": the core default would then hand the
+    decision to the owner. Never raises.
     """
     provider = _provider
     people_for = getattr(provider, "people_for", None) if provider is not None else None
     if people_for is None:
-        return None
+        return SEATS_NO_MODULE, None
     try:
         answer = people_for(agent_name, role)
     except Exception:  # noqa: BLE001 — a provider bug must not break a create
         logger.warning(
-            "[assignment_provider] provider.people_for failed for %s/%s; "
-            "using the core defaults", agent_name, role, exc_info=True,
+            "[assignment_provider] provider.people_for failed for %s/%s",
+            agent_name, role, exc_info=True,
         )
-        return None
-    return _emails_from(answer, "people_for", agent_name, role)
+        return SEATS_UNREADABLE, None
+    if answer is None:
+        return SEATS_NO_MODULE, None
+    people = _emails_from(answer, "people_for", agent_name, role)
+    return (SEATS_UNREADABLE, None) if people is None else (SEATS_ANSWERED, people)
 
 
-def resolve_role_id_people(agent_name: str, role_id: str) -> Optional[List[str]]:
+def resolve_role_id_people(agent_name: str, role_id: str, *,
+                           strict: bool = False) -> Optional[List[str]]:
     """The emails a registered provider says fill canon role ``role_id`` on
     ``agent_name``, or ``None`` for no answer (trinity-enterprise#848).
 
@@ -342,6 +379,7 @@ def resolve_role_id_people(agent_name: str, role_id: str) -> Optional[List[str]]
     degraded case (no provider, no ``people_for_role_id``, ``None``, a raise, a
     malformed shape), ``[]`` for a real "nobody" — but the caller's fallback
     differs: a role id has no owner default, so both refuse the gate.
+    ``strict`` as on :func:`resolve_role_people`.
     """
     provider = _provider
     fn = getattr(provider, "people_for_role_id", None) if provider is not None else None
@@ -350,6 +388,8 @@ def resolve_role_id_people(agent_name: str, role_id: str) -> Optional[List[str]]
     try:
         answer = fn(agent_name, role_id)
     except Exception:  # noqa: BLE001 — a provider bug must never widen a gate
+        if strict:
+            raise
         logger.warning(
             "[assignment_provider] provider.people_for_role_id failed for %s/%s; "
             "treating the role as unfilled", agent_name, role_id, exc_info=True,
@@ -388,6 +428,31 @@ def resolve_role_holder(agent_name: str, role_id: str) -> Optional[str]:
         return None
     holder = answer.get("holder") if isinstance(answer, Mapping) else None
     return holder if holder in (ROLE_HOLDER_SELF, ROLE_HOLDER_AGENT) else None
+
+
+def resolve_role_holder_agent(agent_name: str, role_id: str) -> Optional[str]:
+    """The agent that holds canon role ``role_id``, for delivery only
+    (trinity-enterprise#1853), or ``None``: no holder, and every degraded case.
+
+    BACKEND ONLY. The answer is not limited to agents ``agent_name`` may know
+    about, so the caller checks permission before anything depends on it and
+    never returns the name (`role_delivery_service.find_holder`). It is not a
+    person and decides nothing (see the Protocol note).
+    """
+    provider = _provider
+    fn = getattr(provider, "role_holder_agent_for", None) if provider is not None else None
+    if fn is None:
+        return None
+    try:
+        answer = fn(agent_name, role_id)
+    except Exception:  # noqa: BLE001 — a provider bug reads as "nobody holds it"
+        logger.warning(
+            "[assignment_provider] provider.role_holder_agent_for failed for %s/%s",
+            agent_name, role_id, exc_info=True,
+        )
+        return None
+    holder = answer.get("agent") if isinstance(answer, Mapping) else None
+    return holder if isinstance(holder, str) and holder else None
 
 
 def resolve_approver_roles(agent_name: str) -> Optional[List[Dict[str, Optional[str]]]]:

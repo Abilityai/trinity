@@ -116,7 +116,7 @@ The generic settings route refuses to store a secret in the clear. Platform cred
 
 ## My agent's context is at 90%+ / it hit the context limit
 
-High context usage (warning above 75%, critical above 90%) means the conversation history is close to the model's window. In a resuming Workspace conversation the agent auto-compacts on its own at roughly 85% — it summarizes the history mid-turn, which adds a couple of minutes to that turn and is normal; after several compacts, response quality degrades. When that happens, start a **new chat**: you get a fresh transcript, a fresh cost bucket, and an agent with clean working memory. On the stateless Chat tab, use its reset option or restart the agent container. See [Continuous Conversations](../agents/agent-session.md).
+High context usage (warning above 75%, critical above 90%) means the conversation history is close to the model's window. In a resuming Workspace conversation a Claude Code agent auto-compacts on its own before that (at roughly 375K tokens on a 1M window, about 85% of a 200K window) — it summarizes the history mid-turn, which adds a couple of minutes to that turn and is normal; after several compacts, response quality degrades. When that happens, start a **new chat**: you get a fresh transcript, a fresh cost bucket, and an agent with clean working memory. On the stateless Chat tab, use its reset option or restart the agent container. See [Continuous Conversations](../agents/agent-session.md).
 
 ## I'm getting rate-limit or auth errors from Claude mid-run
 
@@ -142,7 +142,7 @@ The badge (`rate-limited` in the Pressure column, `limit` on the Subscription pr
 
 ## My Codex agent gets 401 on every turn
 
-The Codex CLI reads its credential from an `auth.json` file, not from the environment, so on an older release an API-key Codex agent could not complete a single turn even with `OPENAI_API_KEY` correctly injected — only ChatGPT-plan logins worked. Current releases log the CLI in with the injected key (`OPENAI_API_KEY` or `CODEX_API_KEY`) before the agent's first turn, and re-log in on the next turn whenever you rotate the key in `.env`. The fix lives in the agent base image, so upgrade Trinity, rebuild the base image (`./scripts/deploy/build-base-image.sh`), then stop and start the agent so it adopts the rebuilt image. If you use a ChatGPT plan instead, run `codex login` yourself inside the agent — Trinity never overwrites a plan login with an API key. See [Agent Runtimes — Codex authentication](../agents/agent-runtimes.md#codex-authentication).
+The Codex CLI reads its credential from an `auth.json` file, not from the environment, so on an older release an API-key Codex agent could not complete a single turn even with `OPENAI_API_KEY` correctly injected — only ChatGPT-plan logins worked. Current releases log the CLI in with the injected key (`OPENAI_API_KEY` or `CODEX_API_KEY`) before the agent's first turn, and re-log in on the next turn whenever you rotate the key in `.env`. The fix lives in the agent base image, so upgrade Trinity, rebuild the base image (`./scripts/deploy/build-base-image.sh`), then stop and start the agent so it adopts the rebuilt image. If you use a ChatGPT plan instead, run `CODEX_HOME=~/.tmp/codex codex login --device-auth` yourself inside the agent — Trinity never overwrites a plan login with an API key. See [Agent Runtimes — Codex authentication](../agents/agent-runtimes.md#codex-authentication).
 
 ## I get 403 on `POST /api/token` with the right password
 

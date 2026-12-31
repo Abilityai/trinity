@@ -872,18 +872,18 @@ def test_the_receipt_promises_an_admins_yes_when_the_owner_cannot_answer(
     assert (receipt["approval_run"], receipt["approval_run_reason"]) == ("approver", None)
 
 
-def test_the_receipt_promises_no_admins_yes_when_the_owner_it_waits_on_cannot_answer(
+def test_no_approval_is_filed_when_the_owner_it_would_wait_on_cannot_answer(
         world, wired, seats):
     """Where seats are assigned and nobody fills primary, the owner stands in
     and only the owner may answer the approval (abilityai/trinity-enterprise#1629):
-    an admin cannot, so an owner who cannot answer leaves no yes that runs it."""
-    from services import approver_run_service as ars
+    an admin cannot. An owner who cannot answer leaves nobody, so it is refused
+    instead of waiting (abilityai/trinity-enterprise#1630)."""
+    from services import ask_service
 
     _hrun("UPDATE users SET suspended_at = '2026-01-01T00:00:00Z' WHERE username = :u", u=OWNER)
-    receipt, item = _raise_to(wired, world, _turn(world))
-    assert _people(item) == [EMAIL[OWNER]]
-    assert (receipt["approval_run"], receipt["approval_run_reason"]) == (
-        ars.LIMITED, ars.ANSWERER_WITHOUT_ACCESS)
+    with pytest.raises(ask_service.AskRejected) as exc:
+        _raise_to(wired, world, _turn(world))
+    assert exc.value.code == "role_unassigned"
 
 
 def _statements(fn):

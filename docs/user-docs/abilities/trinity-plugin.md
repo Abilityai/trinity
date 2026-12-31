@@ -73,6 +73,8 @@ An account that requires a second factor stops after step 2: complete the sign-i
 
 After the instance upgrades and its backend restarts, sign in again in the browser and reconnect MCP clients (`/mcp` in Claude Code).
 
+Already signed in to Trinity in the browser? **Settings → MCP Keys → Connect my computer** gives you a one-line way to connect any coding agent without the plugin, and the dialog also shows a `/trinity:connect <url> <code>` shortcut for when the plugin accepts a one-time code. See [Connect my computer](../integrations/mcp-server.md#connect-my-computer).
+
 No instance yet? `/trinity:connect` hands you to `/trinity:deploy-new-instance`. Trinity is self-hosted; there is no hosted instance to sign up for. See [Authentication](../api-reference/authentication.md).
 
 After connecting, Trinity MCP tools become available:

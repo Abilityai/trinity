@@ -502,7 +502,22 @@ export function queueEnding(item) {
   } else {
     who = item.disposed_by_email || (kind === 'answered' ? item.responded_by_email : null) || null
   }
-  return { kind, label: ENDING_LABELS[kind], who, when, reason, alert: isPlatformAlert(item) }
+  // abilityai/trinity-enterprise#1632: whose turn the agent ended it in. Absent
+  // when the platform does not know, and never said as "nobody" then.
+  const turn = kind === 'replaced' || kind === 'withdrawn' ? item.ended_turn || null : null
+  return {
+    kind, label: ENDING_LABELS[kind], who, when, reason, turn, alert: isPlatformAlert(item),
+    // abilityai/trinity-enterprise#1631: the channel a person answered from; the
+    // server sends a label or nothing.
+    through: (kind === 'answered' && item.answered_through) || null,
+  }
+}
+
+/** Who ended an ask, and the channel they answered from when the server names
+ *  one: "by op@…", "by op@… via Telegram", or '' when nobody is known. */
+export function queueEndingBy(ending) {
+  if (!ending) return ''
+  return [ending.who && `by ${ending.who}`, ending.through && `via ${ending.through}`].filter(Boolean).join(' ')
 }
 
 /** The ending in words: "Cancelled by op@…", "Answered by you",
@@ -519,7 +534,14 @@ export function queueEndingText(ending) {
   if (ending.who === 'the platform') {
     return ending.reason ? `Ended by the platform — ${ending.reason}` : 'Ended by the platform'
   }
-  return ending.who ? `${ending.label} by ${ending.who}` : ending.label
+  return [ending.label, queueEndingBy(ending)].filter(Boolean).join(' ') + endingTurnText(ending.turn)
+}
+
+function endingTurnText(turn) {
+  if (turn?.kind === 'person') return turn.name ? `, in ${turn.name}'s turn` : ", in a person's turn"
+  if (turn?.kind === 'schedule') return turn.name ? `, in a run of the schedule "${turn.name}"` : ', in a scheduled run'
+  if (turn?.kind === 'nobody') return ', in a turn with no Trinity account behind it'
+  return ''
 }
 
 /** #3247 — a Workspace ask's ending in words. On a Workspace ask `replaced_by`
@@ -548,7 +570,9 @@ export function workspaceOwnAnswer(ask) {
   const past = ask.kind === 'approval'
     ? VERDICT_PAST[String(ask.answer).trim().toLowerCase()] || null
     : null
-  return { past, text: past ? `You ${past}` : `You answered “${ask.answer}”` }
+  // abilityai/trinity-enterprise#1631: an answer given from a chat channel says so.
+  const via = ask.answered_through ? ` via ${ask.answered_through}` : ''
+  return { past, text: (past ? `You ${past}` : `You answered “${ask.answer}”`) + via }
 }
 
 /** #3247 — the successor's own line: "Replaces <request_id>", or '' . */

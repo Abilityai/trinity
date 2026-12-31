@@ -18,7 +18,7 @@ import html
 import logging
 import re
 from datetime import datetime, timezone
-from typing import Optional
+from typing import List, Optional, Tuple, Union
 
 import httpx
 
@@ -941,13 +941,21 @@ class TelegramAdapter(ChannelAdapter):
         """Check if message is a bot command."""
         return message.text.startswith("/")
 
-    async def handle_command(self, message: NormalizedMessage) -> Optional[str]:
+    async def handle_command(self, message: NormalizedMessage) -> Union[str, List[str], None]:
         """
         Handle /start, /help, /reset commands.
-        Returns response text, or None if not a command.
+        Returns the reply (a list when it is several messages), or None if not
+        a command.
         """
         text = message.text.strip()
         agent_name = message.metadata.get("agent_name", "Agent")
+
+        # abilityai/trinity-enterprise#1631: deciding an approval is the platform's
+        # and never reaches the agent.
+        approval = self._approval_command(message, text)
+        if approval:
+            from services import channel_approval_service
+            return await channel_approval_service.handle(self, message, *approval)
 
         # In groups, commands may have @botname suffix (e.g., /help@mybot)
         bot_username = message.metadata.get("bot_username", "")
@@ -973,7 +981,12 @@ class TelegramAdapter(ChannelAdapter):
                 "Commands:\n"
                 "/start — Welcome message\n"
                 "/help — This help text\n"
-                "/reset — Clear our conversation history"
+                "/reset — Clear our conversation history\n"
+                "/login — Verify your email\n"
+                "/logout — Remove your verified email\n"
+                "/whoami — Show your verified email\n"
+                "/approvals — Show the approvals waiting for you\n"
+                "/answer — Answer one with its code"
             )
 
         if text == "/reset":
@@ -994,6 +1007,22 @@ class TelegramAdapter(ChannelAdapter):
             return "You are not verified. Send <code>/login your@email.com</code> to verify."
 
         return None
+
+    @staticmethod
+    def _approval_command(message: NormalizedMessage, text: str) -> Optional[Tuple[str, str]]:
+        """`(word, the rest)` for /approvals and /answer in any case, with a
+        @bot suffix or punctuation after the word, else None. In a group a suffix naming another bot is not
+        ours."""
+        from services.channel_approval_service import ANSWER_WORDS, LIST_WORDS
+
+        match = re.match(r"/([A-Za-z]+)(?:@(\w+))?(?![\w-])", text)
+        word = match.group(1).lower() if match else None
+        if word not in ANSWER_WORDS | LIST_WORDS:
+            return None
+        bot = (message.metadata.get("bot_username") or "").lower()
+        if message.metadata.get("is_group") and match.group(2) and match.group(2).lower() != bot:
+            return None
+        return word, text[match.end():].lstrip(" \t\r\n:,.;")
 
     async def _handle_login_command(
         self, message: NormalizedMessage, text: str

@@ -464,6 +464,7 @@ def test_the_other_writers_keep_it():
 # for whether it keeps `allowed_commands`, then listed here.
 KNOWN_WRITERS = {
     "services/command_allow_list_service.py": 1,       # `_write_row`: the save and its roll-back
+    "services/denied_access_settings.py": 1,           # `_write_row`: what the owner keeps for themselves
     "services/agent_service/tool_access.py": 3,        # profile, PUT /guardrails, PUT /run-limits
     "services/agent_service/crud.py": 1,               # declared run limits on a new agent
     "services/system_apply/run_limits.py": 1,          # a manifest's run limits

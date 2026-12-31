@@ -304,6 +304,10 @@ UNVERIFIED_READS = {
     "src/backend/routers/users.py": 1,
     # reads the `jti` of the token minted on the line above it
     "src/backend/services/password_service.py": 1,
+    # copies `jti` and the issue time out of the bearer `require_interactive`
+    # has already verified, into a one-time connect code's payload (ent#1912);
+    # keeps that router off the platform signing secret
+    "src/backend/routers/mcp_connect.py": 1,
 }
 
 

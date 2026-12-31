@@ -1,11 +1,15 @@
 <template>
-  <component
-    :is="rendererComponent"
-    :payload="payload"
-    :meta="meta"
-    :load-more="loadMore"
-    v-bind="fallbackProps"
-  />
+  <!-- trinity-enterprise#1872: a report body is never recorded. A wrapper, because a renderer's root
+       is not always a single element to fall through to; `contents` leaves the layout as it was. -->
+  <div data-analytics-block class="contents">
+    <component
+      :is="rendererComponent"
+      :payload="payload"
+      :meta="meta"
+      :load-more="loadMore"
+      v-bind="fallbackProps"
+    />
+  </div>
 </template>
 
 <script setup>

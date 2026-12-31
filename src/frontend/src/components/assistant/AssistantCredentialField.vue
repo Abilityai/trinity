@@ -10,7 +10,7 @@
     Nothing here writes it to the conversation, to storage, to a URL or to the
     console. Mirrors the Workspace secret field (PortalCredentialField.vue).
   -->
-  <form
+  <form data-analytics-block
     ref="formEl"
     class="space-y-1.5"
     autocomplete="off"

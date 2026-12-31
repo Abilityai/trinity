@@ -22,6 +22,7 @@ from fastapi import HTTPException, Request
 from models import AgentConfig, AgentCreateStatus, AgentStatus, User
 from db_models import ScheduleCreate
 from database import db
+from db.permissions import OwnerBoundUnreadable
 from services.docker_service import (
     docker_client,
     get_agent_by_name,
@@ -2850,7 +2851,7 @@ def _build_base_env(config: AgentConfig) -> dict:
 
     # Abilityai/lilu#653: the platform OpenCode provider tier (OpenRouter key,
     # default Ollama base URL) — `runtime == opencode` only; a no-op otherwise.
-    apply_opencode_provider_env(env_vars, config.runtime)
+    apply_opencode_provider_env(env_vars, config.runtime, config.name)
 
     # #1369: operator-configurable headless per-tool stall-watchdog ceiling.
     # Only propagate when the backend env sets it — an unset value leaves the
@@ -3279,7 +3280,21 @@ async def _shared_folder_mounts(
 
         # If agent consumes shared folders, mount available shared volumes
         if shared_folder_config.consume_enabled:
-            for source_agent, mode in consumed_shared_folders(config.name, owner_username):
+            try:
+                consumed = consumed_shared_folders(config.name, owner_username)
+            except OwnerBoundUnreadable as e:
+                # trinity#5380: the owner bound could not be read. A new
+                # container has nothing mounted yet, so building it without the
+                # folders takes nothing away, and nothing is mounted that could
+                # not be checked; the next start's drift check adds them once
+                # the bound reads.
+                logger.warning(
+                    "[#5380] shared-folder owner bound for new agent %s could not be read (%s: %s); "
+                    "creating it without consumed shared folders",
+                    config.name, type(e.__cause__).__name__, e.__cause__,
+                )
+                consumed = []
+            for source_agent, mode in consumed:
                 source_volume = await folder_volumes.folder_volume(
                     source_agent, folder_volumes.SHARED, db_ops=db)
                 mount_path = db.get_shared_mount_path(source_agent)
