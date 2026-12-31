@@ -10,7 +10,7 @@ from fastapi import HTTPException, Request
 
 from models import User
 from database import db
-from dependencies import agent_may_reach, principal_reach
+from dependencies import agent_may_reach, agent_principal_name, principal_reach
 from services.docker_service import agent_container_states, get_agent_container
 from .helpers import get_accessible_agents
 
@@ -30,6 +30,114 @@ def _may_manage(current_user: User, agent_name: str) -> bool:
     agent key only itself or an agent it spawned (trinity-enterprise#629)."""
     return bool(db.can_user_share_agent(current_user.username, agent_name)
                 and agent_may_reach(current_user, agent_name, manage=True))
+
+
+def _managed_and_owners(current_user: User, names):
+    """`(the names the caller may manage, {name: owner row} or None)`.
+
+    `_may_manage` for many agents (trinity#4984). For a person it is one user
+    read plus one batch owner read, the same rule `can_user_share_agent`
+    applies per agent (an admin manages every name; anyone else the agents
+    they own); the owner rows come back so a caller can reuse them. An agent
+    key asks `_may_manage` per agent: its reach is small and the gate also
+    applies `agent_may_reach(manage=True)`.
+    """
+    names = [n for n in dict.fromkeys(names or []) if isinstance(n, str) and n]
+    if not names:
+        return set(), {}
+    if agent_principal_name(current_user) is not None:
+        return {n for n in names if _may_manage(current_user, n)}, None
+    user = db.get_user_by_username(current_user.username)
+    if not user:
+        return set(), {}
+    if user.get("role") == "admin":
+        return set(names), None
+    owners = db.get_agent_owners(names)
+    return {n for n in names
+            if (owners.get(n) or {}).get("owner_username") == current_user.username}, owners
+
+
+def agents_caller_may_manage(current_user: User, names) -> set:
+    """Which of `names` the caller passes `_may_manage` for, in a fixed number
+    of queries for a person (trinity#4984). Fails closed: a read error is the
+    empty set, so nobody is told anything a manager alone may see."""
+    try:
+        return _managed_and_owners(current_user, names)[0]
+    except Exception:  # noqa: BLE001 — fail closed on the audience
+        logger.warning("[#4984] could not read who manages %d agents; showing no manager-only fields",
+                       len(list(names or [])))
+        return set()
+
+
+#: The source name the bulk read asks the owner bound about (trinity#4984).
+#: The bound for a non-self target depends only on (owner, target), so one
+#: read per owner covers every source of that owner. Asking about a REAL
+#: source would let the bound's "itself: yes" answer for that source leak
+#: into an edge from a sibling source pointing at it, including when the
+#: read fails and every other answer is "no". No agent can be named this
+#: (agent names are `[a-zA-Z0-9][a-zA-Z0-9_.-]*`), so nothing is "itself".
+_OWNER_PROBE_SOURCE = "#owner-bound-probe"
+
+
+def mark_owner_access_on_edges(edges: list, current_user: User) -> list:
+    """Add `owner_has_access` to each edge whose SOURCE the caller may manage
+    (trinity#4984) — the Permissions tab's field, meaning and audience
+    (trinity#4577): an edge has an effect only while its source's owner can
+    open its target. Any other edge is left exactly as it was (no key), so a
+    shared viewer's answer does not change.
+
+    The number of queries does not grow with the edges: the helper's answer
+    for a non-self target depends only on (owner, target), so it is asked once
+    per distinct source OWNER. Fails closed like the helper: an owner that
+    cannot be read, or a bound read that fails, marks that owner's edges
+    false.
+    """
+    try:
+        managed, owners = _managed_and_owners(current_user, [e["source"] for e in edges])
+    except Exception:  # noqa: BLE001 — fail closed on the audience: mark nothing
+        logger.warning("[#4984] could not read who manages the edges' sources; edges left unmarked")
+        return edges
+    if not managed:
+        return edges
+    try:
+        if owners is None:
+            owners = db.get_agent_owners(sorted(managed))
+    except Exception:  # noqa: BLE001 — fail closed: an unknown owner opens nothing
+        logger.warning("[#4984] could not read the edges' owners; marking them unusable")
+        owners = {}
+
+    def owner_of(source):
+        return (owners.get(source) or {}).get("owner_username")
+
+    targets_by_owner: dict = {}
+    for edge in edges:
+        source, owner = edge["source"], owner_of(edge["source"])
+        if source in managed and owner and edge["target"] != source:
+            targets_by_owner.setdefault(owner, []).append(edge["target"])
+    usable = {
+        owner: db.owner_usable_targets(_OWNER_PROBE_SOURCE, targets, owner_username=owner)
+        for owner, targets in targets_by_owner.items()
+    }
+    for edge in edges:
+        source = edge["source"]
+        if source not in managed:
+            continue
+        if edge["target"] == source:
+            edge["owner_has_access"] = True
+            continue
+        owner = owner_of(source)
+        edge["owner_has_access"] = bool(owner) and edge["target"] in usable.get(owner, set())
+    return edges
+
+
+def get_permission_edges_logic(current_user: User) -> dict:
+    """Every permission edge between two agents the caller can access (#359),
+    each edge the caller may manage marked with `owner_has_access`
+    (trinity#4984). Filtered in SQL, so an agent key reads only its reach and
+    an empty roster reads no edge (trinity-enterprise#872)."""
+    accessible = {a["name"] for a in get_accessible_agents(current_user)}
+    edges = db.get_all_permission_edges(accessible)
+    return {"edges": mark_owner_access_on_edges(edges, current_user)}
 
 
 def _owner_access(agent_name: str, names, current_user: User):
