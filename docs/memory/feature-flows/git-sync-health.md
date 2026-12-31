@@ -458,7 +458,8 @@ every tracked, ignored document and conversation (`personal_files._freeze_comman
 - A document the agent's own `!` line keeps in Git is not frozen, and is freed if
   it was. The index is written only when a flag has to change.
 - On an image with the guard, both entry points run `_unfreeze_command` before the
-  untrack: `git rm --cached` refuses a flagged path and would abort the sweep.
+  untrack: a start's `git rm --cached` refuses a flagged path and would abort,
+  and a file the agent's own `!` line keeps must not stay frozen.
 - **The repository changes or deletes a frozen file.** It depends on the live one:
   - With new content (turns its committed copy lacks), Git refuses the update and
     the live file stays.
