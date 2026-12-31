@@ -654,6 +654,7 @@ silent wrong data, strictly worse than the loud error it replaced.
 | Trigger set is **per call site** | `/chat` must not accept `self_task`: `/task` is unqueued, so such a row can be RUNNING while a `/chat` sits queued |
 | Window **derived** from the timeout (`+10s`) | A fixed 30s made raising the documented `MCP_CHAT_TIMEOUT_MS` knob a silent kill-switch for every receipt |
 | Recovery read separately bounded (`MCP_RECOVERY_TIMEOUT_MS`, no 401-reauth) | It spends what is left of the gateway budget; an unbounded lookup reproduces the `fetch failed` it exists to prevent |
+| No match in a **narrowed** list (`X-Trinity-Read-Narrowed` on the recovery read) ⇒ its own error text | The list leaves runs out, so "none found" is not known: the work may be running, and the text says not to send it again (`/chat`, `/task` and `fan_out`) |
 | `/task` recovers on `AbortError` **only** | A `TypeError` may mean the request never landed, and on this route a concurrent peer row is the normal state |
 
 **Retry guidance the tool description now states:** an *identical* re-send is

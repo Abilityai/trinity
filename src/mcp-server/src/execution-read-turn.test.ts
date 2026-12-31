@@ -1,7 +1,7 @@
 /**
  * #4173 — the by-id execution reads carry the turn they are made from.
  *
- * In a turn for a shared person or a visitor the backend narrows what the
+ * In a turn for another person or a visitor the backend narrows what the
  * agent's key reads, and lets one thing through by id: the turn's own run and
  * the runs that turn started. It decides that from `X-Trinity-Execution-Id`,
  * so a read that reached the backend without the header would answer "not

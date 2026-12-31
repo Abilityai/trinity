@@ -28,7 +28,7 @@ NAMES = re.compile(r"mcp_key_id|requester_key_id|get_execution_requester")
 
 #: The value changes what happens. Each is tested with a grant.
 DECIDES = {
-    "src/backend/db/schedules/executions.py::ScheduleExecutionsMixin.get_fan_out_executions",
+    "src/backend/db/schedules/executions.py::_or_started_by",
     "src/backend/dependencies.py::own_dispatch_reach",
     "src/backend/dependencies.py::row_is_own_agents_dispatch",
     "src/backend/routers/internal.py::log_audit_entry",

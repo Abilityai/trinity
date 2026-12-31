@@ -1,3 +1,4 @@
+# mcp: reminders.ts (set_reminder, list_reminders, cancel_reminder)
 """
 Agent self-reminder API (#1296).
 
@@ -16,7 +17,7 @@ predicate), so a reminder id belonging to another agent is a uniform 404, never 
 200/404 oracle.
 
 A reminder follows the person who set it (``owner_id``). Each handler asks
-``viewer_row_scope`` once, before it reads a row: the owner and an admin list and
+``reminder_row_scope`` once, before it reads a row: the owner and an admin list and
 cancel every reminder of the agent, and a person the agent is shared with lists
 and cancels the reminders they set. The agent works with every reminder in a turn
 that may set one, and with the reminders of the turn's person otherwise.
@@ -45,7 +46,7 @@ from dependencies import (
     get_current_user,
     _reject_connector_principal,
     resolve_source_agent,
-    viewer_row_scope,
+    reminder_row_scope,
 )
 from models import Reminder, ReminderCreate, ReminderSummary, User
 from services import idempotency_service, rate_limiter, reminder_service
@@ -126,7 +127,7 @@ async def create_reminder_endpoint(
     # caller who works with their own reminders. With the full view (the owner, an
     # admin, the agent) the derived one stays the agent's, out of any header key's
     # reach.
-    whose = await asyncio.to_thread(viewer_row_scope, current_user, name)
+    whose = await asyncio.to_thread(reminder_row_scope, current_user, name)
     scope = (
         idempotency_service.make_caller_scope(name, current_user)
         if idempotency_key or whose is not None
@@ -218,7 +219,7 @@ async def list_reminders_endpoint(
     and an admin list every one."""
     assert_own_agent(current_user, name, detail=_OWN_REMINDERS)
     _reject_connector_principal(current_user)
-    whose = await asyncio.to_thread(viewer_row_scope, current_user, name)
+    whose = await asyncio.to_thread(reminder_row_scope, current_user, name)
     effective = None if status_filter in (None, "", "all") else status_filter
     rows = db.list_reminders(name, status=effective, owner_id=whose)
     # #1806: one autonomy lookup for the whole page — every row belongs to the
@@ -245,7 +246,7 @@ async def cancel_reminder_endpoint(
     """
     assert_own_agent(current_user, name, detail=_OWN_REMINDERS)
     _reject_connector_principal(current_user)
-    whose = await asyncio.to_thread(viewer_row_scope, current_user, name)
+    whose = await asyncio.to_thread(reminder_row_scope, current_user, name)
     outcome = db.cancel_reminder(name, reminder_id, owner_id=whose)
     if outcome == "not_found":
         raise HTTPException(

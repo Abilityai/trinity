@@ -10,7 +10,7 @@
  * assistant card uses, and the row's state comes only from the list read
  * again afterwards, never from a local flip.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { setActivePinia, createPinia } from 'pinia'
 import { nextTick } from 'vue'
@@ -281,5 +281,114 @@ describe('switching result mail on from a schedule row', () => {
     expect(start.attributes('disabled')).toBeUndefined()
     expect(start.text()).toBe('Email each result to me')
     w.unmount()
+  })
+})
+
+/**
+ * #5431 — the sentence a start shows is a one-time confirmation, not a state
+ * of the row. It goes at the first of: 30 seconds on screen, or a list read
+ * that shows a result mail that did not go. Stop, a new start and another
+ * agent clear it as before (above).
+ */
+describe('the sentence a start shows does not outlive what it says', () => {
+  // Only the timers the panel uses: the test's own flush runs on setImmediate.
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }) })
+  afterEach(() => { vi.useRealTimers() })
+
+  const WHY = "This instance's email provider did not send the result."
+  const FAILED = { ...ON, email_results_error: WHY, email_results_error_at: '2026-11-02T09:05:00Z' }
+  const receiptOf = (w, id) => rowOf(w, id).find('[data-testid="schedule-email-receipt"]')
+  async function pass(ms) {
+    vi.advanceTimersByTime(ms)
+    await flush()
+  }
+  async function press(w, id, testid) {
+    await rowOf(w, id).find(`[data-testid="${testid}"]`).trigger('click')
+    await flush()
+  }
+  // Any verb on a row reads the list again; the panel does not poll it.
+  const readAgain = (w, id) => press(w, id, 'schedule-toggle')
+
+  it('goes after 30 seconds on a panel nobody touches, and the row still says it is on', async () => {
+    lists = [[schedule('a')], [schedule('a', ON)]]
+    const w = mountPanel()
+    await flush()
+    await press(w, 'a', 'schedule-email-start')
+    const reads = listReads()
+    await pass(29_000)
+    expect(receiptOf(w, 'a').text()).toBe('The latest result is on its way to your email address.')
+    await pass(1_000)
+    expect(receiptOf(w, 'a').exists()).toBe(false)
+    expect(listReads()).toBe(reads)
+    expect(rowOf(w, 'a').find('[data-testid="schedule-email-results"]').text()).toContain("Each run's result is emailed to you")
+    w.unmount()
+  })
+
+  it('goes when a later read says a result was not emailed, on that row only', async () => {
+    lists = [
+      [schedule('a'), schedule('b')],
+      [schedule('a', ON), schedule('b')],
+      [schedule('a', ON), schedule('b', ON)],
+      [schedule('a', FAILED), schedule('b', ON)],
+    ]
+    const w = mountPanel()
+    await flush()
+    await press(w, 'a', 'schedule-email-start')
+    await press(w, 'b', 'schedule-email-start')
+    // A read with nothing wrong in it leaves both where they are.
+    expect(receiptOf(w, 'a').exists()).toBe(true)
+    expect(receiptOf(w, 'b').exists()).toBe(true)
+    await readAgain(w, 'b')
+    expect(rowOf(w, 'a').find('[data-testid="schedule-email-error"]').text()).toBe(`Last result not emailed: ${WHY}`)
+    expect(receiptOf(w, 'a').exists()).toBe(false)
+    expect(receiptOf(w, 'b').exists()).toBe(true)
+    w.unmount()
+  })
+
+  it('a second start gets its own 30 seconds, not what the first one left', async () => {
+    lists = [[schedule('a')], [schedule('a', ON)], [schedule('a')], [schedule('a', ON)]]
+    const w = mountPanel()
+    await flush()
+    await press(w, 'a', 'schedule-email-start')
+    await pass(20_000)
+    await press(w, 'a', 'schedule-email-stop')
+    expect(receiptOf(w, 'a').exists()).toBe(false)
+    await press(w, 'a', 'schedule-email-start')
+    await pass(20_000)
+    expect(receiptOf(w, 'a').exists()).toBe(true)
+    await pass(10_000)
+    expect(receiptOf(w, 'a').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('an old note does not swallow the sentence when the read after the start fails', async () => {
+    const old = 'Result emails stopped: the person who turned them on no longer manages this agent.'
+    lists = [
+      [schedule('a', { email_results_error: old, email_results_error_at: '2026-11-01T09:05:00Z' })],
+      async () => { throw new Error('Network Error') },
+    ]
+    const w = mountPanel()
+    await flush()
+    await press(w, 'a', 'schedule-email-start')
+    expect(w.text()).toContain("Couldn't refresh schedules")
+    expect(receiptOf(w, 'a').exists()).toBe(true)
+    await pass(30_000)
+    expect(receiptOf(w, 'a').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it.each([
+    ['the agent changes', (w) => w.setProps({ agentName: 'ops' })],
+    ['the panel closes', (w) => w.unmount()],
+  ])('no wait is left running when %s', async (_when, leave) => {
+    lists = [[schedule('a')], [schedule('a', ON)], [schedule('a', { agent_name: 'ops' })]]
+    const w = mountPanel()
+    await flush()
+    const before = vi.getTimerCount()
+    await press(w, 'a', 'schedule-email-start')
+    expect(vi.getTimerCount()).toBe(before + 1)
+    await leave(w)
+    await flush()
+    expect(vi.getTimerCount()).toBe(before)
   })
 })

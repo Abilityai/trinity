@@ -139,6 +139,31 @@ class GitignoreSweep:
         return "Trinity: " + "; ".join(clauses)
 
 
+def _removed_report_command(listed: str) -> str:
+    """Shell, after a Push's `git rm`: report the files of ``$ignored`` (what
+    ``listed`` printed before it) that left the index, and end non-zero when one
+    did not.
+
+    AFTER the rm, and by asking the index: a `removed_paths` list, and an
+    operator-queue entry, naming files that are in fact still tracked would be a
+    false alarm on the one surface whose whole job is to be trusted. One that
+    leaves out a login file would never be made up for: a later run finds nothing
+    left to report (trinity-enterprise#1901). So it names those whatever the cap cut.
+    """
+    return (
+        f"left=$({listed}) && "
+        '{ [ -z "$left" ] || ignored=$(printf \'%s\\n\' "$ignored" | '
+        'grep -vxF -f <(printf \'%s\\n\' "$left")) || :; } && '
+        '{ [ -z "$ignored" ] || { printf \'%s\\n\' "$ignored" | wc -l | tr -d " " | '
+        f"sed 's#^#{_SWEEP_TAG_REMOVED_COUNT}#'; "
+        'printf \'%s\\n\' "$ignored" | '
+        f"{{ head -n {_SWEEP_PROBE_LINE_CAP}; "
+        f"printf '%s\\n' \"$ignored\" | {personal_files._LOGIN_FILES_FILTER}; }} | "
+        f"sed 's#^#{_SWEEP_TAG_REMOVED}#'; }}; }} && "
+        '[ -z "$left" ]'
+    )
+
+
 def _tagged_output_lines(output: Any, tag: str) -> List[str]:
     """Every line of a probe blob carrying ``tag``, with the tag stripped.
 

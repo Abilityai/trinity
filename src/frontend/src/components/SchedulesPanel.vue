@@ -1541,6 +1541,8 @@ async function loadSchedules() {
     })
     if (seq !== loadSeq) return
     schedules.value = response.data
+    // #5431: a result mail that did not go is newer than the row's "on its way".
+    for (const row of response.data) if (row.email_results_error) clearEmailReceipt(row.id)
     loadError.value = ''
   } catch (error) {
     if (seq !== loadSeq) return
@@ -1810,15 +1812,35 @@ async function stopEmailing(schedule) {
 // from the person who turned it on. The row's state comes only from the list
 // read again afterwards; the server's own sentence shows under the row.
 const emailStartLoading = ref(new Set())
+// #5431: that sentence is a one-time confirmation. It goes after
+// EMAIL_RECEIPT_MS, or sooner when a list read shows a result mail that did
+// not go. The time is needed because nothing polls this list, and it is long
+// because the start can take 30 s, so the person may be looking elsewhere.
+// Any error in a read applied after the start is a later one: the server
+// clears the old note before it answers, and `loadSeq` drops earlier reads.
+const EMAIL_RECEIPT_MS = 30_000
 const emailReceipts = ref({})
+const emailReceiptTimers = new Map()
 // Per agent: a start still sending when the agent changes writes nothing
 // into the next agent's rows (bumped by the agentName watcher).
 let emailAgentSeq = 0
 function offersEmailStart(schedule) {
   return !schedule.email_results && schedule.can_email_results === true
 }
+function showEmailReceipt(scheduleId, message) {
+  clearEmailReceipt(scheduleId)
+  emailReceipts.value = { ...emailReceipts.value, [scheduleId]: message }
+  emailReceiptTimers.set(scheduleId, setTimeout(() => clearEmailReceipt(scheduleId), EMAIL_RECEIPT_MS))
+}
+function clearAllEmailReceipts() {
+  for (const timer of emailReceiptTimers.values()) clearTimeout(timer)
+  emailReceiptTimers.clear()
+  emailReceipts.value = {}
+}
 function clearEmailReceipt(scheduleId) {
   if (!(scheduleId in emailReceipts.value)) return
+  clearTimeout(emailReceiptTimers.get(scheduleId))
+  emailReceiptTimers.delete(scheduleId)
   const rest = { ...emailReceipts.value }
   delete rest[scheduleId]
   emailReceipts.value = rest
@@ -1837,7 +1859,7 @@ async function startEmailing(schedule) {
     if (seq !== emailAgentSeq) return
     const message = response?.data?.message
     if (typeof message === 'string' && message.trim()) {
-      emailReceipts.value = { ...emailReceipts.value, [schedule.id]: message }
+      showEmailReceipt(schedule.id, message)
     }
     await loadSchedules()
   } catch (error) {
@@ -2251,7 +2273,7 @@ watch(() => props.agentName, () => {
   // trinity-enterprise#1401: a start in flight and its sentence are per-agent.
   emailAgentSeq++
   emailStartLoading.value = new Set()
-  emailReceipts.value = {}
+  clearAllEmailReceipts()
   // #1927: execution-history state is per-agent too — and its 10s poll must not
   // keep hitting the previous agent's schedule id under the new agent's header.
   stopExecutionPolling()
@@ -2293,5 +2315,6 @@ onMounted(async () => {
 
 onUnmounted(() => {
   stopExecutionPolling()
+  clearAllEmailReceipts()
 })
 </script>
