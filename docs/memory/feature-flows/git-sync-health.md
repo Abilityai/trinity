@@ -551,6 +551,52 @@ refuses them. A user who wrote the exact line `.claude/settings.json` in their
 own region loses it too; they can re-add a differently spelled rule such as
 `/.claude/settings.json`.
 
+**Codex's login files** (`.codex/auth.json`, `.codex/.credentials.json`;
+trinity-enterprise#1901) are kept out by name, not by content. In the first three paths of the
+table above, `routers/git.py::_keep_codex_logins_out` runs right after the settings guard and
+takes both out of the index, whatever the ignore rules say; in the fourth it is
+`personal_files._KEEP_LOGIN_FILES_OUT`. Index only. A committed copy leaves with that commit,
+one line goes to the agent's log, and earlier copies stay in the history. If Git fails, is
+killed or times out, there is no commit. The owner's notice still comes from the backend's
+untrack at a start and at a Push, not from here.
+
+A rebase or a merge can carry a login file the remote already had into the agent's branch; the
+next sync commit takes it out.
+
+Once a login file is out of the index, `keep_untracked_files` keeps the agent's copy in its
+place by name through a rebase, a pull and a reset:
+
+- where no rule ignores it. Git refuses to write over such a file, and the `git clean` of a
+  force reset deletes it;
+- where the repository gains its own file at that path. For any other ignored file the
+  repository's wins (§1b-2).
+
+Not kept:
+
+- a login file that is still in the index: a pull that brings its deletion deletes it, and a
+  reset puts the committed copy back, as for any tracked file;
+- an ignored one, when the repository gains a file or a link named `.codex`, or a folder at the
+  login file's own path. Git clears the way for those and leaves no copy.
+
+While Git runs, the login file is out of its place. The turns of a Codex agent read
+`~/.tmp/codex` and do not notice; a `codex` that uses `~/.codex` and starts in that moment finds
+no login.
+
+**A repository that keeps changing its own copy of a login file stops the sync.** The agent
+removed the file, the repository changed it, and Git reports a conflict each time. The live
+file stays, and nothing recovers by itself:
+
+| Agent | Stops when | Effect | What shows it |
+|---|---|---|---|
+| auto-sync on `main` | the copy changes again before the agent's removal is pushed | the agent's work is no longer pushed | the "Git sync failing" alert after three failures. The pull first it advises stops at the same conflict |
+| on a working branch | the copy changes on `main`, also after the removal was pushed | nothing from `main` arrives; its own branch still syncs | only `last_pull_error`; sync health stays green |
+| pull-only | the copy changes again; the removal stays staged | pulls stop | sync health says it is behind; the default Pull names the file |
+
+**Way out: delete the login file from the repository** (on `main`). The next sync or pull goes
+through and nothing is lost. For an agent on `main` a force reset also clears it, but drops work
+that was not pushed; for one on a working branch it does not help, because its own branch then
+conflicts too. The file stays in the repository's history, so replace the login it held.
+
 ### 1d. Pull cycle — origin reaches the agent (trinity-enterprise#703)
 
 Invariant **G3**: human and fleet work reaches the agent within a bound. Before

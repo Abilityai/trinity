@@ -71,8 +71,42 @@ a bare env key).
 
 | Agent | Credential | Who writes `auth.json` |
 |---|---|---|
-| Subscription (ChatGPT plan) | none — no API key by design (#1971) | the operator, via `CODEX_HOME=~/.tmp/codex codex login --device-auth` in a shell in the agent; `auth_mode: chatgpt` |
+| Subscription (ChatGPT plan) | none — no API key by design (#1971) | the operator, via `codex login --device-auth` in an SSH or terminal session in the agent (below); `auth_mode: chatgpt` |
 | API key | `OPENAI_API_KEY` (or `CODEX_API_KEY`) in `.env` | **Trinity**, lazily on first turn; `auth_mode: apikey` |
+
+**A person's shell uses the turns' `CODEX_HOME` (trinity-enterprise#1901).** Without it
+the CLI keeps its login in `~/.codex`, which no turn reads.
+
+| Shell | Where the value is set |
+|---|---|
+| terminal WebSocket, every mode | `agent_service/terminal.py::codex_home_env`, in the exec's environment, read from the container's own |
+| SSH | `ssh_service.SSHD_START_CMD` starts sshd with `-o SetEnv="CODEX_HOME=…"`; sshd passes on none of the container's environment |
+| `docker exec` from the host | not set: type `CODEX_HOME=~/.tmp/codex codex …` |
+
+Both follow the rule of `codex_runtime._codex_home` (own `CODEX_HOME`, else `$TMPDIR/codex`,
+else `~/.tmp/codex`) and only when `AGENT_RUNTIME` is `codex`: `startup.sh` makes the folder
+there only, and the CLI refuses to start when it is missing. An sshd that is already running
+keeps the setting it was started with until the agent restarts.
+
+Two values do not reach a session:
+
+- One set in the agent's `.env`. After a credential update the agent server applies it to its
+  own process, so the turns follow it until the next restart. The shells read the container's
+  environment only: `.env` is the agent's to write, and root starts sshd. Set `CODEX_HOME` on
+  the container, not in `.env`.
+- Over SSH, one with a double quote, a backslash or a control character. sshd would refuse the
+  option and the grant would fail, so it is left out and the session has no `CODEX_HOME`.
+
+**The shell and the turns share the whole folder**, `auth.json` and `config.toml` included. A
+plain `codex login`, `codex logout` or `codex mcp add` in a session therefore changes what the
+agent's next turns use, and an interactive `codex` runs on the agent's login. The endpoint stays
+pinned by `-c`.
+
+The project file `~/.codex/config.toml` is separate. An ordinary turn
+(`--sandbox danger-full-access`) marks the home folder as trusted itself and reads that file in
+the same turn, whether or not anyone opened a session. A read-only turn reads it only once the
+folder is marked as trusted, which an ordinary turn or a person's answer in an interactive
+`codex` does.
 
 `_materialize_api_key_auth` runs in `_execute_codex` **before** the spawn —
 after would still 401. It shells out to `codex login --with-api-key` with the key

@@ -4842,6 +4842,41 @@
       "description": "abilityai/trinity-enterprise#1845: the real session sweep with the real image script on a temporary home, on files the pinned Gemini CLI wrote. A Gemini CLI or Codex conversation goes with its tool outputs after 24 idle hours unless a source names it, one test per source; an unreadable source, a missing marker, an older image or a failing script removes nothing; near-leftovers, short-id twins, linked folders and unknown files stay. Both runtimes publish the agent's own conversation."
     },
     {
+      "file": "unit/test_ent1901_codex_home_in_a_shell.py",
+      "feature": "A person's shell in a Codex agent uses the folder its turns use",
+      "added": "2026-12-29",
+      "categories": [
+        "backend",
+        "unit",
+        "runtime"
+      ],
+      "description": "abilityai/trinity-enterprise#1901: a terminal session (the real door, bash and codex mode) and an SSH session (the real sshd start command, run with stand-ins for sshd and pgrep) get the CODEX_HOME that codex_runtime._codex_home() gives the agent's turns, for five container environments; an agent on another runtime gets none; a running sshd is left alone; startup.sh makes the folder under the same condition. No container and no real SSH session."
+    },
+    {
+      "file": "unit/test_ent1901_logins_out_of_every_commit.py",
+      "feature": "The agent server commits no Codex login file",
+      "added": "2026-12-29",
+      "categories": [
+        "agent-server",
+        "unit",
+        "git",
+        "security"
+      ],
+      "description": "abilityai/trinity-enterprise#1901: on real repositories with a bare remote, the auto-sync cycle, a Push (each strategy, and named paths) and the state-preserving reset push neither login file, new or committed earlier, under three sets of ignore rules; what people write under .codex/ still syncs. Once out of the index, a sync, each pull strategy, the pull cycle and a reset leave the agent's copy in its place, also when the repository gains another login file at that path. A git ls-files or git rm that fails, is killed or times out stops the commit; the next cycles commit nothing. The three functions that stage are pinned by an AST guard, and the list equals the backend's."
+    },
+    {
+      "file": "unit/test_ent1901_logins_out_of_the_first_commit.py",
+      "feature": "The commit that sets up Git sync holds no Codex login file",
+      "added": "2026-12-29",
+      "categories": [
+        "backend",
+        "unit",
+        "git",
+        "security"
+      ],
+      "description": "abilityai/trinity-enterprise#1901: the real initialize_git_in_container, run in a real shell against a local bare remote (empty, with history, already holding a login file): neither login file is on main or the working branch whatever the ignore rules say, the files on the agent are unchanged, a failed removal ends the set-up with nothing pushed, and the removal runs no repository hook."
+    },
+    {
       "file": "unit/test_ent1901_codex_login_files.py",
       "feature": "Codex's login files stay out of the agent's repository",
       "added": "2026-12-28",

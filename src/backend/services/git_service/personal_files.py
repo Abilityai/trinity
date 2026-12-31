@@ -68,6 +68,13 @@ _CODEX_LOGINS: Tuple[Tuple[str, str], ...] = (
 _CODEX_LOGIN_FILES: Tuple[str, ...] = tuple(path for path, _ in _CODEX_LOGINS)
 # Shell filter: of the paths on stdin, the login files.
 _LOGIN_FILES_FILTER = "grep -xF " + " ".join(f"-e {shlex.quote(p)}" for p in _CODEX_LOGIN_FILES)
+# Shell, for after a `git add`: the next commit adds no login file, whatever the
+# ignore rules say. The agent server's twin is `routers/git.py::_keep_codex_logins_out`.
+# No double quotes, `$` or backslash: it is spliced into `bash -c "cd <dir> && <cmd>"`.
+_KEEP_LOGIN_FILES_OUT = (
+    "git -c core.hooksPath=/dev/null rm -r -f -q --cached --sparse --ignore-unmatch -- "
+    + " ".join(_CODEX_LOGIN_FILES)
+)
 
 # abilityai/trinity-enterprise#1373: the folders the platform writes uploaded
 # documents into (see the comment where `_GITIGNORE_PATTERNS` takes them). A
