@@ -3206,11 +3206,12 @@ async def _notify(record: Dict[str, Any], outcome: str, *, decider: Optional[str
     it (trinity#4549), anyone else not at all. Once per record. A person's
     notice names the decider by `_decider_label`, never by email. `reason` is a
     rejecting approver's note (trinity-enterprise#755) — never shown in a room."""
+    import asyncio
     if not db.mark_gate_request_notified(record["request_id"]):
         return
     await _audit_outcome(record, outcome, decider=decider, execution_id=execution_id)
     # trinity#5053: the words only; delivery and audit stay `approved`.
-    shown = QUEUED if outcome == "approved" and _is_queued(execution_id) else outcome
+    shown = QUEUED if outcome == "approved" and await asyncio.to_thread(_is_queued, execution_id) else outcome
     text = outcome_text(record, shown, decider=_decider_label(record, decider),
                         execution_id=execution_id, detail=detail, for_person=True, reason=reason)
     delivery = _record_delivery(record)
@@ -3246,7 +3247,6 @@ async def _notify(record: Dict[str, Any], outcome: str, *, decider: Optional[str
         elif asker and not (decided_own and outcome in _SELF_EVIDENT_OUTCOMES):
             _note_to_person(record, record["requester_email"], outcome, text)
         if notify_decider and decider and not decided_own:   # one notice per person
-            import asyncio
             requester = await asyncio.to_thread(_card_requester, record)
             _note_to_person(record, decider, f"{outcome}-decider", decider_outcome_text(
                 record, outcome, requester=requester, detail=detail))
