@@ -654,6 +654,12 @@ def test_disconnect_does_not_cancel_the_handler():
 
     app.add_middleware(ReadNarrowedMiddleware)
 
+    # #5546: main.py's slash-redirect scheme. Pure ASGI that wraps `send` only,
+    # and only for a request that says https, so the request below does.
+    from utils.public_url import SlashRedirectScheme
+
+    app.add_middleware(SlashRedirectScheme)
+
     # trinity-enterprise#873: main.py's client-address resolver, outermost
     # but for the Host guard. Pure ASGI that never wraps `receive`, so a client
     # disconnect must still not reach the handler as a cancellation.
@@ -677,7 +683,7 @@ def test_disconnect_does_not_cancel_the_handler():
         scope = {
             "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
             "method": "POST", "scheme": "http", "path": "/chat", "raw_path": b"/chat",
-            "query_string": b"", "headers": [(b"host", b"x")],
+            "query_string": b"", "headers": [(b"host", b"x"), (b"x-forwarded-proto", b"https")],
             "client": ("127.0.0.1", 1), "server": ("x", 80), "root_path": "",
         }
         try:
@@ -695,9 +701,9 @@ def test_main_registers_only_the_checked_http_middleware():
     there must be re-checked against client disconnects."""
     src = (Path(_BACKEND_STR) / "main.py").read_text()
     assert src.count('@app.middleware("http")') == 2
-    # CORSMiddleware, ReadNarrowedMiddleware (ent#978), ClientAddressMiddleware
-    # (ent#873), HostHeaderGuard
-    assert src.count("app.add_middleware(") == 4
+    # CORSMiddleware, ReadNarrowedMiddleware (ent#978), SlashRedirectScheme
+    # (#5546), ClientAddressMiddleware (ent#873), HostHeaderGuard
+    assert src.count("app.add_middleware(") == 5
 
 
 # ---------------------------------------------------------------------------

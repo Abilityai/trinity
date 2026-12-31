@@ -1506,6 +1506,12 @@ from utils.read_narrowing import ReadNarrowedMiddleware
 
 app.add_middleware(ReadNarrowedMiddleware)
 
+# #5546 — the router's trailing-slash redirect says https when the visitor's
+# request did. It changes that one response header and never the scope.
+from utils.public_url import SlashRedirectScheme
+
+app.add_middleware(SlashRedirectScheme)
+
 # trinity-enterprise#873 — one canonical client address per request, before any
 # route, limiter or audit writer reads `request.client`. Registered just before
 # the Host guard so it runs immediately INSIDE it and outside everything else;
