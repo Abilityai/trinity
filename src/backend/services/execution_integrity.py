@@ -162,10 +162,10 @@ def collect_killed_bg_tasks(execution_log: Any) -> List[Dict[str, Any]]:
     first_seen: Dict[str, Any] = {}
     promoted: set = set()
     killed: Dict[str, Dict[str, Any]] = {}  # insertion order = stream order
-    own_tasks: set = set()  # in the ledger, and not started by a subagent
+    own_tasks: set[str] = set()  # in the ledger, and not started by a subagent
     stop_calls: Dict[str, str] = {}  # TaskStop tool_use id -> task id
-    announced: set = set()  # stopped after an answer, the next one still to come
-    known: set = set()  # stopped with the model's knowledge
+    announced: set[str] = set()  # stopped after an answer, the next one still to come
+    known: set[str] = set()  # stopped with the model's knowledge
     answered = False
 
     for entry in execution_log:

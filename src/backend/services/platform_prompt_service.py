@@ -433,7 +433,7 @@ PLATFORM_INSTRUCTIONS = PLATFORM_INSTRUCTIONS.replace(
 # the model stops, so its text is the one it always had.
 #
 # The backend can be newer than an agent's image, and an older image kills the
-# command instead of waiting. So the advice is what works on both (get the
+# command after 300 silent seconds, or at once. So the advice is what works on both (get the
 # result inside the turn), and the text says the wait is not universal.
 _TURN_PROCESS_INTRO_WAITS = """\
 Each turn here is a **one-shot, headless process**: it exits once you have stopped writing and the work it tracks has ended, and anything you scheduled inside it dies with it. So "run a loop", "do this every N minutes" and "check back later" mean the Trinity primitives, which outlive the turn:"""
@@ -458,7 +458,7 @@ So the *"You will be notified when it completes"* that a backgrounded command an
 - If your execution timeout comes first, the command is killed, the run is recorded as failed and your answer is not delivered.
 - Until the command ends, whoever is waiting for your answer keeps waiting. Stop a server or a watcher with `TaskStop` before you finish.
 - Only your last turn is the answer. "I started it, I will report back" is not one: give the full result in the turn that follows the command.
-- An older agent image does not wait at all: the command is killed a few seconds after you stop writing. (Subagents are waited for on every image.)
+- An older agent image waits for a command a few minutes at most, or not at all, and then kills it. (Subagents are waited for on every image.)
 
 So:
 
