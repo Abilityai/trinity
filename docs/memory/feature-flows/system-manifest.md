@@ -650,6 +650,15 @@ functions in this file, so the dry run and the real run share one plan (P-D):
 Field rules (existing members): tags `add_agent_tag` (never `set_agent_tags`); edges from
 `resolve_permission_edges` over the full map, self-edges dropped, missing ones `add_agent_permission`
 (never `set_agent_permissions`), extras between declared members reported `permission_extra`;
+the owner bound (trinity#4985, the Permissions tab's rule): a missing edge whose source's owner
+cannot open its target is the blocker `permission_owner_cannot_use` (names both agents; the whole
+run is refused before any write, dry run alike), a stored declared one is reported
+`permission_no_effect` with a warning and kept (both add that a shared folder already mounted from the target stays until the member restarts, since the mount goes only at its next start). `read_apply_snapshot` reads it into
+`ApplyMemberState.owner_usable` (`_read_owner_bound`, `db.owner_usable_targets` with the recorded
+owner, fails closed), judging only targets the caller manages or will create (any other target
+already refuses the run as `member_name_unavailable`, and no claim is made about it); a target the run will create is predicted usable only when the member's
+owner is the caller or an admin (create makes the caller its owner); edges from a member to create
+always pass;
 folders only the declared keys; resources a declared key that differs from the effective value
 (override → label → default) written with `set_resource_limits`, the omitted key's stored value
 kept; template reported `template_differs`; schedules updated in place through `update_schedule`,

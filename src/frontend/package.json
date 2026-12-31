@@ -2,6 +2,7 @@
   "name": "claude-agent-manager-frontend",
   "version": "1.0.0",
   "scripts": {
+    "predev": "node scripts/ensure-deps.mjs",
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",

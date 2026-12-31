@@ -796,6 +796,10 @@ _ALLOW = {
         "an ask's ending is person-only at every route (reject_non_person_principal)",
     ("services/person_mention_service.py", "_room_access_row"):
         "decides about the PERSON row being mentioned (looked up by email), never a principal's fleet",
+    ("services/system_service.py", "_owner_is_admin"):
+        "reads the role of an apply member's recorded OWNER (a username from the ownership row) to "
+        "predict whether that owner can open a member the run creates; selects no fleet, and the "
+        "apply route is require_person (trinity#4985)",
     ("services/turn_tier_service.py", "_is_admin"):
         "asks whether the PERSON on a run's row is an admin, to take the role away from a turn their "
         "agent sent; selects no fleet (trinity-enterprise#1857)",
@@ -1052,9 +1056,10 @@ _DB_EXEMPT = {
     ("services/client_roster_service.py", "revoke_client"):
         "unshares a channel client as the owner; its only caller, POST /{agent_name}/clients/revoke, "
         "is require_person + OwnedAgentByName (trinity-enterprise#21)",
-    ("services/event_dispatch_service.py", "_subscription_still_permitted"):
+    ("services/event_dispatch_service.py", "permission_block_reason"):
         "owner_can_use_edge takes two AGENT names and rates the subscriber's recorded OWNER, never "
-        "a requesting principal; it narrows delivery, it grants nothing (trinity#4577)",
+        "a requesting principal; it narrows delivery and names why on a row, it grants nothing "
+        "(trinity#4577, trinity#4986)",
     ("services/metric_access_service.py", "can_read_agent_metrics"):
         "owner_can_use_edge takes two AGENT names and rates the reader's recorded OWNER, never a "
         "requesting principal; it narrows the metric grant, it grants nothing (trinity#4577)",
