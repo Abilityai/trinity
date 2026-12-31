@@ -1,7 +1,7 @@
 /**
  * trinity-enterprise#978 — a read narrowed by a running turn says so.
  *
- * While a shared person's or a visitor's turn runs on an agent, the backend
+ * While a turn that is not the owner's own runs on an agent, the backend
  * narrows every read made with the agent's key, and marks the response with
  * `X-Trinity-Read-Narrowed: <code>`. The tools that read executions show it as
  * `narrowed: {code, message}`, so an empty list or a "not found" is not read
@@ -20,7 +20,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { ApiError, TrinityClient } from "./client.js";
 import { withAudit, type ToolCallContext } from "./audit.js";
 import { currentReadNarrowing } from "./turn-context.js";
-import { READ_NARROWED_MESSAGES, narrowedField } from "./read-narrowing.js";
+import { NARROWED_DESCRIPTION, READ_NARROWED_MESSAGES, narrowedField } from "./read-narrowing.js";
 import { createExecutionTools } from "./tools/executions.js";
 import { createScheduleTools } from "./tools/schedules.js";
 import { createProjectTools } from "./tools/projects.js";
@@ -195,6 +195,14 @@ describe("ent#978 a narrowed read is shown as narrowed", () => {
     }
   });
 
+  it("the words cover every turn that narrows, and say what a scheduled run shows", () => {
+    assert.match(READ_NARROWED_MESSAGES.running_turn, /a turn for another person or a visitor is running/);
+    for (const code of ["turn_person", "running_turn"]) {
+      assert.match(READ_NARROWED_MESSAGES[code], /a scheduled run, where it is listed, shows its status and times only and does not open by id/);
+    }
+    for (const text of [...Object.values(READ_NARROWED_MESSAGES), NARROWED_DESCRIPTION]) assert.doesNotMatch(text, /shared person/);
+  });
+
   // ---- the recorder -------------------------------------------------------------------
 
   it("the first code of a tool call sticks, and a later unmarked call does not clear it", async () => {
@@ -232,6 +240,54 @@ describe("ent#978 a narrowed read is shown as narrowed", () => {
     assert.equal("narrowed" in clean.out, false);
     assert.equal(currentReadNarrowing(), undefined);
     assert.deepEqual(narrowedField(), {});
+  });
+
+  // ---- a triggered schedule --------------------------------------------------------------
+
+  const trigger = () => call(schedules().triggerAgentSchedule, { agent_name: "atlas", schedule_id: "s1" });
+
+  it("trigger_agent_schedule: a run outside the view was started, and is not to be started again", async () => {
+    for (const code of ["turn_person", "running_turn"]) {
+      answer = () => ({ body: { status: "triggered", execution_id: "e-new" }, narrowed: code });
+      const { out } = await trigger();
+      assert.deepEqual([out.status, out.execution_id, out.narrowed.code], ["triggered", "e-new", code]);
+      assert.match(out.message, /started with ID 'e-new'/);
+      assert.match(out.message, /not found/);
+      assert.match(out.message, /do not trigger it again/);
+    }
+  });
+
+  it("trigger_agent_schedule: with no id to follow, a narrowed answer does not send the agent to a list", async () => {
+    answer = () => ({ body: { status: "triggered" }, narrowed: "turn_person" });
+    const { out } = await trigger();
+    assert.equal(out.execution_id, null);
+    assert.match(out.message, /do not trigger it again/);
+    assert.doesNotMatch(out.message, /list_recent_executions/);
+  });
+
+  it("trigger_agent_schedule: a run in flight outside the view is not to be followed", async () => {
+    for (const body of [{ detail: "Schedule is already executing", execution_id: "e-old" },
+                        { detail: "Schedule is already executing" }]) {
+      answer = () => ({ status: 409, body, narrowed: "turn_person" });
+      const { out } = await trigger();
+      assert.deepEqual([out.status, out.narrowed.code], ["already_running", "turn_person"]);
+      assert.match(out.message, /no new run was started/);
+      assert.match(out.message, /not found/);
+      // A cron run is listed by status in a member's turn: never "in no list" here.
+      assert.doesNotMatch(out.message, /Follow the run|Poll|in no list/);
+    }
+  });
+
+  it("trigger_agent_schedule: the full view's answer is unchanged", async () => {
+    answer = () => ({ body: { status: "triggered", execution_id: "e-new" } });
+    const { out } = await trigger();
+    assert.deepEqual(out, { status: "triggered", schedule_id: "s1", execution_id: "e-new",
+      message: "Schedule triggered. Execution started with ID 'e-new'." });
+  });
+
+  it("the turn's own marker says a schedule it triggered did start", () => {
+    assert.match(READ_NARROWED_MESSAGES.turn_person, /schedule this turn triggered did start/);
+    assert.match(READ_NARROWED_MESSAGES.turn_person, /do not trigger it again/);
   });
 
   it("every code the backend sends has its own wording", () => {

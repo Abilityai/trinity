@@ -12,6 +12,18 @@
       "description": "The channel tool list is a visitor's. Through the real message router and the real adapters' identity code (the #1625 harness): the owner or an admin on Telegram or WhatsApp after /login, or on Slack after signing in from a direct message, gets no list and rates owner with the shell; a seated person gets no list and rates (owner, seat); a shared person gets no list, rates a shared person and still has no shell while the owner's visitor_shell is on (a visitor's turn then has it). An unmatched Telegram sender, a stranger with a login but no access, a Slack sender known by the profile address only (even the owner), a signed-in owner in a Slack channel and a group message get the channel list and rate visitor. Over every case the list is attached exactly when the rating says visitor, and the router's trigger is one the rating reads the match on."
     },
     {
+      "file": "unit/test_ent1396_opencode_allowed_tools.py",
+      "feature": "trinity-enterprise#1396",
+      "added": "2026-12-23",
+      "categories": [
+        "agent-server",
+        "security",
+        "opencode",
+        "unit"
+      ],
+      "description": "An OpenCode run's allowed-tools list holds the turn to those tools. Through the real execute_headless with a fake opencode process, the OPENCODE_CONFIG_CONTENT turn agent's permission is the guard's * gate, a ** catch-all deny, then an allow per listed tool's OpenCode id (webfetch, read, trinity_send_voice_reply) in that order, and a shell-less listed turn gets GIT_ALLOW_PROTOCOL=none; an unlisted turn is unchanged; a read-only deny still wins over a listed Write/Bash; task is never allowed; a named Trinity tool does not open trinity_call_tool while the whole mcp__trinity server allows trinity_*; Write and Edit share the edit permission; a list with no OpenCode tool gives none; /health reports allowed_tools as config. The real binary is in test_lilu257_opencode_runtime.py (test_real_binary_an_allow_list_*)."
+    },
+    {
       "file": "unit/test_ent1396_allowed_tools_enforced.py",
       "feature": "trinity-enterprise#1396",
       "added": "2026-12-23",
@@ -4830,6 +4842,41 @@
       "description": "abilityai/trinity-enterprise#1845: the real session sweep with the real image script on a temporary home, on files the pinned Gemini CLI wrote. A Gemini CLI or Codex conversation goes with its tool outputs after 24 idle hours unless a source names it, one test per source; an unreadable source, a missing marker, an older image or a failing script removes nothing; near-leftovers, short-id twins, linked folders and unknown files stay. Both runtimes publish the agent's own conversation."
     },
     {
+      "file": "unit/test_ent1901_codex_home_in_a_shell.py",
+      "feature": "A person's shell in a Codex agent uses the folder its turns use",
+      "added": "2026-12-29",
+      "categories": [
+        "backend",
+        "unit",
+        "runtime"
+      ],
+      "description": "abilityai/trinity-enterprise#1901: a terminal session (the real door, bash and codex mode) and an SSH session (the real sshd start command, run with stand-ins for sshd and pgrep) get the CODEX_HOME that codex_runtime._codex_home() gives the agent's turns, for five container environments; an agent on another runtime gets none; a running sshd is left alone; startup.sh makes the folder under the same condition. No container and no real SSH session."
+    },
+    {
+      "file": "unit/test_ent1901_logins_out_of_every_commit.py",
+      "feature": "The agent server commits no Codex login file",
+      "added": "2026-12-29",
+      "categories": [
+        "agent-server",
+        "unit",
+        "git",
+        "security"
+      ],
+      "description": "abilityai/trinity-enterprise#1901: on real repositories with a bare remote, the auto-sync cycle, a Push (each strategy, and named paths) and the state-preserving reset push neither login file, new or committed earlier, under three sets of ignore rules; what people write under .codex/ still syncs. Once out of the index, a sync, each pull strategy, the pull cycle and a reset leave the agent's copy in its place, also when the repository gains another login file at that path. A git ls-files or git rm that fails, is killed or times out stops the commit; the next cycles commit nothing. The three functions that stage are pinned by an AST guard, and the list equals the backend's."
+    },
+    {
+      "file": "unit/test_ent1901_logins_out_of_the_first_commit.py",
+      "feature": "The commit that sets up Git sync holds no Codex login file",
+      "added": "2026-12-29",
+      "categories": [
+        "backend",
+        "unit",
+        "git",
+        "security"
+      ],
+      "description": "abilityai/trinity-enterprise#1901: the real initialize_git_in_container, run in a real shell against a local bare remote (empty, with history, already holding a login file): neither login file is on main or the working branch whatever the ignore rules say, the files on the agent are unchanged, a failed removal ends the set-up with nothing pushed, and the removal runs no repository hook."
+    },
+    {
       "file": "unit/test_ent1901_codex_login_files.py",
       "feature": "Codex's login files stay out of the agent's repository",
       "added": "2026-12-28",
@@ -4839,7 +4886,7 @@
         "git",
         "security"
       ],
-      "description": "abilityai/trinity-enterprise#1901: the shipped .gitignore merge and untrack scripts on a real repository, the start through the real function, for each of `.codex/auth.json` and `.codex/.credentials.json` and for both. Neither is staged, whatever rules the repository's own `.gitignore` adds, while the authored files beside them are; a committed copy, also one staged and then changed, leaves the index at a Push and at a start on every image, the file on disk unchanged and no repository hook run; a removal is reported only when the files left the index, and a failed one is logged; the owner's notice says once that a copy is still in the history and what to replace for each file, names them however many files a Push takes out, and is filed also when the documents untrack fails. The three policy copies give both files to the owner tier only, and leave the files beside them readable."
+      "description": "abilityai/trinity-enterprise#1901: the shipped .gitignore merge and untrack scripts on a real repository, the start through the real function, for each of `.codex/auth.json` and `.codex/.credentials.json` and for both. Neither is staged, whatever rules the repository's top-level `.gitignore` adds, while the authored files beside them are; a committed copy, also one staged and then changed or one with Git's skip-worktree flag, leaves the index at a Push and at a start on every image, the file on disk unchanged and no repository hook run; another ignored file with that flag leaves at a Push only on an image with the untracked-file guard; a removal is reported only when the files left the index, a Push that failed in part reports what left, and a failure is logged; the owner's notice says once that a copy is still in the history and what to replace for each file, names them however many files a Push takes out, and is filed also when the documents untrack fails. The three policy copies give both files to the owner tier only, and leave the files beside them readable."
     },
     {
       "file": "unit/test_2080_harness_contract.py",
@@ -11403,7 +11450,7 @@
         "schedules",
         "email"
       ],
-      "description": "The Schedules tab, mounted: a schedule that is not emailed offers 'Email each result to me' exactly when the server says can_email_results, naming the viewer's own address before it is pressed; it posts { enabled: true } to the email-me route and the row says it is on only after the list is read again (never by a local flip, even while that read is held); a refusal shows its own sentence and changes nothing; the control is busy while sending and a second press posts nothing; the server's own sentence shows after a switch; a failed re-read keeps the last read; a switch still sending when the agent changes leaves nothing on the next agent; after Stop emailing the start control is back and the switch's sentence is gone; a schedule emailed to someone else keeps Stop only."
+      "description": "The Schedules tab, mounted: a schedule that is not emailed offers 'Email each result to me' exactly when the server says can_email_results, naming the viewer's own address before it is pressed; it posts { enabled: true } to the email-me route and the row says it is on only after the list is read again (never by a local flip, even while that read is held); a refusal shows its own sentence and changes nothing; the control is busy while sending and a second press posts nothing; the server's own sentence shows after a switch; a failed re-read keeps the last read; a switch still sending when the agent changes leaves nothing on the next agent; after Stop emailing the start control is back and the switch's sentence is gone; that sentence also goes after 30 seconds with no list read, or on a read that shows a result was not emailed, on that row only (#5431); a schedule emailed to someone else keeps Stop only."
     },
     {
       "file": "unit/test_4969_undeliverable_result_email.py",
@@ -13632,7 +13679,20 @@
         "auth",
         "database"
       ],
-      "description": "An agent's key has its owner's Session conversations and saved chat only while no turn but the owner's own runs on its agent, and nobody's while any other turn runs. Real database, real get_current_user, real agent keys and real routes; the container and the model turn are stand-ins. Every door over every kind of turn, named and not named: the list is empty, an id answers the 404 of one that does not exist with the same header, a new Session is refused, nothing is changed, and an unreadable ledger reaches nothing. The owner's, an admin's, a schedule's and a reminder's turn read as before, and so do signed-in people and their own keys. A chat turn started in another person's turn is fresh and kept in the separate record (also on a pull agent, for a recovered reply, and when the turn ends during the call); a task saves nothing into the owner's chat, sync, async, queued and pulled, and hands on no conversation. The chat history door is the pull agent's; reads of runs keep their own rule."
+      "description": "An agent's key has its owner's Session conversations and saved chat only while no turn but the owner's own runs on its agent, and nobody's while any other turn runs. Real database, real get_current_user, real agent keys and real routes; the container and the model turn are stand-ins. Every door over every kind of turn, named and not named: the list is empty, an id answers the 404 of one that does not exist with the same header, a new Session is refused, nothing is changed, and an unreadable ledger reaches nothing. The owner's, an admin's, a schedule's and a reminder's turn read as before, and so do signed-in people and their own keys. A chat turn started in another person's turn is fresh and kept in the separate record (also on a pull agent, for a recovered reply, and when the turn ends during the call); a task saves nothing into the owner's chat, sync, async, queued and pulled, and hands on no conversation. The chat history door is the pull agent's; reads of runs are the person's the turn is for."
+    },
+    {
+      "file": "unit/test_agent_key_run_reads.py",
+      "feature": "agent-key run reads",
+      "added": "2026-12-28",
+      "categories": [
+        "backend",
+        "unit",
+        "security",
+        "auth",
+        "database"
+      ],
+      "description": "Which runs an agent's key reads while a member's or a delegated turn runs. Real database, real get_current_user, real agent keys and the real routes. Somebody else's run is not listed and answers the 404 of a missing id, header included, on the detail, log and stream, turn named or not; the person's own runs, their own Workspace turns, the turn's own run, what it started and a fan-out batch stay readable, also for a wake and beside another person's turn, and not beside a visitor's. In a member's turn scheduled runs are listed by status and times only. include_started_by_turn adds only runs that open by id and changes no other caller's list. The owner's own turn and signed-in people read as before, an unreadable lookup shows nothing more, and the 403 on the shared state says when a running turn is why."
     },
     {
       "file": "unit/test_reminder_callers.py",
@@ -13759,6 +13819,51 @@
         "security"
       ],
       "description": "The connect-code exchange's reusable step in services/mcp_connect_service.py, driven at the service with a stand-in store and audit log: complete_exchange re-checks the person, mints exactly one key named after the computer and writes connect_code_exchange then key_create with the audit source it is given and no secret; the description it is given is the one stored, and without one the default KEY_DESCRIPTION is; a suspended person is refused with nothing minted; a failed mint is connect_failed. issue_code with replace_live=False leaves the person's live code and pointer in place and both codes spend; the default still replaces."
+    },
+    {
+      "file": "../src/frontend/tests/unit/helpWidgetReportPath1729.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1729",
+      "added": "2026-12-23",
+      "categories": [
+        "frontend",
+        "unit",
+        "security"
+      ],
+      "description": "Mounts the Help widget over a fake intake. A title with a heading mark, a markdown link, an image and a tag is shown on the review screen and sent as one plain line keeping only the words; a title that is only markup is refused on the form. A Bug or Feature answer with no issue link reads Sent to the Trinity team and says a person reads it before anything is made public, with no GitHub link; a repeat reads Already received; an answer with an issue link still shows it; Feedback is unchanged. A 429 that carries whole positive limit and window_hours names them; one without them, or with values that are not whole and positive, says no more reports can be sent right now and does not blame this instance."
+    },
+    {
+      "file": "../src/frontend/tests/unit/scrubPlainTitle1729.spec.js",
+      "feature": "abilityai/trinity-enterprise#1729",
+      "added": "2026-12-23",
+      "categories": [
+        "frontend",
+        "unit",
+        "security"
+      ],
+      "description": "utils/scrub.js plainTitle, the one-plain-line rule for a report title that the intake applies too: CR, LF, tab, Unicode line and paragraph separators and other control characters become a space; leading heading marks (repeated too) are dropped while a heading after a line break stays plain text; inline links, images, a link around an image and reference links keep only their text; angle brackets are dropped; only-markup leaves an empty string; non-strings give ''; the scrubber's redaction marker survives."
+    },
+    {
+      "file": "../src/frontend/tests/unit/inAppReportNotice1729.spec.js",
+      "feature": "abilityai/trinity-enterprise#1729",
+      "added": "2026-12-23",
+      "categories": [
+        "frontend",
+        "unit",
+        "security",
+        "infrastructure"
+      ],
+      "description": "Runs scripts/ci/in-app-report-notice.js with a fake GitHub client. An in-app issue with no priority gets status-incubating; one with a priority, one already held and a non-widget issue are left alone, and a non-widget issue is not counted. Two in-app issues in a day tell no one; the third within 24 hours from the same author is assigned to the maintainer, and the issue that brought the count to three is the one assigned even when the list lags; a window already told is not told again; older issues, other authors, pull requests and unlabelled issues do not count, closed ones do; with the maintainer variable unset or not a login, or an assignment GitHub did not apply, the run fails; the issue title and body are never written anywhere."
+    },
+    {
+      "file": "unit/test_ent1729_in_app_report_workflow.py",
+      "feature": "abilityai/trinity-enterprise#1729",
+      "added": "2026-12-23",
+      "categories": [
+        "unit",
+        "security",
+        "infrastructure"
+      ],
+      "description": "Static guards on .github/workflows/in-app-report-notice.yml: runs only on issues opened and only for source:in-app issues; the token reads contents and writes issues and no job widens it; every action is pinned to a full commit SHA; no run step and no secret; nothing from the event reaches a script or env, whose only value is the IN_APP_REPORT_NOTIFY variable; the checkout keeps no credentials and fetches only the script; the script step loads the tested module, and the module's code never reads an issue's title or body."
     }
   ]
 }

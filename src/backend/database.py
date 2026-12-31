@@ -2206,10 +2206,11 @@ class DatabaseManager:
         )
 
     def get_schedule_executions(self, schedule_id: str, limit: int = 50, *,
-                                source_user_id=None, include_unattributed=False):
+                                source_user_id=None, include_unattributed=False,
+                                scheduled_runs_for=None):
         return self._schedule_ops.get_schedule_executions(
             schedule_id, limit, source_user_id=source_user_id,
-            include_unattributed=include_unattributed)
+            include_unattributed=include_unattributed, scheduled_runs_for=scheduled_runs_for)
 
     def get_latest_execution_per_schedule(self, schedule_ids: list):
         return self._schedule_ops.get_latest_execution_per_schedule(schedule_ids)
@@ -2219,7 +2220,9 @@ class DatabaseManager:
 
     def get_agent_executions_summary(self, agent_name: str, limit: int = 50, *,
                                      exclude_triggers=None, scope_to_viewer=False,
-                                     viewer_email=None, source_user_id=None):
+                                     viewer_email=None, source_user_id=None,
+                                     workspace_email=None, scheduled_runs_for=None,
+                                     started_by=None, dispatched_with=None):
         """Get execution summaries for list view - excludes large text fields.
 
         `exclude_triggers` filters before the LIMIT — see the operation's own
@@ -2230,7 +2233,9 @@ class DatabaseManager:
         return self._schedule_ops.get_agent_executions_summary(
             agent_name, limit, exclude_triggers=exclude_triggers,
             scope_to_viewer=scope_to_viewer, viewer_email=viewer_email,
-            source_user_id=source_user_id)
+            source_user_id=source_user_id, workspace_email=workspace_email,
+            scheduled_runs_for=scheduled_runs_for, started_by=started_by,
+            dispatched_with=dispatched_with)
 
     def get_execution(self, execution_id: str):
         return self._schedule_ops.get_execution(execution_id)

@@ -119,6 +119,8 @@ describe("#2661 task(): the client's own abort recovers an execution_id", () => 
     assert.equal((out as { status?: string }).status, "queued_timeout");
     assert.equal((out as { execution_id?: string }).execution_id, "ex-live");
     assert.equal(calls.filter((c) => c.url.includes("/executions")).length, 1);
+    // The list may be narrowed to a person who cannot open the called agent.
+    assert.ok(calls.some((c) => c.url.endsWith("/executions?limit=50&include_started_by_turn=true")));
   });
 
   it("abort with NO provable match throws the guidance error rather than guessing", async () => {
@@ -164,6 +166,63 @@ describe("#2661 task(): the client's own abort recovers an execution_id", () => 
     const client = new TrinityClient("http://backend:8000", "tok");
     await assert.rejects(() => client.task("agent-a", "do the thing"), /fetch failed/);
     assert.equal(calls.filter((c) => c.url.includes("/executions")).length, 0);
+  });
+});
+
+describe("a wait that ended with no run found says whether the list was narrowed", () => {
+  beforeEach(() => {
+    globalThis.fetch = realFetch;
+    process.env.MCP_CHAT_TIMEOUT_MS = "20";
+  });
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    if (realTimeout === undefined) delete process.env.MCP_CHAT_TIMEOUT_MS;
+    else process.env.MCP_CHAT_TIMEOUT_MS = realTimeout;
+  });
+
+  const KEY = { keyId: "key-1" };
+  const ROUTES: Array<[string, string, (c: TrinityClient) => Promise<unknown>, RegExp, Handler?]> = [
+    ["chat() on the backend's own 504", "/chat", (c) => c.chat("agent-a", "do the thing", undefined, KEY),
+      /^API error \(504\)/, () => json({ detail: "wait ended" }, 504)],
+    ["chat()", "/chat", (c) => c.chat("agent-a", "do the thing", undefined, KEY),
+      /and no recent execution found on 'agent-a'.*before retrying to avoid duplicate-queue \(#914\)\.$/],
+    ["task()", "/task", (c) => c.task("agent-a", "do the thing", undefined, undefined, KEY),
+      /no execution could be attributed to this call on 'agent-a'.*before retrying to avoid duplicate-queue \(#2661\)\.$/],
+    ["fanOut()", "/fan-out", (c) => c.fanOut("agent-a", [{ id: "t1", message: "do the thing" }], undefined, undefined, KEY),
+      /no matching batch found on 'agent-a'.*dispatches the whole batch a second time \(#2670\)\.$/],
+  ];
+  /** The error text of a call whose wait ends and whose recovery read answers `list`. */
+  async function textOf(route: string, send: (c: TrinityClient) => Promise<unknown>, list: Handler,
+    ends: Handler = hangUntilAbort): Promise<string> {
+    const calls = stubFetch([["/executions?limit=50", list], [route, ends]]);
+    const err = await send(new TrinityClient("http://backend:8000", "tok")).then(
+      () => assert.fail("the call must stay an error"), (e: Error) => e);
+    assert.equal(calls.filter((c) => c.url.includes("/executions")).length, 1);
+    return err.message;
+  }
+
+  for (const [name, route, send, today, ends] of ROUTES) {
+    it(`${name}: a narrowed list → the work may be running, do not send it again`, async () => {
+      for (const code of ["turn_person", "running_turn"]) {
+        const text = await textOf(route, send, () => json([], 200, { "X-Trinity-Read-Narrowed": code }), ends);
+        assert.match(text, /the list of runs is narrowed for now, because a turn that is not the owner's is running/);
+        assert.match(text, /may have started and may still be running\. Do not send it again/);
+        assert.match(text, /When that turn has ended.*list_recent_executions\(agent_name="agent-a"\)/);
+        assert.doesNotMatch(text, /before re-?(trying|sending)|no recent execution found/);
+      }
+    });
+
+    it(`${name}: a full list, and a list that could not be read, keep today's text`, async () => {
+      assert.match(await textOf(route, send, () => json([]), ends), today);
+      assert.match(await textOf(route, send, () => json({ detail: "down" }, 503), ends), today);
+    });
+  }
+
+  it("a run found in a narrowed list is still the receipt", async () => {
+    stubFetch([["/executions?limit=50", () => json([row({})], 200, { "X-Trinity-Read-Narrowed": "turn_person" })],
+      ["/task", hangUntilAbort]]);
+    const out = await new TrinityClient("http://backend:8000", "tok").task("agent-a", "do the thing", undefined, undefined, KEY);
+    assert.equal((out as { execution_id?: string }).execution_id, "ex-live");
   });
 });
 
