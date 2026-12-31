@@ -374,7 +374,11 @@ This runs two `docker exec` steps inside the agent container:
    runs `git ls-files -ci --exclude-standard | xargs -0 git rm --cached`
    so files that were force-tracked before a pattern was added (e.g.
    `.cache/foo` from an old agent) are removed from the index. Working-tree
-   files are left on disk; only the index changes. Because the canonical block
+   files are left on disk; only the index changes. A file with Git's skip-worktree
+   flag goes too (`--sparse`) on an image with the untracked-file guard; without
+   the guard only Codex's login files do, because there the flag is what keeps the
+   live file. File names are read literally (`--literal-pathspecs`). The Push
+   reports the files that left the index, and logs a line when one did not. Because the canonical block
    now sits ABOVE the agent's rules, `git ls-files -ci` no longer lists a path
    an **effective** negation covers — git itself enforces "untrack only when no
    agent-authored negation covers it", with no allowlist and no second exemption
