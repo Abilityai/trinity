@@ -221,7 +221,13 @@ def test_a_run_dispatched_in_a_member_or_delegated_turn_is_read_back_by_id(
     _finish(run.id)
     resp = _read(client, world, world.key, run.id, reader,
                  turn=turn if header == "the turn" else None, monkeypatch=monkeypatch)
-    _assert_opened(resp, reader)
+    # While the turn runs, a call that does not name it opens nothing by id.
+    if header == "the turn":
+        _assert_opened(resp, reader)
+    else:
+        _assert_closed(resp)
+    db.update_execution_status(turn, "success")
+    _assert_opened(_read(client, world, world.key, run.id, reader, monkeypatch=monkeypatch), reader)
 
 
 def test_a_fan_out_dispatched_in_a_delegated_turn_is_read_back(client, world, monkeypatch):
@@ -265,15 +271,18 @@ def test_the_batch_opens_only_legs_that_name_the_agent_and_carry_its_key(client,
     assert [r["task_id"] for r in read.json()["results"]] == ["both"]
 
 
-def test_the_lists_do_not_change(client, world):
-    """By id only: the list on the target holds the key owner's runs, never the
-    runs dispatched for the turn's person."""
+def test_the_list_holds_no_run_dispatched_for_the_turns_person(client, world):
+    """By id only: outside such a turn the list on the target holds the key
+    owner's runs, and in it none, for the person cannot open the target."""
     turn = _delegated_turn(world)
     run = _dispatch(client, world, turn)
     own = _dispatch(client, world, None)                       # outside a turn: the owner's own run
     assert own.source_user_id == world.owner.id
-    rows = get(client, world.key, f"/api/agents/{world.t}/executions", turn=turn).json()
-    assert {r["id"] for r in rows} == {own.id}
+    for expected in (set(), {own.id}):
+        rows = get(client, world.key, f"/api/agents/{world.t}/executions").json()
+        assert {r["id"] for r in rows} == expected
+        db.update_execution_status(turn, "success")
+    assert run.id != own.id
 
 
 # ---- what stays closed ----------------------------------------------------------------
@@ -503,6 +512,7 @@ def test_a_granted_read_is_logged(client, world, caplog):
     """INFO when the answer carries the run's transcript, DEBUG before it has one."""
     turn = _delegated_turn(world)
     run = _dispatch(client, world, turn)
+    db.update_execution_status(turn, "success")
     with caplog.at_level(logging.DEBUG, logger=dep.logger.name):
         assert get(client, world.key, run_path(world.t, run.id)).status_code == 200
         _finish(run.id)
@@ -531,9 +541,11 @@ def _callers(name):
 
 
 def test_only_the_by_id_readers_use_it():
-    """A list, the running list, `terminate` or a scope helper that started
-    calling it would widen what the ruling leaves narrowed: this fails first."""
+    """The running list, `terminate` or a scope helper that started calling it
+    would widen what the ruling leaves narrowed: this fails first. The agent's
+    run list asks it only for `include_started_by_turn`."""
     readers = {("routers/schedules.py", "get_execution"), ("routers/schedules.py", "get_execution_log"),
                ("routers/chat.py", "stream_execution_log")}
     assert _callers("row_is_own_agents_dispatch") == readers
-    assert _callers("own_dispatch_reach") == readers | {("routers/fan_out.py", "get_fan_out_status")}
+    assert _callers("own_dispatch_reach") == readers | {
+        ("routers/fan_out.py", "get_fan_out_status"), ("routers/schedules.py", "get_agent_executions")}

@@ -13644,7 +13644,20 @@
         "auth",
         "database"
       ],
-      "description": "An agent's key has its owner's Session conversations and saved chat only while no turn but the owner's own runs on its agent, and nobody's while any other turn runs. Real database, real get_current_user, real agent keys and real routes; the container and the model turn are stand-ins. Every door over every kind of turn, named and not named: the list is empty, an id answers the 404 of one that does not exist with the same header, a new Session is refused, nothing is changed, and an unreadable ledger reaches nothing. The owner's, an admin's, a schedule's and a reminder's turn read as before, and so do signed-in people and their own keys. A chat turn started in another person's turn is fresh and kept in the separate record (also on a pull agent, for a recovered reply, and when the turn ends during the call); a task saves nothing into the owner's chat, sync, async, queued and pulled, and hands on no conversation. The chat history door is the pull agent's; reads of runs keep their own rule."
+      "description": "An agent's key has its owner's Session conversations and saved chat only while no turn but the owner's own runs on its agent, and nobody's while any other turn runs. Real database, real get_current_user, real agent keys and real routes; the container and the model turn are stand-ins. Every door over every kind of turn, named and not named: the list is empty, an id answers the 404 of one that does not exist with the same header, a new Session is refused, nothing is changed, and an unreadable ledger reaches nothing. The owner's, an admin's, a schedule's and a reminder's turn read as before, and so do signed-in people and their own keys. A chat turn started in another person's turn is fresh and kept in the separate record (also on a pull agent, for a recovered reply, and when the turn ends during the call); a task saves nothing into the owner's chat, sync, async, queued and pulled, and hands on no conversation. The chat history door is the pull agent's; reads of runs are the person's the turn is for."
+    },
+    {
+      "file": "unit/test_agent_key_run_reads.py",
+      "feature": "agent-key run reads",
+      "added": "2026-12-28",
+      "categories": [
+        "backend",
+        "unit",
+        "security",
+        "auth",
+        "database"
+      ],
+      "description": "Which runs an agent's key reads while a member's or a delegated turn runs. Real database, real get_current_user, real agent keys and the real routes. Somebody else's run is not listed and answers the 404 of a missing id, header included, on the detail, log and stream, turn named or not; the person's own runs, their own Workspace turns, the turn's own run, what it started and a fan-out batch stay readable, also for a wake and beside another person's turn, and not beside a visitor's. In a member's turn scheduled runs are listed by status and times only. include_started_by_turn adds only runs that open by id and changes no other caller's list. The owner's own turn and signed-in people read as before, an unreadable lookup shows nothing more, and the 403 on the shared state says when a running turn is why."
     },
     {
       "file": "unit/test_reminder_callers.py",

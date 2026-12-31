@@ -771,10 +771,11 @@ def _callers(name):
 
 
 def test_only_the_by_id_readers_use_the_reach():
-    """A list, the running list, `terminate` or the scope helper itself that
-    started calling it would widen what the ruling left narrowed: this fails
-    first. `dependencies.py`, where the two are defined, is scanned too."""
+    """The running list, `terminate` or the scope helper itself that started
+    calling it would widen what the ruling left narrowed: this fails first. The
+    agent's run list asks it only for `include_started_by_turn`. `dependencies.py`, where the two are defined, is scanned too."""
     readers = {("routers/schedules.py", "get_execution"), ("routers/schedules.py", "get_execution_log"),
                ("routers/chat.py", "stream_execution_log")}
     assert _callers("row_is_acting_turns") == readers
-    assert _callers("acting_turn_reach") == readers | {("routers/fan_out.py", "get_fan_out_status")}
+    assert _callers("acting_turn_reach") == readers | {
+        ("routers/fan_out.py", "get_fan_out_status"), ("routers/schedules.py", "get_agent_executions")}

@@ -8,7 +8,7 @@ import { z } from "zod";
 import { ApiError, TrinityClient, depthRefusalFromError } from "../client.js";
 import type { McpAuthContext } from "../types.js";
 import { accessDenied, humanOnlyToolAccess, HUMAN_ONLY_WHO_MAY_CALL } from "../access.js";
-import { NARROWED_DESCRIPTION, narrowedField } from "../read-narrowing.js";
+import { NARROWED_DESCRIPTION, narrowedField, readNarrowing, triggeredRunNote } from "../read-narrowing.js";
 import { toolFailed, toolUnsure } from "../audit.js";
 
 /**
@@ -708,7 +708,8 @@ export function createScheduleTools(
         "Returns status 'already_running' with the in-flight run's execution_id when a run of this " +
         "schedule is starting or in flight (no second run is started), or " +
         "'refused' with the backend's code and message on any other 409 conflict " +
-        "(e.g. schedule_runs_as_shared_person: a key cannot run a shared person's schedule); no run was started.",
+        "(e.g. schedule_runs_as_shared_person: a key cannot run a shared person's schedule); no run was started. " +
+        "If a 'triggered' answer carries `narrowed`, the run started but reads as not found for now: do not trigger it again.",
       parameters: z.object({
         agent_name: z.string().describe("Agent name"),
         schedule_id: z.string().describe("Schedule ID to trigger"),
@@ -770,11 +771,15 @@ export function createScheduleTools(
                 schedule_id,
                 agent_name,
                 ...(inflight ? { execution_id: inflight } : {}),
-                message: inflight
+                message: readNarrowing()
+                  ? "This schedule is already executing, so no new run was started. The run in flight may " +
+                    "read as not found by id for now, because this agent's key does not see every run right now."
+                  : inflight
                   ? `This schedule is already executing, so no new run was started. ` +
                     `Follow the run in flight with get_execution_result (execution_id '${inflight}').`
                   : "This schedule is already executing, so no new run was started. " +
                     "Poll list_recent_executions for the run in flight.",
+                ...narrowedField(),
               });
             }
             console.log(`[trigger_agent_schedule] Refused for schedule '${schedule_id}': ${conflict.code ?? "uncoded 409"}`);
@@ -803,8 +808,9 @@ export function createScheduleTools(
             schedule_id,
             execution_id: null,
             message:
-              "Schedule triggered, but the backend returned no execution id. " +
-              "Find the run via list_recent_executions.",
+              "Schedule triggered, but the backend returned no execution id." +
+              (triggeredRunNote() || " Find the run via list_recent_executions."),
+            ...narrowedField(),
           }, null, 2);
         }
 
@@ -814,7 +820,8 @@ export function createScheduleTools(
           status: "triggered",
           schedule_id,
           execution_id: result.execution_id,
-          message: `Schedule triggered. Execution started with ID '${result.execution_id}'.`,
+          message: `Schedule triggered. Execution started with ID '${result.execution_id}'.${triggeredRunNote()}`,
+          ...narrowedField(),
         }, null, 2);
       },
     },

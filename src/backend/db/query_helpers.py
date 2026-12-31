@@ -72,6 +72,17 @@ def viewer_scope(table, viewer_email: Optional[str]):
     normaliser. A `None` viewer scopes to the shared runs only, so a caller that
     forgets to pass one fails closed rather than seeing everything.
     """
+    v = (viewer_email or "").strip().lower()
+    clauses = [shared_scheduled_runs(table, v)]
+    if v:
+        clauses.append(func.lower(table.c.source_user_email) == v)
+        clauses.append(func.lower(table.c.source_channel_client) == v)
+    return or_(*clauses)
+
+
+def shared_scheduled_runs(table, viewer_email: Optional[str]):
+    """`viewer_scope`'s scheduled runs: every one whose schedule delivers to
+    nobody, or to this viewer."""
     from .tables import agent_schedules as sch
     v = (viewer_email or "").strip().lower()
     target = func.lower(func.trim(sch.c.deliver_to_workspace_email))
@@ -80,11 +91,18 @@ def viewer_scope(table, viewer_email: Optional[str]):
         target != "",
         target != v,
     ))
-    clauses = [and_(
+    return and_(
         table.c.triggered_by.in_(VIEWER_SHARED_TRIGGERS),
         or_(table.c.schedule_id.is_(None), table.c.schedule_id.notin_(someone_elses)),
-    )]
-    if v:
-        clauses.append(func.lower(table.c.source_user_email) == v)
-        clauses.append(func.lower(table.c.source_channel_client) == v)
-    return or_(*clauses)
+    )
+
+
+def persons_workspace_turn(table, email: str):
+    """A person's own Workspace turns: the Workspace's channel, their email, and
+    no user id (`dependencies.row_is_persons_workspace_turn` is the row twin)."""
+    from config import PORTAL_SOURCE_CHANNEL
+    return and_(
+        table.c.source_channel == PORTAL_SOURCE_CHANNEL,
+        table.c.source_user_id.is_(None),
+        func.lower(func.trim(table.c.source_user_email)) == email.strip().lower(),
+    )
