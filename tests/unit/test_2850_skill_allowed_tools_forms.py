@@ -299,9 +299,19 @@ def test_healthy_skill_emits_no_warning(tmp_path, caplog):
 
 @pytest.fixture
 def skills_home(tmp_path, monkeypatch):
-    """A home folder with one normal skill, served by the real route."""
+    """A home folder with one normal skill, served by the real route.
+
+    The route also scans the fixed `/home/developer/.claude/skills`, which is a
+    real folder in every agent container; only folders under `tmp_path` are
+    scanned here, so the result does not depend on the machine."""
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     monkeypatch.setattr(agent_state, "agent_runtime", "claude-code")
+    real_scan = skills_mod.scan_skills_directory
+    monkeypatch.setattr(
+        skills_mod,
+        "scan_skills_directory",
+        lambda d: real_scan(d) if Path(d).is_relative_to(tmp_path) else [],
+    )
     skills_dir = tmp_path / ".claude" / "skills"
     skills_dir.mkdir(parents=True)
     _write_skill(skills_dir, "brief", "name: brief\ndescription: Write the brief")
