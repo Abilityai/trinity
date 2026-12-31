@@ -31,7 +31,7 @@ from test_2958_chat_session_isolation import shim  # noqa: E402,F401
 from agent_server.models import AuthOverride  # noqa: E402
 from agent_server.services.claude_code import ClaudeCodeRuntime  # noqa: E402
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("no_orphan_sweep")]  # #5297
 
 FLAG = "--allow-account-switch"
 FIRST_CLI_WITH_THE_FLAG = (2, 1, 341)
