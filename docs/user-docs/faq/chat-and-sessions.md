@@ -24,7 +24,7 @@ Most likely you're on the **Chat** tab rather than the Workspace — the Chat ta
 
 ## Why does a long conversation suddenly take much longer on one turn?
 
-That's auto-compact. When the agent's internal history approaches roughly 85% of the model's context window, it summarizes that history mid-turn and continues — which adds a couple of minutes to that one turn and is entirely normal. Your visible message log is untouched. After several compacts in one conversation the summary loses fidelity and answers get vaguer; that's the point to start a fresh chat. See [Continuous Conversations](../agents/agent-session.md).
+That's auto-compact. When the agent's internal history grows to roughly 375K tokens on a model with a 1M window, or about 85% of a 200K window, it summarizes that history mid-turn and continues — which adds a couple of minutes to that one turn and is entirely normal. Your visible message log is untouched. After several compacts in one conversation the summary loses fidelity and answers get vaguer; that's the point to start a fresh chat. See [Continuous Conversations](../agents/agent-session.md).
 
 ## Is the context window always 200K tokens?
 

@@ -34,6 +34,7 @@ from ._runtime_config import (
     _DEFAULT_MAX_TURNS_CHAT,
     _load_guardrails,
     merged_disallowed_tools,
+    resume_args,
     turn_settings_args,
 )
 from .execution_env import build_execution_env, auth_override_env_layers, auto_memory_env_layer
@@ -314,7 +315,7 @@ async def _execute_claude_code_once(
         # takes the newest JSONL in the shared project dir whoever wrote it —
         # a scheduled run's near-full context, paid for by an auto-compaction.
         if resume_session_id:
-            cmd.extend(["--resume", resume_session_id])
+            cmd.extend(resume_args(resume_session_id))
             logger.info(f"Resuming chat session {resume_session_id}")
         else:
             logger.info("Starting new conversation session")
