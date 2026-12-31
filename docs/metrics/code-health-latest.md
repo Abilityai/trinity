@@ -1,45 +1,44 @@
-## Code Health Report — 2026-12-31 (585daaf40)
+## Code Health Report — 2026-12-31 (7dbb2d45a)
 
 ### Executive Summary
 
 | Metric | Value | Trend |
 |--------|-------|-------|
-| Top hotspot score | 22410 | → |
-| Files > 400 lines | 255 | NEW* |
+| Top hotspot score | 21990 | → |
+| Files > 300 lines | 335 | → |
 | Stale TODOs | 11 | → |
 | High fan-out files (>20 imports) | 20 | → |
 | Circular imports | 0 | → |
 
-\* Files > 400 lines wasn't tracked as a discrete baseline field before; the >300-line
-size-violations count (335 this run vs 325 baseline) is the tracked trend and reads →.
-
 ### Top 3 Hotspots (churn × complexity — highest refactoring ROI)
 
 | Rank | File | Churn (90d) | CC Score | Hotspot Score | Lines |
-|------|------|-------------|----------|----------------|-------|
-| 1 | src/backend/services/system_service.py | 30 | 747 | 22410 | 5417 |
-| 2 | src/backend/services/chat_execution_service.py | 52 | 349 | 18148 | — |
-| 3 | src/backend/services/agent_service/crud.py | 53 | 341 | 18073 | 5300 |
+|------|------|-------------|----------|---------------|-------|
+| 1 | src/backend/services/system_service.py | 30 | 733 | 21990 | 5417 |
+| 2 | src/backend/services/agent_service/crud.py | 53 | 341 | 18073 | 5300 |
+| 3 | src/backend/services/chat_execution_service.py | 51 | 349 | 17799 | 4374 |
 
 **Interpretation**: These files are both frequently changed and cognitively expensive.
-Refactoring them reduces ongoing maintenance cost the most. All three have appeared in the
-top hotspots across multiple runs — they are chronic, not newly emerging.
+Refactoring them reduces ongoing maintenance cost the most. All three have held the top-3
+slot for multiple runs running — `system_service.py` in particular combines by far the
+highest complexity score (733) in the codebase with steady churn, making it the single
+highest-ROI refactoring target.
 
 ### Top 3 Size Violations
 
 | File | Lines | Threshold Exceeded | Suggested Action |
-|------|------|------|---------|
-| src/backend/models.py | 7166 | critical (>800) | Split by domain (request/response groups) into sub-modules re-exported from `models.py`, per Invariant #1's package pattern |
-| src/backend/client_portal/service.py | 6969 | critical (>800) | Extract concern-scoped service modules under `client_portal/` (mirrors the mixin-composition pattern already used for `db/schedules/`) |
-| src/backend/db/migrations.py | 6550 | critical (>800) | Expected growth for an append-only versioned migration log (Invariant #3) — not a refactor candidate; monitor only |
+|------|----|------|---------|
+| src/backend/models.py | 7166 | critical (>800) | Split by domain (centralization is Invariant #14, but a single 7k-line file defeats its own purpose — consider per-area submodules re-exported from `models.py`) |
+| src/backend/client_portal/service.py | 6969 | critical (>800) | Extract service layer per sub-domain (asks, delegation, roster) |
+| src/backend/db/migrations.py | 6550 | critical (>800) | Expected to shrink under #746 (tables.py MetaData consolidation) — monitor, don't split ad hoc |
 
 ### Top 3 Coupling Issues
 
 | File | Import Count | Issue |
 |------|-------------|-------|
-| src/backend/main.py | 159 | High fan-out — expected for the FastAPI app entrypoint wiring ~72 routers; monitor only |
-| src/backend/database.py | 73 | High fan-out — the database facade aggregates every `db/` operations class; consider confirming all imports are still used |
-| src/backend/services/agent_service/crud.py | 53 | High fan-out — also a top-3 hotspot; a coupling reduction here would pay down both metrics at once |
+| src/backend/main.py | 159 | Very high fan-out — expected for the FastAPI app entrypoint wiring ~72 routers |
+| src/backend/database.py | 73 | High fan-out — facade importing every `db/` operations module |
+| src/backend/services/agent_service/crud.py | 53 | High fan-out — also the #2 hotspot; coupling compounds the refactor cost |
 
 ### Stale Smell Inventory
 
@@ -48,23 +47,9 @@ top hotspots across multiple runs — they are chronic, not newly emerging.
 
 ### Suggested Refactorings (Top 3 Hotspots)
 
-1. **`system_service.py`** (score 22410, cc 747, churn 30/90d) — Highest cyclomatic
-   complexity in the backend by a wide margin. Extract system-manifest/system-lifecycle
-   concerns into a `services/system_service/` package (mixin-per-concern, following the
-   `ScheduleOperations` precedent in Invariant #2) to bring individual function complexity
-   down without touching the public `system_service` import path.
-2. **`chat_execution_service.py`** (score 18148, cc 349, churn 52/90d) — Highest churn in
-   the top 3; frequent changes to a complex file are the riskiest combination. Candidate for
-   isolating the retry/CAS-winner closing logic (Invariant #Execution area) into a narrower
-   helper so future changes touch less surface.
-3. **`agent_service/crud.py`** (score 18073, cc 341, churn 53/90d) — Already inside the
-   `agent_service/` package; consider a further mixin split (create/read/update/delete) the
-   way `lifecycle.py`/`helpers.py` already separate out other concerns in the same package.
+1. **`system_service.py`** (score 21990, cc 733, churn 30, 5417 lines) — by far the most complex file in the backend. Extract cohesive sub-concerns (e.g. system manifest resolution, deploy/teardown orchestration, health aggregation) into `services/system/` sibling modules per Invariant #1's package-split pattern, keeping `system_service.py` as the re-exporting facade. Estimated reduction: 2000+ lines off the primary file.
+2. **`agent_service/crud.py`** (score 18073, cc 341, churn 53, 5300 lines) — highest churn in the top 3, meaning every touch pays the full complexity tax. Already inside the `agent_service/` package (Invariant #1); consider a further mixin/module split for create vs. update vs. list paths.
+3. **`chat_execution_service.py`** (score 17799, cc 349, churn 51, 4374 lines) — owned by `architecture/execution.md`; any extraction here must preserve the CAS-then-close dispatch-activity invariant documented there — read that file before splitting.
 
-### Trend Notes
-
-- Top hotspot held `system_service.py` for consecutive runs — score moved 23456 → 22410
-  (within the ±10% → band), churn dropped slightly (32 → 30/90d).
-- `agent_service/crud.py` and `chat_execution_service.py` also persisted in the top 3,
-  confirming these are chronic hotspots rather than one-off churn spikes.
-- No circular imports detected, consistent with the prior run.
+---
+*Auto-generated by `/code-health`. History lives in git — this file is overwritten each run.*

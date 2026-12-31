@@ -1,57 +1,57 @@
 {
   "last_run": "2026-12-31",
-  "commit_sha": "585daaf40",
+  "commit_sha": "7dbb2d45a",
   "hotspot_top3": [
     {
       "file": "src/backend/services/system_service.py",
-      "complexity": 747,
+      "complexity": 733,
       "churn": 30,
-      "score": 22410
-    },
-    {
-      "file": "src/backend/services/chat_execution_service.py",
-      "complexity": 349,
-      "churn": 52,
-      "score": 18148
+      "score": 21990
     },
     {
       "file": "src/backend/services/agent_service/crud.py",
       "complexity": 341,
       "churn": 53,
       "score": 18073
+    },
+    {
+      "file": "src/backend/services/chat_execution_service.py",
+      "complexity": 349,
+      "churn": 51,
+      "score": 17799
     }
   ],
   "hotspot_scores": {
-    "src/backend/services/system_service.py": 22410,
-    "src/backend/services/chat_execution_service.py": 18148,
+    "src/backend/services/system_service.py": 21990,
     "src/backend/services/agent_service/crud.py": 18073,
+    "src/backend/services/chat_execution_service.py": 17799,
     "src/backend/services/skill_gate_service.py": 17496,
-    "src/backend/client_portal/service.py": 17105,
-    "src/backend/services/task_execution_service.py": 16933,
-    "src/backend/services/ask_service.py": 14952,
+    "src/backend/services/task_execution_service.py": 16646,
+    "src/backend/client_portal/service.py": 16038,
+    "src/backend/services/ask_service.py": 14742,
     "src/backend/dependencies.py": 11718,
-    "src/backend/shared_sessions/service.py": 9280,
-    "src/backend/services/agent_service/lifecycle.py": 8323,
+    "src/backend/shared_sessions/service.py": 8960,
+    "src/backend/services/agent_service/lifecycle.py": 8200,
     "src/backend/services/turn_tier_service.py": 6600,
-    "src/backend/client_portal/asks/service.py": 6169,
+    "src/backend/client_portal/asks/service.py": 6045,
     "src/backend/services/agent_service/helpers.py": 5662,
-    "src/backend/db/operator_queue.py": 5610,
-    "src/backend/services/platform_prompt_service.py": 4794,
+    "src/backend/db/operator_queue.py": 5544,
+    "src/backend/services/platform_prompt_service.py": 4700,
     "src/backend/routers/agents.py": 4256,
-    "src/backend/routers/chat.py": 3555,
+    "src/backend/routers/chat.py": 3476,
     "src/backend/routers/schedules.py": 3360,
-    "src/backend/main.py": 3286,
-    "src/backend/services/pull_coordination_service.py": 3059,
+    "src/backend/main.py": 3074,
     "src/backend/db/schedules/executions.py": 2262,
-    "src/backend/database.py": 1586,
+    "src/backend/database.py": 1573,
     "src/backend/routers/operator_queue.py": 1140,
     "src/backend/db_models.py": 682,
-    "src/backend/client_portal/router.py": 360,
+    "src/backend/client_portal/router.py": 348,
     "src/backend/models.py": 131,
     "src/backend/db/migrations.py": 56,
     "src/backend/db/tables.py": 45,
     "src/backend/db/schema.py": 42,
-    "src/backend/client_portal/models.py": 25
+    "src/backend/client_portal/models.py": 24,
+    "src/backend/services/settings_service.py": 22
   },
   "size_violations_count": 335,
   "stale_todo_count": 11,
