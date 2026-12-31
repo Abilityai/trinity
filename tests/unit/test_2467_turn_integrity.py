@@ -324,6 +324,12 @@ class TestStopsTheModelKnewAbout:
                *_stop("kid"), *_answer("The helper is done.")]
         assert [e["task_id"] for e in collect_killed_bg_tasks(log)] == ["kid"]
 
+    def test_an_older_cli_that_does_not_name_the_parent_keeps_the_flag(self):
+        """Claude Code 2.1.235: the subagent's leftover has no parent id, so a
+        stop during the first answer cannot be told from the agent's own."""
+        log = [_ledger({"task_id": "kid"}), *_stop("kid"), *_answer("The helper is done.")]
+        assert [e["task_id"] for e in collect_killed_bg_tasks(log)] == ["kid"]
+
     def test_malformed_tool_blocks_do_not_break_the_scan(self):
         log = [{"type": "assistant", "message": None},
                {"type": "assistant", "message": {"content": "text"}},
