@@ -134,6 +134,15 @@ permissions:
     reporter: []  # No permissions
 ```
 
+**external**: Edges from a member to agents OUTSIDE the manifest (by full agent name), beside a preset or `explicit`, or alone
+```yaml
+permissions:
+  preset: none
+  external:
+    manager: [ops-agent]   # an agent of another system
+```
+Parsed and validated by `services/system_apply/external_permissions.py` (`parse` / `validate`: the source is a deployed member; a target is a valid name and not a member). Authority is the grant route's (`add_agent_permission_logic` + `require_person`), edge by edge: a person (`is_person_principal`), who may manage the source, and a target with an owner row the caller may access (`can_user_access_agent` + `agent_may_reach`); an absent and an inaccessible target share the route's text. Deploy: `deploy_refusals` before the dry-run branch (preview: `failed[]`, status 403; real: 403 `external_permission_refused` before any create), `permission_edges` gains the targets, and step 8b `external_permissions.deploy` writes them with `add_agent_permission` AFTER `configure_permissions` (whose writes are full replacements). Apply: `_external_edge_blockers` in `read_apply_snapshot` (`external_permission_requires_person`, `external_permission_target_unavailable`, a failed read → `member_reads_unavailable`), `_desired_edges` appends them, `_plan_external_edges` reports `external_permission_missing` and emits `edge` ops marked `external` (the executor's not-created-target filter skips them: the run never creates an external target). Each edge written records `permission_grant` with `details.via = system_manifest`. Nothing removes or reports an undeclared edge to a non-member. Provenance is the edge's `created_by` (the applying person) and that audit row.
+
 ## Entry Points
 
 ### API Endpoints
@@ -650,6 +659,7 @@ functions in this file, so the dry run and the real run share one plan (P-D):
 Field rules (existing members): tags `add_agent_tag` (never `set_agent_tags`); edges from
 `resolve_permission_edges` over the full map, self-edges dropped, missing ones `add_agent_permission`
 (never `set_agent_permissions`), extras between declared members reported `permission_extra`;
+`permissions.external` edges added the same way under `external_permission_missing`, never reported or removed;
 folders only the declared keys; resources a declared key that differs from the effective value
 (override → label → default) written with `set_resource_limits`, the omitted key's stored value
 kept; template reported `template_differs`; schedules updated in place through `update_schedule`,
