@@ -4842,6 +4842,41 @@
       "description": "abilityai/trinity-enterprise#1845: the real session sweep with the real image script on a temporary home, on files the pinned Gemini CLI wrote. A Gemini CLI or Codex conversation goes with its tool outputs after 24 idle hours unless a source names it, one test per source; an unreadable source, a missing marker, an older image or a failing script removes nothing; near-leftovers, short-id twins, linked folders and unknown files stay. Both runtimes publish the agent's own conversation."
     },
     {
+      "file": "unit/test_ent1901_codex_home_in_a_shell.py",
+      "feature": "A person's shell in a Codex agent uses the folder its turns use",
+      "added": "2026-12-29",
+      "categories": [
+        "backend",
+        "unit",
+        "runtime"
+      ],
+      "description": "abilityai/trinity-enterprise#1901: a terminal session (the real door, bash and codex mode) and an SSH session (the real sshd start command, run with stand-ins for sshd and pgrep) get the CODEX_HOME that codex_runtime._codex_home() gives the agent's turns, for five container environments; an agent on another runtime gets none; a running sshd is left alone; startup.sh makes the folder under the same condition. No container and no real SSH session."
+    },
+    {
+      "file": "unit/test_ent1901_logins_out_of_every_commit.py",
+      "feature": "The agent server commits no Codex login file",
+      "added": "2026-12-29",
+      "categories": [
+        "agent-server",
+        "unit",
+        "git",
+        "security"
+      ],
+      "description": "abilityai/trinity-enterprise#1901: on real repositories with a bare remote, the auto-sync cycle, a Push (each strategy, and named paths) and the state-preserving reset push neither login file, new or committed earlier, under three sets of ignore rules; what people write under .codex/ still syncs. Once out of the index, a sync, each pull strategy, the pull cycle and a reset leave the agent's copy in its place, also when the repository gains another login file at that path. A git ls-files or git rm that fails, is killed or times out stops the commit; the next cycles commit nothing. The three functions that stage are pinned by an AST guard, and the list equals the backend's."
+    },
+    {
+      "file": "unit/test_ent1901_logins_out_of_the_first_commit.py",
+      "feature": "The commit that sets up Git sync holds no Codex login file",
+      "added": "2026-12-29",
+      "categories": [
+        "backend",
+        "unit",
+        "git",
+        "security"
+      ],
+      "description": "abilityai/trinity-enterprise#1901: the real initialize_git_in_container, run in a real shell against a local bare remote (empty, with history, already holding a login file): neither login file is on main or the working branch whatever the ignore rules say, the files on the agent are unchanged, a failed removal ends the set-up with nothing pushed, and the removal runs no repository hook."
+    },
+    {
       "file": "unit/test_ent1901_codex_login_files.py",
       "feature": "Codex's login files stay out of the agent's repository",
       "added": "2026-12-28",
@@ -4851,7 +4886,7 @@
         "git",
         "security"
       ],
-      "description": "abilityai/trinity-enterprise#1901: the shipped .gitignore merge and untrack scripts on a real repository, the start through the real function, for each of `.codex/auth.json` and `.codex/.credentials.json` and for both. Neither is staged, whatever rules the repository's own `.gitignore` adds, while the authored files beside them are; a committed copy, also one staged and then changed, leaves the index at a Push and at a start on every image, the file on disk unchanged and no repository hook run; a removal is reported only when the files left the index, and a failed one is logged; the owner's notice says once that a copy is still in the history and what to replace for each file, names them however many files a Push takes out, and is filed also when the documents untrack fails. The three policy copies give both files to the owner tier only, and leave the files beside them readable."
+      "description": "abilityai/trinity-enterprise#1901: the shipped .gitignore merge and untrack scripts on a real repository, the start through the real function, for each of `.codex/auth.json` and `.codex/.credentials.json` and for both. Neither is staged, whatever rules the repository's top-level `.gitignore` adds, while the authored files beside them are; a committed copy, also one staged and then changed or one with Git's skip-worktree flag, leaves the index at a Push and at a start on every image, the file on disk unchanged and no repository hook run; another ignored file with that flag leaves at a Push only on an image with the untracked-file guard; a removal is reported only when the files left the index, a Push that failed in part reports what left, and a failure is logged; the owner's notice says once that a copy is still in the history and what to replace for each file, names them however many files a Push takes out, and is filed also when the documents untrack fails. The three policy copies give both files to the owner tier only, and leave the files beside them readable."
     },
     {
       "file": "unit/test_2080_harness_contract.py",
@@ -11415,7 +11450,7 @@
         "schedules",
         "email"
       ],
-      "description": "The Schedules tab, mounted: a schedule that is not emailed offers 'Email each result to me' exactly when the server says can_email_results, naming the viewer's own address before it is pressed; it posts { enabled: true } to the email-me route and the row says it is on only after the list is read again (never by a local flip, even while that read is held); a refusal shows its own sentence and changes nothing; the control is busy while sending and a second press posts nothing; the server's own sentence shows after a switch; a failed re-read keeps the last read; a switch still sending when the agent changes leaves nothing on the next agent; after Stop emailing the start control is back and the switch's sentence is gone; a schedule emailed to someone else keeps Stop only."
+      "description": "The Schedules tab, mounted: a schedule that is not emailed offers 'Email each result to me' exactly when the server says can_email_results, naming the viewer's own address before it is pressed; it posts { enabled: true } to the email-me route and the row says it is on only after the list is read again (never by a local flip, even while that read is held); a refusal shows its own sentence and changes nothing; the control is busy while sending and a second press posts nothing; the server's own sentence shows after a switch; a failed re-read keeps the last read; a switch still sending when the agent changes leaves nothing on the next agent; after Stop emailing the start control is back and the switch's sentence is gone; that sentence also goes after 30 seconds with no list read, or on a read that shows a result was not emailed, on that row only (#5431); a schedule emailed to someone else keeps Stop only."
     },
     {
       "file": "unit/test_4969_undeliverable_result_email.py",

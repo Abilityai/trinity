@@ -397,7 +397,8 @@ exec_instance = docker_client.api.exec_create(
     stderr=True,
     user="developer",
     workdir="/home/developer",
-    environment={"TERM": "xterm-256color", "COLORTERM": "truecolor"}
+    environment={"TERM": "xterm-256color", "COLORTERM": "truecolor",
+                 **codex_home_env(container)}  # CODEX_HOME on a Codex agent (trinity-enterprise#1901)
 )
 exec_id = exec_instance["Id"]
 
