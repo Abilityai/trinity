@@ -179,12 +179,15 @@ def delete_history(db, monkeypatch):
     cleanup = importlib.import_module("services.cleanup_service")
     guard = importlib.import_module("services.retention_guard")
     router = importlib.import_module("routers.monitoring")
-    for module in (cleanup, guard, router):
+    audit = importlib.import_module("services.platform_audit_service")
+    for module in (cleanup, guard, router, audit):
         monkeypatch.setattr(module, "db", db)
     monkeypatch.setattr(guard, "FLOOR_HEALTH_CHECKS", 5)
     app = FastAPI()
     app.include_router(router.router)
-    app.dependency_overrides[router.require_admin] = lambda: SimpleNamespace(role="admin")
+    app.dependency_overrides[router.require_admin] = lambda: SimpleNamespace(
+        id=7, username="ops", email="ops@example.com", role="admin"
+    )
     client = TestClient(app)
     return lambda days: client.delete("/api/monitoring/history", params={"days": days})
 
@@ -245,6 +248,29 @@ def test_a_fresh_install_has_nothing_to_prune_or_refuse(db, sweep, delete_histor
     assert sweep() == 0
     response = delete_history(7)
     assert response.status_code == 200 and response.json()["deleted_records"] == 0
+
+
+def _audit_rows(db):
+    return [
+        row for row in db.get_audit_entries()
+        if row["event_action"] == "health_history_delete"
+    ]
+
+
+def test_a_manual_delete_leaves_an_audit_row(db, delete_history):
+    _seed("old", days_old=20, count=4)
+    assert delete_history(14).status_code == 200
+    [row] = _audit_rows(db)
+    assert (row["event_type"], row["actor_type"]) == ("configuration", "user")
+    assert (row["actor_id"], row["actor_email"]) == ("7", "ops@example.com")
+    assert row["endpoint"] == "/api/monitoring/history"
+    assert row["details"] == {"days": 14, "deleted_records": 4}
+
+
+def test_a_refused_manual_delete_leaves_no_audit_row(db, delete_history):
+    _seed("old", days_old=20, count=6)
+    assert delete_history(14).status_code == 409
+    assert _audit_rows(db) == []
 
 
 # ---------------------------------------------------------------------------
