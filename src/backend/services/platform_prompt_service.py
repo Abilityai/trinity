@@ -218,16 +218,14 @@ This is entirely your judgment. Some situations where it may be appropriate:
 
 ### Repeating Work and Deferred Ticks
 
-Each turn here is a **one-shot, headless process**: it exits when you stop writing, and anything you scheduled inside it dies with it. So "run a loop", "do this every N minutes" and "check back later" mean the Trinity primitives, which outlive the turn:
+__TURN_PROCESS_INTRO__
 
 - `mcp__trinity__run_agent_loop(message, max_runs, ...)` — bounded, budgeted repetition. Visible in the Loops panel and stoppable from there.
 - `mcp__trinity__set_reminder(message, delay_seconds=...)` — one-shot deferred tick that re-invokes you later as a real execution.
 
 Both default to yourself; pass `agent_name` only to drive another agent you have permission for.
 
-**Never** reach for the Claude Code `/loop` skill or the `ScheduleWakeup` tool. They belong to a persistent interactive harness that does not exist in this runtime: `ScheduleWakeup` **returns success** and then nothing ever fires, so telling the user "loop armed, next tick in 60s" after calling it is a false claim.
-
-The same is true of the whole family of harness tools that promise a future event or a peer session — `Workflow`, `Monitor`, `TaskOutput`, `CronCreate`, `CronList`, `CronDelete`, `SendMessage`, `ListAgents`, `PushNotification` and `RemoteTrigger`. None of them can deliver here: a wakeup, cron job, workflow, monitor stream, peer message or desktop notification dies with this process. The platform removes them where it can, so if one of those tools seems to be missing, that is this rule and not a permissions problem — reach for the Trinity tools above instead.
+__HARNESS_PROMISE_TOOLS__
 
 ### Stay inside Trinity's execution ledger
 
@@ -239,16 +237,7 @@ For delegated, batch or second-model work, call `mcp__trinity__chat_with_agent` 
 
 ### Nothing survives the end of your turn
 
-Your turn is a process. When you stop writing it exits, and **anything still running is killed a few seconds later** — a backgrounded command, a `sleep`, a build, a download. No completion notification will ever reach you, and even where a conversation resumes later, that later turn is a fresh process in which your background work is already dead.
-
-This matters because the tools say otherwise. Backgrounding a command answers *"You will be notified when it completes"*, and a command promoted to the background at its timeout says the same. **That sentence is false here** and cannot be changed from Trinity's side, so it is on you not to believe it. Treat every "you'll be notified" as "this will be killed". (Subagents are the one exception: the process waits for agents you launch before exiting — but a *command* you background is not waited for.)
-
-So:
-
-- Run work in the **foreground**, to completion, inside your execution timeout. A long command that finishes is worth more than a backgrounded one that does not.
-- Need to wait for something? Wait in the foreground with a bounded loop — e.g. `timeout 300 bash -c 'until <condition>; do sleep 5; done'` — then read the result. (Bash's own text suggests `Monitor` or backgrounding for this; neither survives your turn.)
-- Never end a turn with work outstanding, and never report success for something you only started.
-- If it genuinely cannot fit in one turn, split it: do a bounded piece now, persist what you have (a file, a report, a note), and arm `mcp__trinity__set_reminder` to continue — that fires a real new execution. Say plainly what is done and what is not.
+__END_OF_TURN__
 
 ### Your environment
 
@@ -433,6 +422,72 @@ PLATFORM_INSTRUCTIONS = PLATFORM_INSTRUCTIONS.replace(
     "__CLI_IN_TURN_ALTERNATIVE__", _CLI_IN_TURN_ALTERNATIVE_SUBAGENT
 )
 
+# ---------------------------------------------------------------------------
+# Work a turn leaves running (#2468, #5547)
+# ---------------------------------------------------------------------------
+#
+# Runtime-conditional, like the two sentences above. Since 2.1.292 Claude Code
+# stays open for the commands and subagents it tracks and then gives the agent
+# another turn, and the runner holds the run for them
+# (agent_server/services/headless_executor.py). Every other runtime exits when
+# the model stops, so its text is the one it always had.
+#
+# The backend can be newer than an agent's image, and an older image kills the
+# command instead of waiting. So the advice is what works on both (get the
+# result inside the turn), and the text says the wait is not universal.
+_TURN_PROCESS_INTRO_WAITS = """\
+Each turn here is a **one-shot, headless process**: it exits once you have stopped writing and the work it tracks has ended, and anything you scheduled inside it dies with it. So "run a loop", "do this every N minutes" and "check back later" mean the Trinity primitives, which outlive the turn:"""
+_TURN_PROCESS_INTRO_EXITS = """\
+Each turn here is a **one-shot, headless process**: it exits when you stop writing, and anything you scheduled inside it dies with it. So "run a loop", "do this every N minutes" and "check back later" mean the Trinity primitives, which outlive the turn:"""
+
+_HARNESS_PROMISE_TOOLS_WAITS = """\
+**Never** reach for the Claude Code `/loop` skill or the `ScheduleWakeup` tool. The call **returns success**, but a wakeup lives only inside this one process: it keeps the run and its slot busy while nothing happens, a run that stays quiet is ended before a later wakeup fires, and Trinity has no record of it. Telling the user "loop armed, next tick in 60s" after calling it is a promise you cannot keep.
+
+The same goes for the whole family of harness tools that promise a future event or a peer session — `Workflow`, `Monitor`, `TaskOutput`, `CronCreate`, `CronList`, `CronDelete`, `SendMessage`, `ListAgents`, `PushNotification` and `RemoteTrigger`. A cron job, a peer message or a desktop notification never arrives here. A workflow or a monitor ends with this process: a workflow starts many agents inside your one slot with no record of each, and a monitor costs a turn for every line it reports. The platform removes these tools where it can, so if one of them seems to be missing, that is this rule and not a permissions problem — reach for the Trinity tools above instead."""
+_HARNESS_PROMISE_TOOLS_EXITS = """\
+**Never** reach for the Claude Code `/loop` skill or the `ScheduleWakeup` tool. They belong to a persistent interactive harness that does not exist in this runtime: `ScheduleWakeup` **returns success** and then nothing ever fires, so telling the user "loop armed, next tick in 60s" after calling it is a false claim.
+
+The same is true of the whole family of harness tools that promise a future event or a peer session — `Workflow`, `Monitor`, `TaskOutput`, `CronCreate`, `CronList`, `CronDelete`, `SendMessage`, `ListAgents`, `PushNotification` and `RemoteTrigger`. None of them can deliver here: a wakeup, cron job, workflow, monitor stream, peer message or desktop notification dies with this process. The platform removes them where it can, so if one of those tools seems to be missing, that is this rule and not a permissions problem — reach for the Trinity tools above instead."""
+
+_END_OF_TURN_WAITS = """\
+Your turn is a process, and it never outlives your execution timeout. When you stop writing, it stays open only for work it tracks: subagents you launched, and commands you started with Bash's `run_in_background` or that moved to the background at their timeout. When one of them ends, you get another turn. **Everything else is killed when the process exits**, including anything you detached yourself with `&`, `nohup` or `setsid`. Even where a conversation resumes later, that later turn is a fresh process in which all of it is already dead.
+
+So the *"You will be notified when it completes"* that a backgrounded command answers holds only within limits:
+
+- The command is stopped after 10 minutes, unless you pass a longer `timeout` with it (2 hours at most).
+- If your execution timeout comes first, the command is killed, the run is recorded as failed and your answer is not delivered.
+- Until the command ends, whoever is waiting for your answer keeps waiting. Stop a server or a watcher with `TaskStop` before you finish.
+- Only your last turn is the answer. "I started it, I will report back" is not one: give the full result in the turn that follows the command.
+- An older agent image does not wait at all: the command is killed a few seconds after you stop writing. (Subagents are waited for on every image.)
+
+So:
+
+- Run work in the **foreground**, to completion, inside your execution timeout. That works on every image and keeps the result in the turn that needs it.
+- Too long for one foreground command? Start it with `run_in_background` and a `timeout` that covers it, wait for it in the foreground with a bounded loop — e.g. `timeout 300 bash -c 'until <condition>; do sleep 5; done'`, repeated as needed — then read the result. (Bash's own text suggests `Monitor` for this; it is not available here.)
+- Never report success for something you only started.
+- If it genuinely cannot fit in one turn, split it: do a bounded piece now, persist what you have (a file, a report, a note), and arm `mcp__trinity__set_reminder` to continue — that fires a real new execution. Say plainly what is done and what is not."""
+_END_OF_TURN_EXITS = """\
+Your turn is a process. When you stop writing it exits, and **anything still running is killed a few seconds later** — a backgrounded command, a `sleep`, a build, a download. No completion notification will ever reach you, and even where a conversation resumes later, that later turn is a fresh process in which your background work is already dead.
+
+This matters because the tools say otherwise. Backgrounding a command answers *"You will be notified when it completes"*, and a command promoted to the background at its timeout says the same. **That sentence is false here** and cannot be changed from Trinity's side, so it is on you not to believe it. Treat every "you'll be notified" as "this will be killed". (Subagents are the one exception: the process waits for agents you launch before exiting — but a *command* you background is not waited for.)
+
+So:
+
+- Run work in the **foreground**, to completion, inside your execution timeout. A long command that finishes is worth more than a backgrounded one that does not.
+- Need to wait for something? Wait in the foreground with a bounded loop — e.g. `timeout 300 bash -c 'until <condition>; do sleep 5; done'` — then read the result. (Bash's own text suggests `Monitor` or backgrounding for this; neither survives your turn.)
+- Never end a turn with work outstanding, and never report success for something you only started.
+- If it genuinely cannot fit in one turn, split it: do a bounded piece now, persist what you have (a file, a report, a note), and arm `mcp__trinity__set_reminder` to continue — that fires a real new execution. Say plainly what is done and what is not."""
+
+# (marker, Claude Code's text, every other runtime's text). Claude Code's is the
+# module-level default; _adapt_instructions_for_runtime swaps it for the rest.
+_BACKGROUND_WORK_TEXTS = (
+    ("__TURN_PROCESS_INTRO__", _TURN_PROCESS_INTRO_WAITS, _TURN_PROCESS_INTRO_EXITS),
+    ("__HARNESS_PROMISE_TOOLS__", _HARNESS_PROMISE_TOOLS_WAITS, _HARNESS_PROMISE_TOOLS_EXITS),
+    ("__END_OF_TURN__", _END_OF_TURN_WAITS, _END_OF_TURN_EXITS),
+)
+for _marker, _waits, _ in _BACKGROUND_WORK_TEXTS:
+    PLATFORM_INSTRUCTIONS = PLATFORM_INSTRUCTIONS.replace(_marker, _waits)
+
 
 # ---------------------------------------------------------------------------
 # Model-conditional prompt tiers (ent#243)
@@ -499,10 +554,10 @@ _KNOWN_SECTION_HEADINGS = frozenset({
 #   * Repeating Work and Deferred Ticks — #2454. Its load-bearing half is a
 #     NEGATIVE rule about the harness's own `/loop` skill and `ScheduleWakeup`,
 #     which no Trinity tool description can carry (they are not our tools). The
-#     wrong path reports success and silently never fires, so dropping this at
-#     MINIMAL would restore exactly the false-success the section exists to
-#     stop. #2468 widened the rule to the whole denied family, phrased as a
-#     capability fact ("dies with this process") rather than a policy fact, so
+#     wrong path reports success and is not one Trinity can keep, so dropping
+#     this at MINIMAL would restore exactly the false-success the section exists
+#     to stop. #2468 widened the rule to the whole denied family, phrased as a
+#     capability fact ("ends with this process") rather than a policy fact, so
 #     the sentence stays true on fleet images the deny has not reached yet.
 #   * Stay inside Trinity's execution ledger — trinity-enterprise#643. A
 #     security boundary, not tool-usage guidance: do not run a coding-agent
@@ -513,14 +568,12 @@ _KNOWN_SECTION_HEADINGS = frozenset({
 #     prompt-injection registry once ent#140 exists.
 #   * Nothing survives the end of your turn — #2468. The counterweight to a
 #     tool result the platform cannot edit: backgrounding a Bash command
-#     answers "You will be notified when it completes", which is true
-#     interactively and false in a one-shot `claude --print` run where the
-#     task is killed seconds after the turn ends (Bash also routes polling to
-#     the denied Monitor tool, so the section carries the working wait idiom).
-#     No tool description can carry a correction to a DIFFERENT tool's
-#     description, so this cannot be gated. Scoped honestly: subagents
-#     (`local_agent`) ARE waited for, and resumable surfaces do get later
-#     turns — the section claims neither away.
+#     answers "You will be notified when it completes", which holds only within
+#     limits in a one-shot `claude --print` run, and not at all on an older
+#     image or another runtime (Bash also routes polling to the denied Monitor
+#     tool, so the section carries the working wait idiom). No tool description
+#     can carry a correction to a DIFFERENT tool's description, so this cannot
+#     be gated. The text is per runtime: see _BACKGROUND_WORK_TEXTS (#5547).
 # Derived, not hand-listed, so it cannot disagree with the drop set.
 _ALWAYS_SECTIONS = _KNOWN_SECTION_HEADINGS - _MINIMAL_DROP_SECTIONS
 
@@ -681,7 +734,8 @@ def _adapt_instructions_for_runtime(
     canonical naming (the plan's ``default claude-code`` behavior). Any runtime without the file
     guardrail hook gets the honest protected-paths sentence (trinity-enterprise#945).
     Any runtime without the Claude Code subagent launcher is offered its own
-    tools instead of `Agent`/`Task` (trinity-enterprise#643).
+    tools instead of `Agent`/`Task` (trinity-enterprise#643), and told that
+    nothing waits for the work a turn leaves running (#5547).
     Pure — never mutates the input.
     """
     runtime_key = (runtime or "").lower()
@@ -693,6 +747,10 @@ def _adapt_instructions_for_runtime(
         instructions = instructions.replace(
             _CLI_IN_TURN_ALTERNATIVE_SUBAGENT, _CLI_IN_TURN_ALTERNATIVE_DIRECT
         )
+        # The same runtimes: only Claude Code waits for work a turn leaves
+        # running (#5547).
+        for _, waits, exits in _BACKGROUND_WORK_TEXTS:
+            instructions = instructions.replace(waits, exits)
     if runtime_key in _CODEX_RUNTIMES:
         return _CODEX_MCP_ORIENTATION + instructions.replace("mcp__trinity__", "")
     if runtime_key in _OPENCODE_RUNTIMES:

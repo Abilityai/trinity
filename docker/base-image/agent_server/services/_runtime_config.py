@@ -142,31 +142,40 @@ def _load_guardrails() -> dict:
 # (since 2.1.292), and gives the model another turn. Measured on 2.1.355: a
 # 25-second background command finished and was answered, a wakeup fired 87
 # seconds later in the same process, a Monitor delivered its events; a
-# CronCreate job was lost, the process exited at once. In a task Trinity then
-# sets the limit: a run silent for `_IDLE_FINALIZE_DEFAULT_S` after its result
-# is ended and recorded as finished, even while a command, a Monitor or a
-# wakeup is pending (run for all three with the limit set to 10 seconds;
-# subagents and workflows hold it open). So those promises hold for short waits
-# only. The list itself is
-# unchanged; whether these tools should be offered now is a separate decision.
+# CronCreate job was lost, the process exited at once.
+#
+# A task holds its run open for everything the CLI lists as running (#5547):
+# subagents, workflows, background commands and Monitors, which the CLI lists as
+# commands. The task's own timeout is the limit. A pending wakeup is not in that
+# list, so a run silent for `_IDLE_FINALIZE_DEFAULT_S` after its result is ended
+# with the wakeup still to come. So three denied tools do work now, and the
+# question for them is no longer "is the promise false" but "should a Trinity
+# turn use this". They stay denied, each for the reason below. An older CLI, which
+# can still be built with this list, also still loses a wakeup and a Monitor.
 #
 #   ScheduleWakeup  "when harness-tracked work finishes, you are re-invoked
 #                 automatically". A wakeup may be an hour out; one further off
 #                 than the idle limit never fires, and a nearer one keeps the
 #                 execution open while nothing runs. `run_agent_loop` and
-#                 `set_reminder` do the same with a ledger row per run.
+#                 `set_reminder` do the same with a ledger row per run, and
+#                 free the slot in between.
 #   Workflow      "Workflows run in the background — this tool returns
 #                 immediately with a task ID, and a <task-notification>
 #                 arrives when the workflow completes."  True here on 2.1.355:
 #                 the run waited for the workflow and was given a turn with its
-#                 result, and Trinity holds the run open for it. Denied as
-#                 before until that is decided.
+#                 result. Denied for its scale: "Workflows can spawn dozens of
+#                 agents" (the vendor allows 16 at a time and 1,000 per run),
+#                 nobody is asked first under `--print`, and to Trinity all of
+#                 it is one execution in one slot. `fan_out` gives every worker
+#                 its own execution and its own slot.
 #   Monitor       "you keep working and notifications arrive in the chat."
 #                 "Every monitor expires after `timeout_ms`" — at most 10
-#                 minutes, longer than the idle limit, so a quiet one is cut
-#                 off before it reports. (2.1.235's persistent mode is gone.)
-#                 Tension, stated rather than hidden: Bash's own un-editable
-#                 text routes polling HERE ("use Monitor with an until-loop"),
+#                 minutes, and true here on 2.1.355. (2.1.235's persistent mode
+#                 is gone.) Denied because every line it reports is another
+#                 model turn, and because waiting for one event, which is what
+#                 a one-shot run needs, is a command that exits on the
+#                 condition. Tension, stated rather than hidden: Bash's own
+#                 un-editable text routes polling HERE ("use Monitor with an until-loop"),
 #                 so this deny leaves a dangling reference — the prompt
 #                 counterweight names the working idiom instead (a plain
 #                 foreground until-loop under `timeout`).
@@ -191,7 +200,7 @@ def _load_guardrails() -> dict:
 #                 teammates"), but 2.1.235 added a genuinely WORKING in-turn
 #                 facet — continuing a spawned subagent (`local_agent` tasks
 #                 are waited by `claude --print`; see
-#                 _NON_WAITED_BG_TASK_TYPES in headless_executor.py). The
+#                 _count_waited_bg_tasks in headless_executor.py). The
 #                 grounds now: ListAgents advertises, verbatim,
 #                 "other local Claude sessions on this machine" — in a
 #                 Trinity container those are OTHER CONCURRENT EXECUTIONS of
@@ -255,9 +264,10 @@ PLATFORM_DENIED_TOOLS = (
 #   Bash — cannot be denied. Two of its sentences are why the prompt
 #       counterweight exists: "you will be notified when it completes" (on
 #       newer models "it keeps running across turns and re-invokes you when it
-#       exits"), true on 2.1.355 only within the idle limit above; and "To poll
-#       until a condition is met, use Monitor with an until-loop" (routes to a
-#       tool this list removes; the counterweight carries the working idiom).
+#       exits"), true on 2.1.355 within the command's own limit and the
+#       task's timeout, which the prompt states; and "To poll until a
+#       condition is met, use Monitor with an until-loop" (routes to a tool
+#       this list removes; the counterweight carries the working idiom).
 #   NotebookEdit — single-cell .ipynb editor; pure in-turn, no promise.
 #   ListMcpResourcesTool, ReadMcpResourceTool, ReadMcpResourceDirTool — offered
 #       when an MCP server of the agent exposes resources (on 2.1.235 too,

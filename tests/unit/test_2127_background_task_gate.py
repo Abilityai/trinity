@@ -164,6 +164,14 @@ class TestCountWaitedBgTasks:
         """#5547: the CLI waits for a background command since 2.1.292."""
         assert he._count_waited_bg_tasks(json.loads(_bg("local_bash"))) == 1
 
+    def test_the_prompt_tells_claude_what_the_runner_does(self):
+        """#5547: the runner and the platform prompt described two behaviours."""
+        from services import platform_prompt_service
+
+        prompt = platform_prompt_service.get_platform_system_prompt("claude-code")
+        waits = he._count_waited_bg_tasks(json.loads(_bg("local_bash"))) == 1
+        assert waits == ("commands you started with Bash's `run_in_background`" in prompt)
+
     def test_mixed_counts_all(self):
         msg = json.loads(_bg("local_bash", "local_agent", "local_bash"))
         assert he._count_waited_bg_tasks(msg) == 3

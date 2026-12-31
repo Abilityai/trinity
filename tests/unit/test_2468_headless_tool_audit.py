@@ -3,11 +3,13 @@
 `ScheduleWakeup` (#2454) was one member of a family. Every tool the CLI offers
 on Trinity's headless path was read out of live runs by its OWN description and
 judged on one question: does it promise a future event, a peer session, or work
-that outlives the turn? A Trinity execution is one `claude --print` process
-that exits when the model stops writing, so each of those promises is false
-here — and a tool result asserting a false fact is worse than a missing tool,
-because the model plans around it and then reports success (#2467 is the
-measured incident shape).
+that outlives the turn? A Trinity execution is one `claude --print` process.
+When the audit began it exited as soon as the model stopped writing, so each of
+those promises was false here — and a tool result asserting a false fact is
+worse than a missing tool, because the model plans around it and then reports
+success (#2467 is the measured incident shape). Claude Code has since learned to
+wait for some of that work; the reasons beside the list say which tools now
+work, and why they stay denied (#5547).
 
 Audit lineage: first run on claude 2.1.220 (closed reference PR #2472),
 re-measured in full on 2.1.235, which changed one membership (`ListAgents`
@@ -33,9 +35,9 @@ What is pinned here is the DISCIPLINE plus the measured snapshot:
   * the counterweight section exists and says what it must, since the one
     promise Trinity cannot delete is `Bash`'s own "You will be notified when
     it completes" — no tool description can correct a DIFFERENT tool's
-    description. It stays truthful where the blunt claim would be false:
-    subagents (`local_agent`) ARE waited for, and resumable surfaces do get
-    later turns.
+    description. On Claude Code that promise now holds within limits, and the
+    section states them; every other runtime keeps the text that says it does
+    not hold (#5547).
 """
 from __future__ import annotations
 
@@ -328,15 +330,58 @@ def test_it_says_the_work_is_killed_not_merely_unwatched():
 
 
 def test_it_stays_truthful_about_subagents_and_waiting():
-    """Two claims the blunt version would get WRONG, both measured: subagent
-    (`local_agent`) tasks ARE waited for by `claude --print` (see
-    _NON_WAITED_BG_TASK_TYPES in headless_executor.py), so the kill-claim must
-    stay scoped to commands; and Bash both blocks long leading sleeps AND
+    """Subagents are waited for, and Bash both blocks long leading sleeps AND
     routes polling to the denied Monitor tool, so the section must name a wait
     idiom that actually works here."""
     section = _section_text()
-    assert "Subagents" in section, "the truthful subagents-are-waited clause is gone"
+    assert "subagents" in section.lower(), "the truthful subagents-are-waited clause is gone"
     assert "until" in section and "timeout" in section, (
         "the sanctioned foreground wait idiom is gone — with long sleeps "
         "blocked and Monitor denied, the prompt must say what DOES work"
     )
+
+
+# ---------------------------------------------------------------------------
+# Claude Code waits for a background command, the other runtimes do not (#5547)
+# ---------------------------------------------------------------------------
+
+# Sentences that are true only where the process exits as the model stops.
+_EXITS_AT_ONCE = (
+    "it exits when you stop writing",
+    "No completion notification will ever reach you",
+    "That sentence is false here",
+    "a *command* you background is not waited for",
+    "None of them can deliver here",
+    "and then nothing ever fires",
+)
+
+
+@pytest.mark.parametrize("runtime", ["claude-code", "claude", "Claude-Code", ""])
+def test_claude_is_not_told_that_a_background_command_always_dies(runtime):
+    prompt = platform_prompt_service.get_platform_system_prompt(runtime)
+    assert [text for text in _EXITS_AT_ONCE if text in prompt] == []
+
+
+@pytest.mark.parametrize("runtime", ["codex", "gemini", "opencode", "a-new-runtime"])
+def test_other_runtimes_keep_the_text_that_is_true_for_them(runtime):
+    prompt = platform_prompt_service.get_platform_system_prompt(runtime)
+    assert [text for text in _EXITS_AT_ONCE if text not in prompt] == []
+    assert "run_in_background" not in prompt and "TaskStop" not in prompt
+
+
+@pytest.mark.parametrize("fact", [
+    "you get another turn",               # what the CLI does when the command ends
+    "stopped after 10 minutes",           # the CLI's limit on it ...
+    "2 hours at most",                    # ... and how far `timeout` moves it
+    "your execution timeout comes first",  # what Trinity does
+    "`TaskStop`",                         # a server that never ends
+    "`nohup`",                            # what is not waited for
+    "older agent image",                  # the backend can be newer than the image
+])
+def test_the_limits_of_the_wait_are_stated(fact):
+    assert fact in _section_text()
+
+
+def test_no_marker_is_left_in_the_prompt():
+    for marker, *_ in platform_prompt_service._BACKGROUND_WORK_TEXTS:
+        assert marker not in PLATFORM_INSTRUCTIONS
