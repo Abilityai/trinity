@@ -373,6 +373,19 @@ async def internal_agent_run_state(agent_name: str):
     return {"agent_name": agent_name, "state": verdict.state, "detail": verdict.detail}
 
 
+@router.post("/agents/{agent_name}/restart")
+async def internal_agent_restart(agent_name: str, request: Request):
+    """Stop, then cold-start one agent (abilityai/trinity#5450).
+
+    For an operator with host access and no admin login, for example to move an
+    agent onto a new base image after an upgrade. Thin passthrough; the refusals
+    and the audit entry live in `services/fleet_ops_service.py`.
+    """
+    from services.fleet_ops_service import restart_agent_for_operator
+
+    return await restart_agent_for_operator(agent_name, request)
+
+
 # =============================================================================
 # Task Execution Endpoint (for dedicated scheduler)
 # =============================================================================
