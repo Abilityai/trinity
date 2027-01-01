@@ -119,6 +119,7 @@ COPIES = {
     "src/backend/services/task_execution_service.py::TaskExecutionService.execute_task",
     "src/backend/services/terms_service.py::PortalPerson.<body>",
     "src/backend/services/turn_tier_service.py::<body>",
+    "src/backend/services/turn_tier_service.py::_agents_key_names_nobody",
     "src/scheduler/database.py::SchedulerDatabase._row_to_execution",
     "src/scheduler/database.py::SchedulerDatabase._row_to_reminder",
     "src/scheduler/database.py::SchedulerDatabase.create_execution",

@@ -56,6 +56,7 @@ from services import (
     paid_turn_service,
     rate_limiter,
     settings_service,
+    turn_tier_service,
 )
 from services.a2a_card_service import generate_a2a_card, with_payment_extension
 from services.agent_model_service import resolve_default_model
@@ -452,7 +453,9 @@ def _bearer_started_by(row: Any, current_user: Optional[User]) -> bool:
     * `triggered_by == "a2a"` — the same person's UI chat, `/task` or MCP
       `chat_with_agent` rows on this agent are not A2A tasks, and `tasks/cancel`
       must never reach them;
-    * `source_user_id` — set, and the caller's (AAuth and paid rows carry none);
+    * `source_user_id` — set, and the caller's (AAuth and paid rows carry none).
+      Not asked of an agent's key: a task it sends records the person of the turn
+      it is acting in, or nobody (`turn_tier_service.turn_origin_user_id`);
     * `source_mcp_key_id` — the caller's key, or None on both sides for a
       signed-in person. The key, not the user, is the identity: every agent key
       of one owner resolves to that owner's user id and role, so the user id
@@ -465,11 +468,14 @@ def _bearer_started_by(row: Any, current_user: Optional[User]) -> bool:
     A2A task handle's."""
     if current_user is None or _exec_field(row, "triggered_by") != "a2a":
         return False
+    key_id = getattr(current_user, "mcp_key_id", None)
+    if key_id and getattr(current_user, "agent_name", None):
+        return bool(_exec_field(row, "source_mcp_key_id") == key_id)
     started_by = _exec_field(row, "source_user_id")
     return (
         started_by is not None
         and started_by == getattr(current_user, "id", None)
-        and _exec_field(row, "source_mcp_key_id") == getattr(current_user, "mcp_key_id", None)
+        and _exec_field(row, "source_mcp_key_id") == key_id
     )
 
 
@@ -632,8 +638,9 @@ def _mint_a2a_execution(agent_name: str, text: str, current_user: Optional[User]
         message=text,
         triggered_by="a2a",
         fields=TaskExecutionFields(
-            source_user_id=getattr(current_user, "id", None),
-            source_user_email=getattr(current_user, "email", None),
+            source_user_id=turn_tier_service.turn_origin_user_id(db, current_user),
+            source_user_email=turn_tier_service.turn_origin_email(
+                db, current_user, getattr(current_user, "email", None)),
             source_mcp_key_id=getattr(current_user, "mcp_key_id", None),
             source_mcp_key_name=getattr(current_user, "mcp_key_name", None),
             model_used=model,
@@ -834,8 +841,9 @@ async def _run_a2a_task(agent_name: str, text: str, current_user: Optional[User]
         agent_name=agent_name,
         message=text,
         triggered_by="a2a",
-        source_user_id=getattr(current_user, "id", None),
-        source_user_email=getattr(current_user, "email", None),
+        source_user_id=turn_tier_service.turn_origin_user_id(db, current_user),
+        source_user_email=turn_tier_service.turn_origin_email(
+            db, current_user, getattr(current_user, "email", None)),
         source_mcp_key_id=getattr(current_user, "mcp_key_id", None),
         execution_id=execution_id,
     )

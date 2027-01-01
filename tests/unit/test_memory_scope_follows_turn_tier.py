@@ -896,11 +896,14 @@ class TestATurnsRecallRunsOffTheEventLoop:
 # --------------------------------------------------------------------------- #
 
 class TestKeyDispatchBesideARestrictedTurn:
-    """The agent's key resolves to the owner, and a request that names no turn
-    starts a row that carries the owner (`turn_origin_user_id`). While a turn
-    that holds the shell but may not set up standing work is running on the
-    agent (a visitor's with `visitor_shell` on, a seated person's), such a row
-    uses no shared memory; the owner's own key work keeps it otherwise
+    """The agent's key resolves to the owner. A request that names no running
+    turn starts a row that carries nobody while a turn that is not the owner's
+    own runs on the agent (`turn_origin_user_id`,
+    abilityai/trinity-enterprise#1803), and that row uses no shared memory. A
+    row that carries the owner (`_key_started`: its request named a turn of the
+    owner's) uses none either beside a turn that holds the shell but may not set
+    up standing work (a visitor's with `visitor_shell` on, a seated person's);
+    the owner's own key work keeps it otherwise
     (`TestTheOwnersKeyWorkBesideOtherTurns`)."""
 
     def _key_row(self, w):
@@ -917,7 +920,7 @@ class TestKeyDispatchBesideARestrictedTurn:
         seed(world, OWNER_FACT)
         turn(world, "mcp", finished=False)                  # a visitor's turn (a keyless MCP connection), running
         ex, carried = self._key_row(world)
-        assert carried == world.owner_id
+        assert carried is None
         row = db.get_execution(ex)
         assert ms.turn_scope(row) is None
         assert run(ms.task_memory_block(world.name, ex, QUERY)) is None
@@ -932,11 +935,15 @@ class TestKeyDispatchBesideARestrictedTurn:
     def test_beside_a_running_row_that_names_nobody_outside_a_visitors_door(self, world, memory_on, monkeypatch):
         """Such a row is a shared person with nobody behind it, which holds no
         shell whatever `visitor_shell` says, so the owner's key work keeps
-        the agent scope beside it."""
+        the agent scope beside it. A start that names no running turn is not
+        the owner's."""
         monkeypatch.setattr(tts, "visitor_shell_allowed", lambda _db, _name: True)
         turn(world, "agent", agent="caller-agent", finished=False)
-        ex, _ = self._key_row(world)
-        row = db.get_execution(ex)
+        unnamed, carried = self._key_row(world)
+        assert carried is None
+        assert ms.turn_scope(db.get_execution(unnamed)) is None
+        db.update_execution_status(unnamed, "success", ExecutionResult(response="Noted."))
+        row = db.get_execution(_key_started(world, "self_task"))
         assert ms.turn_scope(row) == ms.AGENT_SCOPE
         assert memory_subject.keeps_shared_auto_memory(row, world.owner, world.owner_id) is True
 

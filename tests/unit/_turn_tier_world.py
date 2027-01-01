@@ -15,6 +15,9 @@ the real methods' semantics:
   the username `get_agent_owner` names;
 * `get_schedule` leaves out a soft-deleted row (`db/schedules/crud.py`), and the
   schedule id `BOOM` raises, a failed read;
+* `get_running_turn_attribution` is every execution given for the agent: a turn
+  these tests state is a running one, as a turn whose key makes a request is;
+* `get_mcp_key_scope` reads `key_scopes`, and a key not in it is gone (None);
 * any other method raises `AttributeError`, so an unplanned lookup fails loudly.
 
 Each method call is counted in `calls`, and `fail_after` makes a method raise
@@ -75,8 +78,10 @@ def schedule(sid: str) -> SimpleNamespace:
 class World:
     """The database, as far as the turn tier reads it."""
 
-    def __init__(self, *, executions=None, visitor_shell: bool = True, fail_after=None):
+    def __init__(self, *, executions=None, visitor_shell: bool = True, fail_after=None,
+                 key_scopes=None):
         self._executions = dict(executions or {})
+        self._key_scopes = dict(key_scopes or {})
         self._visitor_shell = visitor_shell
         self._fail_after = dict(fail_after or {})
         self.calls: Counter = Counter()
@@ -139,6 +144,16 @@ class World:
     def get_execution(self, execution_id):
         self._count("get_execution")
         return self._executions.get(execution_id)
+
+    def get_running_turn_attribution(self, agent_name, since=None):
+        self._count("get_running_turn_attribution")
+        rows = [{**(row if isinstance(row, dict) else vars(row)), "id": key}
+                for key, row in self._executions.items()]
+        return [row for row in rows if row["agent_name"] == agent_name]
+
+    def get_mcp_key_scope(self, key_id):
+        self._count("get_mcp_key_scope")
+        return self._key_scopes.get(key_id)
 
     def get_guardrails_config(self, agent_name, strict=False):
         self._count("get_guardrails_config")
