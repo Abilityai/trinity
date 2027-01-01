@@ -166,7 +166,8 @@
       </span>
       <span v-if="hasTasks" class="t-stats">
         <b>{{ stats.taskCount }}</b> tasks <span class="dim">·</span>
-        <b :title="costIsApproximate ? 'API-price equivalent of subscription usage — not a bill' : null">{{ costIsApproximate ? '≈' : '' }}{{ formatCostCompact(stats.totalCost || 0) }}</b> <span class="dim">·</span>
+        <span v-if="costNotReported" :title="costTotalNote(0, stats.costUnreported)" data-testid="tile-cost-unreported">cost n/a</span>
+        <b v-else :title="costIsApproximate ? 'API-price equivalent of subscription usage — not a bill' : costTotalNote(stats.totalCost, stats.costUnreported)">{{ costIsApproximate ? '≈' : '' }}{{ formatCostCompact(stats.totalCost || 0) }}</b> <span class="dim">·</span>
         {{ lastExecutionDisplay }}
       </span>
       <span v-else-if="quiet" class="t-stats empty" data-testid="tile-quiet">{{ quietWords }}</span>
@@ -211,7 +212,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { formatCostCompact } from '../composables/useFormatters'
+import { formatCostCompact, costTotalNote } from '../composables/useFormatters'
 import AgentAvatar from './AgentAvatar.vue'
 import RuntimeBadge from './RuntimeBadge.vue'
 import BaseBadge from './base/BaseBadge.vue'
@@ -342,6 +343,10 @@ const stats = computed(() => networkStore.executionStats[name.value] || null)
 const costIsApproximate = computed(() =>
   isSubscriptionFunded(gridStore.subscriptionPressure[name.value])
 )
+
+// #5389: a zero that only means "these runs reported no cost" is not a price.
+// "n/a" because longer words push the last-run time off the tile; the title says it in full.
+const costNotReported = computed(() => stats.value?.costUnreported > 0 && !(stats.value.totalCost > 0))
 
 const chips = computed(() => {
   const out = []

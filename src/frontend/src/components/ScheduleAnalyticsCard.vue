@@ -56,8 +56,12 @@
         </div>
         <div class="px-3 py-2 rounded bg-gray-50 dark:bg-gray-800/50">
           <div class="text-xs text-gray-500 dark:text-gray-400">Cost</div>
-          <div class="text-sm font-semibold text-gray-900 dark:text-white">
-            {{ formatCostCompact(data.cost.total) }}
+          <div
+            class="text-sm font-semibold text-gray-900 dark:text-white"
+            :title="costTotalNote(data.cost.total, data.cost.unreported_count)"
+            data-testid="schedule-analytics-cost"
+          >
+            {{ formatCostTotal(data.cost.total, data.cost.unreported_count) }}
           </div>
         </div>
         <div class="px-3 py-2 rounded bg-gray-50 dark:bg-gray-800/50">
@@ -118,21 +122,22 @@
         </div>
         <div class="relative h-24 flex items-end gap-0.5">
           <div
-            v-for="bucket in data.timeline"
+            v-for="(bucket, i) in data.timeline"
             :key="bucket.date"
             class="flex-1 flex flex-col items-stretch group relative min-w-[2px]"
-            :title="`${bucket.date} • ${bucket.success} ok / ${bucket.failed} fail • ${formatCost(bucket.cost)}`"
+            :title="`${bucket.date} • ${bucket.success} ok / ${bucket.failed} fail • ${bucketCost(bucket)}`"
           >
-            <!-- Tooltip -->
+            <!-- Tooltip: opens towards the middle, so it never widens the page -->
             <div
-              class="absolute bottom-full mb-1 left-1/2 -translate-x-1/2 px-2 py-1 bg-gray-900 dark:bg-gray-700 text-white text-xs rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-10 pointer-events-none"
+              :class="i * 2 < data.timeline.length ? 'left-0' : 'right-0'"
+              class="absolute bottom-full mb-1 px-2 py-1 bg-gray-900 dark:bg-gray-700 text-white text-xs rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-10 pointer-events-none"
             >
               <div class="font-medium">{{ bucket.date }}</div>
               <div>
                 <span class="text-status-success-400">{{ bucket.success }}</span>
                 /
                 <span class="text-status-danger-400">{{ bucket.failed }}</span>
-                · {{ formatCost(bucket.cost) }}
+                · {{ bucketCost(bucket) }}
               </div>
             </div>
 
@@ -171,7 +176,7 @@
 
 <script setup>
 import { ref, computed, watch, onMounted } from 'vue'
-import { formatCost, formatCostCompact } from '../composables/useFormatters'
+import { formatCost, formatCostTotal, costTotalNote, COST_NOT_REPORTED_INLINE } from '../composables/useFormatters'
 import api from '../api'
 import { useFormatters } from '../composables/useFormatters'
 
@@ -280,6 +285,11 @@ const maxBucketCost = computed(() => {
   }
   return max
 })
+
+function bucketCost(bucket) {
+  return formatCostTotal(bucket.cost, bucket.cost_unreported_count,
+    { format: formatCost, words: COST_NOT_REPORTED_INLINE })
+}
 
 function costMarkerOffset(cost) {
   if (maxBucketCost.value <= 0) return 0

@@ -141,7 +141,7 @@
             </div>
             <div class="min-w-0 flex-1">
               <p class="text-xs font-medium text-gray-500 dark:text-gray-400">Cost</p>
-              <p class="text-lg font-semibold text-gray-900 dark:text-white">{{ formatCost(execution.cost || 0) }}</p>
+              <p class="text-lg font-semibold text-gray-900 dark:text-white">{{ formatRunCost(execution) }}</p>
             </div>
           </div>
         </div>
@@ -157,7 +157,7 @@
             <div class="min-w-0 flex-1">
               <p class="text-xs font-medium text-gray-500 dark:text-gray-400">Context</p>
               <p class="text-lg font-semibold text-gray-900 dark:text-white">
-                {{ formatTokens(execution.context_used) }} / {{ formatTokens(execution.context_max) }}
+                {{ contextText }}
               </p>
             </div>
           </div>
@@ -425,7 +425,7 @@ import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
 import { renderMarkdown } from '../utils/markdown'
-import { formatCost } from '../composables/useFormatters'
+import { formatCost, formatRunCost } from '../composables/useFormatters'
 import { useAuthStore } from '../stores/auth'
 import { useAgentsStore } from '../stores/agents'
 import { agentDisplayName, agentNameTooltip } from '../utils/agentName'
@@ -784,6 +784,12 @@ function formatTokens(count) {
   if (count >= 1000) return `${(count / 1000).toFixed(1)}K`
   return count.toString()
 }
+
+// #5389: with no window on record there is nothing to divide by, only the use.
+const contextText = computed(() => {
+  const { context_used: used, context_max: max } = execution.value
+  return used && !max ? formatTokens(used) : `${formatTokens(used)} / ${formatTokens(max)}`
+})
 
 function formatDate(dateStr) {
   if (!dateStr) return '-'
