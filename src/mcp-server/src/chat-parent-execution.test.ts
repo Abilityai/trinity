@@ -148,7 +148,7 @@ async function boot(opts: { pull?: boolean; reportBackEnabled?: boolean } = {}):
         return json(res, 200, { armed: true, execution_id: arm[2], status: "running" });
       }
       // #3295: the recovery lookup after a backend 504 (`findRecentMcpExecution`).
-      const recovery = url.match(/^\/api\/agents\/([^/]+)\/executions\?limit=\d+$/);
+      const recovery = url.match(/^\/api\/agents\/([^/]+)\/executions\?limit=\d+(&include_started_by_turn=true)?$/);
       if (recovery && req.method === "GET") {
         return json(res, 200, [{
           id: "exec-child-504",

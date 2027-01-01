@@ -150,6 +150,11 @@ describe("ent#991 get_agent_capability_grants", () => {
     assert.match(d, /shared viewer gets no such field/);
   });
 
+  it("trinity#5380: the edge read says owner_has_access: null is not a 'no'", () => {
+    const d = makeTools([]).getAgentPermissions.description;
+    assert.match(d, /owner_has_access: null` means the owner's access could not be read just now; it is not a 'no'\./);
+  });
+
   it("the description claims exactly what the route admits", () => {
     const d = makeTools([]).getAgentCapabilityGrants.description;
     assert.match(d, /itself or an agent it spawned/);

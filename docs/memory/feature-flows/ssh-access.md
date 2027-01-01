@@ -175,7 +175,9 @@ async def create_ssh_access(
     host = decision.host   # 127.0.0.1 for a loopback-bound agent; the bound IP; or detected_host
 
     # 7. Start sshd on demand (containers are created with ENABLE_SSH=false),
-    #    then inject the client-supplied key and record metadata
+    #    then inject the client-supplied key and record metadata. On a Codex agent
+    #    sshd starts with SetEnv CODEX_HOME, the folder the agent's turns use
+    #    (trinity-enterprise#1901; codex-runtime.md → Authentication)
     await ssh_service.ensure_sshd_running(agent_name)      # root exec; 500 if it fails
     await ssh_service.inject_ssh_key(agent_name, public_key_with_comment)
     await ssh_service.store_key_metadata(...)

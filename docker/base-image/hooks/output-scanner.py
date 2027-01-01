@@ -68,10 +68,10 @@ from lib import load_config, log_event, run_hook  # noqa: E402
 # The CLI build these facts were read from. A test fails when the image pins
 # another one, until each fact below is re-checked against it.
 # Re-run on 2.1.355 (#5403) in the image against a stub API, with 2.1.322
-# beside it as the control. Not run on either release: the WebFetch item (no
-# network), the Grep item (the tool is not offered in this image's sessions),
-# the image, pdf and notebook Read shapes, an MCP image block, and the interrupt
-# item.
+# beside it as the control. Run on 2.1.355 for #5356: WebFetch, Grep (with the
+# tool enabled; it is not offered in this image's sessions), the image, pdf and
+# notebook Read shapes, an MCP image block, and a command the CLI moves to the
+# background. Not run on either release: the interrupt item.
 OUTPUT_SCANNER_CLI_VERIFIED = "2.1.355"
 CLI_FACTS_TO_REAUDIT = (
     "PostToolUse hookSpecificOutput.updatedToolOutput replaces what the model sees for a built-in tool",

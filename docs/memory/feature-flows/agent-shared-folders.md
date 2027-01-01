@@ -414,20 +414,23 @@ Shared folders respect the Agent Permissions system (Req 9.10):
    - Agent B has permission to call Agent A (via `agent_permissions` table)
    - Agent B's owner can open Agent A (trinity#4577 — an edge the owner cannot use mounts nothing)
 
-2. Permission check in `get_available_shared_folders()` (src/backend/db/shared_folders.py):
+2. Permission check in `get_available_shared_folders()` (src/backend/db/shared_folders.py), a fixed number of queries however many agents expose a folder:
    ```python
-   if (self._permission_ops.is_permitted(requesting_agent, agent)
-           and self._permission_ops.owner_can_use_edge(requesting_agent, agent)):
-       available.append(agent)
+   permitted = set(self._permission_ops.get_permitted_agents(requesting_agent))
+   candidates = [a for a in exposing_agents if a != requesting_agent and a in permitted]
+   usable = self._permission_ops.read_owner_usable_targets(requesting_agent, candidates, owner_username)
    ```
    Every consumer reads eligibility here — container create (which passes the creator as `owner_username`, because the ownership row is written after the container is built), recreate, the drift check (`check_shared_folder_mounts_match`) and the folder listings — so an owner who can no longer open the source makes the live mount drift and the next start recreates the container without it. A share that ends also removes the edge (FR-3, below), and the sweep rebuilds a running consumer without the mount at its first idle moment.
 
 3. Consumer discovery in `get_consuming_agents()` (src/backend/db/shared_folders.py):
    ```python
    if (self._permission_ops.is_permitted(agent, source_agent)
-           and self._permission_ops.owner_can_use_edge(agent, source_agent)):
+           and self._permission_ops.read_owner_bound(agent, source_agent)):
        available.append(agent)
    ```
+   Per agent: each consumer has its own owner, which the batch form does not cover.
+
+   **An owner bound that cannot be read is not a "no" (trinity#5380).** Both accessors raise `OwnerBoundUnreadable` instead of leaving the folder out, and each caller decides. The start-time drift check and the rebuild tail keep the `shared-in` mounts the container had, but only those whose source still exposes and that the agent still holds the permission to (`helpers.shared_folders_kept_on_unknown`; both reads are made apart from the bound). An unknown answer does not take a folder away (as for an unreadable volume, #2196), while a mount whose permission or Expose is gone is still dropped: ending a share removes the permission in the same step (FR-3), so the sweep's rebuild of an ended share never puts the folder back. The rebuild keeps the mode the folder was mounted with and adds nothing the old container did not have; an owner who lost access another way keeps the next-start rule (stated limit 3). If the permission read fails too, the drift check keeps the mounts and the rebuild builds without them, with a warning. The rebuild tail matters on its own: the MCP-key rotation and the repository binding rebuild a running agent with no drift check first, a start rebuilds for other drift (the system agent's key re-bake, a changed key or limit) whatever the folder check said, and the old container is gone by then. The recovery rebuild (`recreate_missing_container`) has no old container and builds without the consumed folders. `strict` (system apply's `restart_required`) raises; the create path builds without the consumed folders, since nothing is mounted yet; the three folder routes answer 503.
 
 4. Status (`GET /api/agents/{name}/folders`): `restart_required` is also true while a `shared-in` mount is on the container but no longer expected (its edge removed or unusable, or consume turned off), so the tab never says "no restart needed" while a revoked mount is live (trinity#4577).
 

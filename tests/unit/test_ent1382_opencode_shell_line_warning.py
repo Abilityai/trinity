@@ -20,6 +20,7 @@ Related flow: docs/memory/feature-flows/opencode-runtime.md
 
 import asyncio
 import os
+import threading
 from pathlib import Path
 
 import pytest
@@ -206,7 +207,7 @@ def test_on_opencode_health_counts_none_as_zero(tmp_path, monkeypatch, opencode_
 def test_health_that_cannot_count_says_so_and_still_answers(
     home, monkeypatch, opencode_health
 ):
-    def broken(home=None):
+    def broken(home=None, checked=None):
         raise OSError("unreadable")
 
     monkeypatch.setattr(opencode_runtime, "shell_line_commands", broken)
@@ -218,9 +219,9 @@ def _counting_reads(monkeypatch) -> list:
     reads = []
     real = opencode_runtime._command_entry
 
-    def reading(path):
+    def reading(path, checked=None):
         reads.append(path)
-        return real(path)
+        return real(path, checked)
 
     monkeypatch.setattr(opencode_runtime, "_command_entry", reading)
     return reads
@@ -286,7 +287,115 @@ def test_health_does_not_open_a_skill_file_that_is_not_a_regular_file(
     monkeypatch.setattr(opencode_runtime, "_AGENT_HOME", str(tmp_path))
     reads = []
     # Recorded, never opened: a read of the FIFO would hang this test.
-    monkeypatch.setattr(opencode_runtime, "_command_entry", lambda path: reads.append(path))
+    monkeypatch.setattr(opencode_runtime, "_command_entry", lambda path, checked=None: reads.append(path))
     body = asyncio.run(info.health_check())
     assert body["status"] == "healthy" and body["shell_line_commands"] is None
     assert reads == []
+
+
+def _swap_after_the_check(monkeypatch, path, swap):
+    """Run `swap` right after `/health` has looked at `path`: between its check
+    of the file and its read of it."""
+    real = os.stat
+    done = []
+
+    def stat_then_swap(target, *args, **kwargs):
+        found = real(target, *args, **kwargs)
+        if target == str(path) and not done:
+            done.append(target)
+            swap()
+        return found
+
+    monkeypatch.setattr(os, "stat", stat_then_swap)
+    return done
+
+
+def _put_a_fifo_at(path):
+    path.unlink()
+    os.mkfifo(path)
+
+
+def _answer_or_fail(call, fifo):
+    """`call()`'s result; fails, and lets the blocked read go, if it hangs."""
+    box = []
+    worker = threading.Thread(target=lambda: box.append(call()), daemon=True)
+    worker.start()
+    worker.join(5)
+    if worker.is_alive():
+        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        worker.join(5)
+        pytest.fail("blocked opening a FIFO")
+    assert box, "the call raised"
+    return box[0]
+
+
+@pytest.mark.parametrize(
+    "where", [("skills", "plain", "SKILL.md"), ("commands", "legacy.md")], ids=["skill", "command"]
+)
+def test_health_answers_when_a_file_becomes_a_fifo_after_its_check(
+    home, monkeypatch, opencode_health, where
+):
+    """#5439: the check and the read are about the same file. One swapped for a
+    FIFO in between cannot hold the agent server: the count is unknown, and the
+    next poll with a regular file back in place counts again."""
+    path = home.joinpath(".claude", *where)
+    text = path.read_text(encoding="utf-8")
+    swapped = _swap_after_the_check(monkeypatch, path, lambda: _put_a_fifo_at(path))
+    body = _answer_or_fail(lambda: asyncio.run(info.health_check()), path)
+    assert swapped
+    assert body["status"] == "healthy" and body["shell_line_commands"] is None
+    path.unlink()
+    path.write_text(text, encoding="utf-8")
+    assert asyncio.run(info.health_check())["shell_line_commands"] == 4
+
+
+def test_health_does_not_count_from_a_file_it_did_not_check(home, monkeypatch, opencode_health):
+    """A larger regular file put in place after the check is past the bound the
+    check applied: it is not read into the count, and the next poll finds it."""
+    path = home / ".claude" / "skills" / "plain" / "SKILL.md"
+    big = "Report " + SHELL + "uptime`.\n" + "x" * opencode_runtime.SHELL_LINE_COUNT_MAX_BYTES
+
+    def swap():
+        path.unlink()
+        path.write_text(big, encoding="utf-8")
+
+    swapped = _swap_after_the_check(monkeypatch, path, swap)
+    assert opencode_runtime.shell_line_count() is None
+    assert swapped
+    assert asyncio.run(info.health_check())["shell_line_commands"] is None
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file of any mode")
+def test_health_counts_the_rest_when_a_file_cannot_be_opened(home, opencode_health):
+    """A file the agent server has no permission to read is no command of a
+    turn either, so it is left out of the count, which stays known."""
+    path = home / ".claude" / "skills" / "deploy" / "SKILL.md"
+    path.chmod(0)
+    try:
+        assert asyncio.run(info.health_check())["shell_line_commands"] == 3
+    finally:
+        path.chmod(0o600)
+
+
+def test_a_turn_does_not_read_a_command_from_a_fifo(home):
+    """The turn's own command map uses the same read: a FIFO, waiting or with
+    text in it, is no command, and the descriptor it was seen on is closed."""
+    path = home / ".claude" / "skills" / "plain" / "SKILL.md"
+    _put_a_fifo_at(path)
+    load = lambda: opencode_runtime.load_workspace_commands(str(home))  # noqa: E731
+    assert "plain" not in _answer_or_fail(load, path)
+    writer = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+    try:
+        os.write(writer, b"Say hello.\n")
+        opened = []
+        real = os.open
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(os, "open", lambda *a, **k: opened.append(real(*a, **k)) or opened[-1])
+            commands = _answer_or_fail(load, path)
+        assert "plain" not in commands and "deploy" in commands
+        assert opened
+        for fd in opened:
+            with pytest.raises(OSError):
+                os.fstat(fd)
+    finally:
+        os.close(writer)

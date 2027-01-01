@@ -68,6 +68,13 @@ _CODEX_LOGINS: Tuple[Tuple[str, str], ...] = (
 _CODEX_LOGIN_FILES: Tuple[str, ...] = tuple(path for path, _ in _CODEX_LOGINS)
 # Shell filter: of the paths on stdin, the login files.
 _LOGIN_FILES_FILTER = "grep -xF " + " ".join(f"-e {shlex.quote(p)}" for p in _CODEX_LOGIN_FILES)
+# Shell, for after a `git add`: the next commit adds no login file, whatever the
+# ignore rules say. The agent server's twin is `routers/git.py::_keep_codex_logins_out`.
+# No double quotes, `$` or backslash: it is spliced into `bash -c "cd <dir> && <cmd>"`.
+_KEEP_LOGIN_FILES_OUT = (
+    "git -c core.hooksPath=/dev/null rm -r -f -q --cached --sparse --ignore-unmatch -- "
+    + " ".join(_CODEX_LOGIN_FILES)
+)
 
 # abilityai/trinity-enterprise#1373: the folders the platform writes uploaded
 # documents into (see the comment where `_GITIGNORE_PATTERNS` takes them). A
@@ -111,9 +118,9 @@ def _specs(magic: str = "glob") -> str:
 def _unfreeze_command() -> str:
     """Shell: clear the skip-worktree flag on every frozen file, also one the
     agent's own `!` line keeps in Git by now. Must run before `git rm --cached`,
-    which refuses a flagged path. Writes nothing when no file is frozen. An index
-    write can run a repository hook, so it carries the no-hook option
-    (trinity-enterprise#1770), as the freeze does."""
+    which refuses a flagged path without `--sparse`. Writes nothing when no file is
+    frozen. An index write can run a repository hook, so it carries the no-hook
+    option (trinity-enterprise#1770), as the freeze does."""
     specs = _specs()
     return (
         f"{{ ! git ls-files -t -- {specs} | grep -q '^S ' || "

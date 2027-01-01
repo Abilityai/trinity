@@ -42,6 +42,7 @@ from ._runtime_config import (
     TURN_LIMIT_REMEDY,
     _load_guardrails,
     merged_disallowed_tools,
+    resume_args,
     turn_settings_args,
 )
 from .execution_env import build_execution_env, auth_override_env_layers, auto_memory_env_layer
@@ -807,7 +808,7 @@ def _setup_headless_command(
     # after resume_session_id; for new sessions, we generate the UUID below.
     claude_session_uuid = ""
     if resume_session_id:
-        cmd.extend(["--resume", resume_session_id])
+        cmd.extend(resume_args(resume_session_id))
         claude_session_uuid = resume_session_id
         logger.info(f"[Headless Task] Resuming session: {resume_session_id}")
     else:

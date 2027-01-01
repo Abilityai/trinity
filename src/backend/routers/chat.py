@@ -27,9 +27,11 @@ from dependencies import (
     is_fleet_admin,
     resolve_source_agent,
     ops_write_route,
+    acting_person_view,
     acting_turn_reach,
     own_dispatch_reach,
     row_is_acting_turns,
+    row_is_persons_workspace_turn,
     row_is_own_agents_dispatch,
     row_is_viewers,
     viewer_row_scope,
@@ -60,6 +62,7 @@ from services.chat_signals import (
 from services.chat_execution_service import ERROR_CODE_HEADER
 from services.execution_envelope import TaskExecutionErrorCode
 from database import db
+from utils import request_memo
 from utils.helpers import utc_now_iso
 from db.chat import CONNECTOR_RECORD
 from db.write_params import ExecutionResult
@@ -1292,8 +1295,15 @@ async def terminate_agent_execution(
     # agent it spawned, never through a "may call" edge (ent#629's owner tier).
     # `get_authorized_agent` admits the use tier; ending another agent's work is
     # not a use. Uniform 404, the answer for an unknown id. A person is unchanged.
+    # #5129: the header tells cancel_execution this 404 is a refusal; its read-back
+    # admits the use tier and would otherwise report the run as "nothing to end".
+    # It is set before any row is read, so it says nothing about the id.
     if not dependencies.agent_may_reach(current_user, name, manage=True):
-        raise HTTPException(status_code=404, detail="Execution not found in agent")
+        raise HTTPException(
+            status_code=404,
+            detail="Execution not found in agent",
+            headers={"X-Trinity-Error-Code": "not_yours"},
+        )
 
     # ent#875: below the owner tier a caller may end only a turn they started.
     # Both ids must be rows of THIS agent that are the caller's (the agent
@@ -1447,8 +1457,8 @@ async def stream_execution_log(
     # ent#875: a share holder streams only a turn they started — the row must be
     # this agent's and theirs; anything else is the uniform "not found". The
     # check precedes the stream, so nothing of another person's turn is read.
-    scope = viewer_row_scope(current_user, name)
-    if scope is not None:
+    with request_memo.scope():  # one memo for the decision: see get_execution
+        scope = viewer_row_scope(current_user, name)
         # #4173: an agent key acting in a shared person's or a visitor's turn
         # also streams that turn's own row and the runs it started. Checked
         # once, when the stream opens.
@@ -1456,11 +1466,14 @@ async def stream_execution_log(
         # trinity-enterprise#1844: and a run the key's own agent dispatched
         # here with this key. Also decided before the row.
         own = own_dispatch_reach(current_user, name, scope)
+        view = acting_person_view(current_user, name, scope)
+    if scope is not None:
         _row = db.get_execution(execution_id)
         if (
             not _row
             or getattr(_row, "agent_name", None) != name
             or not (row_is_viewers(scope, getattr(_row, "source_user_id", None))
+                    or row_is_persons_workspace_turn(view, _row)
                     or row_is_acting_turns(reach, _row, live=True)
                     or row_is_own_agents_dispatch(own, _row, live=True))
         ):

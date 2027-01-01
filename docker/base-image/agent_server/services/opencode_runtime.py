@@ -1004,7 +1004,41 @@ _FRONTMATTER_RE = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)", re.DOTAL
 _DESCRIPTION_RE = re.compile(r"^description:[ \t]*(.+?)[ \t]*$", re.MULTILINE)
 
 
-def _command_entry(path: str) -> Optional[Dict[str, str]]:
+#: What :func:`shell_line_count` knew of each file when it checked it: size,
+#: change time and inode, or None for one it could not look at.
+_FileState = Tuple[int, int, int]
+_CheckedFiles = Dict[str, Optional[_FileState]]
+
+
+class _CommandFileChanged(Exception):
+    """A file is no longer the one its reader checked. Not an ``OSError``: an
+    unreadable file is skipped, this one makes the whole count unknown."""
+
+
+def _file_state(st: os.stat_result) -> _FileState:
+    return (st.st_size, st.st_mtime_ns, st.st_ino)
+
+
+def _read_command_file(path: str, checked: Optional[_CheckedFiles] = None) -> str:
+    """The text of one skill/command file, which the agent can replace at any
+    moment: it is opened without waiting, and what it is gets decided on the
+    descriptor it is then read through (#5439). ``OSError`` for anything but a
+    regular file; with *checked*, :class:`_CommandFileChanged` for a file that
+    is not the one checked."""
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    try:
+        st = os.fstat(fd)
+        if checked is not None and checked.get(path) != _file_state(st):
+            raise _CommandFileChanged(path)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(f"not a regular file: {path}")
+        with os.fdopen(fd, "r", encoding="utf-8", closefd=False) as fh:
+            return fh.read()
+    finally:
+        os.close(fd)
+
+
+def _command_entry(path: str, checked: Optional[_CheckedFiles] = None) -> Optional[Dict[str, str]]:
     """``{template, description}`` for one skill/command file, or None.
 
     Frontmatter is stripped from the template (it is Claude Code metadata, not
@@ -1013,8 +1047,7 @@ def _command_entry(path: str) -> Optional[Dict[str, str]]:
     template — the Claude convention is that args follow the skill body.
     """
     try:
-        with open(path, "r", encoding="utf-8") as fh:
-            text = fh.read()
+        text = _read_command_file(path, checked)
     except (OSError, UnicodeDecodeError):
         return None
     description = ""
@@ -1061,24 +1094,29 @@ def _workspace_command_files(home: Optional[str] = None) -> List[Tuple[str, str]
     return files
 
 
-def load_workspace_commands(home: Optional[str] = None) -> Dict[str, Dict[str, str]]:
+def load_workspace_commands(
+    home: Optional[str] = None, checked: Optional[_CheckedFiles] = None
+) -> Dict[str, Dict[str, str]]:
     """The agent's skills and commands as an OpenCode ``command`` map.
 
     ``.claude/commands/<name>.md`` first, then ``.claude/skills/<name>/SKILL.md``
     over it — the skill wins a name clash, matching the platform's skill
     library being the managed source. Names that are not a plain command token
     are skipped rather than sanitised, so a resolved name is always exactly
-    what the operator typed.
+    what the operator typed. With *checked*, a file that is not the one checked
+    raises :class:`_CommandFileChanged`.
     """
     commands: Dict[str, Dict[str, str]] = {}
     for name, path in _workspace_command_files(home):
-        entry = _command_entry(path)
+        entry = _command_entry(path, checked)
         if entry:
             commands[name] = entry
     return commands
 
 
-def shell_line_commands(home: Optional[str] = None) -> List[str]:
+def shell_line_commands(
+    home: Optional[str] = None, checked: Optional[_CheckedFiles] = None
+) -> List[str]:
     """The agent's commands a run with no arguments would refuse for a shell
     line, sorted (trinity-enterprise#1382): the same map a turn resolves
     ``/name`` from (``load_workspace_commands``, a skill winning a name clash)
@@ -1090,7 +1128,7 @@ def shell_line_commands(home: Optional[str] = None) -> List[str]:
     from . import opencode_authority
 
     return sorted(
-        name for name, entry in load_workspace_commands(home).items()
+        name for name, entry in load_workspace_commands(home, checked).items()
         if opencode_authority.command_holds_shell_line(entry.get("template", ""), "")
     )
 
@@ -1108,19 +1146,19 @@ _shell_line_count_cache: Dict[str, object] = {}
 def shell_line_count(home: Optional[str] = None) -> Optional[int]:
     """How many of the agent's commands :func:`shell_line_commands` names, for
     ``/health``: ``None`` past :data:`SHELL_LINE_COUNT_MAX_FILES` or
-    :data:`SHELL_LINE_COUNT_MAX_BYTES` or when a file is not a regular file,
-    and the last count while no file has
-    changed (trinity-enterprise#1382)."""
+    :data:`SHELL_LINE_COUNT_MAX_BYTES`, when a file is not a regular file or is
+    replaced between this check and the read (#5439), and the last count while
+    no file has changed (trinity-enterprise#1382)."""
     files = _workspace_command_files(home)
     if len(files) > SHELL_LINE_COUNT_MAX_FILES:
         return None
-    seen = []
+    seen: _CheckedFiles = {}
     total = 0
     for _name, path in files:
         try:
             st = os.stat(path)
         except OSError:
-            seen.append((path, None))
+            seen[path] = None
             continue
         if not stat.S_ISREG(st.st_mode):
             # A FIFO or device (a link to one included) would block the read.
@@ -1128,11 +1166,14 @@ def shell_line_count(home: Optional[str] = None) -> Optional[int]:
         total += st.st_size
         if total > SHELL_LINE_COUNT_MAX_BYTES:
             return None
-        seen.append((path, (st.st_size, st.st_mtime_ns, st.st_ino)))
-    key = tuple(seen)
+        seen[path] = _file_state(st)
+    key = tuple(seen.items())
     if _shell_line_count_cache.get("key") == key:
         return _shell_line_count_cache["count"]  # type: ignore[return-value]
-    count = len(shell_line_commands(home))
+    try:
+        count = len(shell_line_commands(home, seen))
+    except _CommandFileChanged:
+        return None
     _shell_line_count_cache.clear()
     _shell_line_count_cache.update(key=key, count=count)
     return count

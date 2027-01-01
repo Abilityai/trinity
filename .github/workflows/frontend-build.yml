@@ -16,6 +16,9 @@ on:
       # trinity-enterprise#1729: the in-app report workflow's script, tested by
       # tests/unit/inAppReportNotice1729.spec.js.
       - 'scripts/ci/in-app-report-notice.js'
+      # trinity-enterprise#1936: the dev image's install steps, run by
+      # tests/unit/depsFollowLockfile.spec.js.
+      - 'docker/frontend/Dockerfile'
       - '.github/workflows/frontend-build.yml'
   push:
     branches: [main, dev]
@@ -33,6 +36,9 @@ on:
       # trinity-enterprise#1729: the in-app report workflow's script, tested by
       # tests/unit/inAppReportNotice1729.spec.js.
       - 'scripts/ci/in-app-report-notice.js'
+      # trinity-enterprise#1936: the dev image's install steps, run by
+      # tests/unit/depsFollowLockfile.spec.js.
+      - 'docker/frontend/Dockerfile'
       - '.github/workflows/frontend-build.yml'
 
 # CSO M9: least-privilege token — this workflow only reads the checkout.
