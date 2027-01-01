@@ -1963,11 +1963,20 @@ class OpenCodeRuntime(AgentRuntime):
         """OpenCode is model-agnostic, so the window belongs to the pinned
         model. The provider prefix is stripped before the catalog lookup — the
         catalog is keyed on model ids, and `anthropic/claude-sonnet-5` would
-        otherwise miss and silently return the 200K floor for a 1M model."""
+        otherwise miss and silently return the 200K floor for a 1M model. An
+        aggregator's id holds the vendor too (`openrouter/google/gemini-…`), so
+        the model id is the last part (#5389)."""
         candidate = model or self.get_default_model()
-        if candidate and "/" in candidate:
-            candidate = candidate.split("/", 1)[1]
-        return resolve_context_window(candidate)
+        return resolve_context_window((candidate or "").rsplit("/", 1)[-1])
+
+    def reported_model(self, model: Optional[str], *, managed: bool) -> Optional[str]:
+        """The model id a turn's metadata names. A turn that named none runs on
+        the agent's own model (`top_layer_content` writes it), so that one is
+        reported, not nothing (#5389). On a managed source the person sees the
+        level, not the provider name Trinity gives it."""
+        if managed:
+            return (model or "").partition("/")[2] or None
+        return model or self.get_default_model() or None
 
     def configure_mcp(self, mcp_servers: Dict) -> bool:
         """Persist template-declared MCP servers (Abilityai/lilu#257 step 2).
@@ -2260,8 +2269,7 @@ class OpenCodeRuntime(AgentRuntime):
             or self.get_context_window(model)
         )
         metadata.execution_id = execution_id
-        # The person sees the level, not the provider name Trinity gives it.
-        reported = model.partition("/")[2] if source is not None else model
+        reported = self.reported_model(model, managed=source is not None)
         state = _OpenCodeParseState(execution_log=[], metadata=metadata, model=reported,
                                      unpriced=source is not None)
         raw_messages: List[Dict] = []
