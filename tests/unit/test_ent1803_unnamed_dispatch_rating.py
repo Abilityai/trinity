@@ -12,9 +12,10 @@ same way. The label the request chose (`manual`, `mcp`, `a2a`) lifts nothing.
 Unchanged: a request that names its running turn, an agent on which only the
 owner's own turns run, and every caller that is not an agent's key.
 
-Real users, agents, keys, permissions, the real `get_current_user`, the real
-routes and the real `turn_actor` on a real database. Doubles: the capacity
-manager, Docker and the hop to the container.
+Real users, agents, keys, permissions, the real `get_current_user` and the real
+`turn_actor` on a real database. Task and fan-out go over HTTP; chat, A2A and the
+room wake are called at the function that says who the run is for. Doubles: the
+capacity manager, Docker, the hop to the container and the room's own reads.
 """
 # ruff: noqa: E402, F811 - the path is set first; pytest fixtures are imported by name
 from __future__ import annotations
